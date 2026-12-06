@@ -661,4 +661,142 @@ impl PostgresStore {
         report.signed_event_id = Some(event.id);
         Ok(report)
     }
+
+    async fn is_contaminated_pg(&self, id: &str) -> StoreResult<bool> {
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT lifecycle_state FROM memories WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err("inbound_taint check contaminated", e))?;
+        Ok(state.as_deref() == Some(LifecycleState::Contaminated.as_str()))
+    }
+
+    async fn find_contaminated_ancestor_pg(
+        &self,
+        memory_id: &str,
+        extra_parents: &[String],
+    ) -> StoreResult<Option<String>> {
+        let mut visited = std::collections::HashSet::<String>::new();
+        for parent_id in extra_parents {
+            if visited.insert(parent_id.clone()) && self.is_contaminated_pg(parent_id).await? {
+                return Ok(Some(parent_id.clone()));
+            }
+            if let Ok(ancestors) = self
+                .lineage_cte(parent_id, crate::storage::LINEAGE_MAX_DEPTH, true)
+                .await
+            {
+                for node in ancestors {
+                    if visited.insert(node.id.clone()) && self.is_contaminated_pg(&node.id).await? {
+                        return Ok(Some(node.id));
+                    }
+                }
+            }
+        }
+        if let Ok(ancestors) = self
+            .lineage_cte(memory_id, crate::storage::LINEAGE_MAX_DEPTH, true)
+            .await
+        {
+            for node in ancestors {
+                if visited.insert(node.id.clone()) && self.is_contaminated_pg(&node.id).await? {
+                    return Ok(Some(node.id));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn stamp_inbound_contaminated_pg(
+        &self,
+        memory_id: &str,
+        contaminated_from: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop().await?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let extra = [(
+            crate::federation::inbound_taint::REASON_KEY,
+            serde_json::Value::String(
+                crate::federation::inbound_taint::REASON_INBOUND_ANCESTOR.to_string(),
+            ),
+        )];
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("inbound_taint stamp begin", e))?;
+        let outcome = self
+            .contaminate_row_pg(
+                &mut tx,
+                memory_id,
+                contaminated_from,
+                &now,
+                &extra,
+                StampAuthority::Admin,
+            )
+            .await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("inbound_taint stamp commit", e))?;
+        let stamped = matches!(outcome, Stamp::Stamped);
+        if stamped {
+            tracing::warn!(
+                target: crate::federation::inbound_taint::TRACE_TARGET,
+                memory_id = %memory_id,
+                contaminated_from = %contaminated_from,
+                "federation receive (postgres): stamped local row contaminated from \
+                 inbound contaminated ancestor (#10646 G-05)"
+            );
+        }
+        let _ = self
+            .stamp_contaminated_descendants_pg(memory_id, crate::storage::LINEAGE_MAX_DEPTH)
+            .await?;
+        Ok(stamped)
+    }
+
+    /// #10646 G-05 — Postgres implementation of `MemoryStore::inbound_taint_op`.
+    pub(crate) async fn inbound_taint_op_pg(
+        &self,
+        op: crate::federation::inbound_taint::InboundTaintOp<'_>,
+    ) -> StoreResult<Option<String>> {
+        use crate::federation::inbound_taint::{InboundTaintOp, is_lineage_relation};
+        match op {
+            InboundTaintOp::FindContaminatedAncestor {
+                memory_id,
+                extra_parents,
+            } => {
+                self.find_contaminated_ancestor_pg(memory_id, extra_parents)
+                    .await
+            }
+            InboundTaintOp::StampContaminated {
+                memory_id,
+                contaminated_from,
+            } => {
+                if self
+                    .stamp_inbound_contaminated_pg(memory_id, contaminated_from)
+                    .await?
+                {
+                    Ok(Some(memory_id.to_string()))
+                } else {
+                    Ok(None)
+                }
+            }
+            InboundTaintOp::PropagateLink {
+                source_id,
+                target_id,
+                relation,
+            } => {
+                if !is_lineage_relation(relation) || !self.is_contaminated_pg(target_id).await? {
+                    return Ok(None);
+                }
+                if self
+                    .stamp_inbound_contaminated_pg(source_id, target_id)
+                    .await?
+                {
+                    Ok(Some(source_id.to_string()))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
 }

@@ -659,10 +659,54 @@ pub(crate) fn apply_sync_cycle_window(
             );
             continue;
         }
+        // #10646 G-04 — route-IN quarantine parity on sync-daemon pull.
+        crate::handlers::federation_receive::maybe_quarantine_unattributed(
+            &mut to_insert,
+            crate::federation::receive_auth::quarantine_unattributed_enabled(),
+        );
+        // #10646 G-05 — pre-apply inbound ancestor taint guard (sync-daemon pull).
+        let inline_parents =
+            crate::federation::inbound_taint::collect_inline_parent_ids(&to_insert, &[]);
+        let inbound_taint_root =
+            match crate::federation::inbound_taint::find_contaminated_ancestor_sqlite(
+                conn,
+                &to_insert.id,
+                &inline_parents,
+            ) {
+                Ok(root) => root,
+                Err(e) => {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        memory_id = %to_insert.id,
+                        error = %e,
+                        "sync-daemon pull: ancestor taint check failed"
+                    );
+                    None
+                }
+            };
+        if let Some(root) = inbound_taint_root.as_deref() {
+            crate::federation::inbound_taint::mark_memory_contaminated(&mut to_insert, root);
+        }
         // #2714 (CB-10) / #10407 — permanent apply refusals settle and advance
         // the cursor; transient apply errors hold the cursor below the row.
         match crate::db::insert_if_newer(conn, &to_insert) {
-            Ok(_) => tracker.applied(&mem.updated_at, &mem.id),
+            Ok(actual_id) => {
+                if let Some(root) = inbound_taint_root.as_deref()
+                    && let Err(e) =
+                        crate::federation::inbound_taint::stamp_inbound_contaminated_sqlite(
+                            conn, &actual_id, root,
+                        )
+                {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        memory_id = %actual_id,
+                        contaminated_from = %root,
+                        error = %e,
+                        "sync-daemon pull: post-apply ancestor taint stamp failed"
+                    );
+                }
+                tracker.applied(&mem.updated_at, &mem.id);
+            }
             Err(e) => record_apply_failure(
                 tracker,
                 "sync-daemon",

@@ -1261,6 +1261,25 @@ pub(crate) fn attest_inbound_pull_memory(
     mem: &mut Memory,
     resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
 ) -> bool {
+    attest_inbound_pull_memory_with_policy(
+        mem,
+        resolved_pubkeys,
+        crate::federation::receive_auth::require_write_sig_enabled(),
+    )
+}
+
+/// #10646 G-04 — policy-explicit twin of [`attest_inbound_pull_memory`]:
+/// under `require_write_sig = true` (default v1.0.0 posture), an author-less
+/// pulled row fails closed (`false`) after Wave-2 B4 secret redaction; under
+/// `require_write_sig = false` (staged rollout), it downgrades any
+/// self-asserted `agent_attested` to `claimed` and returns `true` so the
+/// caller can apply [`maybe_quarantine_unattributed`].
+#[must_use]
+pub(crate) fn attest_inbound_pull_memory_with_policy(
+    mem: &mut Memory,
+    resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
+    require_write_sig: bool,
+) -> bool {
     // Capture the claimed author BEFORE redaction so a credential-shaped
     // `agent_id` (pathological) still attests against the presented claim;
     // the screen may rewrite the stored leaf. Wave-2 B4: do NOT return
@@ -1274,9 +1293,19 @@ pub(crate) fn attest_inbound_pull_memory(
     // the persisted bytes (see fn docs). Also runs for author-less rows.
     crate::federation::receive_auth::redact_inbound_before_attestation(mem);
     let Some(author) = author else {
-        // No claimed author → no owner claim to verify a signature against.
-        // Still apply (pull has no attested relayer) but never land a
-        // peer-asserted `agent_attested` (ERRORS-09: illegal state).
+        // #10646 G-04 — fail-closed on author-less pulled rows when per-write
+        // signatures are required (closes the pull catch-up author-less bypass).
+        if require_write_sig {
+            tracing::warn!(
+                target: ATTESTATION_TRACE_TARGET,
+                memory_id = %mem.id,
+                "federation pull: author-less inbound memory refused under \
+                 AI_MEMORY_FED_REQUIRE_WRITE_SIG=1 (#10646 G-04); skipping row"
+            );
+            return false;
+        }
+        // Staged rollout (require_write_sig=false): never land a peer-asserted
+        // `agent_attested` (ERRORS-09: illegal state).
         if row_is_agent_attested(mem) {
             if let Some(obj) = mem.metadata.as_object_mut() {
                 obj.insert(
@@ -1303,7 +1332,7 @@ pub(crate) fn attest_inbound_pull_memory(
         &author,
         None,
         resolved_pubkeys,
-        crate::federation::receive_auth::require_write_sig_enabled(),
+        require_write_sig,
     ) {
         Ok(()) => true,
         Err(e) => {
@@ -1396,7 +1425,7 @@ pub(crate) fn normalise_inbound_node_local_overlay_or_warn(mem: &mut Memory) {
 /// unless set) this is a byte-identical no-op (the pre-#1948 accept-visible
 /// posture). Honest caveat:
 /// a quarantined row does not relay onward (black-hole until dequarantine).
-pub(super) fn maybe_quarantine_unattributed(to_insert: &mut Memory, quarantine_enabled: bool) {
+pub(crate) fn maybe_quarantine_unattributed(to_insert: &mut Memory, quarantine_enabled: bool) {
     if !quarantine_enabled {
         return;
     }
@@ -3127,6 +3156,46 @@ async fn sync_push_write(
             &mut to_insert,
             crate::federation::receive_auth::quarantine_unattributed_enabled(),
         );
+        // #10646 G-05 — pre-apply inbound ancestor taint guard: if any
+        // provenance ancestor (inline derived_from / citations, same-batch
+        // links, or existing local memory_links) is locally contaminated,
+        // stamp the inbound row contaminated so it cannot re-infect a rewound
+        // node.
+        let batch_link_triples: Vec<(&str, &str, &str)> = body
+            .links
+            .iter()
+            .map(|l| {
+                (
+                    l.source_id.as_str(),
+                    l.target_id.as_str(),
+                    l.relation.as_str(),
+                )
+            })
+            .collect();
+        let inline_parents = crate::federation::inbound_taint::collect_inline_parent_ids(
+            &to_insert,
+            &batch_link_triples,
+        );
+        let inbound_taint_root =
+            match crate::federation::inbound_taint::find_contaminated_ancestor_sqlite(
+                &lock.0,
+                &to_insert.id,
+                &inline_parents,
+            ) {
+                Ok(root) => root,
+                Err(e) => {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        memory_id = %to_insert.id,
+                        error = %e,
+                        "sync_push (sqlite): ancestor taint check failed"
+                    );
+                    None
+                }
+            };
+        if let Some(root) = inbound_taint_root.as_deref() {
+            crate::federation::inbound_taint::mark_memory_contaminated(&mut to_insert, root);
+        }
         let bytes_estimate = i64::try_from(
             to_insert.title.len() + to_insert.content.len() + to_insert.metadata.to_string().len(),
         )
@@ -3256,6 +3325,23 @@ async fn sync_push_write(
             }
             Ok(crate::storage::InboundMergeOutcome::Applied(actual_id)) => {
                 applied += 1;
+                // #10646 G-05 — ensure an existing local `open` row merged
+                // against a tainted inbound descendant is also stamped
+                // contaminated (ON CONFLICT keeps old lifecycle for wire taint).
+                if let Some(root) = inbound_taint_root.as_deref()
+                    && let Err(e) =
+                        crate::federation::inbound_taint::stamp_inbound_contaminated_sqlite(
+                            &lock.0, &actual_id, root,
+                        )
+                {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        memory_id = %actual_id,
+                        contaminated_from = %root,
+                        error = %e,
+                        "sync_push (sqlite): post-apply ancestor taint stamp failed"
+                    );
+                }
                 // v1.0.0 R19/A3 (#1948) — route-OUT dequarantine-on-attest.
                 // Boids item 3 R2.2 (#3905 closed): `merge_inbound`'s same-id
                 // branch now reads via `db::get_any`, so a quarantined /
@@ -3890,7 +3976,25 @@ async fn sync_push_write(
                 by_id_verdict(crate::federation::receive_auth::LANE_LINKS, id, stored)
             },
         ) {
-            Ok(()) => links_applied += 1,
+            Ok(()) => {
+                links_applied += 1;
+                if let Err(e) =
+                    crate::federation::inbound_taint::propagate_inbound_link_taint_sqlite(
+                        &lock.0,
+                        &link.source_id,
+                        &link.target_id,
+                        link.relation.as_str(),
+                    )
+                {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        source_id = %link.source_id,
+                        target_id = %link.target_id,
+                        error = %e,
+                        "sync_push (sqlite): post-link ancestor taint propagation failed"
+                    );
+                }
+            }
             Err(e) => {
                 tracing::warn!(
                     "sync_push: create_link_inbound failed ({} -> {} / {}): {e}",
@@ -5602,9 +5706,10 @@ mod tests {
         );
     }
 
-    /// A pulled row with NO claimed author (`metadata.agent_id` absent) has no
-    /// owner claim to attest against — applied (no env / key needed). Wave-2 B4
-    /// still receive-redacts; a clean author-less row is byte-identical.
+    /// #10646 G-04 — an author-less pulled row (`metadata.agent_id` absent) is
+    /// refused fail-closed under `require_write_sig = true` (default v1.0.0
+    /// posture), and accepted only under `require_write_sig = false` (staged
+    /// rollout, where the caller then applies `maybe_quarantine_unattributed`).
     #[test]
     fn pull_attestation_no_author_applies_unchanged_2715() {
         let mut mem = Memory {
@@ -5617,14 +5722,18 @@ mod tests {
             ..Memory::default()
         };
         assert!(
-            attest_inbound_pull_memory(&mut mem, None),
-            "an author-less pulled row carries no claim to verify; applied"
+            !attest_inbound_pull_memory_with_policy(&mut mem, None, true),
+            "#10646 G-04: author-less pulled row must be refused when require_write_sig=true"
+        );
+        assert!(
+            attest_inbound_pull_memory_with_policy(&mut mem, None, false),
+            "staged rollout (require_write_sig=false) accepts author-less row for quarantine gate"
         );
     }
 
-    /// Wave-2 B4 — omitting `agent_id` cannot self-assert `agent_attested`.
-    /// The pull model still applies the row (no owner claim to verify) but
-    /// the illegal level is claimed-floor so LWW attest_rank cannot inflate.
+    /// Wave-2 B4 + #10646 G-04 — omitting `agent_id` cannot self-assert
+    /// `agent_attested`: refused under `require_write_sig = true`, and
+    /// downgraded to `claimed` under `require_write_sig = false`.
     #[test]
     fn pull_attestation_no_author_strips_self_asserted_agent_attested_b4() {
         let mut mem = Memory {
@@ -5637,8 +5746,12 @@ mod tests {
             ..Memory::default()
         };
         assert!(
-            attest_inbound_pull_memory(&mut mem, None),
-            "author-less row is still applied"
+            !attest_inbound_pull_memory_with_policy(&mut mem, None, true),
+            "#10646 G-04: author-less row refused under strict write-sig"
+        );
+        assert!(
+            attest_inbound_pull_memory_with_policy(&mut mem, None, false),
+            "staged rollout applies author-less row"
         );
         assert_eq!(
             mem.metadata["attest_level"], "claimed",
@@ -5677,8 +5790,8 @@ mod tests {
             ..Memory::default()
         };
         assert!(
-            attest_inbound_pull_memory(&mut mem, None),
-            "author-less credential row is still applied (redact, never refuse)"
+            attest_inbound_pull_memory_with_policy(&mut mem, None, false),
+            "staged rollout author-less credential row is redacted before apply"
         );
         assert_eq!(
             mem.metadata

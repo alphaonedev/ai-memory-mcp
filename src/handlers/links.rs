@@ -914,6 +914,17 @@ pub async fn create_link(
                 details,
             );
         }
+        // #10646 (G-09a) / #3324 — parity with MCP `memory_link` and PG HTTP
+        // `link_signed`: auto-stamp descendants `contaminated` when a
+        // reflection supersedes another reflection, bounded by caller
+        // authority (f1-review F1). Best-effort after the link has committed.
+        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
+            &lock.0,
+            &source_id,
+            &target_id,
+            &relation,
+            crate::storage::StampAuthority::Caller(&caller),
+        );
     }
     // #9996 — both endpoint namespaces, read under the lock, admit the
     // link against each peer's outbound scope.
