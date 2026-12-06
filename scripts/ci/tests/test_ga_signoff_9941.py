@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -632,6 +633,332 @@ class TestGaSignoffGate9941(unittest.TestCase):
         report_text = report_wf.read_text(encoding="utf-8")
         self.assertIn("scripts/ci/check_ga_signoff.py", report_text)
         self.assertIn("--report", report_text)
+
+    def test_product_publishers_support_two_commit_signoff_dance(self) -> None:
+        """Every product release workflow must verify a signed tag (Commit A) against
+        the release branch's docs/certification/ tree (Commit B), never `--sha github.sha`
+        which is a cryptographic hash preimage cycle.
+        """
+        wf_dir = REPO_ROOT / ".github" / "workflows"
+        for wf_name in sorted(EXPECTED_PRODUCT_RELEASE_WORKFLOWS):
+            with self.subTest(workflow=wf_name):
+                wf_path = wf_dir / wf_name
+                data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+                jobs: dict = data.get("jobs", {})
+                gate_jobs = []
+                for jname, jcfg in jobs.items():
+                    for step in jcfg.get("steps", []):
+                        run_cmd = step.get("run", "") if isinstance(step, dict) else ""
+                        if (
+                            "scripts/ci/check_ga_signoff.py" in run_cmd
+                            and "--enforce" in run_cmd
+                        ):
+                            gate_jobs.append((jname, jcfg, step))
+                self.assertEqual(len(gate_jobs), 1, f"{wf_name}: expected one #9941 gate job")
+                gate_name, gate_cfg, enforce_step = gate_jobs[0]
+
+                # 1. Never pass github.sha directly to check_ga_signoff.py --enforce
+                # (a commit cannot contain docs/certification/signoff-<own-sha>.json).
+                step_env = enforce_step.get("env") or {}
+                enforce_run = enforce_step.get("run", "")
+                self.assertNotIn(
+                    "github.sha",
+                    str(step_env.get("SHA", "")),
+                    f"{wf_name}/{gate_name}: SHA must be the verified tagged Commit A, never github.sha",
+                )
+                self.assertNotIn(
+                    "github.sha",
+                    enforce_run,
+                    f"{wf_name}/{gate_name}: enforce step must not pass github.sha directly",
+                )
+
+                # 2. Gate job must verify the tag with verify-tag.sh + is-ancestor
+                # and export `sha` for downstream publish checkouts.
+                gate_runs = "\n".join(
+                    s.get("run", "") for s in gate_cfg.get("steps", []) if isinstance(s, dict)
+                )
+                self.assertIn(
+                    "scripts/release/verify-tag.sh",
+                    gate_runs,
+                    f"{wf_name}/{gate_name}: must verify annotated SSH-signed tag via verify-tag.sh",
+                )
+                self.assertIn(
+                    "scripts/qc-allowlists/release-tag-signers.txt",
+                    gate_runs,
+                    f"{wf_name}/{gate_name}: must pin release-tag-signers.txt",
+                )
+                self.assertIn(
+                    "git merge-base --is-ancestor",
+                    gate_runs,
+                    f"{wf_name}/{gate_name}: must assert tagged Commit A is an ancestor of release branch tip Commit B",
+                )
+                outputs = gate_cfg.get("outputs") or {}
+                self.assertIn(
+                    "sha",
+                    outputs,
+                    f"{wf_name}/{gate_name}: must export verified Commit A `sha` output",
+                )
+
+                # 3. Downstream publish jobs must check out the verified Commit A sha,
+                # never bare HEAD / tag name.
+                expected_ref = f"${{{{ needs.{gate_name}.outputs.sha }}}}"
+                for jname, jcfg in jobs.items():
+                    if jname in {gate_name, "qualify"}:
+                        continue
+                    for step in jcfg.get("steps", []):
+                        if not isinstance(step, dict):
+                            continue
+                        uses = str(step.get("uses", ""))
+                        if not uses.startswith("actions/checkout@"):
+                            continue
+                        with_cfg = step.get("with") or {}
+                        if "repository" in with_cfg:
+                            continue  # external repo (e.g., homebrew-tap)
+                        self.assertEqual(
+                            with_cfg.get("ref"),
+                            expected_ref,
+                            f"{wf_name}/{jname}: checkout must pin verified Commit A ref {expected_ref}",
+                        )
+
+    def test_two_commit_dance_behavioral_e2e(self) -> None:
+        """Behavioral proof: Commit A (tagged v1.0.0) + Commit B (child carrying
+        docs/certification/signoff-<CommitA>.json{.sig}) passes verify-tag.sh +
+        is-ancestor + check_ga_signoff.py --enforce, while unsigned or off-branch tags fail.
+        """
+        repo_dir = self.root / "two_commit_repo"
+        repo_dir.mkdir()
+        git_env = {
+            "GIT_AUTHOR_NAME": "Release Test",
+            "GIT_AUTHOR_EMAIL": PRINCIPAL,
+            "GIT_COMMITTER_NAME": "Release Test",
+            "GIT_COMMITTER_EMAIL": PRINCIPAL,
+            "HOME": str(self.root),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+
+        def git(*args: str) -> str:
+            proc = subprocess.run(
+                ["git", "-C", str(repo_dir), *args],
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        git("init", "-b", "release/v1.0.0")
+        (repo_dir / "README.md").write_text("v1.0.0\n", encoding="utf-8")
+        git("add", "README.md")
+        git("commit", "-m", "commit A: code")
+        commit_a = git("rev-parse", "HEAD")
+
+        # Annotated SSH-signed tag v1.0.0 -> Commit A
+        git(
+            "-c", "gpg.format=ssh",
+            "-c", f"user.signingkey={self.key_path}",
+            "tag", "-s", "v1.0.0", "-m", "Release v1.0.0", commit_a,
+        )
+
+        # Commit B on release/v1.0.0 adds signoff-<CommitA>.json + .sig + allowed_signers
+        cert_dir = repo_dir / "docs" / "certification"
+        cert_dir.mkdir(parents=True)
+        signers_file = cert_dir / "allowed_signers"
+        signers_file.write_text(
+            f'{PRINCIPAL} namespaces="{gate.NAMESPACE}" {self.pub_key}\n',
+            encoding="utf-8",
+        )
+        tag_signers = repo_dir / "release-tag-signers.txt"
+        tag_signers.write_text(f"{PRINCIPAL} {self.pub_key}\n", encoding="utf-8")
+
+        rec = cert_dir / f"signoff-{commit_a}.json"
+        rec.write_text(
+            json.dumps(make_valid_payload(sha=commit_a, principal=PRINCIPAL), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        _sign_file(self.key_path, rec)
+        git("add", "docs/certification", "release-tag-signers.txt")
+        git("commit", "-m", "commit B: GA sign-off for Commit A")
+        commit_b = git("rev-parse", "HEAD")
+
+        # 1. verify-tag.sh verifies v1.0.0 -> Commit A
+        verify_script = REPO_ROOT / "scripts" / "release" / "verify-tag.sh"
+        vproc = subprocess.run(
+            [
+                "bash", str(verify_script),
+                "--repo", str(repo_dir),
+                "--tag", "v1.0.0",
+                "--signers", str(tag_signers),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(vproc.returncode, 0, vproc.stderr)
+        self.assertIn(f"sha={commit_a}", vproc.stdout)
+
+        # 2. Commit A is an ancestor of Commit B
+        anc = subprocess.run(
+            ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", commit_a, commit_b],
+            check=False,
+        )
+        self.assertEqual(anc.returncode, 0)
+
+        # 3. check_ga_signoff.py --enforce --sha CommitA against Commit B's tree PASSES
+        res_a = gate.verify_ga_signoff(commit_a, cert_dir, signers_file)
+        self.assertTrue(res_a.ok, res_a)
+        self.assertEqual(res_a.signature_state, "VERIFIED")
+
+        # 4. Negative proof: checking Commit B against its own SHA fails MISSING_RECORD
+        res_b = gate.verify_ga_signoff(commit_b, cert_dir, signers_file)
+        self.assertFalse(res_b.ok)
+        self.assertEqual(res_b.reason, gate.REASON_MISSING_RECORD)
+
+        # 5. Negative proof: off-branch tagged commit fails is-ancestor
+        git("checkout", "--orphan", "rogue")
+        (repo_dir / "rogue.txt").write_text("x\n", encoding="utf-8")
+        git("add", "rogue.txt")
+        git("commit", "-m", "rogue commit")
+        rogue_sha = git("rev-parse", "HEAD")
+        anc_rogue = subprocess.run(
+            ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", rogue_sha, commit_b],
+            check=False,
+        )
+        self.assertNotEqual(anc_rogue.returncode, 0)
+
+    def test_publish_sdks_resolve_step_table(self) -> None:
+        """Extract and execute publish-sdks.yml's `resolve` step verbatim across
+        valid and hostile event/ref/tag inputs (fail-closed truth table).
+        """
+        wf = yaml.safe_load(
+            (REPO_ROOT / ".github" / "workflows" / "publish-sdks.yml").read_text(encoding="utf-8")
+        )
+        resolve_step = next(
+            s
+            for s in wf["jobs"]["ga-signoff-gate"]["steps"]
+            if isinstance(s, dict) and s.get("id") == "resolve"
+        )
+        script = resolve_step["run"]
+        cases = [
+            # (label, env, expect_ok, expect_tag, expect_trusted_ref)
+            (
+                "dispatch_release_branch_valid",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_REF": "refs/heads/release/v1.0.0",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "v1.0.0",
+                    "REF_NAME": "release/v1.0.0",
+                },
+                True,
+                "v1.0.0",
+                SAMPLE_SHA,
+            ),
+            (
+                "dispatch_non_release_branch_refused",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_REF": "refs/heads/main",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "v1.0.0",
+                    "REF_NAME": "main",
+                },
+                False,
+                None,
+                None,
+            ),
+            (
+                "dispatch_bad_tag_refused",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_REF": "refs/heads/release/v1.0.0",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "v1.0.0;id",
+                    "REF_NAME": "release/v1.0.0",
+                },
+                False,
+                None,
+                None,
+            ),
+            (
+                "push_stable_tag_resolves_release_branch",
+                {
+                    "EVENT_NAME": "push",
+                    "DISPATCH_REF": "refs/tags/v1.0.0",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "",
+                    "REF_NAME": "v1.0.0",
+                },
+                True,
+                "v1.0.0",
+                "refs/heads/release/v1.0.0",
+            ),
+            (
+                "push_prerelease_tag_strips_suffix_for_release_branch",
+                {
+                    "EVENT_NAME": "push",
+                    "DISPATCH_REF": "refs/tags/v1.0.0-rc.1",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "",
+                    "REF_NAME": "v1.0.0-rc.1",
+                },
+                True,
+                "v1.0.0-rc.1",
+                "refs/heads/release/v1.0.0",
+            ),
+            (
+                "push_bad_tag_refused",
+                {
+                    "EVENT_NAME": "push",
+                    "DISPATCH_REF": "refs/tags/not-semver",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "",
+                    "REF_NAME": "not-semver",
+                },
+                False,
+                None,
+                None,
+            ),
+            (
+                "unsupported_event_refused",
+                {
+                    "EVENT_NAME": "pull_request",
+                    "DISPATCH_REF": "refs/pull/1/merge",
+                    "DISPATCH_SHA": SAMPLE_SHA,
+                    "INPUT_TAG": "v1.0.0",
+                    "REF_NAME": "v1.0.0",
+                },
+                False,
+                None,
+                None,
+            ),
+        ]
+        for label, extra_env, expect_ok, expect_tag, expect_ref in cases:
+            with self.subTest(case=label):
+                out_file = self.root / f"gh_out_{label}.txt"
+                out_file.write_text("", encoding="utf-8")
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "GITHUB_OUTPUT": str(out_file),
+                    **extra_env,
+                }
+                proc = subprocess.run(
+                    ["bash", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if expect_ok:
+                    self.assertEqual(proc.returncode, 0, f"{label}: {proc.stderr}")
+                    kv = dict(
+                        line.split("=", 1)
+                        for line in out_file.read_text(encoding="utf-8").splitlines()
+                        if "=" in line
+                    )
+                    self.assertEqual(kv.get("tag"), expect_tag)
+                    self.assertEqual(kv.get("trusted_ref"), expect_ref)
+                else:
+                    self.assertNotEqual(proc.returncode, 0, f"{label} unexpectedly passed")
 
 
 if __name__ == "__main__":
