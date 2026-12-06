@@ -70,6 +70,25 @@ pub struct StopArgs {
     /// Emit machine-readable JSON instead of the human-readable line.
     #[arg(long)]
     pub json: bool,
+
+    /// #10646 (`G-02`) — also freeze caller reads (`get`/`list`/`search`/
+    /// `recall`) while stopped (default `false` preserves #1955 read-liveness).
+    #[arg(long)]
+    pub freeze_reads: bool,
+
+    /// #10646 (`G-02`) — broadcast a signed `FleetRecordStop` to configured
+    /// federation peers (best-effort via `AI_MEMORY_QUORUM_PEERS` /
+    /// `--quorum-peers` or `--fleet-peers`).
+    #[arg(long)]
+    pub fleet: bool,
+
+    /// Optional comma-separated peer base URLs for `--fleet` broadcast.
+    #[arg(long, value_name = "URLS")]
+    pub fleet_peers: Option<String>,
+
+    /// Optional operator reason recorded in the fleet record-stop payload.
+    #[arg(long, value_name = "TEXT")]
+    pub reason: Option<String>,
 }
 
 #[cfg(feature = "sal")]
@@ -91,7 +110,7 @@ pub async fn cmd_stop(
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     use crate::store::CallerContext;
-    use crate::store::record_stop::SCOPE_RECORD_PLANE;
+    use crate::store::record_stop::{SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE};
 
     let store =
         crate::daemon_runtime::build_curator_store(stop_store_url(args), db_path, app_config)
@@ -113,6 +132,7 @@ pub async fn cmd_stop(
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "stopped": st.stopped,
+                    (crate::storage::record_stop::FREEZE_READS_FIELD): st.freeze_reads,
                     "issued_by": st.issued_by,
                     "scope": st.scope,
                 }))?
@@ -120,8 +140,8 @@ pub async fn cmd_stop(
         } else if st.stopped {
             writeln!(
                 out.stdout,
-                "record plane STOPPED (issued_by={}, scope={})",
-                st.issued_by, st.scope
+                "record plane STOPPED (issued_by={}, scope={}, freeze_reads={})",
+                st.issued_by, st.scope, st.freeze_reads
             )?;
         } else {
             writeln!(out.stdout, "record plane RUNNING (scope={})", st.scope)?;
@@ -130,9 +150,81 @@ pub async fn cmd_stop(
     }
 
     let engage = !args.resume;
-    let changed = store
-        .record_stop(&ctx, engage, &issued_by, SCOPE_RECORD_PLANE)
-        .await?;
+    let freeze_reads = engage && args.freeze_reads;
+    let scope = if freeze_reads {
+        SCOPE_RECORD_AND_READ_PLANE
+    } else {
+        SCOPE_RECORD_PLANE
+    };
+    let changed = store.record_stop(&ctx, engage, &issued_by, scope).await?;
+
+    let mut fleet_report = serde_json::Value::Null;
+    if args.fleet {
+        let peers: Vec<String> = args
+            .fleet_peers
+            .clone()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        if !peers.is_empty() {
+            let origin_node_id =
+                crate::federation::identity::resolver::resolve_federation_identity(None);
+            let signing_key =
+                crate::federation::rewind_intent::load_local_signing_key(&origin_node_id);
+            if let Some(sk) = signing_key {
+                let stop_action = if engage {
+                    crate::federation::rewind_intent::FleetRecordStopAction::Engage
+                } else {
+                    crate::federation::rewind_intent::FleetRecordStopAction::Lift
+                };
+                let signed = crate::federation::rewind_intent::SignedFleetRecordStop::sign(
+                    &sk,
+                    origin_node_id.clone(),
+                    stop_action,
+                    freeze_reads,
+                    args.reason
+                        .clone()
+                        .unwrap_or_else(|| "cli record-stop --fleet".to_string()),
+                    origin_node_id.clone(),
+                );
+                if let Ok(Some(mut cfg)) = crate::federation::FederationConfig::build(
+                    1,
+                    &peers,
+                    std::time::Duration::from_secs(5),
+                    None,
+                    None,
+                    None,
+                    origin_node_id.clone(),
+                    app_config.api_key.clone(),
+                ) {
+                    cfg.signing_key = Some(std::sync::Arc::new(sk));
+                    match crate::federation::rewind_intent::broadcast_fleet_record_stop_quorum(
+                        &cfg, &signed,
+                    )
+                    .await
+                    {
+                        Ok(tracker) => {
+                            let acks = tracker.finalise(std::time::Instant::now()).unwrap_or(1);
+                            fleet_report = json!({
+                                "stop_id": signed.stop_id,
+                                "quorum_acks": acks,
+                                "peers_total": cfg.peers.len(),
+                            });
+                        }
+                        Err(e) => {
+                            fleet_report = json!({
+                                "stop_id": signed.stop_id,
+                                "error": e.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let action = if engage { "stopped" } else { "resumed" };
     if args.json {
@@ -143,13 +235,15 @@ pub async fn cmd_stop(
                 "action": action,
                 "changed": changed,
                 "issued_by": issued_by,
-                "scope": SCOPE_RECORD_PLANE,
+                "scope": scope,
+                (crate::storage::record_stop::FREEZE_READS_FIELD): freeze_reads,
+                "fleet": fleet_report,
             }))?
         )?;
     } else if changed {
         writeln!(
             out.stdout,
-            "record plane {action} by {issued_by} (scope={SCOPE_RECORD_PLANE}); \
+            "record plane {action} by {issued_by} (scope={scope}, freeze_reads={freeze_reads}); \
              signed attestation appended to the audit chain"
         )?;
     } else {

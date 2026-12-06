@@ -80,6 +80,11 @@ pub async fn list_memories(
         return resp;
     }
 
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
+
     // Keep the request's namespace across the direct-SQLite closure move.
     let requested_namespace = p.namespace.clone();
 
@@ -334,6 +339,11 @@ pub async fn search_memories(
         &resolved_caller,
         "search_memories",
     ) {
+        return resp;
+    }
+
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
         return resp;
     }
 

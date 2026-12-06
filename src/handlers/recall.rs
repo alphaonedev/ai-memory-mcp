@@ -219,6 +219,10 @@ pub async fn recall_memories_get(
     ) {
         return resp;
     }
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
     // v0.7.x #1155 — Accept-Provenance header gates Gap 7 derived
     // decoration on the HTTP recall envelope. Default HTTP shape is
     // bare (v0.6.x backwards compat); the header opts callers into
@@ -308,6 +312,10 @@ pub async fn recall_memories_post(
         &caller_principal,
         "recall_memories_post",
     ) {
+        return resp;
+    }
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
         return resp;
     }
     // v0.7.x #1155 — same Accept-Provenance gating as the GET path.

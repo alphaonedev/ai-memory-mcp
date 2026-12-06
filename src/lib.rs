@@ -469,7 +469,10 @@ pub const META_KEY_FAMILY: &str = "family";
 // `POST /api/v1/admin/quarantine/{id}/release-subtree`
 // (`handlers::release_quarantined_subtree`), atomic subtree decontamination;
 // one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 107;
+// 2026-12-06 (#10646 G-02) - bumped 107 -> 108:
+// `GET/POST /api/v1/admin/record-stop` (`handlers::record_stop_http`),
+// admin-gated HTTP record-stop (+ read-freeze + fleet); one new PATH.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 108;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -515,7 +518,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // `/.well-known/agent-card.json` (Agent2Agent standard binding).
 // 2026-12-03 (#10410) - bumped 91 -> 92: `/api/v1/links/raise-attest`.
 // 2026-12-06 (#10646 G-13b) - bumped 92 -> 93: `/api/v1/admin/quarantine/{id}/release-subtree`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 93;
+// 2026-12-06 (#10646 G-02) - bumped 93 -> 94: `/api/v1/admin/record-stop`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 94;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -1706,6 +1710,12 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::MEMORY_SWARM_REWIND,
             post(handlers::swarm_rewind_http::handle_swarm_rewind_http),
+        )
+        // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
+        .route(
+            handlers::routes::ADMIN_RECORD_STOP,
+            post(handlers::record_stop_http::handle_record_stop_http)
+                .get(handlers::record_stop_http::handle_record_stop_status_http),
         )
         .route(
             handlers::routes::MEMORY_VERIFY,

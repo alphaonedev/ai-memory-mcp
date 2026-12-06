@@ -1063,6 +1063,12 @@ pub const LANE_ACTION_TRANSITIONS: &str = "action_transitions";
 /// Gate 1 / #2650 — `/sync/push` `checkpoints[]` (crypto + namespace).
 pub const LANE_CHECKPOINTS: &str = "checkpoints";
 
+/// #10646 (`G-02` Wave 2A) — `/sync/push` `rewind_intents[]` (Ed25519-signed fleet control).
+pub const LANE_REWIND_INTENTS: &str = "rewind_intents";
+
+/// #10646 (`G-02` Wave 2A) — `/sync/push` `fleet_record_stops[]` (Ed25519-signed fleet control).
+pub const LANE_FLEET_RECORD_STOPS: &str = "fleet_record_stops";
+
 /// Gate 1 — `/sync/push` `archives[]`.
 pub const LANE_ARCHIVES: &str = "archives";
 

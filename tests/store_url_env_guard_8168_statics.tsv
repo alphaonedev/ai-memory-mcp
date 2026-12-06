@@ -124,6 +124,7 @@ src/federation/push_dlq_cap.rs	CAP_REFUSALS	lock: shared state behind a lock; gu
 src/federation/receive.rs	CATCHUP_VALIDATION_REFUSED	atomic: atomic value; single atomic operations, not a lock over the environment
 src/federation/receive_auth.rs	SIGNAL_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
 src/federation/receive_auth.rs	WRITE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
+src/federation/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a lock; guards bounded fleet control replay dedup and /sync/since catch-up ring, not the process environment
 src/federation/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
 src/federation/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/governance/audit.rs	BACKGROUND_WRITER	atomic: atomic value; single atomic operations, not a lock over the environment (#4319 — whether forensic rows go through the background writer (#1472).)
@@ -385,6 +386,7 @@ tests/batman_atomise_wiring_2983.rs	LOCK	lock: test-binary lock; a tests/ binary
 tests/batman_atomise_wiring_2983.rs	ONCE	once: value computed once; no lock is held after init (#1751 — the v0.9 store-path attestation default would reject these unsigned fixtures;)
 tests/bias_displacement_invariants_2_6.rs	M	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide lock so the env-mutating Invariant-4 test doesn't race the determinism / confidence / chain ...)
 tests/bind_chain_depth_4492.rs	SERIAL	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The cells share process-global test state;)
+tests/boid_w2a_fleet_rewind_stop_10646.rs	TEST_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises federation env mutations across tests in this binary)
 tests/bulk_consolidate_quota_1788.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/bulk_create_conflict_2874.rs	ONCE	once: value computed once; no lock is held after init (#1985 — pin this binary to the explicit permissive agent-attestation opt-out;)
 tests/bulk_on_conflict_2725.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this binary to the explicit permissive agent-attestation opt-out;)

@@ -84,6 +84,22 @@ use crate::signed_events::{self, SignedEvent, event_types, payload_hash};
 /// still commits to it via [`attestation_payload`].
 pub const SCOPE_RECORD_PLANE: &str = "record-plane";
 
+/// #10646 (`G-02` Wave 2A) — extended stop scope that freezes BOTH the
+/// mutating record plane AND the caller read plane (`get`/`list`/`search`/
+/// `recall`), while keeping admin/operator rewind & record-stop control
+/// routes accessible.
+pub const SCOPE_RECORD_AND_READ_PLANE: &str = "record-and-read-plane";
+
+/// Wire JSON field name for the optional read-freeze flag (#10646 `G-02`).
+pub const FREEZE_READS_FIELD: &str = "freeze_reads";
+
+/// Returns `true` when `scope` requests read-plane freeze in addition to
+/// the write-plane stop.
+#[must_use]
+pub fn scope_freezes_reads(scope: &str) -> bool {
+    scope == SCOPE_RECORD_AND_READ_PLANE
+}
+
 /// The `action` field committed inside a `substrate.record_stop`
 /// attestation payload.
 const ACTION_STOP: &str = "record_stop";
@@ -108,6 +124,7 @@ pub struct RecordStopFlag(Arc<RecordStopInner>);
 #[derive(Debug, Default)]
 struct RecordStopInner {
     stopped: AtomicBool,
+    reads_frozen: AtomicBool,
     meta: Mutex<StopMeta>,
 }
 
@@ -117,9 +134,13 @@ struct RecordStopInner {
 pub struct RecordStopStatus {
     /// `true` when the record plane is stopped (mutations refuse).
     pub stopped: bool,
+    /// `true` when caller reads (`get`/`list`/`search`/`recall`) are also
+    /// frozen (#10646 `G-02`). Always `false` when `stopped` is `false`.
+    pub freeze_reads: bool,
     /// The principal that engaged the current stop (empty when running).
     pub issued_by: String,
-    /// The governed scope ([`SCOPE_RECORD_PLANE`]).
+    /// The governed scope ([`SCOPE_RECORD_PLANE`] or
+    /// [`SCOPE_RECORD_AND_READ_PLANE`]).
     pub scope: String,
 }
 
@@ -130,21 +151,39 @@ impl RecordStopFlag {
         self.0.stopped.load(Ordering::Acquire)
     }
 
+    /// `true` when caller reads are currently frozen (#10646 `G-02`).
+    #[must_use]
+    pub fn is_reads_frozen(&self) -> bool {
+        self.0.reads_frozen.load(Ordering::Acquire)
+    }
+
     /// Flip the cache to STOPPED and record who/scope for the refusal
     /// message. Does NOT persist — the caller emits the signed
-    /// attestation.
+    /// attestation. Sets `reads_frozen` when `scope` is
+    /// [`SCOPE_RECORD_AND_READ_PLANE`].
     pub fn engage(&self, issued_by: &str, scope: &str) {
+        self.engage_with_freeze(issued_by, scope, scope_freezes_reads(scope));
+    }
+
+    /// Flip the cache to STOPPED with an explicit `freeze_reads` flag.
+    pub fn engage_with_freeze(&self, issued_by: &str, scope: &str, freeze_reads: bool) {
         {
             let mut meta = self.lock_meta();
             meta.issued_by = issued_by.to_string();
-            meta.scope = scope.to_string();
+            meta.scope = if freeze_reads && scope == SCOPE_RECORD_PLANE {
+                SCOPE_RECORD_AND_READ_PLANE.to_string()
+            } else {
+                scope.to_string()
+            };
         }
+        self.0.reads_frozen.store(freeze_reads, Ordering::Release);
         self.0.stopped.store(true, Ordering::Release);
     }
 
-    /// Flip the cache back to RUNNING.
+    /// Flip the cache back to RUNNING (also clears any read-freeze).
     pub fn release(&self) {
         self.0.stopped.store(false, Ordering::Release);
+        self.0.reads_frozen.store(false, Ordering::Release);
         self.lock_meta().issued_by.clear();
     }
 
@@ -152,7 +191,7 @@ impl RecordStopFlag {
     /// seeding from the audit chain on open).
     fn apply(&self, status: &RecordStopStatus) {
         if status.stopped {
-            self.engage(&status.issued_by, &status.scope);
+            self.engage_with_freeze(&status.issued_by, &status.scope, status.freeze_reads);
         } else {
             self.release();
         }
@@ -188,13 +227,32 @@ impl RecordStopFlag {
         }
     }
 
+    /// The refusal descriptor `(issued_by, scope)` when caller reads are
+    /// frozen (#10646 `G-02`), else `None`.
+    #[must_use]
+    pub(crate) fn read_freeze_refusal(&self) -> Option<(String, String)> {
+        if self.is_stopped() && self.is_reads_frozen() {
+            let meta = self.lock_meta();
+            let scope = if meta.scope.is_empty() {
+                SCOPE_RECORD_AND_READ_PLANE.to_string()
+            } else {
+                meta.scope.clone()
+            };
+            Some((meta.issued_by.clone(), scope))
+        } else {
+            None
+        }
+    }
+
     /// A [`RecordStopStatus`] snapshot of the cache.
     #[must_use]
     pub fn status(&self) -> RecordStopStatus {
         let stopped = self.is_stopped();
+        let freeze_reads = stopped && self.is_reads_frozen();
         let meta = self.lock_meta();
         RecordStopStatus {
             stopped,
+            freeze_reads,
             issued_by: meta.issued_by.clone(),
             scope: if meta.scope.is_empty() {
                 SCOPE_RECORD_PLANE.to_string()
@@ -355,6 +413,47 @@ fn gate_record_stop(conn: &rusqlite::Connection) -> Result<(), crate::storage::S
     }
 }
 
+/// #10646 (`G-02` Wave 2A) — read-plane freeze gate for caller read
+/// handlers (`get`/`list`/`search`/`recall`). Returns `Ok(())` when
+/// running OR when stopped with `freeze_reads == false` (preserving
+/// #1955 default read-liveness). Refuses with
+/// [`crate::storage::StorageError::RecordStopped`] ONLY when the stop was
+/// engaged with `freeze_reads == true`.
+///
+/// # Errors
+///
+/// [`crate::storage::StorageError::RecordStopped`] when read-freeze is active;
+/// [`crate::storage::StorageError::RecordStopIndeterminate`] when the audit
+/// chain cannot be read on first touch.
+pub fn gate_read_conn(conn: &rusqlite::Connection) -> Result<(), crate::storage::StorageError> {
+    let key = conn_key(conn);
+    if let Some(flag) = flag_registry().get(&key).cloned() {
+        return read_freeze_refusal_result(&flag);
+    }
+    match read_state_sqlite(conn) {
+        Ok(status) => {
+            let flag = flag_registry().entry(key).or_default().clone();
+            flag.apply(&status);
+            read_freeze_refusal_result(&flag)
+        }
+        Err(e) => {
+            crate::metrics::inc_record_stop_gate_indeterminate();
+            Err(crate::storage::StorageError::RecordStopIndeterminate {
+                reason: e.to_string(),
+            })
+        }
+    }
+}
+
+fn read_freeze_refusal_result(flag: &RecordStopFlag) -> Result<(), crate::storage::StorageError> {
+    match flag.read_freeze_refusal() {
+        Some((issued_by, scope)) => {
+            Err(crate::storage::StorageError::RecordStopped { issued_by, scope })
+        }
+        None => Ok(()),
+    }
+}
+
 /// Shared stop-refusal mapping: a cached STOPPED flag → typed
 /// [`crate::storage::StorageError::RecordStopped`], else `Ok`.
 fn stop_refusal_result(flag: &RecordStopFlag) -> Result<(), crate::storage::StorageError> {
@@ -400,12 +499,13 @@ pub fn actuate_sqlite(
     let seeded = read_state_sqlite(conn)?;
     let flag = flag_for_key(&key);
     flag.apply(&seeded);
-    if flag.is_stopped() == engage {
+    let freeze_reads = engage && scope_freezes_reads(scope);
+    if flag.is_stopped() == engage && (!engage || flag.is_reads_frozen() == freeze_reads) {
         return Ok(false); // already in the desired state — no duplicate event
     }
     append_attestation_sqlite(conn, engage, issued_by, scope)?;
     if engage {
-        flag.engage(issued_by, scope);
+        flag.engage_with_freeze(issued_by, scope, freeze_reads);
     } else {
         flag.release();
     }
@@ -462,7 +562,11 @@ pub fn build_attestation(
     let now = chrono::Utc::now();
     let ts = now.to_rfc3339();
     let (event_type, action) = if engage {
-        (event_types::SUBSTRATE_RECORD_STOP, ACTION_STOP)
+        if scope_freezes_reads(scope) {
+            (event_types::SUBSTRATE_RECORD_STOP_FREEZE_READS, ACTION_STOP)
+        } else {
+            (event_types::SUBSTRATE_RECORD_STOP, ACTION_STOP)
+        }
     } else {
         (event_types::SUBSTRATE_RECORD_RESUME, ACTION_RESUME)
     };
@@ -489,10 +593,11 @@ pub fn read_state_sqlite(conn: &rusqlite::Connection) -> Result<RecordStopStatus
     let row: Option<(String, String)> = conn
         .query_row(
             "SELECT event_type, agent_id FROM signed_events \
-             WHERE event_type IN (?1, ?2) \
+             WHERE event_type IN (?1, ?2, ?3) \
              ORDER BY sequence DESC, rowid DESC LIMIT 1",
             rusqlite::params![
                 event_types::SUBSTRATE_RECORD_STOP,
+                event_types::SUBSTRATE_RECORD_STOP_FREEZE_READS,
                 event_types::SUBSTRATE_RECORD_RESUME
             ],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -504,15 +609,27 @@ pub fn read_state_sqlite(conn: &rusqlite::Connection) -> Result<RecordStopStatus
         })
         .context("record_stop::read_state_sqlite")?;
     Ok(match row {
+        Some((event_type, issued_by))
+            if event_type == event_types::SUBSTRATE_RECORD_STOP_FREEZE_READS =>
+        {
+            RecordStopStatus {
+                stopped: true,
+                freeze_reads: true,
+                issued_by,
+                scope: SCOPE_RECORD_AND_READ_PLANE.to_string(),
+            }
+        }
         Some((event_type, issued_by)) if event_type == event_types::SUBSTRATE_RECORD_STOP => {
             RecordStopStatus {
                 stopped: true,
+                freeze_reads: false,
                 issued_by,
                 scope: SCOPE_RECORD_PLANE.to_string(),
             }
         }
         _ => RecordStopStatus {
             stopped: false,
+            freeze_reads: false,
             issued_by: String::new(),
             scope: SCOPE_RECORD_PLANE.to_string(),
         },

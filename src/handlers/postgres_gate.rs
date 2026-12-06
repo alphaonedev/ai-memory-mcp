@@ -337,6 +337,8 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", p) if admin_quarantine_release_path(p) => true,
         // #10646 G-13b — atomic subtree decontamination, SAL-backed on postgres.
         ("POST", p) if admin_quarantine_release_subtree_path(p) => true,
+        // #10646 (G-02 Wave 2A) — admin-gated record-stop (+ read-freeze + fleet) on both backends.
+        ("GET" | "POST", super::routes::ADMIN_RECORD_STOP) => true,
         _ => false,
     }
 }
@@ -697,6 +699,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // v1.0.0 #2402 — operator quarantine inspect (the release half is a
         // path-parameter route, matched in the parameterised table below).
         ("GET", super::routes::ADMIN_QUARANTINE) => true,
+        ("GET" | "POST", super::routes::ADMIN_RECORD_STOP) => true,
         _ => false,
     };
 

@@ -101,6 +101,10 @@ pub(crate) enum FanoutEffect<'a> {
     NamespaceMeta(&'a NamespaceMetaEntry),
     /// Cleared namespace standards (`sync_push.namespace_meta_clears`).
     NamespaceMetaClear(&'a [String]),
+    /// #10646 (`G-02` Wave 2A) — signed cross-node cascade rewind intent.
+    RewindIntent(&'a crate::federation::rewind_intent::SignedRewindIntent),
+    /// #10646 (`G-02` Wave 2A) — signed fleet record-stop actuation.
+    FleetRecordStop(&'a crate::federation::rewind_intent::SignedFleetRecordStop),
 }
 
 async fn broadcast(
@@ -132,6 +136,12 @@ async fn broadcast(
         }
         FanoutEffect::NamespaceMetaClear(namespaces) => {
             crate::federation::broadcast_namespace_meta_clear_quorum(fed, namespaces).await
+        }
+        FanoutEffect::RewindIntent(intent) => {
+            crate::federation::rewind_intent::broadcast_rewind_intent_quorum(fed, intent).await
+        }
+        FanoutEffect::FleetRecordStop(stop) => {
+            crate::federation::rewind_intent::broadcast_fleet_record_stop_quorum(fed, stop).await
         }
     }
 }

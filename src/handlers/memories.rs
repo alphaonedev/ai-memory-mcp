@@ -55,6 +55,11 @@ pub async fn get_memory(
         return resp;
     }
 
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
+
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
     // SAL trait. The legacy `db::resolve_id` path is SQLite-bound (it
     // walks `memories` + `memory_links` directly through the

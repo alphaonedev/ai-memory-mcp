@@ -29,8 +29,9 @@
 
 use crate::federation::receive_auth::{
     LANE_ACTION_TRANSITIONS, LANE_ARCHIVES, LANE_CHECKPOINTS, LANE_DELETIONS, LANE_EMBEDDINGS,
-    LANE_LINKS, LANE_MEMORIES, LANE_NAMESPACE_META, LANE_NAMESPACE_META_CLEARS,
-    LANE_PENDING_DECISIONS, LANE_PENDINGS, LANE_RESTORES, LANE_SIGNALS,
+    LANE_FLEET_RECORD_STOPS, LANE_LINKS, LANE_MEMORIES, LANE_NAMESPACE_META,
+    LANE_NAMESPACE_META_CLEARS, LANE_PENDING_DECISIONS, LANE_PENDINGS, LANE_RESTORES,
+    LANE_REWIND_INTENTS, LANE_SIGNALS,
 };
 
 /// A write-capable subcollection on `POST /api/v1/sync/push`.
@@ -49,6 +50,10 @@ pub enum SyncPushWriteLane {
     Signals,
     ActionTransitions,
     Checkpoints,
+    /// #10646 (`G-02` Wave 2A) — signed cross-node cascade rewind intents.
+    RewindIntents,
+    /// #10646 (`G-02` Wave 2A) — signed fleet record-stop actuations.
+    FleetRecordStops,
 }
 
 impl SyncPushWriteLane {
@@ -69,6 +74,8 @@ impl SyncPushWriteLane {
             Self::Signals => LANE_SIGNALS,
             Self::ActionTransitions => LANE_ACTION_TRANSITIONS,
             Self::Checkpoints => LANE_CHECKPOINTS,
+            Self::RewindIntents => LANE_REWIND_INTENTS,
+            Self::FleetRecordStops => LANE_FLEET_RECORD_STOPS,
         }
     }
 
@@ -89,6 +96,8 @@ impl SyncPushWriteLane {
             Self::ActionTransitions => ConfinementKind::ByIdStoredNamespace,
             // #2650: wire `cp.namespace` is the freeze-anchor write subject.
             Self::Checkpoints => ConfinementKind::ClaimedNamespace,
+            // #10646 (`G-02`): Ed25519-signed fleet control-plane lanes.
+            Self::RewindIntents | Self::FleetRecordStops => ConfinementKind::FleetControl,
         }
     }
 }
@@ -102,6 +111,9 @@ pub enum ConfinementKind {
     PendingPayloadNamespace,
     NamespaceMeta,
     InheritedWithMemories,
+    /// #10646 (`G-02`) — Ed25519-signed fleet control-plane lane verified
+    /// fail-closed against enrolled peer/operator keys before actuation.
+    FleetControl,
     /// #2723 — namespace-AGNOSTIC sync/transport metadata, **not** a
     /// namespace-confined write subcollection. A field with this kind may still
     /// mutate local sync bookkeeping (e.g. `sender_clock` advances `sync_state`
@@ -183,6 +195,8 @@ pub const ALL_SYNC_PUSH_WRITE_LANES: &[SyncPushWriteLane] = &[
     SyncPushWriteLane::Signals,
     SyncPushWriteLane::ActionTransitions,
     SyncPushWriteLane::Checkpoints,
+    SyncPushWriteLane::RewindIntents,
+    SyncPushWriteLane::FleetRecordStops,
 ];
 
 /// Complete inventory of the non-write-lane metadata fields (#2723). Together
@@ -232,6 +246,8 @@ mod tests {
             signals: _,
             action_transitions: _,
             checkpoints: _,
+            rewind_intents: _,
+            fleet_record_stops: _,
             // ---- ConfinementKind::SyncMetadata: namespace-AGNOSTIC transport
             //      metadata, NOT namespace-confined write subcollections ----
             sender_agent_id: _,
@@ -255,6 +271,8 @@ mod tests {
             stringify!(signals),
             stringify!(action_transitions),
             stringify!(checkpoints),
+            stringify!(rewind_intents),
+            stringify!(fleet_record_stops),
         ];
         let metadata = vec![
             stringify!(sender_agent_id),
@@ -376,7 +394,7 @@ mod tests {
         }
         assert_eq!(
             ALL_SYNC_PUSH_WRITE_LANES.len(),
-            13,
+            15,
             "SyncPushBody write-lane count changed — update ALL_SYNC_PUSH_WRITE_LANES \
              and wire confinement (Gate 1 structural choke)"
         );
@@ -399,6 +417,8 @@ mod tests {
             LANE_SIGNALS,
             LANE_ACTION_TRANSITIONS,
             LANE_CHECKPOINTS,
+            LANE_REWIND_INTENTS,
+            LANE_FLEET_RECORD_STOPS,
         ];
         let got: Vec<&str> = ALL_SYNC_PUSH_WRITE_LANES
             .iter()
