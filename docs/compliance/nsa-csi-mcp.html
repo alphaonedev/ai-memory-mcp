@@ -27,9 +27,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <title>ai-memory — NSA CSI MCP Security Compliance</title>
-<meta name="description" content="ai-memory v1.0.0 (schema v103) substrate-level coverage of the National Security Agency Cybersecurity Information document on Model Context Protocol security (U/OO/6030316-26, May 2026). 9 of 10 NSA security concerns structurally addressed as shipped; concern (a) access control structurally addressed under the enforce identity-binding posture with per-agent keys enrolled. 7 of 7 NSA recommendations implemented. Every claim cites a named symbol, not a file:line anchor.">
-<meta name="theme-color" content="#0d1117">
+<meta name="description" content="ai-memory v1.0.0 (schema v109) substrate-level coverage of the National Security Agency Cybersecurity Information document on Model Context Protocol security (U/OO/6030316-26, May 2026). 9 of 10 NSA security concerns structurally addressed as shipped; concern (a) access control structurally addressed under the enforce identity-binding posture with per-agent keys enrolled. 7 of 7 NSA recommendations implemented. Every claim cites a named symbol, not a file:line anchor.">
+<meta name="theme-color" content="#0c0b08">
 <meta property="og:title" content="ai-memory — NSA CSI MCP Security Compliance">
 <meta property="og:description" content="Procurement-grade mapping of NSA-issued MCP security guidance to ai-memory v1.0.0 substrate primitives. 9 of 10 concerns structurally addressed as shipped, concern (a) under the enforce identity-binding posture; 7 of 7 recommendations implemented. Symbol-cited, zero marketing language.">
 <meta property="og:url" content="https://alphaonedev.github.io/ai-memory-mcp/compliance/nsa-csi-mcp.html">
@@ -38,11 +39,11 @@
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/compliance/nsa-csi-mcp.html">
 <style>
 :root {
-  --bg:#000; --bg-raised:#0a0a0a; --bg-card:#111; --bg-elev:#161616; --bg-code:#1a1a1a;
+  --bg:#f4f0e8; --bg-raised:#0a0a0a; --bg-card:#111; --bg-elev:#161616; --bg-code:#1a1a1a;
   --border:#262626; --border-hl:#3d3d3d;
   --text:#fff; --text-muted:#999; --text-dim:#666; --accent:#fff;
-  --good:#6ee7ff; --warn:#ffb86b; --bad:#ff6b9d;
-  --pillar-1:#6ee7ff; --pillar-2:#ffb86b; --pillar-3:#c8a2ff;
+  --good:var(--accent); --warn:#ffb86b; --bad:#ff6b9d;
+  --pillar-1:var(--accent); --pillar-2:#ffb86b; --pillar-3:var(--teal);
   --font-mono:'SF Mono','Cascadia Code','Fira Code','JetBrains Mono',Consolas,monospace;
   --font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
   --max-w:1200px;
@@ -68,12 +69,12 @@ p{color:var(--text-muted);margin-bottom:.85rem}
 @media(max-width:800px){.topnav .right{display:none}}
 .hero{padding:4.5rem 0 3rem;border-bottom:1px solid var(--border)}
 .hero .container{display:grid;grid-template-columns:1fr;gap:2rem}
-.eyebrow{display:inline-block;padding:.3rem .8rem;border-radius:999px;background:rgba(110,231,255,0.1);color:var(--good);font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:1rem;border:1px solid rgba(110,231,255,0.25)}
-.hero h1{color:#fff}
+.eyebrow{display:inline-block;padding:.3rem .8rem;border-radius:999px;background:rgba(176,125,16,0.1);color:var(--good);font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:1rem;border:1px solid rgba(176,125,16,0.25)}
+.hero h1{color:var(--ink)}
 .hero .tagline{font-size:1.1rem;color:var(--text-muted);max-width:64ch}
 .hero-pills{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.5rem}
 .hero-pill{padding:.4rem .85rem;border-radius:999px;background:var(--bg-elev);color:var(--text);font-size:.8rem;font-weight:600;border:1px solid var(--border-hl)}
-.hero-pill.good{background:rgba(110,231,255,0.08);color:var(--good);border-color:rgba(110,231,255,0.3)}
+.hero-pill.good{background:rgba(176,125,16,0.08);color:var(--good);border-color:rgba(176,125,16,0.3)}
 .hero-pill.warn{background:rgba(255,184,107,0.08);color:var(--warn);border-color:rgba(255,184,107,0.3)}
 section{padding:3rem 0;border-bottom:1px solid var(--border)}
 section:last-child{border-bottom:none}
@@ -85,9 +86,9 @@ tbody td{padding:.7rem .8rem;border-bottom:1px solid var(--border);vertical-alig
 tbody td.col-name{color:var(--text);font-weight:600}
 tbody tr:hover{background:rgba(255,255,255,0.02)}
 .status{display:inline-block;padding:.15rem .55rem;border-radius:999px;font-size:.7rem;font-weight:700;letter-spacing:.04em}
-.status.ok{background:rgba(110,231,255,0.12);color:var(--good);border:1px solid rgba(110,231,255,0.3)}
+.status.ok{background:rgba(176,125,16,0.12);color:var(--good);border:1px solid rgba(176,125,16,0.3)}
 .status.partial{background:rgba(255,184,107,0.12);color:var(--warn);border:1px solid rgba(255,184,107,0.3)}
-.status.consumer{background:rgba(200,162,255,0.12);color:var(--pillar-3);border:1px solid rgba(200,162,255,0.3)}
+.status.consumer{background:rgba(28,82,69,0.12);color:var(--pillar-3);border:1px solid rgba(28,82,69,0.3)}
 .status.scope{background:rgba(255,107,157,0.10);color:var(--bad);border:1px solid rgba(255,107,157,0.3)}
 .concern,.recommendation{padding:1.25rem 1.4rem;border:1px solid var(--border);border-radius:10px;background:var(--bg-card);margin-bottom:1.25rem}
 .concern .header,.recommendation .header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:.5rem;flex-wrap:wrap}
@@ -98,7 +99,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
 .anchor-list strong{color:var(--good);font-weight:600}
 .anchor-list ul{list-style:none;padding-left:0;margin:.25rem 0 0 0}
 .anchor-list li{padding:.15rem 0}
-.coverage-banner{padding:1.5rem 1.75rem;background:linear-gradient(135deg,rgba(110,231,255,0.10),rgba(200,162,255,0.06));border:1px solid rgba(110,231,255,0.3);border-radius:12px;margin-bottom:2rem}
+.coverage-banner{padding:1.5rem 1.75rem;background:linear-gradient(135deg,rgba(176,125,16,0.10),rgba(28,82,69,0.06));border:1px solid rgba(176,125,16,0.3);border-radius:12px;margin-bottom:2rem}
 .coverage-banner .big{font-size:2.4rem;font-weight:800;color:var(--good);line-height:1;letter-spacing:-0.03em}
 .coverage-banner .label{color:var(--text);font-size:.95rem;margin-top:.25rem}
 .coverage-banner p{margin-top:.7rem;color:var(--text-muted);max-width:72ch}
@@ -123,6 +124,10 @@ pre.codeblock .com{color:var(--text-dim)}
 footer{padding:3rem 0 4rem;border-top:1px solid var(--border);background:var(--bg-raised);color:var(--text-dim);font-size:.85rem}
 footer a{color:var(--text-muted)}
 </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../assets/site-theme.css">
 </head>
 <body>
 
@@ -137,7 +142,7 @@ footer a{color:var(--text-muted)}
       <a class="active" href="index.html">Compliance</a>
     </div>
     <div class="right">
-      <a href="../whats-new-v09.html">What's new</a>
+      <a href="../whats-new-v10.html">What's new</a>
       <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
     </div>
   </div>
@@ -155,7 +160,7 @@ footer a{color:var(--text-muted)}
         <span class="hero-pill good">7/7 recommendations implemented</span>
         <span class="hero-pill good">47 dedicated tests pinning the #1154 contract</span>
         <span class="hero-pill">46 primitives catalogued (v1.0.0 inventory @ 580d8427)</span>
-        <span class="hero-pill">Schema v103 · 104 MCP entries · 106 route registrations / 91 paths</span>
+        <span class="hero-pill">Schema v109 · 104 MCP entries · 106 route registrations / 92 paths</span>
       </div>
     </div>
   </div>
@@ -812,13 +817,13 @@ cargo test --lib profile::tests::profile_power_loads_core_plus_power</pre>
 
     <h3>5b. Verify the wire-surface counts this page cites</h3>
 <pre class="codeblock">grep -nE 'EXPECTED_PRODUCTION_ROUTES_COUNT|EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT' src/lib.rs
-<span class="com"># Expected: 105 production route registrations over 91 unique paths</span>
+<span class="com"># Expected: 106 production route registrations over 92 unique paths</span>
 
 grep -nE 'EXPECTED_CLI_SUBCOMMANDS_(DEFAULT|SAL)' src/lib.rs
-<span class="com"># Expected: 91 CLI subcommands in the default build / 93 under `sal`</span>
+<span class="com"># Expected: 98 CLI subcommands in the default build / 100 under `sal`</span>
 
 AI_MEMORY_NO_CONFIG=1 cargo test --lib profile::tests::profile_full_matches_registry_all
-<span class="com"># Pins Profile::full().expected_tool_count() = 103 advertised MCP entries</span>
+<span class="com"># Pins Profile::full().expected_tool_count() = 104 advertised MCP entries</span>
 
 AI_MEMORY_NO_CONFIG=1 cargo test --test route_count_invariant
 AI_MEMORY_NO_CONFIG=1 cargo test --test cli_subcommand_count_invariant</pre>
@@ -903,5 +908,62 @@ rg -n 'attested_identity_required' src/handlers/</pre>
   </div>
 </footer>
 
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
 </body>
 </html>

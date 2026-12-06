@@ -9,6 +9,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <title>ai-memory · Enterprise Reference Architecture — CPU + Memory + GPU Federated Nodes</title>
 <meta name="description" content="Local Ollama embeddings on GPU-equipped nodes for enterprise federated ai-memory deployments — with the when-to-choose-which guidance vs. the CPU-only API-embeddings shape.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/reference-architecture/enterprise-cpu-memory-gpu.html">
@@ -188,6 +189,9 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="../reference-architecture/">3-region hive<span>the do-1461 run record</span></a>
         <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise · CPU + memory<span>API embeddings, no GPU</span></a>
         <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise · CPU + memory + GPU<span>local embeddings</span></a>
+        <a href="../singleton-mcp-sqlite.html">Singleton MCP SQLite<span>T1 zero-to-prod guide</span></a>
+        <a href="../enterprise-federation-pg19.html">Enterprise Federation PG 19<span>T3–T5 full-security guide</span></a>
+        <a href="../configuration.html">config.toml Reference<span>every key, default, env var</span></a>
         <a href="../enterprise-deployment.html">Enterprise deployment guide<span>sizing, replication, backups</span></a>
         <a href="../ARCHITECTURAL_LIMITS.html">Architectural limits<span>what does not scale, and why</span></a>
       </div>
@@ -200,6 +204,8 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="../a2a-integration.html">Integrate any agent<span>inbox, notify, wake</span></a>
         <a href="../governance.html">Governance<span>policies, approvals</span></a>
         <a href="../encryption.html">Encryption<span>at rest and in transit</span></a>
+        <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle<span>zero-touch at-rest &amp; in-transit</span></a>
+        <a href="../batman-mode.html">Batman Mode<span>signed rules &amp; Form-7 ops</span></a>
         <a href="../SECURITY.html">Security model<span>threat model, posture</span></a>
       </div>
     </div>
@@ -217,11 +223,16 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
     <a href="../reference-architecture/">3-region hive</a>
     <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise · CPU + memory</a>
     <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise · CPU + memory + GPU</a>
+    <a href="../singleton-mcp-sqlite.html">Singleton MCP SQLite</a>
+    <a href="../enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
+    <a href="../configuration.html">config.toml Reference</a>
     <a href="../ARCHITECTURAL_LIMITS.html">Architectural limits</a>
     <div class="am-g">Planes</div>
     <a href="../federation.html">Federation</a>
     <a href="../wake-hub.html">Wake plane</a>
     <a href="../governance.html">Governance</a>
+    <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+    <a href="../batman-mode.html">Batman Mode</a>
     <a href="../SECURITY.html">Security model</a>
   </div></details>
   <a class="am-cta" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
@@ -237,7 +248,7 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
       <span class="pill">local GPU embeddings</span>
       <span class="pill">nomic-embed-text · 768d</span>
       <span class="pill">W-of-N quorum · mTLS</span>
-      <span class="pill">schema v102</span>
+      <span class="pill">schema v109</span>
     </div>
   </div>
 </section>
@@ -331,7 +342,7 @@ capacity / cost / SLA planning is
         <text x="405" y="362" text-anchor="middle" class="svg-title" font-size="11" font-weight="700" style="fill:var(--slate)">SQLite (WAL + FTS5)</text>
         <text x="405" y="380" text-anchor="middle" class="svg-label" font-size="8.5">— or —</text>
         <text x="405" y="398" text-anchor="middle" class="svg-label" font-size="10" style="fill:var(--slate)">PostgreSQL + Apache AGE</text>
-        <text x="405" y="416" text-anchor="middle" class="svg-label" font-size="9">+ pgvector · schema v102</text>
+        <text x="405" y="416" text-anchor="middle" class="svg-label" font-size="9">+ pgvector · schema v109</text>
       </g>
 
       <!-- GPU embed loopback leg (green) -->
@@ -371,7 +382,7 @@ capacity / cost / SLA planning is
         <text x="965" y="362" text-anchor="middle" class="svg-title" font-size="11" font-weight="700" style="fill:var(--slate)">SQLite (WAL + FTS5)</text>
         <text x="965" y="380" text-anchor="middle" class="svg-label" font-size="8.5">— or —</text>
         <text x="965" y="398" text-anchor="middle" class="svg-label" font-size="10" style="fill:var(--slate)">PostgreSQL + Apache AGE</text>
-        <text x="965" y="416" text-anchor="middle" class="svg-label" font-size="9">+ pgvector · schema v102</text>
+        <text x="965" y="416" text-anchor="middle" class="svg-label" font-size="9">+ pgvector · schema v109</text>
       </g>
 
       <path class="flow gpu" d="M822 252 C844 240 846 216 860 210" aria-hidden="true"/>
@@ -406,7 +417,7 @@ capacity / cost / SLA planning is
 <div class="stats" style="margin-top:1.5rem">
   <div class="stat"><div class="n">v100</div><div class="l">DB schema</div></div>
   <div class="stat"><div class="n">core / full</div><div class="l">MCP profiles</div></div>
-  <div class="stat"><div class="n">78 / 91</div><div class="l">unique HTTP paths served on PostgreSQL (rest fail closed 501)</div></div>
+  <div class="stat"><div class="n">79 / 92</div><div class="l">unique HTTP paths served on PostgreSQL (92/106 regs; 13 paths fail closed 501)</div></div>
   <div class="stat"><div class="n">9</div><div class="l">Link relations</div></div>
   <div class="stat"><div class="n">30</div><div class="l">Memory fields</div></div>
 </div>
@@ -457,7 +468,7 @@ verified <code>AI_MEMORY_*</code> override battery follow.</p>
     <h3>SQLite or Postgres + AGE</h3>
     <p>Single-node: SQLite WAL + FTS5. Shared fleet: PostgreSQL + Apache AGE +
     pgvector via <code>ai-memory serve --store-url postgres://…</code> (the SAL trait path).
-    <strong>Schema v102</strong> in lockstep across all peers.</p>
+    <strong>Schema v109</strong> in lockstep across all peers.</p>
   </div>
   <div class="card leg2">
     <span class="leg-tag">Federation &amp; security</span>
@@ -622,7 +633,7 @@ the serving tier.</p>
   cloud + airgapped API-embedding shapes, sizing and security posture.</li>
 <li><a href="../whats-new-v08.html">What's New in v0.8.0</a> — distributed-coordination
   GA (the Pillar-1 action / signal / attested-checkpoint substrate). The
-  current v1.0.0 substrate counts (schema v102, MCP core/full profiles, 9 link
+  current v1.0.0 substrate counts (schema v109, MCP core/full profiles, 9 link
   relations, 30 memory fields) are in the stat strip at the top of this page.</li>
 <li><a href="../v0.8.0/release-notes.html"><code>docs/v0.8.0/release-notes.md</code></a>
   — the v0.8.0 GA change inventory.</li>
@@ -640,7 +651,7 @@ the serving tier.</p>
     <a href="../compliance/nsa-csi-mcp.html">NSA CSI MCP</a>
     <a href="../batman-active-mode.html">Batman Mode</a>
     <a href="../credits.html">Credits</a>
-    <a href="../whats-new-v09.html">v0.9.0</a>
+    <a href="../whats-new-v10.html">v1.0.0 GA</a>
   </div>
   <div>ai-memory &middot; Apache-2.0 &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a></div>
   <div class="legal">Secure Enterprise Federated Reference Architecture (do-1461) — a Batman-mode AI Agent Hive. A v1.0.0 GA deliverable.</div>
@@ -652,6 +663,48 @@ the serving tier.</p>
   <span>© 2026 AlphaOne LLC · Apache-2.0 · ai-memory v1.0.0</span>
   <span><a href="https://github.com/alphaonedev/ai-memory-mcp">source</a> · <a href="../index.html">home</a> · <a href="../architectures.html">architectures</a> · <a href="../ARCHITECTURAL_LIMITS.html">limits</a></span>
 </div></footer>
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
 <button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle light or dark theme">theme</button>
 <script>
 (function(){var d=document.documentElement;try{var s=localStorage.getItem('aim-site-theme');if(s)d.setAttribute('data-theme',s);}catch(e){}

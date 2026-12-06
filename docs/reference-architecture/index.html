@@ -10,6 +10,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <title>ai-memory · Grand Slam Reference Architecture — 3-region Batman-mode AI Agent Hive</title>
 <!-- tier-history: begin (v0.9.0 do-1461 reference run, preserved verbatim) -->
 <meta name="description" content="ai-memory v0.9.0 Secure Enterprise Federated Reference Architecture (do-1461): a 3-region (nyc3 / fra1 / sgp1) Batman-active AI Agent Hive. 15 nodes (9 peers + 3 regional PG + 3 NHI agents), 9 federated peers in one W=2-synchronous-quorum mesh with eventual cross-region convergence, three distinct encryption legs (API mTLS, federation/quorum mTLS, daemon→Postgres verify-full TLS), each proven with a positive and a negative test. PostgreSQL 18.4 + Apache AGE 1.7.0 + pgvector 0.8.2.">
@@ -166,6 +167,9 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="../reference-architecture/">3-region hive<span>the do-1461 run record</span></a>
         <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise · CPU + memory<span>API embeddings, no GPU</span></a>
         <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise · CPU + memory + GPU<span>local embeddings</span></a>
+        <a href="../singleton-mcp-sqlite.html">Singleton MCP SQLite<span>T1 zero-to-prod guide</span></a>
+        <a href="../enterprise-federation-pg19.html">Enterprise Federation PG 19<span>T3–T5 full-security guide</span></a>
+        <a href="../configuration.html">config.toml Reference<span>every key, default, env var</span></a>
         <a href="../enterprise-deployment.html">Enterprise deployment guide<span>sizing, replication, backups</span></a>
         <a href="../ARCHITECTURAL_LIMITS.html">Architectural limits<span>what does not scale, and why</span></a>
       </div>
@@ -178,6 +182,8 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="../a2a-integration.html">Integrate any agent<span>inbox, notify, wake</span></a>
         <a href="../governance.html">Governance<span>policies, approvals</span></a>
         <a href="../encryption.html">Encryption<span>at rest and in transit</span></a>
+        <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle<span>zero-touch at-rest &amp; in-transit</span></a>
+        <a href="../batman-mode.html">Batman Mode<span>signed rules &amp; Form-7 ops</span></a>
         <a href="../SECURITY.html">Security model<span>threat model, posture</span></a>
       </div>
     </div>
@@ -195,11 +201,16 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
     <a href="../reference-architecture/">3-region hive</a>
     <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise · CPU + memory</a>
     <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise · CPU + memory + GPU</a>
+    <a href="../singleton-mcp-sqlite.html">Singleton MCP SQLite</a>
+    <a href="../enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
+    <a href="../configuration.html">config.toml Reference</a>
     <a href="../ARCHITECTURAL_LIMITS.html">Architectural limits</a>
     <div class="am-g">Planes</div>
     <a href="../federation.html">Federation</a>
     <a href="../wake-hub.html">Wake plane</a>
     <a href="../governance.html">Governance</a>
+    <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+    <a href="../batman-mode.html">Batman Mode</a>
     <a href="../SECURITY.html">Security model</a>
   </div></details>
   <a class="am-cta" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
@@ -228,8 +239,8 @@ footer.ra-legal .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
 <!-- tier-history: begin (v0.9.0 do-1461 reference run, preserved verbatim) -->
       <p style="color:var(--text-muted);margin-bottom:.7rem">Every result cell on this page is preserved verbatim from the <strong style="color:var(--text)">v0.9.0 <code>do-1461</code> reference run</strong> — a measured 0&rarr;60 clean-room fleet (<strong>PostgreSQL 18.4 · Apache AGE 1.7.0 · pgvector 0.8.2 · schema v78 · ai-memory 0.9.0</strong>). Those cells are the run record and are <em>not</em> rewritten; changing a measured version would falsify the run.</p>
 <!-- tier-history: end -->
-      <p style="color:var(--text-muted);margin-bottom:.7rem"><strong style="color:var(--text)">Build a fresh hive against the current pins.</strong> The <code>do-1461</code> provisioning SSOT on <code>release/v1.0.0</code> (<code>deploy/docker-1461/provision/lib.sh</code>) now targets <strong style="color:var(--gold)">PostgreSQL 19.0 + Apache AGE 1.7.0 (extversion) + pgvector 0.8.7</strong>; the current binary migrates to <strong style="color:var(--gold)">schema v102</strong> (<code>src/storage/migrations.rs</code>). Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19), pinned as <code>AGE_SOURCE_COMMIT</code> plus <code>AGE_PATCH_SHA256</code> and built, with that one fix applied by <code>provision/apply_age_patch.py</code> (#9965), by the first stage of <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> on the official PostgreSQL 19 base image, pinned by digest (<code>PG_BASE_IMAGE</code>).</p>
-      <p style="color:var(--text-muted);margin-bottom:0">Several v1.0.0 fail-closed defaults have <strong style="color:var(--text)">hardened past what the v0.9.0 run measured</strong>: per-write and per-signal federation-receive attestation now default <strong style="color:var(--good)">ON</strong> (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1464">#1464</a> / #1801&rarr;#1954), closing the &ldquo;claimed-by-default&rdquo; limitation noted in the <em>Honest limitations</em> section below, and the certified enterprise-federation posture (asi-hard + 22 checks) is evaluated by <code>ai-memory doctor --posture enterprise-federation</code> and its boot gate <code>AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1</code> (its PostgreSQL at-rest storage check records an operator attestation; it does not itself probe disk encryption, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/4250">#4250</a>). The certified envelope is a <strong>500&ndash;1000-agent cluster composed of &le; 50-peer federation blocks</strong> (certification doc line 538&ndash;539) (a derived topology ceiling, not a measured million-agent capacity). Canonical: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</p>
+      <p style="color:var(--text-muted);margin-bottom:.7rem"><strong style="color:var(--text)">Build a fresh hive against the current pins.</strong> The <code>do-1461</code> provisioning SSOT on <code>release/v1.0.0</code> (<code>deploy/docker-1461/provision/lib.sh</code>) now targets <strong style="color:var(--gold)">PostgreSQL 19.0 + Apache AGE 1.7.0 (extversion) + pgvector 0.8.7</strong>; the current binary migrates to <strong style="color:var(--gold)">schema v109</strong> (<code>src/storage/migrations.rs</code>). Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19), pinned as <code>AGE_SOURCE_COMMIT</code> plus <code>AGE_PATCH_SHA256</code> and built, with that one fix applied by <code>provision/apply_age_patch.py</code> (#9965), by the first stage of <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> on the official PostgreSQL 19 base image, pinned by digest (<code>PG_BASE_IMAGE</code>).</p>
+      <p style="color:var(--text-muted);margin-bottom:0">Several v1.0.0 fail-closed defaults have <strong style="color:var(--text)">hardened past what the v0.9.0 run measured</strong>: per-write and per-signal federation-receive attestation now default <strong style="color:var(--good)">ON</strong> (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1464">#1464</a> / #1801&rarr;#1954), closing the &ldquo;claimed-by-default&rdquo; limitation noted in the <em>Honest limitations</em> section below, and the certified enterprise-federation posture (asi-hard + 25 checks) is evaluated by <code>ai-memory doctor --posture enterprise-federation</code> and its boot gate <code>AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1</code> (its PostgreSQL at-rest storage check records an operator attestation; it does not itself probe disk encryption, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/4250">#4250</a>). The certified envelope is a <strong>500&ndash;1000-agent cluster composed of &le; 50-peer federation blocks</strong> (certification doc line 538&ndash;539) (a derived topology ceiling, not a measured million-agent capacity). Canonical: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</p>
     </div>
   </div>
 </section>
@@ -853,10 +864,10 @@ make down                              <span class="cm"># tear it all down</span
     <a href="../compliance/nsa-csi-mcp.html">NSA CSI MCP</a>
     <a href="../batman-active-mode.html">Batman Mode</a>
     <a href="../credits.html">Credits</a>
-    <a href="../whats-new-v09.html">v0.9.0</a>
+    <a href="../whats-new-v10.html">v1.0.0 GA</a>
   </div>
   <div>ai-memory &middot; Apache-2.0 &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a></div>
-  <div class="legal">Secure Enterprise Federated Reference Architecture (do-1461) — a 3-region Batman-mode AI Agent Hive. A v0.9.0 GA deliverable.</div>
+  <div class="legal">Secure Enterprise Federated Reference Architecture (do-1461) — a 3-region Batman-mode AI Agent Hive. A v1.0.0 GA deliverable.</div>
   <div class="legal" style="margin-top:.55rem; font-size:.72rem; opacity:.85; max-width:64rem; margin-left:auto; margin-right:auto">
     <strong>NSA non-endorsement.</strong> References to the National Security Agency Cybersecurity Information document on MCP security (U/OO/6030316-26 | PP-26-1834, May 2026 v1.0) describe ai-memory's substrate-level posture relative to NSA-issued guidance. The NSA, the Department of Defense, and the United States Government do not endorse, certify, or recommend ai-memory, AgenticMem, AlphaOne LLC, or any commercial product. Full mapping + citation: <a href="../compliance/nsa-csi-mcp.html">compliance/nsa-csi-mcp.html</a>.
   </div>
@@ -865,6 +876,48 @@ make down                              <span class="cm"># tear it all down</span
   <span>© 2026 AlphaOne LLC · Apache-2.0 · ai-memory v1.0.0</span>
   <span><a href="https://github.com/alphaonedev/ai-memory-mcp">source</a> · <a href="../index.html">home</a> · <a href="../architectures.html">architectures</a> · <a href="../ARCHITECTURAL_LIMITS.html">limits</a></span>
 </div></footer>
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
 <button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle light or dark theme">theme</button>
 <script>
 (function(){var d=document.documentElement;try{var s=localStorage.getItem('aim-site-theme');if(s)d.setAttribute('data-theme',s);}catch(e){}

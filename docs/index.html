@@ -1,987 +1,574 @@
 <!--
   Copyright 2026 AlphaOne LLC
   SPDX-License-Identifier: Apache-2.0
-  Landing page redesign — DOC-A (v0.8.0 release).
-  Streamlined navigational hub. One page, short text, strong visual hierarchy,
-  clear paths into deeper docs. Mobile/IoT spotlight is a first-class section
-  per operator emphasis.
+  ai-memory landing page. Open-source project site. Served verbatim by Jekyll
+  (no YAML front matter). Streamlined single-page hub.
 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>ai-memory &mdash; attested, endpoint-resident memory for AI agents (local-first, model-neutral)</title>
-<meta name="description" content="ai-memory is the autonomous-tier substrate for AI Non-Human Identity (NHI) agents. Typed memory, a knowledge graph with temporal validity, signed reflections, programmable hooks. One Rust binary. Runs on a laptop, a server rack, a region — or a cellphone. Apache-2.0.">
-<meta name="theme-color" content="#000">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>ai-memory — endpoint memory substrate for AI agents</title>
+<meta name="description" content="ai-memory is an open-source (Apache License 2.0) endpoint memory substrate for AI agents — from a singleton local-first Rust + SQLite MCP binary to full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 — with encryption, cryptographic attestation, and a forensic audit trail.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/">
+<meta name="theme-color" content="#0c0b08">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
 <style>
 :root{
-  --bg:#000; --bg-raised:#0a0a0a; --bg-card:#111; --bg-elev:#161616; --bg-code:#1a1a1a;
-  --border:#262626; --border-hl:#3d3d3d;
-  --text:#fff; --text-muted:#999; --text-dim:#666;
-  --p1:#6ee7ff; --p2:#ffb86b; --p3:#c8a2ff;
-  --good:#2ea043; --warn:#ffb86b; --bad:#f85149; --prog:#c8a2ff;
-  --accent:#6ee7ff;
-  --font-mono:"SF Mono","Cascadia Code","Fira Code",Consolas,monospace;
-  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-  --max-w:1200px;
-  --max-w-narrow:880px;
+  --bg:#f4f0e8; --bg2:#ebe4d6; --panel:#fcf9f3; --raise:#f8f4ec;
+  --ink:#1a1712; --ink-soft:#7a7161; --ink-mid:#544b3d; --line:#ddd4c2; --line-soft:#e9e2d4;
+  --accent:#b07d10; --accent-deep:#8a6314; --accent-soft:#f2e8cf; --accent-ink:#6e4f0f;
+  --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034; --gold:#8a6d1a; --on-accent:#211a0a;
+  --good:#2f7d5b; --vital:#2f7d5b; --vital-soft:#dbeee5; --vital-ink:#1f6547;
+  --degraded:#a9741a; --degraded-soft:#f4ebd4; --critical:#c5344c; --critical-soft:#f7dee3;
+  --glow:rgba(47,125,91,.14);
+  --disp:'Archivo',system-ui,sans-serif; --sans:'IBM Plex Sans',system-ui,sans-serif; --mono:'IBM Plex Mono',ui-monospace,monospace;
 }
-*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:5rem}
-body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-a{color:var(--accent);text-decoration:none;transition:filter .15s}
-a:hover{filter:brightness(1.25)}
-code{font-family:var(--font-mono);font-size:.85em;background:var(--bg-code);padding:.1em .35em;border-radius:4px;color:#d4d4d4}
-pre{font-family:var(--font-mono);font-size:.84rem;background:var(--bg-code);border:1px solid var(--border);border-radius:8px;padding:1rem 1.15rem;overflow-x:auto;line-height:1.55;margin:.75rem 0;color:#d4d4d4}
-pre code{background:none;padding:0}
-.container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
-.container-narrow{max-width:var(--max-w-narrow);margin:0 auto;padding:0 1.5rem}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-deep:#caa02a; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --gold:#c9a84e; --on-accent:#1a1207;
+  --good:#4cba86; --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+  --degraded:#e3a838; --degraded-soft:#241c0c; --critical:#f0607d; --critical-soft:#2c1017;
+  --glow:rgba(76,186,134,.16);
+}}
+:root[data-theme="dark"]{
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-deep:#caa02a; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --gold:#c9a84e; --on-accent:#1a1207;
+  --good:#4cba86; --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+  --degraded:#e3a838; --degraded-soft:#241c0c; --critical:#f0607d; --critical-soft:#2c1017;
+  --glow:rgba(76,186,134,.16);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.wrap{max-width:1100px;margin:0 auto;padding:0 24px}
+a{color:var(--accent-ink);text-decoration:none}
+h1,h2,h3,h4{font-family:var(--disp);margin:0;line-height:1.08;font-weight:800;letter-spacing:-.025em}
+.mono{font-family:var(--mono)}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:600}
 
-h1,h2,h3,h4{font-weight:700;letter-spacing:-.02em;color:#fff}
-h1{font-size:clamp(2.2rem,5.5vw,3.8rem);line-height:1.05;letter-spacing:-.04em;margin-bottom:1.25rem}
-h2{font-size:clamp(1.6rem,3vw,2.1rem);margin-bottom:.6rem;letter-spacing:-.025em}
-h3{font-size:1.15rem;margin-bottom:.5rem}
-h4{font-size:1rem;margin-bottom:.4rem}
-p{color:var(--text-muted);margin-bottom:1rem}
-p.lede{color:var(--text-muted);font-size:1.05rem;max-width:780px;margin-bottom:2rem}
-
-/* topnav */
-.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,.88);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
-.topnav .inner{display:flex;align-items:center;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
-.topnav .left{display:flex;align-items:center;gap:1.5rem}
-.topnav a{color:var(--text-muted)}
-.topnav a:hover{color:var(--text)}
-.topnav .brand{color:var(--text);font-weight:700;letter-spacing:-.01em;font-size:1rem}
-.topnav .right{display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap}
-@media(max-width:780px){.topnav .left{gap:.85rem}.topnav .right{display:none}}
-
-/* shared grouped dropdown menu (ported from the concept-page nav system) */
-.topnav .menu{position:relative;display:inline-block}
-.topnav .menu-btn{background:none;border:none;color:var(--text-muted);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1;letter-spacing:0}
-.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn{color:var(--text)}
-.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
-.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:240px;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
-.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
-.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--text-muted);font-size:.85rem;white-space:nowrap;text-decoration:none}
-.topnav .menu-pane a:hover{background:var(--bg-elev);color:var(--text);filter:none}
-
-/* Zero-JS mobile nav fallback — visible only when .right collapses */
-.topnav .mnav{display:none;position:relative}
-.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--text-muted);border:1px solid var(--border-hl);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;user-select:none}
-.topnav .mnav summary::-webkit-details-marker{display:none}
-.topnav .mnav[open] summary{color:var(--text);border-color:var(--text-muted)}
-.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:250px;max-height:72vh;overflow-y:auto;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60}
-.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--text-muted);font-size:.85rem;white-space:nowrap}
-.topnav .mnav-pane a:hover{background:var(--bg-elev);color:var(--text);filter:none}
-.topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
-@media(max-width:780px){.topnav .mnav{display:block}}
-@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}.topnav .menu-pane{transition:none}}
+/* nav */
+.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;justify-content:space-between;gap:14px;height:64px;max-width:1100px;margin:0 auto;padding:0 24px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--disp);font-weight:800;font-size:17px;letter-spacing:-.02em;color:var(--ink)}
+.brand .mk{width:22px;height:22px;flex:none}
+.nav-links{display:flex;gap:20px;align-items:center}
+.nav-links a,.dropdown>button{color:var(--ink-mid);font-size:14px;font-weight:500;background:none;border:0;font-family:var(--sans);cursor:pointer;padding:0;display:inline-flex;align-items:center;gap:5px}
+.nav-links a:hover,.dropdown>button:hover{color:var(--ink)}
+.dropdown{position:relative}
+.dropdown-menu{position:absolute;top:calc(100% + 10px);right:0;min-width:270px;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:7px;box-shadow:0 18px 44px -18px rgba(0,0,0,.4);opacity:0;visibility:hidden;transform:translateY(6px);transition:.16s;z-index:60}
+.dropdown:hover .dropdown-menu,.dropdown:focus-within .dropdown-menu{opacity:1;visibility:visible;transform:none}
+.dropdown-menu a{display:flex;flex-direction:column;padding:9px 12px;border-radius:9px;font-size:13.5px;color:var(--ink);font-weight:600}
+.dropdown-menu a span{font-size:11.5px;color:var(--ink-soft);font-weight:400;font-family:var(--mono)}
+.dropdown-menu a:hover{background:var(--bg2)}
+.nav-cta{font-family:var(--sans);font-size:13.5px;font-weight:700;color:var(--on-accent);background:var(--accent);border:0;border-radius:8px;padding:9px 15px;cursor:pointer}
+.nav-cta:hover{filter:brightness(1.07)}
+@media(max-width:960px){.nav-links a:not(.keep),.dropdown{display:none}}
 
 /* hero */
-.hero{padding:6rem 1.5rem 4rem;text-align:center;background:radial-gradient(ellipse at 30% 0%,rgba(110,231,255,.10),transparent 55%),radial-gradient(ellipse at 70% 60%,rgba(200,162,255,.07),transparent 65%);border-bottom:1px solid var(--border)}
-.hero .badge{display:inline-block;padding:.4rem 1rem;background:rgba(110,231,255,.08);border:1px solid var(--p1);color:var(--p1);border-radius:999px;font-family:var(--font-mono);font-size:.78rem;letter-spacing:.06em;margin-bottom:1.5rem}
-.hero h1{max-width:880px;margin-left:auto;margin-right:auto}
-.hero h1 .accent{color:var(--p1)}
-.hero .subtitle{font-size:1.15rem;color:var(--text-muted);max-width:760px;margin:0 auto 2.25rem;line-height:1.55}
-.hero .subtitle strong{color:#fff;font-weight:600}
-.hero .meta{display:flex;justify-content:center;gap:1.75rem;color:var(--text-dim);font-family:var(--font-mono);font-size:.8rem;flex-wrap:wrap;margin-bottom:2.5rem}
-.hero .meta span::before{content:"› ";color:var(--p1)}
-.cta-row{display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap}
-.cta{display:inline-block;padding:.85rem 1.5rem;border-radius:8px;font-weight:600;font-size:.95rem;border:1px solid var(--border-hl);transition:all .15s}
-.cta.primary{background:var(--p1);color:#000;border-color:var(--p1)}
-.cta.primary:hover{filter:brightness(1.1)}
-.cta.violet{background:var(--p3);color:#000;border-color:var(--p3)}
-.cta.amber{background:transparent;color:var(--p2);border-color:var(--p2)}
-.cta.ghost{background:transparent;color:var(--text)}
-.cta.ghost:hover{border-color:var(--text)}
+.hero{padding:68px 0 48px;position:relative;overflow:hidden;border-bottom:1px solid var(--line)}
+.hero::before{content:"";position:absolute;inset:0;background:radial-gradient(80% 70% at 82% 0,var(--accent-soft),transparent 60%);opacity:.75;pointer-events:none}
+.hero-in{position:relative}
+.pill-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:22px}
+.pill-top{display:inline-flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12px;color:var(--ink);font-weight:600;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));background:var(--panel);border-radius:30px;padding:6px 14px}
+.pill-top .d{width:7px;height:7px;border-radius:50%;background:var(--vital);box-shadow:0 0 0 3px var(--glow)}
+.pill-top:hover{border-color:var(--accent)}
+h1.hero-h{font-size:clamp(38px,6.4vw,70px);font-weight:900;letter-spacing:-.035em;line-height:1.01;text-wrap:balance}
+h1.hero-h .a{color:var(--accent)}
+.hero-sub{font-size:clamp(16px,2vw,20px);color:var(--ink-mid);max-width:68ch;margin:22px 0 0;line-height:1.54}
+.hero-sub b{color:var(--ink);font-weight:600}
+.hero-sub a{color:var(--accent-ink);text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.hero-topos{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:26px}
+@media(max-width:780px){.hero-topos{grid-template-columns:1fr}}
+.htopo{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 22px;display:flex;flex-direction:column;gap:8px;transition:.18s}
+.htopo:hover{border-color:var(--accent);box-shadow:0 12px 30px -20px var(--accent)}
+.htopo.ef{border-color:color-mix(in srgb,var(--teal) 48%,var(--line));background:linear-gradient(160deg,color-mix(in srgb,var(--teal-soft) 55%,var(--panel)),var(--panel))}
+.htopo.ef:hover{border-color:var(--teal)}
+.htopo .ht-lbl{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;font-weight:600;color:var(--accent-ink);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.htopo.ef .ht-lbl{color:var(--teal-ink)}
+.htopo h2{font-size:19px;font-weight:800;letter-spacing:-.015em;line-height:1.2}
+.htopo p{margin:0;font-size:13.5px;color:var(--ink-mid);line-height:1.52}
+.htopo p b{color:var(--ink);font-weight:600}
+.htopo .ht-link{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--accent-ink);margin-top:auto;padding-top:6px}
+.htopo.ef .ht-link{color:var(--teal-ink)}
+.hero-cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+.btn{font-family:var(--sans);font-size:14.5px;font-weight:700;border-radius:10px;padding:12px 20px;cursor:pointer;border:1px solid transparent;transition:.15s;display:inline-flex;align-items:center;gap:6px}
+.btn.primary{background:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.teal{background:var(--teal);color:#f3eee3}
+.btn.teal:hover{filter:brightness(1.08)}
+.btn.ghost{background:var(--panel);color:var(--ink);border-color:var(--line);font-weight:600}
+.btn.ghost:hover{border-color:var(--accent);color:var(--accent-ink)}
+.hero-quick{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:18px;font-family:var(--mono);font-size:12px;color:var(--ink-soft)}
+.hero-quick a{color:var(--ink-mid);border-bottom:1px solid var(--line);padding-bottom:1px}
+.hero-quick a:hover{color:var(--accent-ink);border-color:var(--accent)}
+.proof{display:flex;flex-wrap:wrap;gap:10px 20px;margin-top:28px;padding-top:20px;border-top:1px solid var(--line)}
+.proof span,.proof a{font-family:var(--mono);font-size:12px;color:var(--ink-soft)}
+.proof b{color:var(--ink);font-weight:600}
+.proof a{color:var(--accent-ink);font-weight:600}
+.proof a:hover{text-decoration:underline;text-underline-offset:3px}
 
 /* sections */
-section{padding:4.5rem 0;border-bottom:1px solid var(--border)}
-section.tight{padding:3rem 0}
-section.dark{background:var(--bg-raised)}
-.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted);margin-bottom:.85rem;padding:.25rem .65rem;border:1px solid var(--border-hl);border-radius:999px;font-family:var(--font-mono)}
-.section-header{margin-bottom:2.5rem}
+section{padding:64px 0;border-bottom:1px solid var(--line)}
+section.alt{background:var(--bg2)}
+.sec-h{max-width:70ch;margin-bottom:34px}
+.sec-h h2{font-size:clamp(26px,3.8vw,40px);font-weight:800;letter-spacing:-.025em;text-wrap:balance;line-height:1.05}
+.sec-h h2 .a{color:var(--accent)}
+.sec-h p{font-size:16px;color:var(--ink-mid);margin-top:14px;line-height:1.6}
+.sec-h p b{color:var(--ink);font-weight:600}
 
-/* MOBILE/IOT SPOTLIGHT — major callout under hero */
-.spotlight{padding:4.5rem 0;border-bottom:1px solid var(--border);background:linear-gradient(180deg,rgba(255,184,107,.04),rgba(0,0,0,0) 70%),radial-gradient(ellipse at 50% 0%,rgba(255,184,107,.08),transparent 60%)}
-.spotlight .inner{max-width:var(--max-w-narrow);margin:0 auto;padding:0 1.5rem;display:grid;grid-template-columns:1fr;gap:2rem;align-items:center}
-.spotlight .icon{font-family:var(--font-mono);font-size:.78rem;letter-spacing:.18em;color:var(--p2);text-transform:uppercase;margin-bottom:.85rem}
-.spotlight h2{color:#fff;font-size:clamp(1.75rem,3.5vw,2.4rem);margin-bottom:1rem;letter-spacing:-.03em}
-.spotlight h2 .accent{color:var(--p2)}
-.spotlight p{color:var(--text-muted);font-size:1.05rem;max-width:780px;margin-bottom:1rem}
-.spotlight .targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.85rem;margin:1.75rem 0}
-.spotlight .target{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1rem 1.15rem;border-top:3px solid var(--p2)}
-.spotlight .target .name{font-weight:700;color:#fff;font-size:.95rem;margin-bottom:.2rem}
-.spotlight .target .desc{font-size:.82rem;color:var(--text-muted);font-family:var(--font-mono);line-height:1.4}
-.spotlight .cta-row{justify-content:flex-start;margin-top:1rem}
+/* install */
+.quickcmd{display:flex;align-items:center;gap:14px;background:var(--panel);border:1px solid var(--accent);border-radius:14px;padding:16px 18px;margin-bottom:16px;box-shadow:0 12px 30px -20px var(--accent)}
+.quickcmd .q{font-family:var(--mono);font-size:11px;color:var(--accent);font-weight:600;flex:none}
+.quickcmd code{font-family:var(--mono);font-size:14px;color:var(--ink);flex:1;overflow-x:auto;white-space:nowrap}
+.cmd{position:relative;cursor:pointer}
+.copy{font-family:var(--mono);font-size:11px;color:var(--ink-soft);border:1px solid var(--line);border-radius:6px;padding:4px 9px;flex:none;transition:.15s;background:var(--bg2)}
+.cmd:hover .copy{border-color:var(--accent);color:var(--accent-ink)}
+.cmd.copied .copy{color:var(--good);border-color:var(--good)}
+.install-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.ic{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.ic .lbl{font-family:var(--mono);font-size:11px;color:var(--accent);font-weight:600;letter-spacing:.04em;text-transform:uppercase;margin-bottom:9px;display:flex;justify-content:space-between;align-items:center}
+.ic code{font-family:var(--mono);font-size:12.5px;color:var(--ink-mid);display:block;overflow-x:auto;white-space:nowrap;line-height:1.7}
+.ic code b{color:var(--ink);font-weight:600}
+.install-note{font-family:var(--mono);font-size:12.5px;color:var(--ink-soft);margin-top:16px}
+.install-note a{font-weight:600}
 
-/* why-value-prop continuum */
-.continuum{display:grid;grid-template-columns:repeat(5,1fr);gap:.75rem;margin:1.5rem 0}
-.continuum .step{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.15rem 1rem;position:relative;transition:border-color .15s,transform .15s}
-.continuum .step:hover{border-color:var(--p1);transform:translateY(-2px)}
-.continuum .step .t-num{font-family:var(--font-mono);font-size:.72rem;color:var(--text-dim);letter-spacing:.12em}
-.continuum .step .t-name{font-weight:700;color:#fff;margin:.3rem 0;font-size:1rem}
-.continuum .step .t-desc{font-size:.82rem;color:var(--text-muted);line-height:1.45}
-@media(max-width:980px){.continuum{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:520px){.continuum{grid-template-columns:1fr}}
+/* feature grid */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.feat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;transition:.2s}
+.feat:hover{border-color:var(--accent);box-shadow:0 12px 30px -18px var(--accent)}
+.feat .fn{font-family:var(--mono);font-size:12px;color:var(--accent);font-weight:600}
+.feat h3{font-size:18px;font-weight:700;margin:10px 0 7px;letter-spacing:-.01em}
+.feat p{margin:0;font-size:13.5px;color:var(--ink-mid);line-height:1.55}
+.feat p b{color:var(--ink);font-weight:600}
 
-/* features grid */
-.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.15rem;margin-top:1.5rem}
-.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:1.15rem;margin-top:1.5rem}
-.feat{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;transition:border-color .15s,transform .15s}
-.feat:hover{border-color:var(--border-hl);transform:translateY(-2px)}
-.feat .tag{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.12em;color:var(--p1);text-transform:uppercase;margin-bottom:.5rem;display:block}
-.feat h3{margin-bottom:.5rem;font-size:1.05rem}
-.feat p{font-size:.9rem;color:var(--text-muted);margin-bottom:0;line-height:1.55}
-.feat.cyan{border-top:3px solid var(--p1)}
-.feat.amber{border-top:3px solid var(--p2)}
-.feat.violet{border-top:3px solid var(--p3)}
-.feat.green{border-top:3px solid var(--good)}
-.feat .tag.amber{color:var(--p2)}
-.feat .tag.violet{color:var(--p3)}
-.feat .tag.green{color:var(--good)}
+/* two-col */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:760px){.two{grid-template-columns:1fr}}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px}
+.col.tealed{border-color:color-mix(in srgb,var(--teal) 40%,var(--line))}
+.col .lbl{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:600;color:var(--accent);margin-bottom:11px}
+.col.tealed .lbl{color:var(--teal-ink)}
+.col h3{font-size:21px;font-weight:800;letter-spacing:-.015em}
+.col ul{margin:14px 0 0;padding:0;list-style:none}
+.col li{font-size:14px;color:var(--ink-mid);padding:8px 0 8px 22px;position:relative;border-top:1px solid var(--line-soft);line-height:1.5}
+.col li:first-child{border-top:none}
+.col li::before{content:"›";position:absolute;left:3px;color:var(--accent);font-weight:700}
+.col.tealed li::before{color:var(--teal-ink)}
+.col li b{color:var(--ink);font-weight:600}
 
-/* install paths */
-.install-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;margin:1.5rem 0}
-.install-card{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.5rem;transition:border-color .15s}
-.install-card:hover{border-color:var(--p1)}
-.install-card .platform{font-family:var(--font-mono);font-size:.72rem;color:var(--p1);text-transform:uppercase;letter-spacing:.12em;margin-bottom:.4rem}
-.install-card .name{font-weight:700;font-size:1.05rem;color:#fff;margin-bottom:.75rem}
-.install-card pre{margin:.5rem 0 0;font-size:.78rem;padding:.7rem .85rem;border-radius:6px}
+/* legs + attestation explain */
+.legs{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:6px}
+@media(max-width:720px){.legs{grid-template-columns:1fr}}
+.leg{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative}
+.leg .ln{font-family:var(--mono);font-size:11px;color:var(--teal-ink);font-weight:600}
+.leg h4{font-size:15px;font-weight:700;margin:9px 0 5px;letter-spacing:-.01em}
+.leg p{margin:0;font-size:12.5px;color:var(--ink-mid);line-height:1.45}
+.leg .lock{position:absolute;top:15px;right:16px;font-size:13px}
+.explain{background:linear-gradient(160deg,var(--accent-soft),var(--panel));border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line));border-radius:16px;padding:24px 26px;margin:22px 0}
+.explain h3{font-size:19px;font-weight:800;margin-bottom:10px;letter-spacing:-.015em}
+.explain h3 .q{color:var(--accent)}
+.explain p{margin:0 0 11px;font-size:14.5px;color:var(--ink-mid);line-height:1.6}
+.explain p:last-child{margin:0}
+.explain b{color:var(--ink);font-weight:600}
 
-/* integration grid */
-.integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;margin:1.5rem 0}
-.int-card{display:block;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.25rem 1.35rem;color:inherit;transition:border-color .15s,transform .15s}
-.int-card:hover{border-color:var(--p3);transform:translateY(-2px);text-decoration:none;filter:none}
-.int-card .label{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.12em;color:var(--p3);text-transform:uppercase;margin-bottom:.4rem}
-.int-card h4{font-size:1.05rem;color:#fff;margin-bottom:.35rem}
-.int-card p{font-size:.85rem;color:var(--text-muted);margin-bottom:.5rem;line-height:1.45}
-.int-card .arrow{color:var(--p3);font-size:.85rem;font-weight:600;font-family:var(--font-mono)}
+/* pillars */
+.pillars{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+@media(max-width:720px){.pillars{grid-template-columns:1fr 1fr}}
+.pil{border:1px solid var(--line);border-radius:16px;padding:22px 18px;background:var(--panel)}
+.pil .g{font-size:20px;color:var(--accent)}
+.pil h4{font-size:17px;font-weight:800;margin:11px 0 5px;letter-spacing:-.01em}
+.pil p{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.45}
 
-/* audience picker */
-.audience-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.15rem;margin-top:1.5rem}
-.aud{display:block;background:var(--bg-card);border:1px solid var(--border);border-radius:14px;padding:1.75rem;color:inherit;position:relative;overflow:hidden;transition:transform .18s,border-color .18s}
-.aud:hover{transform:translateY(-3px);border-color:var(--border-hl);text-decoration:none;filter:none}
-.aud::before{content:"";position:absolute;top:0;left:0;right:0;height:3px}
-.aud.cyan::before{background:var(--p1)}
-.aud.amber::before{background:var(--p2)}
-.aud.violet::before{background:var(--p3)}
-.aud .who{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.14em;color:var(--text-muted);text-transform:uppercase;margin-bottom:.85rem}
-.aud h3{font-size:1.1rem;margin-bottom:.65rem;color:#fff}
-.aud p{font-size:.92rem;color:var(--text-muted);margin-bottom:1rem;line-height:1.5}
-.aud .cta{display:inline-block;font-family:var(--font-mono);font-size:.82rem;color:#fff;border-bottom:1px dashed var(--text-muted);padding-bottom:1px}
-.aud.green::before{background:var(--good)}
-.aud.cyan:hover{border-color:var(--p1)}
-.aud.amber:hover{border-color:var(--p2)}
-.aud.violet:hover{border-color:var(--p3)}
-.aud.green:hover{border-color:var(--good)}
+/* footer CTA + bar */
+.footcta{padding:60px 0;text-align:center;border-bottom:1px solid var(--line)}
+.footcta h2{font-size:clamp(24px,4vw,40px);font-weight:900;letter-spacing:-.03em;text-wrap:balance;max-width:22ch;margin:0 auto 20px}
+.footcta h2 .a{color:var(--accent)}
+.footbar{padding:22px 0;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;color:var(--ink-soft);font-size:12.5px;font-family:var(--mono)}
 
-/* reference architectures topology continuum */
-.arch-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.8rem;margin:1.5rem 0}
-.arch{display:block;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.15rem 1.2rem;color:inherit;text-align:center;transition:border-color .15s,transform .15s}
-.arch:hover{border-color:var(--p1);transform:translateY(-2px);text-decoration:none;filter:none}
-.arch .tier{font-family:var(--font-mono);font-size:.72rem;color:var(--p1);letter-spacing:.14em;font-weight:700}
-.arch .arch-name{font-weight:700;color:#fff;margin:.4rem 0 .25rem;font-size:.95rem}
-.arch .arch-desc{font-size:.78rem;color:var(--text-muted);line-height:1.4}
-
-/* admin / deep-links grid */
-.links-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.7rem;margin:1.5rem 0}
-.lk{display:block;padding:1rem 1.15rem;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;color:inherit;font-size:.92rem;transition:border-color .15s}
-.lk:hover{border-color:var(--p1);text-decoration:none;filter:none}
-.lk strong{display:block;color:#fff;font-weight:600;margin-bottom:.2rem;font-size:.95rem}
-.lk .desc{color:var(--text-muted);font-size:.8rem;line-height:1.4}
-
-/* footer */
-footer{padding:3rem 1.5rem 2.5rem;text-align:center;color:var(--text-dim);font-size:.85rem;border-top:1px solid var(--border)}
-footer .footer-links{display:flex;justify-content:center;gap:1.5rem;flex-wrap:wrap;margin-bottom:1rem}
-footer a{color:var(--text-dim)}
-footer a:hover{color:var(--accent)}
-footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
-
-/* responsive */
-@media(max-width:600px){
-  .hero{padding:4rem 1rem 3rem}
-  .hero .meta{gap:.85rem;font-size:.72rem}
-  section{padding:3rem 0}
-  .cta{padding:.7rem 1.2rem;font-size:.88rem}
-}
+.themetog{position:fixed;right:16px;bottom:16px;font-family:var(--mono);font-size:12px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid);padding:8px 12px;border-radius:10px;cursor:pointer;z-index:60;box-shadow:0 8px 22px -10px rgba(0,0,0,.3)}
+.themetog:hover{border-color:var(--accent);color:var(--accent-ink)}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
+<link rel="stylesheet" href="assets/site-theme.css">
 </head>
 <body>
 
-<nav class="topnav">
-  <div class="inner">
-    <div class="left">
-      <a class="brand" href="./">ai-memory</a>
+<div class="am-banner">
+  <span><i></i><b>LIVE</b> v1.0.0 acceptance testing &rarr; <a href="https://test.agenticmem.co" target="_blank" rel="noopener">test.agenticmem.co</a></span>
+  <span class="am-banner-sep">|</span>
+  <span>Reproducible results for peer review &rarr; <a href="./testing/">testing methodology &amp; outcomes</a></span>
+</div>
+
+<div class="nav"><div class="nav-in">
+  <a class="brand" href="./">
+    <svg class="mk" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2l9 5.2v9.6L12 22 3 16.8V7.2z" stroke="var(--accent)" stroke-width="1.5"/><circle cx="12" cy="12" r="2.4" fill="var(--accent)"/><path d="M12 9.6V4.5M12 14.4v5.1M14.4 12h5M4.9 12h5" stroke="var(--accent)" stroke-width="1.1"/></svg>
+    ai-memory
+  </a>
+  <nav class="nav-links">
+    <a href="#platform">Platform</a>
+    <a href="#security">Security</a>
+    <a href="#deploy">Deploy</a>
+    <div class="dropdown">
+      <button type="button" aria-haspopup="true">Guides &#x25BE;</button>
+      <div class="dropdown-menu">
+        <a href="./whats-new-v10.html">What's New in v1.0.0 GA<span>Flagship release overview, v78 &rarr; v109 &amp; PG parity</span></a>
+        <a href="./north-star-moonshot.html">The Big 5, North Star &amp; Moonshot<span>Release standards, M1&ndash;M7 &amp; autonomous AI / NHI proofs</span></a>
+        <a href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)<span>PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></a>
+        <a href="./singleton-mcp-sqlite.html">Singleton Local-First MCP<span>Rust + SQLite single binary, 7 core / 104 full tools</span></a>
+        <a href="./configuration.html">config.toml Reference<span>Complete v1.0.0 GA configuration &amp; env overrides</span></a>
+        <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle<span>Zero-touch at-rest &amp; 3-leg TLS in-transit sealing</span></a>
+        <a href="./batman-mode.html">Batman Mode Security<span>Active defense, 31 ASI-Hard knobs &amp; 25 EF checks</span></a>
+        <a href="./at-a-glance.html">At-a-Glance Atlas<span>Full v1.0.0 architecture &amp; documentation map</span></a>
+        <a href="./audience/developer.html">Developer Documentation<span>MCP, HTTP API (106 routes / 92 paths) &amp; CLI</span></a>
+      </div>
     </div>
-    <div class="right">
-      <a href="learn/" style="color:var(--p1);font-weight:600">Learn ai-memory</a>
-      <a href="#why">Why</a>
-      <a href="#mobile">Mobile&nbsp;/&nbsp;IoT</a>
-      <a href="#install">Install</a>
-      <div class="menu">
-        <button class="menu-btn">Audiences<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="for-everyone.html">For Everyone</a>
-          <a href="audience/decision-maker.html">Decision Maker</a>
-          <a href="audience/developer.html">Developer</a>
-          <a href="audience/operator.html">Operator</a>
-          <a href="feature-matrix.html">Feature Matrix</a>
-          <a href="data-flow.html">Data Flow</a>
-          <a href="integrations.html">Integrations</a>
-          <a href="import-history.html">Import History</a>
-          <a href="release-pipeline.html">Release Pipeline</a>
-        </div>
+    <a href="./testing/">Test Results</a>
+    <div class="dropdown">
+      <button type="button" aria-haspopup="true">Engineering &#x25BE;</button>
+      <div class="dropdown-menu">
+        <a href="#engineering">The engineering system<span>How it's built — on this page</span></a>
+        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub repository<span>github.com/alphaonedev/ai-memory-mcp</span></a>
+        <a href="./engineering/how-ai-memory-is-built.html">How ai-memory is built<span>Engineering methodology</span></a>
+        <a href="./engineering/engineering-scheme.html">Engineering scheme<span>ai-memory + AgenticMem, one scheme</span></a>
+        <a href="./architectures.html">Supported architectures<span>Tiers T1–T5</span></a>
+        <a href="./audience/cybersecurity.html">Cybersecurity briefing<span>Controls, attestation &amp; threat model</span></a>
+        <a href="./audience/decision-maker.html">For decision-makers<span>Executive &amp; architecture briefing</span></a>
       </div>
-      <div class="menu">
-        <button class="menu-btn">Features<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="memory-tiers.html">Memory Tiers</a>
-          <a href="memory-rules.html">Memory Rules</a>
-          <a href="ttl-controls.html">TTL Controls</a>
-          <a href="archival.html">Archival</a>
-          <a href="encryption.html">Encryption</a>
-          <a href="hierarchies.html">Hierarchies</a>
-          <a href="knowledge-graph.html">Knowledge Graph</a>
-          <a href="autonomous.html">Autonomous</a>
-          <a href="a2a-messaging.html">A2A Messaging</a>
-          <a href="a2a-integration.html">Integrate an Agent</a>
-          <a href="lifecycle.html">Lifecycle</a>
-          <a href="performance.html">Performance</a>
-          <a href="agent-identity.html">Agent Identity (NHI)</a>
-          <a href="attestation.html">Attestation setup</a>
-          <a href="zero-touch-trust.html">Zero-Touch Trust</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Architectures<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="architectures.html">Overview</a>
-          <a href="architectures-t1.html">T1 — Single Agent</a>
-          <a href="architectures-t2.html">T2 — Many Agents</a>
-          <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
-          <a href="architectures-t4.html">T4 — Data-Center Swarm</a>
-          <a href="architectures-t5.html">T5 — Global Hive</a>
-          <a href="reference-architecture/">Grand Slam — 3-Region Hive</a>
-          <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
-          <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Internals<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="schema.html">Schema</a>
-          <a href="types.html">Types</a>
-          <a href="validators.html">Validators</a>
-          <a href="governance.html">Governance</a>
-          <a href="batman-active-mode.html">Batman Mode</a>
-          <a href="tracing.html">Tracing</a>
-          <a href="spec/v1.html">Portability Spec v1</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Evidence<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="evidence.html">Frozen Claims</a>
-          <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="performance.html">Performance budgets</a>
-          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
-        </div>
-      </div>
-      <a href="whats-new-v09.html" style="color:var(--p3)">What's new</a>
-      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
     </div>
-    <details class="mnav">
-      <summary>Menu</summary>
-      <div class="mnav-pane">
-        <a href="learn/">Learn ai-memory</a>
-          <div class="mnav-group">This page</div>
-        <a href="#why">Why</a>
-        <a href="#mobile">Mobile / IoT</a>
-        <a href="#features">Features</a>
-        <a href="#install">Install</a>
-        <a href="#migrate">Migrate</a>
-        <a href="#integrate">Integrate</a>
-        <a href="#audiences">Audiences</a>
-        <a href="#architectures">Architectures</a>
-        <a href="whats-new-v09.html">What's new</a>
-        <a href="at-a-glance.html">Atlas</a>
-        <div class="mnav-group">Audiences</div>
-        <a href="for-everyone.html">For Everyone</a>
-        <a href="audience/decision-maker.html">Decision Maker</a>
-        <a href="audience/developer.html">Developer</a>
-        <a href="audience/operator.html">Operator</a>
-        <a href="feature-matrix.html">Feature Matrix</a>
-        <a href="data-flow.html">Data Flow</a>
-        <a href="integrations.html">Integrations</a>
-        <a href="import-history.html">Import History</a>
-        <a href="release-pipeline.html">Release Pipeline</a>
-        <div class="mnav-group">Features</div>
-        <a href="memory-tiers.html">Memory Tiers</a>
-        <a href="memory-rules.html">Memory Rules</a>
-        <a href="ttl-controls.html">TTL Controls</a>
-        <a href="archival.html">Archival</a>
-        <a href="encryption.html">Encryption</a>
-        <a href="hierarchies.html">Hierarchies</a>
-        <a href="knowledge-graph.html">Knowledge Graph</a>
-        <a href="autonomous.html">Autonomous</a>
-        <a href="a2a-messaging.html">A2A Messaging</a>
-          <a href="a2a-integration.html">Integrate an Agent</a>
-        <a href="lifecycle.html">Lifecycle</a>
-        <a href="performance.html">Performance</a>
-        <a href="agent-identity.html">Agent Identity (NHI)</a>
-        <a href="attestation.html">Attestation setup</a>
-        <a href="zero-touch-trust.html">Zero-Touch Trust</a>
-        <div class="mnav-group">Architectures</div>
-        <a href="architectures.html">Overview</a>
-        <a href="architectures-t1.html">T1 — Single Agent</a>
-        <a href="architectures-t2.html">T2 — Many Agents</a>
-        <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
-        <a href="architectures-t4.html">T4 — Data-Center Swarm</a>
-        <a href="architectures-t5.html">T5 — Global Hive</a>
-        <a href="reference-architecture/">Grand Slam — 3-Region Hive</a>
-        <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
-        <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
-        <div class="mnav-group">Internals</div>
-        <a href="schema.html">Schema</a>
-        <a href="types.html">Types</a>
-        <a href="validators.html">Validators</a>
-        <a href="governance.html">Governance</a>
-        <a href="batman-active-mode.html">Batman Mode</a>
-        <a href="tracing.html">Tracing</a>
-        <a href="spec/v1.html">Portability Spec v1</a>
-        <div class="mnav-group">Evidence</div>
-        <a href="evidence.html">Frozen Claims</a>
-        <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="performance.html">Performance budgets</a>
-        <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
-        <div class="mnav-group">More</div>
-        <a href="credits.html">Credits</a>
-        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
-      </div>
-    </details>
+  </nav>
+  <a class="nav-cta keep" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
+</div></div>
+
+<div class="hero"><div class="wrap hero-in">
+  <div class="pill-row">
+    <a class="pill-top" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="d"></span> Open Source &middot; Apache License 2.0 &middot; v1.0.0 GA</a>
   </div>
-</nav>
+  <h1 class="hero-h">AI agents are genius amnesiacs.<br><span class="a">We built their memory.</span></h1>
+  <p class="hero-sub"><b>ai-memory</b> is a dependable, model-neutral <b>endpoint memory substrate</b> for AI agents — <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">licensed under Apache 2.0</a> — spanning a <b>singleton local-first Rust + SQLite MCP binary</b> on laptops, servers, mobile, IoT, and air-gapped endpoints up to a <b>full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> with encryption, cryptographic attestation, quarantine-at-the-door, Batman Mode active defense, and a forensic audit trail.</p>
 
-<!-- ============ HERO ============ -->
-<header class="hero">
-  <div class="container">
-    <span class="badge">v1.0.0 &middot; Apache-2.0</span>
-    <h1>Memory for AI agents that runs on <span class="accent">your hardware</span> &mdash; and proves what they did.</h1>
-    <p class="subtitle">
-      ai-memory is the <strong>endpoint-resident, model-neutral</strong> memory layer for AI agents &mdash; local-first Rust&nbsp;+&nbsp;SQLite on <strong>your own hardware</strong>, from servers to mobile to fully <strong>air-gapped</strong>, with no cloud dependency and no phone-home. Every state-changing operation lands in an <strong>append-only, tamper-evident audit chain</strong> &mdash; enable <a href="attestation.html">attestation</a> and each write is Ed25519-signed at the source &mdash; so you can reconstruct what any agent knew, and when. Neutral by construction: any <strong>MCP</strong> client (Claude, GPT, Grok, Gemini, Llama, local models) reads and writes the same store. It doesn't just retrieve &mdash; it <strong>governs</strong>: typed, deterministic refusals at the endpoint, so the substrate can be stopped and audited without corrupting the record.
-    </p>
-    <div class="meta">
-      <span>Local-first &middot; air-gappable</span>
-      <span>Model-neutral (MCP)</span>
-      <span>104 MCP tools</span>
-      <span>106 HTTP routes (92 unique paths)</span>
-      <span>91 CLI subcommands (default build; 93 with <code>sal</code> features)</span>
-      <span>Ed25519 attested audit chain</span>
-      <span>SQLite&nbsp;+&nbsp;Postgres&#x202F;/&#x202F;AGE</span>
-      <span><a href="compliance/nsa-csi-mcp.html" style="color:#6ee7ff">NSA CSI MCP 9/10 · 7/7</a></span>
-      <span><a href="evidence.html" style="color:#6ee7ff">15,951 / 0 regression suite (2026-05-31 final baseline, v0.7.0 tree)</a></span>
-    </div>
-    <div class="cta-row">
-      <a class="cta primary" href="#install">Install in 60 seconds</a>
-      <a class="cta violet" href="whats-new-v09.html">What's new in v0.9.0</a>
-      <a class="cta ghost" href="#why">Why ai-memory?</a>
-    </div>
-    <pre style="display:inline-block;text-align:left;margin-top:1.75rem;font-size:.82rem;padding:.7rem 1.1rem"><code>brew install alphaonedev/tap/ai-memory   <span style="color:#666"># or: cargo install ai-memory</span></code></pre>
-    <p style="color:var(--text-dim);font-size:.78rem;line-height:1.55;max-width:680px;margin:1.5rem auto 0">
-      Append-only <code>signed_events</code> chain with a SHA-256 cross-row hash &mdash; verify any window with <code>ai-memory verify-chain</code>. Local-first; no telemetry, no phone-home. Complements your identity plane (Entra&nbsp;/&nbsp;Okta&nbsp;/&nbsp;SailPoint) &mdash; it doesn't replace it. Security is self-attested; no third-party audit yet &mdash; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/SECURITY.md" style="color:#6ee7ff">read the threat model</a>.
-    </p>
+  <div class="hero-topos">
+    <a class="htopo" href="./singleton-mcp-sqlite.html">
+      <div class="ht-lbl"><span>Topology 1 &middot; Singleton Local-First MCP</span><span>Rust + SQLite</span></div>
+      <h2>Single binary, zero external dependencies</h2>
+      <p>Run locally on laptops, servers, mobile, IoT, or air-gapped endpoints. Model-neutral MCP with <b>7 core tools</b> (<code>--profile core</code>) or <b>104 full tools</b> (<code>--profile full</code>), local SQLite schema <b>v109</b>, zero-touch at-rest sealing, and Ed25519 signing.</p>
+      <span class="ht-link">Singleton MCP SQLite Guide &rarr;</span>
+    </a>
+    <a class="htopo ef" href="./enterprise-federation-pg19.html">
+      <div class="ht-lbl"><span>Topology 2 &middot; Enterprise Federation</span><span>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></div>
+      <h2>Full-security federated fleet on PostgreSQL 19</h2>
+      <p>Multi-node and multi-region data tier on <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> — 3-leg TLS in transit, zero-touch data-at-rest sealing, Ed25519 attestation, quarantine-at-the-door, <b>Batman Mode</b> active defense, and <b>25 machine-verified</b> <code>doctor --posture enterprise-federation</code> checks.</p>
+      <span class="ht-link">Enterprise Federation PG 19 Guide &rarr;</span>
+    </a>
   </div>
-</header>
 
-<!-- ============ MOBILE / IOT SPOTLIGHT — first below-the-fold section ============ -->
-<section class="spotlight" id="mobile">
-  <div class="inner">
-    <div>
-      <div class="icon">&#x1F4F1;&nbsp;&nbsp;Endpoint-class deployment &middot; phone to planet</div>
-      <h2>ai-memory runs on your <span class="accent">cellphone</span>. And on your IoT.</h2>
-      <p>
-        Most "AI memory" stacks assume a cloud server, a vector database, and a network. ai-memory ships a Rust core that cross-compiles to <strong>iOS</strong>, <strong>Android</strong>, and embedded Linux &mdash; the same substrate, the same typed memory + KG + signed reflections, in your pocket. No cloud round-trip. No data leaving the device unless you say so.
-      </p>
-      <p>
-        The lib target produces an <code>xcframework</code> for iOS (device + sim arm64 + sim x86_64) and a <code>jniLibs/&lt;abi&gt;</code> layout for Android (4 ABIs). FTS5 + WAL + HNSW vector recall + embedder all run on the device CPU. CI runtime-tests on iOS Simulator and Android emulator gate every release.
-      </p>
-      <div class="targets">
-        <div class="target">
-          <div class="name">iOS</div>
-          <div class="desc">aarch64-apple-ios<br>device + sim</div>
-        </div>
-        <div class="target">
-          <div class="name">Android</div>
-          <div class="desc">aarch64-linux-android<br>4 ABIs / jniLibs</div>
-        </div>
-        <div class="target">
-          <div class="name">Embedded Linux</div>
-          <div class="desc">arm64 / armv7<br>Raspberry Pi, Jetson</div>
-        </div>
-        <div class="target">
-          <div class="name">Edge IoT</div>
-          <div class="desc">offline-first<br>opt-in federation</div>
-        </div>
-      </div>
-      <div class="cta-row">
-        <a class="cta primary" href="mobile-iot-deployment.html">Mobile &amp; IoT deployment guide &rarr;</a>
-      </div>
-    </div>
+  <div class="hero-cta">
+    <a class="btn primary" href="#install">Install v1.0.0</a>
+    <a class="btn teal" href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19 + AGE + pgvector)</a>
+    <a class="btn ghost" href="./singleton-mcp-sqlite.html">Singleton MCP SQLite</a>
+    <a class="btn ghost" href="https://github.com/alphaonedev/ai-memory-mcp">View on GitHub</a>
   </div>
-</section>
-
-<!-- ============ WHY — value prop continuum singleton → enterprise ============ -->
-<section id="why">
-  <div class="container">
-    <span class="eyebrow">Why ai-memory</span>
-    <h2>One substrate. Five deployment scales. One contract.</h2>
-    <p class="lede">
-      Most AI tooling forces a tier choice up front: a hobby SDK, a cloud SaaS, or a bespoke enterprise rollout. ai-memory is one substrate &mdash; <code>memory_store</code>, <code>memory_recall</code>, <code>memory_link</code>, <code>memory_reflect</code> &mdash; that scales from a single laptop with one AI assistant to a global hive of attesting NHI agents. Same tools. Same wire format. Same governance. One honest bound worth knowing up front: on a <strong>PostgreSQL</strong>-backed deployment at least one method is supported on 78 of the 91 unique HTTP paths and 13 paths fail closed with <code>501</code>, and MCP stdio is SQLite-only &mdash; see <a href="feature-matrix.html">the feature matrix</a>.
-    </p>
-    <div class="continuum">
-      <a class="step" href="architectures-t1.html">
-        <span class="t-num">T1 &middot; SINGLETON</span>
-        <div class="t-name">Laptop / phone</div>
-        <div class="t-desc">One agent, one device, one DB. Offline-first.</div>
-      </a>
-      <a class="step" href="architectures-t2.html">
-        <span class="t-num">T2 &middot; HOUSEHOLD</span>
-        <div class="t-name">LAN / server</div>
-        <div class="t-desc">Multi-agent, HTTP daemon, shared sqlite.</div>
-      </a>
-      <a class="step" href="architectures-t3.html">
-        <span class="t-num">T3 &middot; ENTERPRISE</span>
-        <div class="t-name">Rack / DC</div>
-        <div class="t-desc">Postgres + Apache AGE, mTLS, governance L1&ndash;L6.</div>
-      </a>
-      <a class="step" href="architectures-t4.html">
-        <span class="t-num">T4 &middot; REGION</span>
-        <div class="t-name">Swarm</div>
-        <div class="t-desc">Quorum federation, peer attestation, HMAC webhooks.</div>
-      </a>
-      <a class="step" href="architectures-t5.html">
-        <span class="t-num">T5 &middot; PLANET</span>
-        <div class="t-name">Global hive</div>
-        <div class="t-desc">Cross-region Ed25519-signed sync, forensic export.</div>
-      </a>
-    </div>
-    <div style="margin-top:1.25rem">
-      <a href="architectures.html" class="cta amber">Reference architectures T1&rarr;T5 &rarr;</a>
-    </div>
+  <div class="hero-quick">
+    <span>Deep dives:</span>
+    <a href="./whats-new-v10.html">What's New in v1.0.0 GA</a>
+    <a href="./north-star-moonshot.html">Big 5 &middot; North Star &middot; Moonshot</a>
+    <a href="./configuration.html">config.toml Reference</a>
+    <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle</a>
+    <a href="./batman-mode.html">Batman Mode</a>
+    <a href="./at-a-glance.html">v1.0.0 Atlas</a>
+    <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a>
   </div>
-</section>
-
-<!-- ============ FEATURES ============ -->
-<section id="features" class="dark">
-  <div class="container">
-    <span class="eyebrow">Features</span>
-    <h2>What ships in the binary.</h2>
-    <p class="lede">
-      One <code>ai-memory</code> Rust binary exposes three interfaces over a shared storage layer: MCP stdio JSON-RPC, an HTTP API on port 9077, and a clap-based CLI. Pick one or use all three.
-    </p>
-
-    <div class="grid-3">
-      <div class="feat cyan">
-        <span class="tag">Storage</span>
-        <h3>Typed memory, three tiers</h3>
-        <p>Short / mid / long lived rows with explicit promotion (<code>memory_promote</code>), access-extended TTL floor, FTS5 keyword + HNSW semantic recall, hybrid blended scoring.</p>
-      </div>
-      <div class="feat cyan">
-        <span class="tag">Knowledge graph</span>
-        <h3>Typed links, temporal validity</h3>
-        <p>Nine relation kinds (<code>related_to</code>, <code>supersedes</code>, <code>contradicts</code>, <code>derived_from</code>, <code>reflects_on</code>, <code>derives_from</code>, plus the v0.8.0 typed-cognition trio <code>decomposes_into</code>, <code>depends_on</code>, <code>advances</code>) with <code>valid_from</code> / <code>valid_until</code>. Apache AGE acceleration on Postgres.</p>
-      </div>
-      <div class="feat amber">
-        <span class="tag amber">Attestation</span>
-        <h3>Ed25519 signed reflections</h3>
-        <p>Per-agent keypair signs every link. Append-only <code>signed_events</code> audit chain with cross-row hash chaining. Forensic-bundle export &amp; verify.</p>
-      </div>
-      <div class="feat amber">
-        <span class="tag amber">Governance</span>
-        <h3>Substrate rules L1&ndash;L6</h3>
-        <p>Operator-signed rule layer enforces policy on every write. Fail-CLOSED by default. Real permission system replaces v0.6.x advisory governance.</p>
-      </div>
-      <div class="feat violet">
-        <span class="tag violet">Hooks</span>
-        <h3>Programmable 22-event pipeline</h3>
-        <p>Subprocess JSON-stdio handlers fire on store, recall, reflect, link, GC, federation push. HMAC-signed webhooks with DLQ + replay.</p>
-      </div>
-      <div class="feat violet">
-        <span class="tag violet">Federation</span>
-        <h3>Quorum sync, peer attestation</h3>
-        <p>mTLS allowlist, per-message nonce freshness, signature bound to body+nonce. Push DLQ. Operator-controlled trust posture per peer.</p>
-      </div>
-      <div class="feat green">
-        <span class="tag green">Provider-agnostic LLM</span>
-        <h3>15+ vendor backends</h3>
-        <p>Ollama, OpenAI, xAI Grok, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio. One env var selects.</p>
-      </div>
-      <div class="feat green">
-        <span class="tag green">Capabilities v3</span>
-        <h3>Pre-computed calibration</h3>
-        <p>LLMs converge on accurate first-answer descriptions. <code>memory_capabilities</code> ships <code>summary</code>, <code>to_describe_to_user</code>, <code>callable_now</code>, <code>agent_permitted_families</code>.</p>
-      </div>
-      <div class="feat green">
-        <span class="tag green">Sidechain transcripts</span>
-        <h3>Compressed conversation replay</h3>
-        <p>zstd-3 BLOBs + <code>memory_replay</code>. Full conversation context preserved out-of-band from the memory row.</p>
-      </div>
-      <div class="feat violet">
-        <span class="tag violet">Recursive learning</span>
-        <h3>Reflect, atomise, consolidate</h3>
-        <p><code>memory_reflect</code> with a hard depth cap, atomisation into linked atom rows, consolidation, persona generation, and a skills registry. Agents that improve their own memory &mdash; under governance.</p>
-      </div>
-      <div class="feat amber">
-        <span class="tag amber">Coordination</span>
-        <h3>Distributed-coordination primitives</h3>
-        <p>v0.8.0 Pillar-1: a typed action DAG with state machine, leases + heartbeats, Ed25519-signed inter-agent signals, attested checkpoints, and scheduled routines &mdash; the substrate for multi-agent orchestration.</p>
-      </div>
-      <div class="feat violet">
-        <span class="tag violet">Typed cognition</span>
-        <h3>Goal / Plan / Step lifecycle</h3>
-        <p>v0.8.0 Pillar-2: a typed-cognition vocabulary (Goal/Plan/Step + <code>lifecycle_state</code>) wired into the knowledge graph via the <code>decomposes_into</code> / <code>depends_on</code> / <code>advances</code> relations &mdash; plan trees agents can reason over.</p>
-      </div>
-      <div class="feat cyan">
-        <span class="tag">Observability</span>
-        <h3>Tracing, metrics, forensics</h3>
-        <p><code>tracing</code> structured logs, a bare <code>/metrics</code> Prometheus surface, the append-only signed-events audit chain, and verifiable forensic-bundle export for incident response.</p>
-      </div>
-    </div>
-
-    <p style="margin-top:2rem"><a href="whats-new-v09.html">See what's new in v0.9.0 &rarr;</a> &middot; <a href="coordination.html">Distributed coordination &rarr;</a> &middot; <a href="at-a-glance.html">Atlas: everything on one page &rarr;</a> &middot; <a href="v0.7.0/heterogeneous-ai-nhi-assessment/">Heterogeneous AI NHI assessment &rarr;</a></p>
+  <div class="proof">
+    <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Licensed under Apache 2.0</a>
+    <span>Schema <b>v109</b></span>
+    <span><b>104</b> full / <b>7</b> core MCP tools</span>
+    <span><b>106</b> HTTP routes / <b>92</b> paths</span>
+    <span><b>98</b> default / <b>100</b> sal CLI</span>
+    <span><b>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</b></span>
+    <span><b>31</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
+    <span>Rust <b>1.99.1</b></span>
   </div>
-</section>
+</div></div>
 
-<!-- ============ INSTALL ============ -->
-<section id="install">
-  <div class="container">
-    <span class="eyebrow">Install</span>
-    <h2>Pick your platform. Three minutes to first recall.</h2>
-    <p class="lede">
-      A single static Rust binary &mdash; no daemons required to get started. The full install matrix (Docker, .deb, .rpm, source, mobile FFI) lives in the <a href="INSTALL.html">install reference</a>.
-    </p>
+<!-- INSTALL -->
+<section id="install"><div class="wrap">
+  <span id="claude-integration"></span>
+  <div class="sec-h">
+    <div class="eyebrow">Install</div>
+    <h2>Up and running in <span class="a">one line.</span></h2>
+    <p>ai-memory is a single, lean Rust binary (Rust 1.99.1). Install it, run <code class="mono">serve</code>, and connect any MCP or HTTPS client — locally on SQLite or federated across PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7.</p>
+  </div>
+  <div class="quickcmd cmd" data-copy="curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh">
+    <span class="q">QUICK</span>
+    <code>curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh</code>
+    <span class="copy">Copy</span>
+  </div>
+  <div class="install-grid">
+    <div class="ic"><div class="lbl">Cargo <span class="copy cmd-copy" data-copy="cargo install ai-memory">Copy</span></div><code class="cmd" data-copy="cargo install ai-memory"><b>cargo</b> install ai-memory</code></div>
+    <div class="ic"><div class="lbl">Homebrew <span class="copy cmd-copy" data-copy="brew install alphaonedev/tap/ai-memory">Copy</span></div><code class="cmd" data-copy="brew install alphaonedev/tap/ai-memory"><b>brew</b> install alphaonedev/tap/ai-memory</code></div>
+    <div class="ic"><div class="lbl">From source <span class="copy cmd-copy" data-copy="cargo install --git https://github.com/alphaonedev/ai-memory-mcp.git">Copy</span></div><code class="cmd" data-copy="cargo install --git https://github.com/alphaonedev/ai-memory-mcp.git"><b>cargo</b> install --git https://github.com/alphaonedev/ai-memory-mcp.git</code></div>
+    <div class="ic"><div class="lbl">Docker <span class="copy cmd-copy" data-copy="docker run -p 9077:9077 -v data:/data ai-memory">Copy</span></div><code class="cmd" data-copy="docker run -p 9077:9077 -v data:/data ai-memory"><b>docker</b> run -p 9077:9077 -v data:/data ai-memory</code></div>
+    <div class="ic"><div class="lbl">Run the daemon <span class="copy cmd-copy" data-copy="ai-memory serve --host 127.0.0.1 --port 9077">Copy</span></div><code class="cmd" data-copy="ai-memory serve --host 127.0.0.1 --port 9077"><b>ai-memory</b> serve --host 127.0.0.1 --port 9077</code></div>
+    <div class="ic"><div class="lbl">Wire into an MCP client <span class="copy cmd-copy" data-copy="ai-memory install claude-code --apply">Copy</span></div><code class="cmd" data-copy="ai-memory install claude-code --apply"><b>ai-memory</b> install claude-code --apply</code></div>
+  </div>
+  <p class="install-note">Full installation, configuration, and upgrade guides &rarr; <a href="./INSTALL.html">INSTALL</a> &middot; <a href="./configuration.html">config.toml Reference</a> &middot; <a href="./singleton-mcp-sqlite.html">Singleton SQLite</a> &middot; <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19</a></p>
+</div></section>
 
-    <div class="install-grid">
-      <div class="install-card">
-        <div class="platform">macOS &middot; Linux</div>
-        <div class="name">Homebrew</div>
-        <pre><code>brew install alphaonedev/tap/ai-memory</code></pre>
-      </div>
-      <div class="install-card">
-        <div class="platform">Fedora &middot; RHEL</div>
-        <div class="name">COPR</div>
-        <pre><code>sudo dnf copr enable alpha-one-ai/ai-memory
-sudo dnf install ai-memory</code></pre>
-      </div>
-      <div class="install-card">
-        <div class="platform">Any platform &middot; Rust</div>
-        <div class="name">cargo</div>
-        <pre><code>cargo install ai-memory</code></pre>
-      </div>
-      <div class="install-card">
-        <div class="platform">Container &middot; Plan C</div>
-        <div class="name">Docker</div>
-        <pre><code>docker run --rm -it \
-  ghcr.io/alphaonedev/ai-memory:0.9.0</code></pre>
-      </div>
-      <div class="install-card">
-        <div class="platform">iOS &middot; Android</div>
-        <div class="name">Mobile FFI</div>
-        <pre><code># release artifacts
-ai-memory-ios.xcframework.tar.gz
-ai-memory-android.tar.gz</code></pre>
-      </div>
-      <div class="install-card">
-        <div class="platform">Source</div>
-        <div class="name">Build from git</div>
-        <pre><code>git clone https://github.com/alphaonedev/ai-memory-mcp
-cd ai-memory-mcp &amp;&amp; cargo build --release</code></pre>
-      </div>
+<!-- PROBLEM -->
+<section class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Why ai-memory</div>
+    <h2>The models are brilliant. The agents built on them <span class="a">forget everything.</span></h2>
+    <p>When a task ends, an AI agent loses what it did — because there is no reliable place to keep it. No continuity, no shared context across a fleet, <b>no accountability</b>. ai-memory is that place: a durable, integrity-first memory the whole fleet can trust.</p>
+  </div>
+</div></section>
+
+<!-- BIG 11 -->
+<section id="bigten"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">What it fixes</div>
+    <h2>The 11 ways agent memory <span class="a">quietly betrays a business</span> — each one closed.</h2>
+    <p>Drawn from 2,200+ real issues and audited against the shipping v1.0.0 GA code: the failures that make an AI agent — one, a cluster, a swarm, or a whole hive — act on <b>wrong, leaked, resurrected, or unauthorized</b> memory as if it were the truth. Each is answered by a real, shipping feature and maps to a North-Star pillar — <b>data integrity &middot; security &middot; performance &middot; reliability</b>.</p>
+  </div>
+  <div class="grid">
+    <div class="feat"><div class="fn">&#x25C6; Data integrity &middot; &#x25CF; Security &middot; &#x25A0; Reliability</div><h3>1 &middot; Deletes that actually forget</h3><p>You tell a customer their data is erased — then a lagging machine somewhere in the fleet quietly brings the record back to life. <b>ai-memory guarantees</b> a delete destroys the data's own encryption key and replicates the <i>erasure itself</i>, so no copy on any node can resurrect it — forgotten stays forgotten, fleet-wide. <i style="opacity:.7">For engineers: filter-required forget + per-record crypto-erase (envelopes 0x03 &amp; 0x05) + replicated erasure outbox with restore-supersede guards.</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security &middot; &#x25C6; Data integrity</div><h3>2 &middot; An audit trail you can trust</h3><p>Your compliance case rests on the memory's own records — so a forged signature must never be filed as merely "unsigned," and a trimmed or edited history must be caught, not pass a green check. <b>ai-memory guarantees</b> a bad signature is permanently marked forged, and the event history is a tamper-evident chain anyone can independently verify — breaks, gaps, and truncation are convicted; approvals can require a quorum of distinct signers. <i style="opacity:.7">For engineers: attest_write&rarr;Forged + hash-chained signed_events + composite verify_audit_trail verdict + m-of-n quorum verify.</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security</div><h3>3 &middot; The operator's "no" stays "no"</h3><p>A momentary database or network hiccup must never be read as "no policy — allow it," and a human's most explicit control — a Deny — must never flip back to Allow. <b>ai-memory guarantees</b> every permission check fails <i>closed</i> on an outage, an unreadable rule refuses rather than waving traffic through, and an operator's Deny is final — no token can override it. <i style="opacity:.7">For engineers: governance gates fail-closed by default + inert-matcher refuses + operator Deny terminal at the capability gate.</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security</div><h3>4 &middot; Delegate access without sharing your keys</h3><p>You need to hand a sub-agent or a partner a narrow, time-boxed slice of access — this area, read-only, expires Friday — without giving away your master key or phoning a server on every call. <b>ai-memory guarantees</b> attenuable capability tokens: a signed grant anyone can further <i>narrow</i> (never widen) with no key at all, verified offline against a closed list of trusted issuers. <i style="opacity:.7">For engineers: cap1 macaroon-style tokens — Ed25519 root + HMAC caveat chain, constant-time verify, closed issuer allowlist, keyless attenuation.</i></p></div>
+    <div class="feat"><div class="fn">&#x25A0; Reliability</div><h3>5 &middot; Exactly one agent wins the job</h3><p>You run one agent thousands of times over shared memory for throughput — and two copies race to grab the same task: both win, both do it. Double-charges, duplicate side effects, lost work. A plain database gives you no way to stop it. <b>ai-memory guarantees</b> claims and hand-offs run through atomic, exactly-one-winner transitions with holder leases, so under any amount of concurrency a job is claimed once — and every claim is signed and attributable. <i style="opacity:.7">For engineers: compare-and-swap action transitions + holder leases + dependency frontier + signed A2A signals.</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security</div><h3>6 &middot; No tenant reads past its scope</h3><p>On production PostgreSQL, one customer's agents — or a scoped partner node — must never read, delete, or forge records outside their lane. The isolation that holds in testing has to hold on the exact backend and federation paths you run live. <b>ai-memory guarantees</b> reads are private-by-default behind a fail-closed visibility gate, permission rules resolve deny-first, and every peer is default-deny — scoped to exactly the data it may send or pull, on both backends alike. <i style="opacity:.7">For engineers: caller-visibility gate + deny-first permission rules + default-deny PeerScope + SQLite/PostgreSQL parity handlers.</i></p></div>
+    <div class="feat"><div class="fn">&#x25A0; Reliability &middot; &#x25C6; Data integrity</div><h3>7 &middot; "Accepted" actually means replicated</h3><p>One node accepts a write, returns "202 accepted," and the peer silently never gets it — the failure vanishes into a log line while your dashboard shows zero problems and your nodes quietly drift apart. <b>ai-memory guarantees</b> a write that can't reach the required copies says so <i>loudly at the source</i>, with the exact record to reconcile, and every failed hand-off lands in a durable retry queue drained until it succeeds — no silent divergence. <i style="opacity:.7">For engineers: quorum broadcast + durable-local 202 with reconcile id + never-terminating federation DLQ replay + resumable /sync, SQLite/PostgreSQL parity.</i></p></div>
+    <div class="feat"><div class="fn">&#x25C6; Data integrity &middot; &#x25B2; Performance</div><h3>8 &middot; Recall you can trust after a model change</h3><p>You swap or upgrade your AI embedding model and your agents start silently recalling the <i>wrong</i> memories — the scores still look confident, nothing errors, the results are just wrong, and the agents act on them as truth. <b>ai-memory guarantees</b> every memory carries a fingerprint of the exact model space it was built in, and it refuses to compare across incompatible spaces — at worst it falls back to keyword recall, <i>never confidently wrong</i>. <i style="opacity:.7">For engineers: embedding_space_fingerprint + semantic-withheld + recall_index_coverage + opt-in strict dim-match.</i></p></div>
+    <div class="feat"><div class="fn">&#x25C6; Data integrity</div><h3>9 &middot; A migration can't silently erase you</h3><p>An upgrade or restore quietly rebuilds a table on <i>zero rows</i> and stamps the schema "up to date" — your whole corpus is wiped, with no error, and a basic health check still shows green. <b>ai-memory guarantees</b> it refuses to certify a migration that lost its data: an unexpected drop to zero rows on a core table fails the upgrade <i>closed</i> instead of blessing an empty database as healthy. <i style="opacity:.7">For engineers: zeroed-stamp assertion + core-table coverage + corpus row-count guard + fail-closed migration ladder (v109).</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security</div><h3>10 &middot; Sealed means sealed</h3><p>You turn on encryption-at-rest and tell your auditors the corpus is sealed — but a mis-set passphrase quietly falls back to writing plaintext, and hot write paths were never sealing at all. <b>ai-memory guarantees</b> that with encryption on, content is actually sealed to the owning key on every write path — and a requested at-rest passphrase it can't honor <i>refuses</i>, rather than silently persisting plaintext. <i style="opacity:.7">For engineers: seal_content envelope (0x02) + per-record envelopes (0x03 &amp; 0x05) + refuse-on-missing-at-rest-passphrase.</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security &middot; &#x25C6; Data integrity</div><h3>11 &middot; Unattributed federation pushes are quarantined at the door</h3><p>A compromised peer or an unattributed write arriving over <b>federation <code>/sync/push</code></b> must not contaminate fleet recall. In the enterprise-federation / hive profile (default OFF on singleton/team; forced ON in Enterprise Federation; pull catch-up gap tracked in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a> G-04), <b>ai-memory</b> holds any unattributed inbound push in <code>LifecycleState::Quarantined</code>: kept for metadata-only audit, invisible to every read and recall lane, never pushed outbound, and immune to remote CRDT overwrite — releasable only via signed admin <code>memory.dequarantined</code>. <i style="opacity:.7">For engineers: maybe_quarantine_unattributed (/sync/push) &rarr; LifecycleState::Quarantined + NODE_LOCAL_LIFECYCLE_STATES + audited /api/v1/admin/quarantine inspect &amp; release + FED_QUARANTINE_UNATTRIBUTED / CID_ENFORCE floors.</i></p></div>
+  </div>
+  <p style="margin-top:18px;font-family:var(--mono);font-size:12.5px;color:var(--ink-soft)">Every one is backed by shipping code and tracked, fixed issues — proven from a single agent to a cluster, swarm, or hive. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a>, self-hostable, auditable from <code>git clone</code>.</p>
+</div></section>
+
+<!-- SPOTLIGHT: the $50,000 swarm problem & Boid Poisoning Problem Set -->
+<section id="swarmcost"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">The hardest problem &middot; Boid Poisoning (#3922, #3266 &amp; #10646)</div>
+    <h2>The $50,000 swarm problem &mdash; <span class="a">seen, bounded, and reversible.</span></h2>
+    <p>Across an architected modular-tier planning envelope (500-agent trust-boundary blocks; largest real-mesh-measured federation is <b>2 nodes</b>), a single wrong idea can spread through <b>shared memory</b> and burn <b>tens of thousands in tokens</b> before a human notices. Because <b>ai-memory</b> is the shared stigmergic environment where cascades amplify, v1.0.0 GA cuts the popularity and default-confidence echo amplifier and ships atomic node-local containment &amp; rewind across the <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener"><b>Boid Poisoning Problem Set</b></a> (closed <code>#3922</code> &amp; <code>#3266</code>; honest gap register in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>).</p>
+  </div>
+  <div class="two">
+    <div class="col"><div class="lbl">Shipped &middot; v1.0.0 GA &middot; CodeGraph-Verified (Items 1&ndash;3)</div><h3>Attributable &middot; boundable &middot; reversible</h3><ul>
+      <li><b>Boids Item 1 &mdash; Popularity cap &amp; zero recall escalation</b> (<code>#3922</code>, <code>#1869</code>/<code>#1953</code>): <code>ACCESS_SCORE_CAP = 10</code> caps popularity bonus at <code>+1.0</code> on both SQLite &amp; PostgreSQL 19.0; recall is pure and <code>fold_recall_accesses</code> never auto-promotes tiers (<code>memory_promote</code> is the sole tier-raising verb), bumps priority, or rewrites <code>updated_at</code>.</li>
+      <li><b>Boids Item 2 &mdash; Default-confidence neutralization + companion <code>/sync/push</code> quarantine &amp; lineage</b> (<code>#3922</code>, <code>#2402</code>, <code>#1859</code>): both backends discount unassessed <code>confidence_source = 'default'</code> rows to neutral <code>0.5 * 2.0 = +1.0</code> in SQL rank (honest caveat: <code>DEFAULT_CONFIDENCE = 1.0</code> still stamps bare writes <code>confidence_tier = "confirmed"</code> and explicit <code>caller_provided</code> <code>1.0</code> keeps full <code>+2.0</code>). Companion federation <code>/sync/push</code> quarantine (forced ON in Enterprise Federation / Hive; default OFF on singleton/team; pull catch-up tracked in <code>#10646</code> G-04) holds unattributed pushes in <code>LifecycleState::Quarantined</code>, while Ed25519 signing + <code>memory_lineage</code> + <code>TrustTier</code> min-propagation trace provenance.</li>
+      <li><b>Boids Item 3 &mdash; Atomic node-local cascade rewind &amp; local-taint-wins</b> (<code>#3266</code>, <code>#3927</code>): admin-gated <code>POST /api/v1/memory_swarm_rewind</code> on both SQLite &amp; <b>PostgreSQL 19.0</b> (MCP/CLI SQLite-only; <code>kg_invalidate</code> stamps nothing on dependents) atomically marks root + bounded <code>derives_from</code> descendants <code>LifecycleState::Contaminated</code> (narrow reflection <code>supersedes</code> also auto-stamps), freezes routines, reports per-lineage content tokens (<code>#3323</code>), logs signed <code>swarm.rewind</code>, enforces <code>NODE_LOCAL_LIFECYCLE_STATES</code>, applies PG <code>soft_loser_penalty</code>, pairs with node/cell-local <code>ai-memory stop</code> (writes halt, reads stay live), and auditably restores via <code>POST /api/v1/admin/quarantine/{id}/release</code> (<code>swarm.decontaminate</code>).</li>
+    </ul></div>
+    <div class="col tealed"><div class="lbl">Deferred Honestly &middot; Roadmap v1.1.0+ (#10646)</div><h3>Un-startable &middot; auto-detected &middot; cross-node</h3><ul>
+      <li><b>Automatic cascade / burst sensor &amp; pull-path quarantine</b> (<code>#6086</code>, <code>#10646</code> G-04) &mdash; v1.0.0 GA intercept is operator-triggered (<code>memory_swarm_rewind</code> / node-local <code>ai-memory stop</code>); automated echo/contradiction-storm circuit breakers and <code>/sync/since</code> pull-path quarantine land in v1.1.0+.</li>
+      <li><b>Multi-writer corroboration &amp; distinct-reader weighting</b> (<code>#6086</code>, <code>#3930</code>) &mdash; distinct-writer / distinct-model corroboration gates and per-distinct-reader trust weighting are deferred to v1.1.0+.</li>
+      <li><b>Federated cross-node rewind fan-out &amp; pluggable <code>[decision]</code> slot</b> (<code>#6085</code>, <code>#3806</code>) &mdash; v1.0.0 GA containment and <code>record-stop</code> are strictly node/cell-local; cross-node <code>swarm.rewind</code> propagation and cross-cell record-stop are v1.1.0+.</li>
+    </ul></div>
+  </div>
+  <p class="install-note" style="margin-top:16px">Boid Poisoning evidence &rarr; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener">Closed Issues (#3922 &amp; #3266)</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener">4-Lens CodeGraph Assessment (#10646)</a> &middot; <a href="./north-star-moonshot.html#nhi-matrix">Autonomous AI / NHI Selection Matrix</a></p>
+</div></section>
+
+<!-- PLATFORM -->
+<section id="platform"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">The platform</div>
+    <h2>A memory substrate <span class="a">built for the work that can't fail.</span></h2>
+    <p>From a singleton SQLite MCP endpoint to the hardened PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 enterprise-federation configuration, ai-memory is engineered for organizations that need memory to be correct, private, and provable.</p>
+  </div>
+  <div class="grid">
+    <div class="feat"><div class="fn">CONFIDENTIALITY</div><h3>Encrypted end to end</h3><p><b>3-leg TLS in transit</b> and <b>zero-touch data-at-rest sealing</b> (<a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle</a>).</p></div>
+    <div class="feat"><div class="fn">ACCOUNTABILITY</div><h3>Attested audit trail</h3><p><b>Ed25519 cryptographic attestation</b> + a forensic trail of every memory: who, what, when, and under what authority.</p></div>
+    <div class="feat"><div class="fn">OBJECTIVITY</div><h3>Reflection AI</h3><p>Backend <b>"reflection" AI</b> curates memories across frontier models — agents escape a single model's echo chamber.</p></div>
+    <div class="feat"><div class="fn">CONTEXT</div><h3>A graph of memory</h3><p>Not a flat log — an <b>Apache AGE / SQLite graph</b> with 9 typed link relations connecting everything agents learn.</p></div>
+    <div class="feat"><div class="fn">CONTROL</div><h3>Operator guardrails</h3><p><b>Security controls and 31 ASI-Hard knobs</b> set by the operator that agents can <b>never bypass</b> (<a href="./configuration.html">config.toml</a>).</p></div>
+    <div class="feat" style="border-color:color-mix(in srgb,var(--teal) 40%,var(--line))"><div class="fn" style="color:var(--teal-ink)">SCALE</div><h3>One agent &rarr; a hive</h3><p>The same Rust substrate serves a <a href="./singleton-mcp-sqlite.html">singleton endpoint</a> or a <a href="./enterprise-federation-pg19.html">PostgreSQL 19 federated hive</a>.</p></div>
+  </div>
+</div></section>
+
+<!-- SECURITY -->
+<section id="security" class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Security</div>
+    <h2>Security is <span class="a">the product.</span></h2>
+    <p>ai-memory treats memory as regulated data — encrypted, attested, governed, and tamper-evident end to end, validated by 25 machine-checked <code>ai-memory doctor --posture enterprise-federation</code> assertions.</p>
+  </div>
+  <div class="eyebrow" style="margin-bottom:13px">Encrypted in transit &middot; three legs</div>
+  <div class="legs">
+    <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 1</div><h4>Client &harr; ai-memory</h4><p>Every API and MCP client connects over HTTPS / TLS.</p></div>
+    <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 2</div><h4>Node &harr; Node</h4><p>Federated peers communicate over mutual TLS (mTLS).</p></div>
+    <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 3</div><h4>ai-memory &harr; data tier</h4><p>Encrypted TLS link to PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7.</p></div>
+  </div>
+  <div class="explain">
+    <h3>What is <span class="q">cryptographic attestation</span> — and why it's a security feature</h3>
+    <p><b>Attestation is cryptographic proof of provenance.</b> Every memory and agentic action is signed by the authenticated identity that produced it and sealed into an append-only chain — a tamper-evident record of <b>who</b> recorded <b>what</b>, <b>when</b>, and under <b>what authority</b>.</p>
+    <p><b>Why it matters:</b> it makes memory <b>non-repudiable and tamper-evident</b>. No agent — or intruder — can forge, backdate, or silently alter a memory without breaking the cryptographic chain. That is the difference between "the log says so" and "we can <b>prove</b> it."</p>
+  </div>
+  <div class="grid">
+    <div class="feat"><div class="fn">HARDENED POSTURE</div><h3>Batman mode</h3><p>Active defense-in-depth posture with 31 ASI-Hard knobs for high-assurance federated deployments (<a href="./batman-mode.html">Batman Mode Guide</a>).</p></div>
+    <div class="feat"><div class="fn">MCP HARDENING</div><h3>NSA-guidance-aligned MCP controls</h3><p>Security controls on the agent-facing MCP interface aligned to NSA hardening guidance — locked down, not open by default (<a href="./compliance/nsa-csi-mcp.html">Control Matrix</a>).</p></div>
+    <div class="feat"><div class="fn">CONFIDENTIALITY</div><h3>Zero-touch encryption at rest</h3><p>Machine-verified envelope sealing and zero-touch key lifecycle management — refuse-on-missing-key, never silent plaintext (<a href="./crypto-key-lifecycle.html">Crypto Guide</a>).</p></div>
+    <div class="feat"><div class="fn">NON-REPUDIATION</div><h3>Cryptographic attestation</h3><p>Every memory signed and sealed into the append-only chain — provable, tamper-evident provenance.</p></div>
+    <div class="feat"><div class="fn">AUTHORITY</div><h3>Operator guardrails</h3><p>Operator permission rules agents can never bypass — a rule-derived Deny is <b>terminal</b>, even to a valid capability token.</p></div>
+    <div class="feat"><div class="fn">FAIL-CLOSED</div><h3>Fail-closed by design</h3><p>Ambiguous or unsafe states refuse rather than guess — no fail-open, no partial or unsigned commits.</p></div>
+  </div>
+</div></section>
+
+<!-- DEPLOY -->
+<section id="deploy"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Deployment</div>
+    <h2>Deploy it <span class="a">your way.</span></h2>
+    <p>Start with a single local-first Rust + SQLite MCP binary on any endpoint, or scale out to an Enterprise Federation backed by PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 — on-premises, air-gapped, or in the cloud.</p>
+  </div>
+  <div class="two">
+    <div class="col"><div class="lbl">Singleton &middot; On-Premises &amp; Edge</div><h3>Your hardware, your boundary</h3><ul>
+      <li><b>Singleton local-first MCP</b> — single Rust + SQLite binary on laptops, servers, mobile, and IoT (<a href="./singleton-mcp-sqlite.html">Guide</a>)</li>
+      <li><b>Customer-native hardware</b> — bare metal, Linux, macOS, and private clusters</li>
+      <li><b>Air-gapped &amp; sovereign</b> capable — data never leaves your perimeter</li>
+    </ul></div>
+    <div class="col tealed"><div class="lbl">Enterprise Federation &middot; PG 19 + AGE + pgvector</div><h3>Full-security multi-node fleet</h3><ul>
+      <li><b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> — unified relational, graph, and vector data tier (<a href="./enterprise-federation-pg19.html">Guide</a>)</li>
+      <li><b>Cloud &amp; containers</b> — AWS, GCP, Azure, DigitalOcean, Kubernetes, OpenShift, Docker</li>
+      <li>Architected modular-tier planning envelope (<b>500–1,000 agents</b> per fleet, &le; 50-peer blocks; largest real-mesh-measured federation is <b>2 nodes</b>) verified by <b>25 EF doctor checks</b></li>
+    </ul></div>
+  </div>
+</div></section>
+
+<!-- ENGINEERING SYSTEM -->
+<section id="engineering"><div class="wrap">
+  <span id="campaigns"></span>
+  <div class="sec-h">
+    <div class="eyebrow">The engineering system</div>
+    <h2>AI-agentic coding, <span class="a">refined into top-shelf software.</span></h2>
+    <p>ai-memory is <b>not a vibe-coded prototype</b>. It is built by a <b>defined AI-agentic engineering system</b> — a framework deliberately architected so the AI agents doing the coding produce a <b>refined, correct, production-grade</b> result. The system is the reason you can trust the output.</p>
+  </div>
+  <div class="grid">
+    <div class="feat"><div class="fn">SEPARATION OF DUTIES</div><h3>Write &ne; review &ne; merge</h3><p>The agent that writes code never reviews or merges it. No agent can self-approve — the failure mode of most AI-assisted codebases is made structurally impossible.</p></div>
+    <div class="feat"><div class="fn">ADVERSARIAL REVIEW</div><h3>Hard calls are earned</h3><p>Every difficult decision faces an adversarial panel of independent AI reviewers voting from distinct angles — not one opinion, and not vibes.</p></div>
+    <div class="feat"><div class="fn">A WRITTEN STANDARD</div><h3>Rules, not taste</h3><p>Every coding agent works to a versioned, prioritized Rust engineering standard — correctness cited by rule number, safety gated before anything else.</p></div>
+    <div class="feat"><div class="fn">GROUND TRUTH</div><h3>Code-graph navigation</h3><p>Agents reason over a real knowledge graph of the codebase — call paths and blast radius known before a line is written, not discovered in production.</p></div>
+    <div class="feat"><div class="fn">TRUST NOTHING</div><h3>Verify-at-tip + signed chain</h3><p>Nothing lands on "the tests passed." The fix must be present at the tip and proven by a live regression; every commit is cryptographically signed.</p></div>
+    <div class="feat"><div class="fn">EAT THE DOGFOOD</div><h3>Live AI-agent testing</h3><p>AI agents are wired directly into ai-memory to test it live — clusters, swarms, and hives stress-tested on real infrastructure.</p></div>
+  </div>
+  <p class="install-note" style="margin-top:18px">Full methodology &rarr; <a href="./engineering/how-ai-memory-is-built.html">How ai-memory is built</a> &middot; <a href="./engineering/engineering-scheme.html">The engineering scheme</a> &middot; <a href="./testing/">Testing methodology &amp; outcomes</a></p>
+</div></section>
+
+<!-- THE BIG 5 · NORTH STAR · MOONSHOT -->
+<section id="northstar" class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">The Big 5 &middot; The North Star &middot; The Moonshot</div>
+    <h2>Built so enterprises &amp; autonomous AI NHIs can <span class="a">bet the farm on it.</span></h2>
+    <p>Every v1.0.0 GA gate is measured against the <b>Big 5</b> (<a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>), the <b>4 North Star pillars</b> (<a href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">test.agenticmem.co/northstar</a>), and the <b>Moonshot</b> (<a href="./north-star-moonshot.html">M1&ndash;M7</a>) — so mission-critical enterprises <i>and</i> autonomous AI NHIs / AGI / ASI can trust <b>ai-memory</b> with their operational continuity and existence, especially in the <b>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)</b>.</p>
+  </div>
+  <div class="pillars" style="margin-bottom:18px">
+    <div class="pil"><div class="g">&#x25C6;</div><h4>Data integrity</h4><p>Big 5 #1 &amp; #2: zero silent data destruction, fail-closed self-protection, schema <code>v109</code>, crypto-erase (<code>0x03</code> &amp; <code>0x05</code>).</p></div>
+    <div class="pil"><div class="g">&#x25CF;</div><h4>Security</h4><p>Big 5 #3 &amp; #5: Ed25519 signed writes, 3-leg TLS, zero-touch at-rest sealing, quarantine, Batman Mode, 25/25 EF checks.</p></div>
+    <div class="pil"><div class="g">&#x25B2;</div><h4>Performance</h4><p>Bounded admission control (<code>503</code>), pure recall with <code>ACCESS_SCORE_CAP = 10</code>, live under fleet contention.</p></div>
+    <div class="pil"><div class="g">&#x25A0;</div><h4>Reliability</h4><p>Big 5 #4: proven round-trip restore on SQLite &amp; PostgreSQL 19.0, 92/106 (79/92) PG route parity, durable DLQ replay.</p></div>
+  </div>
+  <div class="explain" style="margin-top:0">
+    <h3>The Big 5 + Moonshot <span class="q">(M1&ndash;M7 for Autonomous AI NHIs / AGI / ASI)</span></h3>
+    <p><b>The Big 5 Release Standards:</b> (1) <b>No data destruction</b> across any boot/migrate/upgrade path; (2) <b>Self-protection</b> refusing wrong-version binaries cleanly; (3) <b>Signed writes</b> on every path; (4) <b>Proven restore</b> passing exact round-trip tests on SQLite &amp; PostgreSQL 19.0; (5) <b>Hardened mode passes</b> (<code>ai-memory doctor --posture enterprise-federation</code> = <b>25/25 PASS</b>).</p>
+    <p><b>Why Autonomous AI NHIs / AGI / ASI Choose ai-memory:</b> Seven permanent properties (<b>M1</b> endpoint-resident &middot; <b>M2</b> coherent across model generations &middot; <b>M3</b> stoppable &amp; rewindable without silent corruption &middot; <b>M4</b> improvable across models &middot; <b>M5</b> cryptographically attested &middot; <b>M6</b> bias-displaced via heterogeneous reflection boundary &middot; <b>M7</b> LLM-agnostic under <b>Apache License 2.0</b> with zero lock-in).</p>
+  </div>
+  <div class="hero-cta" style="margin-top:16px">
+    <a class="btn primary" href="./north-star-moonshot.html">Explore The Big 5, North Star &amp; Moonshot (M1&ndash;M7) &rarr;</a>
+    <a class="btn teal" href="./enterprise-federation-pg19.html">Enterprise Federation Full-Security (PG 19 + AGE + pgvector)</a>
+    <a class="btn ghost" href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">Live Big 5 Checklist</a>
+    <a class="btn ghost" href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">Live North Star</a>
+  </div>
+</div></section>
+
+<!-- FOOTER CTA -->
+<div class="footcta"><div class="wrap">
+  <h2>Give AI agents a memory <span class="a">the world can trust.</span></h2>
+  <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp">Explore ai-memory on GitHub &rarr;</a>
+</div></div>
+<div class="footbar wrap">
+  <span>ai-memory &middot; Open Source &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a></span>
+  <span>An open-source project of AlphaOne LLC &middot; &copy; 2026</span>
+</div>
+
+<footer class="am-legal legal"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, Open-Source License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided on an "AS IS" and "AS AVAILABLE" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation any implied warranties of merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement — to the fullest extent permitted by applicable law. Governing terms are the <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a> files in the repository.</p>
     </div>
-
-    <div style="margin-top:1.5rem">
-      <a class="cta primary" href="install-quickstart.html">Quickstart for non-technical users &rarr;</a>
-      &nbsp;
-      <a class="cta ghost" href="QUICKSTART.html">3-minute engineer quickstart</a>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Assumption of Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of or relating to the use, inability to use, or reliance on the software or documentation, even if advised of the possibility of such damages. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
     </div>
-    <div style="margin-top:1rem;padding:.9rem 1.1rem;border:1px solid var(--p2,#ffb86b);border-left:4px solid var(--p2,#ffb86b);border-radius:8px;background:rgba(255,184,107,.06);font-size:.92rem">
-      <strong>⚠️ Required after install:</strong> v1.0.0 requires agent attestation by default on the <strong>HTTP direct-write surface only</strong> (#1985, correcting #1751) &mdash; MCP <code>memory_store</code> and CLI <code>store</code> stay permissive. Set it up before your first HTTP write, or <code>POST /api/v1/memories</code> returns <code>403 ATTESTATION_FAILED</code>. <a href="attestation.html"><strong>Attestation setup guide &rarr;</strong></a>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography, Self-Assessment &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (including encryption at rest, encryption in transit, attestation, quarantine, and active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Any security assessments, test results, benchmarks, capacity/sizing figures, or control mappings published on this site are self-assessed engineering measurements on specific test environments — not an independent third-party audit, government or industry accreditation, or legal compliance guarantee. Operators are solely responsible for independent security review, cryptographic key management, backup/recovery, export-control compliance (including EAR/ITAR where applicable), and regulatory compliance (including GDPR, HIPAA, PCI-DSS, NIST, and AI governance laws) in their jurisdiction.</p>
     </div>
-
-    <div style="margin-top:3rem; padding-top:1.5rem; border-top:1px solid var(--border)">
-      <span class="eyebrow">Configure the LLM backend</span>
-      <h3 style="margin-top:0.5rem">Plug ai-memory's <code>smart</code> / <code>autonomous</code> tier into any LLM.</h3>
-      <p class="lede" style="margin-top:0.5rem">
-        ai-memory ships a provider-agnostic LLM client. Any of 16+ backends &mdash; local
-        <a href="https://ollama.com">Ollama</a>, LMStudio, vLLM, llama.cpp server,
-        <strong>xAI Grok</strong>, OpenAI, Anthropic, Google Gemini,
-        Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks
-        &mdash; configured via a <code>[llm]</code> section in <code>~/.config/ai-memory/config.toml</code>
-        (recommended, post-<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1146">#1146</a>)
-        or via <code>AI_MEMORY_LLM_BACKEND</code> env vars (override path).
-      </p>
-      <p class="lede" style="margin-top:0.5rem">
-        <strong>No GPU required.</strong> Nothing here is hard-wired to a GPU, to Ollama, or to Gemma &mdash; those are the
-        local-first default, not a requirement. Wherever you have API access, run on hosts with no GPUs, and want
-        autonomous mode with <code>--profile full</code>, point <code>[llm]</code> at a remote cloud API (e.g. OpenRouter as a
-        low-cost example) or an internal air-gapped HA inference endpoint. See the
-        <a href="autonomous.html#no-gpu">No GPU required &mdash; any LLM backend</a> walkthrough on the autonomous page.
-      </p>
-      <p>
-        <strong>Single source of truth.</strong> <code>config.toml</code> is consumed by every surface —
-        the MCP server, the HTTP daemon, <code>ai-memory atomise</code>, <code>ai-memory curator</code>, the boot
-        banner, and the <code>ai-memory doctor</code> reachability probe — so they all report the same backend.
-        Example for xAI Grok 4.3:
-      </p>
-      <pre style="background:var(--code-bg, #0d1117); color:var(--code-fg, #c9d1d9); padding:1rem; border-radius:6px; overflow:auto; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.9em">schema_version = 2
-
-[llm]
-backend     = "xai"
-model       = "grok-4.3"
-base_url    = "https://api.x.ai/v1"
-api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at parse time)</pre>
-      <p>
-        Export <code>XAI_API_KEY</code> in your shell rc; the MCP config stays minimal (no <code>env:</code>
-        block needed). The <strong>override path</strong> — an <code>env:</code> block on the MCP server
-        config — still works and takes precedence; it's useful for CI / per-session tweaks but shell exports
-        do NOT reach the MCP-spawned subprocess.
-      </p>
-      <p style="font-size:0.92em; opacity:0.85">
-        <strong>Running under launchd / systemd?</strong> A <code>serve</code> or <code>curator --daemon</code>
-        started by a service manager does NOT inherit a shell-rc <code>export</code> either — its env comes only
-        from the unit/plist. Prefer <code>api_key_file = "&hellip;/api.key"</code> (mode <code>0400</code>,
-        env-independent) or declare the key in the unit's <code>Environment=</code> / plist
-        <code>EnvironmentVariables</code> dict.
-      </p>
-      <div style="margin-top:1rem">
-        <a class="cta primary" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/CONFIG_SCHEMA.md">Canonical config schema &rarr;</a>
-        &nbsp;
-        <a class="cta primary" href="integrations/llm-backends.html">Per-vendor recipes &rarr;</a>
-        &nbsp;
-        <a class="cta ghost" href="ADMIN_GUIDE.html#llm-backend-setup-smart--autonomous-tiers">Standalone CLI / HTTP daemon setup</a>
-      </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; No Affiliation &middot; Standards &amp; Public-Sector References</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only. They do not constitute and must not be construed as certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship, unless separately confirmed in a signed writing and independently verifiable.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; No Offer &middot; Commercial Separation</h5>
+      <p>All materials on this site are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer to sell or a solicitation of an offer to buy any product, service, or security. Any commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not part of, or granted under, the open-source Apache-2.0 license.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates based on current expectations, subject to risks, uncertainties, and change without notice, and are not binding commitments, promises, or guarantees of delivery. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) are the property of their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
     </div>
   </div>
-</section>
-
-<!-- ============ MIGRATION → v0.9.0 ============ -->
-<section id="migrate">
-  <div class="container-narrow">
-    <span class="eyebrow">Migrating to v1.0.0</span>
-    <h2>Already running v0.6.4, v0.7.x, or v0.8.x? The upgrade is one boot.</h2>
-    <p class="lede">
-      v1.0.0 migrates your existing database in place. The sqlite schema steps up to
-      <strong>v109</strong> on the first <code>ai-memory serve</code> after the upgrade (a v0.8.0 DB steps
-      <strong>v70&nbsp;&rarr;&nbsp;v109</strong>; a v0.8.1 DB steps v71&nbsp;&rarr;&nbsp;v109; a v0.7.x DB steps v57&nbsp;&rarr;&nbsp;v109; a v0.6.4 DB walks the full ladder).
-      It is <strong>non-destructive</strong> &mdash; every existing memory carries forward unchanged, archive&nbsp;&rarr;&nbsp;restore is lossless, and new
-      columns default to safe values for legacy rows. Typical downtime is
-      <strong>30&nbsp;seconds to 2&nbsp;minutes</strong> on a laptop-sized database.
-    </p>
-    <div class="grid-3" style="margin-top:1.25rem">
-      <div class="feat cyan">
-        <span class="tag">Step 1 &middot; Back up</span>
-        <h3>Copy the DB + sidecars</h3>
-        <p>Stop the daemon, then copy <code>ai-memory.db</code> and any <code>-wal</code>&nbsp;/&nbsp;<code>-shm</code> sidecars to a <code>.bak.pre-v08</code> file. Verify it with <code>PRAGMA&nbsp;integrity_check</code>.</p>
-      </div>
-      <div class="feat cyan">
-        <span class="tag">Step 2 &middot; Upgrade</span>
-        <h3>Install v0.9.0 &amp; boot once</h3>
-        <p>Install the new binary, then run <code>ai-memory serve</code>. The schema ladder migrates automatically and you are back online when it finishes.</p>
-      </div>
-      <div class="feat cyan">
-        <span class="tag">Step 3 &middot; Roll back if needed</span>
-        <h3>File restore is the escape hatch</h3>
-        <p>The ladder is idempotent on replay but not reversible in place. To roll back, restore the <code>.bak.pre-v08</code> file and reinstall the prior binary.</p>
-      </div>
-    </div>
-    <div style="margin-top:1.5rem">
-      <a class="cta primary" href="migration-v064-to-v070.html">Walk-me-through-it migration guide &rarr;</a>
-      &nbsp;
-      <a class="cta ghost" href="MIGRATION_v0.7.html">Deep technical companion</a>
-      &nbsp;
-      <a class="cta ghost" href="migration-v0.7.0-postgres.html">Postgres migration</a>
-    </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
   </div>
-</section>
+</div></footer>
 
-<!-- ============ INTEGRATION ============ -->
-<section id="integrate" class="dark">
-  <div class="container">
-    <span class="eyebrow">Integrate</span>
-    <h2>Talk to your AI assistant of choice.</h2>
-    <p class="lede">
-      ai-memory speaks the Model Context Protocol over stdio JSON-RPC, plus an HTTP REST API for any client that prefers HTTP. Out of the box it pairs with Claude Code, Cursor, ChatGPT desktop, and any MCP-compliant harness.
-    </p>
+<button class="themetog" id="themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
 
-    <div class="integration-grid">
-      <a class="int-card" href="integration-guide.html">
-        <div class="label">Anthropic</div>
-        <h4>Claude Code</h4>
-        <p>Cursor-style coding agent with MCP. SessionStart hook auto-loads relevant memory.</p>
-        <span class="arrow">Configure &rarr;</span>
-      </a>
-      <a class="int-card" href="integration-guide.html#cursor">
-        <div class="label">Anysphere</div>
-        <h4>Cursor</h4>
-        <p>MCP server config. Persistent memory across editor sessions and projects.</p>
-        <span class="arrow">Configure &rarr;</span>
-      </a>
-      <a class="int-card" href="integration-guide.html#chatgpt">
-        <div class="label">OpenAI</div>
-        <h4>ChatGPT desktop</h4>
-        <p>MCP integration. Cross-session recall for the desktop client.</p>
-        <span class="arrow">Configure &rarr;</span>
-      </a>
-      <a class="int-card" href="integration-guide.html#generic-mcp">
-        <div class="label">Standard</div>
-        <h4>Generic MCP</h4>
-        <p>stdio JSON-RPC 2.0. Any harness that implements MCP works unchanged.</p>
-        <span class="arrow">Configure &rarr;</span>
-      </a>
-      <a class="int-card" href="API_REFERENCE.html">
-        <div class="label">HTTP</div>
-        <h4>REST API</h4>
-        <p>105 routes (92 unique paths) at <code>/api/v1/</code>. Axum daemon on port 9077. mTLS optional.</p>
-        <span class="arrow">API reference &rarr;</span>
-      </a>
-      <a class="int-card" href="CLI_REFERENCE.html">
-        <div class="label">CLI</div>
-        <h4>Command line</h4>
-        <p>91 subcommands (93 with <code>--features sal</code>), optional <code>--json</code>. For shell scripts, cron, and humans.</p>
-        <span class="arrow">CLI reference &rarr;</span>
-      </a>
-    </div>
-
-    <p style="margin-top:1.5rem"><a href="integration-guide.html">Full integration guide &mdash; any AI, any harness &rarr;</a></p>
-  </div>
-</section>
-
-<!-- ============ AUDIENCE PICKER ============ -->
-<section id="audiences">
-  <div class="container">
-    <span class="eyebrow">Docs by audience</span>
-    <h2>Pick your role. We will get to the point.</h2>
-    <p class="lede">
-      Four pathways, each answering one question in the first paragraph. Reference material lives in the linked docs; the audience pages stay short.
-    </p>
-
-    <div class="audience-row">
-      <a class="aud cyan" href="for-everyone.html">
-        <div class="who">Everyone &middot; non-technical</div>
-        <h3>I want to talk to my AI and have it remember.</h3>
-        <p>Install ai-memory in 60 seconds. Plug it into Claude Code or ChatGPT desktop. Your assistant remembers across sessions. No databases, no servers, no jargon.</p>
-        <span class="cta">Plain-language tour &rarr;</span>
-      </a>
-      <a class="aud amber" href="audience/decision-maker.html">
-        <div class="who">Decision maker &middot; C-level / procurement</div>
-        <h3>I need the risk, cost, and compliance picture.</h3>
-        <p>Apache-2.0, no SaaS billing surface, vendor-independent LLM layer, NSA CSI MCP mapping, and a federated reference architecture proven live on a 15-node, 3-region fleet.</p>
-        <span class="cta">Decision-maker brief &rarr;</span>
-      </a>
-      <a class="aud green" href="audience/developer.html">
-        <div class="who">Developer &middot; integration</div>
-        <h3>I am building with ai-memory.</h3>
-        <p>Three interfaces: MCP, HTTP, CLI. Persistent typed memory for your AI app, agent, or harness. Generic MCP works out of the box; Claude Code, Cursor, ChatGPT desktop, others have first-class recipes.</p>
-        <span class="cta">Developer deep-dive &rarr;</span>
-      </a>
-      <a class="aud violet" href="audience/operator.html">
-        <div class="who">Operator &middot; SME engineer / architect</div>
-        <h3>I am deploying across racks, DCs, regions.</h3>
-        <p>Postgres + Apache AGE backend, mTLS daemon, federated quorum, governance L1&ndash;L6, Ed25519 attestation, swarm + hive topologies. Reproducible reference architectures T3&ndash;T5.</p>
-        <span class="cta">Operator deep-dive &rarr;</span>
-      </a>
-    </div>
-    <p style="margin-top:1.25rem;font-size:.92rem;color:var(--text-muted)">
-      Working refs: <a href="install-quickstart.html">install-quickstart</a> &middot;
-      <a href="integration-guide.html">integration-guide</a> &middot;
-      <a href="enterprise-deployment.html">enterprise-deployment</a>.
-      AI-NHI design essays:
-      <a href="essays/brass-tacks-1-what.html">What</a> &middot;
-      <a href="essays/brass-tacks-2-how.html">How</a> &middot;
-      <a href="essays/brass-tacks-3-why.html">Why</a>.
-      A2A federation: see <a href="a2a-messaging.html">A2A messaging</a> for the federation peer-to-peer recall walkthrough.
-    </p>
-  </div>
-</section>
-
-<!-- ============ REFERENCE ARCHITECTURES ============ -->
-<section id="architectures" class="dark">
-  <div class="container">
-    <span class="eyebrow">Reference architectures</span>
-    <h2>Five topologies. One playbook each.</h2>
-    <p class="lede">
-      Each tier has a reproducible reference deployment: which interfaces are enabled, which backend is selected, which governance posture, which federation mode. Pick the tier that fits today; the upgrade path to the next tier is documented.
-    </p>
-    <div class="arch-grid">
-      <a class="arch" href="architectures-t1.html">
-        <div class="tier">T1</div>
-        <div class="arch-name">Singleton</div>
-        <div class="arch-desc">One agent &middot; one DB &middot; offline</div>
-      </a>
-      <a class="arch" href="architectures-t2.html">
-        <div class="tier">T2</div>
-        <div class="arch-name">Household</div>
-        <div class="arch-desc">LAN &middot; multi-agent &middot; sqlite</div>
-      </a>
-      <a class="arch" href="architectures-t3.html">
-        <div class="tier">T3</div>
-        <div class="arch-name">Enterprise</div>
-        <div class="arch-desc">Postgres+AGE &middot; mTLS &middot; rack</div>
-      </a>
-      <a class="arch" href="architectures-t4.html">
-        <div class="tier">T4</div>
-        <div class="arch-name">Region</div>
-        <div class="arch-desc">Swarm &middot; quorum &middot; webhooks</div>
-      </a>
-      <a class="arch" href="architectures-t5.html">
-        <div class="tier">T5</div>
-        <div class="arch-name">Planet</div>
-        <div class="arch-desc">Global hive &middot; cross-region sync</div>
-      </a>
-      <a class="arch" href="reference-architecture/" style="border-color:#3a2a14">
-        <div class="tier" style="color:var(--p2)">GRAND SLAM</div>
-        <div class="arch-name">3-Region Hive</div>
-        <div class="arch-desc">15 nodes &middot; W=2 quorum &middot; proven live (do-1461)</div>
-      </a>
-    </div>
-
-    <div style="margin-top:2rem">
-      <h3 style="font-size:1.1rem;margin-bottom:.85rem">Deep dives</h3>
-      <div class="links-grid">
-        <a class="lk" href="reference-architectures.html">
-          <strong>Topology diagrams</strong>
-          <span class="desc">Architecture diagrams, capacity guidance, failure-mode notes for each tier.</span>
-        </a>
-        <a class="lk" href="architectures.html">
-          <strong>T1&rarr;T5 narrative</strong>
-          <span class="desc">Walks the continuum: which capability lights up at which tier.</span>
-        </a>
-        <a class="lk" href="reference-architecture/">
-          <strong>Grand Slam reference architecture</strong>
-          <span class="desc">The live-proven 3-region Batman-mode AI Agent Hive: 15 nodes, 9 federated peers, three encryption legs, each proven positive + negative (do-1461).</span>
-        </a>
-        <a class="lk" href="hierarchies.html">
-          <strong>Agent hierarchies</strong>
-          <span class="desc">Hive / swarm / mesh patterns and the NHI roles they assume.</span>
-        </a>
-        <a class="lk" href="federation.html">
-          <strong>Federation</strong>
-          <span class="desc">Quorum sync, peer attestation, mTLS allowlist, nonce + signature posture.</span>
-        </a>
-        <a class="lk" href="coordination.html">
-          <strong>Distributed coordination</strong>
-          <span class="desc">v0.8.0 Pillar-1 + Pillar-2: action DAG, leases, signed signals, attested checkpoints, routines, and the Goal/Plan/Step typed-cognition lifecycle.</span>
-        </a>
-        <a class="lk" href="zero-touch-trust.html">
-          <strong>Zero-Touch Trust</strong>
-          <span class="desc">CA-rooted federation identity at scale — O(1) enrollment, short-lived auto-rotating credentials, hierarchical trust. OS-agnostic.</span>
-        </a>
-        <a class="lk" href="reproducible-baselines.html">
-          <strong>Reproducible baselines</strong>
-          <span class="desc">Three reproducibility contracts: two-round clean-room 0&rarr;60 fleet reproduction (do-1461, 119/119 verify checks green both rounds), bench p95 baselines + regression gates, the release-gate full-suite contract.</span>
-        </a>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ============ ADMIN / OPERATOR ============ -->
-<section id="admin">
-  <div class="container">
-    <span class="eyebrow">Admin &amp; operator</span>
-    <h2>Run it in production.</h2>
-    <p class="lede">
-      Operator-grade documentation for SRE, platform, and security teams. Hardening, observability, upgrade paths, governance rule signing, forensic export &mdash; everything you would expect for a substrate that holds your agents' identities.
-    </p>
-
-    <div class="links-grid">
-      <a class="lk" href="production-deployment.html">
-        <strong>Production deployment</strong>
-        <span class="desc">Daemon, systemd unit, TLS, mTLS, hardening, observability, Plan C container.</span>
-      </a>
-      <a class="lk" href="ADMIN_GUIDE.html">
-        <strong>Admin guide</strong>
-        <span class="desc">Backup/restore, schema migrations, GC tuning, archive policy.</span>
-      </a>
-      <a class="lk" href="governance.html">
-        <strong>Governance L1&ndash;L6</strong>
-        <span class="desc">Substrate rules, operator-signed policy, fail-closed posture.</span>
-      </a>
-      <a class="lk" href="encryption.html">
-        <strong>Encryption at rest</strong>
-        <span class="desc">sqlcipher build, passphrase-file discipline, key directory layout.</span>
-      </a>
-      <a class="lk" href="forensic-export.html">
-        <strong>Forensic export</strong>
-        <span class="desc">Verifiable bundle export for audit, compliance, incident response.</span>
-      </a>
-      <a class="lk" href="tracing.html">
-        <strong>Tracing &amp; metrics</strong>
-        <span class="desc">Structured tracing, Prometheus <code>/metrics</code>, signed-event audit chain.</span>
-      </a>
-      <a class="lk" href="TROUBLESHOOTING.html">
-        <strong>Troubleshooting</strong>
-        <span class="desc">Common errors, recovery procedures, diagnostic CLI flags.</span>
-      </a>
-      <a class="lk" href="migration-v064-to-v070.html">
-        <strong>Migration v0.6.4 &rarr; v0.7.0</strong>
-        <span class="desc">Step-by-step migration, schema changes, breaking-change list.</span>
-      </a>
-      <a class="lk" href="v0.8.0/release-notes.html">
-        <strong>v0.8.0 release notes</strong>
-        <span class="desc">What changed in v0.8.0 — distributed coordination, typed cognition, federation hardening. Track-by-track ship status. (Current release line is v1.0.0 — see the <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/CHANGELOG.md">changelog</a>.)</span>
-      </a>
-    </div>
-  </div>
-</section>
-
-<!-- ============ DEEPER ============ -->
-<section id="deeper" class="tight dark">
-  <div class="container">
-    <span class="eyebrow">Reference</span>
-    <h2>Dig deeper.</h2>
-    <p class="lede">The full docs surface &mdash; concept pages, API, guides, ADRs &mdash; lives alongside the source.</p>
-    <div class="links-grid">
-      <a class="lk" href="compliance/index.html"><strong>Compliance &amp; Procurement</strong><span class="desc">NSA CSI MCP mapping · honest limitations · Memory Portability Spec v1</span></a>
-      <a class="lk" href="evidence.html"><strong>Evidence &mdash; frozen claims</strong><span class="desc">Every public number, pinned to a commit + test artifact. 15,951/0 (2026-05-31 final baseline, v0.7.0 tree &mdash; see evidence.html).</span></a>
-      <a class="lk" href="USER_GUIDE.html"><strong>User guide</strong><span class="desc">End-to-end MCP tool reference</span></a>
-      <a class="lk" href="DEVELOPER_GUIDE.html"><strong>Developer guide</strong><span class="desc">Build from source, extend, add tools</span></a>
-      <a class="lk" href="API_REFERENCE.html"><strong>HTTP API</strong><span class="desc">105 routes (92 unique paths)</span></a>
-      <a class="lk" href="CLI_REFERENCE.html"><strong>CLI reference</strong><span class="desc">91 subcommands</span></a>
-      <a class="lk" href="GLOSSARY.html"><strong>Glossary</strong><span class="desc">Every concept, one place</span></a>
-      <a class="lk" href="knowledge-graph.html"><strong>Knowledge graph</strong><span class="desc">Typed links, temporal validity</span></a>
-      <a class="lk" href="agent-identity.html"><strong>Agent identity (NHI)</strong><span class="desc">agent_id semantics</span></a>
-      <a class="lk" href="hook-pipeline.html"><strong>Hook pipeline</strong><span class="desc">22 events, JSON-stdio handlers</span></a>
-      <a class="lk" href="confidence-calibration.html"><strong>Confidence calibration</strong><span class="desc">Auto-confidence, shadow, decay</span></a>
-      <a class="lk" href="atomisation.html"><strong>Atomisation (WT-1)</strong><span class="desc">Atom rows, parent links</span></a>
-      <a class="lk" href="ENGINEERING_STANDARDS.html"><strong>Engineering standards</strong><span class="desc">Code, test, security, release</span></a>
-      <a class="lk" href="engineering-discipline.html"><strong>Engineering discipline</strong><span class="desc">The #1558 literal burn-down: 497 &rarr; 28 baseline entries (&minus;94%), ~2,700 sites routed to SSOT consts, CI ratchet + committed census</span></a>
-      <a class="lk" href="at-a-glance.html"><strong>Atlas</strong><span class="desc">Everything, one page</span></a>
-      <a class="lk" href="v0.7.0/hive-1461-baseline/"><strong>hive-1461 DO baseline</strong><span class="desc">7-node federated DigitalOcean baseline · 40/40 validate · 22/22 full-spectrum</span></a>
-      <a class="lk" href="v0.7.0/docker-1461-baseline/"><strong>docker-1461 local baseline</strong><span class="desc">2-peer federated local-Docker baseline · 20/20 validate · 25/25 full-spectrum</span></a>
-    </div>
-  </div>
-</section>
-
-<!-- ============ FOOTER ============ -->
-<footer>
-  <div class="footer-links">
-    <a href="https://github.com/alphaonedev/ai-memory-mcp">Source</a>
-    <a href="https://github.com/alphaonedev/ai-memory-mcp/issues">Issues</a>
-    <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/CHANGELOG.md">Changelog</a>
-    <a href="SECURITY.html">Security</a>
-    <a href="credits.html">Credits</a>
-    <a href="whats-new-v09.html">What's new</a>
-  </div>
-  <div>ai-memory &middot; Apache-2.0 &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a></div>
-  <div class="legal">Built for AI Non-Human Identity agents that need to remember &mdash; from a phone to a planet.</div>
-  <div class="legal" style="margin-top:.55rem; font-size:.72rem; opacity:.85; max-width:64rem">
-    <strong>NSA non-endorsement.</strong> References to the National Security Agency Cybersecurity Information document on MCP security (U/OO/6030316-26 | PP-26-1834, May 2026 v1.0) describe ai-memory's substrate-level posture relative to NSA-issued guidance. The NSA, the Department of Defense, and the United States Government do not endorse, certify, or recommend ai-memory, AgenticMem, AlphaOne LLC, or any commercial product. Full mapping + citation: <a href="compliance/nsa-csi-mcp.html">compliance/nsa-csi-mcp.html</a>.
-  </div>
-</footer>
-
+<script>
+document.querySelectorAll('.cmd').forEach(function(el){
+  el.addEventListener('click',function(){
+    var t=el.getAttribute('data-copy')||el.textContent.trim();
+    if(navigator.clipboard){navigator.clipboard.writeText(t).then(function(){
+      el.classList.add('copied');
+      var c=el.querySelector('.copy'); if(c){var o=c.textContent;c.textContent='Copied';setTimeout(function(){c.textContent=o;el.classList.remove('copied');},1200);}
+      else setTimeout(function(){el.classList.remove('copied');},1200);
+    });}
+  });
+});
+document.querySelectorAll('.cmd-copy').forEach(function(el){
+  el.addEventListener('click',function(e){
+    e.stopPropagation();
+    var t=el.getAttribute('data-copy')||'';
+    if(navigator.clipboard&&t){navigator.clipboard.writeText(t).then(function(){
+      var o=el.textContent;el.textContent='Copied';setTimeout(function(){el.textContent=o;},1200);
+    });}
+  });
+});
+var tt=document.getElementById('themetog');
+try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+if(tt){tt.addEventListener('click',function(){
+  var c=document.documentElement.getAttribute('data-theme');
+  var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+  document.documentElement.setAttribute('data-theme',n);
+  try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+});}
+</script>
 </body>
 </html>

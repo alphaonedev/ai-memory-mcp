@@ -1,0 +1,542 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  Singleton MCP SQLite Zero-to-Production Deployment Guide (v1.0.0 GA).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>ai-memory &middot; Singleton MCP SQLite Deployment Guide (v1.0.0 GA)</title>
+<meta name="description" content="Zero-to-production Singleton MCP SQLite guide for ai-memory v1.0.0 GA: install, config.toml, MCP client setup across 10 harnesses, --profile core (7) vs full (104), SQLCipher vs ChaCha20-Poly1305 encryption, Ed25519 signed writes &amp; audit witness, VACUUM INTO backup &amp; crash-safe restore, and ai-memory doctor.">
+<meta name="theme-color" content="#0c0b08">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--sans);background:var(--bg);color:var(--ink);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--accent-ink);text-decoration:none;transition:filter .15s}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.84em;background:var(--bg2);border:1px solid var(--line-soft);padding:.1em .35em;border-radius:4px;color:var(--ink)}
+pre{font-family:var(--mono);font-size:.82rem;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:1rem 1.15rem;overflow-x:auto;line-height:1.55;margin:.85rem 0;color:var(--ink)}
+pre code{background:none;border:0;padding:0;font-size:inherit;color:inherit}
+.container{max-width:1180px;margin:0 auto;padding:0 1.5rem}
+h1,h2,h3,h4{font-family:var(--disp);font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+h2{font-size:clamp(1.45rem,2.8vw,1.95rem);margin-bottom:.6rem}
+h3{font-size:1.1rem;margin:1.6rem 0 .45rem;font-family:var(--mono);color:var(--accent-ink)}
+p{color:var(--ink-mid);margin-bottom:.95rem}
+p.lede{color:var(--ink-mid);font-size:1.02rem;max-width:860px;margin-bottom:1.5rem}
+ul,ol{color:var(--ink-mid);padding-left:1.35rem;margin-bottom:1rem}
+li{margin:.35rem 0}
+strong{color:var(--ink)}
+
+/* topnav */
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topnav .inner{display:flex;align-items:center;justify-content:space-between;max-width:1180px;margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
+.topnav a{color:var(--ink-mid);margin-right:1.1rem}
+.topnav a:hover{color:var(--ink);text-decoration:none}
+.topnav .home-link{font-family:var(--disp);color:var(--ink);font-weight:800;margin-right:0}
+.topnav .right{display:flex;gap:1.1rem;align-items:center;flex-wrap:wrap}
+.topnav .right>a{margin-right:0}
+@media(max-width:860px){.topnav .right{display:none}}
+.topnav .menu{position:relative;display:inline-block}
+.topnav .menu-btn{background:none;border:none;color:var(--ink-mid);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1}
+.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn,.topnav .menu-btn.active{color:var(--ink);font-weight:600}
+.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
+.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.4rem 0;min-width:255px;box-shadow:0 16px 40px -16px rgba(0,0,0,.38);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
+.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
+.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--ink-mid);font-size:.85rem;margin-right:0;white-space:nowrap}
+.topnav .menu-pane a:hover{background:var(--bg2);color:var(--ink);text-decoration:none}
+.topnav .menu-pane a.current{color:var(--accent-ink);background:var(--accent-soft);font-weight:600}
+.topnav .mnav{display:none;position:relative}
+.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--ink-mid);border:1px solid var(--line);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;font-family:var(--mono);user-select:none}
+.topnav .mnav summary::-webkit-details-marker{display:none}
+.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.4rem 0;min-width:260px;max-height:72vh;overflow-y:auto;box-shadow:0 16px 40px -16px rgba(0,0,0,.4);z-index:60}
+.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--ink-mid);font-size:.85rem;margin:0;white-space:nowrap}
+.topnav .mnav-pane a:hover{background:var(--bg2);color:var(--ink);text-decoration:none}
+.topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
+@media(max-width:860px){.topnav .mnav{display:block}}
+
+.hero{padding:4.25rem 1.5rem 2.75rem;text-align:center;background:radial-gradient(ellipse at 30% 0%,var(--accent-soft),transparent 58%),radial-gradient(ellipse at 75% 85%,var(--teal-soft),transparent 55%);border-bottom:1px solid var(--line)}
+.hero h1{font-size:clamp(2rem,4.5vw,3.15rem);line-height:1.06;letter-spacing:-.03em;margin-bottom:1rem}
+.hero .tagline{color:var(--ink-mid);font-size:1.04rem;max-width:850px;margin:0 auto 1.25rem}
+.pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.1rem}
+.pill{padding:.35rem .85rem;border:1px solid var(--line);background:var(--panel);border-radius:999px;font-family:var(--mono);font-size:.76rem;color:var(--ink-mid)}
+.pill.hi,.pill.amber,.pill.gold{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft)}
+.pill.cyan{border-color:var(--teal);color:var(--teal-ink);background:var(--teal-soft)}
+.pill.good{border-color:var(--vital);color:var(--vital-ink);background:var(--vital-soft)}
+
+section{padding:3.25rem 0;border-bottom:1px solid var(--line)}
+section.dark{background:var(--bg2)}
+.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);background:var(--accent-soft);margin-bottom:.6rem;padding:.22rem .68rem;border:1px solid var(--line);border-radius:999px;font-family:var(--mono)}
+.eyebrow.cyan{color:var(--teal-ink);background:var(--teal-soft)}
+.toc{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1.25rem}
+.toc a{font-family:var(--mono);font-size:.78rem;padding:.35rem .7rem;background:var(--panel);border:1px solid var(--line);border-radius:6px;color:var(--ink-mid)}
+.toc a:hover{border-color:var(--accent);color:var(--accent-ink);text-decoration:none}
+
+.step{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.4rem 1.5rem;margin-bottom:1.25rem;border-left:3px solid var(--accent)}
+.step .num{font-family:var(--mono);font-size:.74rem;letter-spacing:.1em;text-transform:uppercase;color:var(--accent-ink);display:block;margin-bottom:.35rem}
+.step h3{margin-top:0;color:var(--ink)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:1rem;margin:1.25rem 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.25rem;border-top:3px solid var(--accent)}
+.card.amber{border-top-color:var(--degraded)}
+.card.cyan,.card.violet{border-top-color:var(--teal)}
+.card.good{border-top-color:var(--vital)}
+.card.bad{border-top-color:var(--critical)}
+.card h4{font-family:var(--mono);font-size:.95rem;margin-bottom:.45rem;color:var(--ink)}
+.card p{font-size:.88rem;margin-bottom:0}
+.callout{background:var(--accent-soft);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:1rem 1.2rem;margin:1.25rem 0;font-size:.9rem;color:var(--ink-mid)}
+.callout.warn{background:var(--degraded-soft);border-left-color:var(--degraded)}
+.callout.bad{background:var(--critical-soft);border-left-color:var(--critical)}
+.part-banner{display:inline-flex;align-items:center;gap:.6rem;font-family:var(--mono);font-size:.82rem;padding:.4rem .9rem;border-radius:8px;margin-bottom:1rem;font-weight:600}
+.part-banner.a{background:var(--accent-soft);border:1px solid var(--accent);color:var(--accent-ink)}
+.part-banner.b{background:var(--teal-soft);border:1px solid var(--teal);color:var(--teal-ink)}
+
+.twrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:1rem 0 1.65rem}
+table{width:100%;border-collapse:collapse;font-size:.86rem;min-width:660px}
+th{background:var(--raise);padding:.72rem .88rem;text-align:left;font-family:var(--mono);font-size:.73rem;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.07em;border-bottom:1px solid var(--line)}
+td{padding:.65rem .88rem;border-bottom:1px solid var(--line-soft);vertical-align:top;color:var(--ink-mid)}
+tr:last-child td{border-bottom:none}
+td:first-child code{color:var(--accent-ink);white-space:nowrap}
+.badge-dead{display:inline-block;font-family:var(--mono);font-size:.68rem;padding:.1rem .4rem;border-radius:4px;border:1px solid var(--degraded);color:var(--degraded);background:var(--degraded-soft);margin-left:.35rem}
+.badge-refuse{display:inline-block;font-family:var(--mono);font-size:.68rem;padding:.1rem .4rem;border-radius:4px;border:1px solid var(--critical);color:var(--critical);background:var(--critical-soft);margin-left:.35rem}
+.badge-live{display:inline-block;font-family:var(--mono);font-size:.68rem;padding:.1rem .4rem;border-radius:4px;border:1px solid var(--vital);color:var(--vital-ink);background:var(--vital-soft);margin-left:.35rem}
+.knobs-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.6rem;margin:1rem 0}
+.knob{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.55rem .8rem;font-family:var(--mono);font-size:.78rem;display:flex;justify-content:space-between;gap:.6rem;align-items:baseline}
+.knob .k{color:var(--accent-ink);word-break:break-all}
+.knob .v{color:var(--vital-ink);white-space:nowrap;font-weight:600}
+
+footer{padding:3rem 1.5rem 5rem;text-align:center;font-size:.85rem;font-family:var(--mono);color:var(--ink-soft);border-top:1px solid var(--line)}
+footer a{color:var(--ink-mid)}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.topnav .menu-pane{transition:none}}
+@media print{.topnav,.am-themetog{display:none}}
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; Singleton MCP SQLite</span></a>
+    <div class="right">
+      <a href="at-a-glance.html" style="color:var(--accent-ink);font-weight:600">Atlas</a>
+      <a href="whats-new-v10.html" style="color:var(--teal-ink)">What's new</a>
+      <div class="menu">
+        <button class="menu-btn">Audiences<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="for-everyone.html">For Everyone</a>
+          <a href="audience/decision-maker.html">Decision Maker</a>
+          <a href="audience/developer.html">Developer</a>
+          <a href="audience/operator.html">Operator</a>
+          <a href="feature-matrix.html">Feature Matrix</a>
+          <a href="data-flow.html">Data Flow</a>
+          <a href="integrations.html">Integrations</a>
+          <a href="import-history.html">Import History</a>
+          <a href="release-pipeline.html">Release Pipeline</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Features<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="memory-tiers.html">Memory Tiers</a>
+          <a href="memory-rules.html">Memory Rules</a>
+          <a href="ttl-controls.html">TTL Controls</a>
+          <a href="archival.html">Archival</a>
+          <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+          <a href="hierarchies.html">Hierarchies</a>
+          <a href="knowledge-graph.html">Knowledge Graph</a>
+          <a href="autonomous.html">Autonomous</a>
+          <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
+          <a href="lifecycle.html">Lifecycle</a>
+          <a href="performance.html">Performance</a>
+          <a href="agent-identity.html">Agent Identity (NHI)</a>
+          <a href="zero-touch-trust.html">Zero-Touch Trust</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn active">Architectures<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html" class="current">Guide &mdash; Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide &mdash; Enterprise Federation PG 19</a>
+          <a href="architectures-t1.html">T1 &mdash; Single Agent</a>
+          <a href="architectures-t2.html">T2 &mdash; Many Agents</a>
+          <a href="architectures-t3.html">T3 &mdash; Multi-Node Cluster</a>
+          <a href="architectures-t4.html">T4 &mdash; Data-Center Swarm</a>
+          <a href="architectures-t5.html">T5 &mdash; Global Hive</a>
+          <a href="reference-architecture/">Grand Slam &mdash; 3-Region Hive</a>
+          <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise &mdash; CPU+Memory Nodes</a>
+          <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise &mdash; CPU+Memory+GPU Nodes</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Internals<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
+          <a href="schema.html">Schema</a>
+          <a href="types.html">Types</a>
+          <a href="validators.html">Validators</a>
+          <a href="governance.html">Governance</a>
+          <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
+          <a href="tracing.html">Tracing</a>
+          <a href="spec/v1.html">Portability Spec v1</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Evidence<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="evidence.html">Frozen Claims</a>
+          <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="performance.html">Performance budgets</a>
+          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
+        </div>
+      </div>
+      <a href="credits.html">Credits</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+    </div>
+    <details class="mnav">
+      <summary>Menu</summary>
+      <div class="mnav-pane">
+        <a href="./">Home</a>
+        <a href="at-a-glance.html">Atlas</a>
+        <div class="mnav-group">Guides &amp; Config</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
+        <a href="singleton-mcp-sqlite.html">Guide &mdash; Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide &mdash; Enterprise Federation PG 19</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
+        <div class="mnav-group">Architectures</div>
+        <a href="architectures.html">Overview</a>
+        <a href="architectures-t1.html">T1 &mdash; Single Agent</a>
+        <a href="architectures-t2.html">T2 &mdash; Many Agents</a>
+        <a href="architectures-t3.html">T3 &mdash; Multi-Node Cluster</a>
+        <a href="architectures-t4.html">T4 &mdash; Data-Center Swarm</a>
+        <a href="architectures-t5.html">T5 &mdash; Global Hive</a>
+        <div class="mnav-group">More</div>
+        <a href="credits.html">Credits</a>
+        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+      </div>
+    </details>
+  </div>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <div class="container">
+    <span class="eyebrow">Deployment Guide &middot; Tier 1 (Singleton)</span>
+    <h1>Singleton MCP SQLite Guide</h1>
+    <p class="tagline">Zero-to-production playbook for running <code>ai-memory</code> v1.0.0 GA as a local, offline-first MCP stdio server over SQLite + WAL + FTS5 + HNSW: install, <code>config.toml</code>, client wiring, <code>--profile core</code> vs <code>--profile full</code>, at-rest encryption, Ed25519 signed writes &amp; audit witness, automated <code>VACUUM INTO</code> backups, crash-safe restore, and <code>ai-memory doctor</code>.</p>
+    <div class="pills">
+      <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+      <span class="pill hi">v1.0.0 GA &middot; Schema v109</span>
+      <span class="pill">Zero daemon required</span>
+      <span class="pill">--profile core (7) / full (104)</span>
+      <span class="pill">SQLCipher + 0x03/0x05 Envelopes</span>
+      <span class="pill">VACUUM INTO &amp; #3550 Restore</span>
+    </div>
+  </div>
+</header>
+
+<!-- ============ STEP 1: INSTALL ============ -->
+<section id="install">
+  <div class="container">
+    <span class="eyebrow">Step 1 &middot; Binary Installation</span>
+    <h2>Install <code>ai-memory</code> v1.0.0 GA</h2>
+    <p class="lede">One static Rust binary (built on Rust 1.99.1). For whole-database SQLCipher encryption on SQLite, build from source with <code>--features sqlcipher</code>; standard binaries still support app-level ChaCha20-Poly1305 per-record (<code>0x03</code>) and scope (<code>0x05</code>) content envelopes.</p>
+
+    <div class="cards">
+      <div class="card">
+        <h4>Homebrew (macOS / Linux)</h4>
+<pre><code>brew install alphaonedev/tap/ai-memory
+ai-memory --version</code></pre>
+      </div>
+      <div class="card">
+        <h4>Cargo (crates.io / standard)</h4>
+<pre><code>cargo install ai-memory
+ai-memory --version</code></pre>
+      </div>
+      <div class="card amber">
+        <h4>Source with SQLCipher</h4>
+<pre><code>git clone https://github.com/alphaonedev/ai-memory-mcp
+cd ai-memory-mcp
+cargo build --release --features sqlcipher</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ STEP 2: CONFIG.TOML ============ -->
+<section id="config" class="dark">
+  <div class="container">
+    <span class="eyebrow">Step 2 &middot; Configuration</span>
+    <h2>Write <code>~/.config/ai-memory/config.toml</code></h2>
+    <p class="lede"><code>ai-memory mcp</code>, CLI verbs, and <code>ai-memory doctor</code> all load the same v2 config file. Every unknown key or inline API secret fails closed with exit code <code>78</code> (<code>EX_CONFIG</code>). See the <a href="configuration.html">Complete config.toml Reference</a> for all 28 sections.</p>
+
+<pre><code>mkdir -p ~/.config/ai-memory ~/.local/share/ai-memory
+chmod 700 ~/.config/ai-memory ~/.local/share/ai-memory</code></pre>
+
+<pre><code># ~/.config/ai-memory/config.toml
+schema_version = 2
+tier = "semantic"
+db = "~/.local/share/ai-memory/ai-memory.db"
+
+[deployment]
+shape = "singleton"
+
+[encryption]
+at_rest = true
+
+[mcp]
+profile = "core"
+profile_hint_in_errors = false
+
+[llm]
+backend = "ollama"
+model = "gemma3:4b"
+base_url = "http://localhost:11434"
+
+[embeddings]
+backend = "ollama"
+base_url = "http://localhost:11434"
+model = "nomic-embed-text-v1.5"
+backfill_on_boot = "background"
+
+[storage]
+default_namespace = "global"
+archive_on_gc = true
+append_only = true
+lineage_dag = true
+
+[permissions]
+mode = "enforce"
+
+[security]
+secret_screen_mode = "refuse"
+
+[audit]
+enabled = true
+hash_chain = true
+retention_days = 90</code></pre>
+
+<pre><code>ai-memory config check
+ai-memory config show --effective --provenance</code></pre>
+  </div>
+</section>
+
+<!-- ============ STEP 3: MCP PROFILES & CLIENT WIRING ============ -->
+<section id="mcp">
+  <div class="container">
+    <span class="eyebrow">Step 3 &middot; MCP Profiles &amp; Client Setup</span>
+    <h2>Choose a profile and wire your AI client</h2>
+    <p class="lede">MCP stdio runs in-process over SQLite (note: MCP stdio is SQLite-only; PostgreSQL fleets connect through <code>ai-memory serve</code>). Pick the smallest profile that covers your workflow to keep prompt token overhead minimal — inspect exact token costs anytime with <code>ai-memory doctor --tokens --profile core</code>.</p>
+
+    <div class="twrap">
+      <table>
+        <thead>
+          <tr><th>Profile</th><th>Advertised Tools</th><th>Families Included</th><th>When to Use</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>--profile core</code> (default)</td><td><strong>7</strong> (+ <code>memory_capabilities</code>)</td><td>Core (<code>memory_store</code>, <code>memory_recall</code>, <code>memory_list</code>, <code>memory_get</code>, <code>memory_search</code>, <code>memory_load_family</code>, <code>memory_smart_load</code>)</td><td>Lowest token overhead; agents dynamically discover extra families via <code>memory_capabilities --include-schema</code>.</td></tr>
+          <tr><td><code>--profile graph</code></td><td><strong>19</strong> (+ bootstrap)</td><td>Core (7) + Graph (12)</td><td>Knowledge-graph heavy workflows (typed links, temporal queries, path finding, lineage DAG).</td></tr>
+          <tr><td><code>--profile admin</code></td><td><strong>21</strong> (+ bootstrap)</td><td>Core (7) + Lifecycle (6) + Governance (8)</td><td>Operator assistants managing rules, pending approvals, archival, and lifecycle transitions.</td></tr>
+          <tr><td><code>--profile power</code></td><td><strong>57</strong> (+ bootstrap)</td><td>Core (7) + Power (50)</td><td>Multi-agent coordination, leases, signals, checkpoints, routines, skills, and reflection.</td></tr>
+          <tr><td><code>--profile full</code></td><td><strong>104</strong> (103 callable + 1 bootstrap)</td><td>All 8 families (Core 7 + Lifecycle 6 + Graph 12 + Governance 8 + Power 50 + Meta 6 + Archive 4 + Other 11)</td><td>Power users and autonomous agents requiring the complete tool surface up front.</td></tr>
+          <tr><td>Custom comma list</td><td>Varies</td><td>e.g. <code>--profile core,graph,archive</code> (lowercase; <code>core</code> always included)</td><td>Exact least-privilege surface tailored to one workflow.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Automated wiring with <code>ai-memory install</code></h3>
+    <p><code>ai-memory install &lt;target&gt;</code> runs in <strong>dry-run</strong> mode by default. Pass <code>--apply</code> to write, <code>--uninstall --apply</code> to remove, <code>--config &lt;PATH&gt;</code> to override the client config path, and <code>--binary &lt;PATH&gt;</code> to pin an explicit binary path.</p>
+
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Target</th><th>Default Config Path</th><th>Example Command</th></tr></thead>
+        <tbody>
+          <tr><td><code>claude-code</code></td><td><code>~/.claude/settings.json</code></td><td><code>ai-memory install claude-code --apply</code> (also supports <code>--hook pretool</code> and <code>--hook capture</code>)</td></tr>
+          <tr><td><code>claude-desktop</code></td><td>macOS / Windows default (<code>--config</code> on Linux)</td><td><code>ai-memory install claude-desktop --apply</code></td></tr>
+          <tr><td><code>cursor</code></td><td><code>~/.cursor/mcp.json</code></td><td><code>ai-memory install cursor --apply</code></td></tr>
+          <tr><td><code>windsurf</code></td><td><code>~/.codeium/windsurf/mcp_config.json</code></td><td><code>ai-memory install windsurf --apply</code></td></tr>
+          <tr><td><code>continue</code></td><td><code>~/.continue/config.json</code></td><td><code>ai-memory install continue --apply</code></td></tr>
+          <tr><td><code>codex</code> / <code>grok-cli</code> / <code>gemini-cli</code></td><td>Requires <code>--config &lt;PATH&gt;</code></td><td><code>ai-memory install codex --config ~/.codex/config.toml --apply</code></td></tr>
+          <tr><td><code>cline</code> / <code>openclaw</code></td><td>Client default (or <code>--config</code>)</td><td><code>ai-memory install cline --apply</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Global CLI flags for singleton sessions</h3>
+<pre><code>ai-memory --db ~/.local/share/ai-memory/ai-memory.db \
+  --agent-id ai:dev-laptop@workstation \
+  mcp --tier semantic --profile core</code></pre>
+    <p>Key global flags: <code>--db &lt;PATH&gt;</code> (or <code>AI_MEMORY_DB</code>), <code>--agent-id &lt;ID&gt;</code> (or <code>AI_MEMORY_AGENT_ID</code>), <code>--json</code> for machine-readable output, and <code>--db-passphrase-file &lt;PATH&gt;</code> for SQLCipher builds.</p>
+  </div>
+</section>
+
+<!-- ============ STEP 4: ENCRYPTION, SIGNED WRITES, WITNESS ============ -->
+<section id="security" class="dark">
+  <div class="container">
+    <span class="eyebrow">Step 4 &middot; Hardening a Singleton Node</span>
+    <h2>At-rest encryption, Ed25519 signed writes, and audit witness</h2>
+    <p class="lede">Singleton nodes support two orthogonal at-rest encryption layers plus cryptographic write attribution and independent audit-head witnessing. For full long-term key rotation and escrow runbooks, see <a href="crypto-key-lifecycle.html">Zero-Touch Crypto Key Lifecycle &rarr;</a>.</p>
+
+    <div class="step">
+      <span class="num">Layer A &middot; At-Rest Protection</span>
+      <h3>SQLCipher whole-DB vs app-level ChaCha20-Poly1305 envelopes</h3>
+      <ul>
+        <li><strong>App-level envelopes (works on every build):</strong> Enable <code>[encryption] at_rest = true</code> (or <code>AI_MEMORY_ENCRYPT_AT_REST=1</code>). Seals memory content with ChaCha20-Poly1305 per-record (<code>0x03</code>) or scope (<code>0x05</code>) envelopes; supports cryptographic erasure of both <code>0x03</code> and <code>0x05</code> envelopes (rewriting the envelope to the <code>0x04</code> tombstone; legacy <code>0x02</code> rows are row-deleted, not crypto-erasable).</li>
+        <li><strong>Whole-DB SQLCipher (requires <code>--features sqlcipher</code>):</strong> Store the database passphrase in a mode-<code>0400</code> file and pass <code>--db-passphrase-file /etc/ai-memory/secrets/db.pass</code>. The passphrase is read once into process-private memory and never exported to child environments. <em>Note:</em> SQLCipher has no in-product <code>PRAGMA rekey</code> path — rotate via <code>ai-memory backup</code> + new-key re-import or pair with app-level envelopes.</li>
+      </ul>
+    </div>
+
+    <div class="step">
+      <span class="num">Layer B &middot; Ed25519 Identity &amp; Signed Writes</span>
+      <h3>Enroll an agent keypair and enforce attestation</h3>
+<pre><code>ai-memory identity generate ai:dev-laptop@workstation
+export AI_MEMORY_AGENT_ID=ai:dev-laptop@workstation
+export AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1</code></pre>
+      <p>Keys live in the operator key directory (mode <code>0700</code>, default <code>~/.config/ai-memory/keys</code>; off-<code>$HOME</code> override documented in <a href="zero-touch-trust.html">Zero-Touch Trust</a> and <a href="CLI_REFERENCE.html">CLI Reference</a>). With <code>AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1</code>, unsigned direct writes are refused fail-closed on every surface.</p>
+    </div>
+
+    <div class="step">
+      <span class="num">Layer C &middot; Independent Audit Witness</span>
+      <h3>Sign audit heads with a dedicated witness key</h3>
+<pre><code>mkdir -p /var/lib/ai-memory/witness-keys
+chmod 700 /var/lib/ai-memory/witness-keys
+# Provision audit-witness.priv / audit-witness.pub in /var/lib/ai-memory/witness-keys
+export AI_MEMORY_WITNESS_KEY_DIR=/var/lib/ai-memory/witness-keys
+export AI_MEMORY_WITNESS_PUBKEY="&lt;base64url-no-pad-32B-pubkey&gt;"
+export AI_MEMORY_REQUIRE_WITNESS=1
+
+ai-memory verify-audit-trail</code></pre>
+      <p>When <code>AI_MEMORY_REQUIRE_WITNESS=1</code> is armed, the substrate refuses to advance the audit chain if the witness signature cannot be recorded.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ STEP 5: BACKUP & RESTORE ============ -->
+<section id="backup">
+  <div class="container">
+    <span class="eyebrow">Step 5 &middot; Durability &amp; Recovery</span>
+    <h2>Automated <code>VACUUM INTO</code> backups and verified crash-safe restore</h2>
+    <p class="lede"><code>ai-memory backup</code> uses SQLite <code>VACUUM INTO</code> staged through <code>NoFollowStage</code> to create a transactionally consistent single-file snapshot alongside a SHA-256 + Ed25519 operator-signed manifest. <strong>Do not rely on <code>ai-memory export</code> as a full backup</strong> — even <code>export --full</code> omits offloaded blobs and key history.</p>
+
+    <div class="cards">
+      <div class="card">
+        <h4>Create &amp; Rotate Signed Backups</h4>
+<pre><code>ai-memory backup \
+  --db ~/.local/share/ai-memory/ai-memory.db \
+  --to /var/backups/ai-memory \
+  --keep 48</code></pre>
+        <p>Produces <code>ai-memory-&lt;YYYY-MM-DDTHHMMSSZ&gt;.db</code> plus <code>&lt;stem&gt;.manifest.json</code>. Only operator-signed verified manifests count toward <code>--keep &lt;N&gt;</code> rotation (unverified files are never deleted; <code>--keep 0</code> disables pruning).</p>
+      </div>
+      <div class="card amber">
+        <h4>Verify &amp; Restore (#3550 Crash-Safe)</h4>
+<pre><code>ai-memory restore \
+  --db ~/.local/share/ai-memory/ai-memory.db \
+  --from /var/backups/ai-memory \
+  --latest --yes</code></pre>
+        <p>Verifies Ed25519 manifest signature (tampered signatures always refused; <code>--allow-unsigned-manifest</code> and <code>--skip-verify</code> are refused under <code>asi-hard</code>), SHA-256 digest, schema version, and SQLite integrity. Stages &amp; fsyncs, locks old DB, checkpoints WAL, removes live <code>-wal</code>/<code>-shm</code>/<code>-journal</code> sidecars <em>before</em> atomic publish, and fsyncs the directory.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <strong>Scheduled backups (systemd timer / cron / launchd):</strong> Run <code>ai-memory backup --to /var/backups/ai-memory --keep 48</code> daily and rehearse <code>ai-memory restore --from /var/backups/ai-memory --latest --yes</code> against a scratch database path monthly to prove your operator key and recovery media end-to-end.
+    </div>
+  </div>
+</section>
+
+<!-- ============ STEP 6: DOCTOR ============ -->
+<section id="doctor" class="dark">
+  <div class="container">
+    <span class="eyebrow">Step 6 &middot; Continuous Health Verification</span>
+    <h2>Verify with <code>ai-memory doctor</code></h2>
+    <p class="lede">Run <code>ai-memory doctor</code> after installation, after any config edit, and after every restore or version upgrade.</p>
+<pre><code># Core node diagnostics (config, schema v109, embeddings, LLM reachability, audit chain)
+ai-memory doctor
+
+# Measure exact cl100k_base MCP tool schema token footprint per profile
+ai-memory doctor --tokens --profile core
+ai-memory doctor --tokens --profile full
+
+# Inspect hook configuration &amp; backpressure posture
+ai-memory doctor --hooks
+
+# Verify append-only signed_events chain integrity
+ai-memory verify-chain</code></pre>
+    <p>Ready to scale from a single workstation to a multi-node PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 fleet? Continue to the <a href="enterprise-federation-pg19.html">Enterprise Federation Full-Security Guide &rarr;</a>, or lock down write-time governance with the <a href="batman-mode.html">Batman Mode Security Guide &rarr;</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="container">
+    <p>ai-memory v1.0.0 GA &middot; Apache-2.0 &middot; &copy; 2026 AlphaOne LLC &middot; <a href="./">Home</a> &middot; <a href="configuration.html">config.toml Reference</a> &middot; <a href="enterprise-federation-pg19.html">Enterprise PG 19</a> &middot; <a href="crypto-key-lifecycle.html">Crypto Lifecycle</a> &middot; <a href="batman-mode.html">Batman Mode</a></p>
+  </div>
+</footer>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
+</body>
+</html>

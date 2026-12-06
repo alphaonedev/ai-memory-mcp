@@ -11,6 +11,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>ai-memory · Architectures: from one agent to a federated hive</title>
 <meta name="description" content="How ai-memory v1.0.0 runs from a single agent to a federated hive: MCP, HTTP and CLI surfaces, SQLite and PostgreSQL tiers, signed quorum federation, governance and the new wake plane, with honest limits.">
 <meta name="theme-color" content="#0c0b08">
@@ -48,6 +49,9 @@
         <a href="reference-architecture/">3-region hive<span>the do-1461 run record</span></a>
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise · CPU + memory<span>API embeddings, no GPU</span></a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise · CPU + memory + GPU<span>local embeddings</span></a>
+        <a href="singleton-mcp-sqlite.html">Singleton MCP SQLite<span>T1 zero-to-prod guide</span></a>
+        <a href="enterprise-federation-pg19.html">Enterprise Federation PG 19<span>T3–T5 full-security guide</span></a>
+        <a href="configuration.html">config.toml Reference<span>every key, default, env var</span></a>
         <a href="enterprise-deployment.html">Enterprise deployment guide<span>sizing, replication, backups</span></a>
         <a href="ARCHITECTURAL_LIMITS.html">Architectural limits<span>what does not scale, and why</span></a>
       </div>
@@ -60,6 +64,8 @@
         <a href="a2a-integration.html">Integrate any agent<span>inbox, notify, wake</span></a>
         <a href="governance.html">Governance<span>policies, approvals</span></a>
         <a href="encryption.html">Encryption<span>at rest and in transit</span></a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle<span>zero-touch at-rest &amp; in-transit</span></a>
+        <a href="batman-mode.html">Batman Mode<span>signed rules &amp; Form-7 ops</span></a>
         <a href="SECURITY.html">Security model<span>threat model, posture</span></a>
       </div>
     </div>
@@ -79,11 +85,16 @@
     <a href="reference-architecture/">3-region hive</a>
     <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise · CPU + memory</a>
     <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise · CPU + memory + GPU</a>
+    <a href="singleton-mcp-sqlite.html">Singleton MCP SQLite</a>
+    <a href="enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
+    <a href="configuration.html">config.toml Reference</a>
     <a href="ARCHITECTURAL_LIMITS.html">Architectural limits</a>
     <div class="am-g">Planes</div>
     <a href="federation.html">Federation</a>
     <a href="wake-hub.html">Wake plane</a>
     <a href="governance.html">Governance</a>
+    <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+    <a href="batman-mode.html">Batman Mode</a>
     <a href="SECURITY.html">Security model</a>
   </div></details>
   <a class="am-cta" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
@@ -152,7 +163,7 @@
 <path class="wire" d="M426 185 H444" marker-end="url(#nd-aa)"/><path class="flow" d="M426 185 H444"/><path class="dot" pathLength="100" d="M426 185 H444" style="--d:0.6s"/><text class="t-k" x="448" y="40">GOVERNANCE</text><g class="rise" style="--d:0.35s"><rect class="box" x="448" y="60" width="190" height="250" rx="12"/><text class="t-s" x="462" y="88">namespace standards</text><text class="t-s" x="462" y="110">write · promote · delete</text><text class="t-s" x="462" y="132">any | registered |</text><text class="t-s" x="462" y="154">owner | approve</text><text class="t-s" x="462" y="176">Allow · Deny · Pending</text><text class="t-s" x="462" y="198">capability tokens</text></g>
 <path class="wire" d="M638 185 H656" marker-end="url(#nd-aa)"/><path class="flow" d="M638 185 H656"/><path class="dot" pathLength="100" d="M638 185 H656" style="--d:0.8999999999999999s"/><text class="t-k" x="660" y="40">MEMORY ENGINE</text><g class="rise" style="--d:0.5s"><rect class="box" x="660" y="60" width="190" height="250" rx="12"/><text class="t-s" x="674" y="88">tiers short · mid · long</text><text class="t-s" x="674" y="110">keyword + vector recall</text><text class="t-s" x="674" y="132">temporal knowledge graph</text><text class="t-s" x="674" y="154">hooks · subscriptions</text><text class="t-s" x="674" y="176">leases · checkpoints</text><text class="t-s" x="674" y="198">curator · autonomy</text></g>
 <text class="t-k" x="876" y="40">STORAGE</text><path class="wire" d="M850 125 H866" marker-end="url(#nd-aa)"/><path class="flow" d="M850 125 H866"/><path class="dot" pathLength="100" d="M850 125 H866" style="--d:1.4s"/><path class="wire" d="M850 250 H866" marker-end="url(#nd-as)"/><path class="flow slate" d="M850 250 H866"/><path class="dot slate" pathLength="100" d="M850 250 H866" style="--d:1.7s"/><g class="rise" style="--d:0.7s"><rect class="box acc" x="870" y="60" width="206" height="120" rx="12"/><ellipse class="box acc" cx="973" cy="66" rx="88" ry="6"/><text class="t-m" x="884" y="94">SQLite · WAL</text><text class="t-s" x="884" y="110">every surface</text><text class="t-s" x="884" y="126">SQLCipher build feature:</text><text class="t-s" x="884" y="142">encrypted at rest</text><text class="t-s" x="884" y="158">one writer at a time</text></g>
-<g class="rise" style="--d:0.85s"><rect class="box slate" x="870" y="196" width="206" height="114" rx="12"/><ellipse class="box slate" cx="973" cy="202" rx="88" ry="6"/><text class="t-m" x="884" y="228">PostgreSQL 19</text><text class="t-s" x="884" y="244">pgvector · AGE if installed</text><text class="t-s" x="884" y="260">agents via the daemon:</text><text class="t-slate" x="884" y="276">78 of the 92 unique paths</text><text class="t-bad" x="884" y="292">the rest fail closed: 501</text></g>
+<g class="rise" style="--d:0.85s"><rect class="box slate" x="870" y="196" width="206" height="114" rx="12"/><ellipse class="box slate" cx="973" cy="202" rx="88" ry="6"/><text class="t-m" x="884" y="228">PostgreSQL 19</text><text class="t-s" x="884" y="244">pgvector · AGE if installed</text><text class="t-s" x="884" y="260">agents via the daemon:</text><text class="t-slate" x="884" y="276">79 of the 92 unique paths</text><text class="t-bad" x="884" y="292">the rest fail closed: 501</text></g>
 <text class="t-k" x="30" y="352">UNDERNEATH EVERY NODE</text><g class="rise" style="--d:1.0s"><rect class="box teal" x="30" y="366" width="246" height="76" rx="12"/><text class="t-m" x="46" y="392">audit log</text><text class="t-s" x="46" y="409">hash-chained JSON lines</text><text class="t-s" x="46" y="426">opt-in · audit verify</text></g>
 <g class="rise" style="--d:1.12s"><rect class="box teal" x="292" y="366" width="246" height="76" rx="12"/><text class="t-m" x="308" y="392">signed_events</text><text class="t-s" x="308" y="409">append-only SHA-256 chain</text><text class="t-s" x="308" y="426">verify-signed-events-chain</text></g>
 <g class="rise" style="--d:1.24s"><rect class="box" x="554" y="366" width="246" height="76" rx="12"/><text class="t-m" x="570" y="392">curator · autonomy</text><text class="t-s" x="570" y="409">LLM sweeps, opt-in passes</text><text class="t-s" x="570" y="426">tagging · contradictions</text></g>
@@ -160,7 +171,7 @@
 </svg>
 
   </figure>
-  <p class="am-figcap"><b>Backend parity, stated exactly.</b> On PostgreSQL every request still terminates at the daemon: <code>postgres_route_gate</code> serves 78 of the 92 unique paths and answers the rest with a uniform <code>501 NOT IMPLEMENTED</code> rather than ever touching the wrong database. <code>serve</code> and <code>curator</code> run against PostgreSQL; the tenant-facing CLI read/write verbs and MCP over stdio are SQLite-only; the admin verbs <code>schema-init</code>, <code>keys</code>, <code>reown</code>, <code>verify-audit-trail</code>, <code>agents bind-api-key</code>, <code>identity hub-cache</code> and <code>doctor</code> take a per-run <code>--store-url</code> target. Sources: <code>src/handlers/postgres_gate.rs</code>, <code>src/profile.rs</code>, <code>src/transit_encryption.rs</code>, <code>src/daemon_runtime.rs</code>.</p>
+  <p class="am-figcap"><b>Backend parity, stated exactly.</b> On PostgreSQL every request still terminates at the daemon: <code>postgres_route_gate</code> serves 79 of the 92 unique paths and answers the rest with a uniform <code>501 NOT IMPLEMENTED</code> rather than ever touching the wrong database. <code>serve</code> and <code>curator</code> run against PostgreSQL; the tenant-facing CLI read/write verbs and MCP over stdio are SQLite-only; the admin verbs <code>schema-init</code>, <code>keys</code>, <code>reown</code>, <code>verify-audit-trail</code>, <code>agents bind-api-key</code>, <code>identity hub-cache</code> and <code>doctor</code> take a per-run <code>--store-url</code> target. Sources: <code>src/handlers/postgres_gate.rs</code>, <code>src/profile.rs</code>, <code>src/transit_encryption.rs</code>, <code>src/daemon_runtime.rs</code>.</p>
   <div class="am-grid">
     <div class="am-card gold"><span class="am-k">Data tiers</span><h3>short · mid · long</h3><p>Every memory carries a tier. <b>Short</b> expires after hours, <b>mid</b> after days, <b>long</b> never; recall no longer changes a memory's tier; a tier rises only by an explicit write (<code>memory_promote</code>, or an update or re-store that sets a higher tier; tiers never downgrade). TTLs come from the retention model in <code>src/models/memory.rs</code>.</p></div>
     <div class="am-card gold"><span class="am-k">At rest</span><h3>SQLCipher or deployment-specific</h3><p>Build with the <code>sqlcipher</code> feature to encrypt the SQLite file. For PostgreSQL volumes, the enterprise posture check records an <b>operator attestation</b> that storage encryption is on; it does not probe the disk itself.</p></div>
@@ -319,6 +330,48 @@
   <span>© 2026 AlphaOne LLC · Apache-2.0 · ai-memory v1.0.0</span>
   <span><a href="https://github.com/alphaonedev/ai-memory-mcp">source</a> · <a href="index.html">home</a> · <a href="architectures.html">architectures</a> · <a href="ARCHITECTURAL_LIMITS.html">limits</a></span>
 </div></footer>
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
 <button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle light or dark theme">theme</button>
 <script>
 (function(){var d=document.documentElement;try{var s=localStorage.getItem('aim-site-theme');if(s)d.setAttribute('data-theme',s);}catch(e){}

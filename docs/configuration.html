@@ -1,0 +1,935 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  Complete config.toml Reference (v1.0.0 GA).
+  Every section, key, Rust type, default, env override, and validation rule
+  verified directly against src/config.rs & src/config/**.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>ai-memory &middot; Complete config.toml Reference (v1.0.0 GA)</title>
+<meta name="description" content="Complete v1.0.0 GA TOML configuration reference for ai-memory: every AppConfig top-level field, all 28 config.toml sections, 10 deprecated v1 flat keys, exact Rust types, defaults, env overrides, fail-closed boot validation, and ai-memory config CLI subcommands.">
+<meta name="theme-color" content="#0c0b08">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/configuration.html">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--sans);background:var(--bg);color:var(--ink);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--accent-ink);text-decoration:none;transition:filter .15s}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.84em;background:var(--bg2);border:1px solid var(--line-soft);padding:.1em .35em;border-radius:4px;color:var(--ink)}
+pre{font-family:var(--mono);font-size:.82rem;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:1rem 1.15rem;overflow-x:auto;line-height:1.55;margin:.85rem 0;color:var(--ink)}
+pre code{background:none;border:0;padding:0;font-size:inherit;color:inherit}
+.container{max-width:1180px;margin:0 auto;padding:0 1.5rem}
+h1,h2,h3,h4{font-family:var(--disp);font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+h2{font-size:clamp(1.45rem,2.8vw,1.95rem);margin-bottom:.6rem}
+h3{font-size:1.1rem;margin:1.6rem 0 .45rem;font-family:var(--mono);color:var(--accent-ink)}
+p{color:var(--ink-mid);margin-bottom:.95rem}
+p.lede{color:var(--ink-mid);font-size:1.02rem;max-width:860px;margin-bottom:1.5rem}
+ul,ol{color:var(--ink-mid);padding-left:1.35rem;margin-bottom:1rem}
+li{margin:.35rem 0}
+strong{color:var(--ink)}
+
+/* topnav */
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topnav .inner{display:flex;align-items:center;justify-content:space-between;max-width:1180px;margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
+.topnav a{color:var(--ink-mid);margin-right:1.1rem}
+.topnav a:hover{color:var(--ink);text-decoration:none}
+.topnav .home-link{font-family:var(--disp);color:var(--ink);font-weight:800;margin-right:0}
+.topnav .right{display:flex;gap:1.1rem;align-items:center;flex-wrap:wrap}
+.topnav .right>a{margin-right:0}
+@media(max-width:860px){.topnav .right{display:none}}
+.topnav .menu{position:relative;display:inline-block}
+.topnav .menu-btn{background:none;border:none;color:var(--ink-mid);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1}
+.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn,.topnav .menu-btn.active{color:var(--ink);font-weight:600}
+.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
+.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.4rem 0;min-width:255px;box-shadow:0 16px 40px -16px rgba(0,0,0,.38);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
+.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
+.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--ink-mid);font-size:.85rem;margin-right:0;white-space:nowrap}
+.topnav .menu-pane a:hover{background:var(--bg2);color:var(--ink);text-decoration:none}
+.topnav .menu-pane a.current{color:var(--accent-ink);background:var(--accent-soft);font-weight:600}
+.topnav .mnav{display:none;position:relative}
+.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--ink-mid);border:1px solid var(--line);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;font-family:var(--mono);user-select:none}
+.topnav .mnav summary::-webkit-details-marker{display:none}
+.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.4rem 0;min-width:260px;max-height:72vh;overflow-y:auto;box-shadow:0 16px 40px -16px rgba(0,0,0,.4);z-index:60}
+.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--ink-mid);font-size:.85rem;margin:0;white-space:nowrap}
+.topnav .mnav-pane a:hover{background:var(--bg2);color:var(--ink);text-decoration:none}
+.topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
+@media(max-width:860px){.topnav .mnav{display:block}}
+
+.hero{padding:4.25rem 1.5rem 2.75rem;text-align:center;background:radial-gradient(ellipse at 30% 0%,var(--accent-soft),transparent 58%),radial-gradient(ellipse at 75% 85%,var(--teal-soft),transparent 55%);border-bottom:1px solid var(--line)}
+.hero h1{font-size:clamp(2rem,4.5vw,3.15rem);line-height:1.06;letter-spacing:-.03em;margin-bottom:1rem}
+.hero .tagline{color:var(--ink-mid);font-size:1.04rem;max-width:850px;margin:0 auto 1.25rem}
+.pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.1rem}
+.pill{padding:.35rem .85rem;border:1px solid var(--line);background:var(--panel);border-radius:999px;font-family:var(--mono);font-size:.76rem;color:var(--ink-mid)}
+.pill.hi,.pill.amber,.pill.gold{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft)}
+.pill.cyan{border-color:var(--teal);color:var(--teal-ink);background:var(--teal-soft)}
+.pill.good{border-color:var(--vital);color:var(--vital-ink);background:var(--vital-soft)}
+
+section{padding:3.25rem 0;border-bottom:1px solid var(--line)}
+section.dark{background:var(--bg2)}
+.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);background:var(--accent-soft);margin-bottom:.6rem;padding:.22rem .68rem;border:1px solid var(--line);border-radius:999px;font-family:var(--mono)}
+.eyebrow.cyan{color:var(--teal-ink);background:var(--teal-soft)}
+.toc{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1.25rem}
+.toc a{font-family:var(--mono);font-size:.78rem;padding:.35rem .7rem;background:var(--panel);border:1px solid var(--line);border-radius:6px;color:var(--ink-mid)}
+.toc a:hover{border-color:var(--accent);color:var(--accent-ink);text-decoration:none}
+
+.step{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.4rem 1.5rem;margin-bottom:1.25rem;border-left:3px solid var(--accent)}
+.step .num{font-family:var(--mono);font-size:.74rem;letter-spacing:.1em;text-transform:uppercase;color:var(--accent-ink);display:block;margin-bottom:.35rem}
+.step h3{margin-top:0;color:var(--ink)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:1rem;margin:1.25rem 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.25rem;border-top:3px solid var(--accent)}
+.card.amber{border-top-color:var(--degraded)}
+.card.cyan,.card.violet{border-top-color:var(--teal)}
+.card.good{border-top-color:var(--vital)}
+.card.bad{border-top-color:var(--critical)}
+.card h4{font-family:var(--mono);font-size:.95rem;margin-bottom:.45rem;color:var(--ink)}
+.card p{font-size:.88rem;margin-bottom:0}
+.callout{background:var(--accent-soft);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:1rem 1.2rem;margin:1.25rem 0;font-size:.9rem;color:var(--ink-mid)}
+.callout.warn{background:var(--degraded-soft);border-left-color:var(--degraded)}
+.callout.bad{background:var(--critical-soft);border-left-color:var(--critical)}
+.part-banner{display:inline-flex;align-items:center;gap:.6rem;font-family:var(--mono);font-size:.82rem;padding:.4rem .9rem;border-radius:8px;margin-bottom:1rem;font-weight:600}
+.part-banner.a{background:var(--accent-soft);border:1px solid var(--accent);color:var(--accent-ink)}
+.part-banner.b{background:var(--teal-soft);border:1px solid var(--teal);color:var(--teal-ink)}
+
+.twrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:1rem 0 1.65rem}
+table{width:100%;border-collapse:collapse;font-size:.86rem;min-width:660px}
+th{background:var(--raise);padding:.72rem .88rem;text-align:left;font-family:var(--mono);font-size:.73rem;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.07em;border-bottom:1px solid var(--line)}
+td{padding:.65rem .88rem;border-bottom:1px solid var(--line-soft);vertical-align:top;color:var(--ink-mid)}
+tr:last-child td{border-bottom:none}
+td:first-child code{color:var(--accent-ink);white-space:nowrap}
+.badge-dead{display:inline-block;font-family:var(--mono);font-size:.68rem;padding:.1rem .4rem;border-radius:4px;border:1px solid var(--degraded);color:var(--degraded);background:var(--degraded-soft);margin-left:.35rem}
+.badge-refuse{display:inline-block;font-family:var(--mono);font-size:.68rem;padding:.1rem .4rem;border-radius:4px;border:1px solid var(--critical);color:var(--critical);background:var(--critical-soft);margin-left:.35rem}
+.badge-live{display:inline-block;font-family:var(--mono);font-size:.68rem;padding:.1rem .4rem;border-radius:4px;border:1px solid var(--vital);color:var(--vital-ink);background:var(--vital-soft);margin-left:.35rem}
+.knobs-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.6rem;margin:1rem 0}
+.knob{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.55rem .8rem;font-family:var(--mono);font-size:.78rem;display:flex;justify-content:space-between;gap:.6rem;align-items:baseline}
+.knob .k{color:var(--accent-ink);word-break:break-all}
+.knob .v{color:var(--vital-ink);white-space:nowrap;font-weight:600}
+
+footer{padding:3rem 1.5rem 5rem;text-align:center;font-size:.85rem;font-family:var(--mono);color:var(--ink-soft);border-top:1px solid var(--line)}
+footer a{color:var(--ink-mid)}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.topnav .menu-pane{transition:none}}
+@media print{.topnav,.am-themetog{display:none}}
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; config.toml Reference</span></a>
+    <div class="right">
+      <a href="at-a-glance.html" style="color:var(--accent-ink);font-weight:600">Atlas</a>
+      <a href="whats-new-v10.html" style="color:var(--teal-ink)">What's new</a>
+      <div class="menu">
+        <button class="menu-btn">Audiences<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="for-everyone.html">For Everyone</a>
+          <a href="audience/decision-maker.html">Decision Maker</a>
+          <a href="audience/developer.html">Developer</a>
+          <a href="audience/operator.html">Operator</a>
+          <a href="feature-matrix.html">Feature Matrix</a>
+          <a href="data-flow.html">Data Flow</a>
+          <a href="integrations.html">Integrations</a>
+          <a href="import-history.html">Import History</a>
+          <a href="release-pipeline.html">Release Pipeline</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Features<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="memory-tiers.html">Memory Tiers</a>
+          <a href="memory-rules.html">Memory Rules</a>
+          <a href="ttl-controls.html">TTL Controls</a>
+          <a href="archival.html">Archival</a>
+          <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+          <a href="hierarchies.html">Hierarchies</a>
+          <a href="knowledge-graph.html">Knowledge Graph</a>
+          <a href="autonomous.html">Autonomous</a>
+          <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
+          <a href="lifecycle.html">Lifecycle</a>
+          <a href="performance.html">Performance</a>
+          <a href="agent-identity.html">Agent Identity (NHI)</a>
+          <a href="zero-touch-trust.html">Zero-Touch Trust</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Architectures<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide &mdash; Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide &mdash; Enterprise Federation PG 19</a>
+          <a href="architectures-t1.html">T1 &mdash; Single Agent</a>
+          <a href="architectures-t2.html">T2 &mdash; Many Agents</a>
+          <a href="architectures-t3.html">T3 &mdash; Multi-Node Cluster</a>
+          <a href="architectures-t4.html">T4 &mdash; Data-Center Swarm</a>
+          <a href="architectures-t5.html">T5 &mdash; Global Hive</a>
+          <a href="reference-architecture/">Grand Slam &mdash; 3-Region Hive</a>
+          <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise &mdash; CPU+Memory Nodes</a>
+          <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise &mdash; CPU+Memory+GPU Nodes</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn active">Internals<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="configuration.html" class="current">Configuration (config.toml)</a>
+          <a href="schema.html">Schema</a>
+          <a href="types.html">Types</a>
+          <a href="validators.html">Validators</a>
+          <a href="governance.html">Governance</a>
+          <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
+          <a href="tracing.html">Tracing</a>
+          <a href="spec/v1.html">Portability Spec v1</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Evidence<span class="caret">&#x25BE;</span></button>
+        <div class="menu-pane">
+          <a href="evidence.html">Frozen Claims</a>
+          <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="performance.html">Performance budgets</a>
+          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
+        </div>
+      </div>
+      <a href="credits.html">Credits</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+    </div>
+    <details class="mnav">
+      <summary>Menu</summary>
+      <div class="mnav-pane">
+        <a href="./">Home</a>
+        <a href="at-a-glance.html">Atlas</a>
+        <a href="whats-new-v10.html">What's new</a>
+        <div class="mnav-group">Guides &amp; Config</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
+        <a href="singleton-mcp-sqlite.html">Guide &mdash; Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide &mdash; Enterprise Federation PG 19</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
+        <div class="mnav-group">Internals</div>
+        <a href="schema.html">Schema</a>
+        <a href="types.html">Types</a>
+        <a href="validators.html">Validators</a>
+        <a href="governance.html">Governance</a>
+        <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="tracing.html">Tracing</a>
+        <a href="spec/v1.html">Portability Spec v1</a>
+        <div class="mnav-group">More</div>
+        <a href="credits.html">Credits</a>
+        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+      </div>
+    </details>
+  </div>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <div class="container">
+    <span class="eyebrow">v1.0.0 GA &middot; Single Source of Truth</span>
+    <h1>Complete <code>config.toml</code> Reference</h1>
+    <p class="tagline">Every field of <code>AppConfig</code> (<code>src/config.rs</code>), every one of the <strong>28 TOML sections</strong>, all <strong>10 deprecated v1 flat keys</strong>, exact Rust types, compiled defaults, environment-variable overrides, fail-closed boot validation rules, and the <code>ai-memory config</code> CLI subcommands.</p>
+    <div class="pills">
+      <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+      <span class="pill hi">v1.0.0 GA &middot; Config Format v2</span>
+      <span class="pill">50 AppConfig fields</span>
+      <span class="pill">28 TOML sections</span>
+      <span class="pill">Fail-closed unknown keys (EX_CONFIG 78)</span>
+      <span class="pill">Zero inline secrets</span>
+    </div>
+  </div>
+</header>
+
+<!-- ============ TOC & RESOLUTION ============ -->
+<section id="loading">
+  <div class="container">
+    <span class="eyebrow">Resolution &amp; Boot Funnel</span>
+    <h2>How <code>config.toml</code> is located, loaded, and validated.</h2>
+    <p class="lede"><code>config.toml</code> is the single source of truth consumed by the MCP stdio server, the HTTPS daemon (<code>ai-memory serve</code>), <code>ai-memory curator</code>, <code>ai-memory atomise</code>, the boot banner, and <code>ai-memory doctor</code>.</p>
+
+    <div class="toc" aria-label="Section index">
+      <a href="#loading">Resolution &amp; Boot</a>
+      <a href="#top-level">Top-Level Scalars</a>
+      <a href="#deprecated">Deprecated v1 Keys</a>
+      <a href="#deployment-encryption">deployment &amp; encryption</a>
+      <a href="#inference">llm, embeddings, reranker</a>
+      <a href="#storage-limits">storage, limits, ttl, scoring</a>
+      <a href="#identity-mcp">identity, boot, mcp</a>
+      <a href="#security-gov">permissions, capabilities, governance, security, admin, monitoring</a>
+      <a href="#ops-audit">logging, audit, transcripts</a>
+      <a href="#hooks-curator-wake">hooks, subscriptions, verify, agents, confidence, curator, wake_hub</a>
+      <a href="#env-only">Env-Only Knobs</a>
+      <a href="#config-cli">ai-memory config CLI</a>
+      <a href="#examples">Copy-Pasteable Examples</a>
+    </div>
+
+    <div class="cards" style="margin-top:1.75rem">
+      <div class="card">
+        <h4>File Path Resolution</h4>
+        <p><strong>Linux / Windows:</strong> <code>$XDG_CONFIG_HOME/ai-memory/config.toml</code> (falls back to <code>~/.config/ai-memory/config.toml</code> with one-shot <code>LegacyXdg</code> WARN if XDG file is absent).<br><strong>macOS:</strong> <code>~/.config/ai-memory/config.toml</code> wins over <code>~/Library/Application Support/ai-memory/config.toml</code> (emits one-shot WARN if shadowed or Library-only).<br><strong>Escape hatch:</strong> <code>AI_MEMORY_NO_CONFIG=1</code> skips file loading and uses compiled defaults.</p>
+      </div>
+      <div class="card bad">
+        <h4>Fail-Closed Boot Loader (Exit 78)</h4>
+        <p>Used by <code>serve</code>, <code>mcp</code>, and mutating CLI verbs. Exits <code>EX_CONFIG</code> (<code>78</code>) on unreadable existing files, malformed TOML (redacted to <code>path:line</code> so secrets never echo), <strong>any unknown key at any nesting level</strong> (checked dynamically against <code>schemars::schema_for!(AppConfig)</code> with Levenshtein typo hints), removed deprecated keys, inline <code>api_key</code> in <code>[llm]</code>/<code>[embeddings]</code>, mutually exclusive <code>api_key_env</code> + <code>api_key_file</code>, or non-loopback plaintext <code>http://</code> inference URLs.</p>
+      </div>
+      <div class="card amber">
+        <h4>Precedence Ladder</h4>
+        <p>Every resolved knob follows strict precedence:<br><strong>1.</strong> Explicit CLI flag<br><strong>2.</strong> <code>AI_MEMORY_*</code> environment variable<br><strong>3.</strong> v2 sectioned TOML table (<code>[llm]</code>, <code>[storage]</code>, &hellip;)<br><strong>4.</strong> Deprecated v1 flat key (warn-only fallback in v1.0.0)<br><strong>5.</strong> Compiled default.<br><em>Note:</em> <code>backup</code> / <code>export</code> use the egress loader (warns on unknown keys rather than blocking recovery), and <code>doctor</code> uses the lenient loader to diagnose broken configs.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ TOP-LEVEL SCALARS ============ -->
+<section id="top-level" class="dark">
+  <div class="container">
+    <span class="eyebrow">AppConfig &middot; Top Level</span>
+    <h2>Top-level scalar fields</h2>
+    <p class="lede">All 50 fields of <code>AppConfig</code> (<code>src/config.rs</code>) map verbatim to their Rust field names. Place these keys at the top of <code>config.toml</code> before any <code>[section]</code> header.</p>
+    <div class="twrap">
+      <table>
+        <thead>
+          <tr><th>TOML Key</th><th>Rust Type</th><th>Default</th><th>Env / CLI Override</th><th>Valid Values &amp; Behavior</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>schema_version</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>None</code> (v1 parse)</td><td>&mdash;</td><td>Set <code>2</code> for the canonical v2 sectioned layout. If <code>&gt;= 2</code> and legacy flat keys coexist, emits one-shot drift WARN (sections win; flat keys remain lowest-precedence fallback).</td></tr>
+          <tr><td><code>tier</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"semantic"</code></td><td>CLI <code>--tier</code> (<code>mcp</code>/<code>store</code>/<code>recall</code>; not <code>serve</code>)</td><td><code>keyword</code>, <code>semantic</code>, <code>smart</code>, <code>autonomous</code>. Unknown strings fall back to <code>semantic</code>.</td></tr>
+          <tr><td><code>db</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"ai-memory.db"</code></td><td>CLI <code>--db</code> / <code>AI_MEMORY_DB</code></td><td>SQLite path (leading <code>~</code> expands to <code>$HOME</code>). Mutually exclusive with <code>--store-url</code> on <code>serve</code>/<code>curator</code>. Stays top-level in v2.</td></tr>
+          <tr><td><code>api_key</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td><code>AI_MEMORY_API_KEY</code></td><td>Optional shared HTTP <code>X-API-Key</code> (redacted in <code>Debug</code>, zeroized on drop). Without it, <code>serve</code> refuses non-loopback binds (exit <code>75</code>); <code>AI_MEMORY_REQUIRE_API_KEY=1</code> refuses keyless bind everywhere.</td></tr>
+          <tr><td><code>autonomous_hooks</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td><code>AI_MEMORY_AUTONOMOUS_HOOKS</code></td><td>Fires synchronous LLM <code>auto_tag</code> + <code>detect_contradiction</code> on every <code>memory_store</code>.</td></tr>
+          <tr><td><code>postgres_statement_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>30</code></td><td>&mdash;</td><td>Applied via Postgres pool <code>after_connect</code> hook. <code>0</code> disables timeout. Ignored on SQLite.</td></tr>
+          <tr><td><code>postgres_pool_max_connections</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>16</code></td><td><code>AI_MEMORY_PG_POOL_MAX</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
+          <tr><td><code>postgres_pool_min_connections</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>2</code></td><td><code>AI_MEMORY_PG_POOL_MIN</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
+          <tr><td><code>postgres_acquire_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>30</code></td><td><code>AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
+          <tr><td><code>request_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>60</code></td><td>&mdash;</td><td>Per-HTTP-request wall-clock timeout middleware across all Axum routes.</td></tr>
+          <tr><td><code>llm_call_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>30</code></td><td>&mdash;</td><td>Per-LLM-call timeout; on expiry gracefully degrades to LLM-absent path.</td></tr>
+          <tr><td><code>mcp_federation_forward_url</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code> (direct SQLite)</td><td>&mdash;</td><td>When set (e.g. <code>https://127.0.0.1:9077</code>), MCP stdio forwards writes (<code>memory_store</code>, <code>memory_link</code>, <code>memory_delete</code>) to the HTTPS daemon for quorum fanout.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ DEPRECATED V1 KEYS ============ -->
+<section id="deprecated">
+  <div class="container">
+    <span class="eyebrow">Backwards Compatibility &middot; v0.7.0 &rarr; v1.0.0</span>
+    <h2>Deprecated top-level v1 flat keys (10 keys)</h2>
+    <p class="lede">All 10 flat keys below were deprecated in <code>0.7.0</code> (<code>removed_in: None</code> in v1.0.0). They remain accepted with a one-shot stderr warning as lowest-precedence fallbacks. Run <code>ai-memory config migrate</code> to rewrite them cleanly to v2 sections.</p>
+    <div class="twrap">
+      <table>
+        <thead>
+          <tr><th>Legacy Flat Key</th><th>Rust Type</th><th>Canonical v2 Replacement</th><th>Notes</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>ollama_url</code></td><td><code>Option&lt;String&gt;</code></td><td><code>[llm].base_url</code> &amp; <code>[embeddings].url</code></td><td>Default <code>"http://localhost:11434"</code>. Off-host plaintext <code>http://</code> refused.</td></tr>
+          <tr><td><code>embed_url</code></td><td><code>Option&lt;String&gt;</code></td><td><code>[embeddings].url</code></td><td>Falls back to <code>ollama_url</code>. Off-host plaintext <code>http://</code> refused.</td></tr>
+          <tr><td><code>embedding_model</code></td><td><code>Option&lt;String&gt;</code></td><td><code>[embeddings].model</code></td><td>Legacy aliases <code>mini_lm_l6_v2</code> / <code>nomic_embed_v15</code> canonicalised on resolve.</td></tr>
+          <tr><td><code>llm_model</code></td><td><code>Option&lt;String&gt;</code></td><td><code>[llm].model</code></td><td>Ollama tag (e.g. <code>"gemma4:e2b"</code>).</td></tr>
+          <tr><td><code>auto_tag_model</code></td><td><code>Option&lt;String&gt;</code></td><td><code>[llm.auto_tag].model</code></td><td>Default <code>"gemma3:4b"</code> for Ollama.</td></tr>
+          <tr><td><code>cross_encoder</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>[reranker].enabled</code></td><td>Default <code>false</code> (tier preset enables on <code>autonomous</code>).</td></tr>
+          <tr><td><code>default_namespace</code></td><td><code>Option&lt;String&gt;</code></td><td><code>[storage].default_namespace</code></td><td>Default <code>"global"</code>.</td></tr>
+          <tr><td><code>archive_on_gc</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>[storage].archive_on_gc</code></td><td>Default <code>true</code>.</td></tr>
+          <tr><td><code>archive_max_days</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>[storage].archive_max_days</code></td><td>Default <code>None</code>; valid <code>1..=36_500</code>.</td></tr>
+          <tr><td><code>max_memory_mb</code> <span class="badge-dead">INERT</span></td><td><code>Option&lt;usize&gt;</code></td><td><code>[limits].max_storage_bytes</code></td><td>Parsed for backwards compatibility but <strong>never enforced</strong>; emits one-shot WARN.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ DEPLOYMENT & ENCRYPTION ============ -->
+<section id="deployment-encryption" class="dark">
+  <div class="container">
+    <span class="eyebrow">Sections 1 &ndash; 2</span>
+    <h2><code>[deployment]</code> and <code>[encryption]</code></h2>
+
+    <h3>[deployment]</h3>
+    <p>Declares the node's operational shape (<code>src/config/shape.rs</code>). Hardened shapes derive mandatory <code>FLOOR</code> invariants that cannot be lowered at boot. Inspect derived floors with <code>ai-memory config show</code>.</p>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Derived Floors</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>shape</code></td>
+            <td><code>Option&lt;DeploymentShape&gt;</code></td>
+            <td><code>singleton</code></td>
+            <td>None (config-only)</td>
+            <td><code>singleton</code>, <code>team</code>, <code>production</code>, <code>federated</code>, <code>hive</code> (lowercase; unknown token fails parse).<br>
+            &bull; <code>singleton</code>: sets <code>FLOOR</code> on <code>tls_required = true</code> and <code>plaintext_peers_allowed = false</code> (even on loopback).<br>
+            &bull; <code>production</code> / <code>federated</code> / <code>hive</code>: enforce <code>security_posture = asi-hard</code>, <code>tls_required = true</code>, <code>plaintext_peers_allowed = false</code>, <code>api_key_required = true</code>, <code>http_identity = enforce</code>, <code>permissions_mode = enforce</code>, and refuse boot if <code>[encryption].at_rest = false</code>.<br>
+            &bull; <code>federated</code> / <code>hive</code>: additionally enforce <code>governed_namespace_required = true</code> and <code>quarantine_unattributed = true</code>. (<code>hive</code> derives identically to <code>federated</code> in v1.0.0.)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[encryption]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>at_rest</code></td>
+            <td><code>Option&lt;bool&gt;</code></td>
+            <td><code>false</code></td>
+            <td><code>AI_MEMORY_ENCRYPT_AT_REST</code></td>
+            <td>Opt-in for <strong>app-level ChaCha20-Poly1305 per-row content envelope encryption</strong> (works on both SQLite and Postgres; distinct from whole-DB SQLCipher which requires <code>--features sqlcipher</code> + passphrase). Explicit <code>false</code> under <code>production</code>/<code>federated</code>/<code>hive</code> refuses boot. See <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ INFERENCE: LLM, EMBEDDINGS, RERANKER ============ -->
+<section id="inference">
+  <div class="container">
+    <span class="eyebrow">Sections 3 &ndash; 6</span>
+    <h2><code>[llm]</code>, <code>[llm.auto_tag]</code>, <code>[embeddings]</code>, and <code>[reranker]</code></h2>
+
+    <div class="callout bad">
+      <strong>Fail-closed secret &amp; transit rules:</strong> Inline <code>api_key = "..."</code> in <code>[llm]</code> or <code>[embeddings]</code> is <strong>always refused</strong> at boot. Setting both <code>api_key_env</code> and <code>api_key_file</code> in the same block is refused. Any non-loopback plaintext <code>http://</code> URL in <code>base_url</code>/<code>url</code> is refused (<code>127.0.0.1</code>, <code>localhost</code>, and <code>::1</code> are permitted for local inference daemons).
+    </div>
+
+    <h3>[llm]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Validation</th></tr></thead>
+        <tbody>
+          <tr><td><code>backend</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"ollama"</code></td><td><code>AI_MEMORY_LLM_BACKEND</code></td><td>Closed set of 14 backends: <code>ollama</code>, <code>openai-compatible</code>, <code>openai</code>, <code>xai</code>, <code>anthropic</code>, <code>gemini</code>, <code>mistral</code>, <code>groq</code>, <code>together</code>, <code>cerebras</code>, <code>openrouter</code>, <code>fireworks</code>, <code>lmstudio</code>, <code>vllm</code>. Unknown values fail closed.</td></tr>
+          <tr><td><code>model</code></td><td><code>Option&lt;String&gt;</code></td><td>Backend-specific (e.g. <code>gemma3:4b</code>, <code>grok-4.3</code>, <code>gpt-5</code>, <code>claude-opus-4.7</code>, <code>gemini-2.0-flash</code>)</td><td><code>AI_MEMORY_LLM_MODEL</code></td><td>Passed verbatim to chat-completions endpoint.</td></tr>
+          <tr><td><code>base_url</code></td><td><code>Option&lt;String&gt;</code></td><td>Backend-specific (<code>http://localhost:11434</code> for Ollama)</td><td><code>AI_MEMORY_LLM_BASE_URL</code></td><td>Required for <code>openai-compatible</code>. Non-loopback <code>http://</code> refused.</td></tr>
+          <tr><td><code>api_key_env</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code> (vendor env fallback)</td><td><code>AI_MEMORY_LLM_API_KEY</code> (wins)</td><td>Name of environment variable holding the API key (e.g. <code>"XAI_API_KEY"</code>). Mutually exclusive with <code>api_key_file</code>.</td></tr>
+          <tr><td><code>api_key_file</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td><code>AI_MEMORY_LLM_API_KEY</code> (wins)</td><td>Path to key file (tilde-expanded; first line trimmed). Mode <code>0400</code> enforced via <code>fstat</code> on open fd; override via <code>AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS=1</code>. Mutually exclusive with <code>api_key_env</code>.</td></tr>
+          <tr><td><code>api_key</code> <span class="badge-refuse">REFUSED</span></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td>&mdash;</td><td>Always rejected at load time to prevent committing or echoing inline credentials.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[llm.auto_tag]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Status</th></tr></thead>
+        <tbody>
+          <tr><td><code>model</code> <span class="badge-live">LIVE</span></td><td><code>Option&lt;String&gt;</code></td><td><code>"gemma3:4b"</code> (Ollama) / parent <code>[llm].model</code></td><td>&mdash;</td><td>Per-call model override on the primary LLM client; wins over legacy <code>auto_tag_model</code>.</td></tr>
+          <tr><td><code>backend</code>, <code>base_url</code>, <code>api_key_env</code>, <code>api_key_file</code> <span class="badge-dead">DEFERRED</span></td><td><code>Option&lt;String&gt;</code></td><td>Inherited from <code>[llm]</code></td><td>&mdash;</td><td>Emits one-shot stderr WARN in v1.0.0 (separate auto-tag endpoint deferred to v1.1.0). <code>base_url</code> is still checked for non-loopback <code>http://</code>, and <code>api_key_env</code>/<code>api_key_file</code> remain mutually exclusive.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[embeddings]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Validation</th></tr></thead>
+        <tbody>
+          <tr><td><code>backend</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"ollama"</code></td><td><code>AI_MEMORY_EMBED_BACKEND</code></td><td><code>ollama</code>, any supported vendor alias, or <code>openai-compatible</code>.</td></tr>
+          <tr><td><code>base_url</code></td><td><code>Option&lt;String&gt;</code></td><td>Alias default or <code>http://localhost:11434</code></td><td><code>AI_MEMORY_EMBED_BASE_URL</code></td><td>Synonym of <code>url</code>; <code>base_url</code> wins if both set. Non-loopback <code>http://</code> refused.</td></tr>
+          <tr><td><code>url</code></td><td><code>Option&lt;String&gt;</code></td><td>Same as <code>base_url</code></td><td><code>AI_MEMORY_EMBED_BASE_URL</code></td><td>Fallback below <code>base_url</code>. Non-loopback <code>http://</code> refused.</td></tr>
+          <tr><td><code>model</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"nomic-embed-text-v1.5"</code></td><td><code>AI_MEMORY_EMBED_MODEL</code></td><td>Canonicalises legacy aliases; built-in <code>KNOWN_EMBEDDING_DIMS</code> maps 30+ models (384 / 768 / 1024 / 1536 / 3072).</td></tr>
+          <tr><td><code>api_key_env</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code> (vendor env fallback)</td><td><code>AI_MEMORY_EMBED_API_KEY</code></td><td>Mutually exclusive with <code>api_key_file</code>.</td></tr>
+          <tr><td><code>api_key_file</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td><code>AI_MEMORY_EMBED_API_KEY</code></td><td>Mode <code>0400</code> enforced via <code>fstat</code>. Mutually exclusive with <code>api_key_env</code>.</td></tr>
+          <tr><td><code>api_key</code> <span class="badge-refuse">REFUSED</span></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td>&mdash;</td><td>Always rejected at load time.</td></tr>
+          <tr><td><code>dim</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>None</code> (table lookup)</td><td><code>AI_MEMORY_EMBED_DIM</code></td><td>Explicit dimension pin (also passed as Matryoshka <code>dimensions</code>). Non-positive env value fails closed to <code>Unknown</code>.</td></tr>
+          <tr><td><code>backfill_batch</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>100</code></td><td><code>AI_MEMORY_EMBED_BACKFILL_BATCH</code></td><td>Valid <code>1..=10000</code>; out-of-range warns and falls back to <code>100</code>.</td></tr>
+          <tr><td><code>backfill_on_boot</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"background"</code></td><td><code>AI_MEMORY_EMBED_BACKFILL_ON_BOOT</code></td><td><code>background</code> (<code>async</code>/<code>deferred</code>), <code>blocking</code> (<code>sync</code>), or <code>off</code> (<code>none</code>/<code>disabled</code>/<code>skip</code>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[reranker]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code> (<code>autonomous</code> tier enables)</td><td>&mdash;</td><td>Falls back to legacy <code>cross_encoder</code>.</td></tr>
+          <tr><td><code>model</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"ms-marco-MiniLM-L-6-v2"</code></td><td>&mdash;</td><td>Cross-encoder model identifier.</td></tr>
+          <tr><td><code>max_seq_tokens</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>256</code></td><td><code>AI_MEMORY_RERANK_MAX_SEQ</code></td><td>Valid <code>1..=512</code>. Worker pool size is env-only: <code>AI_MEMORY_RERANK_POOL_SIZE</code> (<code>1..=20</code>).</td></tr>
+          <tr><td><code>score_floor</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"off"</code></td><td><code>AI_MEMORY_RERANK_SCORE_FLOOR</code></td><td><code>off</code>, <code>absolute:&lt;f&gt;</code>, or <code>relative:&lt;f&gt;</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ STORAGE, LIMITS, TTL, SCORING ============ -->
+<section id="storage-limits" class="dark">
+  <div class="container">
+    <span class="eyebrow">Sections 7 &ndash; 10</span>
+    <h2><code>[storage]</code>, <code>[limits]</code>, <code>[ttl]</code>, and <code>[scoring]</code></h2>
+
+    <h3>[storage]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>default_namespace</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"global"</code></td><td>&mdash;</td><td>Explicit operator setting overrides CLI git-remote/cwd namespace inference.</td></tr>
+          <tr><td><code>archive_on_gc</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>true</code></td><td>&mdash;</td><td><code>false</code> emits one-shot boot WARN (GC &amp; <code>memory_forget</code> hard-delete without archive).</td></tr>
+          <tr><td><code>archive_max_days</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>None</code> (disabled)</td><td>&mdash;</td><td>Valid <code>1..=36_500</code>. Out-of-range disables purge with WARN.</td></tr>
+          <tr><td><code>max_memory_mb</code> <span class="badge-dead">INERT</span></td><td><code>Option&lt;usize&gt;</code></td><td><code>None</code></td><td>&mdash;</td><td>Not enforced; emits WARN pointing to <code>[limits].max_storage_bytes</code>.</td></tr>
+          <tr><td><code>db_mmap_size_bytes</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>268_435_456</code> (256 MiB)</td><td><code>AI_MEMORY_DB_MMAP_SIZE</code></td><td>SQLite <code>PRAGMA mmap_size</code>. <code>&gt;= 0</code> (<code>0</code> disables mmap).</td></tr>
+          <tr><td><code>age_projection_mode</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"sync"</code></td><td><code>AI_MEMORY_AGE_PROJECTION_MODE</code></td><td>Postgres only: <code>"sync"</code> (inline AGE MERGE) or <code>"deferred"</code> (<code>kg_projection_outbox</code>).</td></tr>
+          <tr><td><code>append_only</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td><code>AI_MEMORY_APPEND_ONLY</code></td><td>Routes mutations through signed <code>memory_revisions</code> ledger. Required <code>true</code> for enterprise-federation check #19.</td></tr>
+          <tr><td><code>lineage_dag</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>true</code></td><td><code>AI_MEMORY_LINEAGE_DAG</code></td><td>Mirrors <code>source_cid</code>/<code>target_cid</code>, enforces derivation-edge acyclicity, enables lineage queries.</td></tr>
+          <tr><td><code>consolidate_tombstone_sources</code></td><td><code>Option&lt;bool&gt;</code></td><td>Tracks <code>lineage_dag</code> (<code>true</code>)</td><td><code>AI_MEMORY_CONSOLIDATE_TOMBSTONE_SOURCES</code></td><td>Tombstones consolidated source rows instead of hard-deleting them (set <code>false</code> for GDPR hard-delete).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[limits]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>max_memories_per_day</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>1000</code></td><td><code>AI_MEMORY_MAX_MEMORIES_PER_DAY</code></td><td><code>&gt; 0</code>. Per-(agent, namespace) daily write quota.</td></tr>
+          <tr><td><code>max_storage_bytes</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>104_857_600</code> (100 MiB)</td><td><code>AI_MEMORY_MAX_STORAGE_BYTES</code></td><td><code>&gt; 0</code>. Per-(agent, namespace) lifetime byte cap.</td></tr>
+          <tr><td><code>max_links_per_day</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>5000</code></td><td><code>AI_MEMORY_MAX_LINKS_PER_DAY</code></td><td><code>&gt; 0</code>. Per-(agent, namespace) daily link quota.</td></tr>
+          <tr><td><code>max_page_size</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>1000</code></td><td><code>AI_MEMORY_MAX_PAGE_SIZE</code></td><td><code>&gt; 0</code>. Cap on items per HTTP list / bulk / federation sync batch.</td></tr>
+          <tr><td><code>max_inflight_requests</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>clamp(cores * 64, 256, 4096)</code></td><td><code>AI_MEMORY_MAX_INFLIGHT_REQUESTS</code></td><td><strong>Tri-state:</strong> unset = ON (CPU-scaled 256&ndash;4096); <code>n &gt; 0</code> = exact cap (sheds excess with <code>503</code>); <code>0</code> = explicitly disabled.</td></tr>
+          <tr><td><code>vector_index_capacity</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>100_000</code></td><td><code>AI_MEMORY_VECTOR_INDEX_CAPACITY</code></td><td><code>&gt; 0</code>. In-memory HNSW residency cap (entries).</td></tr>
+          <tr><td><code>vector_index_hard_fail_at_cap</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code> (evict oldest)</td><td><code>AI_MEMORY_VECTOR_INDEX_HARD_FAIL</code></td><td><code>true</code> rejects new vector inserts at capacity instead of evicting oldest entries.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[ttl] &amp; [scoring]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Section.Key</th><th>Rust Type</th><th>Default</th><th>Valid Values &amp; Clamping</th></tr></thead>
+        <tbody>
+          <tr><td><code>ttl.short_ttl_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>21_600</code> (6 h)</td><td><code>&lt;= 0</code> = never expires; positive clamped to <code>315_360_000</code> (10 yr).</td></tr>
+          <tr><td><code>ttl.mid_ttl_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>604_800</code> (7 d)</td><td><code>&lt;= 0</code> = never expires; positive clamped to <code>315_360_000</code>.</td></tr>
+          <tr><td><code>ttl.long_ttl_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>None</code> (never)</td><td><code>&lt;= 0</code> = never expires; positive clamped to <code>315_360_000</code>.</td></tr>
+          <tr><td><code>ttl.short_extend_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>3_600</code> (1 h)</td><td>Clamped <code>&gt;= 0</code>. TTL extension on recall access.</td></tr>
+          <tr><td><code>ttl.mid_extend_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>86_400</code> (1 d)</td><td>Clamped <code>&gt;= 0</code>. TTL extension on recall access.</td></tr>
+          <tr><td><code>scoring.half_life_days_short</code></td><td><code>Option&lt;f64&gt;</code></td><td><code>7.0</code></td><td>Clamped to <code>[0.1, 36_500.0]</code> days.</td></tr>
+          <tr><td><code>scoring.half_life_days_mid</code></td><td><code>Option&lt;f64&gt;</code></td><td><code>30.0</code></td><td>Clamped to <code>[0.1, 36_500.0]</code> days.</td></tr>
+          <tr><td><code>scoring.half_life_days_long</code></td><td><code>Option&lt;f64&gt;</code></td><td><code>365.0</code></td><td>Clamped to <code>[0.1, 36_500.0]</code> days.</td></tr>
+          <tr><td><code>scoring.legacy_scoring</code></td><td><code>bool</code></td><td><code>false</code></td><td>When <code>true</code>, disables exponential time-decay multiplier (sets <code>1.0</code>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ IDENTITY, BOOT, MCP ============ -->
+<section id="identity-mcp">
+  <div class="container">
+    <span class="eyebrow">Sections 11 &ndash; 13</span>
+    <h2><code>[identity]</code>, <code>[boot]</code>, and <code>[mcp]</code></h2>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Section.Key</th><th>Rust Type</th><th>Default</th><th>Env / CLI Override</th><th>Valid Values &amp; Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>identity.anonymize_default</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>AI_MEMORY_ANONYMIZE</code></td><td>When <code>true</code>, synthesizes <code>anonymous:pid-&lt;pid&gt;-&lt;uuid8&gt;</code> instead of <code>host:&lt;hostname&gt;:pid-&lt;pid&gt;-&lt;uuid8&gt;</code> when no explicit <code>agent_id</code> is supplied.</td></tr>
+          <tr><td><code>boot.enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>true</code></td><td><code>AI_MEMORY_BOOT_ENABLED</code></td><td><code>false</code> silences <code>ai-memory boot</code> (empty stdout &amp; stderr, exit 0).</td></tr>
+          <tr><td><code>boot.redact_titles</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td>&mdash;</td><td>Replaces memory titles with <code>&lt;redacted&gt;</code> in <code>ai-memory boot</code> output.</td></tr>
+          <tr><td><code>mcp.profile</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"core"</code></td><td>CLI <code>--profile</code> &gt; <code>AI_MEMORY_PROFILE</code></td><td><code>core</code> (7), <code>graph</code> (19), <code>admin</code> (21), <code>power</code> (57), <code>full</code> (104), or lowercase comma-separated families (e.g. <code>"core,graph,archive"</code>). Case-sensitive; unknown family returns <code>ProfileParseError</code>.</td></tr>
+          <tr><td><code>mcp.allowlist</code></td><td><code>Option&lt;HashMap&lt;String, Vec&lt;String&gt;&gt;&gt;</code></td><td><code>None</code> (disabled)</td><td>&mdash;</td><td>Maps exact <code>agent_id</code>, longest prefix, or <code>"*"</code> to allowed family names (or <code>["full"]</code>) for <code>memory_capabilities --include-schema</code>.</td></tr>
+          <tr><td><code>mcp.profile_hint_in_errors</code></td><td><code>bool</code></td><td><code>false</code></td><td>&mdash;</td><td>Default <code>false</code> returns minimal <code>"unknown tool: &lt;name&gt;"</code> (prevents surface probing); <code>true</code> restores family hint.</td></tr>
+          <tr><td><code>mcp.single_tenant_trust_all</code></td><td><code>bool</code></td><td><code>false</code></td><td>&mdash;</td><td>Explicitly restores legacy cross-agent <code>memory_inbox</code> access when <code>AI_MEMORY_AGENT_ID</code> is unset; emits WARN on every call.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ PERMISSIONS, CAPABILITIES, GOVERNANCE, SECURITY, ADMIN, MONITORING ============ -->
+<section id="security-gov" class="dark">
+  <div class="container">
+    <span class="eyebrow">Sections 14 &ndash; 19</span>
+    <h2><code>[permissions]</code>, <code>[capabilities]</code>, <code>[governance]</code>, <code>[security]</code>, <code>[admin]</code>, and <code>[monitoring]</code></h2>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Section.Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Security Semantics</th></tr></thead>
+        <tbody>
+          <tr><td><code>permissions.mode</code></td><td><code>Option&lt;PermissionsMode&gt;</code></td><td><strong><code>enforce</code></strong> (effective runtime default)</td><td><code>AI_MEMORY_PERMISSIONS_MODE</code></td><td><code>enforce</code>, <code>advisory</code>, <code>off</code>. Under <code>asi-hard</code> or hardened shapes, only <code>enforce</code> is permitted.</td></tr>
+          <tr><td><code>permissions.rules</code></td><td><code>Vec&lt;PermissionRule&gt;</code></td><td><code>[]</code></td><td>&mdash;</td><td>Array-of-tables <code>[[permissions.rules]]</code> (deny-first, longest-pattern-wins). Fields: <code>namespace_pattern</code> (<code>*</code> single segment, <code>**</code> recursive), <code>op</code>, <code>agent_pattern</code> (default <code>"*"</code>), <code>decision</code> (<code>allow</code>/<code>deny</code>/<code>ask</code>), <code>reason</code> (optional).</td></tr>
+          <tr><td><code>capabilities.enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><strong><code>true</code></strong> (v1.0.0)</td><td><code>AI_MEMORY_CAPABILITIES</code> (<code>on</code>/<code>off</code>)</td><td>Enables macaroon capability-token verification (additive-only; capability-less callers see zero new denials). Auto-enrolls <code>owner</code> issuer if <code>owner.pub</code> + <code>owner.caproot</code> exist in the key directory.</td></tr>
+          <tr><td><code>capabilities.issuers."&lt;id&gt;"</code></td><td><code>BTreeMap&lt;String, CapabilityIssuerEntry&gt;</code></td><td><code>{}</code></td><td>&mdash;</td><td>Closed issuer allowlist. Each entry takes <code>max_op</code> (<code>none</code>/<code>read</code>/<code>write</code>/<code>admin</code>; unparseable skips issuer fail-closed) and optional <code>namespace_prefix</code>. Requires <code>&lt;id&gt;.caproot</code> (<code>0600</code>) + <code>&lt;id&gt;.pub</code>.</td></tr>
+          <tr><td><code>governance.require_operator_pubkey</code></td><td><code>bool</code></td><td><code>false</code> (<code>true</code> under <code>asi-hard</code>)</td><td>&mdash;</td><td>When <code>true</code>, <code>serve</code> refuses boot if <code>governance_rules</code> has any <code>enabled = 1</code> row and no operator pubkey resolves (<code>AI_MEMORY_OPERATOR_PUBKEY</code> or <code>operator.key.pub</code>).</td></tr>
+          <tr><td><code>security.secret_screen_mode</code></td><td><code>Option&lt;SecretScreenMode&gt;</code></td><td><code>"refuse"</code></td><td><code>AI_MEMORY_SECRET_SCREEN_MODE</code></td><td><code>off</code>, <code>redact</code>, <code>refuse</code>. Federation-receive/recovery degrades <code>refuse</code> &rarr; <code>redact</code> to preserve convergence. Under <code>asi-hard</code>, only <code>refuse</code> is allowed.</td></tr>
+          <tr><td><code>admin.agent_ids</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code> (default-closed: <code>403</code>)</td><td>&mdash;</td><td>Exact <code>agent_id</code> strings granted admin HTTP access (<code>/api/v1/export</code>, <code>/api/v1/agents</code>, <code>/api/v1/stats</code>, quota list). Invalid IDs are warned and dropped at boot.</td></tr>
+          <tr><td><code>monitoring.agent_ids</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td>&mdash;</td><td><code>#[serde(deny_unknown_fields)]</code>. Enrolled per-agent API key principals restricted solely to <code>GET/HEAD /api/v1/monitoring/{status,metrics}</code> (all other routes return <code>403 monitoring_scope_refused</code>).</td></tr>
+          <tr><td><code>monitoring.peer_ids</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td>&mdash;</td><td>mTLS certificate peer bindings restricted solely to health-only monitoring routes.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ LOGGING, AUDIT, TRANSCRIPTS ============ -->
+<section id="ops-audit">
+  <div class="container">
+    <span class="eyebrow">Sections 20 &ndash; 22</span>
+    <h2><code>[logging]</code>, <code>[audit]</code>, and <code>[transcripts]</code></h2>
+
+    <h3>[logging]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td>&mdash;</td><td>Master toggle for operational logging facility.</td></tr>
+          <tr><td><code>path</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"~/.local/state/ai-memory/logs/"</code></td><td>&mdash;</td><td>Directory for rotated log files.</td></tr>
+          <tr><td><code>max_size_mb</code> / <code>max_files</code> / <code>retention_days</code></td><td><code>u64</code> / <code>usize</code> / <code>u32</code></td><td><code>100</code> / <code>30</code> / <code>90</code></td><td>&mdash;</td><td>Advisory per-file size cap (MB), max rotated files, and days before <code>ai-memory logs archive</code>.</td></tr>
+          <tr><td><code>structured</code> / <code>level</code> / <code>rotation</code> / <code>filename_prefix</code></td><td><code>bool</code> / <code>String</code></td><td><code>false</code> / <code>"info"</code> / <code>"daily"</code> / <code>"ai-memory.log"</code></td><td>&mdash;</td><td><code>structured = true</code> emits JSON lines for SIEM ingest. <code>rotation</code>: <code>minutely</code>, <code>hourly</code>, <code>daily</code>, <code>never</code>.</td></tr>
+          <tr><td><code>sink</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"file"</code></td><td><code>AI_MEMORY_LOG_SINK</code></td><td><code>file</code>, <code>stdout</code>, <code>syslog</code> (feature-gated). Unknown value warns once and falls back to <code>file</code>.</td></tr>
+          <tr><td><code>syslog_address</code> / <code>syslog_transport</code> / <code>syslog_tls_ca_file</code> / <code>syslog_app_name</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code> / <code>"tls"</code> / <code>None</code> / <code>"ai-memory"</code></td><td><code>AI_MEMORY_LOG_SYSLOG_*</code></td><td><code>syslog_transport</code>: <code>tls</code> (RFC 5425, requires <code>syslog_tls_ca_file</code>) or <code>tcp</code> (loopback/sidecar only).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[audit] &amp; [audit.compliance.{soc2,hipaa,gdpr,fedramp}]</h3>
+    <p>Note: The <strong>forensic log</strong> (integrity rows and screened governance decision commitments — never request content) writes regardless of <code>[audit].enabled</code>.</p>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Validation &amp; Compliance Semantics</th></tr></thead>
+        <tbody>
+          <tr><td><code>enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td>Master toggle for flat hash-chained audit trail.</td></tr>
+          <tr><td><code>path</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"~/.local/state/ai-memory/audit/"</code></td><td>Directory (appends <code>audit.log</code>) or explicit file path.</td></tr>
+          <tr><td><code>schema_version</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>None</code> (<code>1</code>)</td><td>Validated fail-closed at init: must equal <code>1</code> if set.</td></tr>
+          <tr><td><code>redact_content</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>true</code></td><td>Only <code>true</code> supported in v1; explicit <code>false</code> is ignored with boot diagnostic.</td></tr>
+          <tr><td><code>hash_chain</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>true</code></td><td>Mandatory; explicit <code>false</code> is <strong>refused fail-closed</strong> at audit init.</td></tr>
+          <tr><td><code>attestation_cadence_minutes</code> <span class="badge-dead">RESERVED</span></td><td><code>Option&lt;u32&gt;</code></td><td><code>60</code></td><td>Not yet emitted; non-zero emits one-shot WARN when audit is enabled (<code>0</code> suppresses WARN).</td></tr>
+          <tr><td><code>append_only</code> / <code>retention_days</code></td><td><code>bool</code> / <code>u32</code></td><td><code>true</code> / <code>90</code></td><td>Best-effort OS append-only flag (<code>chflags</code>/<code>FS_IOC_SETFLAGS</code>). Longest applied compliance preset wins on <code>retention_days</code>.</td></tr>
+          <tr><td><code>compliance.{soc2,hipaa,gdpr,fedramp}</code></td><td><code>Option&lt;CompliancePreset&gt;</code></td><td><code>None</code></td><td>Sub-table fields: <code>applied</code>, <code>retention_days</code>, <code>redact_content</code>, <code>attestation_cadence_minutes</code>, <code>encrypt_at_rest</code> (<strong>enforcement-gated claim</strong>: if <code>applied = true</code> &amp; <code>encrypt_at_rest = true</code> while app-level encryption is off, <strong>refuses boot</strong>), <code>pseudonymize_actors</code> (<strong>unimplemented</strong>: if <code>applied = true</code> &amp; <code>true</code>, <strong>always refuses boot</strong>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[transcripts] &amp; [transcripts.namespaces."&lt;pattern&gt;"]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Valid Values &amp; Precedence</th></tr></thead>
+        <tbody>
+          <tr><td><code>default_ttl_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>2_592_000</code> (30 d)</td><td>Positive clamped to <code>315_360_000</code> (10 yr).</td></tr>
+          <tr><td><code>archive_grace_secs</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>604_800</code> (7 d)</td><td>Positive clamped to <code>315_360_000</code>.</td></tr>
+          <tr><td><code>max_decompressed_bytes</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>16_777_216</code> (16 MiB)</td><td>Per-call decompression-bomb cap for <code>transcripts::fetch</code>.</td></tr>
+          <tr><td><code>namespaces."&lt;pattern&gt;".{default_ttl_secs,archive_grace_secs}</code></td><td><code>Option&lt;i64&gt;</code></td><td>Inherits global</td><td>Exact match &gt; longest <code>prefix/*</code> &gt; <code>"*"</code> &gt; global &gt; default.</td></tr>
+          <tr><td><code>namespaces."&lt;pattern&gt;".auto_extract</code> <span class="badge-dead">RESERVED</span></td><td><code>Option&lt;bool&gt;</code></td><td><code>None</code> (<code>false</code>)</td><td>Not yet enforced; configure per-hook <code>namespace</code> in <code>hooks.toml</code> instead.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ HOOKS, SUBSCRIPTIONS, VERIFY, AGENTS, CONFIDENCE, CURATOR, WAKE_HUB ============ -->
+<section id="hooks-curator-wake" class="dark">
+  <div class="container">
+    <span class="eyebrow">Sections 23 &ndash; 28</span>
+    <h2><code>[hooks]</code>, <code>[subscriptions]</code>, <code>[verify]</code>, <code>[agents]</code>, <code>[confidence]</code>, <code>[curator]</code>, and <code>[wake_hub]</code></h2>
+
+    <h3>[hooks], [hooks.subscription], [subscriptions], [verify], [agents], [confidence]</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Section.Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>hooks.enforce_mode</code></td><td><code>Option&lt;HookEnforceMode&gt;</code></td><td><code>"off"</code></td><td><code>AI_MEMORY_HOOKS_ENFORCE_MODE</code></td><td><code>off</code>, <code>advisory</code> (WARN + allow), <code>enforce</code> (<code>503</code> Deny if required event has no enabled hook; forces required hooks to <code>FailMode::Closed</code>).</td></tr>
+          <tr><td><code>hooks.required_events</code></td><td><code>Option&lt;Vec&lt;HookEvent&gt;&gt;</code></td><td><code>[]</code></td><td>&mdash;</td><td>Only the 9 eligible <code>pre_*</code> events: <code>pre_store</code>, <code>pre_delete</code>, <code>pre_promote</code>, <code>pre_link</code>, <code>pre_consolidate</code>, <code>pre_governance_decision</code>, <code>pre_reflect</code>, <code>pre_signal_send</code>, <code>pre_compaction</code>. Ineligible events are dropped with WARN.</td></tr>
+          <tr><td><code>hooks.subscription.hmac_secret</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td>&mdash;</td><td>Server-wide HMAC-SHA256 signing secret (<code>X-AI-Memory-Signature: sha256=&lt;hex&gt;</code> over <code>&lt;ts&gt;.&lt;body&gt;</code>). Per-subscription secret wins if both set. Redacted &amp; zeroized.</td></tr>
+          <tr><td><code>subscriptions.allow_loopback_webhooks</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS</code></td><td>Opt-in for loopback webhook targets (SSRF guard blocks loopback by default).</td></tr>
+          <tr><td><code>subscriptions.ca_cert</code></td><td><code>Option&lt;PathBuf&gt;</code></td><td><code>None</code></td><td>&mdash;</td><td>Additional PEM CA trusted by HTTPS webhook dispatcher (plaintext webhooks are refused everywhere). Unreadable/invalid PEM refuses boot.</td></tr>
+          <tr><td><code>verify.require_nonce</code></td><td><code>bool</code></td><td><code>false</code></td><td>&mdash;</td><td>Requires <code>verification_nonce</code> on <code>POST /api/v1/links/verify</code> (<code>400</code> if missing; <code>409 Conflict</code> on replay).</td></tr>
+          <tr><td><code>agents.defaults.recall_scope.{namespaces,since,tier,limit}</code></td><td><code>Vec&lt;String&gt;</code> / <code>String</code> / <code>u32</code></td><td><code>None</code></td><td>&mdash;</td><td>Applied only when recall passes <code>session_default=true</code> and omits the axis. <code>since</code> uses <code>&lt;int&gt;{s|m|h|d|w}</code>; <code>limit</code> clamped to <code>50</code>.</td></tr>
+          <tr><td><code>confidence.shadow_retention_days</code></td><td><code>Option&lt;i64&gt;</code></td><td><code>30</code></td><td>&mdash;</td><td>Retention window for <code>confidence_shadow_observations</code> GC sweep; <code>&lt;= 0</code> disables sweep.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[curator] &amp; Sub-Tables</h3>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Section.Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Valid Values &amp; Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>curator.transcript_classify_enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td><code>AI_MEMORY_TRANSCRIPT_CLASSIFY_ENABLED</code></td><td>Enables <code>TranscriptClassifyPass</code> during <code>curator --reflect</code>.</td></tr>
+          <tr><td><code>curator.reflection_namespaces."&lt;ns&gt;".enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>&mdash;</td><td>Gates <code>curator --reflect --all-namespaces</code> (single <code>--namespace &lt;ns&gt;</code> bypasses).</td></tr>
+          <tr><td><code>curator.reflection_namespaces."&lt;ns&gt;".max_depth</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>None</code> (governance default <code>3</code>)</td><td>&mdash;</td><td>Per-namespace max reflection depth guard rail.</td></tr>
+          <tr><td><code>curator.confidence_decay_half_life_days."&lt;ns&gt;"</code></td><td><code>f64</code></td><td><code>30.0</code></td><td>&mdash;</td><td>Finite <code>&gt; 0.0</code>; consulted when <code>AI_MEMORY_CONFIDENCE_DECAY=1</code>.</td></tr>
+          <tr><td><code>curator.compaction.enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td><code>AI_MEMORY_COMPACTION_ENABLED</code></td><td>Enables live SAL <code>ConsolidationPass</code> (rollback supported on SQLite via <code>curator --rollback</code>).</td></tr>
+          <tr><td><code>curator.compaction.cosine_threshold</code></td><td><code>Option&lt;f32&gt;</code></td><td><code>0.75</code></td><td><code>AI_MEMORY_COMPACTION_COSINE_THRESHOLD</code></td><td>Valid <code>(0.0, 1.0]</code>; out-of-range falls back to default.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>[wake_hub] (<code>#[serde(deny_unknown_fields)]</code>)</h3>
+    <p>Content-free same-host Unix domain socket agent wake plane (<code>src/wake_hub/</code>). Never bridges across hosts.</p>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Key</th><th>Rust Type</th><th>Default</th><th>Valid Values &amp; Security Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>socket</code></td><td><code>Option&lt;PathBuf&gt;</code></td><td>Runtime dir or <code>~/.ai-memory/wake-hub.sock</code></td><td>Parent dir must be mode <code>0700</code>; socket forced mode <code>0600</code>.</td></tr>
+          <tr><td><code>hub_id</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"ai-memory-wake-hub"</code></td><td>Bound into every handshake transcript (anti-replay across hubs).</td></tr>
+          <tr><td><code>max_connections</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>256</code></td><td>Further clamped by <code>RLIMIT_NOFILE</code>.</td></tr>
+          <tr><td><code>queue_bytes</code> / <code>global_egress_bytes</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>65_536</code> (64 KiB) / <code>33_554_432</code> (32 MiB)</td><td>Per-recipient and hub-wide queued egress caps.</td></tr>
+          <tr><td><code>rate_per_sec</code> / <code>rate_burst</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>500</code> / <code>2_000</code></td><td>Authenticated token-bucket frames/sec and burst per connection.</td></tr>
+          <tr><td><code>pending_max_agents</code> / <code>pending_max_ids</code></td><td><code>Option&lt;usize&gt;</code></td><td><code>1_024</code> / <code>64</code></td><td>Offline coalescing limits before setting <code>lagged</code>.</td></tr>
+          <tr><td><code>sink_socket</code></td><td><code>Option&lt;PathBuf&gt;</code></td><td><code>None</code> (fail-closed, no forwarder)</td><td>Hub socket <code>serve</code> forwards <code>memory_notify</code> wakes to; requires enrolled daemon signing key + <code>wake-hub-producer</code> allowlist row.</td></tr>
+          <tr><td><code>allowlist</code></td><td><code>Option&lt;PathBuf&gt;</code></td><td><code>None</code> (admits nobody; fail-closed)</td><td>Derived public-key allowlist cache (mode <code>0600</code> enforced at load).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ ENV-ONLY KNOBS ============ -->
+<section id="env-only">
+  <div class="container">
+    <span class="eyebrow">Environment-Only Runtime Knobs</span>
+    <h2>Notable env-only knobs declared in <code>src/config.rs</code></h2>
+    <p class="lede">These controls are set via environment variables (for example in a systemd <code>EnvironmentFile</code>) rather than <code>config.toml</code> keys. For all 31 <code>asi-hard</code> security profile knobs, see <a href="enterprise-federation-pg19.html#asi-hard">Enterprise Federation PG 19 &rarr;</a>.</p>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Environment Variable</th><th>Default</th><th>Valid Values &amp; Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>AI_MEMORY_NO_CONFIG</code></td><td><code>false</code></td><td>Truthy (<code>1</code>/<code>true</code>/<code>yes</code>/<code>on</code>) skips loading <code>config.toml</code> and uses compiled defaults.</td></tr>
+          <tr><td><code>AI_MEMORY_CID_ENFORCE</code></td><td><code>false</code></td><td>Truthy enables WARN logging on BLAKE3 content-id mismatch (detect-and-log; never refuses federated write). Pinned <code>1</code> in <code>asi-hard</code>.</td></tr>
+          <tr><td><code>AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES</code></td><td><code>false</code></td><td>Truthy makes SQLite migration refuse to stamp if a populated DB lost a core relation. Pinned <code>1</code> in <code>asi-hard</code>.</td></tr>
+          <tr><td><code>AI_MEMORY_ALLOW_LINEAGE_REGRESSION</code></td><td><code>false</code></td><td>Truthy acknowledges an append-only <code>agent_lineage</code> count drop and resets high-water mark (irreversible).</td></tr>
+          <tr><td><code>AI_MEMORY_REFLECT_DECORRELATION_MODE</code></td><td><code>"advisory"</code></td><td><code>off</code> / <code>advisory</code> / <code>enforce</code> &mdash; reflection-corpus producer-dominance decorrelation probe.</td></tr>
+          <tr><td><code>AI_MEMORY_REFLECT_DECORRELATION_DOMINANCE_THRESHOLD</code></td><td><code>0.8</code></td><td><code>f64</code> in <code>(0.0, 1.0]</code>.</td></tr>
+          <tr><td><code>AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY</code></td><td><code>"advisory"</code></td><td><code>off</code> / <code>advisory</code> / <code>enforce</code> &mdash; binds per-agent API key principal against <code>X-Agent-Id</code> and gates IDOR-sensitive/admin routes.</td></tr>
+          <tr><td><code>AI_MEMORY_RERANK_POOL_SIZE</code></td><td>CPU count</td><td><code>1..=20</code>. Cross-encoder batcher worker threads.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CONFIG CLI ============ -->
+<section id="config-cli" class="dark">
+  <div class="container">
+    <span class="eyebrow">CLI Management</span>
+    <h2><code>ai-memory config</code> subcommands</h2>
+    <p class="lede">Validate, migrate, and inspect effective configuration provenance without leaking credentials (<code>src/cli/commands/config.rs</code>).</p>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Command</th><th>Flags</th><th>Behavior &amp; Exit Codes</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>ai-memory config check</code></td>
+            <td><code>--file &lt;FILE&gt;</code></td>
+            <td>Parse-only validation that <strong>never prints file contents</strong>. Detects malformed TOML, unknown keys (with typo suggestions), and removed keys. Exit codes: <code>0</code> = valid (or missing default), <code>2</code> = explicit <code>--file</code> missing, <code>3</code> = invalid TOML, <code>4</code> = unreadable, <code>5</code> = unknown/refused keys.</td>
+          </tr>
+          <tr>
+            <td><code>ai-memory config migrate</code></td>
+            <td><code>--dry-run</code>, <code>--also-clean-claude-json</code></td>
+            <td>Rewrites v1 flat keys to v2 sections (writing <code>&lt;config.toml&gt;.bak.&lt;ts&gt;</code> first and verifying round-trip). Idempotent on v2. <code>--also-clean-claude-json</code> strips legacy <code>ai-memory</code> env blocks in <code>~/.claude.json</code> (with <code>.bak</code>). Exit codes: <code>0</code> = migrated/already v2, <code>1</code> = dry-run, <code>2</code> = not found, <code>3</code> = parse/round-trip error, <code>4</code> = write error, <code>6</code> = backup fsync not durable (refused, original untouched).</td>
+          </tr>
+          <tr>
+            <td><code>ai-memory config show</code></td>
+            <td><code>--file &lt;FILE&gt;</code>, <code>--effective</code>, <code>--provenance</code></td>
+            <td>Without <code>--effective</code>: prints resolved <code>[deployment].shape</code> and its <code>FLOOR</code> vs <code>default</code> derivation table. With <code>--effective</code>: runs the exact boot funnel (exits <code>78</code> on error) and prints redacted TOML. Adding <code>--provenance</code> prints every leaf key's source (<code>file</code> vs <code>compiled-default</code>) plus active <code>AI_MEMORY_*</code> env var names (names only, never values).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ ANNOTATED EXAMPLES ============ -->
+<section id="examples">
+  <div class="container">
+    <span class="eyebrow">Ready-to-Use Templates</span>
+    <h2>Annotated v2 <code>config.toml</code> examples</h2>
+
+    <h3>1. Singleton MCP SQLite workstation (<code>~/.config/ai-memory/config.toml</code>)</h3>
+<pre><code>schema_version = 2
+tier = "semantic"
+db = "~/.local/share/ai-memory/ai-memory.db"
+
+[deployment]
+shape = "singleton"
+
+[encryption]
+at_rest = true
+
+[mcp]
+profile = "core"
+profile_hint_in_errors = false
+
+[llm]
+backend = "ollama"
+model = "gemma3:4b"
+base_url = "http://localhost:11434"
+
+[embeddings]
+backend = "ollama"
+base_url = "http://localhost:11434"
+model = "nomic-embed-text-v1.5"
+backfill_on_boot = "background"
+
+[storage]
+default_namespace = "global"
+archive_on_gc = true
+append_only = true
+lineage_dag = true
+
+[permissions]
+mode = "enforce"
+
+[security]
+secret_screen_mode = "refuse"
+
+[audit]
+enabled = true
+hash_chain = true
+retention_days = 90</code></pre>
+
+    <h3>2. Hardened Enterprise Federation node (PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7)</h3>
+<pre><code>schema_version = 2
+tier = "autonomous"
+postgres_statement_timeout_secs = 30
+postgres_pool_max_connections = 16
+postgres_pool_min_connections = 2
+postgres_acquire_timeout_secs = 30
+request_timeout_secs = 60
+llm_call_timeout_secs = 30
+
+[deployment]
+shape = "federated"
+
+[encryption]
+at_rest = true
+
+[llm]
+backend = "xai"
+model = "grok-4.3"
+base_url = "https://api.x.ai/v1"
+api_key_file = "/etc/ai-memory/secrets/llm-api.key"
+
+[embeddings]
+backend = "openai-compatible"
+base_url = "https://embed.example.internal/v1"
+model = "nomic-embed-text-v1.5"
+dim = 768
+api_key_file = "/etc/ai-memory/secrets/embed-api.key"
+backfill_on_boot = "background"
+
+[storage]
+default_namespace = "org/prod"
+archive_on_gc = true
+age_projection_mode = "sync"
+append_only = true
+lineage_dag = true
+consolidate_tombstone_sources = true
+
+[limits]
+max_memories_per_day = 5000
+max_storage_bytes = 536870912
+max_links_per_day = 10000
+max_page_size = 1000
+vector_index_capacity = 100000
+
+[permissions]
+mode = "enforce"
+
+[capabilities]
+enabled = true
+
+[governance]
+require_operator_pubkey = true
+
+[security]
+secret_screen_mode = "refuse"
+
+[admin]
+agent_ids = ["ai:ops-admin@region-a"]
+
+[monitoring]
+agent_ids = ["ai:health-probe@region-a"]
+
+[logging]
+enabled = true
+path = "/var/log/ai-memory/"
+structured = true
+level = "info"
+rotation = "daily"
+retention_days = 90
+
+[audit]
+enabled = true
+path = "/var/log/ai-memory/audit/"
+hash_chain = true
+append_only = true
+retention_days = 365</code></pre>
+
+    <div class="callout">
+      <strong>Verify before restarting any daemon:</strong> run <code>ai-memory config check --file /etc/ai-memory/config.toml</code> followed by <code>ai-memory config show --file /etc/ai-memory/config.toml --effective --provenance</code>. Next guides: <a href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide &rarr;</a> &middot; <a href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide &rarr;</a> &middot; <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle &rarr;</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="container">
+    <p>ai-memory v1.0.0 GA &middot; Apache-2.0 &middot; &copy; 2026 AlphaOne LLC &middot; <a href="./">Home</a> &middot; <a href="singleton-mcp-sqlite.html">Singleton SQLite</a> &middot; <a href="enterprise-federation-pg19.html">Enterprise PG 19</a> &middot; <a href="crypto-key-lifecycle.html">Crypto Lifecycle</a> &middot; <a href="batman-mode.html">Batman Mode</a></p>
+  </div>
+</footer>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
+</body>
+</html>

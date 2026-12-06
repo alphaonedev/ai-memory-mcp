@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>ai-memory v1.0.0 — Test Results & Reproducibility</title>
 <style>
 :root{--bg:#0e1116;--panel:#161b22;--panel2:#1c2230;--ink:#e6edf3;--soft:#8b98a9;--line:#2a3240;
@@ -28,6 +29,10 @@ a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
 .note{border-left:3px solid var(--acc);padding:6px 0 6px 12px;color:var(--soft);font-size:14px;margin:10px 0}
 </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../assets/site-theme.css">
 </head>
 <body>
 <div class="wrap">
@@ -41,7 +46,7 @@ a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 
 <h2>1 · Methodology — adversarially engineered, not vibe-coded</h2>
 <div class="card">
-<p>Built by a structured organization of AI agents with an enforced <b>separation of powers</b>: the agent that writes code is never the one that reviews it, and never the one that merges it. A single <b>conductor</b> decomposes work, dispatches it, performs code + security review, and is the only actor permitted to merge (signed, branch-protection re-armed, verify-at-tip). <b>Coders</b> work in isolated worktrees, each loading the Rust-1.98 engineering standard and the CodeGraph index before touching a file. A <b>GLM-5.3-Flash swarm</b> (via OpenRouter) is a pure verification workload — it never writes product code. Judgment calls go to a <b>3×7 adversarial vote</b> (7 lenses × 3 rounds). Full methodology: <a href="https://claude.ai/code/artifact/6e1d78de-6072-44ee-800b-65df6e8fa9fe">How ai-memory Is Built</a>.</p>
+<p>Built by a structured organization of AI agents with an enforced <b>separation of powers</b>: the agent that writes code is never the one that reviews it, and never the one that merges it. A single <b>conductor</b> decomposes work, dispatches it, performs code + security review, and is the only actor permitted to merge (signed, branch-protection re-armed, verify-at-tip). <b>Coders</b> work in isolated worktrees, each loading the Rust-1.98 engineering standard and the CodeGraph index before touching a file. A <b>GLM-5.3-Flash swarm</b> (via OpenRouter) is a pure verification workload — it never writes product code. Judgment calls go to a <b>3×7 adversarial vote</b> (7 lenses × 3 rounds). Full methodology:.</p>
 </div>
 
 <h2>2 · Infrastructure under test</h2>
@@ -96,7 +101,7 @@ max_memory_mb     = 4096</pre></div>
 <tr><th>Gate</th><th>Status</th><th>Evidence / reproduce</th></tr>
 <tr><td>CI on release tip <code>9b84c2a8</code></td><td><span class="s s-good">GREEN</span></td><td>51 checks pass, 0 fail (incl. Certified Postgres+AGE+pgvector, macos-fed, SAL-only, coverage). <code>gh api repos/alphaonedev/ai-memory-mcp/commits/9b84c2a8/check-runs</code></td></tr>
 <!-- tier-history: begin (20-check recapture on the triple of that time) -->
-<tr><td>Enterprise-federation cert posture (20 checks)</td><td><span class="s s-good">GREEN</span></td><td>20-check recapture on the 18.6/1.8.0/0.8.6 triple → historical receipt in the release repository at commit <code>ba1f14ed</code>, <a href="https://github.com/alphaonedev/ai-memory-mcp/tree/ba1f14edc3df2cafe4555aba3caac2b9b51ba885/docs/compliance/evidence/cert-55"><code>docs/compliance/evidence/cert-55/</code></a>; green <code>cert-postgres-age.yml</code> run cited in the cert doc.</td></tr>
+<tr><td>Enterprise-federation cert posture (25 checks at v1.0.0 GA; historical 20-check receipt)</td><td><span class="s s-good">GREEN</span></td><td>v1.0.0 GA enforces <strong>25 machine-verified checks</strong> (<code>ai-memory doctor --posture enterprise-federation</code>) on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>; historical 20-check recapture on the earlier 18.6/1.8.0/0.8.6 triple is preserved at commit <code>ba1f14ed</code> (<a href="https://github.com/alphaonedev/ai-memory-mcp/tree/ba1f14edc3df2cafe4555aba3caac2b9b51ba885/docs/compliance/evidence/cert-55"><code>docs/compliance/evidence/cert-55/</code></a>).</td></tr>
 <!-- tier-history: end -->
 <tr><td>#3329 — non-blocking MCP boot backfill + macOS config-path</td><td><span class="s s-good">GREEN</span></td><td>Merged; both <code>macos-fed</code> legs green. Coder→review→merge pipeline, 13 new tests.</td></tr>
 <tr><td>#3132 — pg/sqlite SYSTEM_PRINCIPAL parity + cert recapture</td><td><span class="s s-good">GREEN</span></td><td>Verified non-divergent at tip (SYSTEM_PRINCIPAL=="system", one shared authz predicate); parity guard test lands to lock it.</td></tr>
@@ -136,5 +141,62 @@ infra/pillar4-envelope/measure-capacity-ramp.sh   # concurrency ramp -> USL fit 
 <p class="soft" style="margin-top:30px;font-size:13px">Generated by Fable 5 (conductor). Honest-by-construction: PENDING rows become GREEN only when measured. Last updated as the campaign runs.</p>
 
 </div>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
 </body>
 </html>
