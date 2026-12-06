@@ -3303,38 +3303,12 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         }
 
         if version < 54 {
-            // v0.7.0 #1466 — one-shot backfill of tier-default expiry on
-            // legacy immortal rows. Before the write-path chokepoint fix,
-            // every internally-minted mid/short memory built with
-            // `expires_at: None` landed with a NULL expiry, which GC
-            // (`expires_at IS NOT NULL AND expires_at < now`) can never
-            // reap. Stamp those rows with `created_at + tier-default TTL`
-            // so they age out on the next sweep.
-            //
-            // The interval is derived from `Tier::default_ttl_secs()` — the
-            // SAME SSOT the write path uses — and bound as a parameter, so
-            // the backfill can never drift from the canonical per-tier TTL
-            // and carries no hardcoded interval literal. `long` rows have no
-            // TTL (`default_ttl_secs() == None`) and are left NULL.
-            //
-            // `strftime` emits `YYYY-MM-DDTHH:MM:SS+00:00` — the same
-            // RFC3339 shape `Utc::now().to_rfc3339()` produces — so the
-            // lexical comparison in `gc()` stays monotonic. Idempotent:
-            // only NULL-expiry rows are touched, so a re-run finds none.
-            for tier in [
-                crate::models::Tier::Mid,
-                crate::models::Tier::Short,
-                crate::models::Tier::Long,
-            ] {
-                if let Some(ttl_secs) = tier.default_ttl_secs() {
-                    conn.execute(
-                        "UPDATE memories \
-                            SET expires_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', created_at, ?1) \
-                          WHERE expires_at IS NULL AND tier = ?2",
-                        params![format!("+{ttl_secs} seconds"), tier.as_str()],
-                    )?;
-                }
-            }
+            // v0.7.0 #1466 / v1.0.1 #2462 — one-shot backfill of tier-default
+            // expiry on legacy immortal NULL-expiry mid/short rows. Renders
+            // directly in canonical `YYYY-MM-DDTHH:MM:SS.ffffffZ` via
+            // `validate::render_canonical_utc` so v54 never emits a legacy
+            // `+00:00` string even when inspected independently of v87.
+            let _ = backfill_v54_tier_default_expiry(conn)?;
         }
         if version < 55 {
             // v0.7.0 #1476 — federation-catchup `updated_at` index.
@@ -4803,6 +4777,71 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 /// idempotent (canonical values are skipped), fail-safe (unparseable
 /// values keep their exact bytes — never destroy), and probe-tolerant
 /// (a missing column/table makes the SELECT prepare fail → no-op).
+/// Parse a legacy `created_at` column into UTC for the v54 tier-default-expiry
+/// backfill (#2462): accepts any RFC3339 string (with `Z` or numeric offset)
+/// and falls back to SQLite's naive `YYYY-MM-DD HH:MM:SS[.fff]` UTC form so
+/// pre-existing fixture rows behave identically to SQLite `strftime`.
+fn parse_v54_created_at_utc(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let trimmed = raw.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&chrono::Utc));
+    }
+    chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f")
+        .ok()
+        .map(|ndt| ndt.and_utc())
+}
+
+/// v54 (#1466 / #2462) — one-shot backfill of tier-default expiry on legacy
+/// NULL-expiry mid/short rows, rendering directly in canonical
+/// `YYYY-MM-DDTHH:MM:SS.ffffffZ` via [`crate::validate::render_canonical_utc`]
+/// so v54 never emits a legacy `+00:00` string even independently of v87.
+///
+/// The interval comes from [`crate::models::Tier::default_ttl_secs`] (the same
+/// SSOT the write path uses); `Tier::Long` (`None`) and already-stamped rows
+/// are left untouched, and unparseable or overflowing `created_at` values are
+/// skipped fail-safe. Idempotent: only NULL-expiry rows match, so a re-run
+/// stamps zero rows.
+///
+/// # Errors
+/// Propagates SQLite query or update errors.
+pub fn backfill_v54_tier_default_expiry(conn: &Connection) -> Result<usize> {
+    let mut updated = 0usize;
+    for tier in [
+        crate::models::Tier::Mid,
+        crate::models::Tier::Short,
+        crate::models::Tier::Long,
+    ] {
+        let Some(ttl_secs) = tier.default_ttl_secs() else {
+            continue;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT rowid, created_at FROM memories WHERE expires_at IS NULL AND tier = ?1",
+        ) else {
+            return Ok(updated);
+        };
+        let rows: Vec<(i64, String)> = stmt
+            .query_map(params![tier.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let ttl = chrono::TimeDelta::seconds(ttl_secs);
+        for (rowid, created_at) in rows {
+            let Some(created_utc) = parse_v54_created_at_utc(&created_at) else {
+                continue;
+            };
+            let Some(expiry) = created_utc.checked_add_signed(ttl) else {
+                continue;
+            };
+            let canonical = crate::validate::render_canonical_utc(expiry);
+            conn.execute(
+                "UPDATE memories SET expires_at = ?1 WHERE rowid = ?2 AND expires_at IS NULL",
+                params![canonical, rowid],
+            )?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
 fn normalize_expiry_rows(conn: &Connection, select_sql: &str, update_sql: &str) -> Result<()> {
     let Ok(mut stmt) = conn.prepare(select_sql) else {
         return Ok(());
