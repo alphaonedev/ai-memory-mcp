@@ -114,6 +114,11 @@ R2_DETAIL = "job can run on a runner not provably GitHub-hosted and has a truste
 HOST_CREDENTIAL_DETAIL = "a credential resident on a self-hosted host read after pull-request code ran"
 
 TRUSTED_CHECKOUT_REFS = frozenset({"${{ github.event.pull_request.base.sha }}"})
+# Refs verified by #9941 GA sign-off gates on TRUSTED_EVENTS-only workflows (never PR/merge_group/workflow_call).
+TRUSTED_ONLY_CHECKOUT_REFS = frozenset({
+    "${{ needs.ga-signoff-gate.outputs.sha }}",
+    "${{ steps.resolve.outputs.trusted_ref }}",
+})
 CHECKOUT_ACTION = "actions/checkout"
 UPLOAD_ACTION = "actions/upload-artifact"
 DOWNLOAD_MARKERS = ("actions/download-artifact", "gh run download", "download-artifact")
@@ -3710,7 +3715,12 @@ def _checkout_tree(step: dict[str, object], events: set[str]) -> str:
         return "pr"
     if ref is None:
         return "pr" if events & PR_CODE_EVENTS else "trusted"
-    return "trusted" if str(ref).strip() in TRUSTED_CHECKOUT_REFS else "pr"
+    ref_str = str(ref).strip()
+    if ref_str in TRUSTED_CHECKOUT_REFS:
+        return "trusted"
+    if events <= TRUSTED_EVENTS and ref_str in TRUSTED_ONLY_CHECKOUT_REFS:
+        return "trusted"
+    return "pr"
 
 
 def _secret_in(step: dict[str, object]) -> bool:

@@ -170,15 +170,20 @@ async fn shared_update_clear_body<S: MemoryStore + ?Sized>(backend: &str, store:
     );
 }
 
-#[tokio::test]
-async fn sqlite_update_clears_expires_at_on_empty_and_null_10415() {
+#[test]
+fn sqlite_update_clears_expires_at_on_empty_and_null_10415() {
+    let _env_guard = common::MultiEnvVarGuard::apply(&[]);
     let _ = key_dir_sandbox::pin();
     let root = std::env::current_dir().expect("cwd").join(FIXTURE_ROOT);
     std::fs::create_dir_all(&root).expect("create scratch root");
     let dir = tempfile::tempdir_in(&root).expect("tempdir under .local-runs");
     let db_path = dir.path().join("clear-10415.db");
     let store = ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore");
-    shared_update_clear_body("sqlite", &store).await;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
+        .block_on(shared_update_clear_body("sqlite", &store));
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -228,20 +233,33 @@ mod pg {
         (db, store)
     }
 
-    #[tokio::test]
-    async fn pg_update_clears_expires_at_on_empty_and_null_10415() {
+    #[test]
+    fn pg_update_clears_expires_at_on_empty_and_null_10415() {
+        let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
         let Some(admin) = admin_url() else { return };
-        let (db, store) = scratch_pg(&admin).await;
-        shared_update_clear_body("postgres", &store).await;
-        store.pool().close().await;
-        drop(store);
-        drop(db);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+            .block_on(async move {
+                let (db, store) = scratch_pg(&admin).await;
+                shared_update_clear_body("postgres", &store).await;
+                store.pool().close().await;
+                drop(store);
+                drop(db);
+            });
     }
 
-    #[tokio::test]
-    async fn pg_update_with_expected_version_clears_expires_at_on_empty_and_null_10415() {
+    #[test]
+    fn pg_update_with_expected_version_clears_expires_at_on_empty_and_null_10415() {
+        let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
         let Some(admin) = admin_url() else { return };
-        let (db, store) = scratch_pg(&admin).await;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+            .block_on(async move {
+                let (db, store) = scratch_pg(&admin).await;
 
         // 1. None preserves existing expires_at.
         let id_keep = store
@@ -361,5 +379,6 @@ mod pg {
         store.pool().close().await;
         drop(store);
         drop(db);
+            });
     }
 }

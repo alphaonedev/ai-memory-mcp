@@ -65,7 +65,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Refuse a dispatch from anywhere but a release branch
@@ -75,9 +74,11 @@ jobs:
         run: |
           set -euo pipefail
           case "$DISPATCH_REF" in
-            refs/heads/release/*) echo "::notice::dispatched from $DISPATCH_REF" ;;
+            refs/heads/release/*)
+              echo "dispatched from $DISPATCH_REF" ;;
             *)
-              echo "::error::publish-sdk-shims.yml must be dispatched from a release branch (--ref release/vX.Y.Z -f tag=vX.Y.Z); got '$DISPATCH_REF'"
+              echo "got DISPATCH_REF='$DISPATCH_REF'" >&2
+              echo "::error::publish-sdk-shims.yml must be dispatched from a release branch (--ref release/vX.Y.Z -f tag=vX.Y.Z)"
               exit 1 ;;
           esac
 
@@ -89,7 +90,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.\-]+)?$ ]]; then
-            echo "::error::tag '$TAG' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
+            echo "invalid TAG='$TAG'" >&2
+            echo "::error::tag does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -106,9 +108,11 @@ jobs:
           bash scripts/release/verify-tag.sh --repo . --tag "$TAG" --signers scripts/qc-allowlists/release-tag-signers.txt
           SHA="$(git rev-parse "refs/tags/$TAG^{commit}")"
           if ! git merge-base --is-ancestor "$SHA" "$DISPATCH_SHA"; then
-            echo "::error::tagged commit $SHA is not an ancestor of dispatch branch tip $DISPATCH_SHA"
+            echo "tagged commit $SHA is not an ancestor of dispatch branch tip $DISPATCH_SHA" >&2
+            echo "::error::tagged commit is not an ancestor of dispatch branch tip"
             exit 1
           fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Enforce GA 5-standards sign-off gate (#9941)
         shell: bash

@@ -799,6 +799,8 @@ class TestGaSignoffGate9941(unittest.TestCase):
         # 2. Commit A is an ancestor of Commit B
         anc = subprocess.run(
             ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", commit_a, commit_b],
+            capture_output=True,
+            text=True,
             check=False,
         )
         self.assertEqual(anc.returncode, 0)
@@ -821,6 +823,8 @@ class TestGaSignoffGate9941(unittest.TestCase):
         rogue_sha = git("rev-parse", "HEAD")
         anc_rogue = subprocess.run(
             ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", rogue_sha, commit_b],
+            capture_output=True,
+            text=True,
             check=False,
         )
         self.assertNotEqual(anc_rogue.returncode, 0)
