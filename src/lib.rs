@@ -849,6 +849,7 @@ pub mod storage;
 pub mod store_url;
 /// #4600 — the one-shot writer verbs' store-URL funnel (flag/channel conflict refusal).
 pub mod store_url_writer;
+pub mod swarm_guard;
 /// v1.0.0 #3711 family — allowlist rendering of URLs (scheme / host / port /
 /// database) and the closed-vocabulary transport-failure class, for every
 /// log line, refusal, doctor fact and stored record that used to print a

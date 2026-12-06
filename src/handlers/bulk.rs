@@ -959,7 +959,7 @@ async fn bulk_create_write(
     }
     if let Some(resp) = super::create::http_pre_event_gate(
         crate::hooks::HookEvent::PreStore,
-        bulk_namespaces,
+        bulk_namespaces.clone(),
         json!({
             "agent_id": caller,
             "bulk": true,
@@ -976,6 +976,81 @@ async fn bulk_create_write(
         Err(resp) => return resp,
     };
 
+    // #10646 G-01 — automated swarm circuit breaker gate AFTER authn/authz &
+    // validation, deduplicated per namespace (`bulk_namespaces`) so >= 2 items
+    // in the same `HalfOpen` namespace never self-deadlock on the probe slot.
+    let guard_samples: Vec<(String, u64)> = bodies
+        .iter()
+        .map(|b| {
+            (
+                b.namespace.clone(),
+                crate::swarm_guard::estimate_tokens(b.title.len() + b.content.len()),
+            )
+        })
+        .collect();
+    let mut probe_guards = Vec::with_capacity(bulk_namespaces.len());
+    for ns in &bulk_namespaces {
+        match crate::swarm_guard::global_guard().acquire_write_probe(ns) {
+            Ok(probe) => probe_guards.push(probe),
+            Err(snap) => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let response = bulk_create_write_admitted(
+        app.clone(),
+        headers,
+        bodies,
+        now,
+        ledger,
+        caller,
+        secret_refused,
+        require_attest,
+        capability,
+    )
+    .await;
+    if response.status().is_success() {
+        for probe in &mut probe_guards {
+            probe.disarm();
+        }
+        for (ns, tok) in &guard_samples {
+            if let Some(snap) = crate::swarm_guard::global_guard().record_write(ns, *tok) {
+                #[cfg(feature = "sal")]
+                if matches!(app.storage_backend, StorageBackend::Postgres) {
+                    crate::swarm_guard::emit_trip_audit_pg(&snap);
+                } else {
+                    let lock = app.db.lock().await;
+                    crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+                }
+                #[cfg(not(feature = "sal"))]
+                {
+                    let lock = app.db.lock().await;
+                    crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+                }
+                break;
+            }
+        }
+    }
+    response
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn bulk_create_write_admitted(
+    app: AppState,
+    #[cfg_attr(not(feature = "sal"), allow(unused_variables))] headers: HeaderMap,
+    bodies: Vec<CreateMemory>,
+    now: chrono::DateTime<Utc>,
+    mut ledger: BulkLedger,
+    caller: String,
+    secret_refused: std::collections::HashSet<usize>,
+    require_attest: bool,
+    capability: Option<crate::governance::capability::CapabilityToken>,
+) -> axum::response::Response {
     // ---- Stage 1 (NO DB LOCK) — validate + project every row. --------------
     //
     // #2550 — the projection routes through the SHARED create funnel, so

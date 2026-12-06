@@ -3342,6 +3342,10 @@ pub struct AppConfig {
     /// `[mcp.allowlist]` per-agent capability table (Track D —
     /// v0.6.4-008).
     pub mcp: Option<McpConfig>,
+    /// #10646 G-01 — `[swarm_guard]` automated swarm circuit breaker &
+    /// LLM-free anomaly sensors (write burst, token burn, recall fanout /
+    /// monoculture convergence, contradiction storm).
+    pub swarm_guard: Option<crate::swarm_guard::SwarmGuardConfig>,
     /// v0.7.0 K3 — `[permissions]` block. Drives the gate's enforcement
     /// posture (`enforce` / `advisory` / `off`). When unset, the
     /// compiled default in [`PermissionsConfig::default`] applies
@@ -12579,6 +12583,7 @@ legacy_scoring = false
             audit: Some(AuditConfig::default()),
             boot: Some(BootConfig::default()),
             mcp: Some(McpConfig::default()),
+            swarm_guard: Some(crate::swarm_guard::SwarmGuardConfig::default()),
             permissions: Some(PermissionsConfig::default()),
             capabilities: Some(CapabilitiesConfig::default()),
             transcripts: Some(TranscriptsConfig::default()),

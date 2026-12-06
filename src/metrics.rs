@@ -343,6 +343,13 @@ pub struct Metrics {
     /// the authoritative claims store could not answer (503, nothing admitted).
     pub federation_nonce_store_unavailable: IntCounter,
 
+    /// #10646 G-01 — monotonic count of automated swarm circuit breaker trips.
+    pub swarm_guard_trips_total: IntCounter,
+
+    /// #10646 G-01 — highest current swarm circuit breaker state across tracked
+    /// namespaces (`0` = closed, `1` = half_open, `2` = tripped).
+    pub swarm_guard_state: IntGauge,
+
     /// #7281 (ERRORS-19) - monotonic count of audit anchors dropped unrecorded
     /// because their append ran in a raw transaction with no `WriteTxn` frame.
     /// Under-emission only, never a false verdict; non-zero names a caller
@@ -1271,6 +1278,21 @@ impl Metrics {
             &mut err,
         );
 
+        let swarm_guard_trips_total = int_counter(
+            &registry,
+            "ai_memory_swarm_guard_trips_total",
+            "Monotonic count of automated swarm circuit breaker trips (#10646 G-01).",
+            &mut err,
+        );
+
+        let swarm_guard_state = int_gauge(
+            &registry,
+            "ai_memory_swarm_guard_state",
+            "Highest current automated swarm circuit breaker state across namespaces \
+             (0=closed, 1=half_open, 2=tripped; #10646 G-01).",
+            &mut err,
+        );
+
         // #9147 C5 — receiver merge-barrier drops (closed `barrier` labels).
         let federation_merge_barrier_dropped = int_counter_vec(
             &registry,
@@ -1717,6 +1739,8 @@ impl Metrics {
             forensic_sink_unavailable,
             forensic_lock_unavailable,
             federation_nonce_store_unavailable,
+            swarm_guard_trips_total,
+            swarm_guard_state,
             audit_anchor_frameless_drop,
             audit_watermark_genesis_read_skips,
             federation_cross_id_title_merge,
@@ -1898,6 +1922,28 @@ pub fn inc_forensic_lock_unavailable() {
 /// #9192 (C3) - record one federation nonce claim the store could not decide.
 pub fn inc_federation_nonce_store_unavailable() {
     registry().federation_nonce_store_unavailable.inc();
+}
+
+/// #10646 G-01 — increment the automated swarm circuit breaker trip counter.
+pub fn inc_swarm_guard_trips() {
+    registry().swarm_guard_trips_total.inc();
+}
+
+/// #10646 G-01 — read the automated swarm circuit breaker trip counter.
+#[must_use]
+pub fn swarm_guard_trips_total_count() -> u64 {
+    registry().swarm_guard_trips_total.get()
+}
+
+/// #10646 G-01 — update the swarm circuit breaker state gauge (0/1/2).
+pub fn set_swarm_guard_state(state: i64) {
+    registry().swarm_guard_state.set(state);
+}
+
+/// #10646 G-01 — read the swarm circuit breaker state gauge.
+#[must_use]
+pub fn swarm_guard_state_value() -> i64 {
+    registry().swarm_guard_state.get()
 }
 
 /// #9192 (C3) - read [`inc_federation_nonce_store_unavailable`]'s counter.

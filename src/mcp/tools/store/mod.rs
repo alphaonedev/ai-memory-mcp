@@ -504,6 +504,34 @@ pub(crate) fn handle_store(
     // Batman Form-2 atomisation structurally inert product-wide.
     atomise: crate::hooks::pre_store::AtomiseWiring<'_>,
 ) -> Result<Value, String> {
+    // #10646 G-01 — automated swarm circuit breaker gate on MCP memory_store.
+    let guard_ns = params
+        .get("namespace")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_string();
+    let guard_tokens = crate::swarm_guard::estimate_tokens(
+        params
+            .get("title")
+            .and_then(Value::as_str)
+            .map_or(0, str::len)
+            + params
+                .get("content")
+                .and_then(Value::as_str)
+                .map_or(0, str::len),
+    );
+    let mut guard_probe = match crate::swarm_guard::global_guard().acquire_write_probe(&guard_ns) {
+        Ok(probe) => probe,
+        Err(snap) => {
+            return Err(format!(
+                "{}: swarm circuit breaker tripped for namespace '{}' (reason={}, cooldown_until={})",
+                crate::swarm_guard::CODE_SWARM_GUARD_TRIPPED,
+                snap.namespace,
+                snap.reason.tag(),
+                snap.cooldown_until_secs
+            ));
+        }
+    };
     let mut receipt = handle_store_inner(
         conn,
         db_path,
@@ -518,6 +546,10 @@ pub(crate) fn handle_store(
         active_keypair,
         atomise,
     )?;
+    guard_probe.disarm();
+    if let Some(snap) = crate::swarm_guard::global_guard().record_write(&guard_ns, guard_tokens) {
+        crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+    }
     if federation_forward_url.is_none() {
         crate::write_receipt::WriteDurability::sqlite(conn)
             .and_then(|durability| durability.attach(&mut receipt))

@@ -1690,6 +1690,13 @@ pub async fn run(
     // (serve / mcp / CLI) before any write, mirroring the secret-screen
     // seed above.
     crate::config::set_active_capability_config(app_config.load_capability_config());
+    // #10646 G-01 — seed the process-wide swarm circuit breaker from `[swarm_guard]`
+    // TOML config when present (`#[cfg(not(test))]`-gated so parallel lib unit tests
+    // cannot race with boot dispatch).
+    #[cfg(not(test))]
+    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
+        crate::swarm_guard::global_guard().reconfigure(sg_cfg);
+    }
     // v1.0.0 #2400 — seed the process-wide REPORT-ONLY compaction-enabled flag
     // from the resolved `[curator.compaction]` config (env
     // `AI_MEMORY_COMPACTION_ENABLED` #81 > section > compiled `false`). Read
