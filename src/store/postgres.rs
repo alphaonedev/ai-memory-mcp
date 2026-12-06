@@ -11604,11 +11604,10 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("begin v17 tx", e))?;
 
-        // Postgres jsonb_set sets inherit=true on `metadata.governance`
-        // objects that don't yet carry the field. The WHERE clause
-        // restricts the rewrite to JSON objects with a non-null
-        // governance object whose `inherit` is missing — same shape as
-        // the SQLite UPDATE in 0012_governance_inherit.sql.
+        // Postgres jsonb_set sets inherit=true on `metadata.governance` objects
+        // where `inherit` is absent OR explicit JSON `null` — matching SQLite's
+        // `json_extract(metadata, '$.governance.inherit') IS NULL` in
+        // 0012_governance_inherit.sql (#10398).
         sqlx::query(
             "UPDATE memories
              SET metadata = jsonb_set(
@@ -11618,7 +11617,8 @@ impl PostgresStore {
                  true
              )
              WHERE jsonb_typeof(metadata -> 'governance') = 'object'
-               AND NOT (metadata -> 'governance' ? 'inherit')",
+               AND (NOT (metadata -> 'governance' ? 'inherit')
+                    OR metadata -> 'governance' -> 'inherit' = 'null'::jsonb)",
         )
         .execute(&mut *tx)
         .await
