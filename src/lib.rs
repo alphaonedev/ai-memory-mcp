@@ -479,7 +479,9 @@ pub const META_KEY_FAMILY: &str = "family";
 // (`handlers::get_cost`), live per-namespace / per-lineage cost observability
 // across SQLite and PostgreSQL; one new PATH, so
 // EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 110;
+// 2026-12-06 (#10646 G-03b) - bumped 110 -> 111: `POST /api/v1/memories/{id}/corroborate`
+// (`handlers::corroborate_memory`), multi-writer corroboration gate; one new PATH.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 111;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -528,7 +530,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // 2026-12-06 (#10646 G-02) - bumped 93 -> 94: `/api/v1/admin/record-stop`.
 // 2026-12-06 (#10646 G-07 / #3806) - bumped 94 -> 95: `/api/v1/memories/detect-contradiction`.
 // 2026-12-06 (#3323, G-12) - bumped 95 -> 96: `/api/v1/cost`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 96;
+// 2026-12-06 (#10646 G-03b) - bumped 96 -> 97: `/api/v1/memories/{id}/corroborate`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 97;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -843,6 +846,9 @@ pub mod coordination_audit;
 /// text / payload length caps, and ambient-actor resolution so every create
 /// surface enforces one set of bounds and is always attributed + quota-charged.
 pub mod coordination_guard;
+/// `#10646` `G-03b` — multi-writer / distinct-model corroboration gate and
+/// non-operator confidence/priority/tier write caps.
+pub mod corroboration;
 /// v1.0.0 #3323 — per-lineage + per-namespace token/cost accounting
 /// (advisory, self-contained; gives a runaway cascade a dollar figure).
 pub mod cost;
@@ -1392,6 +1398,10 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::MEMORIES_ID_PROMOTE,
             post(handlers::promote_memory),
+        )
+        .route(
+            handlers::routes::MEMORIES_ID_CORROBORATE,
+            post(handlers::corroborate_memory),
         )
         // v0.7.0 #1416 — L4 layered-capture HTTP surface. Mirrors the
         // MCP `memory_capture_turn` tool so postgres-backed daemons gain

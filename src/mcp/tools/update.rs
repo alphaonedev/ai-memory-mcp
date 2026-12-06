@@ -209,7 +209,7 @@ fn handle_update_inner(
     // v1.0.0 #3130 — FAIL CLOSED on an unrecognised `tier`. `None` means
     // "leave the tier alone" here, so a typo silently NO-OPed the retier
     // and still answered success.
-    let tier = Tier::parse_optional(params["tier"].as_str())?;
+    let mut tier = Tier::parse_optional(params["tier"].as_str())?;
     let namespace = params["namespace"].as_str();
     let tags: Option<Vec<String>> = params["tags"].as_array().map(|a| {
         a.iter()
@@ -217,10 +217,10 @@ fn handle_update_inner(
             .collect()
     });
     // B4 (R2-LOW) — clamp instead of panic. Validation below enforces 1-10.
-    let priority = params["priority"]
+    let mut priority = params["priority"]
         .as_i64()
         .map(|p| i32::try_from(p).unwrap_or(i32::MAX));
-    let confidence = params["confidence"].as_f64();
+    let mut confidence = params["confidence"].as_f64();
     let expires_at = params["expires_at"].as_str();
     // v0.7.0 Provenance Gap 2 (#906) — opt-in source_uri patch.
     // Validated below before reaching the storage layer; storage path
@@ -380,7 +380,7 @@ fn handle_update_inner(
         validate::validate_valid_at(v).map_err(|e| e.to_string())?;
     }
 
-    let metadata = if params["metadata"].is_object() {
+    let mut metadata = if params["metadata"].is_object() {
         let m = params["metadata"].clone();
         validate::validate_metadata(&m).map_err(|e| e.to_string())?;
         // #2633 — the MCP update path validates inline (it does not route
@@ -517,6 +517,17 @@ fn handle_update_inner(
                 }));
             }
         }
+        // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+        let is_operator = crate::identity::is_admin_agent(&agent_id);
+        let _ = crate::corroboration::apply_update_corroboration_policy(
+            Some(&existing.metadata),
+            &mut tier,
+            &mut priority,
+            &mut confidence,
+            &mut metadata,
+            is_operator,
+            crate::corroboration::active_corroboration_config(),
+        );
     }
 
     // v0.7.0 Provenance Gap 5 (#888) — append-and-archive branch.

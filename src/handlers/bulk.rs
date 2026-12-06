@@ -113,12 +113,9 @@
 
 #![allow(clippy::too_many_lines)]
 
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-};
+#[cfg(feature = "sal")]
+use axum::http::HeaderMap;
+use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use chrono::Utc;
 use serde_json::json;
 use std::sync::Arc;
@@ -822,7 +819,7 @@ async fn run_bulk_post_commit(app: &AppState, committed_mems: &[Memory], ledger:
 
 pub async fn bulk_create(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
     Json(bodies): Json<Vec<CreateMemory>>,
 ) -> impl IntoResponse {
     let response = bulk_create_write(State(app.clone()), headers, Json(bodies))
@@ -839,7 +836,7 @@ pub async fn bulk_create(
 #[allow(clippy::too_many_lines)]
 async fn bulk_create_write(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
     Json(bodies): Json<Vec<CreateMemory>>,
 ) -> impl IntoResponse {
     if bodies.len() > app.max_page_size {
@@ -1042,7 +1039,7 @@ async fn bulk_create_write(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn bulk_create_write_admitted(
     app: AppState,
-    #[cfg_attr(not(feature = "sal"), allow(unused_variables))] headers: HeaderMap,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
     bodies: Vec<CreateMemory>,
     now: chrono::DateTime<Utc>,
     mut ledger: BulkLedger,
@@ -1124,12 +1121,23 @@ async fn bulk_create_write_admitted(
             body.ttl_secs,
             resolved_ttl.ttl_for_tier(&body.tier),
         );
-        let mem = build_create_memory(
+        let mut mem = build_create_memory(
             body,
             metadata,
             body.title.clone(),
             body.tags.clone(),
             expires_at,
+            &now,
+        );
+        // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
+        let is_operator =
+            crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
+        let _ = crate::corroboration::apply_create_corroboration_policy(
+            &mut mem,
+            &caller,
+            is_operator,
+            crate::corroboration::active_corroboration_config(),
+            resolved_ttl.ttl_for_tier(&crate::models::Tier::Mid),
             &now,
         );
         prepared.push(PreparedRow {

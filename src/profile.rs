@@ -244,6 +244,8 @@ impl Family {
             // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind
             // (operator-facing governance op, Family::Power).
             | tn::MEMORY_SWARM_REWIND
+            // #10646 G-03b — multi-writer corroboration gate (Family::Power).
+            | tn::MEMORY_CORROBORATE
             // v1.0.0 #3323 (G-12) — read-only live cost observability.
             | tn::MEMORY_COST
             // v0.7.0 (issue #691) — substrate-level agent-action rules
@@ -507,6 +509,8 @@ impl Family {
                 // invalidate root + contaminate the derived swarm + freeze
                 // affected routines + signed rewind event + lineage cost.
                 tn::MEMORY_SWARM_REWIND,
+                // #10646 G-03b — multi-writer corroboration gate.
+                tn::MEMORY_CORROBORATE,
                 // v1.0.0 #3323 (G-12) — read-only live cost observability.
                 tn::MEMORY_COST,
                 // v0.7.0 (issue #691) — substrate-level agent-action

@@ -664,6 +664,8 @@ mod session_start;
 // v0.7.0 #1095 — made `pub` so the HTTP `handlers::share::share_memory`
 // handler (the SR-4 three-surface parity closeout) can call
 // `share::handle_share` against the shared substrate primitive.
+#[path = "tools/corroborate.rs"]
+mod corroborate;
 #[path = "tools/cost.rs"]
 mod cost;
 #[path = "tools/share.rs"]
@@ -735,6 +737,7 @@ pub use lineage::{LINEAGE_DIRECTION_ANCESTORS, LINEAGE_DIRECTION_DESCENDANTS, ha
 // dispatch into the same substrate primitives the MCP tools consume,
 // guaranteeing wire envelope parity across the three surfaces.
 pub use check_duplicate::handle_check_duplicate;
+pub use corroborate::handle_corroborate;
 // v0.7.0 #1443 — CLI parity export for `ai-memory expand`. The
 // subcommand under `src/cli/commands/expand.rs` dispatches into this
 // same substrate primitive the MCP `memory_expand_query` tool consumes,
@@ -2475,6 +2478,11 @@ fn dispatch_memory_swarm_rewind(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
     handle_swarm_rewind(ctx.conn, ctx.arguments)
 }
 
+fn dispatch_memory_corroborate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_corroborate(ctx.conn, ctx.arguments, ctx.mcp_client)
+        .map_err(corroborate::CorroborateToolError::into_wire_message)
+}
+
 fn dispatch_memory_cost(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     handle_cost(ctx.conn, ctx.arguments, ctx.authority.read_caller())
         .map_err(cost::CostToolError::into_caller_message)
@@ -3208,6 +3216,7 @@ pub(crate) static TOOL_DISPATCH_TABLE: &[(&str, DispatchFn)] = {
             tool_names::MEMORY_SWARM_REWIND,
             dispatch_memory_swarm_rewind
         ),
+        register_mcp_tool!(tool_names::MEMORY_CORROBORATE, dispatch_memory_corroborate),
         register_mcp_tool!(tool_names::MEMORY_COST, dispatch_memory_cost),
         register_mcp_tool!(tool_names::MEMORY_KG_QUERY, dispatch_memory_kg_query),
         register_mcp_tool!(tool_names::MEMORY_FIND_PATHS, dispatch_memory_find_paths),

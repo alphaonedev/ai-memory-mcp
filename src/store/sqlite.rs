@@ -3607,6 +3607,18 @@ impl MemoryStore for SqliteStore {
         .map_err(box_err)
     }
 
+    async fn corroborate_memory(
+        &self,
+        _ctx: &CallerContext,
+        input: &crate::corroboration::CorroborateInput,
+        policy: crate::corroboration::ResolvedCorroborationConfig,
+    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
+    {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        crate::corroboration::corroborate_sqlite(&conn, input, policy)
+    }
+
     async fn inbound_taint_op(
         &self,
         op: crate::federation::inbound_taint::InboundTaintOp<'_>,

@@ -2120,6 +2120,27 @@ pub trait MemoryStore: Send + Sync {
         .await
     }
 
+    /// `#10646` `G-03b` — atomically record a multi-writer corroboration on a
+    /// memory row (metadata update + optional link + signed
+    /// `memory.corroborated` audit event).
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed [`crate::corroboration::CorroborationError`] covering
+    /// record-stop, validation, self/duplicate corroboration, containment
+    /// state, missing memory, or storage errors.
+    async fn corroborate_memory(
+        &self,
+        _ctx: &CallerContext,
+        _input: &crate::corroboration::CorroborateInput,
+        _policy: crate::corroboration::ResolvedCorroborationConfig,
+    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
+    {
+        Err(crate::corroboration::CorroborationError::Storage(
+            "corroborate_memory unsupported by this backend".to_string(),
+        ))
+    }
+
     /// #1393 sub-unit 2 — reclassify a memory's `memory_kind` (the curator
     /// transcript-classify pass: a recovered `Observation` → an
     /// LLM-classified kind). This is a DEDICATED, audited path, NOT a field

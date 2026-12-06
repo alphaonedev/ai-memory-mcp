@@ -22,9 +22,9 @@ exercising this repo's binary.
 
 ## v1.0.0 substrate guarantees the harness can rely on
 
-- 105 MCP tools at `--profile full`; 7 at `--profile core` + always-on
+- 106 MCP tools at `--profile full`; 7 at `--profile core` + always-on
   `memory_capabilities`.
-- 110 production HTTP routes (96 unique URL paths) registered.
+- 111 production HTTP routes (97 unique URL paths) registered.
 - Schema v90 (single logical version across sqlite + postgres; see
   `src/storage/migrations.rs::CURRENT_SCHEMA_VERSION`
   and `src/store/postgres.rs::CURRENT_SCHEMA_VERSION`).

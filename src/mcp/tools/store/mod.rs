@@ -632,6 +632,17 @@ fn handle_store_inner(
     let (mut mem, on_conflict, agent_id, explicit_scope) =
         validation::parse_and_build_memory(params, mcp_client, resolved_ttl, conn)?;
 
+    // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
+    let is_operator = crate::identity::is_admin_agent(&agent_id);
+    let _ = crate::corroboration::apply_create_corroboration_policy(
+        &mut mem,
+        &agent_id,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+        resolved_ttl.ttl_for_tier(&crate::models::Tier::Mid),
+        &chrono::Utc::now(),
+    );
+
     // v0.7.x Form 6 — substrate-side auto-classify pre_store hook.
     // Consults the namespace `auto_classify_kind` policy (None ⇒ Off).
     // Caller-supplied non-default kind always wins (preserved inside

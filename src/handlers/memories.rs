@@ -403,7 +403,7 @@ async fn update_memory_write(
     // the simpler shape until those layers are also trait-routed.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let patch = crate::store::UpdatePatch {
+        let mut patch = crate::store::UpdatePatch {
             title: body.title.clone(),
             content: body.content.clone(),
             tier: body.tier.clone(),
@@ -465,6 +465,18 @@ async fn update_memory_write(
                 );
             }
         };
+        // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+        let is_operator =
+            crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
+        let _ = crate::corroboration::apply_update_corroboration_policy(
+            existing_for_quota.as_ref().map(|m| &m.metadata),
+            &mut patch.tier,
+            &mut patch.priority,
+            &mut patch.confidence,
+            &mut patch.metadata,
+            is_operator,
+            crate::corroboration::active_corroboration_config(),
+        );
         let quota_charge: Option<(String, String, i64)> = match existing_for_quota.as_ref() {
             Some(existing) => {
                 let owner = existing
@@ -778,13 +790,27 @@ async fn update_memory_write(
     }
     // Preserve existing agent_id when caller provides new metadata — provenance
     // is immutable after first write (see NHI design in crate::identity).
-    let preserved_metadata = body.metadata.as_ref().map(|new_meta| {
+    let mut preserved_metadata = body.metadata.as_ref().map(|new_meta| {
         let existing_meta = existing_for_authz.as_ref().map_or_else(
             || serde_json::Value::Object(serde_json::Map::new()),
             |m| m.metadata.clone(),
         );
         crate::identity::preserve_update_provenance_keys(&existing_meta, new_meta)
     });
+    // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+    let mut effective_tier = body.tier.clone();
+    let mut effective_priority = body.priority;
+    let mut effective_confidence = body.confidence;
+    let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
+    let _ = crate::corroboration::apply_update_corroboration_policy(
+        existing_for_authz.as_ref().map(|m| &m.metadata),
+        &mut effective_tier,
+        &mut effective_priority,
+        &mut effective_confidence,
+        &mut preserved_metadata,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+    );
     // FBL-12 (v1.0.0 pre-ship 3x7) — charge the storage-byte GROWTH of
     // this in-place update against the row OWNER's per-namespace storage
     // cap BEFORE the write lands. Pre-fix the update funnels (this HTTP
@@ -854,11 +880,11 @@ async fn update_memory_write(
             &resolved_id,
             body.title.as_deref(),
             body.content.as_deref(),
-            body.tier.as_ref(),
+            effective_tier.as_ref(),
             body.namespace.as_deref(),
             body.tags.as_ref(),
-            body.priority,
-            body.confidence,
+            effective_priority,
+            effective_confidence,
             body.expires_at.as_deref(),
             preserved_metadata.as_ref(),
             body.source_uri.as_deref(),
