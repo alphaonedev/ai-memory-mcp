@@ -904,6 +904,13 @@ pub(crate) mod contamination_marker;
 pub mod escalation_deferral;
 pub(crate) use contamination_marker::StampAuthority;
 pub mod decontaminate;
+pub(crate) mod deep_lineage_10646;
+pub use deep_lineage_10646::{
+    DEFAULT_RECALL_CONSUMER_WINDOW_SECS, DeepLineageNode, DeepLineageWalk, LINEAGE_MAX_NODES,
+    LINEAGE_MAX_SUPPORTED_DEPTH, PROVENANCE_EXPLICIT_LINK, PROVENANCE_RECALL_CONSUMER,
+    SwarmRewindOptions, lineage_descendants_deep, swarm_rewind_with_options,
+    validate_deep_lineage_depth,
+};
 mod lifecycle_write;
 // #4023 — the in-transaction peer-scope re-check on the sqlite federation merge
 // (`merge_inbound_authorized` + its typed refusal + the shared refusal
@@ -13776,6 +13783,14 @@ pub struct SwarmRewindReport {
     pub signed_event_id: Option<String>,
     /// The lineage token/cost report (#3323) for the rewound subtree.
     pub cost: SwarmRewindCost,
+    /// `true` when unvisited descendants exist beyond `max_depth` or `LINEAGE_MAX_NODES` (#10646 G-08).
+    pub truncated: bool,
+    /// Maximum hop depth reached among discovered descendants (#10646 G-08).
+    pub max_depth_reached: usize,
+    /// Whether indirect recall-mediated consumers were included (#10646 G-08).
+    pub include_recall_consumers: bool,
+    /// Count of descendants discovered via `recall_observations` (#10646 G-08).
+    pub recall_consumers_found: usize,
 }
 
 /// v1.0.0 #3322 (#3266 MVG) — metadata sub-key set on the ROOT's contamination
@@ -13904,280 +13919,19 @@ pub fn swarm_rewind_with_auto_freeze(
     auto_freeze_routines: bool,
     dry_run: bool,
 ) -> Result<SwarmRewindReport> {
-    use rusqlite::OptionalExtension;
-
-    // Read the root's current state + metadata (also proves it exists).
-    let root_row: Option<(String, Option<String>)> = conn
-        .query_row(SELECT_LIFECYCLE_META_BY_ID_SQL, params![root_id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
-    let Some((root_state_str, root_meta_str)) = root_row else {
-        return Err(anyhow::Error::new(StorageError::InvalidArgument {
-            reason: contamination_marker::rewind_root_not_found(root_id),
-        }));
-    };
-    let root_state = crate::models::LifecycleState::from_str(&root_state_str).unwrap_or_default();
-    let root_meta: serde_json::Value = root_meta_str
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-
-    // Idempotency: a root already carrying the rewind marker means a prior
-    // rewind committed — this call is a no-op (no writes, no duplicate audit).
-    let already_rewound = root_state == crate::models::LifecycleState::Contaminated
-        && root_meta[CONTAMINATION_METADATA_KEY][SWARM_REWIND_MARKER_KEY].as_bool() == Some(true);
-
-    // Bounded, cycle-safe downstream lineage set (computed BEFORE any write; a
-    // Contaminated node stays traversable as provenance, so ordering is safe).
-    let descendants = lineage_descendants(conn, root_id, max_depth)?;
-
-    // Cost report (read-only) — always reflects the rewound subtree.
-    let rollup = crate::cost::lineage_rollup(conn, root_id, max_depth)?;
-    let cost = SwarmRewindCost::from_rollup(&rollup);
-
-    let mut report = SwarmRewindReport {
-        root_id: root_id.to_string(),
-        target_kind: target_kind.to_string(),
+    swarm_rewind_with_options(
+        conn,
+        root_id,
+        max_depth,
+        issued_by,
+        target_kind,
+        freeze_routine_ids,
         dry_run,
-        descendants_total: descendants.len(),
-        routines_requested: freeze_routine_ids.len(),
-        cost,
-        ..SwarmRewindReport::default()
-    };
-
-    if already_rewound {
-        report.already_rewound = true;
-        return Ok(report);
-    }
-
-    // Fail-closed: a root already in a STRONGER system-only terminal state
-    // (Tombstoned/Quarantined, but NOT this rewind's own Contaminated taint) is
-    // already contained — never re-contain or downgrade it.
-    if root_state.is_system_only() && root_state != crate::models::LifecycleState::Contaminated {
-        return Err(anyhow::Error::new(StorageError::InvalidArgument {
-            reason: format!(
-                "swarm_rewind: root memory {root_id} is in a system-only terminal state \
-                 ({}); already contained, nothing to rewind",
-                root_state.as_str()
-            ),
-        }));
-    }
-
-    // Read-only preview: classify the projected effect with zero writes.
-    if dry_run {
-        report.root_contaminated = root_state != crate::models::LifecycleState::Contaminated;
-        for node in &descendants {
-            let st: Option<String> = conn
-                .query_row(
-                    "SELECT lifecycle_state FROM memories WHERE id = ?1",
-                    params![node.id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            match st
-                .as_deref()
-                .and_then(crate::models::LifecycleState::from_str)
-            {
-                Some(crate::models::LifecycleState::Contaminated) => {
-                    report.descendants_already_contaminated += 1;
-                }
-                Some(s) if s.is_system_only() => report.descendants_skipped_system_only += 1,
-                Some(_) => report.descendants_stamped += 1,
-                None => {}
-            }
-        }
-        let rewind_ids: std::collections::HashSet<&str> = std::iter::once(root_id)
-            .chain(descendants.iter().map(|n| n.id.as_str()))
-            .collect();
-        let (frozen_ids, auto_ids) = decontaminate::preview_routines_to_freeze_sqlite(
-            conn,
-            &rewind_ids,
-            freeze_routine_ids,
+        &SwarmRewindOptions {
             auto_freeze_routines,
-        )?;
-        report.routines_frozen = frozen_ids.len();
-        report.frozen_routine_ids = frozen_ids;
-        report.auto_discovered_routine_ids = auto_ids;
-        return Ok(report);
-    }
-
-    // Real run: fail-closed record-plane fence, then ONE atomic transaction.
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-
-    let now = Utc::now().to_rfc3339();
-    let now_epoch = Utc::now().timestamp();
-    let contaminated = crate::models::LifecycleState::Contaminated.as_str();
-
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    let anchor = {
-        let mut read = tx.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
-        let mut upd = tx.prepare(
-            "UPDATE memories \
-                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = MIN(version, 9223372036854775806) + 1 \
-              WHERE id = ?4 AND lifecycle_state = ?5",
-        )?;
-
-        // f1-review F2/F3 parity (pre-existing since #3322): the autocommit
-        // read above is a preview only. Re-read and re-decide UNDER the
-        // IMMEDIATE write lock, so a rewind or metadata writer on another
-        // connection can neither duplicate the signed event nor be overwritten
-        // by a stale marker copy. Any early return rolls `tx` back.
-        let locked: Option<(String, Option<String>)> = read
-            .query_row(params![root_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        let Some((locked_state, locked_meta)) = locked else {
-            return Err(anyhow::Error::new(StorageError::InvalidArgument {
-                reason: contamination_marker::rewind_root_not_found(root_id),
-            }));
-        };
-        let root_state = crate::models::LifecycleState::from_str(&locked_state).unwrap_or_default();
-        let root_meta: serde_json::Value = locked_meta
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .filter(serde_json::Value::is_object)
-            .unwrap_or_else(|| serde_json::json!({}));
-        if root_state == crate::models::LifecycleState::Contaminated
-            && root_meta[CONTAMINATION_METADATA_KEY][SWARM_REWIND_MARKER_KEY].as_bool()
-                == Some(true)
-        {
-            report.already_rewound = true;
-            return Ok(report);
-        }
-
-        // 1a. Contaminate the downstream cascade. `via` records the taint
-        // provenance; the base marker (prior_lifecycle_state/...) is identical
-        // to the auto-stamp so a future restore reads it uniformly.
-        let via = [(
-            "via",
-            serde_json::json!(crate::governance::action_labels::SWARM_REWIND),
-        )];
-        for node in &descendants {
-            match contaminate_row(&mut read, &mut upd, &node.id, root_id, &now, &via)? {
-                ContaminateOutcome::Stamped => report.descendants_stamped += 1,
-                ContaminateOutcome::AlreadyContaminated => {
-                    report.descendants_already_contaminated += 1;
-                }
-                ContaminateOutcome::SkippedSystemOnly => {
-                    report.descendants_skipped_system_only += 1;
-                }
-                ContaminateOutcome::Vanished => {}
-            }
-        }
-
-        // 1b. Invalidate the ROOT itself, carrying the `rewind: true`
-        // idempotency marker.
-        if root_state == crate::models::LifecycleState::Contaminated {
-            // Already tainted (e.g. by a prior #3324 auto-stamp as some other
-            // root's descendant): UPGRADE its marker in place to record the
-            // deliberate rewind, preserving the existing prior-state anchor.
-            let mut meta = root_meta.clone();
-            if let Some(obj) = meta.as_object_mut() {
-                let mut cont = obj
-                    .get(CONTAMINATION_METADATA_KEY)
-                    .and_then(serde_json::Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                cont.insert(SWARM_REWIND_MARKER_KEY.to_string(), serde_json::json!(true));
-                cont.insert(
-                    "via".to_string(),
-                    serde_json::json!(crate::governance::action_labels::SWARM_REWIND),
-                );
-                cont.insert(
-                    contamination_marker::REWOUND_AT_KEY.to_string(),
-                    serde_json::json!(now),
-                );
-                obj.insert(
-                    CONTAMINATION_METADATA_KEY.to_string(),
-                    serde_json::Value::Object(cont),
-                );
-            }
-            let meta_ser = serde_json::to_string(&meta)?;
-            // CAS on the observed `contaminated` state (metadata-only change).
-            // #3327 (Sec-F4) — CHECK the affected row count and FAIL CLOSED on 0,
-            // mirroring the non-contaminated sibling branch's `Vanished` handling.
-            // `root_state`/`root_meta` were read in autocommit BEFORE the IMMEDIATE
-            // tx; if a concurrent writer moves the root OFF `Contaminated` in that
-            // window, this CAS matches 0 rows. Without the check the marker update
-            // silently no-ops YET routines still freeze and the signed swarm.rewind
-            // event still commits — and the `rewind:true` idempotency marker never
-            // persists, so a re-run appends a DUPLICATE audit event. Roll back
-            // instead (`id` is the PK, so the CAS matches at most one row).
-            let n = upd.execute(params![contaminated, meta_ser, now, root_id, contaminated])?;
-            if n != 1 {
-                return Err(anyhow::Error::new(StorageError::InvalidArgument {
-                    reason: format!(
-                        "swarm_rewind: root {root_id} changed during rewind (contaminated \
-                         marker CAS matched no row); transaction rolled back"
-                    ),
-                }));
-            }
-            report.root_contaminated = false;
-        } else {
-            let root_marker = [
-                (SWARM_REWIND_MARKER_KEY, serde_json::json!(true)),
-                (
-                    "via",
-                    serde_json::json!(crate::governance::action_labels::SWARM_REWIND),
-                ),
-            ];
-            match contaminate_row(&mut read, &mut upd, root_id, root_id, &now, &root_marker)? {
-                ContaminateOutcome::Stamped => report.root_contaminated = true,
-                // The pre-tx checks ruled out already-contaminated / system-only
-                // / missing; a Vanished here means the root changed under us —
-                // fail closed by rolling back.
-                other => {
-                    return Err(anyhow::Error::new(StorageError::InvalidArgument {
-                        reason: format!(
-                            "swarm_rewind: root {root_id} changed during rewind ({other:?}); \
-                             transaction rolled back"
-                        ),
-                    }));
-                }
-            }
-        }
-
-        // 2. Freeze operator-supplied + auto-discovered affected routines (#10646 G-17).
-        let rewind_ids: std::collections::HashSet<&str> = std::iter::once(root_id)
-            .chain(descendants.iter().map(|n| n.id.as_str()))
-            .collect();
-        let (frozen_ids, auto_ids) = decontaminate::freeze_routines_in_tx_sqlite(
-            &tx,
-            &rewind_ids,
-            freeze_routine_ids,
-            auto_freeze_routines,
-            now_epoch,
-        )?;
-        report.routines_frozen = frozen_ids.len();
-        report.frozen_routine_ids = frozen_ids;
-        report.auto_discovered_routine_ids = auto_ids;
-
-        // 3. Emit the signed rewind event into the append-only chain, inside
-        // the same transaction (no nested tx: the `_no_tx` variant).
-        let payload = swarm_rewind_audit_payload(
-            root_id,
-            target_kind,
-            report.descendants_stamped,
-            report.routines_frozen,
-            issued_by,
-            &now,
-        )?;
-        let hash = crate::signed_events::payload_hash(&payload);
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
-            hash,
-            issued_by.to_string(),
-            crate::signed_events::event_types::SWARM_REWIND.to_string(),
-            now.clone(),
-            None,
-        );
-        let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
-        report.signed_event_id = Some(event.id.clone());
-        anchor
-    };
-    crate::signed_events::commit_and_emit(tx, anchor)?;
-
-    Ok(report)
+            ..SwarmRewindOptions::default()
+        },
+    )
 }
 
 /// v1.0.0 #3322 — canonical bytes committed by a `swarm.rewind` signed event.

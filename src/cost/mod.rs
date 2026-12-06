@@ -474,7 +474,20 @@ pub fn lineage_rollup(
     for node in crate::storage::lineage_descendants(conn, root_id, max_depth)? {
         ids.insert(node.id);
     }
+    lineage_nodes_rollup(conn, root_id, &ids)
+}
 
+/// #10646 (G-08) — roll up an already-selected closure (deep lineage +
+/// optional recall consumers) without re-walking the graph at the 5-hop cap.
+///
+/// # Errors
+///
+/// Propagates any `rusqlite` error from the counter read.
+pub(crate) fn lineage_nodes_rollup(
+    conn: &Connection,
+    root_id: &str,
+    ids: &std::collections::BTreeSet<String>,
+) -> anyhow::Result<CostRollup> {
     let mut rollup = CostRollup {
         scope_kind: SCOPE_LINEAGE.to_string(),
         scope_key: root_id.to_string(),
@@ -483,6 +496,9 @@ pub fn lineage_rollup(
         write_events: 0,
         recall_events: 0,
     };
+    if ids.is_empty() {
+        return Ok(rollup);
+    }
 
     // One `IN (?, ?, ...)` aggregate over the node set. `SUM` is NULL over
     // an empty match, so `COALESCE` to 0.
