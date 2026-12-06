@@ -230,6 +230,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", super::routes::FORGET) => true,
         ("POST", super::routes::CONSOLIDATE) => true,
         ("GET", super::routes::CONTRADICTIONS) => true,
+        ("POST", super::routes::DETECT_CONTRADICTION) => true,
         // v0.7.0 L6 — S51 autonomous-tier endpoints. Both are
         // LLM-only (no DB access for the request body itself) so the
         // postgres gate just needs to pass them through to the
@@ -593,6 +594,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("POST", super::routes::FORGET) => true,
         ("POST", super::routes::CONSOLIDATE) => true,
         ("GET", super::routes::CONTRADICTIONS) => true,
+        ("POST", super::routes::DETECT_CONTRADICTION) => true,
         // L6 autonomous-tier.
         ("POST", super::routes::AUTO_TAG) => true,
         ("POST", super::routes::EXPAND_QUERY) => true,

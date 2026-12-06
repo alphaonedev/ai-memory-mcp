@@ -46,6 +46,8 @@ pub const CHECK_DUPLICATE: &str = "/api/v1/check_duplicate";
 pub const CHECKPOINTS_ID_RESOLVE: &str = "/api/v1/checkpoints/{id}/resolve";
 pub const CONSOLIDATE: &str = "/api/v1/consolidate";
 pub const CONTRADICTIONS: &str = "/api/v1/contradictions";
+/// #10646 (G-07 / #3806) — calibrated pairwise contradiction detection with optional conservation.
+pub const DETECT_CONTRADICTION: &str = "/api/v1/memories/detect-contradiction";
 pub const ENTITIES: &str = "/api/v1/entities";
 pub const ENTITIES_BY_ALIAS: &str = "/api/v1/entities/by_alias";
 pub const EXPAND_QUERY: &str = "/api/v1/expand_query";

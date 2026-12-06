@@ -441,8 +441,10 @@ mod tests {
         // leaves; #3714 added `deployment.shape` (174); #3705 added
         // `subscriptions.ca_cert` — the operator-installed root the webhook
         // dispatcher trusts under the encrypted-transit floor (175); #10646
-        // G-01 added `[swarm_guard]` (9 leaves -> 184).
-        assert_eq!(accepted_leaf_count(), 184, "{:#?}", accepted_leaf_keys());
+        // G-01 added `[swarm_guard]` (9 leaves -> 184); #10646 G-07 / #3806
+        // added `[decision]` (5 leaves: provider, abstain_threshold,
+        // timeout_ms, endpoint, model -> 189).
+        assert_eq!(accepted_leaf_count(), 189, "{:#?}", accepted_leaf_keys());
     }
 
     #[test]

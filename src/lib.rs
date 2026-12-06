@@ -472,7 +472,10 @@ pub const META_KEY_FAMILY: &str = "family";
 // 2026-12-06 (#10646 G-02) - bumped 107 -> 108:
 // `GET/POST /api/v1/admin/record-stop` (`handlers::record_stop_http`),
 // admin-gated HTTP record-stop (+ read-freeze + fleet); one new PATH.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 108;
+// 2026-12-06 (#10646 G-07 / #3806) - bumped 108 -> 109: `POST /api/v1/memories/detect-contradiction`
+// (`handlers::detect_contradiction_http::detect_contradiction_http`), calibrated contradiction check
+// + optional conservation; one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 109;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -519,7 +522,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // 2026-12-03 (#10410) - bumped 91 -> 92: `/api/v1/links/raise-attest`.
 // 2026-12-06 (#10646 G-13b) - bumped 92 -> 93: `/api/v1/admin/quarantine/{id}/release-subtree`.
 // 2026-12-06 (#10646 G-02) - bumped 93 -> 94: `/api/v1/admin/record-stop`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 94;
+// 2026-12-06 (#10646 G-07 / #3806) - bumped 94 -> 95: `/api/v1/memories/detect-contradiction`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 95;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -837,6 +841,7 @@ pub mod coordination_guard;
 pub mod cost;
 pub mod curator;
 pub mod daemon_runtime;
+pub mod decision;
 pub mod durability;
 /// Durability evidence carried by write receipts (#3555).
 pub mod write_receipt;
@@ -1401,6 +1406,10 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::CONTRADICTIONS,
             get(handlers::detect_contradictions),
+        )
+        .route(
+            handlers::routes::DETECT_CONTRADICTION,
+            post(handlers::detect_contradiction_http::detect_contradiction_http),
         )
         // v0.7.0 L6 — S51 autonomous-tier surface. `auto_tag` and
         // `expand_query` are the two REST mirrors of the corresponding

@@ -129,6 +129,7 @@ pub mod capture_turn;
 pub mod consolidate_federation;
 pub mod coordination;
 pub mod create;
+pub mod detect_contradiction_http;
 pub mod embed_offload;
 pub mod errors;
 pub(crate) mod fed_fanout;

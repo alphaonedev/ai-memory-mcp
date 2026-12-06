@@ -2474,6 +2474,10 @@
       "description": "LLM-check whether two memories",
       "inputSchema": {
         "properties": {
+          "conserve": {
+            "default": false,
+            "type": "boolean"
+          },
           "id_a": {
             "type": "string"
           },

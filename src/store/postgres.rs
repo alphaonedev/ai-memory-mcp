@@ -143,11 +143,11 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod pending_decision_sig_8542;
-// v1.0.0 #3124 R4 — the audited `reown` sweep. Own module for the same
-// qual_10 budget reason as `parity_3064` above.
+// v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 mod governance_corrupt_4285;
 mod reown_3124;
 pub use governance_corrupt_4285::list_corrupt_governance_standards_pg;
+pub mod contradiction_10646;
 mod swarm_rewind;
 // v1.0.0 #4329 / #4330 — the ascending-id (COLLATE "C") row-lock step for the
 // forget and run_gc evict sets. Own module for the qual_10 budget.
