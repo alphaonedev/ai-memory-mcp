@@ -212,6 +212,26 @@ pub fn canonical_write_clock(field: &'static str, text: &str) -> Result<String, 
     WriteClock::from_caller(field, text).map(WriteClock::canonical)
 }
 
+/// #10416 — canonical microsecond-floored UTC wall clock (`+00:00`, 0/3/6
+/// fractional digits), matching PostgreSQL `timestamptz` read-back so a
+/// server-minted SQLite write stamp round-trips byte-for-byte across backends
+/// (GA standard 4).
+#[must_use]
+pub fn canonical_now() -> String {
+    WriteClock::now().map_or_else(
+        |_| crate::storage::truncate_to_microseconds(Utc::now()).to_rfc3339(),
+        WriteClock::canonical,
+    )
+}
+
+/// #10416 — render an already-sampled `DateTime<Utc>` through the same
+/// microsecond-floored canonical write clock (`+00:00`, 0/3/6 fractional
+/// digits).
+#[must_use]
+pub fn canonical_instant(t: DateTime<Utc>) -> String {
+    crate::storage::truncate_to_microseconds(t).to_rfc3339()
+}
+
 /// The write clocks of a memory a funnel stores, in the canonical form:
 /// `updated_at`, and `last_accessed_at` and `confidence_decayed_at` when
 /// set. Two clocks are checked (refused when they do not parse, the same

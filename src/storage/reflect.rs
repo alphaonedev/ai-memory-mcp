@@ -13,7 +13,6 @@ use crate::identity::keypair::AgentKeypair;
 use crate::models::ConfidenceSource;
 use crate::models::field_names;
 use anyhow::Context;
-use chrono::Utc;
 use rusqlite::Connection;
 
 use crate::models::{GovernancePolicy, Memory, MemoryKind, Tier};
@@ -775,7 +774,7 @@ fn reflect_with_source_read(
     let now = if session_sealed {
         crate::identity::attest::now_attestable_rfc3339()
     } else {
-        Utc::now().to_rfc3339()
+        crate::models::write_clock::canonical_now()
     };
     let mut metadata = match input.metadata.clone() {
         serde_json::Value::Object(map) => map,
@@ -1115,7 +1114,7 @@ pub(crate) fn emit_reflection_depth_exceeded_audit(
     proposed_title: &str,
     peer_origin: Option<&str>,
 ) {
-    let created_at = Utc::now().to_rfc3339();
+    let created_at = crate::models::write_clock::canonical_now();
     let cbor = match canonical_cbor_reflection_depth_exceeded(
         agent_id,
         attempted,
@@ -1402,7 +1401,7 @@ pub(crate) fn emit_reflection_decorrelation_refused_audit(
     proposed_title: &str,
     source_ids: &[String],
 ) {
-    let created_at = Utc::now().to_rfc3339();
+    let created_at = crate::models::write_clock::canonical_now();
     let cbor = match canonical_cbor_reflection_decorrelation_refused(
         agent_id,
         namespace,
