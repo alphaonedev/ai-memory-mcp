@@ -6482,6 +6482,56 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10392 — Deterministic, paged full-row read of `archived_memory_links`
+    /// for cross-backend migration (`ai-memory migrate`).
+    ///
+    /// Returns rows ordered by
+    /// `(archived_at ASC, source_id ASC, target_id ASC, relation ASC)`. When
+    /// `namespace` is `Some(ns)`, only snapshots where at least one endpoint
+    /// belongs to `archived_memories` in `ns` are returned.
+    ///
+    /// Both `SqliteStore` and `PostgresStore` implement this method; neither
+    /// production adapter may leave the default `UnsupportedCapability`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Backend` on storage / decoding errors.
+    async fn export_archived_links_page(
+        &self,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryLinkRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "EXPORT_ARCHIVED_LINKS_PAGE".to_string(),
+        })
+    }
+
+    /// #10392 — Idempotent full-row write of `archived_memory_links` rows for
+    /// cross-backend migration.
+    ///
+    /// Inserts each snapshot verbatim into `archived_memory_links` using
+    /// primary-key conflict-ignore
+    /// (`ON CONFLICT (source_id, target_id, relation) DO NOTHING`) so re-runs
+    /// are idempotent: an existing triple is counted in `skipped` and is never
+    /// overwritten or duplicated. On `Ok`, `written + skipped == rows.len()`.
+    ///
+    /// Both `SqliteStore` and `PostgresStore` implement this method; neither
+    /// production adapter may leave the default `UnsupportedCapability`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput`, `IntegrityFailed`, or `Backend` on validation
+    /// or storage failure.
+    async fn import_archived_links(
+        &self,
+        _rows: &[crate::portability::read::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_ARCHIVED_LINKS".to_string(),
+        })
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_STATS".to_string(),
@@ -6517,12 +6567,13 @@ impl dyn MemoryStore + '_ {
     }
 }
 
-/// #9946 — Per-batch outcome returned by [`MemoryStore::import_archived`].
+/// #9946 / #10392 — Per-batch outcome returned by [`MemoryStore::import_archived`]
+/// and [`MemoryStore::import_archived_links`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ArchiveImportOutcome {
-    /// Rows newly inserted into `archived_memories`.
+    /// Rows newly inserted into the destination archive table.
     pub written: usize,
-    /// Rows skipped because an archived row with the same `id` already existed.
+    /// Rows skipped because a row with the same primary key already existed.
     pub skipped: usize,
 }
 

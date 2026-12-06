@@ -260,7 +260,7 @@ impl SqliteStore {
     /// [`StoreError::Stopped`] when the record plane is stopped so the
     /// SAL surface refuses with the typed error (503) rather than the
     /// `db::`-layer `Backend`-wrapped one.
-    fn gate_record_stop(&self) -> StoreResult<()> {
+    pub(super) fn gate_record_stop(&self) -> StoreResult<()> {
         // Key off `record_stop_key` (the connection's resolved path captured
         // at open), NOT `self.path` (the raw open path) — see the
         // `record_stop_key` field doc for why the two can diverge and why
@@ -5821,6 +5821,23 @@ impl MemoryStore for SqliteStore {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
         archive_migrate_9946::import_archived_sqlite(&conn, rows)
+    }
+
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryLinkRow>> {
+        let conn = self.state.lock().await;
+        archive_migrate_9946::export_archived_links_page_sqlite(&conn, namespace, limit, offset)
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[crate::portability::read::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        archive_migrate_9946::import_archived_links_sqlite(self, rows).await
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
