@@ -767,8 +767,7 @@ footer.site-foot a { color: var(--text-muted); }
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ At a Glance</span></a>
     <div class="right">
       <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--teal)">What's new</a>
-      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
+      <a href="whats-new-v10.html" style="color:var(--accent-ink);font-weight:600">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -928,7 +927,7 @@ footer.site-foot a { color: var(--text-muted); }
 <div class="stats-strip">
   <div class="container" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1.5rem;">
     <div class="stat-item"><span class="stat-num">104</span><span class="stat-label">MCP tools (--profile full)</span></div>
-    <div class="stat-item"><span class="stat-num">105</span><span class="stat-label">HTTP routes (92 unique paths)</span></div>
+    <div class="stat-item"><span class="stat-num">106</span><span class="stat-label">HTTP routes (92 unique paths)</span></div>
     <div class="stat-item"><span class="stat-num">90</span><span class="stat-label">CLI commands</span></div>
     <div class="stat-item"><span class="stat-num">5</span><span class="stat-label">Platforms (macOS·Linux·Windows·iOS·Android)</span></div>
     <div class="stat-item"><span class="stat-num">15+</span><span class="stat-label">LLM vendors (Ollama + cloud)</span></div>
@@ -1972,12 +1971,12 @@ footer.site-foot a { color: var(--text-muted); }
         </div>
       </a>
 
-      <a href="whats-new-v09.html" style="text-decoration:none">
-        <div class="card p1" style="height:100%;display:flex;flex-direction:column;border:2px solid rgba(28,82,69,0.4)">
-          <div class="card-eyebrow" style="color:var(--pillar-3)">▸ NEW · RELEASE SPOTLIGHT</div>
-          <div class="card-title">What's New in v0.9.0 — security hardening</div>
-          <p class="card-body">The release that closes the attestation gap. 49 fixes from a 5-lane adversarial code review (#1885&ndash;#1935). Headline: agent attestation is now REQUIRED by default on writes — an unsigned store returns 403 ATTESTATION_FAILED (#1751; opt out with <code>AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0</code>). <em>Superseded at v1.0.0 by #1985, which scoped that default to the HTTP direct-write surface only — MCP <code>memory_store</code> and CLI <code>store</code> stay permissive.</em> MCP + HTTP mandatory-hook enforcement is now actually wired (#1885 / #1924). Additive: skill memories (#1865), recall_observations shadow-feedback (#1706), memory-derivation lineage-DAG (#1859), opt-in vector-search slice (#1005). Schema v70 → v78, 101 MCP tools at full / 7 core, 9 link relations.</p>
-          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-3)">whats-new-v09.html →</div>
+      <a href="whats-new-v10.html" style="text-decoration:none">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column;border:2px solid rgba(176,125,16,0.45)">
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ FLAGSHIP · v1.0.0 GA RELEASE</div>
+          <div class="card-title">What's New in v1.0.0 GA</div>
+          <p class="card-body">Flagship General Availability release: Gate 1&prime; fail-closed defaults (zero-plaintext TLS, single caller-authority chokepoint, fail-closed <code>config.toml</code>, quarantine-at-the-door), schema <strong>v78 &rarr; v109</strong>, Enterprise Federation on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> (<strong>92/106</strong> route registrations / <strong>79/92</strong> unique paths PG-supported; 13 fail-closed 501), Google A2A 1.0, content-free UDS wake plane, <code>memory_swarm_rewind</code>, <strong>104</strong> full / <strong>7</strong> core MCP tools, <strong>98/100</strong> CLI subcommands, <strong>31</strong> <code>asi-hard</code> knobs, and <strong>25</strong> EF doctor checks.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">whats-new-v10.html →</div>
         </div>
       </a>
 
@@ -2181,7 +2180,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p2" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-2)">▸ RUST TYPE REFERENCE</div>
           <div class="card-title">Types</div>
-          <p class="card-body">Every public struct and enum from <code>src/models/</code>. 5 enums, 22 structs at v0.9.0. Field-level types, defaults, serde tags. The wire-format contract.</p>
+          <p class="card-body">Every public struct and enum from <code>src/models/</code> at v1.0.0 GA: 30-field <code>Memory</code>, 8-state <code>LifecycleState</code>, 9 <code>MemoryLinkRelation</code> variants, 5 <code>MemoryScope</code> values, and 22 <code>HookEvent</code> variants. Field-level types, defaults, serde tags.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">types.html →</div>
         </div>
       </a>

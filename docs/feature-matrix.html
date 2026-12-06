@@ -188,8 +188,7 @@ footer a{color:var(--text-muted)}
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Feature Matrix</span></a>
     <div class="right">
       <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--teal)">What's new</a>
-      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
+      <a href="whats-new-v10.html" style="color:var(--accent-ink);font-weight:600">What's new</a>
       <div class="menu">
         <button class="menu-btn active">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -271,8 +270,8 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">What's new</a>
-        <a href="whats-new-v09.html">What's new</a>
+        <a href="whats-new-v10.html">What's new</a>
+        <a href="whats-new-v10.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -654,7 +653,7 @@ footer a{color:var(--text-muted)}
     <h2>REST surface for services + federation peers.</h2>
     <p class="lede">Axum-served. mTLS-aware. CORS layer. Prometheus metrics at <code>/metrics</code>. Body limit 2 MiB. Trace spans on every request. The same operations as MCP, plus federation-private peer endpoints. <strong>106 production <code>.route(...)</code> registrations / 92 unique URL paths</strong> (the table below lists a representative subset; v0.8.0 added the coordination write surfaces <code>POST /api/v1/actions/{id}/transition</code> + <code>POST /api/v1/signals</code>; v0.9.0 #1859 G13-mem added <code>GET /api/v1/memories/{id}/lineage</code>).</p>
 
-    <p class="lede" style="border-left:3px solid var(--gold);padding-left:1rem"><strong>Backend scope — read before integrating.</strong> This table describes the <strong>SQLite</strong> surface. The two backends are <strong>not</strong> one identical API: <strong>PostgreSQL supports at least one registered method on 79 of the 92 unique production paths; 13 paths are wholly unsupported on PostgreSQL and fail closed with a uniform <code>501 NOT IMPLEMENTED</code></strong> on every HTTP method — never a silent read/write against the wrong database. The fully-501 set is the eight Agent Skills paths (<code>/api/v1/skill/*</code>), <code>/api/v1/share</code>, and four <code>memory_*</code> MCP-parity routes with no Postgres SAL trait method yet. The legacy <code>POST /api/v1/find_paths</code> alias is supported (it routes to the same handler as <code>/api/v1/kg/find_paths</code>). Path support does not imply all methods are supported. Core CRUD, recall, search, links, KG, archive, federation sync, coordination and governance writes are all pg-supported. The allowlist is <code>postgres_endpoint_supported()</code> in <code>src/handlers/postgres_gate.rs</code>, pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>. MCP stdio is structurally SQLite-only — Postgres deployments serve MCP clients through this HTTP daemon.</p>
+    <p class="lede" style="border-left:3px solid var(--gold);padding-left:1rem"><strong>Backend scope — read before integrating.</strong> This table describes the <strong>SQLite</strong> surface. The two backends are <strong>not</strong> one identical API: <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 supports all registered HTTP methods on 79 of the 92 unique production paths (92 of 106 route registrations; zero partial-method splits); exactly 13 paths (14 registrations) fail closed with HTTP <code>501 NOT IMPLEMENTED</code></strong> — never a silent read/write against a scratch database. The exact 13 fail-closed paths are: the eight Agent Skills paths (<code>/api/v1/skill/*</code>, 9 registrations), <code>POST /api/v1/share</code>, <code>POST /api/v1/memory/check-agent-action</code>, <code>POST /api/v1/memory/rules</code>, <code>POST /api/v1/memory/subscription/dlq</code>, and <code>POST /api/v1/memory/subscription/replay</code>. Core CRUD, recall, search, links, KG, archive, federation sync, A2A 1.0, quarantine, swarm rewind, coordination, and governance writes are all PostgreSQL-supported. The allowlist is <code>postgres_endpoint_supported()</code> in <code>src/handlers/postgres_gate.rs</code>, pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>. MCP stdio is structurally SQLite-only — PostgreSQL deployments serve agents through this HTTPS daemon.</p>
 
     <div style="overflow-x:auto;">
       <table class="http-table">
