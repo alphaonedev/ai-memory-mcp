@@ -84,12 +84,22 @@ pub struct ReleaseSubtreeRequest {
 pub struct QuarantineListQuery {
     /// Restrict the listing to one namespace.
     pub namespace: Option<String>,
+    /// #3945 — optional lifecycle state filter (`quarantined` or `contaminated`).
+    pub state: Option<String>,
     /// Maximum rows to return. Clamped to
     /// [`crate::cli::quarantine::DEFAULT_LIST_LIMIT`] when absent and bounded
     /// by [`MAX_LIST_LIMIT`] regardless of what the caller asks for — an
     /// unbounded operator read of a federation-storm backlog is its own
     /// availability hazard.
     pub limit: Option<i64>,
+}
+
+/// Optional query parameters for `POST /api/v1/admin/quarantine/{id}/release`.
+#[derive(Debug, Default, Deserialize)]
+pub struct QuarantineReleaseQuery {
+    /// #9150 — optional SHA-256 hex digest of the reviewed content; returns
+    /// `409 Conflict` if the stored content changed since operator review.
+    pub expected_content_hash: Option<String>,
 }
 
 /// Hard ceiling on one quarantine page. Mirrors the intent of the CLI
@@ -123,10 +133,15 @@ pub async fn list_quarantined(
     }
     let limit = clamp_limit(q.limit);
     let namespace = q.namespace.as_deref();
+    let state_filter = q.state.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        return match app.store.list_quarantined(namespace, limit).await {
+        return match app
+            .store
+            .list_quarantined_by_state(namespace, state_filter, limit)
+            .await
+        {
             Ok(rows) => Json(json!({
                 "count": rows.len(),
                 (crate::models::field_names::QUARANTINED): rows,
@@ -138,7 +153,7 @@ pub async fn list_quarantined(
     }
 
     let lock = app.db.lock().await;
-    match db::list_quarantined(&lock.0, namespace, limit) {
+    match db::list_quarantined_by_state(&lock.0, namespace, state_filter, limit) {
         // Same envelope as the postgres branch, `storage_backend` included: an
         // operator adjudicating a quarantine backlog must be able to tell WHICH
         // corpus answered without inferring it from the response's shape.
@@ -166,6 +181,7 @@ pub async fn release_quarantined(
     State(app): State<AppState>,
     headers: IdentityHeaders,
     Path(id): Path<String>,
+    Query(q): Query<QuarantineReleaseQuery>,
 ) -> impl IntoResponse {
     // The admin gate's RETURN VALUE is the audit actor: an id that passed the
     // admin allowlist, the #1570 authn requirement, and (under `enforce`) the
@@ -200,18 +216,40 @@ pub async fn release_quarantined(
         crate::governance::audit::ForensicPayload::new().ident("id", &id),
     );
 
+    let expected_hash = q
+        .expected_content_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        // `for_admin_checked` — the #1062 handler-side constructor — rather
-        // than a hand-built struct: it makes the dependency on the admin gate
-        // visible in the TYPE SIGNATURE instead of leaving a bare
-        // `bypass_visibility: true` for a reviewer to correlate with a
-        // `require_admin` call twenty lines up. The second argument is
-        // `is_admin`, threaded from the `require_admin` Ok arm above — NEVER a
-        // literal (#3943): remove the gate and this stops compiling. Quarantined
-        // rows are hidden from tenant visibility, so the release lane must
-        // bypass the scope filter to see the row at all.
         let ctx = crate::store::CallerContext::for_admin_checked(caller.clone(), is_admin);
+        if let Some(expected) = expected_hash {
+            match app
+                .store
+                .get_content_for_quarantine_release(&ctx, &id)
+                .await
+            {
+                Ok(Some(content))
+                    if !crate::federation::peer_reputation::content_hash_matches(
+                        &content, expected,
+                    ) =>
+                {
+                    return (
+                        axum::http::StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "quarantine release refused (#9150): stored content hash mismatch",
+                            "id": id,
+                            "released": false,
+                        })),
+                    )
+                        .into_response();
+                }
+                Ok(_) => {}
+                Err(e) => return super::store_err_to_response(e),
+            }
+        }
         return match app.store.operator_dequarantine(&ctx, &id).await {
             Ok(released) => Json(release_body(&id, released)).into_response(),
             Err(e) => super::store_err_to_response(e),
@@ -219,6 +257,28 @@ pub async fn release_quarantined(
     }
 
     let mut lock = app.db.lock().await;
+    if let Some(expected) = expected_hash {
+        match db::get_any(&lock.0, &id) {
+            Ok(Some(row))
+                if !crate::federation::peer_reputation::content_hash_matches(
+                    &row.content,
+                    expected,
+                ) =>
+            {
+                return (
+                    axum::http::StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "quarantine release refused (#9150): stored content hash mismatch",
+                        "id": id,
+                        "released": false,
+                    })),
+                )
+                    .into_response();
+            }
+            Ok(_) => {}
+            Err(e) => return crate::handlers::errors::handler_error_500(&e),
+        }
+    }
     match db::operator_dequarantine(&mut lock.0, &id, &caller) {
         Ok(released) => Json(release_body(&id, released)).into_response(),
         Err(e) => crate::handlers::errors::handler_error_500(&e),

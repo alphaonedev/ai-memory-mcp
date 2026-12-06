@@ -1740,6 +1740,25 @@ impl MemoryStore for SqliteStore {
         db::list_quarantined(&conn, namespace, limit).map_err(box_err)
     }
 
+    async fn list_quarantined_by_state(
+        &self,
+        namespace: Option<&str>,
+        state: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
+        let conn = self.state.lock().await;
+        db::list_quarantined_by_state(&conn, namespace, state, limit).map_err(box_err)
+    }
+
+    async fn get_content_for_quarantine_release(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<String>> {
+        let conn = self.state.lock().await;
+        Ok(db::get_any(&conn, id).map_err(box_err)?.map(|m| m.content))
+    }
+
     async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;

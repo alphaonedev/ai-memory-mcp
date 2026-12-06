@@ -23669,56 +23669,24 @@ impl MemoryStore for PostgresStore {
         namespace: Option<&str>,
         limit: i64,
     ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
-        let rows: Vec<(
-            String,
-            String,
-            String,
-            String,
-            String,
-            DateTime<Utc>,
-            DateTime<Utc>,
-        )> = match namespace {
-            Some(ns) => {
-                sqlx::query_as(
-                    "SELECT id, namespace, title, source, memory_kind, created_at, updated_at \
-                       FROM memories WHERE lifecycle_state = $1 AND namespace = $2 \
-                      ORDER BY updated_at DESC LIMIT $3",
-                )
-                .bind(crate::models::LifecycleState::Quarantined.as_str())
-                .bind(ns)
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await
-            }
-            None => {
-                sqlx::query_as(
-                    "SELECT id, namespace, title, source, memory_kind, created_at, updated_at \
-                       FROM memories WHERE lifecycle_state = $1 \
-                      ORDER BY updated_at DESC LIMIT $2",
-                )
-                .bind(crate::models::LifecycleState::Quarantined.as_str())
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await
-            }
-        }
-        .map_err(|e| to_store_err("list quarantined memories", e))?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(id, namespace, title, source, memory_kind, created_at, updated_at)| {
-                    crate::models::QuarantinedMemory {
-                        id,
-                        namespace,
-                        title,
-                        source,
-                        memory_kind,
-                        created_at: created_at.to_rfc3339(),
-                        updated_at: updated_at.to_rfc3339(),
-                    }
-                },
-            )
-            .collect())
+        self.list_quarantined_in_pg(namespace, None, limit).await
+    }
+
+    async fn list_quarantined_by_state(
+        &self,
+        namespace: Option<&str>,
+        state: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
+        self.list_quarantined_in_pg(namespace, state, limit).await
+    }
+
+    async fn get_content_for_quarantine_release(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<String>> {
+        self.get_content_for_quarantine_release_pg(id).await
     }
 
     /// v0.7.0.1 S75 — read `MAX(version)` from the live `schema_version`

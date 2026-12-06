@@ -4061,18 +4061,40 @@ pub fn list_quarantined(
     namespace: Option<&str>,
     limit: i64,
 ) -> Result<Vec<crate::models::QuarantinedMemory>> {
+    list_quarantined_by_state(conn, namespace, None, limit)
+}
+
+/// #3945 / #10646 G-14 — list held (`quarantined` and/or `contaminated`) rows
+/// with optional SQL-level `state` filter applied BEFORE `LIMIT`.
+pub fn list_quarantined_by_state(
+    conn: &Connection,
+    namespace: Option<&str>,
+    state: Option<&str>,
+    limit: i64,
+) -> Result<Vec<crate::models::QuarantinedMemory>> {
+    let normalized_state = state
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let quarantined = crate::models::LifecycleState::Quarantined.as_str();
+    let contaminated = crate::models::LifecycleState::Contaminated.as_str();
+    let (s1, s2): (&str, &str) = match normalized_state.as_deref() {
+        Some(s) if s == quarantined => (quarantined, quarantined),
+        Some(s) if s == contaminated => (contaminated, contaminated),
+        Some(_) => return Ok(Vec::new()),
+        None => (quarantined, contaminated),
+    };
     let sql = format!(
-        "SELECT id, namespace, title, source, memory_kind, created_at, updated_at \
-           FROM memories WHERE lifecycle_state = ?1{} \
-          ORDER BY updated_at DESC LIMIT ?2",
+        "SELECT id, namespace, title, source, memory_kind, created_at, updated_at, lifecycle_state \
+           FROM memories WHERE lifecycle_state IN (?1, ?2){} \
+          ORDER BY updated_at DESC LIMIT ?3",
         if namespace.is_some() {
-            " AND namespace = ?3"
+            " AND namespace = ?4"
         } else {
             ""
         }
     );
     let mut stmt = conn.prepare(&sql)?;
-    let quarantined = crate::models::LifecycleState::Quarantined.as_str();
     let map = |row: &rusqlite::Row<'_>| -> rusqlite::Result<crate::models::QuarantinedMemory> {
         Ok(crate::models::QuarantinedMemory {
             id: row.get(0)?,
@@ -4082,14 +4104,15 @@ pub fn list_quarantined(
             memory_kind: row.get(4)?,
             created_at: row.get(5)?,
             updated_at: row.get(6)?,
+            lifecycle_state: row.get(7)?,
         })
     };
     let rows = match namespace {
         Some(ns) => stmt
-            .query_map(params![quarantined, limit, ns], map)?
+            .query_map(params![s1, s2, limit, ns], map)?
             .collect::<rusqlite::Result<Vec<_>>>(),
         None => stmt
-            .query_map(params![quarantined, limit], map)?
+            .query_map(params![s1, s2, limit], map)?
             .collect::<rusqlite::Result<Vec<_>>>(),
     };
     Ok(rows?)
@@ -23386,6 +23409,9 @@ pub fn queue_pending_action(
 /// (identical `requested_by`) still converges.
 pub fn upsert_pending_action(conn: &Connection, pa: &PendingAction) -> Result<()> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
+    if !pa.payload.is_object() {
+        anyhow::bail!("pending_action payload must be a JSON object (#4445)");
+    }
     // #4416 — the wire never carries the server-only execution marker.
     let mut payload = pa.payload.clone();
     strip_reserved_payload_keys(&mut payload);
