@@ -73,6 +73,25 @@ fn maybe_run_publish_snapshot(command: &daemon_runtime::Command) {
     }
 }
 
+/// v1.0.0 #3705 — install the webhook dispatcher's configured extra root CA
+/// certificate (`[subscriptions] ca_cert`) before any runtime worker spawns.
+fn install_subscription_ca_cert(app_config: &config::AppConfig) -> Result<()> {
+    if let Some(path) = app_config
+        .subscriptions
+        .as_ref()
+        .and_then(|s| s.ca_cert.as_deref())
+    {
+        let pem = std::fs::read(path).map_err(|e| {
+            anyhow::anyhow!(
+                "[subscriptions] ca_cert {}: cannot read: {e} (#3705)",
+                path.display()
+            )
+        })?;
+        ai_memory::subscriptions::install_dispatch_root_certificate(&pem)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // #10421 / #3516 — identify this process as the shipped CLI binary before
     // any config or witness resolution runs so the `test-support` feature
@@ -370,19 +389,7 @@ fn main() -> Result<()> {
     // v1.0.0 #3705 — the webhook dispatcher's extra root certificate
     // (`[subscriptions] ca_cert`): a configured file that cannot be read or
     // parsed refuses boot — an unreachable receiver is loud, never silent.
-    if let Some(path) = app_config
-        .subscriptions
-        .as_ref()
-        .and_then(|s| s.ca_cert.as_deref())
-    {
-        let pem = std::fs::read(path).map_err(|e| {
-            anyhow::anyhow!(
-                "[subscriptions] ca_cert {}: cannot read: {e} (#3705)",
-                path.display()
-            )
-        })?;
-        ai_memory::subscriptions::install_dispatch_root_certificate(&pem)?;
-    }
+    install_subscription_ca_cert(&app_config)?;
 
     // v0.7.0 K9 — load `[[permissions.rules]]` into the process-wide
     // registry consulted by `Permissions::evaluate`. Empty by default
@@ -833,6 +840,7 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
                 | daemon_runtime::Command::Keys(_)
                 | daemon_runtime::Command::Tls(_)
                 | daemon_runtime::Command::Stats
+                | daemon_runtime::Command::Cost(_)
                 | daemon_runtime::Command::Namespaces
                 | daemon_runtime::Command::Get(_)
                 | daemon_runtime::Command::List(_)

@@ -74,6 +74,9 @@ pub mod tool_names {
     /// v0.8.0 Pillar 1 (#1709) — verify a checkpoint's attested resolution.
     pub const MEMORY_CHECKPOINT_VERIFY: &str = "memory_checkpoint_verify";
     pub const MEMORY_CONSOLIDATE: &str = "memory_consolidate";
+    /// v1.0.0 #3323 (G-12) — live per-namespace / per-lineage token & LLM
+    /// spend cost rollups (read-only).
+    pub const MEMORY_COST: &str = "memory_cost";
     pub const MEMORY_DELETE: &str = "memory_delete";
     pub const MEMORY_DEPENDENTS_OF_INVALIDATED: &str = "memory_dependents_of_invalidated";
     pub const MEMORY_DEREF: &str = "memory_deref";
@@ -207,6 +210,7 @@ pub mod tool_names {
         MEMORY_CHECKPOINT_RESOLVE,
         MEMORY_CHECKPOINT_VERIFY,
         MEMORY_CONSOLIDATE,
+        MEMORY_COST,
         MEMORY_DELETE,
         MEMORY_DEPENDENTS_OF_INVALIDATED,
         MEMORY_DEREF,
@@ -475,6 +479,7 @@ pub mod tool_names {
             assert_eq!(MEMORY_SUBSCRIPTION_DLQ_LIST, "memory_subscription_dlq_list");
             assert_eq!(MEMORY_SUBSCRIPTION_REPLAY, "memory_subscription_replay");
             assert_eq!(MEMORY_SWARM_REWIND, "memory_swarm_rewind");
+            assert_eq!(MEMORY_COST, "memory_cost");
             assert_eq!(MEMORY_UNSUBSCRIBE, "memory_unsubscribe");
             assert_eq!(MEMORY_UPDATE, "memory_update");
             assert_eq!(MEMORY_VERIFY, "memory_verify");
@@ -745,6 +750,8 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
         RegisteredTool::of::<crate::mcp::dependents_of_invalidated::DependentsOfInvalidatedTool>(),
         // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind.
         RegisteredTool::of::<crate::mcp::swarm_rewind::SwarmRewindTool>(),
+        // v1.0.0 #3323 (G-12) — read-only live cost observability.
+        RegisteredTool::of::<crate::mcp::cost::CostTool>(),
         RegisteredTool::of::<crate::mcp::consolidate::ConsolidateTool>(),
         RegisteredTool::of::<crate::mcp::ingest_multistep::IngestMultistepTool>(),
         RegisteredTool::of::<crate::mcp::atomise::AtomiseTool>(),
@@ -1867,6 +1874,8 @@ mod d1_6_987_tests {
         ("memory_update", &["agent_id"]),
         // #8487 - optional sender idempotency key on memory_notify.
         ("memory_notify", &["idempotency_key"]),
+        // #10646 (G-07 / #3806) — optional conservation flag on memory_detect_contradiction.
+        ("memory_detect_contradiction", &["conserve"]),
     ];
 
     /// Whole TOOLS added to `tool_definitions()` since the immutable pre-D1.6
@@ -1885,6 +1894,9 @@ mod d1_6_987_tests {
         // one-command cascade rewind (#3266 MVG). The first whole tool added
         // since the pre-D1.6 baseline was frozen.
         "memory_swarm_rewind",
+        // #3323 (2026-12-06, G-12) — memory_cost: read-only per-namespace /
+        // per-lineage token & optional LLM spend cost rollups.
+        "memory_cost",
     ];
 
     /// Per-tool `inputSchema.properties` REMOVALS allowed against the

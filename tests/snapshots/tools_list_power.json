@@ -742,6 +742,41 @@
       "name": "memory_swarm_rewind"
     },
     {
+      "description": "Inspect live per-namespace or per-lineage",
+      "inputSchema": {
+        "properties": {
+          "all_namespaces": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "lineage_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_depth": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "memory_cost"
+    },
+    {
       "description": "Consolidate multiple memories",
       "inputSchema": {
         "properties": {

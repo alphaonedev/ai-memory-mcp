@@ -331,6 +331,7 @@ fn classification_only() -> BTreeSet<&'static str> {
         "memory_dependents_of_invalidated",
         "memory_persona",
         "memory_deref",
+        "memory_cost",
     ]
     .into_iter()
     .collect()

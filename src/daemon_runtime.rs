@@ -881,6 +881,9 @@ pub enum Command {
     /// v0.7.0 ARCH-3 / FX-C3 (batch2) — `ai-memory quota-status`. CLI
     /// parity for `memory_quota_status`.
     QuotaStatus(crate::cli::commands::quota_status::QuotaStatusArgs),
+    /// v1.0.0 #3323 (G-12) — `ai-memory cost`. Live per-namespace and
+    /// per-lineage token/cost rollups + optional LLM spend attribution.
+    Cost(crate::cli::commands::cost::CostArgs),
     /// #2676 / Gate 3 — report cargo features compiled into this binary.
     ///
     /// Prints `version:` + `features:` (comma-separated, sorted). Use
@@ -3191,6 +3194,14 @@ pub async fn run(
             let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::quota_status::cmd_quota_status(&db_path, &a, &mut out)
+        }
+        Command::Cost(a) => {
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            let mut so = stdout;
+            let mut se = stderr;
+            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
+            cli::commands::cost::cmd_cost(&db_path, &a, j, &mut out).await
         }
     };
 
