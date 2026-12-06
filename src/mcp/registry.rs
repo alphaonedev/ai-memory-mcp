@@ -1847,7 +1847,7 @@ mod d1_6_987_tests {
         ("memory_delete", &["agent_id"]),
         ("memory_deref", &["agent_id"]),
         ("memory_get", &["agent_id"]),
-        ("memory_kg_invalidate", &["agent_id"]),
+        ("memory_kg_invalidate", &["agent_id", "cascade"]),
         ("memory_kg_query", &["as_agent"]),
         ("memory_link", &["agent_id"]),
         ("memory_namespace_clear_standard", &["agent_id"]),

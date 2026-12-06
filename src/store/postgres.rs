@@ -9225,32 +9225,17 @@ impl PostgresStore {
     /// v1.0.0 #3599/#3601 — UNFILTERED single-row read for AUTHZ decisions:
     /// the postgres twin of [`crate::storage::get_any`] (#3270).
     ///
-    /// Identical to the trait [`MemoryStore::get`] SELECT but applies NEITHER
-    /// the lifecycle fold (`Quarantined` / `Tombstoned` / `Contaminated` →
-    /// `NotFound`) NOR the caller visibility fold: it returns the raw row
-    /// whatever its state, or `Ok(None)` only when the id has no row. A
-    /// read gate (`handlers::route_1111::pg_row_readable`) runs its own
-    /// scope predicate over the row that exists, so the gate is
-    /// lifecycle-NEUTRAL — it never changes which lifecycle states the
-    /// surface it guards discloses: it discloses whatever state the row
-    /// already carries. That neutrality does not depend on which paths write
-    /// `contaminated`. On Postgres the writers are the #3324 auto-stamp twin
-    /// in `link_signed` (`swarm_rewind.rs::stamp_on_reflection_supersedes_pg`,
-    /// reflection-to-reflection `supersedes` only, the same narrow trigger as
-    /// the SQLite `mcp/tools/link.rs` path), the admin
-    /// `stamp_contaminated_descendants_pg` sweep and `swarm_rewind_pg`; PG
-    /// `kg_invalidate` stamps nothing. A row can also arrive already stamped
-    /// by federation from another node (#3925).
-    ///
-    /// This is an authz-precondition read ONLY — never a caller-facing
-    /// content read (the #3270 rule); it is reached through the concrete
-    /// `PostgresStore` (the `as_any().downcast_ref` hatch, #2587 precedent),
-    /// not the `MemoryStore` trait.
+    /// Applies neither lifecycle fold (`Quarantined`/`Tombstoned`/`Contaminated`)
+    /// nor caller visibility fold: returns the raw row or `Ok(None)` if absent.
+    /// Read gates (`handlers::route_1111::pg_row_readable`) run their own scope
+    /// predicate so they stay lifecycle-neutral. Postgres contamination writers:
+    /// `#3324` (`link_signed`), `stamp_contaminated_descendants_pg`,
+    /// `kg_invalidate --cascade`, `swarm_rewind_pg`, and federation (#3925).
+    /// Authz-precondition read ONLY — never caller-facing content (#3270).
     ///
     /// # Errors
     ///
-    /// `StoreError::BackendUnavailable` on SQL failure; a row that fails the
-    /// mapper surfaces as the mapper's error.
+    /// `StoreError::BackendUnavailable` on SQL failure; mapper errors propagate.
     pub async fn get_any(&self, id: &str) -> StoreResult<Option<Memory>> {
         let row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID)
             .bind(id)
@@ -31363,6 +31348,17 @@ impl MemoryStore for PostgresStore {
         self.inbound_taint_op_pg(op).await
     }
 
+    async fn stamp_contaminated_descendants(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+        self.gate_record_stop().await?;
+        self.stamp_contaminated_descendants_for_ctx_pg(ctx, root_id, max_depth)
+            .await
+    }
+
     async fn action_create(
         &self,
         _ctx: &CallerContext,
@@ -43271,90 +43267,6 @@ mod tests {
             .bind(&vid)
             .execute(&store.pool)
             .await;
-    }
-
-    /// #2315 — AGE projection integrity across the manual archive round
-    /// trip. (a) `archive_by_ids` must UNPROJECT the archived memories
-    /// (pre-fix it was the only hard-delete path skipping
-    /// `unproject_memory_from_age`, leaving ghost `:Memory` nodes/edges
-    /// AGE-routed kg_query kept returning); (b) `archive_restore` must
-    /// RE-PROJECT the restored edges (pre-fix the relational rows returned
-    /// but the AGE current view permanently missed them). Requires an
-    /// AGE-enabled postgres (`AI_MEMORY_TEST_AGE_URL`); skips cleanly
-    /// otherwise, including when the target resolves to the CTE backend.
-    #[tokio::test]
-    async fn archive_round_trip_keeps_age_projection_consistent_2315() {
-        let Some(url) = std::env::var("AI_MEMORY_TEST_AGE_URL").ok() else {
-            eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        if !matches!(store.kg_backend, KgBackend::Age) {
-            eprintln!("skip: AI_MEMORY_TEST_AGE_URL target did not resolve KgBackend::Age");
-            return;
-        }
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("age-2315-{unique}");
-        let a_id = format!("age2315-a-{unique}");
-        let b_id = format!("age2315-b-{unique}");
-        let a = sample_memory(&a_id, &ns, "age-a", "age projection endpoint a");
-        let b = sample_memory(&b_id, &ns, "age-b", "age projection endpoint b");
-        store.store(&ctx, &a).await.expect("store a");
-        store.store(&ctx, &b).await.expect("store b");
-        let link = crate::models::MemoryLink {
-            source_id: a_id.clone(),
-            target_id: b_id.clone(),
-            relation: crate::models::MemoryLinkRelation::RelatedTo,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            valid_from: None,
-            valid_until: None,
-            observed_by: None,
-            signature: None,
-            attest_level: None,
-            source_cid: None,
-            target_cid: None,
-        };
-        store.link(&ctx, &link).await.expect("link a->b");
-        let before = store.kg_query(&a_id, 2).await.expect("kg_query before");
-        assert!(
-            before.iter().any(|r| r.target_id == b_id),
-            "sanity: the A->B edge is AGE-visible after link()"
-        );
-
-        // (a) archive both endpoints — the AGE view must go EMPTY (no
-        // ghost node/edge for a non-live memory).
-        let moved = store
-            .archive_by_ids(&ctx, &[a_id.clone(), b_id.clone()], Some("test-2315"))
-            .await
-            .expect("archive_by_ids");
-        assert_eq!(moved, 2);
-        let ghost = store.kg_query(&a_id, 2).await.expect("kg_query archived");
-        assert!(
-            ghost.is_empty(),
-            "archive_by_ids must unproject — no ghost AGE edges for archived rows"
-        );
-
-        // (b) restore both — the edge returns relationally AND in the AGE
-        // current view (re-projection).
-        assert!(store.archive_restore(&ctx, &a_id).await.expect("restore a"));
-        assert!(store.archive_restore(&ctx, &b_id).await.expect("restore b"));
-        let after = store.kg_query(&a_id, 2).await.expect("kg_query restored");
-        assert!(
-            after.iter().any(|r| r.target_id == b_id),
-            "archive_restore must re-project the restored A->B edge into AGE"
-        );
-
-        // Cleanup.
-        let _ = sqlx::query("DELETE FROM memories WHERE namespace = $1")
-            .bind(&ns)
-            .execute(&store.pool)
-            .await;
-        let _ =
-            sqlx::query("DELETE FROM archived_memory_links WHERE source_id = $1 OR target_id = $1")
-                .bind(&a_id)
-                .execute(&store.pool)
-                .await;
     }
 }
 

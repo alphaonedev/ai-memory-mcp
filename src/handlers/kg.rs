@@ -937,6 +937,10 @@ pub struct KgInvalidateBody {
     pub target_id: String,
     pub relation: String,
     pub valid_until: Option<String>,
+    /// G-09b (#10646) — when `true`, atomically stamp downstream memories
+    /// derived from the invalidated edge's endpoints as `Contaminated`.
+    #[serde(default)]
+    pub cascade: bool,
 }
 
 /// `POST /api/v1/kg/invalidate` — REST mirror of `memory_kg_invalidate`.
@@ -1161,18 +1165,53 @@ pub async fn kg_invalidate(
             )
             .await
         {
-            Ok(res) if res.found => (
-                StatusCode::OK,
-                Json(json!({
+            Ok(res) if res.found => {
+                let mut payload = json!({
                     "found": true,
                     "source_id": body.source_id,
                     "target_id": body.target_id,
                     "relation": body.relation,
                     (field_names::VALID_UNTIL): res.valid_until,
                     (field_names::PREVIOUS_VALID_UNTIL): res.previous_valid_until,
-                })),
-            )
-                .into_response(),
+                });
+                if body.cascade {
+                    let cascade_ctx = if caller == sentinels::DAEMON_PRINCIPAL {
+                        crate::store::CallerContext::for_admin(caller.clone())
+                    } else {
+                        crate::store::CallerContext::for_agent(caller.clone())
+                    };
+                    let mut stamped = match app
+                        .store
+                        .stamp_contaminated_descendants(
+                            &cascade_ctx,
+                            &body.source_id,
+                            crate::storage::LINEAGE_MAX_DEPTH,
+                        )
+                        .await
+                    {
+                        Ok(r) => r.stamped,
+                        Err(e) => return store_err_to_response(e),
+                    };
+                    if body.target_id != body.source_id {
+                        match app
+                            .store
+                            .stamp_contaminated_descendants(
+                                &cascade_ctx,
+                                &body.target_id,
+                                crate::storage::LINEAGE_MAX_DEPTH,
+                            )
+                            .await
+                        {
+                            Ok(r) => stamped += r.stamped,
+                            Err(e) => return store_err_to_response(e),
+                        }
+                    }
+                    payload["cascade"] = json!(true);
+                    payload[crate::storage::contamination_marker::CONTAMINATED_STAMPED_FIELD] =
+                        json!(stamped);
+                }
+                (StatusCode::OK, Json(payload)).into_response()
+            }
             Ok(_) => (
                 StatusCode::NOT_FOUND,
                 Json(json!({
@@ -1197,18 +1236,54 @@ pub async fn kg_invalidate(
         // #3203 — see the postgres arm above.
         Some(caller.as_str()),
     ) {
-        Ok(Some(res)) => (
-            StatusCode::OK,
-            Json(json!({
+        Ok(Some(res)) => {
+            let mut payload = json!({
                 "found": true,
                 "source_id": body.source_id,
                 "target_id": body.target_id,
                 "relation": body.relation,
                 (field_names::VALID_UNTIL): res.valid_until,
                 (field_names::PREVIOUS_VALID_UNTIL): res.previous_valid_until,
-            })),
-        )
-            .into_response(),
+            });
+            if body.cascade {
+                let authority = if caller == sentinels::DAEMON_PRINCIPAL {
+                    crate::storage::StampAuthority::Admin
+                } else {
+                    crate::storage::StampAuthority::Caller(&caller)
+                };
+                let mut stamped = match crate::storage::stamp_contaminated_descendants_as(
+                    &lock.0,
+                    &body.source_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                ) {
+                    Ok(r) => r.stamped,
+                    Err(e) => return crate::handlers::errors::handler_error_500(&e),
+                };
+                if body.target_id != body.source_id {
+                    let target_admitted = authority == crate::storage::StampAuthority::Admin
+                        || db::get(&lock.0, &body.target_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|t| authority.admits(&t.metadata, &t.id, site));
+                    if target_admitted {
+                        match crate::storage::stamp_contaminated_descendants_as(
+                            &lock.0,
+                            &body.target_id,
+                            crate::db::LINEAGE_MAX_DEPTH,
+                            authority,
+                        ) {
+                            Ok(r) => stamped += r.stamped,
+                            Err(e) => return crate::handlers::errors::handler_error_500(&e),
+                        }
+                    }
+                }
+                payload["cascade"] = json!(true);
+                payload[crate::storage::contamination_marker::CONTAMINATED_STAMPED_FIELD] =
+                    json!(stamped);
+            }
+            (StatusCode::OK, Json(payload)).into_response()
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({

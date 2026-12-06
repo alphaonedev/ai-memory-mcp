@@ -47,6 +47,10 @@ pub struct KgInvalidateArgs {
     #[arg(long = "agent-id", value_name = "AGENT_ID")]
     pub agent_id: Option<String>,
 
+    /// Propagate `Contaminated` lifecycle taint to dependent memories (G-09b).
+    #[arg(long)]
+    pub cascade: bool,
+
     /// Emit the raw JSON envelope.
     #[arg(long)]
     pub json: bool,
@@ -78,6 +82,9 @@ pub fn cmd_kg_invalidate(
     if let Some(a) = &args.agent_id {
         params["agent_id"] = json!(a);
     }
+    if args.cascade {
+        params["cascade"] = json!(true);
+    }
 
     let envelope = crate::mcp::handle_kg_invalidate(&conn, db_path, &params)
         .map_err(|e| anyhow::anyhow!("kg-invalidate: {e}"))?;
@@ -96,7 +103,18 @@ pub fn cmd_kg_invalidate(
             .get(field_names::VALID_UNTIL)
             .and_then(Value::as_str)
             .unwrap_or("?");
-        writeln!(out.stdout, "kg-invalidate: invalidated  valid_until={vu}")?;
+        if args.cascade {
+            let stamped = envelope
+                .get(crate::storage::contamination_marker::CONTAMINATED_STAMPED_FIELD)
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            writeln!(
+                out.stdout,
+                "kg-invalidate: invalidated  valid_until={vu}  contaminated_stamped={stamped}"
+            )?;
+        } else {
+            writeln!(out.stdout, "kg-invalidate: invalidated  valid_until={vu}")?;
+        }
     } else {
         writeln!(out.stdout, "kg-invalidate: not found")?;
     }
@@ -120,6 +138,7 @@ mod tests {
             relation: "related_to".into(),
             valid_until: None,
             agent_id: None,
+            cascade: false,
             json: true,
         };
         {
@@ -141,6 +160,7 @@ mod tests {
             relation: "related_to".into(),
             valid_until: None,
             agent_id: None,
+            cascade: false,
             json: true,
         };
         let mut out = env.output();
@@ -170,6 +190,7 @@ mod tests {
             relation: "related_to".into(),
             valid_until: Some("2026-06-01T00:00:00+00:00".into()),
             agent_id: Some("ai:invalidator".into()),
+            cascade: false,
             json: false,
         };
         {
@@ -193,6 +214,7 @@ mod tests {
             relation: "related_to".into(),
             valid_until: None,
             agent_id: None,
+            cascade: false,
             json: false,
         };
         {
