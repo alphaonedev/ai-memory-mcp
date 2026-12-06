@@ -99,13 +99,14 @@ pub(crate) fn rewind_root_not_found(root_id: &str) -> String {
     format!("swarm_rewind: root memory {root_id} not found")
 }
 
-/// Boids item 3 / #10646 (G-09a) — shared SQLite twin of
+/// Boids item 3 / #10646 (G-09a + G-09b) — shared SQLite twin of
 /// `PostgresStore::stamp_on_reflection_supersedes_pg` (`#3324`, f1-review F1).
 ///
-/// Fires only for a `supersedes` edge whose source AND target both have
-/// `memory_kind == Reflection`, stamping downstream descendants of `target_id`
-/// up to [`super::LINEAGE_MAX_DEPTH`] under `authority`. A non-admin caller
-/// that does not own the superseded target stamps nothing and logs
+/// Honors [`AutoContaminatePolicy::from_env`] (`AI_MEMORY_AUTO_CONTAMINATE_LINKS`,
+/// defaulting to `reflections`: `reflection --supersedes--> reflection`),
+/// stamping downstream descendants of `target_id` up to
+/// [`super::LINEAGE_MAX_DEPTH`] under `authority`. A non-admin caller that
+/// does not own the target stamps nothing and logs
 /// [`warn_skipped_unauthorized`]. Best-effort after the link has committed:
 /// probe or stamp errors log a WARN and return `0` without rolling back the
 /// committed edge.
@@ -116,7 +117,13 @@ pub(crate) fn stamp_on_reflection_supersedes_sqlite(
     relation: &str,
     authority: StampAuthority<'_>,
 ) -> usize {
-    if relation != crate::models::MemoryLinkRelation::Supersedes.as_str() {
+    let policy = AutoContaminatePolicy::from_env();
+    let supersedes = crate::models::MemoryLinkRelation::Supersedes.as_str();
+    let contradicts = crate::models::MemoryLinkRelation::Contradicts.as_str();
+    if policy == AutoContaminatePolicy::Off
+        || (relation != supersedes && relation != contradicts)
+        || (relation == contradicts && policy != AutoContaminatePolicy::All)
+    {
         return 0;
     }
     let is_reflection = |m: Option<&crate::models::Memory>| {
@@ -134,7 +141,11 @@ pub(crate) fn stamp_on_reflection_supersedes_sqlite(
             return 0;
         }
     };
-    if !(is_reflection(src.as_ref()) && is_reflection(tgt.as_ref())) {
+    if !policy.should_stamp(
+        relation,
+        is_reflection(src.as_ref()),
+        is_reflection(tgt.as_ref()),
+    ) {
         return 0;
     }
     let max_depth = super::LINEAGE_MAX_DEPTH;
@@ -158,5 +169,149 @@ pub(crate) fn stamp_on_reflection_supersedes_sqlite(
             );
             0
         }
+    }
+}
+
+/// JSON response field naming the count of descendants stamped `Contaminated`.
+pub(crate) const CONTAMINATED_STAMPED_FIELD: &str = "contaminated_stamped";
+
+/// Environment variable selecting the `#3324` (`G-09b`) automatic link-creation
+/// contamination policy across both SQLite and PostgreSQL.
+///
+/// Supported values (case-insensitive):
+/// - `reflections` (default when unset or empty): fire only on
+///   `reflection --supersedes--> reflection` (historical `#3324` scope).
+/// - `supersedes`: fire on ANY `supersedes` edge regardless of `MemoryKind`
+///   (`Observation`, `Decision`, `Pattern`, `Procedure`, `Fact`, `Entity`,
+///   `Reflection`, `Claim`, etc.).
+/// - `all` (or `supersedes,contradicts`): fire on ANY `supersedes` edge AND
+///   any `contradicts` edge.
+/// - `off` (or `none`): disable automatic link-creation contamination
+///   (explicit `kg_invalidate --cascade` and `swarm_rewind` still operate).
+pub const ENV_AUTO_CONTAMINATE_LINKS: &str = "AI_MEMORY_AUTO_CONTAMINATE_LINKS";
+
+/// Configurable `#3324` (`G-09b`) auto-contamination policy on link creation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoContaminatePolicy {
+    /// Disabled on link creation.
+    Off,
+    /// Historical default: `reflection --supersedes--> reflection` only.
+    Reflections,
+    /// Any `supersedes` edge regardless of `MemoryKind`.
+    Supersedes,
+    /// Any `supersedes` edge or `contradicts` edge regardless of `MemoryKind`.
+    All,
+}
+
+impl AutoContaminatePolicy {
+    /// Parse a policy string (case-insensitive). Returns `None` for unknown values.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "reflections" => Some(Self::Reflections),
+            s if s == crate::models::MemoryLinkRelation::Supersedes.as_str() => {
+                Some(Self::Supersedes)
+            }
+            "all" | "supersedes,contradicts" | "contradicts,supersedes" => Some(Self::All),
+            "off" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Resolve the active policy from [`ENV_AUTO_CONTAMINATE_LINKS`].
+    ///
+    /// Unknown values fall back safely to [`Self::Reflections`] with a warning
+    /// so a typo never silently disables `#3324` containment.
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var(ENV_AUTO_CONTAMINATE_LINKS) {
+            Ok(raw) => Self::parse(&raw).unwrap_or_else(|| {
+                tracing::warn!(
+                    target: crate::notification::invalidation::TRACE_TARGET,
+                    value = %raw,
+                    "unrecognized AI_MEMORY_AUTO_CONTAMINATE_LINKS value; falling back to `reflections`"
+                );
+                Self::Reflections
+            }),
+            Err(_) => Self::Reflections,
+        }
+    }
+
+    /// Return `true` when creating a link with `relation` between `source` and
+    /// `target` should trigger `#3324` downstream `Contaminated` stamping of
+    /// `target`'s lineage.
+    #[must_use]
+    pub fn should_stamp(
+        self,
+        relation: &str,
+        source_is_reflection: bool,
+        target_is_reflection: bool,
+    ) -> bool {
+        let supersedes = crate::models::MemoryLinkRelation::Supersedes.as_str();
+        let contradicts = crate::models::MemoryLinkRelation::Contradicts.as_str();
+        match self {
+            Self::Off => false,
+            Self::Reflections => {
+                relation == supersedes && source_is_reflection && target_is_reflection
+            }
+            Self::Supersedes => relation == supersedes,
+            Self::All => relation == supersedes || relation == contradicts,
+        }
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::AutoContaminatePolicy;
+
+    #[test]
+    fn parse_recognizes_all_canonical_values_and_rejects_unknown() {
+        assert_eq!(
+            AutoContaminatePolicy::parse(""),
+            Some(AutoContaminatePolicy::Reflections)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("reflections"),
+            Some(AutoContaminatePolicy::Reflections)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("  SUPERSEDES "),
+            Some(AutoContaminatePolicy::Supersedes)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("all"),
+            Some(AutoContaminatePolicy::All)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("supersedes,contradicts"),
+            Some(AutoContaminatePolicy::All)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("contradicts,supersedes"),
+            Some(AutoContaminatePolicy::All)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("off"),
+            Some(AutoContaminatePolicy::Off)
+        );
+        assert_eq!(
+            AutoContaminatePolicy::parse("none"),
+            Some(AutoContaminatePolicy::Off)
+        );
+        assert_eq!(AutoContaminatePolicy::parse("bogus"), None);
+    }
+
+    #[test]
+    fn should_stamp_truth_table() {
+        assert!(!AutoContaminatePolicy::Off.should_stamp("supersedes", true, true));
+        assert!(AutoContaminatePolicy::Reflections.should_stamp("supersedes", true, true));
+        assert!(!AutoContaminatePolicy::Reflections.should_stamp("supersedes", false, false));
+        assert!(!AutoContaminatePolicy::Reflections.should_stamp("contradicts", true, true));
+        assert!(AutoContaminatePolicy::Supersedes.should_stamp("supersedes", false, false));
+        assert!(!AutoContaminatePolicy::Supersedes.should_stamp("contradicts", false, false));
+        assert!(!AutoContaminatePolicy::Supersedes.should_stamp("related_to", true, true));
+        assert!(AutoContaminatePolicy::All.should_stamp("supersedes", false, false));
+        assert!(AutoContaminatePolicy::All.should_stamp("contradicts", false, false));
+        assert!(!AutoContaminatePolicy::All.should_stamp("derived_from", true, true));
     }
 }

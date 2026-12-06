@@ -431,22 +431,19 @@ pub(super) fn handle_link(
     // `tests/notification.rs` and the module's `#[cfg(test)]`.
     let mut invalidation_notified: Vec<String> = Vec::new();
     let mut contaminated_stamped: usize = 0;
-    if relation == SUPERSEDES {
+    if relation == SUPERSEDES || relation == crate::models::MemoryLinkRelation::Contradicts.as_str()
+    {
+        let src_mem = db::get(conn, source_id).ok().flatten();
+        let tgt_mem = db::get(conn, target_id).ok().flatten();
         let source_is_reflection = matches!(
-            db::get(conn, source_id)
-                .ok()
-                .flatten()
-                .map(|m| m.memory_kind),
+            src_mem.as_ref().map(|m| m.memory_kind),
             Some(crate::models::MemoryKind::Reflection)
         );
         let target_is_reflection = matches!(
-            db::get(conn, target_id)
-                .ok()
-                .flatten()
-                .map(|m| m.memory_kind),
+            tgt_mem.as_ref().map(|m| m.memory_kind),
             Some(crate::models::MemoryKind::Reflection)
         );
-        if source_is_reflection && target_is_reflection {
+        if relation == SUPERSEDES && source_is_reflection && target_is_reflection {
             let signing_agent_id = params["agent_id"]
                 .as_str()
                 .unwrap_or(event_agent_id.as_deref().unwrap_or("system"))
@@ -467,42 +464,51 @@ pub(super) fn handle_link(
                     );
                 }
             }
+        }
 
-            // v1.0.0 #3324 (#3266 MVG) — AUTO-PROPAGATE the `contaminated`
-            // lifecycle taint downstream of the now-invalidated root
-            // (`target_id`). Bounded, cycle-safe, idempotent, atomic, and
-            // reversible (see `db::stamp_contaminated_descendants`). This is
-            // the WRITE promotion of the read-only transitive-suspect walk: a
-            // suspect source structurally hides every record derived from it
-            // the moment it is superseded, instead of leaving a query the
-            // curator must remember to run. Best-effort like the notification
-            // walker above — the `supersedes` edge has already committed, and
-            // the stamp is internally atomic, so a failure here logs and does
-            // NOT roll the edge back (the taint self-heals on the next
-            // invalidation of the same root, being idempotent).
-            // Item 3 f1-review F1: the stamp runs under the CALLER's
-            // authority — trust-all (no `AI_MEMORY_AGENT_ID`) is the single
-            // operator, else only the caller's own descendants (the #1929
-            // target gate above already required it to own the target).
+        // v1.0.0 #3324 (#3266 MVG) + G-09b (#10646) — AUTO-PROPAGATE the
+        // `contaminated` lifecycle taint downstream of `target_id` according
+        // to `AI_MEMORY_AUTO_CONTAMINATE_LINKS` (default: reflection-to-
+        // reflection `supersedes`; configurable to `supersedes`, `all`, or
+        // `off`). Runs under the CALLER's authority (f1-review F1): trust-all
+        // (no `AI_MEMORY_AGENT_ID`) is Admin, else only descendants the caller
+        // owns (and only when the caller also owns `target_id`).
+        if crate::storage::contamination_marker::AutoContaminatePolicy::from_env().should_stamp(
+            relation,
+            source_is_reflection,
+            target_is_reflection,
+        ) {
             let stamp_caller = crate::identity::resolve_read_visibility_caller();
             let authority = stamp_caller.as_deref().map_or(
                 crate::storage::StampAuthority::Admin,
                 crate::storage::StampAuthority::Caller,
             );
-            match crate::storage::stamp_contaminated_descendants_as(
-                conn,
-                target_id,
-                crate::db::LINEAGE_MAX_DEPTH,
-                authority,
-            ) {
-                Ok(report) => contaminated_stamped = report.stamped,
-                Err(e) => {
-                    tracing::warn!(
-                        target: crate::notification::invalidation::TRACE_TARGET,
-                        invalidated_id = target_id,
-                        invalidating_id = source_id,
-                        "contaminated auto-stamp failed: {e}"
-                    );
+            let target_admitted = authority == crate::storage::StampAuthority::Admin
+                || tgt_mem.as_ref().is_some_and(|t| {
+                    authority.admits(
+                        &t.metadata,
+                        &t.id,
+                        crate::identity::owner_stamp::MutationSite::sqlite(
+                            crate::identity::owner_stamp::funnel::LINK,
+                        ),
+                    )
+                });
+            if target_admitted {
+                match crate::storage::stamp_contaminated_descendants_as(
+                    conn,
+                    target_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                ) {
+                    Ok(report) => contaminated_stamped = report.stamped,
+                    Err(e) => {
+                        tracing::warn!(
+                            target: crate::notification::invalidation::TRACE_TARGET,
+                            invalidated_id = target_id,
+                            invalidating_id = source_id,
+                            "contaminated auto-stamp failed: {e}"
+                        );
+                    }
                 }
             }
         }
