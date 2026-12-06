@@ -12,17 +12,15 @@
 //! - Postgres `dispatch` connect-error propagation when `--mint-legacy-cutoff` is true
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use ai_memory::cli::CliOutput;
 use ai_memory::cli::verify_signed_events::{
     VerifySignedEventsChainArgs, dispatch, postgres_walk_refusal, run,
 };
 use ai_memory::config::AppConfig;
-use ai_memory::governance::daemon_signer;
 use ai_memory::models::AttestLevel;
 use ai_memory::signed_events::{SignedEvent, append_signed_event, payload_hash};
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 
 #[path = "common/home_sandbox.rs"]
 mod home_sandbox;
@@ -31,19 +29,6 @@ const TEST_DAEMON_SEED: [u8; 32] = [0x5a; 32];
 
 fn daemon_signing_key() -> SigningKey {
     SigningKey::from_bytes(&TEST_DAEMON_SEED)
-}
-
-/// Initialize the isolated forensic sink and daemon signing key once per test binary.
-fn forensic_sink_dir() -> (&'static Path, VerifyingKey) {
-    static SINK: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let dir = SINK.get_or_init(|| {
-        let d = home_sandbox::per_test_dir("cov-vse-sink-");
-        ai_memory::governance::audit::init(d.path(), Some(daemon_signing_key()))
-            .expect("init isolated forensic sink");
-        d
-    });
-    let vk = daemon_signer::verifying_key().expect("daemon verifying key installed");
-    (dir.path(), vk)
 }
 
 fn open_temp_db(prefix: &str) -> (tempfile::TempDir, PathBuf) {
@@ -77,7 +62,9 @@ fn truncate_forensic_logs(sink_dir: &Path) {
 
 #[test]
 fn run_mint_legacy_cutoff_covers_minted_repaired_and_refused() {
-    let (sink_dir, _vk) = forensic_sink_dir();
+    let sink_dir = home_sandbox::per_test_dir("cov-vse-sink-");
+    ai_memory::governance::audit::init(sink_dir.path(), Some(daemon_signing_key()))
+        .expect("init isolated forensic sink");
     let (_dir, path) = open_temp_db("cov-vse-mint-");
 
     // 1. Empty chain -> refusal (exit 1, message on stderr).
@@ -132,7 +119,7 @@ fn run_mint_legacy_cutoff_covers_minted_repaired_and_refused() {
 
     // 4. Truncate the forensic sink so the off-table anchor is absent while the
     //    certified cutoff row remains committed -> AnchorRepaired(seq) (exit 0).
-    truncate_forensic_logs(sink_dir);
+    truncate_forensic_logs(sink_dir.path());
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
     let mut out = CliOutput::from_std(&mut out_buf, &mut err_buf);
@@ -147,7 +134,7 @@ fn run_mint_legacy_cutoff_covers_minted_repaired_and_refused() {
 
 #[test]
 fn run_text_and_json_report_agent_signed_rows_and_signature_defects() {
-    let (_sink_dir, vk) = forensic_sink_dir();
+    let vk = daemon_signing_key().verifying_key();
     let (_dir, path) = open_temp_db("cov-vse-agent-");
 
     {

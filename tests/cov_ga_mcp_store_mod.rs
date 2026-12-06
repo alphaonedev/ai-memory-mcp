@@ -9,7 +9,6 @@
 //! Pure in-process `:memory:` SQLite with zero process-environment mutations.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use ai_memory::config::ResolvedTtl;
 use ai_memory::identity::attest::{content_sha256, now_attestable_rfc3339};
@@ -20,9 +19,6 @@ use ai_memory::mcp::tools::handle_store_for_tests;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use base64::Engine as _;
 use serde_json::{Value, json};
-
-/// Serialize `AgentIdOverride` (thread/process-wide caller override) across tests.
-static CALLER_LOCK: Mutex<()> = Mutex::new(());
 
 fn open_mem_db() -> rusqlite::Connection {
     ai_memory::db::open(Path::new(":memory:")).expect("open in-memory sqlite db")
@@ -116,9 +112,6 @@ fn seed_collective_memory(
 
 #[test]
 fn exact_dup_merge_refuses_non_owner_on_collective_row() {
-    let _guard = CALLER_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let conn = open_mem_db();
     let ns = "cov-mcp-store-nonowner";
     let title = "Shared Ownership Title";
@@ -148,9 +141,6 @@ fn exact_dup_merge_refuses_non_owner_on_collective_row() {
 
 #[test]
 fn exact_dup_merge_caller_signed_without_session_signer_refuses_reseal() {
-    let _guard = CALLER_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let conn = open_mem_db();
     let agent = "ai:caller-signed-owner";
     let kp = provision_signed_agent(&conn, agent);
@@ -172,9 +162,6 @@ fn exact_dup_merge_caller_signed_without_session_signer_refuses_reseal() {
 
 #[test]
 fn in_write_txn_racing_signed_merge_refuses_non_owner_occupant() {
-    let _guard = CALLER_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let conn = open_mem_db();
     let agent = "ai:racing-intruder";
     let kp = provision_signed_agent(&conn, agent);
@@ -215,9 +202,6 @@ fn in_write_txn_racing_signed_merge_refuses_non_owner_occupant() {
 
 #[test]
 fn in_write_txn_racing_signed_merge_rolls_back_on_reseal_refusal() {
-    let _guard = CALLER_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let conn = open_mem_db();
     let agent = "ai:racing-owner";
     let kp = provision_signed_agent(&conn, agent);
@@ -258,9 +242,6 @@ fn in_write_txn_racing_signed_merge_rolls_back_on_reseal_refusal() {
 
 #[test]
 fn synthesis_withholds_non_owned_candidates_on_new_store() {
-    let _guard = CALLER_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let conn = open_mem_db();
     let ns = "cov-mcp-store-synth-filter";
     seed_collective_memory(
