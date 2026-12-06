@@ -1,94 +1,54 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! v1.0.0 [#2402] — `ai-memory quarantine list | release <id>`: the OPERATOR
-//! surface for the quarantine route-OUT.
-//!
-//! # The gap this closes
-//!
-//! [#1948] shipped quarantine as a federation containment posture: an inbound
-//! memory whose author cannot be attributed is written with
-//! `lifecycle_state = 'quarantined'`, which
-//! [`crate::models::lifecycle_visible_clause`] hides from EVERY lane — `get`,
-//! `list`, `recall`, and onward federation relay. The route OUT was documented
-//! as "dequarantine-on-attest, OR operator dequarantine", and the SAL
-//! `dequarantine` primitive was implemented on both backends — with ZERO
-//! operator callers. No CLI verb, no HTTP route, no MCP tool.
-//!
-//! Under the `asi-hard` security profile,
-//! `AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED` is PINNED on, so the containment
-//! cannot be turned off; and dequarantine-on-attest only fires if the author's
-//! key is enrolled AND the author re-sends the same memory. Enrol the key
-//! out-of-band with no re-receive — the realistic operator sequence — and the
-//! row is black-holed permanently, invisible to the very operator who is meant
-//! to adjudicate it. That is not containment, it is unmanaged data
-//! unavailability, and it is the North-Star "manageable at scale" clause
-//! failing closed in the wrong direction.
-//!
-//! # The two verbs
+//! v1.0.0 [#2402] + Epic #10646 (`G-13b`, `G-13c`) —
+//! `ai-memory quarantine list | release <id> | release --subtree <root_id>`:
+//! the OPERATOR surface for the quarantine & contamination route-OUT.
 //!
 //! * `quarantine list` — what is being held. Identifying metadata only, never
-//!   `content` (see [`crate::models::QuarantinedMemory`] for why).
-//! * `quarantine release <id>` — the sanctioned, AUDITED route out. Routes
-//!   through [`crate::store::MemoryStore::operator_dequarantine`], which
-//!   clears the row and appends a `memory.dequarantined` signed-chain row in
-//!   ONE transaction on BOTH backends, so a release always leaves a signed
-//!   trace naming who released what. Boids item 3 R2.5 (#3266): a
-//!   `contaminated` row is decontaminated by the same verb (signed
-//!   `swarm.decontaminate`).
-//!
-//! There is deliberately no `re-quarantine` verb. A release makes a row
-//! VISIBLE again; it destroys nothing and loses nothing, so the reverse is a
-//! containment preference rather than a data-integrity need, and the ordinary
-//! lanes (`forget`, `delete`, the #1948 route-IN on a fresh unattributed
-//! receive) already cover what an operator would reach for. Adding a hide-verb
-//! to this surface would also hand an operator a way to make arbitrary rows
-//! invisible, which is a materially larger blast radius than the one this
-//! module exists to close.
-//!
-//! # Why this is admin-gated by construction
-//!
-//! Both verbs run against the LOCAL database (or a `--store-url` the operator
-//! supplies), i.e. they require filesystem/credential access to the substrate
-//! itself — the same gate every other operator verb (`gc`, `backup`,
-//! `schema-init`, `undo-edit`) rests on. The HTTP twin, which is reachable
-//! over the network, carries the explicit admin authorization check instead.
-//!
-//! **Stated precisely, so the guarantee is not overread:** the release is
-//! ATTRIBUTED, not operator-key-ATTESTED. The `memory.dequarantined` row is
-//! signed with the DAEMON key (`SignedEvent::with_daemon_signature`) and its
-//! `agent_id` is the resolved CLI principal — so the chain proves THIS daemon
-//! performed the release and records who it believed the actor was, not that
-//! the actor held the operator keypair. `ai-memory rules` mutation verbs do
-//! demand the operator key; matching that here would be a strictly stronger
-//! posture and is a reasonable v1.x hardening, but it is a NEW gate the #2402
-//! contract did not ask for, and adding it silently would make the verb
-//! unusable on nodes that have no operator key — turning the black-hole this
-//! module removes back on for exactly the fleets that need it most.
+//!   `content` (see [`crate::models::QuarantinedMemory`]).
+//! * `quarantine release <id>` — release one quarantined or contaminated row,
+//!   appending `memory.dequarantined` or `swarm.decontaminate` in ONE
+//!   transaction on BOTH SQLite and PostgreSQL 19.0.
+//! * `quarantine release --subtree <root_id>` — atomically decontaminate a
+//!   contaminated subtree rooted at `<root_id>` (walking `contaminated_from`
+//!   and `derives_from` lineage up to `--max-depth`), restoring each row's
+//!   `prior_lifecycle_state`, stripping `metadata.contamination`, and
+//!   appending ONE signed `swarm.decontaminate` audit event binding all
+//!   released ids in the SAME transaction (`--dry-run` previews with zero
+//!   writes).
+//! * `--operator-key <path>` (`G-13c`) — optional Ed25519 operator private
+//!   signing key (mode `0600`, 32-byte seed) to attest `swarm.decontaminate`
+//!   with key-fingerprint attribution and strict verification (falls back
+//!   cleanly to the daemon key when omitted).
 //!
 //! [#2402]: https://github.com/alphaonedev/ai-memory-mcp/issues/2402
 //! [#1948]: https://github.com/alphaonedev/ai-memory-mcp/issues/1948
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use serde_json::json;
 
 use crate::cli::CliOutput;
+use crate::storage::decontaminate::{
+    OperatorDecontaminateKey, SubtreeDecontaminateReport, clamp_subtree_depth,
+};
 
 /// Default page size for `quarantine list`. A quarantine backlog under a
 /// federation storm can be large, and an unbounded operator read is its own
 /// availability hazard; the operator raises it with `--limit` when needed.
 pub const DEFAULT_LIST_LIMIT: i64 = 100;
 
-/// `ai-memory quarantine` — operator inspection + release of quarantined rows.
+/// `ai-memory quarantine` — operator inspection + release of quarantined and
+/// contaminated rows.
 #[derive(Args)]
 pub struct QuarantineArgs {
     /// Operate against a `postgres://…` SAL store instead of the local
     /// sqlite `--db` path, so an enterprise-tier deployment has the same
     /// verb. Requires a binary built with `--features sal`.
-    #[arg(long, value_name = "URL")]
+    #[arg(long, global = true, value_name = "URL")]
     pub store_url: Option<String>,
     #[command(subcommand)]
     pub action: QuarantineAction,
@@ -106,13 +66,32 @@ pub enum QuarantineAction {
         #[arg(long, default_value_t = DEFAULT_LIST_LIMIT)]
         limit: i64,
     },
-    /// Release one quarantined memory back to `open`, restoring it to every
-    /// read lane. Appends a `memory.dequarantined` signed audit row.
-    /// Idempotent: releasing a row that is not quarantined changes nothing
-    /// and writes no audit row.
+    /// Release one quarantined/contaminated memory, OR atomically decontaminate
+    /// a contaminated subtree (`--subtree <root_id>`). Appends a signed audit
+    /// row in the same transaction. Idempotent on already-open rows.
     Release {
-        /// Memory id to release.
-        id: String,
+        /// Single memory id to release (mutually exclusive with `--subtree`).
+        #[arg(
+            value_name = "ID",
+            required_unless_present = "subtree",
+            conflicts_with = "subtree"
+        )]
+        id: Option<String>,
+        /// Atomically decontaminate a contaminated subtree rooted at `<ROOT_ID>`
+        /// (walks `contaminated_from` and `derives_from` lineage in one transaction).
+        #[arg(long, value_name = "ROOT_ID", conflicts_with = "id")]
+        subtree: Option<String>,
+        /// Maximum lineage depth to traverse for `--subtree` (clamped to server ceiling).
+        #[arg(long = "max-depth", value_name = "N", requires = "subtree")]
+        max_depth: Option<usize>,
+        /// Preview `--subtree` decontamination with zero writes and no audit row.
+        #[arg(long = "dry-run", requires = "subtree")]
+        dry_run: bool,
+        /// Optional path to an Ed25519 operator private signing key (mode 0600,
+        /// 32-byte seed) to attest the `swarm.decontaminate` audit event instead
+        /// of the daemon key (#10646 G-13c).
+        #[arg(long = "operator-key", value_name = "PATH")]
+        operator_key: Option<PathBuf>,
     },
 }
 
@@ -124,15 +103,13 @@ fn list_payload(rows: &[crate::models::QuarantinedMemory]) -> serde_json::Value 
     })
 }
 
-/// Render a release outcome as the CLI result payload.
-///
-/// `released = false` is the HONEST answer for "not found" and for "not
-/// quarantined" alike: the verb's guard is `lifecycle_state = 'quarantined'`,
-/// so a released row cannot be re-released and a tombstoned row cannot be
-/// revived, and the operator is told which of those happened by the note
-/// rather than by an ambiguous success.
-fn release_payload(id: &str, released: bool) -> serde_json::Value {
-    json!({
+/// Render a single-row release outcome as the CLI result payload.
+fn release_payload(
+    id: &str,
+    released: bool,
+    operator_key: Option<&OperatorDecontaminateKey>,
+) -> serde_json::Value {
+    let mut payload = json!({
         "id": id,
         "released": released,
         "note": if released {
@@ -140,15 +117,52 @@ fn release_payload(id: &str, released: bool) -> serde_json::Value {
         } else {
             "no change: that id is not currently quarantined (already released, never quarantined, or unknown id)"
         },
-    })
+    });
+    if let (Some(key), Some(obj)) = (operator_key, payload.as_object_mut()) {
+        obj.insert(
+            crate::storage::decontaminate::SIGNER_KEY_ID_KEY.to_string(),
+            json!(key.signer_key_id()),
+        );
+    }
+    payload
+}
+
+/// Render an atomic subtree decontamination report as the CLI result payload.
+fn subtree_release_payload(report: &SubtreeDecontaminateReport) -> Result<serde_json::Value> {
+    let mut val = serde_json::to_value(report)?;
+    if let Some(obj) = val.as_object_mut() {
+        let note = if report.dry_run {
+            format!(
+                "dry-run preview: would decontaminate {} row(s) rooted at {} (zero writes)",
+                report.released_count, report.root_id
+            )
+        } else if report.released_count > 0 {
+            format!(
+                "decontaminated {} row(s) rooted at {}; one swarm.decontaminate signed audit row was appended",
+                report.released_count, report.root_id
+            )
+        } else {
+            "no change: no contaminated rows found in subtree (already open, unknown id, or system-only)"
+                .to_string()
+        };
+        obj.insert("note".to_string(), json!(note));
+    }
+    Ok(val)
+}
+
+/// Load the optional `--operator-key` fail-closed before touching any store.
+fn load_optional_operator_key(path: Option<&Path>) -> Result<Option<OperatorDecontaminateKey>> {
+    path.map(OperatorDecontaminateKey::load_from_path)
+        .transpose()
+        .context("quarantine: load --operator-key")
 }
 
 /// Run the verb against the LOCAL sqlite database.
 ///
 /// # Errors
 ///
-/// Bubbles a database open / query failure, or a write failure from the
-/// audited release path.
+/// Bubbles a database open / query failure, operator-key load failure, or a
+/// write failure from the audited release path.
 pub fn run(
     db_path: &Path,
     args: &QuarantineArgs,
@@ -156,31 +170,61 @@ pub fn run(
     json_out: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
-    // The audit actor is the RESOLVED principal (`--agent-id` /
-    // AI_MEMORY_AGENT_ID / the NHI-hardened synthesised default), never a
-    // free-text string: a release audit row that cannot be attributed is not
-    // an audit row.
     let agent_id = crate::identity::resolve_agent_id(cli_agent_id, None)
         .context("quarantine: resolve caller agent id")?;
     let agent_id = agent_id.as_str();
-    // Open through the migrating funnel so a fresh database carries the v64
-    // `lifecycle_state` column — same discipline as `cli::rules::run`.
-    let mut conn = crate::db::open(db_path)
-        .with_context(|| format!("quarantine: open db at {}", db_path.display()))?;
     match &args.action {
         QuarantineAction::List { namespace, limit } => {
+            let conn = crate::db::open(db_path)
+                .with_context(|| format!("quarantine: open db at {}", db_path.display()))?;
             let rows = crate::db::list_quarantined(&conn, namespace.as_deref(), *limit)
                 .context("quarantine: list quarantined memories")?;
             crate::cli::rules::emit_ok(json_out, out, "quarantine.list", &list_payload(&rows))
         }
-        QuarantineAction::Release { id } => {
-            let released = crate::db::operator_dequarantine(&mut conn, id, agent_id)
-                .context("quarantine: release quarantined memory")?;
+        QuarantineAction::Release {
+            id,
+            subtree,
+            max_depth,
+            dry_run,
+            operator_key,
+        } => {
+            let loaded_key = load_optional_operator_key(operator_key.as_deref())?;
+            let mut conn = crate::db::open(db_path)
+                .with_context(|| format!("quarantine: open db at {}", db_path.display()))?;
+            if let Some(root_id) = subtree.as_deref() {
+                let depth = clamp_subtree_depth(*max_depth);
+                let report = crate::db::decontaminate::decontaminate_subtree_sqlite(
+                    &mut conn,
+                    root_id,
+                    depth,
+                    agent_id,
+                    *dry_run,
+                    loaded_key.as_ref(),
+                )
+                .context("quarantine: decontaminate subtree")?;
+                let payload = subtree_release_payload(&report)?;
+                return crate::cli::rules::emit_ok(
+                    json_out,
+                    out,
+                    "quarantine.release_subtree",
+                    &payload,
+                );
+            }
+            let target_id = id
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("quarantine release: id or --subtree required"))?;
+            let released = crate::db::decontaminate::operator_dequarantine_with_key_sqlite(
+                &mut conn,
+                target_id,
+                agent_id,
+                loaded_key.as_ref(),
+            )
+            .context("quarantine: release quarantined memory")?;
             crate::cli::rules::emit_ok(
                 json_out,
                 out,
                 "quarantine.release",
-                &release_payload(id, released),
+                &release_payload(target_id, released, loaded_key.as_ref()),
             )
         }
     }
@@ -193,7 +237,7 @@ pub fn run(
 ///
 /// # Errors
 ///
-/// Bubbles the adapter error.
+/// Bubbles operator-key load errors or the adapter error.
 #[cfg(feature = "sal")]
 pub async fn run_store(
     store: &dyn crate::store::MemoryStore,
@@ -212,25 +256,41 @@ pub async fn run_store(
                 .context("quarantine: list quarantined memories")?;
             crate::cli::rules::emit_ok(json_out, out, "quarantine.list", &list_payload(&rows))
         }
-        QuarantineAction::Release { id } => {
-            // The operator lane is an ADMIN lane: quarantined rows are hidden
-            // from tenant visibility, so the release context bypasses the
-            // scope filter. `for_admin` (not `for_admin_checked`) because the
-            // admin posture here is STRUCTURAL — reaching this verb already
-            // required filesystem/credential access to the substrate — rather
-            // than request-gated, which is the same split the constructor's
-            // own doc draws for the background paths. The recorded actor is
-            // the resolved CLI principal, never a value read off a request.
+        QuarantineAction::Release {
+            id,
+            subtree,
+            max_depth,
+            dry_run,
+            operator_key,
+        } => {
+            let loaded_key = load_optional_operator_key(operator_key.as_deref())?;
             let ctx = crate::store::CallerContext::for_admin(agent_id.clone());
+            if let Some(root_id) = subtree.as_deref() {
+                let depth = clamp_subtree_depth(*max_depth);
+                let report = store
+                    .decontaminate_subtree(&ctx, root_id, depth, *dry_run, loaded_key.as_ref())
+                    .await
+                    .context("quarantine: decontaminate subtree")?;
+                let payload = subtree_release_payload(&report)?;
+                return crate::cli::rules::emit_ok(
+                    json_out,
+                    out,
+                    "quarantine.release_subtree",
+                    &payload,
+                );
+            }
+            let target_id = id
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("quarantine release: id or --subtree required"))?;
             let released = store
-                .operator_dequarantine(&ctx, id)
+                .operator_dequarantine_with_key(&ctx, target_id, loaded_key.as_ref())
                 .await
                 .context("quarantine: release quarantined memory")?;
             crate::cli::rules::emit_ok(
                 json_out,
                 out,
                 "quarantine.release",
-                &release_payload(id, released),
+                &release_payload(target_id, released, loaded_key.as_ref()),
             )
         }
     }
@@ -242,13 +302,13 @@ mod tests {
 
     #[test]
     fn release_payload_distinguishes_a_real_release_from_a_no_op() {
-        let released = release_payload("m1", true);
+        let released = release_payload("m1", true, None);
         assert_eq!(released["released"], json!(true));
         assert!(
             released["note"].as_str().unwrap().contains("audit"),
             "a real release must tell the operator an audit row was written"
         );
-        let noop = release_payload("m1", false);
+        let noop = release_payload("m1", false, None);
         assert_eq!(noop["released"], json!(false));
         assert!(
             noop["note"]
@@ -257,6 +317,41 @@ mod tests {
                 .contains("not currently quarantined"),
             "a no-op must not read as a success"
         );
+    }
+
+    #[test]
+    fn subtree_release_payload_distinguishes_dry_run_release_and_noop() {
+        let dry = SubtreeDecontaminateReport {
+            root_id: "r1".into(),
+            dry_run: true,
+            released_count: 2,
+            ..SubtreeDecontaminateReport::default()
+        };
+        let dry_v = subtree_release_payload(&dry).expect("dry json");
+        assert!(dry_v["note"].as_str().unwrap().contains("dry-run preview"));
+
+        let real = SubtreeDecontaminateReport {
+            root_id: "r1".into(),
+            dry_run: false,
+            released_count: 2,
+            ..SubtreeDecontaminateReport::default()
+        };
+        let real_v = subtree_release_payload(&real).expect("real json");
+        assert!(
+            real_v["note"]
+                .as_str()
+                .unwrap()
+                .contains("swarm.decontaminate")
+        );
+
+        let noop = SubtreeDecontaminateReport {
+            root_id: "r1".into(),
+            dry_run: false,
+            released_count: 0,
+            ..SubtreeDecontaminateReport::default()
+        };
+        let noop_v = subtree_release_payload(&noop).expect("noop json");
+        assert!(noop_v["note"].as_str().unwrap().contains("no change"));
     }
 
     #[test]

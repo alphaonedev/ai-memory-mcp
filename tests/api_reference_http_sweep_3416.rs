@@ -56,12 +56,14 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // `POST /api/v1/memory_swarm_rewind`, documented in the same commit.
     // 2026-10-31 (#8444) — 103/89 -> 105/91: `GET /.well-known/agent-card.json`
     // and `POST /api/v1/a2a`, documented in the same commit.
+    // 2026-12-06 (#10646 G-13b) — 106/92 -> 107/93:
+    // `POST /api/v1/admin/quarantine/{id}/release-subtree`, documented in lockstep.
     assert_eq!(
-        routes, 106,
+        routes, 107,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 92,
+        paths, 93,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(

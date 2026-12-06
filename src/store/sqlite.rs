@@ -1689,6 +1689,46 @@ impl MemoryStore for SqliteStore {
         db::operator_dequarantine(&mut conn, id, &ctx.agent_id).map_err(box_err)
     }
 
+    async fn operator_dequarantine_with_key(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let mut conn = self.state.lock().await;
+        db::decontaminate::operator_dequarantine_with_key_sqlite(
+            &mut conn,
+            id,
+            &ctx.agent_id,
+            operator_key,
+        )
+        .map_err(box_err)
+    }
+
+    async fn decontaminate_subtree(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        dry_run: bool,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let mut conn = self.state.lock().await;
+        db::decontaminate::decontaminate_subtree_sqlite(
+            &mut conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            dry_run,
+            operator_key,
+        )
+        .map_err(box_err)
+    }
+
     /// v1.0.0 #2402 — operator quarantine listing (delegates to the raw
     /// [`crate::storage::list_quarantined`] primitive).
     async fn list_quarantined(
@@ -3516,6 +3556,33 @@ impl MemoryStore for SqliteStore {
             &ctx.agent_id,
             target_kind,
             freeze_routine_ids,
+            dry_run,
+        )
+        .map_err(box_err)
+    }
+
+    async fn swarm_rewind_with_auto_freeze(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        auto_freeze_routines: bool,
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::storage::swarm_rewind_with_auto_freeze(
+            &conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            target_kind,
+            freeze_routine_ids,
+            auto_freeze_routines,
             dry_run,
         )
         .map_err(box_err)

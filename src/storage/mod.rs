@@ -903,7 +903,7 @@ use governance_read::{
 pub(crate) mod contamination_marker;
 pub mod escalation_deferral;
 pub(crate) use contamination_marker::StampAuthority;
-pub(crate) mod decontaminate;
+pub mod decontaminate;
 mod lifecycle_write;
 // #4023 — the in-transaction peer-scope re-check on the sqlite federation merge
 // (`merge_inbound_authorized` + its typed refusal + the shared refusal
@@ -4124,75 +4124,7 @@ pub fn list_quarantined(
 /// failure to append the audit row ROLLS BACK the release — the release is
 /// not worth having without its trace.
 pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) -> Result<bool> {
-    // #1955 R45 — record-stop fence. This is a WRITE funnel (it moves
-    // `lifecycle_state` and appends to `signed_events`), and the CLI-local and
-    // HTTP-sqlite lanes reach it WITHOUT passing through `SqliteStore`, so the
-    // adapter's `gate_record_stop` does not cover them. Gating here — the same
-    // place every other sqlite write funnel gates — is what makes the fence
-    // hold on every reachable path rather than only the SAL one.
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    // BEGIN IMMEDIATE, not the rusqlite DEFERRED default. This transaction
-    // pairs a write with a signed-chain append, and the chain append READS the
-    // previous head before inserting; that read-then-INSERT pair must be
-    // serialized at the SQLite layer or two writers on sibling connections can
-    // both read a stale head (`signed_events.rs` SEC-3 — the deferred-audit
-    // drainer opens its own connection on the same file). Taking the WAL write
-    // lock at BEGIN also makes the ordering of the statements inside this
-    // function non-load-bearing, so a later edit cannot silently reintroduce
-    // the race by moving a read above the UPDATE.
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    // Boids item 3 R2.5 (#3266) — the path is chosen by the state observed
-    // under the write lock, never by the caller (`decontaminate`).
-    match decontaminate::observe_and_release_sqlite(&tx, id, agent_id)? {
-        decontaminate::Observed::Quarantined => {}
-        decontaminate::Observed::Decontaminated(target, anchor) => {
-            crate::signed_events::commit_and_emit(tx, anchor)?;
-            decontaminate::warn_released(id, agent_id, target);
-            return Ok(true);
-        }
-        decontaminate::Observed::NotContained => return Ok(false),
-    }
-    let changed = tx.execute(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
-         WHERE id = ?3 AND lifecycle_state = ?4",
-        params![
-            crate::models::LifecycleState::Open.as_str(),
-            Utc::now().to_rfc3339(),
-            id,
-            crate::models::LifecycleState::Quarantined.as_str(),
-        ],
-    )?;
-    if changed == 0 {
-        return Ok(false);
-    }
-    let action_kind = crate::signed_events::event_types::MEMORY_DEQUARANTINED;
-    let ph =
-        crate::signed_events::payload_hash(format!("{action_kind}|{id}|{agent_id}").as_bytes());
-    // v73 (#1822, G5a) — bind the TRIGGERING CAUSE (caller identity + the
-    // release action + the memory id) into the signed chain; the inputs are
-    // secret-screened inside `compute_cause_hash`.
-    let cause = crate::signed_events::compute_cause_hash(agent_id, action_kind, id, id);
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
-        ph,
-        agent_id.to_string(),
-        action_kind.to_string(),
-        Utc::now().to_rfc3339(),
-        Some(&cause),
-    );
-    let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
-    crate::signed_events::commit_and_emit(tx, anchor)?;
-    // #2402 — observability. The chain row is the forensic record; this WARN +
-    // counter are the fleet-watchable signal, and they are emitted from the
-    // BACKEND primitive rather than each caller so no surface (CLI, admin
-    // HTTP, either backend) can be added later and silently skip them.
-    tracing::warn!(
-        target: decontaminate::QUARANTINE_TRACE_TARGET,
-        memory_id = %id,
-        operator = %agent_id,
-        "quarantine.operator_release: an operator RELEASED a quarantined memory back to          lifecycle_state=open, overriding the #1948 federation containment decision; a          memory.dequarantined signed-chain row was appended in the same transaction (#2402)"
-    );
-    crate::metrics::inc_operator_dequarantined();
-    Ok(true)
+    decontaminate::operator_dequarantine_with_key_sqlite(conn, id, agent_id, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -13835,6 +13767,10 @@ pub struct SwarmRewindReport {
     pub routines_requested: usize,
     /// Number of those routines now in the `Frozen` regulatory-hold state.
     pub routines_frozen: usize,
+    /// Sorted list of all frozen routine ids (explicitly requested + auto-discovered, #10646 G-17).
+    pub frozen_routine_ids: Vec<String>,
+    /// Sorted list of auto-discovered routine ids that referenced contaminated memories (#10646 G-17).
+    pub auto_discovered_routine_ids: Vec<String>,
     /// The `swarm.rewind` signed audit event appended by this call
     /// (`None` on a dry-run or an already-rewound no-op).
     pub signed_event_id: Option<String>,
@@ -13936,6 +13872,38 @@ pub fn swarm_rewind(
     freeze_routine_ids: &[String],
     dry_run: bool,
 ) -> Result<SwarmRewindReport> {
+    swarm_rewind_with_auto_freeze(
+        conn,
+        root_id,
+        max_depth,
+        issued_by,
+        target_kind,
+        freeze_routine_ids,
+        !freeze_routine_ids.is_empty(),
+        dry_run,
+    )
+}
+
+/// Epic #10646 (`G-17`) — [`swarm_rewind`] with explicit `auto_freeze_routines`
+/// control: when `auto_freeze_routines` is true (or `freeze_routine_ids` is
+/// non-empty), automatically discovers routines whose definition, parameters,
+/// trigger, or metadata references any contaminated memory id in the rewind
+/// set and freezes them atomically in the same transaction.
+///
+/// # Errors
+///
+/// Same error contract as [`swarm_rewind`].
+#[allow(clippy::too_many_arguments)]
+pub fn swarm_rewind_with_auto_freeze(
+    conn: &Connection,
+    root_id: &str,
+    max_depth: usize,
+    issued_by: &str,
+    target_kind: &str,
+    freeze_routine_ids: &[String],
+    auto_freeze_routines: bool,
+    dry_run: bool,
+) -> Result<SwarmRewindReport> {
     use rusqlite::OptionalExtension;
 
     // Read the root's current state + metadata (also proves it exists).
@@ -14020,6 +13988,18 @@ pub fn swarm_rewind(
                 None => {}
             }
         }
+        let rewind_ids: std::collections::HashSet<&str> = std::iter::once(root_id)
+            .chain(descendants.iter().map(|n| n.id.as_str()))
+            .collect();
+        let (frozen_ids, auto_ids) = decontaminate::preview_routines_to_freeze_sqlite(
+            conn,
+            &rewind_ids,
+            freeze_routine_ids,
+            auto_freeze_routines,
+        )?;
+        report.routines_frozen = frozen_ids.len();
+        report.frozen_routine_ids = frozen_ids;
+        report.auto_discovered_routine_ids = auto_ids;
         return Ok(report);
     }
 
@@ -14158,14 +14138,20 @@ pub fn swarm_rewind(
             }
         }
 
-        // 2. Freeze the operator-supplied affected routines (idempotent).
-        for rid in freeze_routine_ids {
-            if let Some(routine) = crate::routines::routine_freeze(&tx, rid, now_epoch, None)?
-                && routine.state == crate::models::RoutineState::Frozen
-            {
-                report.routines_frozen += 1;
-            }
-        }
+        // 2. Freeze operator-supplied + auto-discovered affected routines (#10646 G-17).
+        let rewind_ids: std::collections::HashSet<&str> = std::iter::once(root_id)
+            .chain(descendants.iter().map(|n| n.id.as_str()))
+            .collect();
+        let (frozen_ids, auto_ids) = decontaminate::freeze_routines_in_tx_sqlite(
+            &tx,
+            &rewind_ids,
+            freeze_routine_ids,
+            auto_freeze_routines,
+            now_epoch,
+        )?;
+        report.routines_frozen = frozen_ids.len();
+        report.frozen_routine_ids = frozen_ids;
+        report.auto_discovered_routine_ids = auto_ids;
 
         // 3. Emit the signed rewind event into the append-only chain, inside
         // the same transaction (no nested tx: the `_no_tx` variant).

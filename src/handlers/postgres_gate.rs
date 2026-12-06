@@ -335,6 +335,8 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         // SAL-port-fanout requirement), so pg support here is audited support.
         ("GET", super::routes::ADMIN_QUARANTINE) => true,
         ("POST", p) if admin_quarantine_release_path(p) => true,
+        // #10646 G-13b — atomic subtree decontamination, SAL-backed on postgres.
+        ("POST", p) if admin_quarantine_release_subtree_path(p) => true,
         _ => false,
     }
 }
@@ -347,6 +349,16 @@ fn admin_quarantine_release_path(p: &str) -> bool {
         return false;
     };
     rest.strip_suffix("/release")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// Epic #10646 (`G-13b`) — `/api/v1/admin/quarantine/{id}/release-subtree` shape check.
+#[cfg(feature = "sal")]
+fn admin_quarantine_release_subtree_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("/api/v1/admin/quarantine/") else {
+        return false;
+    };
+    rest.strip_suffix("/release-subtree")
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
@@ -715,8 +727,9 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // router mirror (Phase-1 anti-regression-gate finding).
         ("POST", p) if actions_transition_path(p) => true,
         ("POST", p) if checkpoints_resolve_path(p) => true,
-        // /api/v1/admin/quarantine/{id}/release (#2402)
+        // /api/v1/admin/quarantine/{id}/release (#2402) + release-subtree (#10646 G-13b)
         ("POST", p) if admin_quarantine_release_path(p) => true,
+        ("POST", p) if admin_quarantine_release_subtree_path(p) => true,
         // /api/v1/approvals/{pending_id}
         ("POST", p) if approvals_decide_path(p) => true,
         // /api/v1/skill/{id} (GET + DELETE).

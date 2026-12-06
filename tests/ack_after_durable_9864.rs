@@ -250,6 +250,7 @@ const HTTP_CELLS: &[(&str, &str, Expect)] = &[
     ("POST", r::QUOTA_STATUS, Answers),
     ("GET", r::ADMIN_QUARANTINE, Answers),
     ("POST", r::ADMIN_QUARANTINE_ID_RELEASE, NotDurable),
+    ("POST", r::ADMIN_QUARANTINE_SUBTREE, NotDurable),
     ("GET", r::STATS, Answers),
     ("POST", r::GC, NotDurable),
     ("GET", r::EXPORT, Answers),

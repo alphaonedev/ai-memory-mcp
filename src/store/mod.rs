@@ -2019,6 +2019,44 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// Epic #10646 (`G-17`) — [`Self::swarm_rewind`] with explicit
+    /// `auto_freeze_routines` control: when `auto_freeze_routines` is true (or
+    /// `freeze_routine_ids` is non-empty), automatically discovers routines
+    /// whose definition/parameters/trigger/metadata references any contaminated
+    /// memory id in the rewind set and transitions `draft`/`active` routines to
+    /// `frozen` atomically inside the rewind transaction.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific; `UnsupportedCapability` by default.
+    #[allow(clippy::too_many_arguments)]
+    async fn swarm_rewind_with_auto_freeze(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        auto_freeze_routines: bool,
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !auto_freeze_routines {
+            return self
+                .swarm_rewind(
+                    ctx,
+                    root_id,
+                    max_depth,
+                    target_kind,
+                    freeze_routine_ids,
+                    dry_run,
+                )
+                .await;
+        }
+        Err(StoreError::UnsupportedCapability {
+            capability: "SWARM_REWIND_AUTO_FREEZE".to_string(),
+        })
+    }
+
     /// #10646 G-05 — inbound federation ancestor taint lookup and post-apply /
     /// post-link contamination propagation.
     ///
@@ -2200,6 +2238,49 @@ pub trait MemoryStore: Send + Sync {
     async fn operator_dequarantine(&self, _ctx: &CallerContext, _id: &str) -> StoreResult<bool> {
         Err(StoreError::UnsupportedCapability {
             capability: "OPERATOR_DEQUARANTINE".to_string(),
+        })
+    }
+
+    /// Epic #10646 (`G-13c`) — [`Self::operator_dequarantine`] with an optional
+    /// Ed25519 operator signing key for `swarm.decontaminate` attestation
+    /// (falls back to the daemon key when `operator_key` is `None`).
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific; `UnsupportedCapability` by default.
+    async fn operator_dequarantine_with_key(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<bool> {
+        if operator_key.is_none() {
+            return self.operator_dequarantine(ctx, id).await;
+        }
+        Err(StoreError::UnsupportedCapability {
+            capability: "OPERATOR_DEQUARANTINE_KEY".to_string(),
+        })
+    }
+
+    /// Epic #10646 (`G-13b` + `G-13c`) — atomically decontaminate a subtree
+    /// rooted at `root_id` in ONE transaction (restores `prior_lifecycle_state`,
+    /// strips `metadata.contamination`, leaves `quarantined`/`tombstoned` rows
+    /// untouched, appends ONE signed `swarm.decontaminate` event binding all
+    /// released ids; idempotent on already-open rows).
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific; `UnsupportedCapability` by default.
+    async fn decontaminate_subtree(
+        &self,
+        _ctx: &CallerContext,
+        _root_id: &str,
+        _max_depth: usize,
+        _dry_run: bool,
+        _operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "DECONTAMINATE_SUBTREE".to_string(),
         })
     }
 
