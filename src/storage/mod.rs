@@ -3932,17 +3932,7 @@ pub fn touch_many(
 ///
 /// Returns the underlying `rusqlite` error on SQL failure; the
 /// in-flight chunk rolls back (no partial fold survives).
-pub fn fold_recall_accesses(
-    conn: &Connection,
-    short_extend: i64,
-    mid_extend: i64,
-) -> Result<usize> {
-    // Wave-2 B10 — mid→long promote is a record-plane mutation; the
-    // kill switch freezes it. Callers treat fold errors as WARN so
-    // recall/reads stay live under stop (ERRORS-09).
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    fold_accesses::fold_recall_accesses_inner(conn, short_extend, mid_extend)
-}
+pub use fold_accesses::fold_recall_accesses;
 
 /// #1869 — fold-transaction chunk bound: at most this many distinct
 /// memories' worth of unfolded ledger rows are applied per
