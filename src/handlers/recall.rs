@@ -809,6 +809,17 @@ async fn recall_response(
                             "recall (postgres): record_recall_observation failed (non-fatal): {e}"
                         );
                     }
+                    // #10646 G-01 — feed recall-fanout / monoculture / token-burn sensors.
+                    let sg = crate::swarm_guard::global_guard();
+                    for (m, _) in &scored_pairs {
+                        let tok =
+                            crate::swarm_guard::estimate_tokens(m.title.len() + m.content.len());
+                        if let Some(snap) =
+                            sg.record_recall(&m.namespace, &m.id, caller_principal, tok)
+                        {
+                            crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        }
+                    }
                 }
                 let mut resp = json!({
                     "memories": scored,
@@ -1132,6 +1143,16 @@ async fn recall_response(
                     ns_for_ledger.as_deref(),
                 ) {
                     tracing::warn!("recall (sqlite-http): record_recall failed (non-fatal): {e}");
+                }
+                // #10646 G-01 — feed recall-fanout / monoculture sensors (sqlite-http).
+                let sg = crate::swarm_guard::global_guard();
+                let ns_fallback = ns_for_ledger.as_deref().unwrap_or("default");
+                for (id, _, _) in &recorded {
+                    if let Some(snap) =
+                        sg.record_recall(ns_fallback, id, agent_for_ledger.as_deref(), 1)
+                    {
+                        crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
+                    }
                 }
             }
         })

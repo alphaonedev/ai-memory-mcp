@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 739;
+const STATICS_TABLE_ROWS: usize = 740;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4937,7 +4937,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/metrics.rs",
         "HANDLE",
-        "type=0b452c42 src::metrics::Metrics=df384d62",
+        "type=0b452c42 src::metrics::Metrics=894b7c31",
         r#"Foreign { root: "prometheus", name: "HistogramVec" }"#,
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),
@@ -6509,10 +6509,12 @@ fn category_outside_the_vocabulary_is_refused_10251() {
 /// is or holds a lock of [`LOCK_TYPES`] (std, tokio or `parking_lot`, a
 /// tokio `OnceCell` included), directly or through a type of the tree).
 /// A row relabelled away from `lock`, or a lock row added, is red.
+const SRC_APPROVALS: &str = "src/approvals.rs";
+
 const LOCK_ROWS: &[(&str, &str)] = &[
-    ("src/approvals.rs", "EXECUTION_EXEMPTIONS"),
-    ("src/approvals.rs", "LOCK"),
-    ("src/approvals.rs", "SYNTHETIC_RULES"),
+    (SRC_APPROVALS, "EXECUTION_EXEMPTIONS"),
+    (SRC_APPROVALS, "LOCK"),
+    (SRC_APPROVALS, "SYNTHETIC_RULES"),
     ("src/audit.rs", "CRASH_SNAPSHOT_DIR"),
     ("src/audit.rs", "LOCK"),
     ("src/audit.rs", "VERIFY_AFTER_SNAPSHOT_FOR_TEST"),
@@ -6621,6 +6623,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/subscriptions.rs", "DISPATCH_SEMAPHORE"),
     ("src/subscriptions.rs", "SSRF_ENV_GUARD"),
     ("src/subscriptions/unstarted.rs", "REGISTRY"),
+    ("src/swarm_guard/mod.rs", "GLOBAL"),
     ("src/test_support.rs", "LOCK"),
     ("src/tls.rs", "LOCK"),
     ("tests/acyclicity_equal_instant_3041.rs", "FLAG_LOCK"),
@@ -6984,7 +6987,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 364, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 365, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

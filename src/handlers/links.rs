@@ -733,6 +733,14 @@ pub async fn create_link(
                 {
                     return resp;
                 }
+                if link.relation == crate::models::MemoryLinkRelation::Contradicts {
+                    let ns = link_ns.get(&link.source_id).unwrap_or("default");
+                    if let Some(snap) = crate::swarm_guard::global_guard()
+                        .record_contradiction(ns, Some(&link.source_id))
+                    {
+                        crate::swarm_guard::emit_trip_audit_pg(&snap);
+                    }
+                }
                 (StatusCode::CREATED, Json(receipt)).into_response()
             }
             Err(e) => store_err_to_response(e),
@@ -981,6 +989,24 @@ pub async fn create_link(
                 .await
                 {
                     return resp;
+                }
+            }
+            if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {
+                let guard = app.db.lock().await;
+                let ns = link_ns
+                    .get(&source_id)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        db::get(&guard.0, &source_id)
+                            .ok()
+                            .flatten()
+                            .map(|m| m.namespace)
+                    })
+                    .unwrap_or_else(|| "default".to_string());
+                if let Some(snap) =
+                    crate::swarm_guard::global_guard().record_contradiction(&ns, Some(&source_id))
+                {
+                    crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
                 }
             }
             // v0.7 H2 — surface attest_level on the wire so callers

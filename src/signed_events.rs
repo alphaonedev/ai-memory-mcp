@@ -367,6 +367,10 @@ pub mod event_types {
     /// release keeps [`MEMORY_DEQUARANTINED`] unchanged.
     pub const SWARM_DECONTAMINATE: &str = "swarm.decontaminate";
 
+    /// #10646 G-01 — `signed_events.event_type` emitted when an automated swarm
+    /// circuit breaker trips on a namespace / lineage root.
+    pub const SWARM_CIRCUIT_BREAKER_TRIPPED: &str = "swarm.circuit_breaker.tripped";
+
     /// #2503 — `signed_events.event_type` for a GOVERNANCE-BINDING SEVERANCE:
     /// a memory reap (delete / archive / size-gc eviction) that severed one or
     /// more `namespace_meta.standard_id` bindings, or a gc sweep that healed a

@@ -1692,6 +1692,55 @@ async fn create_memory_write(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    // #10646 G-01 — automated swarm circuit breaker gate AFTER authn/authz &
+    // validation so unauthenticated/invalid requests cannot probe or wedge
+    // `HalfOpen`. RAII `ProbeGuard` releases `probe_in_flight` automatically
+    // on any non-2xx failure or panic.
+    let ns_for_guard = body.namespace.clone();
+    let est_tokens = crate::swarm_guard::estimate_tokens(body.title.len() + body.content.len());
+    let mut guard_probe =
+        match crate::swarm_guard::global_guard().acquire_write_probe(&ns_for_guard) {
+            Ok(probe) => probe,
+            Err(snap) => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+                )
+                    .into_response();
+            }
+        };
+    let response =
+        create_memory_write_admitted(app.clone(), body, agent_id, metadata, capability).await;
+    if response.status().is_success() {
+        guard_probe.disarm();
+        if let Some(snap) =
+            crate::swarm_guard::global_guard().record_write(&ns_for_guard, est_tokens)
+        {
+            #[cfg(feature = "sal")]
+            if matches!(app.storage_backend, StorageBackend::Postgres) {
+                crate::swarm_guard::emit_trip_audit_pg(&snap);
+            } else {
+                let lock = app.db.lock().await;
+                crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+            }
+            #[cfg(not(feature = "sal"))]
+            {
+                let lock = app.db.lock().await;
+                crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+            }
+        }
+    }
+    response
+}
+
+#[allow(clippy::too_many_lines)]
+async fn create_memory_write_admitted(
+    app: AppState,
+    body: CreateMemory,
+    agent_id: String,
+    metadata: serde_json::Value,
+    capability: Option<crate::governance::capability::CapabilityToken>,
+) -> axum::response::Response {
     // Postgres-backed daemons take a separate SAL-trait path with no
     // shared `Mutex<Connection>`. Kept as a top-level helper so the
     // sqlite stages below stay focused.

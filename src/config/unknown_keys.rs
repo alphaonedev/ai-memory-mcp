@@ -440,8 +440,9 @@ mod tests {
         // change someone reviewed. Corpus census at 8b4f65a22 measured 173
         // leaves; #3714 added `deployment.shape` (174); #3705 added
         // `subscriptions.ca_cert` — the operator-installed root the webhook
-        // dispatcher trusts under the encrypted-transit floor (175).
-        assert_eq!(accepted_leaf_count(), 175, "{:#?}", accepted_leaf_keys());
+        // dispatcher trusts under the encrypted-transit floor (175); #10646
+        // G-01 added `[swarm_guard]` (9 leaves -> 184).
+        assert_eq!(accepted_leaf_count(), 184, "{:#?}", accepted_leaf_keys());
     }
 
     #[test]

@@ -336,6 +336,9 @@ fn main() -> Result<()> {
     // any subcommand has a chance to call `db::enforce_governance`.
     // Idempotent (`OnceLock::set`); first writer wins.
     config::set_active_permissions_mode(app_config.effective_permissions_mode());
+    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
+        ai_memory::swarm_guard::global_guard().reconfigure(sg_cfg);
+    }
 
     // v0.7.0 K7 — pin the process-wide webhook HMAC override (if any)
     // before the daemon spawns any subscription-dispatch worker thread.

@@ -435,6 +435,14 @@ pub(super) fn handle_link(
     {
         let src_mem = db::get(conn, source_id).ok().flatten();
         let tgt_mem = db::get(conn, target_id).ok().flatten();
+        if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {
+            let ns = src_mem.as_ref().map_or("default", |m| m.namespace.as_str());
+            if let Some(snap) =
+                crate::swarm_guard::global_guard().record_contradiction(ns, Some(source_id))
+            {
+                crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+            }
+        }
         let source_is_reflection = matches!(
             src_mem.as_ref().map(|m| m.memory_kind),
             Some(crate::models::MemoryKind::Reflection)

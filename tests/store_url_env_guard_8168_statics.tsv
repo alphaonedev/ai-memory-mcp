@@ -330,6 +330,7 @@ src/subscriptions/scan_failure.rs	BACKGROUND_RETRIES	atomic: atomic value; singl
 src/subscriptions/unstarted.rs	REGISTRY	lock: value of a crate type that holds a lock; guards program state, not the process environment
 src/subscriptions/webhook_ssrf_8203_tests.rs	DNS_ANSWER	thread-local: thread-local state; orders nothing across threads (Only the current synchronous send thread can consume this one-shot answer.)
 src/subscriptions/webhook_tls_receiver_6401_tests.rs	RECEIVER_PORT	atomic: atomic value; single atomic operations, not a lock over the environment
+src/swarm_guard/mod.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide swarm circuit breaker state (#10646).)
 src/synthesis/mod.rs	SYNTHESIS_DEPTH	thread-local: thread-local state; orders nothing across threads (Per-thread counter tracking how deep into the synthesis-pass call stack the current `memory_store` invocation ...)
 src/synthesis/mod.rs	SYNTHESIS_PROMPT_MAX_CHARS	atomic: atomic value; single atomic operations, not a lock over the environment (v0.7.0 Cluster-B (issue #767, PERF-7) — running maximum prompt size (in characters) seen across all ...)
 src/test_support.rs	BASE	once: caches off-HOME isolated temp root for TestSandbox child directories
