@@ -4,9 +4,12 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # Singleton MCP SQLite Deployment Guide (v1.0.0 GA)
 
-This guide takes you from zero to a hardened, production-ready **Singleton MCP SQLite** deployment of `ai-memory` at **v1.0.0 GA** (schema `v109`): one operator, one host, local SQLite storage, MCP stdio client integration, at-rest encryption, signed writes with audit-head witnessing, automated `VACUUM INTO` backups with crash-safe verified restore, and `ai-memory doctor` diagnostics.
+> **Open Source · Apache License 2.0 · v1.0.0 GA** — Licensed under [Apache-2.0](../../LICENSE) ([NOTICE](../../NOTICE) · [SECURITY.md](../../SECURITY.md)). Security controls operate only when properly provisioned and operated; see [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html).
+
+This guide takes you from zero to a hardened, production-ready **Singleton MCP SQLite** deployment of `ai-memory` at **v1.0.0 GA** (schema `v109`, `56` SQLite tables): one operator, one host, local SQLite storage, MCP stdio client integration, at-rest encryption, signed writes with audit-head witnessing, automated `VACUUM INTO` backups with crash-safe verified restore, and `ai-memory doctor` diagnostics.
 
 - Need every `config.toml` key, type, default, and env override? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
+- Need the complete catalog of all 104 MCP tools, 106 HTTP routes, and 98/100 CLI subcommands? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
 - Scaling to a multi-node fleet with PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and mTLS federation? See the [Enterprise Federation Deployment Guide](enterprise-federation-pg19.md).
 
 ---
@@ -28,7 +31,7 @@ This guide takes you from zero to a hardened, production-ready **Singleton MCP S
 
 ## 1. Architecture & When to Choose Singleton SQLite
 
-In the **`singleton`** deployment shape (`[deployment] shape = "singleton"`), `ai-memory` runs locally over **MCP stdio** (`ai-memory mcp`) backed by a single embedded SQLite database file (schema `v109`, WAL mode, 256 MiB default `PRAGMA mmap_size`).
+In the **`singleton`** deployment shape (`[deployment] shape = "singleton"`), `ai-memory` runs locally over **MCP stdio** (`ai-memory mcp`, which is structurally SQLite-only per `#1675`) backed by a single embedded SQLite database file (schema `v109`, `56` tables including `memories_fts` FTS5, WAL mode, 256 MiB default `PRAGMA mmap_size`). Across all `104` MCP tools (`53` read-only / `51` mutating), `ai-memory stop` can freeze all `51` mutating tools (including `memory_skill_export`) while keeping all `53` read-only tools live.
 
 Choose Singleton SQLite when:
 
@@ -42,9 +45,9 @@ Under `singleton`, you can still opt into full workstation hardening: at-rest en
 
 ## 2. Installation & Feature Flags
 
-### 2.1 Build from Source (Rust 1.99.1+)
+### 2.1 Build from Source (Rust `1.99.1` Toolchain / `MSRV 1.98`)
 
-Standard SQLite build (supports embedded SQLite, MCP stdio, HTTP daemon, and app-level ChaCha20-Poly1305 content encryption):
+Standard SQLite build (`default` enables `sqlite-bundled`; local embeddings, HNSW, TLS, federation, and MCP are compiled in unconditionally — there is no `--features embed-*` or `--features federation` flag):
 
 ```bash
 cargo build --release --locked
@@ -58,10 +61,11 @@ cargo build --release --locked --features sqlcipher
 install -m 0755 target/release/ai-memory "$HOME/.local/bin/ai-memory"
 ```
 
-Verify the installed binary and schema version:
+Verify the installed binary, compiled Cargo feature flags, and schema/deployment posture:
 
 ```bash
 ai-memory --version
+ai-memory features
 ai-memory config show
 ```
 
@@ -269,7 +273,7 @@ profile_hint_in_errors = false
 | Control | Scope | Activation | Key Management & Operational Trade-Off |
 |---|---|---|---|
 | **Whole-Database SQLCipher** | Entire SQLite file (pages, metadata, indexes, FTS, WAL) | Build with `--features sqlcipher` **and** pass `--db-passphrase-file <PATH>` (mode `0400`) or `AI_MEMORY_DB_PASSPHRASE` | Protects metadata and FTS indexes on disk. **Honest v1.0.0 limitation (`src/config/shape.rs`):** SQLCipher has **no** in-product `PRAGMA rekey` rotation path; rotating a SQLCipher passphrase requires exporting/migrating to a freshly encrypted database. |
-| **App-Level Envelope Encryption** | Per-row `memory.content` sealed with ChaCha20-Poly1305 | `[encryption] at_rest = true` in `config.toml` **or** `AI_MEMORY_ENCRYPT_AT_REST=1` | Works on standard SQLite and PostgreSQL builds without SQLCipher. Requires safeguarding your X25519 key material in the key directory — a lost key makes sealed `content` unrecoverable. |
+| **App-Level Envelope Encryption** | Per-row `memory.content` sealed with ChaCha20-Poly1305 (`0x02` per-agent HKDF+AAD, `0x03` per-record DEK crypto-erasable, `0x04` erased tombstone, `0x05` E2E scope envelope crypto-erasable; both `0x03` and `0x05` support crypto-erase) | `[encryption] at_rest = true` in `config.toml` **or** `AI_MEMORY_ENCRYPT_AT_REST=1` | Works on standard SQLite and PostgreSQL builds without SQLCipher. Requires safeguarding your X25519 key material in the key directory — a lost key makes sealed `content` unrecoverable. |
 
 ### 6.1 Enabling Whole-DB SQLCipher Safely
 
