@@ -1071,7 +1071,7 @@ mod tests {
             abstain_threshold: Some(0.80),
             timeout_ms: Some(2_500),
             endpoint: None,
-            model: Some("qwen2.5:3b".to_string()),
+            model: Some("llama3.2:3b".to_string()),
         };
         let cfg = DecisionConfig::resolve(Some(&sec));
         assert_eq!(cfg.provider, DecisionProviderKind::Ollama);
