@@ -5,7 +5,10 @@ layout: doc
 
 # Batman Mode — Security Architecture & Operational Guide (v1.0.0)
 
-This standalone guide documents the security architecture, threat model, Form-7 cryptographic invariants, enforcement boundaries, fail-closed denials, audit/forensic verification chain, exact step-by-step activation ceremony, and incident recovery procedures for **Batman Mode** in `ai-memory` v1.0.0 (schema `v109`). Every command, flag, error code, and boundary below is verified directly against `src/`.
+> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`)**
+> Licensed under the [Apache License, Version 2.0](https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE) ([`NOTICE`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE)). Provided **"AS IS"** without warranty (Apache-2.0 §§7–8). Security and governance controls operate only when properly deployed, configured, signed, monitored, and maintained by the operator; acceptance checks and posture reports are self-assessed engineering measurements, not third-party accreditation or legal advice.
+
+This standalone guide documents the security architecture, threat model, Form-7 cryptographic invariants, enforcement boundaries, quarantine/record-stop containment, fail-closed denials, audit/forensic verification chain, exact step-by-step activation ceremony, and incident recovery procedures for **Batman Mode** in `ai-memory` v1.0.0 (schema `v109`). Every command, flag, error code, and boundary below is verified directly against `src/`.
 
 ---
 
@@ -50,7 +53,16 @@ Batman Mode operates across **three distinct enforcement boundaries**. Never ove
 
 - **CLI one-shot binaries** (`ai-memory store`, `ai-memory backup`, etc.) deliberately do **not** install `GOVERNANCE_PRE_ACTION` so direct operator maintenance stays unimpeded (`wire_check::check` is a no-op when unset).
 - **Daemon/MCP-only sinks** call `wire_check::check_governed`, which **fails closed** if `GOVERNANCE_PRE_ACTION` was not armed at boot (a broken bootstrap never waves an action through).
-- **Stdio MCP note:** A standalone stdio `ai-memory mcp` process does not run `bootstrap_serve`; for full Form-7 daemon-side enforcement plus background upkeep, run the `serve`/curator daemon and wire the harness `PreToolUse` hook.
+- **Stdio MCP note:** A standalone stdio `ai-memory mcp` process is SQLite-only at v1.0.0 (`#1675`) and does not run `bootstrap_serve`; for full Form-7 daemon-side enforcement plus background upkeep, run the `serve`/curator daemon and wire the harness `PreToolUse` hook.
+- **HookEvent honesty (`#2758`):** `ai-memory` ships **22** `HookEvent` variants (`10` wired in production — the `9` `ELIGIBLE_REQUIRED_EVENTS` fail-closable pre-hooks plus `PreRecallExpand` — and `12` post/notify variants unwired at v1.0.0). `PreRecall`, `PreSearch`, and `PreArchive` were removed so the substrate never advertises inert pre-read gates.
+
+### Quarantine, Contamination & Record-Stop Containment
+
+Batman Mode pairs Form-7 rules with three system-enforced containment invariants across the **8-state `LifecycleState` machine** (`Open`, `Active`, `Blocked`, `Done`, `Abandoned`, `Tombstoned`, `Quarantined`, `Contaminated`, `src/models/memory.rs`):
+
+- **System-only `Quarantined` (`#1948` / `#2402`):** Unattributed inbound writes under `AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED=1` (pinned ON under `asi-hard` and `FLOOR` on `federated`/`hive` shapes, `#2967`) land in `Quarantined`. Quarantined rows are hidden from recall/search/list, keep their `(title, namespace)` uniqueness slot, cannot be self-entered or self-exited by callers (`Quarantined` is absent from `can_transition_to`), and return to `Open` only via `dequarantine-on-attest` or operator `ai-memory quarantine release <id>`.
+- **Reflection cascade `Contaminated` (`#3324`):** A `Supersedes` edge between reflections triggers node-local `Contaminated` stamping (`memory_swarm_rewind` supports node-local cascade containment).
+- **Signed record-stop freeze (`governance-stopper`, `ai-memory stop`, `src/store/record_stop.rs`):** Freezes all **51** mutating MCP tools (including `memory_skill_export`, `#3818`) while keeping all **53** read-only tools live (`src/mcp/read_only_tools.rs`).
 
 ---
 
@@ -64,7 +76,7 @@ Batman Mode operates across **three distinct enforcement boundaries**. Never ove
 | **4 — Fact provenance** | Atom-grain citation and source-URI tracking | `memories.citations`, `source_uri`, `source_span` | Always on (schema `v38`+, current `v109`) | Persisted on every write |
 | **5 — Confidence, shadow & decay** | Auto-confidence calibration, shadow scoring, freshness decay | `confidence_source`, `confidence_decayed_at`, `confidence_shadow_observations` | Process env vars on MCP + curator: `AI_MEMORY_AUTO_CONFIDENCE=1`, `AI_MEMORY_CONFIDENCE_SHADOW=1`, `AI_MEMORY_CONFIDENCE_DECAY=1` (optional `AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE`) | Requires curator daemon for background decay sweeps |
 | **6 — MemoryKind vocabulary** | 16-variant typed memory classification (`Observation`, `Reflection`, `Persona`, `Concept`, `Entity`, `Claim`, `Relation`, `Event`, `Conversation`, `Decision`, `Goal`, `Plan`, `Step`, `Told`, `Instruction`, `Intervention`) | `memories.memory_kind`, `entity_id`, `mentioned_entity_id` | Namespace standard `GovernancePolicy`: `auto_classify_kind = "regex_then_llm"` (or `"regex_only"`) | Curator backfills rows written prior to policy activation |
-| **7 — Substrate-authority governance** | Operator-signed declarative action rules (`R001`–`R004` + custom) | `governance_rules` (SQLite), `signed_events`, `policy_version` | Operator key (`rules keygen`) + signed enabled rules (`rules sign-seed`, `rules enable --id <ID> --sign` / `governance install-defaults --yes`) | Governance rules live in SQLite governance DB (`src/governance/policy_version.rs`); PostgreSQL deployments read the local governance SQLite connection |
+| **7 — Substrate-authority governance** | Operator-signed declarative action rules (`R001`–`R004` + custom) | `governance_rules` (SQLite), `signed_events`, `policy_version` | Operator key (`rules keygen`) + signed enabled rules (`rules sign-seed`, `rules enable --id <ID> --sign` / `governance install-defaults --yes`) | Governance rules live in the SQLite governance DB (`src/governance/policy_version.rs`); while PostgreSQL supports **92 of 106 HTTP route registrations (79 of 92 unique paths)**, HTTP `/api/v1/memory/rules` and `/api/v1/memory/check-agent-action` return fail-closed HTTP `501` on PostgreSQL (`src/handlers/postgres_gate.rs`). |
 
 ### Acceptance Suite Invariants (`scripts/batman-mode-acceptance.sh`)
 
@@ -460,6 +472,8 @@ Disabled rules remain in `governance_rules` with valid signatures and can be re-
 
 ## Related Documentation
 
+- [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
+- [Complete v1.0.0 GA Surface Reference](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/REFERENCE-V1.0.0-SURFACE.md)
 - [Zero-Touch Cryptographic Key Lifecycle Management](./crypto-key-lifecycle.md)
 - [Activating Batman Mode (Single-Node Operator How-To)](../batman-active-mode.md)
 - [Substrate-Level Agent-Action Rules Engine](../governance/agent-action-rules.md)
