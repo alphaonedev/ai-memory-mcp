@@ -2091,6 +2091,35 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10646 (G-08) — [`Self::swarm_rewind`] with explicit
+    /// [`crate::storage::SwarmRewindOptions`] (deep lineage up to 256 hops +
+    /// optional `include_recall_consumers`).
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific; delegates to [`Self::swarm_rewind`] by default.
+    #[allow(clippy::too_many_arguments)]
+    async fn swarm_rewind_with_options(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+        _options: &crate::storage::SwarmRewindOptions,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        self.swarm_rewind(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+        )
+        .await
+    }
+
     /// #1393 sub-unit 2 — reclassify a memory's `memory_kind` (the curator
     /// transcript-classify pass: a recovered `Observation` → an
     /// LLM-classified kind). This is a DEDICATED, audited path, NOT a field

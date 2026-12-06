@@ -20,9 +20,8 @@ use super::{
     AGE_COL_PATH_EDGES, Agtype, CTX_BEGIN_AGE_TX, CTX_COMMIT_AGE_TX, CTX_SET_SEARCH_PATH,
     KgBackend, PostgresStore, READ_DEPTH, READ_PATH_EDGES, READ_RELATION, READ_RELATION_COL,
     SQL_SET_AGE_SEARCH_PATH, StoreError, StoreResult, age_cell_text_required,
-    age_decode_entity_list, age_edge_is_lineage_relation, age_last_edge_relation, age_params_jsonb,
-    is_age_runtime_failure, load_age_tolerated, strip_agtype_quotes, to_store_err,
-    warn_age_fallback,
+    age_decode_entity_list, age_last_edge_relation, age_params_jsonb, is_age_runtime_failure,
+    load_age_tolerated, strip_agtype_quotes, to_store_err, warn_age_fallback,
 };
 
 impl PostgresStore {
@@ -393,6 +392,190 @@ impl PostgresStore {
             KgBackend::Cte => self.lineage_cte(root_id, max_depth, ancestors).await,
         }
     }
+
+    /// #10646 (G-08) — deep, cycle-safe, bounded level-by-level relational BFS
+    /// downstream lineage walk on PostgreSQL (up to
+    /// [`crate::storage::LINEAGE_MAX_SUPPORTED_DEPTH`] = 256 hops, bounded by
+    /// [`crate::storage::LINEAGE_MAX_NODES`]). Reads the relational source of
+    /// truth directly (#3946), preserves `#3614` quarantined-node pass-through,
+    /// reports exact `truncated` + `max_depth_reached`, and optionally traces
+    /// indirect recall-mediated consumers via `recall_observations`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::InvalidInput`] for `max_depth` outside
+    /// `1..=LINEAGE_MAX_SUPPORTED_DEPTH`, or propagates SQL query errors.
+    #[allow(clippy::cast_precision_loss)]
+    pub async fn lineage_descendants_deep_pg(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+        include_recall_consumers: bool,
+        recall_window_secs: i64,
+    ) -> StoreResult<crate::storage::DeepLineageWalk> {
+        use std::collections::HashSet;
+
+        use crate::storage::{
+            DeepLineageNode, DeepLineageWalk, LINEAGE_MAX_NODES, PROVENANCE_EXPLICIT_LINK,
+            PROVENANCE_RECALL_CONSUMER,
+        };
+
+        validate_deep_lineage_depth_pg(max_depth)?;
+        let p_in_list = lineage_relation_in_list();
+        let explicit_sql = format!(
+            "SELECT ml.source_id, COALESCE(ml.source_cid, m.cid), ml.relation, \
+                    COALESCE(m.lifecycle_state, '') \
+             FROM memory_links ml \
+             LEFT JOIN memories m ON m.id = ml.source_id \
+             WHERE ml.target_id = ANY($1) AND ml.relation IN ({p_in_list}) \
+             ORDER BY ml.source_id ASC"
+        );
+        let quarantined = crate::models::LifecycleState::Quarantined.as_str();
+
+        let mut visited: HashSet<String> = HashSet::new();
+        visited.insert(root_id.to_string());
+        let mut frontier: Vec<String> = vec![root_id.to_string()];
+        let mut depth: usize = 0;
+
+        let mut nodes: Vec<DeepLineageNode> = Vec::new();
+        let mut truncated = false;
+        let mut max_depth_reached = 0usize;
+
+        while !frontier.is_empty() {
+            let explicit_rows: Vec<(String, Option<String>, String, String)> =
+                sqlx::query_as(&explicit_sql)
+                    .bind(&frontier)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(|e| super::to_store_err("lineage_descendants_deep_pg explicit", e))?;
+
+            let mut candidates: Vec<(String, Option<String>, String, &'static str, bool)> =
+                explicit_rows
+                    .into_iter()
+                    .map(|(id, cid, relation, state)| {
+                        let is_q = state == quarantined;
+                        (id, cid, relation, PROVENANCE_EXPLICIT_LINK, is_q)
+                    })
+                    .collect();
+
+            if include_recall_consumers {
+                let consumed_rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
+                    "SELECT DISTINCT ro.consumed_by_memory_id, m.cid, \
+                            COALESCE(m.lifecycle_state, '') \
+                     FROM recall_observations ro \
+                     LEFT JOIN memories m ON m.id = ro.consumed_by_memory_id \
+                     WHERE ro.memory_id = ANY($1) \
+                       AND ro.consumed_by_memory_id IS NOT NULL \
+                       AND ro.consumed_by_memory_id <> ro.memory_id \
+                     ORDER BY ro.consumed_by_memory_id ASC",
+                )
+                .bind(&frontier)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| super::to_store_err("lineage_descendants_deep_pg consumed", e))?;
+
+                for (id, cid, state) in consumed_rows {
+                    let is_q = state == quarantined;
+                    candidates.push((
+                        id,
+                        cid,
+                        PROVENANCE_RECALL_CONSUMER.to_string(),
+                        PROVENANCE_RECALL_CONSUMER,
+                        is_q,
+                    ));
+                }
+
+                let window_f64 = recall_window_secs.max(0) as f64;
+                let temporal_rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
+                    "SELECT DISTINCT m.id, m.cid, COALESCE(m.lifecycle_state, '') \
+                     FROM recall_observations ro \
+                     JOIN memories m \
+                       ON jsonb_typeof(m.metadata) = 'object' \
+                      AND m.metadata->>'agent_id' = ro.agent_id \
+                     WHERE ro.memory_id = ANY($1) \
+                       AND ro.agent_id IS NOT NULL AND ro.agent_id <> '' \
+                       AND m.id <> ro.memory_id \
+                       AND m.created_at >= ro.observed_at \
+                       AND m.created_at <= ro.observed_at + make_interval(secs => $2) \
+                     ORDER BY m.id ASC",
+                )
+                .bind(&frontier)
+                .bind(window_f64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| super::to_store_err("lineage_descendants_deep_pg temporal", e))?;
+
+                for (id, cid, state) in temporal_rows {
+                    let is_q = state == quarantined;
+                    candidates.push((
+                        id,
+                        cid,
+                        PROVENANCE_RECALL_CONSUMER.to_string(),
+                        PROVENANCE_RECALL_CONSUMER,
+                        is_q,
+                    ));
+                }
+            }
+
+            let mut next_frontier: Vec<String> = Vec::new();
+            for (id, cid, relation, provenance_kind, is_q) in candidates {
+                if visited.contains(&id) {
+                    continue;
+                }
+                if depth >= max_depth {
+                    truncated = true;
+                    continue;
+                }
+                if nodes.len() >= LINEAGE_MAX_NODES {
+                    truncated = true;
+                    break;
+                }
+                let next_depth = depth + 1;
+                visited.insert(id.clone());
+                next_frontier.push(id.clone());
+                if !is_q {
+                    max_depth_reached = max_depth_reached.max(next_depth);
+                    nodes.push(DeepLineageNode {
+                        id,
+                        cid,
+                        relation,
+                        depth: next_depth,
+                        provenance_kind,
+                    });
+                }
+            }
+
+            if (truncated && nodes.len() >= LINEAGE_MAX_NODES) || depth >= max_depth {
+                break;
+            }
+            frontier = next_frontier;
+            depth += 1;
+        }
+
+        nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
+        Ok(DeepLineageWalk {
+            nodes,
+            truncated,
+            max_depth_reached,
+        })
+    }
+}
+
+/// #10646 (G-08) — validate `max_depth` for a deep lineage walk
+/// (`1..=LINEAGE_MAX_SUPPORTED_DEPTH`).
+fn validate_deep_lineage_depth_pg(max_depth: usize) -> StoreResult<()> {
+    if max_depth == 0 {
+        return Err(StoreError::InvalidInput {
+            detail: crate::errors::msg::MAX_DEPTH_MIN.to_string(),
+        });
+    }
+    let cap = crate::storage::LINEAGE_MAX_SUPPORTED_DEPTH;
+    if max_depth > cap {
+        return Err(StoreError::InvalidInput {
+            detail: format!("max_depth={max_depth} exceeds supported depth={cap}"),
+        });
+    }
+    Ok(())
 }
 
 /// v0.9.0 G13-mem (#1859) — validate a lineage-walk depth against the
@@ -422,6 +605,22 @@ fn lineage_relation_in_list() -> String {
         .map(|r| format!("'{}'", r.as_str()))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// #2511 — is this decoded AGE edge one of the derivation-provenance
+/// relations `MemoryLinkRelation::LINEAGE` (`P`)?
+pub(super) fn age_edge_is_lineage_relation(edge: &serde_json::Value) -> bool {
+    let name = edge
+        .get(crate::models::field_names::PROPERTIES)
+        .and_then(|p| p.get("relation"))
+        .and_then(|r| r.as_str())
+        .or_else(|| edge.get("label").and_then(|l| l.as_str()));
+    let Some(name) = name else {
+        return false;
+    };
+    crate::models::MemoryLinkRelation::LINEAGE
+        .iter()
+        .any(|r| r.as_str() == name)
 }
 
 impl PostgresStore {

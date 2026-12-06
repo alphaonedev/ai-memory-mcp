@@ -53,6 +53,11 @@ pub struct SwarmRewindRequest {
     #[serde(default)]
     pub dry_run: bool,
 
+    /// When true, also trace and contaminate indirect recall-mediated consumers
+    /// via `recall_observations` (default: false).
+    #[serde(default)]
+    pub include_recall_consumers: bool,
+
     /// #3171 — operator-as-actor: the id recorded as the ISSUER of the signed
     /// rewind event. Under the multi-tenant posture (`AI_MEMORY_AGENT_ID` set)
     /// it is BOUND to the caller (a caller may only rewind as itself).
@@ -214,16 +219,19 @@ pub fn handle_swarm_rewind_with_auto_freeze(
         .filter(|s| !s.is_empty())
         .ok_or("to is required")?;
 
-    // Depth: default + clamp to the server lineage ceiling (fail-closed — a
-    // crafted huge depth cannot widen the sweep past the bounded ceiling).
+    // Depth: default to LINEAGE_MAX_DEPTH for backward compat, clamp to
+    // LINEAGE_MAX_SUPPORTED_DEPTH (256) so deep cascades can be rewound (#10646 G-08).
     let max_depth = params[param_names::MAX_DEPTH]
         .as_u64()
         .and_then(|d| usize::try_from(d).ok())
         .filter(|&d| d >= 1)
         .unwrap_or(db::LINEAGE_MAX_DEPTH)
-        .min(db::LINEAGE_MAX_DEPTH);
+        .min(db::LINEAGE_MAX_SUPPORTED_DEPTH);
 
     let dry_run = params[param_names::DRY_RUN].as_bool().unwrap_or(false);
+    let include_recall_consumers = params[param_names::INCLUDE_RECALL_CONSUMERS]
+        .as_bool()
+        .unwrap_or(false);
 
     let freeze_routines: Vec<String> = params[param_names::FREEZE_ROUTINES]
         .as_array()
@@ -313,15 +321,20 @@ pub fn handle_swarm_rewind_with_auto_freeze(
     // (defence in depth against a malformed checkpoint reference).
     validate::RequestValidator::validate_id(&root_id).map_err(|e| e.to_string())?;
 
-    let report = db::swarm_rewind_with_auto_freeze(
+    let options = db::SwarmRewindOptions {
+        include_recall_consumers,
+        auto_freeze_routines: auto_freeze_routines || !freeze_routines.is_empty(),
+        ..db::SwarmRewindOptions::default()
+    };
+    let report = db::swarm_rewind_with_options(
         conn,
         &root_id,
         max_depth,
         &actor,
         target_kind,
         &freeze_routines,
-        auto_freeze_routines || !freeze_routines.is_empty(),
         dry_run,
+        &options,
     )
     .map_err(|e| crate::mcp::error_text::mcp_foreign_err("swarm_rewind", e))?;
 
@@ -340,6 +353,10 @@ pub(crate) fn render_report(r: &crate::storage::SwarmRewindReport) -> Value {
         "descendants_already_contaminated": r.descendants_already_contaminated,
         "descendants_skipped_system_only": r.descendants_skipped_system_only,
         "descendants_total": r.descendants_total,
+        "truncated": r.truncated,
+        "max_depth_reached": r.max_depth_reached,
+        "include_recall_consumers": r.include_recall_consumers,
+        "recall_consumers_found": r.recall_consumers_found,
         "routines_requested": r.routines_requested,
         (crate::storage::SWARM_REWIND_ROUTINES_FROZEN_KEY): r.routines_frozen,
         "frozen_routine_ids": r.frozen_routine_ids,

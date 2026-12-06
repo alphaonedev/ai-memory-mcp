@@ -53,6 +53,11 @@ pub struct SwarmRewindArgs {
     #[arg(long = "dry-run")]
     pub dry_run: bool,
 
+    /// Also trace and contaminate indirect recall-mediated consumers via
+    /// `recall_observations` (#10646 G-08).
+    #[arg(long = "include-recall-consumers")]
+    pub include_recall_consumers: bool,
+
     /// Caller agent_id override (the recorded rewind issuer; rare).
     #[arg(long = "agent-id", value_name = "AGENT_ID")]
     pub agent_id: Option<String>,
@@ -213,7 +218,7 @@ pub async fn cmd_swarm_rewind_store(
         .max_depth
         .filter(|&d| d >= 1)
         .unwrap_or(db::LINEAGE_MAX_DEPTH)
-        .min(db::LINEAGE_MAX_DEPTH);
+        .min(db::LINEAGE_MAX_SUPPORTED_DEPTH);
     let actor = crate::identity::resolve_agent_id(args.agent_id.as_deref().or(cli_agent_id), None)
         .map_err(|e| anyhow::anyhow!("swarm-rewind: resolve caller agent id: {e}"))?;
     let ctx = crate::store::CallerContext::for_admin(actor);
@@ -221,15 +226,20 @@ pub async fn cmd_swarm_rewind_store(
     let (root_id, target_kind) = resolve_target_store(store, &ctx, to).await?;
     crate::validate::RequestValidator::validate_id(&root_id).map_err(rewind_err)?;
 
+    let options = db::SwarmRewindOptions {
+        include_recall_consumers: args.include_recall_consumers,
+        auto_freeze_routines: args.auto_freeze_routines || !args.freeze_routine.is_empty(),
+        ..db::SwarmRewindOptions::default()
+    };
     let report = store
-        .swarm_rewind_with_auto_freeze(
+        .swarm_rewind_with_options(
             &ctx,
             &root_id,
             max_depth,
             target_kind,
             &args.freeze_routine,
-            args.auto_freeze_routines || !args.freeze_routine.is_empty(),
             args.dry_run,
+            &options,
         )
         .await
         .map_err(rewind_err)?;
@@ -308,6 +318,7 @@ pub fn cmd_swarm_rewind(
     let mut params = json!({
         param_names::TO: args.to,
         param_names::DRY_RUN: args.dry_run,
+        param_names::INCLUDE_RECALL_CONSUMERS: args.include_recall_consumers,
     });
     if let Some(d) = args.max_depth {
         params[param_names::MAX_DEPTH] = json!(d);
