@@ -386,7 +386,8 @@ fn fold_no_longer_escalates_tier_priority_updated_at_3922() {
     // promotion threshold (5) AND a priority decade (10).
     seed_mid(&conn, "fold-row", 3);
     for k in 0..8 {
-        ai_memory::observations::record_recall(
+        let reader = format!("ai:reader-{k}");
+        ai_memory::observations::record_recall_with_identity(
             &conn,
             &format!("r{k}"),
             &[ai_memory::observations::Candidate {
@@ -395,6 +396,8 @@ fn fold_no_longer_escalates_tier_priority_updated_at_3922() {
                 rank: 1,
                 score: 0.9,
             }],
+            Some(&reader),
+            Some("boids-r2"),
         )
         .unwrap();
     }

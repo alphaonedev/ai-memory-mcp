@@ -187,8 +187,9 @@ pub(crate) mod tombstone_serial_4029;
 // v1.0.0 #4208 — the evidence-bound route-OUT dequarantine. Own module for the
 // same qual_10 budget reason as `parity_3064` above.
 mod dequarantine_verified_4208;
+mod fold_accesses;
 mod merge_version_4216;
-mod version_repair_4371;
+mod version_repair_4371; // #10646 G-06 (#3930) per-distinct-reader fold + TTL cap (qual_10 budget)
 
 use crate::models::field_names;
 use crate::models::write_clock::{WriteClock, WriteClockError};
@@ -31293,47 +31294,12 @@ impl MemoryStore for PostgresStore {
             // verb applying metadata-only access bookkeeping (the same
             // sanction class as the legacy touch); it never rewrites
             // memory content.
-            let folded_ids: Vec<String> = sqlx::query_scalar(
-                "WITH batch AS (
-                    SELECT memory_id
-                      FROM recall_observations
-                     WHERE NOT folded
-                     GROUP BY memory_id
-                     ORDER BY memory_id
-                     LIMIT $1
-                ),
-                marked AS (
-                    UPDATE recall_observations ro
-                       SET folded = TRUE
-                      FROM batch b
-                     WHERE ro.memory_id = b.memory_id AND NOT ro.folded
-                    RETURNING ro.memory_id, ro.observed_at
-                ),
-                agg AS (
-                    SELECT memory_id, COUNT(*) AS n, MAX(observed_at) AS t_max
-                      FROM marked
-                     GROUP BY memory_id
-                )
-                UPDATE memories m SET
-                    access_count = LEAST(LEAST(m.access_count, 1000000) + a.n, 1000000),
-                    last_accessed_at = GREATEST(
-                        COALESCE(m.last_accessed_at, a.t_max), a.t_max),
-                    expires_at = CASE
-                        WHEN m.tier = 'long' THEN m.expires_at
-                        WHEN m.tier = 'short' AND m.expires_at IS NOT NULL
-                            THEN GREATEST(m.expires_at, a.t_max + INTERVAL '1 hour')
-                        WHEN m.tier = 'mid' AND m.expires_at IS NOT NULL
-                            THEN GREATEST(m.expires_at, a.t_max + INTERVAL '1 day')
-                        ELSE m.expires_at
-                    END
-                 FROM agg a
-                 WHERE m.id = a.memory_id
-                RETURNING m.id",
-            )
-            .bind(chunk_limit)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| to_store_err("fold_recall_accesses", e))?;
+            let folded_ids: Vec<String> =
+                sqlx::query_scalar(fold_accesses::FOLD_RECALL_ACCESSES_PG_SQL)
+                    .bind(chunk_limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("fold_recall_accesses", e))?;
 
             if folded_ids.is_empty() {
                 // Unfolded rows existed at the probe but a concurrent

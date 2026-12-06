@@ -847,9 +847,17 @@ fn record_recall_observations(
             });
         }
     }
-    if let Err(e) =
-        observations::record_recall_with_identity(conn, recall_id, &candidates, agent_id, namespace)
-    {
+    // #10646 G-06 (#3930) — normalize any non-attributed / anonymous MCP
+    // caller sentinel to `None` so unbound stdio loops cannot mint distinct
+    // reader identities in `recall_observations`.
+    let attributed_agent = agent_id.filter(|id| observations::is_attributed_reader(Some(id)));
+    if let Err(e) = observations::record_recall_with_identity(
+        conn,
+        recall_id,
+        &candidates,
+        attributed_agent,
+        namespace,
+    ) {
         tracing::warn!(
             target: "observations",
             recall_id = %recall_id,

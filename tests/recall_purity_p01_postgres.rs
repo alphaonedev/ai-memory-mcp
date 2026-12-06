@@ -401,18 +401,19 @@ async fn postgres_sqlite_fold_parity_no_escalation_and_decay() {
         )
         .expect("sqlite fixture shape");
 
-    // -- identical ledger fixture: 9 observations per backend --
+    // -- identical ledger fixture: 9 observations by 9 distinct attributed readers per backend --
     for k in 0..9 {
+        let reader = format!("ai:parity-{k}");
         store
             .record_recall_observation(
                 &format!("parity-r{k}"),
                 &[(pg_id.clone(), "fts5".to_string(), 1, 0.5)],
-                None,
+                Some(&reader),
                 None,
             )
             .await
             .expect("pg ledger row");
-        ai_memory::observations::record_recall(
+        ai_memory::observations::record_recall_with_identity(
             &sqlite_conn,
             &format!("parity-r{k}"),
             &[ai_memory::observations::Candidate {
@@ -421,6 +422,8 @@ async fn postgres_sqlite_fold_parity_no_escalation_and_decay() {
                 rank: 1,
                 score: 0.5,
             }],
+            Some(&reader),
+            None,
         )
         .expect("sqlite ledger row");
     }
@@ -585,12 +588,12 @@ async fn postgres_fold_before_gc_retains_recalled_expiring_row() {
             .await
             .expect("shape expiry");
     }
-    // Only one is recalled (ledger row), then fold BEFORE gc.
+    // Only one is recalled (attributed ledger row), then fold BEFORE gc.
     store
         .record_recall_observation(
             "race-r1",
             &[(recalled.clone(), "fts5".to_string(), 1, 0.5)],
-            None,
+            Some("ai:race-pg-1"),
             None,
         )
         .await

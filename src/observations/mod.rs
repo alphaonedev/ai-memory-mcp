@@ -104,6 +104,24 @@ fn folded_stamp_for_insert() -> i64 {
     0
 }
 
+/// #10646 G-06 (#3930) — canonical predicate for whether a
+/// `recall_observations.agent_id` represents an attributed (non-anonymous)
+/// reader eligible to contribute distinct-reader trust and TTL extension in
+/// `fold_recall_accesses`. Mirrors the SQL predicates in `src/storage/mod.rs`
+/// and `src/store/postgres.rs` identically.
+#[must_use]
+pub fn is_attributed_reader(agent_id: Option<&str>) -> bool {
+    let Some(raw) = agent_id else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower != "anonymous" && !lower.starts_with("anonymous:")
+}
+
 /// Flip the `consumed` flag (and capture `consumed_at` +
 /// `consumed_by_memory_id`) for every `(recall_id, memory_id)` pair
 /// where `memory_id` is in `cited_memory_ids`. Idempotent — replaying

@@ -94,6 +94,14 @@ pub const PRIORITY_DECAY_STALE_DAYS: i64 = 30;
 pub const SHORT_TTL_EXTEND_SECS: i64 = crate::SECS_PER_HOUR;
 pub const MID_TTL_EXTEND_SECS: i64 = crate::SECS_PER_DAY;
 
+/// #10646 G-06 (#3930) — hard maximum total TTL lifetime from `created_at`
+/// reachable via recall-fold TTL extension (24 hours for `short`, 14 days for
+/// `mid`) when corroborated by `>= 2` distinct attributed readers. A single
+/// reader cannot extend past the initial single-window ceiling (`short_extend`
+/// / `mid_extend`), eliminating single-agent TTL immortality.
+pub const SHORT_TTL_MAX_LIFETIME_SECS: i64 = 24 * crate::SECS_PER_HOUR;
+pub const MID_TTL_MAX_LIFETIME_SECS: i64 = 14 * crate::SECS_PER_DAY;
+
 pub fn default_metadata() -> Value {
     Value::Object(serde_json::Map::new())
 }
