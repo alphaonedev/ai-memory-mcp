@@ -131,6 +131,26 @@ pub fn cmd_link(
             },
         );
     }
+    // #10646 (G-09a) / #3324 — parity with MCP `memory_link` and PG HTTP
+    // `link_signed`: auto-stamp descendants `contaminated` on reflection
+    // supersedes under caller authority (trust-all Admin when no agent id is
+    // bound, else Caller-scoped per f1-review F1).
+    {
+        let stamp_caller = cli_agent_id
+            .map(str::to_string)
+            .or_else(crate::identity::resolve_read_visibility_caller);
+        let authority = stamp_caller.as_deref().map_or(
+            crate::storage::StampAuthority::Admin,
+            crate::storage::StampAuthority::Caller,
+        );
+        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
+            &conn,
+            &args.source_id,
+            &args.target_id,
+            &args.relation,
+            authority,
+        );
+    }
     if json_out {
         writeln!(
             out.stdout,
@@ -190,6 +210,22 @@ pub fn cmd_resolve(
                     .as_str()
                     .to_string(),
             },
+        );
+    }
+    // #10646 (G-09a) / #3324 — `resolve` writes a `supersedes` edge; apply the
+    // same reflection-supersedes auto-contamination parity as `cmd_link` / MCP.
+    {
+        let stamp_caller = crate::identity::resolve_read_visibility_caller();
+        let authority = stamp_caller.as_deref().map_or(
+            crate::storage::StampAuthority::Admin,
+            crate::storage::StampAuthority::Caller,
+        );
+        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
+            &conn,
+            &args.winner_id,
+            &args.loser_id,
+            crate::models::MemoryLinkRelation::Supersedes.as_str(),
+            authority,
         );
     }
     let _ = db::update(
