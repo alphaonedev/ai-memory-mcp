@@ -1006,9 +1006,14 @@ pub fn is_node_local_lifecycle(state: LifecycleState) -> bool {
 ///   route-IN verdict, so a `quarantined` that reaches the merge is THIS
 ///   node's own route-IN decision — keying the refusal on it would silently
 ///   disable #1948 over an existing row (spec R2.3: key on the LOCAL state).
-/// * Everything else — including `tombstoned` — is the #224 last-writer-wins.
+/// * Everything else — including `tombstoned` — is the #224 last-writer-wins,
+///   with `#10646` (`G-16`) non-overlay [`LifecycleState::can_federation_transition_to`]
+///   validation holding `local.lifecycle_state` when a newer remote attempts an
+///   invalid backward or terminal-state regression (`done -> *`, `abandoned -> *`,
+///   `active -> open`, `blocked -> open`).
 ///
-/// Deliberately NOT commutative when a side is a node-local overlay.
+/// Deliberately NOT commutative when a side is a node-local overlay or when
+/// a non-overlay state transition is disallowed.
 #[must_use]
 pub fn merge_lifecycle_local_taint_wins(local: &Memory, remote: &Memory) -> LifecycleState {
     if is_node_local_lifecycle(local.lifecycle_state)
@@ -1016,29 +1021,50 @@ pub fn merge_lifecycle_local_taint_wins(local: &Memory, remote: &Memory) -> Life
     {
         return local.lifecycle_state;
     }
-    lww(
+    let picked = lww(
         local,
         remote,
         &local.lifecycle_state,
         &remote.lifecycle_state,
-    )
+    );
+    if local.lifecycle_state.can_federation_transition_to(picked) {
+        picked
+    } else {
+        local.lifecycle_state
+    }
 }
 
 /// The SQL twin of [`merge_lifecycle_local_taint_wins`] for the upsert
 /// `ON CONFLICT` arms of BOTH backends (`new` = the incoming row alias,
 /// `old` = the stored row alias), so sqlite and postgres cannot drift. The
-/// state lists are built from [`NODE_LOCAL_LIFECYCLE_STATES`] (one source).
+/// state lists are built from [`NODE_LOCAL_LIFECYCLE_STATES`] and
+/// [`super::memory::RECALL_VISIBLE_LIFECYCLE_STATES`] (one source).
 #[must_use]
 pub fn lifecycle_local_taint_wins_case(new: &str, old: &str, newer_wins: &str) -> String {
     let local_wins = NODE_LOCAL_LIFECYCLE_STATES
         .map(|s| format!("'{}'", s.as_str()))
         .join(", ");
+    let visible = super::memory::RECALL_VISIBLE_LIFECYCLE_STATES
+        .map(|s| format!("'{}'", s.as_str()))
+        .join(", ");
     let contaminated = LifecycleState::Contaminated.as_str();
+    let open = LifecycleState::Open.as_str();
+    let active = LifecycleState::Active.as_str();
+    let blocked = LifecycleState::Blocked.as_str();
+    let done = LifecycleState::Done.as_str();
+    let abandoned = LifecycleState::Abandoned.as_str();
     format!(
         "CASE WHEN {old}.lifecycle_state IN ({local_wins}) \
               OR {new}.lifecycle_state = '{contaminated}' \
          THEN {old}.lifecycle_state \
          WHEN {newer_wins} \
+              AND NOT ( \
+                  ({old}.lifecycle_state IN ('{done}', '{abandoned}') \
+                   AND {new}.lifecycle_state IN ({visible}) \
+                   AND {new}.lifecycle_state <> {old}.lifecycle_state) \
+                  OR ({old}.lifecycle_state IN ('{active}', '{blocked}') \
+                      AND {new}.lifecycle_state = '{open}') \
+              ) \
          THEN {new}.lifecycle_state ELSE {old}.lifecycle_state END"
     )
 }
@@ -1524,6 +1550,53 @@ mod tests {
             !case.contains("tombstoned"),
             "tombstoned keeps newer-wins adoption (ruling variant B): {case}"
         );
+    }
+
+    #[test]
+    fn federation_lifecycle_rejects_invalid_non_overlay_transitions_g16() {
+        // #10646 (G-16): verify `can_federation_transition_to` matches the
+        // exact transitive closure of `LifecycleState::can_transition_to` on
+        // all 25 `(visible, visible)` pairs, and `merge_memory` holds local on
+        // every forbidden backward / terminal regression even when remote is
+        // strictly newer.
+        let visible = super::super::memory::RECALL_VISIBLE_LIFECYCLE_STATES;
+        let reachable = |from: LifecycleState, to: LifecycleState| -> bool {
+            let mut visited = vec![from];
+            let mut idx = 0;
+            while idx < visited.len() {
+                let cur = visited[idx];
+                idx += 1;
+                if cur == to {
+                    return true;
+                }
+                for cand in visible {
+                    if cur.can_transition_to(cand) && !visited.contains(&cand) {
+                        visited.push(cand);
+                    }
+                }
+            }
+            false
+        };
+        for from in visible {
+            for to in visible {
+                let expected = reachable(from, to);
+                assert_eq!(
+                    from.can_federation_transition_to(to),
+                    expected,
+                    "mismatch for {from:?} -> {to:?}"
+                );
+                let mut local = base("a", "2026-06-16T00:00:00+00:00");
+                local.lifecycle_state = from;
+                let mut remote = base("a", "2026-06-16T09:00:00+00:00");
+                remote.lifecycle_state = to;
+                let merged = merge_memory(&local, &remote);
+                assert_eq!(
+                    merged.lifecycle_state,
+                    if expected { to } else { from },
+                    "merge_memory({from:?}, newer {to:?})"
+                );
+            }
+        }
     }
 
     #[test]

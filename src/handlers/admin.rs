@@ -1527,6 +1527,7 @@ pub async fn import_memories(
     let atom_entries = body.memory_atom_columns;
     let agent_lineage = body.agent_lineage;
     let signed_events = body.signed_events;
+    let quarantine_unverified = body.quarantine_unverified;
     let has_lineage = !agent_lineage.is_empty();
     let atom_bundle_ids: std::collections::HashSet<String> = if atom_entries.is_empty() {
         std::collections::HashSet::new()
@@ -1622,6 +1623,7 @@ pub async fn import_memories(
                     atom_entries,
                     agent_lineage,
                     signed_events,
+                    quarantine_unverified,
                 },
             )
             .await
@@ -1805,6 +1807,7 @@ pub async fn import_memories(
                  claimed — {cause} (#3421)"
             );
         }
+        crate::portability::import::normalise_import_overlay(&mut mem, false);
         if let Err(e) = validate::RequestValidator::validate_memory(&mem) {
             // Issue #851: never echo `<id>: <validate error>` paired —
             // the combo reflects the caller's request and the inner
@@ -1816,6 +1819,10 @@ pub async fn import_memories(
             errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
             continue;
         }
+        crate::portability::import::quarantine_if_unverified_import(
+            &mut mem,
+            quarantine_unverified,
+        );
 
         // #3456 (security-high) — namespace-governance enforcement on the
         // SQLITE import lane. F-A2A1.5 (#705) gated the postgres branch
@@ -2140,6 +2147,9 @@ pub struct ImportBody {
     /// #10402 — optional `signed_events` witness rows accompanying `agent_lineage`.
     #[serde(default)]
     pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
+    /// #10646 (`G-16`) — quarantine imported memories lacking verified `agent_attested` provenance.
+    #[serde(default)]
+    pub quarantine_unverified: bool,
 }
 
 /// #3707 / #10402 — sanitize SQLite lineage-rebind errors before rendering on

@@ -4332,6 +4332,7 @@ impl MemoryStore for SqliteStore {
             atom_entries,
             agent_lineage,
             signed_events,
+            quarantine_unverified,
         } = req;
         let atom_bundle_ids: HashSet<String> = if atom_entries.is_empty() {
             HashSet::new()
@@ -4371,6 +4372,7 @@ impl MemoryStore for SqliteStore {
         let mut atom_written: HashSet<String> = HashSet::new();
         let mut atom_merged: HashMap<String, String> = HashMap::new();
         let mut pubkey_bindings_stripped = 0usize;
+        let mut quarantined_unverified = 0usize;
         let mut errors = Vec::new();
         let mut pending: Vec<serde_json::Value> = Vec::new();
 
@@ -4407,9 +4409,16 @@ impl MemoryStore for SqliteStore {
                 errors.push(crate::handlers::errors::import_attest_refused_msg(&cause));
                 continue;
             }
+            crate::portability::import::normalise_import_overlay(&mut mem, false);
             if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
                 errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
                 continue;
+            }
+            if crate::portability::import::quarantine_if_unverified_import(
+                &mut mem,
+                quarantine_unverified,
+            ) {
+                quarantined_unverified += 1;
             }
             let agent_id = mem
                 .metadata
@@ -4558,6 +4567,7 @@ impl MemoryStore for SqliteStore {
             agent_lineage_staged,
             lineage_rebound,
             lineage_warnings,
+            quarantined_unverified,
         })
     }
 

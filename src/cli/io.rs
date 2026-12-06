@@ -128,6 +128,11 @@ pub struct ImportArgs {
     /// `export --expect-withheld`. It NEVER relaxes any other refusal.
     #[arg(long, default_value_t = false)]
     pub allow_dangling: bool,
+    /// #10646 (`G-16`) — land any imported memory lacking a destination-verified
+    /// Ed25519 agent attestation (`attest_level != "agent_attested"`) as
+    /// `quarantined` with `metadata.quarantine_reason = "import_unverified"`.
+    #[arg(long, default_value_t = false)]
+    pub quarantine_unverified: bool,
 }
 
 #[derive(Args)]
@@ -422,8 +427,14 @@ pub fn import(
 
 /// Stdin-decoupled half of `import`. Tests call this directly with a
 /// literal payload instead of redirecting the process's stdin.
+///
+/// # Errors
+///
+/// Returns an error if the JSON payload is malformed, the target database
+/// cannot be opened or written, or a fail-closed v2 integrity check rejects
+/// the bundle.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn import_from_str(
+pub fn import_from_str(
     payload: &str,
     db_path: &Path,
     args: &ImportArgs,
@@ -497,6 +508,7 @@ pub(crate) fn import_from_str(
             trust_source: args.trust_source,
             caller_agent_id: caller_id,
             on_conflict: args.on_conflict.into(),
+            quarantine_unverified: args.quarantine_unverified,
         };
         let conn = db::open(db_path)?;
         let report = crate::portability::import::import_full_envelope(&conn, &envelope, &opts)?;
@@ -870,11 +882,16 @@ pub(crate) fn import_from_str(
                 mem.id
             ));
         }
+        crate::portability::import::normalise_import_overlay(&mut mem, args.trust_source);
         if let Err(e) = validate::validate_memory(&mem) {
             errors.push(format!("{}: {}", mem.id, e));
             refused += 1;
             continue;
         }
+        crate::portability::import::quarantine_if_unverified_import(
+            &mut mem,
+            args.quarantine_unverified,
+        );
         // #1780 — honour the operator's collision disposition instead
         // of the legacy silent merge. A Version "no free suffix" error
         // or an Error-mode collision is reported per-row and the loop
@@ -1693,6 +1710,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -1754,6 +1772,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -1849,6 +1868,7 @@ mod tests {
                 &default_db,
                 &ImportArgs {
                     allow_dangling: false,
+                    quarantine_unverified: false,
                     trust_source: false,
                     store_url: None,
                     on_conflict: OnConflict::Version,
@@ -1878,6 +1898,7 @@ mod tests {
                 &trusted_db,
                 &ImportArgs {
                     allow_dangling: false,
+                    quarantine_unverified: false,
                     trust_source: true,
                     store_url: None,
                     on_conflict: OnConflict::Version,
@@ -1943,6 +1964,7 @@ mod tests {
         let db = env.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true, // the #3625 defect surfaces UNDER trust-source
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2010,6 +2032,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2052,6 +2075,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2128,6 +2152,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2182,6 +2207,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2260,6 +2286,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2357,6 +2384,7 @@ mod tests {
                 &v1_db,
                 &ImportArgs {
                     allow_dangling: false,
+                    quarantine_unverified: false,
                     trust_source: false,
                     store_url: None,
                     on_conflict: OnConflict::Version,
@@ -2400,6 +2428,7 @@ mod tests {
                 &v2_db,
                 &ImportArgs {
                     allow_dangling: false,
+                    quarantine_unverified: false,
                     trust_source: false,
                     store_url: None,
                     on_conflict: OnConflict::Version,
@@ -2459,6 +2488,7 @@ mod tests {
                     &v1_db,
                     &ImportArgs {
                         allow_dangling: false,
+                        quarantine_unverified: false,
                         trust_source,
                         store_url: None,
                         on_conflict: OnConflict::Version,
@@ -2505,6 +2535,7 @@ mod tests {
                     &v2_db,
                     &ImportArgs {
                         allow_dangling: false,
+                        quarantine_unverified: false,
                         trust_source,
                         store_url: None,
                         on_conflict: OnConflict::Version,
@@ -2557,6 +2588,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2589,6 +2621,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2641,6 +2674,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2722,6 +2756,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2756,6 +2791,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2784,6 +2820,7 @@ mod tests {
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Merge,
@@ -2849,6 +2886,7 @@ mod tests {
         );
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -2893,6 +2931,7 @@ mod tests {
         );
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Error,
@@ -3225,6 +3264,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -3271,6 +3311,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -3310,6 +3351,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -3357,6 +3399,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,
@@ -3403,6 +3446,7 @@ mod tests {
         .to_string();
         let args = ImportArgs {
             allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
             store_url: None,
             on_conflict: OnConflict::Version,

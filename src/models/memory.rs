@@ -512,6 +512,33 @@ impl LifecycleState {
                 | (Self::Blocked, Self::Abandoned)
         )
     }
+
+    /// Boids `#10646` (`G-16`) — whether a federation merge may move a stored
+    /// row from `self` to `to`.
+    ///
+    /// For non-overlay caller-visible states (`open`/`active`/`blocked`/`done`/`abandoned`),
+    /// this enforces the transitive closure of [`Self::can_transition_to`]:
+    /// multi-hop forward progress between sync batches (e.g. `open -> active -> done`
+    /// arriving as `open -> done`) is permitted, while backward transitions
+    /// (`active -> open`, `blocked -> open`) and terminal-state regressions
+    /// (`done -> *`, `abandoned -> *`) are rejected.
+    ///
+    /// System states (`tombstoned`, route-IN `quarantined`) are outside the
+    /// caller transition graph and keep their `#3750` / variant-B rules.
+    #[must_use]
+    pub fn can_federation_transition_to(self, to: Self) -> bool {
+        if self == to || !self.is_recall_visible() || !to.is_recall_visible() {
+            return true;
+        }
+        matches!(
+            (self, to),
+            (
+                Self::Open,
+                Self::Active | Self::Blocked | Self::Done | Self::Abandoned
+            ) | (Self::Active, Self::Blocked | Self::Done | Self::Abandoned)
+                | (Self::Blocked, Self::Active | Self::Done | Self::Abandoned)
+        )
+    }
 }
 
 impl std::fmt::Display for LifecycleState {

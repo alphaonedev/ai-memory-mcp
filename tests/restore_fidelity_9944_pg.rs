@@ -889,6 +889,7 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
                 atom_entries: atoms,
                 agent_lineage: Vec::new(),
                 signed_events: Vec::new(),
+                quarantine_unverified: false,
             },
         )
         .await

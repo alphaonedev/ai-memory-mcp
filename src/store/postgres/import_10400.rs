@@ -70,6 +70,7 @@ impl PostgresStore {
             atom_entries,
             agent_lineage,
             signed_events,
+            quarantine_unverified,
         } = req;
 
         // Pre-check sidecar bundle membership, self/cycle links, and INTEGER
@@ -130,6 +131,7 @@ impl PostgresStore {
         let mut atom_present: HashSet<String> = HashSet::new();
         let mut atom_merged: HashMap<String, String> = HashMap::new();
         let mut pubkey_bindings_stripped = 0usize;
+        let mut quarantined_unverified = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut pending: Vec<serde_json::Value> = Vec::new();
         let mut metered_writes: Vec<(String, Memory)> = Vec::new();
@@ -192,6 +194,7 @@ impl PostgresStore {
                      landed claimed — {cause} (#3421)"
                 );
             }
+            crate::portability::import::normalise_import_overlay(&mut mem, false);
 
             if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
                 tracing::warn!(
@@ -200,6 +203,12 @@ impl PostgresStore {
                 );
                 errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
                 continue;
+            }
+            if crate::portability::import::quarantine_if_unverified_import(
+                &mut mem,
+                quarantine_unverified,
+            ) {
+                quarantined_unverified += 1;
             }
 
             let agent_id = mem
@@ -464,6 +473,7 @@ impl PostgresStore {
             agent_lineage_staged: lineage_outcome.agent_lineage_staged,
             lineage_rebound: lineage_outcome.rebound,
             lineage_warnings: lineage_outcome.warnings,
+            quarantined_unverified,
         })
     }
 }
