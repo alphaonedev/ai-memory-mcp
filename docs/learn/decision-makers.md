@@ -62,7 +62,7 @@ code, not policy documents:
   is certified for **500–1000-agent clusters, composed in 500-agent blocks**,
   with a documented peer-federation ceiling. Read the certification, including
   its §6 "not covered" list, before you bet on anything outside that scope:
-  [Enterprise-federation certification](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
+  [Enterprise-federation certification](../compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
 - **Deployment postures:** from a single laptop to multi-data-centre
   federations — [architectures](../architectures.html) and
   [enterprise deployment](../enterprise.html).

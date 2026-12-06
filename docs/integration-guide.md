@@ -1,7 +1,7 @@
 ---
 layout: doc
 ---
-# ai-memory v0.8.0 — integration guide
+# ai-memory v1.0.0 — integration guide
 
 How to wire ai-memory to **any AI** — Claude, Cursor, ChatGPT,
 Continue.dev, generic MCP clients, and even AIs that don't speak MCP
@@ -22,13 +22,13 @@ server is how every modern AI client connects, because MCP — the
 Model Context Protocol — is the industry-standard plug for AI
 agents to talk to local tools. Any MCP-compatible client points at
 the binary, ai-memory boots a per-session process, and the AI now
-has 7 to 99 memory tools at its disposal (depending on the
+has 8 to 103 advertised memory tools at its disposal (depending on the
 `--profile` flag). For AIs that don't speak MCP, the HTTP API
 covers everything the MCP surface does, plus a few more endpoints
-(92 route registrations / 78 unique URL paths).
+(106 route registrations / 92 unique URL paths).
 
 Every recipe below assumes the binary is on your `PATH`. If
-`ai-memory --version` doesn't print `0.8.0`, go back to
+`ai-memory --version` doesn't print `1.0.0`, go back to
 [`docs/install-quickstart.md`](install-quickstart.html) §3.
 
 ## 2. Claude Code (Anthropic)
@@ -76,7 +76,7 @@ memory on every conversation start), see
 > documented in
 > [`docs/CLI_REFERENCE.md`](CLI_REFERENCE.html) § `mcp`.
 
-> **Using `--tier smart` or `--tier autonomous` with a non-default LLM backend?** Extend the `env` block above with `AI_MEMORY_LLM_BACKEND`, `AI_MEMORY_LLM_API_KEY`, and `AI_MEMORY_LLM_MODEL`. **Do not** rely on shell exports — MCP-spawned subprocesses don't see your interactive shell's environment ([#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144)). Copy-pasteable recipes for every supported provider (Ollama, LMStudio, vLLM, llama.cpp server, xAI Grok, OpenAI, Anthropic, Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks): [`integrations/llm-backends.md`](integrations/llm-backends.html).
+> **Using `--tier smart` or `--tier autonomous` with a non-default LLM backend?** Extend the `env` block above with `AI_MEMORY_LLM_BACKEND`, `AI_MEMORY_LLM_API_KEY`, and `AI_MEMORY_LLM_MODEL`. **Do not** rely on shell exports — MCP-spawned subprocesses don't see your interactive shell's environment ([#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144)). Copy-pasteable recipes for every supported provider (Ollama, LMStudio, vLLM, llama.cpp server, xAI Grok, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks): [`integrations/llm-backends.md`](integrations/llm-backends.html).
 
 ### 2a. PreToolUse governance hook (gate every Bash / Edit / Write)
 
@@ -175,7 +175,7 @@ env-block recipe for smart / autonomous tiers:
 
 ## 4. ChatGPT Desktop
 
-**State of the world (v0.8.0):** ChatGPT Desktop does not currently
+**State of the world (v1.0.0):** ChatGPT Desktop does not currently
 ship native MCP-client support. The integration paths are (in order
 of operational simplicity):
 
@@ -198,12 +198,12 @@ The handful of routes you'll actually call:
 
 ```bash
 # Store a memory
-curl -X POST http://127.0.0.1:9077/api/v1/memories \
+curl -X POST https://127.0.0.1:9077/api/v1/memories \
   -H "Content-Type: application/json" \
   -d '{"title":"Test","content":"Stored from ChatGPT","tier":"mid"}'
 
 # Recall
-curl -X POST http://127.0.0.1:9077/api/v1/recall \
+curl -X POST https://127.0.0.1:9077/api/v1/recall \
   -H "Content-Type: application/json" \
   -d '{"context":"what did I store","limit":5}'
 ```
@@ -295,11 +295,16 @@ command: ai-memory
 args:    ["mcp"]
 # optionally:
 #   ["--db", "/path/to/ai-memory.db", "mcp", "--tier", "semantic"]
-#   ["mcp", "--profile", "full"]  # advertise all 101 tools
+#   ["mcp", "--profile", "full"]  # advertise all 104 entries (103 tools + bootstrap)
 ```
 
-That's it. ai-memory speaks MCP 2024-11-05 protocol, advertises 7
-tools by default and up to 101 with `--profile full`. Per-harness
+That's it. ai-memory speaks MCP 2024-11-05 protocol (the full supported set is
+`SUPPORTED_PROTOCOL_REVISIONS` in `src/mcp/jsonrpc.rs`; a client that asks for an
+unsupported or missing `protocolVersion` is answered with the newest supported
+revision and a stderr downgrade diagnostic, #6157), advertises 8
+entries by default (7 tools + the always-on `memory_capabilities`
+bootstrap) and 104 with `--profile full` (103 callable tools + the
+bootstrap). Per-harness
 copy-paste recipes live in [`docs/integrations/`](integrations/):
 **aider**, **claude-agent-sdk**, **cline**, **codex-cli**, **cody**,
 **gemini**, **goose**, **grok-and-xai**, **openclaw**, **roo-code**,
@@ -310,31 +315,31 @@ Category-1 (hook-capable) vs. Category-2 (MCP-only) matrix.
 
 ## 7. HTTP API fallback — for clients that don't speak MCP
 
-ai-memory ships an HTTP/REST daemon with **92 route registrations / 78 unique URL paths**
+ai-memory ships an HTTP/REST daemon with **106 route registrations / 92 unique URL paths**
 covering everything the MCP surface does. Use it for AI clients
 with no MCP support (most browser-based assistants), custom
 scripts, multi-host setups, and browser extensions.
 
 ```bash
 ai-memory serve --host 127.0.0.1 --port 9077
-curl http://127.0.0.1:9077/api/v1/health  # {"status":"ok"}
+curl https://127.0.0.1:9077/api/v1/health  # {"status":"ok"}
 ```
 
 **Three curl recipes you'll actually use:**
 
 ```bash
 # Store a memory
-curl -X POST http://127.0.0.1:9077/api/v1/memories \
+curl -X POST https://127.0.0.1:9077/api/v1/memories \
   -H "Content-Type: application/json" \
   -d '{"title":"Deploy target","content":"EKS in us-west-2","tier":"long","namespace":"platform"}'
 
 # Recall (semantic + keyword hybrid)
-curl -X POST http://127.0.0.1:9077/api/v1/recall \
+curl -X POST https://127.0.0.1:9077/api/v1/recall \
   -H "Content-Type: application/json" \
   -d '{"context":"what is our deploy target","namespace":"platform","limit":5}'
 
 # Check whether an action would be governance-allowed (v0.7.0 7th-form)
-curl -X POST http://127.0.0.1:9077/api/v1/memory_check_agent_action \
+curl -X POST https://127.0.0.1:9077/api/v1/memory_check_agent_action \
   -H "Content-Type: application/json" \
   -d '{"agent_id":"ai:gpt-5@my-laptop","action":"store","namespace":"platform","content":"test"}'
 ```
@@ -412,7 +417,7 @@ approval flow, and the recommended deployment topologies — see
 
 ## 10. Security defaults
 
-ai-memory v0.8.0 ships with secure defaults already on. **You do
+ai-memory v1.0.0 ships with secure defaults already on. **You do
 not have to configure these to get them.** Worth knowing about:
 
 - **Permissions enforced by default.** `permissions.mode = "enforce"`

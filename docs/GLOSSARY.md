@@ -15,12 +15,24 @@ stored memory carries `metadata.agent_id` for attribution. See
 
 ## Agent Identity (NHI)
 
-Non-Human Identity marker stamped on every memory. A **claimed**
-identity (not attested). Follows the regex
-`^[A-Za-z0-9_\-:@./]{1,128}$`. Resolution precedence: explicit flag →
-env var → MCP client info → process-stable host fallback →
-anonymous. Once stored, immutable across update / upsert / import /
-sync / consolidate. See `CLAUDE.md` § "Agent Identity (NHI)".
+Non-Human Identity attribution stored as `metadata.agent_id`. The caller's
+authority separately records how that principal is bound to the request.
+[`identity::authority::Binding`](../src/identity/authority.rs) has six variants:
+
+| Variant (wire tag) | Meaning |
+|---|---|
+| `Env` (`env`) | MCP launcher's configured `AI_MEMORY_AGENT_ID`; reads enforce this owner. |
+| `LocalOperator` (`local_operator`) | MCP without a configured identity; durable local attribution and single-tenant trust-all reads. |
+| `Claimed` (`claimed`) | HTTP header claim or anonymous caller; a shared transport key does not prove possession of that principal. |
+| `ApiKey` (`api_key`) | An enrolled per-agent API key proves possession of the principal. |
+| `ClientCert` (`client_cert`) | An mTLS certificate fingerprint bound by `AI_MEMORY_MTLS_AGENT_BINDING_MAP` proves the principal. |
+| `Attested` (`attested`) | Reserved request binding, not produced at v1.0.0 dispatch; write signatures are verified separately per row. |
+
+In MCP enforced multi-agent mode, authorization subjects bind to the configured
+caller: a disagreeing explicit `agent_id` is refused with `agent_id mismatch`.
+The attribution fallback for an unconfigured local operator does not override
+that authorization rule. Empty or invalid configured identities refuse.
+See [SECURITY.md, Caller authority](../SECURITY.md) for the authority boundary.
 
 ## Archive
 
@@ -59,11 +71,24 @@ when `AI_MEMORY_AUTONOMOUS_HOOKS=1`. Results persist into
 `metadata.auto_tags` and `metadata.confirmed_contradictions`. Off by
 default because they add ~1–5 s of Ollama latency.
 
+## Backstop poll
+
+The NORMATIVE inbox poll every wake-plane client keeps running: at most
+`wake_sink::BACKSTOP_POLL_MAX` (sixty seconds) between reads, hub or no
+hub. It is the guarantee; a wake frame is only a prompt to read early.
+Bounding it is what turns every "may drop a hint" in the wake plane —
+a full queue, a lagging bus subscriber, an absent hub process — into a
+bounded LATENCY cost instead of an unbounded correctness one. Sixty
+seconds is a ceiling, not a target: a client that sees a
+`seq_high_watermark` gap should read immediately. See
+[wake-hub.md](wake-hub.html).
+
 ## Backup / restore
 
-Hot-backup-safe snapshot via SQLite `VACUUM INTO` plus a sha256
-manifest. `ai-memory backup --to <dir> --keep N` for retention;
-`ai-memory restore --from <path>` with manifest verification.
+Hot-backup-safe snapshot via SQLite `VACUUM INTO` plus a manifest
+signed with the operator key. `ai-memory backup --to <dir> --keep N` for
+retention; `ai-memory restore --from <path>` verifies the signature
+against the operator public key before it replaces anything (#3199).
 
 ## Chaos harness
 
@@ -119,8 +144,10 @@ OpenAI, Anthropic, Gemini, etc.). Set per-invocation (`--tier` on
 
 Opt-in multi-agent replication layer (v0.7, PR #282). Configured via
 `ai-memory serve --quorum-writes N --quorum-peers URL,URL`. Every HTTP
-write fans out to peers; returns 201 only on `W-1` peer acks within
-`--quorum-timeout-ms`. Otherwise returns 503 `quorum_not_met`.
+write fans out to peers; returns success once `W-1` peer acks land within
+`--quorum-timeout-ms`. After a local commit, a shortfall returns
+`202 Accepted` with `quorum_met:false`, `acks`, `needed`, `reason` and
+`durability:"local"` (locally committed, under-replicated, not rejected).
 
 ## FTS5
 
@@ -155,8 +182,8 @@ embeddings lose information on long text.
 ## MCP (Model Context Protocol)
 
 Anthropic's JSON-RPC protocol for AI-tool integration. ai-memory ships
-an MCP server via `ai-memory mcp` exposing **101 advertised entries at
-`--profile full`** (100 callable "memory tools" + the always-on
+an MCP server via `ai-memory mcp` exposing **104 advertised entries at
+`--profile full`** (103 callable "memory tools" + the always-on
 `memory_capabilities` bootstrap — both numbers are intentional; see
 issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862))
 plus 2 prompts over stdio. Default `--profile core` exposes 7 tools (the
@@ -166,7 +193,7 @@ Codex, Grok, Gemini, Llama Stack. See `docs/USER_GUIDE.md`.
 
 ## Memory
 
-The core data unit. **A 28-field record at v0.9.0** (27 at v0.8.0, 26 at v0.7.0, was 15 at v0.6.x; the 27th field is `lifecycle_state`, the v0.8.0 Pillar-2 #1709 typed-cognition state machine, schema v64; the 28th field is `cid`, the v0.9.0 G8 #1825 additive BLAKE3 content-id, schema v74) —
+The core data unit. **A 30-field record at v1.0.0** (28 at v0.9.0, 27 at v0.8.0, 26 at v0.7.0, was 15 at v0.6.x; the 27th field is `lifecycle_state`, the v0.8.0 Pillar-2 #1709 typed-cognition state machine, schema v64; the 28th field is `cid`, the v0.9.0 G8 #1825 additive BLAKE3 content-id, schema v74; the 29th + 30th are `valid_from` / `valid_until`, the v1.0.0 #1834 claim-bitemporal VALID-time interval, schema v79) —
 adds `reflection_depth` (Task 1/8 recursive-learning), `memory_kind`
 (Batman Form-6 vocabulary), `entity_id`/`persona_version` (QW-2 persona
 artefact), `citations`/`source_uri`/`source_span` (Form-4 fact
@@ -192,7 +219,7 @@ track provenance) and the curator (to mark contradictions).
 ## Namespace
 
 String partition for memories. Typical use: one namespace per project
-or per agent. Reserved prefix `_` (e.g. `_messages/<target>`,
+or per agent. Reserved prefix `_` (e.g. `_inbox/<target>`,
 `_curator/reports`, `_agents`) is for system use — the curator
 ignores `_`-prefixed namespaces.
 
@@ -218,15 +245,20 @@ explicitly via `--quorum-writes` (default `0` = federation off); the
 
 Query operation that returns memories matching a natural-language
 context. Semantics: semantic + keyword + priority/confidence/recency
-blend. **Mutates the DB**: increments `access_count`, extends TTL,
-promotes mid→long at 5 accesses, nudges priority every 10 accesses.
+blend. **Pure read** (#1953): writes zero rows to `memories` on the
+recall path — no `access_count` bump, no TTL extension, no promotion.
+It appends one row to the append-only `recall_observations` ledger; the
+access bookkeeping (increment `access_count`, update `last_accessed_at`,
+extend the TTL floor; never tier or priority, v1.0.0 Boids item 1) is
+applied out of band by the
+periodic fold job (`db::fold_recall_accesses`) from that ledger.
 
 ## SAL — Storage Abstraction Layer (v0.7)
 
 Trait-based storage boundary (`MemoryStore`, `src/store/`). Adapters:
 `SqliteStore` (default), `PostgresStore` (pgvector-backed, under
 `--features sal-postgres`; GA at v0.7.0). Migration via
-`ai-memory migrate --from … --to …`; run the daemon against Postgres
+`ai-memory migrate --from … --to-url-file …` (a Postgres URL with a password goes in a `0600` file, not on argv); run the daemon against Postgres
 with `ai-memory serve --store-url postgres://…`. See
 `docs/RUNBOOK-adapter-selection.md`.
 
@@ -248,6 +280,15 @@ allowlist (`VALID_SOURCES` in `src/validate.rs`): `user`, `nhi`
 removal in v0.8.x), `hook`, `api`, `cli`, `import`, `consolidation`,
 `system`, `chaos`, `notify`. Used by admins for filtering and by the
 curator to avoid recursive tagging of its own outputs.
+
+## Subscribe acknowledgement
+
+The wake hub's echo of an APPLIED `subscribe` / `unsubscribe` frame
+(#3532). A client that sent a subscribe knows the router mutation has
+landed only when the ack comes back, so a wake published in the window
+between the send and the apply cannot be silently missed. It carries no
+memory content, like every other frame on this plane. See
+[wake-hub.md](wake-hub.html).
 
 ## Sync-daemon
 
@@ -292,6 +333,44 @@ preserved.
 
 Lamport-style causal timestamp the sync-daemon exchanges to avoid
 double-applying updates. Stored in `sync_state` table.
+
+## Wake frame
+
+The unit the wake plane carries. Exactly
+`{inbox_row_id, namespace, sender, digest, seq_high_watermark}` — no
+body and no title, on the bus frame or on the wire. `digest` is the
+SHA-256 of the notification body, so a recipient can verify what it
+later reads back without the hub ever having seen it. The encoding is
+capped: fields shed in a fixed order (`sender`, then `namespace`, then
+`digest`) and `inbox_row_id` + `seq_high_watermark` never shed; a hint
+that will not fit even then is REFUSED rather than truncated, because a
+truncated row id points at the wrong row. See
+[wake-hub.md](wake-hub.html).
+
+## Wake hub
+
+`ai-memory wake-hub` — the same-host, content-free wake plane
+(`src/wake_hub/`, v1.0.0 EPIC #3466). A mode-`0600` Unix-domain-socket
+switch that pushes a bounded HINT ("you have inbox row X") to agents on
+this host in about a millisecond, with peer-credential checks, a scoped
+`a2a-hub/join/v1` delegation per session, per-recipient bounded queues
+and per-connection token buckets. It holds NO durable truth: the
+ai-memory inbox row is the record and the [backstop
+poll](#backstop-poll) is the guarantee, so losing the hub degrades wake
+LATENCY and nothing else. It is transport-only and explicitly OUTSIDE
+the enterprise-federation certification (§6 NOT COVERED). See
+[wake-hub.md](wake-hub.html).
+
+## Wake sink
+
+The bridge from the in-process `agent_notified` broadcast bus
+(`src/inbox_wake.rs`, #3465) to the wake hub (`src/wake_sink/`, #3469),
+in-process for a co-hosted hub or over the hub's own socket for a
+separate one. Fire-and-forget with bounded buffering throughout: the
+durable inbox row is already committed before a wake fires, so a slow,
+full or absent hub costs a hint and a counter — never a committed
+notify and never backpressure on the notify path. Every drop cause has
+its own counter. See [wake-hub.md](wake-hub.html).
 
 ## See also
 

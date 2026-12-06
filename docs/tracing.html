@@ -9,10 +9,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · Tracing — every log call</title>
-<meta name="description" content="ai-memory v0.9.0 observability reference. Tracing setup (EnvFilter), module breakdown, level taxonomy (info/warn/error), the AI_MEMORY_LOG_SINK destination (file/stdout/syslog), and the canonical log lines AI clients can grep for in incident review.">
+<meta name="description" content="ai-memory v1.0.0 observability reference. Tracing setup (EnvFilter), module breakdown, level taxonomy (info/warn/error), the AI_MEMORY_LOG_SINK destination (file/stdout/syslog), and the canonical log lines AI clients can grep for in incident review.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/tracing.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#b07d10;--p2:#ffb86b;--p3:#c8a2ff;--good:#b07d10;--bad:#ff6b9d;--warn:#ffd700;--info:#a5d6a7;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--warn:#ffd700;--info:#a5d6a7;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -21,7 +21,7 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 .container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
 p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
@@ -102,7 +102,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -110,8 +109,8 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Tracing</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -134,10 +133,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -148,6 +149,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -161,11 +164,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn active">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html" class="current">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -175,11 +180,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -192,7 +192,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -209,16 +209,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -228,21 +232,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -268,18 +269,20 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">Setup</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">How tracing initializes.</h2>
-    <p class="lede">The daemon installs a <code>tracing_subscriber::fmt</code> layer with the standard <code>EnvFilter</code> chain. Default directives keep <code>ai_memory</code> + <code>tower_http</code> at <code>info</code> while honoring any <code>RUST_LOG</code> override.</p>
-    <div class="snip">// src/daemon_runtime.rs::init_tracing() — called from serve()
-tracing_subscriber::fmt()
-    .with_env_filter(
-        EnvFilter::<span class="key">from_default_env</span>()
-            .add_directive(crate::logging::DEFAULT_LOG_DIRECTIVE.parse()?) <span class="cm">// "ai_memory=info"</span>
-            .add_directive(<span class="val">"tower_http=info"</span>.parse()?),
-    )
-    .try_init();</div>
+    <p class="lede">The daemon installs a <code>tracing_subscriber::fmt</code> layer with the standard <code>EnvFilter</code> chain. A bare <code>info</code> base admits every target (#3650), the <code>tower_http=info</code> caller extra keeps request logs, and any <code>RUST_LOG</code> override layers last so the operator wins. A target directive such as <code>ai_memory=error</code> changes only the targets under that prefix; a bare level such as <code>error</code> replaces the base level.</p>
+    <div class="snip">// src/logging.rs::build_log_filter() — one builder serves every subscriber
+let built = crate::logging::build_log_filter(
+    crate::logging::DEFAULT_LOG_DIRECTIVE, <span class="cm">// "info": bare base admits every target (#3650)</span>
+    EXTRA_DIRECTIVES, <span class="cm">// e.g. "tower_http=info" on serve()</span>
+    OPERATOR_RUST_LOG, <span class="cm">// layered last: the operator wins</span>
+);
+tracing_subscriber::fmt().with_env_filter(built.filter).try_init();</div>
     <p class="lede" style="margin-top:1rem">To turn the volume up:</p>
-    <div class="snip"><span class="cm"># quiet — only errors</span>
+    <div class="snip"><span class="cm"># ai_memory targets at error; other targets stay at the info default</span>
 RUST_LOG=ai_memory=error ai-memory serve
+
+<span class="cm"># error level for the base stream (serve keeps tower_http at info)</span>
+RUST_LOG=error ai-memory serve
 
 <span class="cm"># standard — what runs in prod</span>
 RUST_LOG=ai_memory=info,tower_http=info ai-memory serve
@@ -290,7 +293,7 @@ RUST_LOG=ai_memory::federation=debug,ai_memory=info ai-memory serve
 <span class="cm"># everything (very chatty — local dev only)</span>
 RUST_LOG=ai_memory=trace,tower_http=debug ai-memory serve</div>
     <p class="lede" style="margin-top:1.5rem"><strong>Named metadata targets (post-#1562).</strong> Most events emit under the module-path default, so an <code>ai_memory=…</code> directive matches them (including the named <code>ai_memory::</code>-prefixed targets: <code>ai_memory::subscriptions</code>, <code>ai_memory::authz</code>, <code>ai_memory::handlers::skills</code>, <code>ai_memory::federation::sync</code>, <code>ai_memory::federation::push_dlq</code>, <code>ai_memory::governance::audit</code>). But a set of subsystems emit under <em>literal</em> targets that do <strong>not</strong> start with <code>ai_memory</code> — an <code>ai_memory=debug</code> filter does NOT match these events; name them explicitly:</p>
-    <div class="snip"><span class="cm"># literal targets (RUST_LOG must name them — ai_memory=… won't match)</span>
+    <div class="snip"><span class="cm"># literal targets (post-#3650 the default admits these; name them only to tune a level)</span>
 store::postgres            <span class="cm"># postgres SAL adapter (#1562 — real metadata target)</span>
 store::postgres::kg        <span class="cm"># postgres AGE knowledge-graph ops (#1562)</span>
 schema_init                <span class="cm"># `ai-memory schema-init` CLI (#1562)</span>
@@ -351,12 +354,12 @@ ai-memory serve
       <div class="mod db">
         <div class="count">46</div>
         <div class="lbl">src/storage/</div>
-        <p>SQLite SQL primitives + migrations.rs (v2→v78 ladder). Migration logs, FTS5 index rebuild events, vacuum completion. Most <code>storage::*</code> calls are silent on success.</p>
+        <p>SQLite SQL primitives + migrations.rs (v2→v90 ladder). Migration logs, FTS5 index rebuild events, vacuum completion. Most <code>storage::*</code> calls are silent on success.</p>
       </div>
       <div class="mod">
         <div class="count">41</div>
         <div class="lbl">src/mcp/tools/ + src/mcp/</div>
-        <p>MCP protocol layer + the 100-entry registry at <code>--profile full</code> (18 calls under <code>src/mcp/tools</code>, 21 under <code>src/mcp/tools/store</code> alone). Logs malformed JSON-RPC, unknown tool names, method-not-found, and per-tool dispatch errors.</p>
+        <p>MCP protocol layer + the 103-entry registry at <code>--profile full</code> (18 calls under <code>src/mcp/tools</code>, 21 under <code>src/mcp/tools/store</code> alone). Logs malformed JSON-RPC, unknown tool names, method-not-found, and per-tool dispatch errors.</p>
       </div>
       <div class="mod">
         <div class="count">35</div>
@@ -371,7 +374,7 @@ ai-memory serve
       <div class="mod">
         <div class="count">13</div>
         <div class="lbl">src/cli/</div>
-        <p>CLI subcommand handlers (87 top-level subcommands in the default build; 89 under <code>--features sal</code>). Logs config-migration outcomes, schema-init progress, doctor reachability probes.</p>
+        <p>CLI subcommand handlers (98 top-level subcommands in the default build; 99 under <code>--features sal</code>). Logs config-migration outcomes, schema-init progress, doctor reachability probes.</p>
       </div>
       <div class="mod">
         <div class="count">6</div>
@@ -401,7 +404,7 @@ ai-memory serve
   <div class="container">
     <span class="eyebrow">Level taxonomy</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">info / warn / error.</h2>
-    <p class="lede">53 of the 713 call sites are <code>debug!</code>/<code>trace!</code> diagnostics (federation sync, postgres adapter, hooks executor, migrations) — silent under the default <code>ai_memory=info</code> filter until <code>RUST_LOG</code> raises them. Default production output is the three levels below.</p>
+    <p class="lede">53 of the 713 call sites are <code>debug!</code>/<code>trace!</code> diagnostics (federation sync, postgres adapter, hooks executor, migrations) — silent under the default <code>info</code> filter until <code>RUST_LOG</code> raises them. Default production output is the three levels below.</p>
     <div class="lev-grid">
       <div class="lev info">
         <div class="lbl">info</div>
@@ -536,7 +539,7 @@ grep "pulled successfully" daemon.log</span>
 </section>
 
 <footer>
-  <p>ai-memory v0.9.0 · Apache 2.0 · tracing crate 0.1 · <a href="https://github.com/alphaonedev/ai-memory-mcp">repo</a></p>
+  <p>ai-memory v1.0.0 · Apache 2.0 · tracing crate 0.1 · <a href="https://github.com/alphaonedev/ai-memory-mcp">repo</a></p>
   <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="at-a-glance.html">Atlas</a> · <a href="schema.html">Schema</a> · <a href="types.html">Types</a> · <a href="validators.html">Validators</a> · <a href="governance.html">Governance</a></p>
 </footer>
 

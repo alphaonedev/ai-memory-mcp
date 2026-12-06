@@ -3,6 +3,11 @@ layout: doc
 ---
 # v0.7.0 Release-Gate Final Testing — SME / Engineer / Architect Briefing
 
+> Historical record: the `signed_events_dlq` replay recipe discussed below
+> was a v0.7 campaign artifact and is not a v1.0.0 replay facility. v1.0.0
+> retains chain-or-DLQ/spool evidence for operator disposition, ships no
+> automatic replay path or replay CLI, and keeps DLQ timestamps as `TEXT`.
+
 ## Verdict
 
 **SHIP-RECOMMENDED.** 7,321 passed / 0 failed / 0 ignored across 269
@@ -19,7 +24,7 @@ against the C1–C8 orchestrator-safeguard set.
 ```
 Branch:    release/v0.7.0-mobile-ci-1068  (tracks origin/release/v0.7.0)
 HEAD:      fd172f2cf629309514cd5dad486c2e59ac4eed39
-Binary:    /Users/fate/v07/v07-fixes/.cargo-shared-target/release/ai-memory
+Binary:    <home>/v07/v07-fixes/.cargo-shared-target/release/ai-memory
 Binary SHA256:
            d4b60aa5b8f97470d95007f30bddb15e7e35c3855f0085c6b4f43d57f6b4ef3e
 Symlink:   /opt/homebrew/bin/ai-memory -> (above)

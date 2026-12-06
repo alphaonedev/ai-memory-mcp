@@ -9,10 +9,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · Knowledge Graph — links, entities, temporal validity</title>
-<meta name="description" content="ai-memory v0.9.0 knowledge graph. memory_links with 9 relations (related_to, supersedes, contradicts, derived_from, reflects_on, derives_from, decomposes_into, depends_on, advances), entity registry, temporal validity columns, memory_kg_query + memory_kg_timeline + memory_kg_invalidate + memory_find_paths. The structured-cognition layer that v0.6.3 Streams B+C unlocked, v0.7.0 extended with recursive-learning + atomisation provenance, and v0.8.0 completed with the Pillar-2 typed-cognition relations.">
+<meta name="description" content="ai-memory v1.0.0 knowledge graph. memory_links with 9 relations (related_to, supersedes, contradicts, derived_from, reflects_on, derives_from, decomposes_into, depends_on, advances), entity registry, temporal validity columns, memory_kg_query + memory_kg_timeline + memory_kg_invalidate + memory_find_paths. The structured-cognition layer that v0.6.3 Streams B+C unlocked, v0.7.0 extended with recursive-learning + atomisation provenance, and v0.8.0 completed with the Pillar-2 typed-cognition relations.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/knowledge-graph.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#b07d10;--p2:#ffb86b;--p3:#c8a2ff;--good:#b07d10;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -21,7 +21,7 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 .container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
 p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
@@ -98,7 +98,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -106,8 +105,8 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Knowledge Graph</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent-ink)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -130,10 +129,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html" class="current">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -144,6 +145,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -157,11 +160,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -171,11 +176,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -188,7 +188,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -205,16 +205,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -224,21 +228,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -251,13 +252,13 @@ footer a{color:var(--text-muted)}
 
 <section class="hero">
   <h1>Knowledge Graph — structured cognition.</h1>
-  <p class="tagline">Memories aren't a flat blob — they're a graph. <strong>9 relation variants at v0.8.0</strong> (related_to, supersedes, contradicts, derived_from, the v0.7 additions <code>reflects_on</code> for recursive-learning + <code>derives_from</code> for atomisation atom→parent links, and the v0.8.0 Pillar-2 typed-cognition additions <code>decomposes_into</code> / <code>depends_on</code> / <code>advances</code>), an entity registry that resolves alias-to-canonical-name, <strong>temporal validity</strong> on every edge so the past stays queryable + Ed25519 per-link attestation populated, and an <strong>11-tool <code>graph</code> MCP family</strong> headlined by the four dedicated KG query tools (<code>memory_kg_query</code>, <code>memory_kg_timeline</code>, <code>memory_kg_invalidate</code>, <code>memory_find_paths</code>; the family also carries <code>memory_link</code>, <code>memory_entity_register</code>, <code>memory_entity_get_by_alias</code>, <code>memory_get_taxonomy</code>, <code>memory_load_family</code>, <code>memory_replay</code>, <code>memory_verify</code>). v0.6.3 Streams B + C laid the foundation; <strong>ai-memory ships the Apache AGE Cypher backend</strong> (auto-detected when the AGE Postgres extension is installed) — what was "planned" in v0.6.x is now a feature gate.</p>
+  <p class="tagline">Memories aren't a flat blob — they're a graph. <strong>9 relation variants at v0.8.0</strong> (related_to, supersedes, contradicts, derived_from, the v0.7 additions <code>reflects_on</code> for recursive-learning + <code>derives_from</code> for atomisation atom→parent links, and the v0.8.0 Pillar-2 typed-cognition additions <code>decomposes_into</code> / <code>depends_on</code> / <code>advances</code>), an entity registry that resolves alias-to-canonical-name, <strong>temporal validity</strong> on every edge so the past stays queryable + Ed25519 per-link attestation populated, and an <strong>12-tool <code>graph</code> MCP family</strong> headlined by the four dedicated KG query tools (<code>memory_kg_query</code>, <code>memory_kg_timeline</code>, <code>memory_kg_invalidate</code>, <code>memory_find_paths</code>; the family also carries <code>memory_link</code>, <code>memory_entity_register</code>, <code>memory_entity_get_by_alias</code>, <code>memory_get_taxonomy</code>, <code>memory_load_family</code>, <code>memory_replay</code>, <code>memory_verify</code>). v0.6.3 Streams B + C laid the foundation; <strong>ai-memory ships the Apache AGE Cypher backend</strong> (auto-detected when the AGE Postgres extension is installed) — what was "planned" in v0.6.x is now a feature gate.</p>
   <div class="pills">
     <span class="pill">9 relations (v0.8.0)</span>
     <span class="pill">entity registry (Stream C)</span>
     <span class="pill">temporal validity (Stream B)</span>
     <span class="pill">Ed25519 attestation (v0.7.0)</span>
-    <span class="pill">11-tool graph family</span>
+    <span class="pill">12-tool graph family</span>
     <span class="pill">Apache AGE Cypher (shipped)</span>
   </div>
 </section>
@@ -266,25 +267,25 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">The graph</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">Memories + edges = the KG.</h2>
-    <p class="lede">Every memory is a node. Every <code>memory_link</code> row is a directed edge with a typed relation and (since v0.6.3) a temporal validity window. The graph is queryable via recursive CTE on the sqlite backend, and via Apache AGE Cypher on the postgres backend (shipped at v0.7.0).</p>
+    <p class="lede">Every memory is a node. Every <code>memory_link</code> row is a directed edge with a typed relation and (since v0.6.3) a temporal validity window. On sqlite every KG read is a recursive CTE. On postgres, <code>kg_query</code> / <code>kg_timeline</code> / <code>kg_invalidate</code> / <code>lineage</code> execute Apache AGE Cypher when the extension is installed (CTE fallback otherwise); <code>memory_find_paths</code> is the relational recursive-CTE (bounded BFS) on <strong>both</strong> backends — it is not an AGE Cypher walk (#2582 / #3297).</p>
     <svg class="kg-svg" viewBox="0 0 1180 420" xmlns="http://www.w3.org/2000/svg">
       <style>
         .nb{stroke-width:2;rx:8;ry:8}
-        .nb.m{fill:rgba(176,125,16,0.12);stroke:#b07d10}
+        .nb.m{fill:#0a0a0a;stroke:#6ee7ff}
         .nb.e{fill:rgba(255,184,107,0.12);stroke:#ffb86b}
         .nb.s{fill:rgba(255,107,157,0.10);stroke:#ff6b9d}
         .ll{stroke-width:1.8;fill:none}
         .ll.r1{stroke:#999;stroke-dasharray:none}
-        .ll.r2{stroke:#b07d10}
+        .ll.r2{stroke:#6ee7ff}
         .ll.r3{stroke:#ff6b9d}
         .ll.r4{stroke:#c8a2ff;stroke-dasharray:4 4}
-        .h{fill:var(--ink);font-family:monospace;font-size:11px;font-weight:700}
-        .s{fill:var(--ink-mid);font-family:monospace;font-size:9px}
-        .lab{fill:var(--ink-mid);font-family:monospace;font-size:10px;font-weight:700}
+        .h{fill:#fff;font-family:monospace;font-size:11px;font-weight:700}
+        .s{fill:#999;font-family:monospace;font-size:9px}
+        .lab{fill:#999;font-family:monospace;font-size:10px;font-weight:700}
       </style>
       <defs>
         <marker id="ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#999"/></marker>
-        <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#b07d10"/></marker>
+        <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6ee7ff"/></marker>
         <marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ff6b9d"/></marker>
         <marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#c8a2ff"/></marker>
       </defs>
@@ -328,7 +329,7 @@ footer a{color:var(--text-muted)}
       <text class="lab" x="305" y="73" text-anchor="middle">related_to</text>
 
       <line class="ll r2" x1="560" y1="80" x2="698" y2="80" marker-end="url(#ar2)"/>
-      <text class="lab" x="625" y="73" text-anchor="middle" fill="#b07d10">supersedes</text>
+      <text class="lab" x="625" y="73" text-anchor="middle" fill="#6ee7ff">supersedes</text>
 
       <line class="ll r4" x1="470" y1="110" x2="790" y2="200" marker-end="url(#ar4)"/>
       <text class="lab" x="630" y="155" text-anchor="middle" fill="#c8a2ff">derived_from</text>
@@ -521,8 +522,8 @@ CREATE INDEX idx_links_relation     (relation, valid_from);</div>
 <section>
   <div class="container">
     <span class="eyebrow">v0.7 — Apache AGE acceleration</span>
-    <h2 style="font-family:var(--font-sans);font-size:1.75rem">From recursive CTE to Cypher.</h2>
-    <p class="lede">v0.6.3's KG queries use Postgres recursive CTEs (or SQLite WITH RECURSIVE). Performance is fine up to a few hundred thousand edges; past that, Apache AGE's Cypher engine is materially faster on graph workloads. v0.7 Bucket 2 (per the v0.7 charter) wraps v0.6.3's KG schema with AGE and replaces the dual-path stubs that v0.6.3 ships as scaffolding.</p>
+    <h2 style="font-family:var(--font-sans);font-size:1.75rem">AGE Cypher for query/timeline/invalidate; CTE for find_paths.</h2>
+    <p class="lede">v0.6.3's KG queries use Postgres recursive CTEs (or SQLite WITH RECURSIVE). <code>kg_query</code> / <code>kg_timeline</code> / <code>lineage</code> on an AGE-enabled postgres execute Cypher (CTE fallback if the extension is absent). <code>memory_find_paths</code> does <strong>not</strong> — it is the relational recursive-CTE on both <code>KgBackend</code> values (#2582 / #3297). An AGE label on a dashboard is not a query-plan assertion.</p>
     <div class="snip"><span class="cm">// v0.6.3 — recursive CTE walk (current)</span>
 WITH RECURSIVE walk(source, target, depth) <span class="key">AS</span> (
   <span class="key">SELECT</span> source_id, target_id, <span class="num">1</span> <span class="key">FROM</span> memory_links
@@ -555,7 +556,7 @@ RETURN target, r;</div>
 </section>
 
 <footer>
-  <p>ai-memory v0.9.0 · Apache 2.0 · KG schema in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/migrations/sqlite/0010_v063_hierarchy_kg.sql">migrations/sqlite/0010</a> · relation closed-set extended 6→9 at schema v63 · query layer in <code>src/kg/</code> + <code>src/handlers/kg.rs</code> · Apache AGE wrapper SHIPPED at v0.7.0 (auto-detected via pg_extension; <code>--features sal-postgres</code>)</p>
+  <p>ai-memory v1.0.0 · Apache 2.0 · KG schema in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/migrations/sqlite/0010_v063_hierarchy_kg.sql">migrations/sqlite/0010</a> · relation closed-set extended 6→9 at schema v63 · query layer in <code>src/kg/</code> + <code>src/handlers/kg.rs</code> · Apache AGE wrapper SHIPPED at v0.7.0 (auto-detected via pg_extension; <code>--features sal-postgres</code>)</p>
   <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="at-a-glance.html">Atlas</a> · <a href="schema.html">Schema</a> · <a href="hierarchies.html">Hierarchies</a></p>
 </footer>
 

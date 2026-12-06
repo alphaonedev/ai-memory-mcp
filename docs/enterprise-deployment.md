@@ -1,7 +1,39 @@
 ---
 layout: doc
 ---
-# Enterprise deployment topologies for ai-memory v0.7.0
+# Enterprise deployment topologies for ai-memory v1.0.0
+
+## Certified trust boundary (canonical)
+
+> **This is the canonical statement of the federation trust boundary. Where it conflicts with anything else in this or any other federation document, this statement supersedes.**
+>
+> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
+
+> **Version currency.** This document was authored against v0.7.0 and
+> carries v0.7.0-era references throughout. It has been re-adjudicated
+> against v1.0.0 for its **claims** (§9.4 topology, §11.1 capacity,
+> §11.2 vector sizing, §14.6 encryption, §7.4 residency, §6.6 DLQ, and
+> the auth-layer summary in §1), but the surrounding narrative — gap
+> lists, tier tables, and version-stamped runbooks — still describes the
+> v0.7.0 substrate unless a callout says otherwise. Where this document
+> and [`federation.md`](federation.html) /
+> [`production-deployment.md`](production-deployment.html) disagree,
+> **those are newer**. Several v1.0.0 fail-closed defaults are NOT
+> reflected in the v0.7.0-stamped checklists below; §14.3 lists them.
+>
+> **⚠ Canonical trust boundary.** For the **enterprise-federation
+> certified configuration**, the single authoritative trust-boundary
+> statement is
+> [`compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md`](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
+> **Where this document conflicts with that one on the trust boundary,
+> the certification document supersedes it** — including the §8.5 / §9.x
+> "what v0.7.0 supports" capability tables below, several of whose "v0.8
+> roadmap" gap answers shipped in v0.8.0–v1.0.0 (transition/checkpoint/
+> write/signal per-actor attestation fail-closed defaults, inbound-write
+> namespace confinement, admission control). Treat those tables as
+> **historical v0.7.0 status**, not current v1.0.0 capability; the
+> certified capability is the one the machine-checked
+> `ai-memory doctor --posture enterprise-federation` gate enforces.
 
 **Audience.** Subject-matter-expert software engineers and architects
 landing `ai-memory` + agents into a production fleet. Reading-time:
@@ -40,11 +72,21 @@ cross-reference for "how do I wire the LLM at T2+ topologies."
    Identity material, mTLS allowlists, storage backend choice, topology,
    and backup cadence are operator decisions ([`production-deployment.md`
    §1](production-deployment.html)).
-2. Federation peers default-deny. The three concurrent auth layers
-   (mTLS allowlist at the transport, `X-API-Key` at the application,
-   per-peer attestation at identity) are enforced together — a peer
-   that satisfies two but not the third **cannot push or fan-out**
-   into the local store ([`federation.md`](federation.html)).
+2. Federation peers default-deny across three auth layers — mTLS
+   allowlist at the transport, `X-API-Key` at the application, and
+   per-peer attestation at identity. **They are not all enforced on
+   every path.** Under an enforced mTLS posture the `/api/v1/sync/*`
+   federation endpoints **bypass the api-key layer by design**
+   ([#702](https://github.com/alphaonedev/ai-memory-mcp/issues/702)) —
+   the peer has already cleared a stronger transport gate, and the
+   `X-Memory-Sig` requirement binds the claimed peer-id to an enrolled
+   key. So on the federation path the enforced stack is
+   **mTLS + signature + nonce + attestation**, not mTLS + api-key +
+   attestation. All non-federation surfaces do require the key. An
+   earlier revision of this line claimed a peer satisfying "two but not
+   the third cannot push or fan-out"; [`federation.md`](federation.html)
+   §"Layer 2" documents the bypass correctly and this line now agrees
+   with it.
 3. Per-message Ed25519 signing (`X-Memory-Sig`) + nonce freshness
    (`X-Memory-Nonce`) are the v0.7.0 defaults on `/sync/push` (env
    vars `AI_MEMORY_FED_REQUIRE_SIG=1` + `AI_MEMORY_FED_REQUIRE_NONCE=1`,
@@ -72,7 +114,7 @@ right when a constraint listed in the "use case" column is breached.
 |---|---|---|---|---|---|---|---|---|---|
 | **T1 — Singleton** | Solo developer; 1 NHI experimentation; offline | SQLite (WAL) | One process; one host | 1 | 1 | <10 ms | none | none | `ai-memory backup --keep 48` |
 | **T2 — Multi-agent / single server** | Engineering team (≤5 agents) on a shared workstation or single VM | SQLite (WAL) shared | Many agents → one daemon | 2–10 | 1 | <15 ms | none (local mTLS optional) | none | hourly local + weekly off-host |
-| **T3 — Single-rack / same DC** | Team or small product cluster; HA pair or 3-node | Postgres 18.4 + AGE 1.7.0 + pgvector 0.8.5 (single primary) | Hub-spoke OR W-of-N (3 peers) | 5–50 | 2–5 | <30 ms (LAN RTT-bound) | mandatory between peers | hub-spoke or W-of-N | pg_basebackup + WAL archive |
+| **T3 — Single-rack / same DC** | Team or small product cluster; HA pair or 3-node | Postgres 19.0 + AGE 1.7.0 + pgvector 0.8.7 (single primary) | Hub-spoke OR W-of-N (3 peers) | 5–50 | 2–5 | <30 ms (LAN RTT-bound) | mandatory between peers | hub-spoke or W-of-N | pg_basebackup + WAL archive |
 | **T4 — Multi-rack / same DC** | Production cluster with rack-affinity routing | Postgres primary + ≥1 streaming replicas; AGE on primary | Rack-affinity W-of-N; per-rack ai-memory replicas | 50–250 | 5–15 | <50 ms (cross-rack RTT) | mandatory | rack-aware W-of-N | pg_basebackup + WAL archive + rack-tagged snapshots |
 | **T5 — Multi-DC / same region** | Multi-AZ within a region; DR ready | Postgres primary + sync replica in second DC (or async-with-RPO) + AGE | Cross-DC federation peers; quorum spans DCs | 250–1000 | 15–50 | 50–150 ms (intra-region WAN) | mandatory | cross-DC W-of-N with quorum tuned for partition | pg_basebackup + WAL ship + off-region | 
 | **T6 — Multi-region / global** | Global product; data-residency requirements | Postgres + AGE **per region**; federation peers between regions | Regional clusters federate; local-first recall | 1000+ | 50–500 | <30 ms local recall; 150–500 ms global propagation | mandatory; per-region CA | regional clusters peer via signed `X-Memory-Sig` + `X-Memory-Nonce` | regional pg snapshots + cross-region object store |
@@ -118,7 +160,7 @@ tiers.
 | FTS | FTS5 virtual table (built-in) |
 | Vector index | In-memory HNSW (rebuilt asynchronously past `REBUILD_THRESHOLD`; see `src/hnsw.rs`) |
 | Embeddings | Optional MiniLM (cross-platform); CPU-only path used on mobile and headless servers |
-| Encryption-at-rest | Off by default; opt-in via `AI_MEMORY_ENCRYPT_AT_REST=1` + sqlcipher build (env #37 in `CLAUDE.md`) |
+| Encryption-at-rest | Off by default; opt-in via `AI_MEMORY_ENCRYPT_AT_REST=1` + sqlcipher build (env #37 in `docs/reference/ARCHITECTURE_REFERENCE.md`) |
 
 ### 2.3 Process model
 
@@ -131,23 +173,46 @@ $ ai-memory serve --port 9077     # HTTP REST; localhost-only by default
 ```
 
 The MCP-stdio dispatch loop is single-threaded by JSON-RPC stdio
-protocol design (`for line in stdin.lock().lines()` in
-`src/mcp/mod.rs:2013`) — there is no concurrent dispatch and no
-mutex is required. The HTTP daemon uses `Arc<Mutex<Connection>>`
-(`src/handlers/transport.rs:22`) protecting a single SQLite connection;
+protocol design — a length-capped manual `read_until(b'\n')` reader
+(post-#1249 DoS guard, `MCP_MAX_LINE_BYTES`; the pre-#1249 form was
+`for line in stdin.lock().lines()`) in `src/mcp/mod.rs` — so there is
+no concurrent dispatch and no mutex is required. The HTTP daemon uses `Arc<Mutex<Connection>>`
+(the [`Db`](../src/handlers/transport.rs) alias) protecting a single SQLite connection;
 lock contention is the bottleneck under concurrent HTTP load but at
 T1 scale (1 agent, single-host) the contention is unobservable.
 
-### 2.4 Resource footprint (reference: Apple M2, 16 GB)
+### 2.4 Resource footprint
+
+> **Provenance.** This table is an **order-of-magnitude sizing estimate**,
+> not a recorded benchmark run: no host spec, binary revision, date, or
+> iteration count was captured with it, and no in-tree harness produces
+> it. An earlier revision attributed it to "Apple M2, 16 GB" — that
+> machine is the **LongMemEval retrieval-quality** reference
+> (`benchmarks/longmemeval/methodology.md` §1), a different measurement
+> family, and the attribution could not be substantiated for these
+> figures. Treat the rows as magnitudes to plan around and measure your
+> own; the latency budgets in [`PERFORMANCE.md`](../PERFORMANCE.md) are
+> the numbers that are actually pinned.
 
 | Resource | Cold | 100k memories | 1M memories |
 |---|---|---|---|
 | RSS | ~25 MB | ~80 MB | ~250 MB |
 | DB on disk | ~2 MB | ~120 MB | ~1.1 GB |
-| HNSW in RAM | n/a | ~40 MB | ~400 MB |
+| HNSW in RAM | n/a | ~40 MB | **see note** |
 | FTS5 index | ~0.5 MB | ~25 MB | ~220 MB |
 | First-recall latency | <5 ms | 8–12 ms | 15–25 ms |
 | HNSW rebuild (async, background) | n/a | <100 ms | ~3 s |
+
+> ⚠️ **The 1M-memory HNSW cell is not a footprint you will observe by
+> default.** The in-memory index is capped at
+> `hnsw::DEFAULT_MAX_ENTRIES = 100_000` and **evicts oldest** past the
+> cap, so a stock daemon at 1M memories holds the ~40 MB 100k index, not
+> a ~400 MB one — and 900k rows are outside ANN reach while remaining
+> fully FTS/keyword-recallable. An earlier revision published ~400 MB
+> here, which implied a residency this build does not provide. Raise
+> `AI_MEMORY_VECTOR_INDEX_CAPACITY` to buy the larger index (and pay the
+> RAM), or set `AI_MEMORY_VECTOR_INDEX_HARD_FAIL=1` to be refused loudly
+> at the cap instead of silently degraded. See §11.2.
 
 The HNSW double-buffer (`active` / `warming`) lands at v0.7.x
 post-#968: `active` continues to serve reads while the next-graph
@@ -162,11 +227,20 @@ the test-contract shim `VectorIndex::rebuild()`.
 
 Even a singleton should establish per-agent Ed25519 keypairs on the
 first session: `ai-memory identity generate --agent-id "alice@laptop"`.
-The `signed_events` per-row signature column is filled only when the
+The `signed_events` per-row signature column is filled when the
 daemon resolves an `agent_id` with a `*.priv` keypair on disk
-(`load_daemon_signing_key`, `src/main.rs:116-118`); without it, the
-daemon boots with the stderr "continuing unsigned" line and rows get
-blank signatures (the cross-row hash chain is still tamper-evident).
+([`load_daemon_signing_key`](../src/governance/audit.rs)). Since #3354 a
+ledger-writing command generates that key at boot when it is absent
+([`ensure_daemon_signing_key`](../src/governance/audit.rs)) and refuses to
+start ([`unsigned_ledger_refusal`](../src/governance/audit.rs)) when it can
+neither load nor generate one, so a writer never runs keyless
+(a writer is every command outside the egress, remediation and read-only
+verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp and
+sync-daemon are examples). Every process except the key-provisioning verbs
+ensures the key at boot. A read-only, egress or remediation verb whose
+key cannot be ensured runs keyless (it is not refused at boot); the
+state is reported by the `doctor` identity facts (`daemon_signing`,
+`signing`), not by a boot line.
 Graduating to T2/T3 is a no-op if keypairs already exist — you just
 import the peer's public key on the destination side; graduating from
 "no keypair" to "keypair" mid-flight rewrites the audit story.
@@ -174,16 +248,30 @@ import the peer's public key on the destination side; graduating from
 Key storage defaults (mode 0600, refuses overwrite without `--force`,
 [`production-deployment.md §2`](production-deployment.html)): Linux
 `~/.config/ai-memory/keys/`; macOS `~/Library/Application Support/
-ai-memory/keys/`; Windows `%APPDATA%\ai-memory\keys\`.
+ai-memory/keys/`.
 
 ### 2.6 Backups
 
 Hourly local + weekly off-host:
 `0 * * * * ai-memory backup --to /var/backups/ai-memory --keep 48`
 plus weekly rsync to a separate failure domain. `ai-memory backup`
-is a `VACUUM INTO` wrapper that emits a defragmented snapshot +
-sha256 manifest; `ai-memory restore --from <dir>` verifies the manifest
-before swapping in the snapshot.
+is a `VACUUM INTO` wrapper that emits a defragmented snapshot + a
+manifest signed with the operator key; `ai-memory restore --from <dir>
+--latest` verifies that signature and the sha256 it covers before
+swapping in the snapshot (#3199; the backup host needs the operator key,
+see [`CLI_REFERENCE.md` §"Signed manifests"](CLI_REFERENCE.html#signed-manifests-v100-3199)).
+
+This topology is SQLite (T1 singleton), so the cron line above is
+correct as written. On any Postgres-backed topology (T3+) use `pg_dump`
+/ `pg_basebackup` instead — `ai-memory backup` is SQLite-only and now
+REFUSES a Postgres store rather than emitting a plausible-looking empty
+snapshot ([#2444](https://github.com/alphaonedev/ai-memory-mcp/issues/2444)).
+Export `AI_MEMORY_STORE_URL_FILE` (or `AI_MEMORY_STORE_URL`) in the environment of
+any backup cron on a host that might be re-pointed at Postgres, so the command
+fails loudly on the day it is: `backup` resolves the store from those channels
+itself (`src/cli/backup.rs:1112`). Do not expand the variable onto the command line
+through the `--store-url` flag: the shell puts the expanded value, password included, in argv
+(the resolver ignores the flag when either channel is set, `src/store_url.rs:137`).
 
 ### 2.7 When to graduate
 
@@ -224,20 +312,35 @@ Graduate directly to T3 (skip T2) when **any** of these are true:
 ### 3.2 Storage
 
 Same as T1 — SQLite-WAL — but **shared by all N agents** via the
-HTTP daemon process. Each agent connects over HTTP:
+HTTP daemon process. Every agent that shares this store reaches it over
+HTTP:
 
 ```bash
 # Daemon
 ai-memory serve --port 9077 --db /var/lib/ai-memory/ai-memory.db
 
 # Agent 1
-curl -H "X-Agent-Id: alice@team-finance" \
-     -H "X-API-Key: $(cat /etc/ai-memory/api.key)" \
-     http://127.0.0.1:9077/api/v1/recall?q=quarterly+forecast
+printf 'header = "X-API-Key: %s"\n' "$(cat /etc/ai-memory/api.key)" |
+  curl --config - -H "X-Agent-Id: alice@team-finance" \
+     https://127.0.0.1:9077/api/v1/recall?q=quarterly+forecast
 
-# Agent 2 (using ai-memory CLI as a thin client)
-AI_MEMORY_AGENT_ID="bob@team-finance" ai-memory recall "quarterly forecast"
+# Agent 2 — same shape, a different caller identity
+printf 'header = "X-API-Key: %s"\n' "$(cat /etc/ai-memory/api.key)" |
+  curl --config - -H "X-Agent-Id: bob@team-finance" \
+     https://127.0.0.1:9077/api/v1/recall?q=quarterly+forecast
 ```
+
+> **`ai-memory recall` is not a thin client for this daemon.** The CLI
+> read/write verbs open a **local SQLite file** at the resolved `--db` /
+> `AI_MEMORY_DB` path — `Command::Recall` dispatches to
+> `cli::recall::run(&db_path, …)`, never an HTTP request — so
+> `AI_MEMORY_AGENT_ID="bob@…" ai-memory recall "…"` on an agent host
+> reads that host's own database, not the shared T2 store. It is a
+> different store with the same command name, which at T2 silently looks
+> like an empty or stale corpus. Use HTTP (or an MCP client pointed at
+> the daemon) for shared access; the CLI reaches the shared store only on
+> the daemon host with `--db` set to the daemon's own path, where WAL lets
+> that reader coexist with the daemon's writer (see the note below).
 
 WAL mode is critical at T2 — it permits a single writer to coexist
 with N readers without blocking. The substrate also serializes
@@ -263,7 +366,7 @@ host — federation attestation is not in play.
 | Concurrent writers | Effectively 1 (mutex on daemon's `Connection`) |
 | Sustained write throughput (p95 <100 ms) | 15–25 stores/sec |
 | Sustained read throughput | 200–500 recalls/sec |
-| Lock-contention hotspot | `src/handlers/transport.rs:22` `Db = Arc<Mutex<(Connection, …)>>` |
+| Lock-contention hotspot | [`Db`](../src/handlers/transport.rs) `= Arc<Mutex<(Connection, …)>>` |
 
 If you observe sustained write queues longer than 50 ms, graduate to
 T3. The Postgres path removes the mutex bottleneck via MVCC.
@@ -361,21 +464,35 @@ production Dockerfile. Quick summary:
 
 | Component | Pinned version |
 |---|---|
-| PostgreSQL | **18.4** (canonical; SSOT `deploy/docker-1461/provision/lib.sh`). PG 16.x + AGE 1.6.0 is a tested alternate matrix (`infra/lan-parity-test/`). |
-| Apache AGE | **1.7.0** (targets PG 18; bundled `deploy/docker-1461/Dockerfile.pg-age-vector`) |
-| pgvector | **0.8.5** (`PGVECTOR_APT_VERSION=0.8.5-1.pgdg13+1`; Rust binding crate `pgvector = "0.4"`) |
+| PostgreSQL | **19.0** (canonical; SSOT `deploy/docker-1461/provision/lib.sh` `EXPECTED_PG_VERSION`). PG 16 + AGE 1.6.0 is a tested alternate matrix (`infra/lan-parity-test/`). |
+| Apache AGE | **1.7.0** (canonical extversion; SSOT `EXPECTED_AGE_VERSION`) — Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19). SSOT `AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958`; the first stage of the bundled `deploy/docker-1461/Dockerfile.pg-age-vector` builds that commit plus the one pinned upstream fix (applied by `provision/apply_age_patch.py`, #9965) on the official PostgreSQL 19 base image pinned by digest (`PG_BASE_IMAGE`) and checks `git rev-parse HEAD`, so `CREATE EXTENSION age` reports extversion 1.7.0 |
+| pgvector | **0.8.7** (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`; Rust binding crate `pgvector = "0.4"`) |
 | ai-memory build | `cargo build --release --features sal-postgres` |
 
 Bootstrap a fresh postgres backend with:
 
 ```bash
-ai-memory schema-init --store-url postgres://aimemory:PWD@hub.dc1.internal:5432/aimemory
+# /etc/ai-memory/store-url: one line, mode 0600:  postgres://aimemory:<password>@hub.dc1.internal:5432/aimemory
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store-url ai-memory schema-init
 ```
 
+`schema-init` reads its URL from `AI_MEMORY_STORE_URL_FILE` (a `0600` file) first, then `AI_MEMORY_STORE_URL`, then `--store-url`; any two set channels (file, env, `--store-url`) that name different stores are refused by channel name before any connection, instead of one being silently picked (`src/store_url_writer.rs::resolve`, over `src/store_url.rs::resolve_store_url`), so keep the password off argv and use the file form shown above ([#4600](https://github.com/alphaonedev/ai-memory-mcp/issues/4600)).
+
 Opening the store runs the idempotent `postgres_schema.sql` bootstrap
-plus the in-process upgrade ladder to schema v78 as a side effect. The
+plus the in-process upgrade ladder to schema v109 as a side effect. The
 `vector` (pgvector) extension is required (its absence aborts the
-bootstrap); `age` is opt-in — when installed, the verb additionally
+bootstrap — see
+[`postgres-age-guide.md` §"Managed / non-superuser Postgres (CloudNativePG,
+RDS, Cloud SQL)"](postgres-age-guide.html) for the one-time admin
+pre-create that lets a non-superuser owner role boot, and for the
+`SQLSTATE 42501` vs `0A000` diagnostics). Probe a backend BEFORE
+deploying with `ai-memory doctor`, which never creates or migrates the
+database (its one write is the signed refusal row of a probe the
+inference-egress posture refuses, #4121) and reports the
+"Postgres extensions (#3264)" section; `schema-init` is not a pre-deploy
+check for a failing backend, because opening the store runs the bootstrap
+and it refuses at connect with the classified remedy before any JSON is
+emitted. `age` is opt-in — when installed, the verb additionally
 creates the AGE graph `memory_graph` via the idempotent
 `SELECT create_graph('memory_graph')`, otherwise KG queries use the
 recursive-CTE fallback. Exit 0 on success; non-zero on connection /
@@ -393,8 +510,8 @@ auth layers ([`federation.md`](federation.html)):
 | Layer | Mechanism | Effect |
 |---|---|---|
 | 1 (transport) | mTLS with SHA-256 fingerprint allowlist (`--mtls-allowlist`) | Peer without listed cert cannot open TCP |
-| 2 (application) | `x-api-key` header (the `?api_key=` query form is deprecated at v0.7.0, #1574 — WARNs once per process; slated for rejection in v0.8) | Every endpoint except `/api/v1/health` requires it |
-| 3 (identity) | Per-peer `PeerScope` JSON via `AI_MEMORY_FED_PEER_ATTESTATION` | `allowed_sender_agent_ids` on `/sync/push`; `allowed_namespaces` glob on `/sync/since`; default-deny |
+| 2 (application) | `x-api-key` header — the only accepted credential channel (the `?api_key=` query form was **REMOVED at v1.0.0**, #2032 L1, after deprecation at v0.7.0, #1574; it does not authenticate, and a once-per-process WARN names the header) | Every endpoint except `/api/v1/health` requires it; a missing or invalid credential ordinarily returns 401, and source-IP auth backoff can return 429 (#2502) |
+| 3 (identity) | Per-peer `PeerScope` JSON via `AI_MEMORY_FED_PEER_ATTESTATION` | `allowed_sender_agent_ids` gates the authorship a peer may claim on `/sync/push`; the `allowed_namespaces` glob gates WHICH namespaces it may touch on ALL THREE lanes — the `/sync/since` pull projection, the `deletions[]` lane (#1934), and the `memories[]` write lane + `archives[]` / `restores[]` (#2447); default-deny |
 
 Cert generation, fingerprint allowlist format, and the cert-revocation
 playbook are pinned in [`federation.md §"mTLS rotation playbook"`](federation.html)
@@ -424,8 +541,13 @@ Implications:
 
 ### 4.6 Latency budget (T3)
 
-Reference numbers from the LAN-parity test fleet
-(`infra/lan-parity-test/`) on two-rack same-DC topology:
+**Illustrative planning targets, not measurements.** The numbers below
+are planning targets for a two-rack same-DC topology. They do not come
+from `infra/lan-parity-test/` (that harness runs cross-adapter parity
+tests against a local PG+AGE container and samples no latency
+percentiles), and no committed receipt or script produced them. Measure
+your own deployment before treating any row as a budget; the measured,
+receipted numbers this project publishes live in `PERFORMANCE.md`.
 
 | Operation | p50 | p95 | p99 |
 |---|---|---|---|
@@ -433,10 +555,14 @@ Reference numbers from the LAN-parity test fleet
 | `POST /api/v1/memories` (W=2 of N=3 quorum) | 14 ms | 38 ms | 75 ms |
 | `GET /api/v1/recall?q=…` (local; hot HNSW) | 8 ms | 22 ms | 50 ms |
 | `POST /api/v1/sync/push` (single payload, 5 memories) | 11 ms | 30 ms | 65 ms |
-| `POST /api/v1/kg/find_paths` (depth=3, AGE) | 12 ms | 35 ms | 80 ms |
+| `POST /api/v1/kg/find_paths` (depth=3; recursive CTE on both backends) | 12 ms | 35 ms | 80 ms |
 
-LAN RTT-bound. Federation fanout adds one full RTT × peer count to
-the write path. The CRDT-lite merge cost on the receiving side scales
+LAN RTT-bound. Federation sends to peers concurrently and can complete
+the foreground wait once the configured quorum is met, subject to its
+shared acknowledgement deadline. Remaining fanouts continue in the
+background. Latency depends on the acknowledgements needed, peer/network
+behavior and local work; it is not defined as one RTT multiplied by peer
+count. The CRDT-lite merge cost on the receiving side scales
 with **row count**, not peer count (`federation.md §"Multi-peer
 scaling guidance"`).
 
@@ -455,8 +581,8 @@ Operator overrides:
 
 The vector-clock merge handles concurrent writes via standard
 CRDT-lite semantics (`src/federation/vector_clock.rs`). The
-`enforce_local_cap_on_derived` function
-(`src/federation/reflection_bookkeeping.rs:200`) is the additional
+[`enforce_local_cap_on_derived`](../src/federation/reflection_bookkeeping.rs)
+function is the additional
 v0.7.0 guard against depth-cap laundering across peers — even if a
 sending peer's `max_reflection_depth` is higher, the receiving peer
 refuses incoming reflections that exceed its **local** cap.
@@ -506,7 +632,7 @@ mTLS + `X-Memory-Sig` + `X-Memory-Nonce` envelope.
 
 ### 5.3 Postgres streaming replication
 
-Standard PG 18 streaming replication. Primary `postgresql.conf`:
+Standard PostgreSQL 19 streaming replication. Primary `postgresql.conf`:
 
 ```ini
 wal_level = replica
@@ -528,7 +654,7 @@ Replica: `primary_conninfo = 'host=primary.rackA.internal user=aimemory_repl pas
 | Sync (`synchronous_standby_names`) | Primary + slowest sync replica RTT | 0 (committed only after replica ack) | Safest durability; any replica outage stalls writes |
 | Sync with quorum (`ANY 1 (replica1, replica2)`) | Primary + fastest of N RTT | 0 if any synced replica survives | Best balance for T4 |
 
-PG 18's `synchronous_standby_names = 'ANY 1 (replica_b)'` is the
+PostgreSQL's `synchronous_standby_names = 'ANY 1 (replica_b)'` is the
 recommended T4 default: any one named replica must ack before commit,
 so a single-replica outage doesn't stall writes but a primary loss
 guarantees the survivor has every committed transaction.
@@ -548,9 +674,12 @@ some queries but the production guidance at v0.7.0 is:
 - The recursive-CTE fallback runs against the replica's `memory_links`
   table and produces correct results without AGE — useful for the
   read-only audit case.
-- The S76 perf gate guarantees AGE Cypher is ≥30% faster than CTE at
-  depth=5 on the canonical 1k-entity / 5k-edge corpus
-  ([`postgres-age-guide.md §"AGE Cypher vs CTE fallback"`](postgres-age-guide.html)).
+- `benches/age_vs_cte.rs` is a manually run bench (200-node / ~800-edge
+  fixture, `kg_query` at depth 5) that fails if the AGE p95 is not at
+  least 30% faster than the CTE p95. It skips itself without
+  Postgres+AGE and does not run in CI, so it is not a guarantee
+  ([`postgres-age-guide.md §"AGE Cypher vs CTE fallback"`](postgres-age-guide.html);
+  `PERFORMANCE.md` §"AGE-vs-CTE speedup").
 
 ### 5.6 Connection pooling (PgBouncer enters at T4)
 
@@ -639,10 +768,16 @@ as a secret surface in the §14 hardening checklist.
 
 #### 5.6.5 Reconciling the daemon pool with PgBouncer
 
-Point each daemon at PgBouncer instead of the primary:
+Point each daemon at PgBouncer instead of the primary. Put the URL in the
+`0600` file the daemon reads through `AI_MEMORY_STORE_URL_FILE` (not on
+`--store-url`, whose argv any local UID can read from `/proc/<pid>/cmdline`;
+`src/store_url.rs:137`, [#4577](https://github.com/alphaonedev/ai-memory-mcp/issues/4577)):
 
 ```
---store-url postgres://aimemory:PWD@pgbouncer.rackA.internal:6432/aimemory
+# /etc/ai-memory/store-url   (mode 0600, owned by the service user, one line)
+postgres://aimemory:PWD@pgbouncer.rackA.internal:6432/aimemory
+
+# unit:  Environment=AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store-url
 ```
 
 Then size the two pools so the daemon fleet never starves PgBouncer
@@ -682,11 +817,23 @@ PgBouncer.
 > **Caveat — server-side prepared statements.** `transaction` mode
 > shares server connections across clients, so session-scoped
 > server-side prepared statements are not guaranteed to survive across
-> transactions. ai-memory's sqlx layer pins query plans via the
-> generic-plan path (#1472 follow-on, see CLAUDE.md) rather than
-> relying on long-lived named prepared statements, so it is compatible;
-> if you add a custom query path, do not assume a named prepared
-> statement persists beyond its transaction under PgBouncer.
+> transactions. ai-memory's `sqlx` layer uses named prepared statements
+> (cached per connection by `sqlx` under names `sqlx_s_<n>`), so
+> PgBouncer >= 1.21 with `max_prepared_statements > 0` is required
+> (`infra/pgbouncer/pgbouncer.ini` sets `256`). With tracking disabled
+> (`max_prepared_statements = 0`, or PgBouncer < 1.21), a statement
+> prepared on one server connection is missing on the next one
+> PgBouncer assigns, and queries fail with "prepared statement does not
+> exist" errors. That is not the only outcome: `sqlx` names its
+> statements `sqlx_s_<n>` from a counter that starts at the same value
+> on every client connection, so two clients that share one server
+> connection also reuse the same names. Without tracking this can fail
+> with "prepared statement ... already exists", or run a same-named
+> statement that another client prepared, so a different query executes
+> instead of the request failing. Treat `max_prepared_statements > 0`
+> as mandatory wherever server connections are shared between clients,
+> not as tuning. If you add a custom query path, do not assume a named
+> prepared statement persists beyond its transaction under PgBouncer.
 
 > **Caveat — `statement_timeout` / `lock_timeout` under transaction
 > mode (REQUIRED ops step).** The daemon installs its query-safety
@@ -704,12 +851,12 @@ PgBouncer.
 > transaction-mode PgBouncer, you MUST also pin the envelope at the
 > Postgres role level so every backend inherits it as its server
 > default:**
->
-> ```sql
-> ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
-> ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEOUT_SECS
-> ```
->
+
+```sql
+ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
+ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEOUT_SECS
+```
+
 > Keep the two values in lockstep with the compiled
 > `DEFAULT_STATEMENT_TIMEOUT_SECS` / `DEFAULT_LOCK_TIMEOUT_SECS` (or
 > your `postgres_statement_timeout_secs` override) so the direct-connect
@@ -789,13 +936,13 @@ x-peer-id: <peer-id>
 ```
 
 Receivers verify the signature against the enrolled peer key
-(`src/federation/signing.rs:120 verify_header`) and check the nonce
+([`verify_header`](../src/federation/signing.rs)) and check the nonce
 freshness against a per-peer bounded LRU. Replay of a valid
 `(body, sig)` pair under a stale nonce produces
 `401 x_memory_nonce_replay`.
 
 The signature is bound to the nonce by `body || 0x00 || nonce`
-(`NONCE_DOMAIN_SEP = 0x00` in `src/federation/signing.rs:39`), so a
+([`NONCE_DOMAIN_SEP`](../src/federation/signing.rs)` = 0x00`), so a
 captured signed body cannot be replayed under a fresh nonce without
 the private key.
 
@@ -827,7 +974,8 @@ writes. Three options:
 3. **Move to three DCs.** Three-of-three or three-of-five quorum;
    single-DC failure becomes tolerable.
 
-The `FederationConfig` in `src/federation/peer.rs:30` exposes the
+The [`FederationConfig`](../src/federation/mod.rs) `policy` field
+([`QuorumPolicy`](../src/replication.rs), its `w` member) carries the
 quorum width; the operator chooses it explicitly.
 
 ### 6.5 sync/push and sync/since across DCs
@@ -844,11 +992,13 @@ Federation peers exchange data via two endpoints:
 - `GET /sync/since?since=<ts>` — catchup pull. Peer B pulls memories
   it missed since the last successful sync. The per-peer
   `allowed_namespaces` glob filter (`namespace_allowed`,
-  `src/federation/peer_attestation.rs:338`) gates which rows can
-  cross.
+  `src/federation/peer_attestation.rs`) gates which rows can
+  cross. The same filter gates the inbound `/sync/push` write, delete,
+  archive and restore lanes (#1934 / #2447), so data-residency scope is
+  enforced in both directions rather than on reads alone.
 
-The catchup loop (`spawn_catchup_loop`,
-`src/federation/receive.rs:35`) drives the periodic pull; default
+The catchup loop ([`spawn_catchup_loop`](../src/federation/receive.rs))
+drives the periodic pull; default
 cadence is operator-set via `FederationConfig`. For T5 deployments:
 60–120 s catchup cadence is the practical sweet-spot (small enough
 that pull-lag is bounded; large enough that the cross-DC bandwidth
@@ -857,13 +1007,33 @@ cost stays predictable).
 ### 6.6 Federation push DLQ
 
 A push to a peer that fails (network error, peer down, peer-side
-refusal) is **not lost** — it lands in the `federation_push_dlq`
-table (added schema v48; `src/federation/sync.rs:464+`). A
+refusal) is **durably queued** — it lands in the `federation_push_dlq`
+table (added schema v48; written through
+[`FederationDlqSink`](../src/federation/push_dlq.rs)). A
+
+> ⚠️ **The queued payload can be replayed to the WRONG peer.** The
+> durable DLQ key is a **positional index**: peers are identified as
+> `format!("peer-{i}")` (`src/federation/peer.rs`) with the URL dropped
+> from the identity, and replay resolves the row by
+> `config.peers.iter().find(|p| p.id == row.peer_id)`
+> (`src/federation/push_dlq.rs`). **Removing one peer from
+> `--quorum-peers` reindexes every id above it**, so `find()` succeeds
+> against a different host: the queued full memory payload is delivered
+> to an unintended peer and the intended peer never receives it — with
+> no counter and no error
+> ([#2442](https://github.com/alphaonedev/ai-memory-mcp/issues/2442)).
+> Until that lands, treat any edit to the peer list as requiring a
+> **drained DLQ first** (`ai_memory_federation_push_dlq_depth == 0`),
+> and never reorder or remove peers with rows in flight. "Not lost" is
+> therefore not a guarantee this document can make; "durably queued,
+> replayed by position" is.
+
+A
 background worker (`replay_federation_push_dlq`) re-attempts the
 push on a fixed cadence; after exhausting the operator-configured
 retry budget the row is quarantined (counted via the
 `ai_memory_federation_push_dlq_quarantined_total` Prometheus counter,
-`src/metrics.rs:310`).
+the `federation_push_dlq_quarantined` field of [`Metrics`](../src/metrics.rs)).
 
 Operator action on a non-zero quarantine counter: inspect the row's
 `last_error`, decide whether to retry (clear `quarantined_at`) or
@@ -954,7 +1124,7 @@ is where data-residency policy is enforced:
 Namespace globs are the load-bearing primitive — they let the operator
 constrain which regions can pull which rows. A pull of `shared/eu/**`
 from outside `eu-west-1` is refused at the `namespace_allowed` gate
-(`src/federation/peer_attestation.rs:338`), before any row crosses
+([`namespace_allowed`](../src/federation/peer_attestation.rs)), before any row crosses
 the wire.
 
 ### 7.4 GDPR + data-residency callouts
@@ -983,8 +1153,22 @@ ai-memory does not provide a turnkey GDPR layer; it provides the
 
 The operator's data-residency policy is encoded in the **namespace
 allowlist** + the **federation peer attestation** + the **`forget`
-operation** + the **archive-purge cadence**. The substrate enforces
-the policy; the operator owns the policy.
+operation** + the **archive-purge cadence**. The operator owns the
+policy; the substrate enforces it **in both directions** under an
+enrolled posture (#2489/#2480).
+
+> ✅ **Residency is gated in both directions.** On **SERVE**
+> (`/sync/since`) `namespace_allowed_test_glob` is applied default-deny
+> before any row crosses the wire. On **ACCEPT** the catchup path now
+> applies the SAME operator-authored `allowed_namespaces` list before
+> insert (`catchup_memory_namespace_authorized`,
+> [#2480](https://github.com/alphaonedev/ai-memory-mcp/issues/2480)),
+> as do the `links[]` / `signals[]` push lanes
+> ([#2489](https://github.com/alphaonedev/ai-memory-mcp/issues/2489)).
+> `CallerContext::for_admin(FEDERATION_CATCHUP)` still bypasses SAL
+> visibility so the peer snapshot round-trips — it no longer bypasses
+> scope. Enforcement requires an ENROLLED posture; zero-config
+> federation is unchanged.
 
 ### 7.5 DNS + routing strategy
 
@@ -1021,7 +1205,7 @@ write locally, and accept that cross-region peers see the write
 
 Every region runs its own Prometheus + Grafana + alert manager. The
 `/api/v1/metrics` endpoint exports the standard substrate metrics
-(`src/lib.rs:257`). Region-local dashboards; per-region on-call.
+([`prometheus_metrics`](../src/handlers/transport.rs)). Region-local dashboards; per-region on-call.
 
 Cross-region SLO monitoring lands at a higher layer — typically a
 central monitoring system that scrapes each region's `/metrics` over
@@ -1069,7 +1253,7 @@ Concurrent writes from different agents are merged via the substrate's
 CRDT-lite vector-clock merge (`src/federation/vector_clock.rs`). The
 v0.7.0 schema also carries a `version` column on the Memory struct
 (schema v45, Gap-1 optimistic concurrency for `memory_update`; field
-26 of the current 28-field struct, `CLAUDE.md §"Data Model"`).
+26 of the current 30-field struct, `docs/reference/ARCHITECTURE_REFERENCE.md §"Data Model"`).
 
 For the swarm topology:
 
@@ -1087,6 +1271,19 @@ For the swarm topology:
   symmetrically on both peers' substrate. This is the A2A-6 pattern:
   cross-agent contradictions are first-class graph edges, not
   individual-side rejections.
+- **Containment is node-local (#3266 item 3, R2.6).** A swarm rewind
+  (`memory_swarm_rewind`) and the `Contaminated` taint are applied to
+  THIS node's copy only: **a peer does not inherit a rewind — each node
+  rewinds its own copy** (run the rewind on every node that holds the
+  cascade). Replication cannot undo or spread it: the lifecycle merge
+  keeps a LOCAL `contaminated` / `quarantined` state against any newer
+  peer write, and a wire `contaminated` / `quarantined` lifecycle (plus
+  any wire `metadata.contamination` marker) is normalised to `open` at
+  every receive funnel, on both backends. A lifecycle `tombstoned`, by
+  contrast, is a replicated deletion and still converges. The route
+  OUT is the audited operator release (`ai-memory quarantine release`),
+  which decontaminates to the recorded prior visible state and appends a
+  signed `swarm.decontaminate` event.
 
 ### 8.4 Trust bootstrap (TOFU allowlist)
 
@@ -1136,16 +1333,23 @@ ai-memory identity import --agent-id bob@host2 --pub bob.pub
 # shared `api_key` in config.toml (no --api-key CLI flag exists).
 ```
 
-Verify with the federation health probe from [`federation.md §"Operator
-checklist"`](federation.html): `curl --cert peer.crt --key peer.key
--H "x-peer-id: bob@host2" -H "X-API-Key: ..." https://alice.swarm.internal/api/v1/health`
-returns 200 + `{"status":"ok"}` when TLS + mTLS + attestation + API key
-all align.
+Verify — and know what the verification proves (see [`federation.md
+§"Operator checklist"` step 6](federation.html)). `/api/v1/health` is
+deliberately EXEMPT from the api-key layer and its handler takes no
+`HeaderMap`, so it never reads `x-peer-id`. A 200 from `curl --cert
+peer.crt --key peer.key https://alice.swarm.internal/api/v1/health`
+therefore proves **TLS + mTLS only** — it says nothing about the API
+key or peer attestation. To exercise the FULL auth stack, call a gated
+NON-federation route instead (`GET /api/v1/memories`); note that under
+enforced mTLS the `/api/v1/sync/*` federation endpoints ALSO bypass the
+api-key layer by design ([#702](https://github.com/alphaonedev/ai-memory-mcp/issues/702)).
 
 ### 8.7 Quorum cost in a 5-peer swarm
 
-Default W = ceil(5/2 + 1) = 3 (out of 5). Three peers must ack a
-write before it's canonical. Any single-peer outage is tolerated.
+There is no compiled majority default: bare `ai-memory serve` defaults to
+`--quorum-writes 0` (federation off), so W is set explicitly per
+deployment. A majority quorum for 5 nodes is W = 3 (out of 5): three
+nodes, counting the local commit, must ack a write before it's canonical. Any single-peer outage is tolerated.
 Two-peer simultaneous outage stalls writes.
 
 For deployments where the operator wants writes to land even with
@@ -1224,17 +1428,28 @@ A production hive needs more than what v0.7.0 ships. The gaps:
 
 For an operator piloting a hive in v0.7.0, the responsible shape is:
 
-1. **Three T5 clusters** (one per region or per tenant), each running its own Postgres + AGE + ai-memory peers.
+1. **Three T5 clusters** (one per region), each running its own Postgres + AGE + ai-memory peers.
+   **Not one per tenant.** An earlier revision of this line offered
+   "one per region **or per tenant**", which contradicts §8.8 of this
+   same document: *"if subsets of peers should NOT see each other's
+   data, the swarm shape is wrong."* Cross-cluster federation replicates
+   **plaintext** memory content (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262))
+   — every inbound write lane now consults
+   `PeerScope.allowed_namespaces` under an enrolled posture
+   (#2489/#2480, see [`federation.md`](federation.html) §"Layer 3 — Peer
+   attestation"), but plaintext replication alone makes a per-tenant
+   mesh a topology this substrate disclaims elsewhere. For mutually distrusting tenants use **separate
+   deployments**, not one federated hive with scopes.
 2. **Mesh federation between the three** via the T6 wire shape (signed + nonce + attestation).
 3. **Strict trust gates** — every cross-cluster `PeerScope` row narrows to specific allowed namespaces. No `**` globs cross-cluster.
 4. **Per-cluster signed-events chain** — each cluster verifies independently. No global chain; V-4 is per-host tamper-evidence.
-5. **Per-cluster Prometheus.** The `ai_memory_federation_push_dlq_depth` gauge (`src/metrics.rs:299`) is the load-bearing pilot metric — a non-zero depth means cross-cluster pushes are failing.
+5. **Per-cluster Prometheus.** The `ai_memory_federation_push_dlq_depth` gauge (the `federation_push_dlq_depth` field of [`Metrics`](../src/metrics.rs)) is the load-bearing pilot metric — a non-zero depth means cross-cluster pushes are failing.
 6. **Edge-tier "pull-only" leaves.** Mobile/IoT/browser leaves configured with empty `allowed_sender_agent_ids` on inbound; pull-only via narrow `allowed_namespaces` outbound.
 7. **Manual escalation on hot-key writes.** No distributed lock ships; the Memory `version` column (Gap-1 optimistic concurrency, schema v45) detects conflicts and the operator resolves.
 
-### 9.5 Hive gaps as v0.8 roadmap
+### 9.5 Hive gaps as v1.x roadmap
 
-The gaps in §9.3 are honest scope for v0.8/v0.9: distributed consensus coordinator over root tier; cross-tier governance-rule replication on the wire; mobile FFI surface (C-callable `extern "C"` items in `src/lib.rs`); edge-pull-only operator-policy flag; automatic edge-tier discovery (service registry). A hive in v0.7.0 is a **pilot**, not a production deployment for >100 nodes.
+The gaps in §9.3 **remain open at v1.0.0** and are v1.x scope, not closed by this release: distributed consensus coordinator over root tier; cross-tier consistent snapshotting; cross-tier governance-rule replication on the wire; the full C-ABI FFI surface (v1.0.0 ships a single C-callable symbol, `ai_memory_version()`, per `tests/ffi_version_arch_10.rs`; the broader C/Swift/Kotlin memory API is #1977); edge-pull-only operator-policy flag; automatic edge-tier discovery (service registry). The certified federation envelope is a **500&ndash;1000 agent cluster composed in 500-agent blocks, &le;50 peers** (a derived topology ceiling, not a measured 1M-agent capacity), and the hive / T8 shape is a **pilot**, not a production deployment for >100 nodes. See [`federation.md`](federation.html) for the certified trust boundary (also stated at the top of this document).
 
 ---
 
@@ -1295,10 +1510,15 @@ build time and `hnsw.ef_search=80` at query time
 ### 10.3 AGE extension install + permissions
 
 See [`postgres-age-guide.md §"Install — Ubuntu 24.04 example"`](postgres-age-guide.html)
-for the AGE 1.7.0-from-source recipe. The bundled
-`deploy/docker-1461/Dockerfile.pg-age-vector` (#1065) stacks
-pgvector 0.8.5 on top of `apache/age:release_PG18_1.7.0` so K8s / ECS /
-Cloud Run users don't have to build AGE themselves.
+for the AGE from-source recipe. The bundled
+`deploy/docker-1461/Dockerfile.pg-age-vector` (#1065, #9927) is a two-stage
+build on the official PostgreSQL 19 base image pinned by digest (`PG_BASE_IMAGE`):
+the first stage builds AGE 1.7.0 from upstream PG19 branch commit c6b043d
+(`AGE_SOURCE_COMMIT`, not a tagged Apache release), checks `git rev-parse HEAD`,
+and applies the one pinned upstream fix 06ce678d through
+`deploy/docker-1461/provision/apply_age_patch.py` (#9965); the final stage installs the pinned
+pgdg PostgreSQL 19.0 and pgvector 0.8.7 packages and copies the AGE files in —
+so K8s / ECS / Cloud Run users don't have to build AGE themselves.
 
 Permissions:
 
@@ -1348,22 +1568,27 @@ Retention sizing reference:
 
 ### 10.6 Upgrade path — AGE minor version pinning
 
-**Pin AGE to a specific minor.** The v0.7.0 reference is
-`apache/age:release_PG18_1.7.0` (with the bundled pgvector 0.8.5 layer).
-Do not let your Postgres host's apt-update silently upgrade AGE
-across a minor — the Cypher binding semantics have changed between AGE
-minors historically, and the v0.7.0 canonical substrate targets 1.7.0.
+**Pin AGE to a specific source commit.** The v1.0.0 reference pins AGE to
+**1.7.0** (extversion) and pgvector to **0.8.7** on PostgreSQL 19.0 (SSOT
+`provision/lib.sh` `AGE_SOURCE_COMMIT` / `PGVECTOR_APT_VERSION`). Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).
+Do not let a host rebuild or package update move AGE off that commit — the
+Cypher binding semantics have changed between AGE versions historically, and the
+v1.0.0 canonical substrate targets AGE 1.7.0 at commit c6b043d plus upstream fix commit 06ce678d (#9965).
 
 Upgrade procedure:
 
 1. Snapshot the primary (`pg_basebackup` + verify).
 2. Stop the ai-memory daemons.
-3. Stop Postgres (`systemctl stop postgresql@18-main`).
-4. Upgrade AGE (`apt install postgresql-age-1.7.x`) — operator-paced.
-5. Start Postgres; verify `SELECT * FROM pg_extension WHERE
-   extname='age';` shows the new version.
+3. Stop Postgres (`systemctl stop postgresql@19-main`).
+4. Install AGE built from the pinned `AGE_SOURCE_COMMIT` (`git fetch` the full
+   sha, check `git rev-parse HEAD`, run
+   `deploy/docker-1461/provision/apply_age_patch.py --ssot deploy/docker-1461/provision/lib.sh --src <age checkout>`,
+   `make install` with the PostgreSQL 19 `PG_CONFIG`, then the same applier with
+   `--verify`; recipe in `postgres-age-guide.md`) — operator-paced.
+5. Start Postgres; verify `SELECT extversion FROM pg_extension WHERE
+   extname='age';` reports the new version (expect `1.7.0`).
 6. Start the ai-memory daemons.
-7. Run the `tests/recall_scoring_parity.rs` + `tests/age_vs_cte.rs`
+7. Run the `tests/recall_scoring_parity.rs` + `benches/age_vs_cte.rs`
    parity suite against the upgraded host (operator-side, against a
    non-production copy) to confirm AGE Cypher still wins the S76 perf
    gate.
@@ -1375,28 +1600,116 @@ against a silent AGE-perf regression.
 
 ## 11. Capacity planning
 
-### 11.1 Memory rows / second sustained throughput
+### 11.1 Sustained throughput — MEASURED, with producers
 
-Reference numbers from the in-tree benchmark suite (`benches/recall.rs`,
-`benches/reflect.rs`, `benches/reranker_throughput.rs`,
-`benches/hnsw_rebuild_async.rs`,
-`benches/age_vs_cte.rs`,
-`benches/longmemeval_reflection.rs`,
-`benches/harness_bench.rs`):
+**This section previously carried a 14-cell ops/s table attributed to
+the in-tree benchmark suite. Eleven of those fourteen cells had no
+producer in `benches/` at all, and the entire Postgres+AGE column came
+from a bench that `exit 0`s unless `AI_MEMORY_TEST_AGE_URL` is
+exported. The table was removed rather than annotated: an unproduced
+number is not data, and this is the section a capacity plan is built
+from.**
 
-| Workload | SQLite (M2, 16 GB) | Postgres+AGE (8c/32 GB NVMe) |
+**That principle is unchanged — it is why the numbers below exist.**
+Three of the retired cells (`memory_store`, `memory_recall`,
+`/sync/push`) now have re-runnable producers under
+[`scripts/bench/`](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/scripts/bench/README.md),
+and the figures published here come from those producers, on a named
+host, in a stated configuration ([#2921](https://github.com/alphaonedev/ai-memory-mcp/issues/2921)).
+Everything still unmeasured is still absent from this page.
+
+#### Measured on one named host
+
+| | |
+|---|---|
+| CPU | Intel Core Ultra 5 225H — 14 logical cores |
+| RAM | 93.6 GiB |
+| Storage | NVMe SSD, ext4 |
+| OS | Pop!_OS 24.04 LTS, kernel 7.0.11 |
+| Binary | `ai-memory 1.0.0`, `cargo build --release` |
+| Backend / tier | SQLite (WAL) / `keyword` — **no embedder, no LLM, no reranker** |
+
+Offered concurrency is `N` keep-alive clients in a zero-think-time loop.
+**A client is not an agent** — an LLM-paced agent offers orders of
+magnitude less, so these bound agent counts from above and are never an
+agent capacity.
+
+| Surface | Posture | ops/s @ 1 client | peak ops/s (client count) | p50 / p95 ms at peak |
+|---|---|---|---|---|
+| `POST /api/v1/memories` (`memory_store`) | **shipped default** — per-write Ed25519 attestation REQUIRED | 596 | **626** (64) | 101.3 / 121.2 |
+| `POST /api/v1/memories` (`memory_store`) | unsigned control — `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`, **not a supported posture** | 615 | **615** (1) | 1.2 / 3.8 |
+| `GET /api/v1/recall` (`memory_recall`) | keyword tier, 5,000-row corpus | 65 | **195** (4) | 19.1 / 28.2 |
+| `POST /api/v1/sync/push` (end-to-end, 1 peer, `W=2`) | **shipped default**, attested | 135 | **242** (4) | 14.1 / 33.4 |
+
+Zero errors and zero admission-control sheds at every rung. The
+`/sync/push` figure is the sender's accepted W=2 write rate and was
+confirmed independently at the receiver by its durable row-count delta
+(29,228 rows applied).
+
+**Read these with their caveats, which are not optional:**
+
+* **Instrument bound.** Each ramp also measures the driver against
+  `/api/v1/health` and recorded ~5,460–5,656 ops/s. Every figure above is
+  ~9× below that, so none is instrument-bound.
+* **The unsigned row does NOT isolate the cost of attestation.** The two
+  store rungs differ in *driver* work as well — the attested rung replays
+  pre-serialised bodies while the unsigned rung JSON-encodes each request.
+  The honest conclusion is only that per-write signature verification is
+  **not the dominant term** (both land in the same band), not that it is
+  free.
+* **The write path serialises.** Throughput is flat from 1 to 64 clients
+  while latency rises linearly — the shape of a single
+  `Arc<Mutex<Connection>>` SQLite handle, exactly as §"Architecture"
+  describes. Adding clients buys latency, not throughput.
+* **One host, SQLite, keyword tier, ~120-byte payloads.** Nothing here
+  measures Postgres, larger payloads, semantic/autonomous tiers, or a
+  multi-tenant mix.
+* **Per-agent quotas were raised for the measurement.** The shipped
+  defaults are 1,000 memory-writes/day and 100 MiB per agent
+  (`AI_MEMORY_MAX_MEMORIES_PER_DAY` / `AI_MEMORY_MAX_STORAGE_BYTES`).
+  Every rung writes as one attested author, so at the shipped default a
+  ramp stops at write 1,001 with `429`. **If you size against these
+  figures, size the quota too.**
+
+Full methodology, the mesh-scaling results, the USL fit and the honest
+limitations list:
+[`bench/capacity-envelope-2921.md`](bench/capacity-envelope-2921.html).
+
+#### What the in-tree benches measure (unchanged)
+
+What the seven in-tree benches actually measure, verified at HEAD:
+
+| Bench | What it produces | Does it produce ops/s for a workload below? |
 |---|---|---|
-| `memory_store` (single, no embedder) | 1500 ops/s | 800 ops/s |
-| `memory_store` (single, with embedder) | 80 ops/s (CPU-bound on MiniLM) | 80 ops/s (same) |
-| `memory_recall` (hybrid, hot HNSW) | 250 ops/s | 400 ops/s |
-| `memory_recall` (cold) | 50 ops/s | 120 ops/s |
-| HNSW rebuild (async, 100k vectors) | 3 s background; reads served from `active` | 5 s background; pgvector index rebuild |
-| `kg_query` (depth=5, 1k entities) | 80 ops/s (CTE) | 120 ops/s (AGE Cypher, ≥30% faster — S76 gate) |
-| Federation `/sync/push` (5-memory batch) | 40 ops/s | 80 ops/s |
+| `benches/recall.rs`, `reflect.rs`, `reranker_throughput.rs`, `longmemeval_reflection.rs`, `harness_bench.rs` | Criterion **latency** distributions on SQLite | No |
+| `benches/hnsw_rebuild_async.rs` | Async HNSW rebuild wall-clock at a **5,000**-vector default fixture (`DEFAULT_FIXTURE_SIZE`) | No — and note it is 5k, not the 100k an earlier revision extrapolated to |
+| `benches/age_vs_cte.rs` | `kg_query` depth=5, AGE vs relational CTE — the **only** Postgres-touching bench; **self-skips with `exit 0`** unless `AI_MEMORY_TEST_AGE_URL` is set | Only under a live AGE instance an operator supplies |
+| — | `memory_store` ops/s, `memory_recall` cold/hot ops/s, `/sync/push` ops/s, on **either** backend | **No producer in `benches/`.** These are END-TO-END HTTP-surface figures, a different instrument; their producers are `scripts/bench/ops_producer.py` + `run-ops-producers.sh` (#2921), and their SQLite results are the table above. **Postgres remains unmeasured.** |
 
-Parity is enforced by `tests/recall_scoring_parity.rs` (Wave 1 Stream
-A) — the same query returns the same top-K with the same per-factor
-score breakdown within FP tolerance across both backends.
+**What else to size against.** The measured table above is one host, one
+backend, one tier. Alongside it, use the published **latency budgets**
+— those are real, mechanically pinned in both directions against
+`src/bench.rs`, and reproducible on your own hardware:
+
+```sh
+ai-memory bench --scale 10000 --json    # record CPU / RAM / disk alongside the output
+```
+
+See [`PERFORMANCE.md`](../PERFORMANCE.md) for the budget tables and the
+methodology, and treat throughput as something you must measure on your
+own hardware and workload mix. If you need a committed throughput
+figure for a procurement gate, **run the measurement on your own host** —
+`scripts/bench/run-ops-producers.sh` reproduces the table above in one
+command, and its results JSON carries the host facts alongside every
+figure. Do not carry a number forward from this document as if it were
+a guarantee: it is a measurement of the host named above, not a promise
+about yours.
+
+**What is still true and enforced:** cross-backend recall parity. The
+same query returns the same top-K with the same per-factor score
+breakdown within FP tolerance across SQLite and Postgres, pinned by
+`tests/recall_scoring_parity.rs` (Wave 1 Stream A). That is a
+correctness guarantee, not a performance one.
 
 ### 11.2 HNSW vector index footprint per million memories
 
@@ -1409,8 +1722,25 @@ score breakdown within FP tolerance across both backends.
 
 Pgvector lives on disk and pages on demand — corpora of 10M+ memories
 are practical on Postgres but require ≥64 GB RAM for hot working set.
-SQLite's in-memory HNSW caps at host RAM — practical for ≤5 M
-memories at 16 GB.
+
+> ⚠️ **The SQLite in-memory index is capped at 100,000 entries by
+> default, not by host RAM.** `hnsw::DEFAULT_MAX_ENTRIES = 100_000`;
+> past the cap the index **evicts the oldest entries** (loud WARN +
+> `on_index_eviction` hook). An enterprise sized at 1M–5M memories on
+> SQLite gets **semantic recall silently truncated to the newest ~100k
+> rows** unless the cap is raised — the rest stay keyword/FTS-recallable
+> but drop out of ANN. Earlier revisions of this section sized against
+> host RAM and never named the knob.
+>
+> The knob is `AI_MEMORY_VECTOR_INDEX_CAPACITY` (or
+> `[limits].vector_index_capacity`). Raising it moves the cliff; it does
+> not remove it, and the RAM table above is what you pay per million
+> entries once you do. `AI_MEMORY_VECTOR_INDEX_HARD_FAIL=1` converts
+> silent eviction into a loud refusal at the cap — preferable on a
+> corpus you have sized deliberately, because it fails visibly instead
+> of degrading recall quality invisibly.
+>
+> Postgres is unaffected: pgvector is on-disk and has no residency cap.
 
 ### 11.3 Signed events chain footprint
 
@@ -1447,13 +1777,32 @@ Six surfaces, each load-bearing for different ops scenarios:
    the `X-API-Key` requirement so load balancers can scrape without
    credentials.
 2. **`GET /api/v1/metrics`** (and the bare `/metrics` at the community
-   convention path, `src/lib.rs:253-257`) — Prometheus scrape
+   convention path; both routes dispatch to
+   [`prometheus_metrics`](../src/handlers/transport.rs)) — Prometheus scrape
    endpoint. Exports the substrate's metrics
    (`src/metrics.rs`).
-3. **Tracing spans on stderr** — every MCP tool call, every governance
-   decision, every federation event emits a `tracing::info!` span.
-   `RUST_LOG=ai_memory=info` is the default; `RUST_LOG=ai_memory=debug`
-   for deep traces.
+3. **Tracing on stderr** — an MCP `tools/call` request that reaches the
+   dispatch call runs inside an `mcp_tool_call` info span (fields `tool` and
+   `rpc_id`, `tools/call` arm of `src/mcp/mod.rs`) and reports an `ok` info
+   event with `elapsed_ms`, or an `err` warn event. A request with a missing
+   tool name, or for a tool not loaded in the active profile, returns before
+   the span. Non-object `arguments`, an unresolvable caller authority, the
+   record-stop gate, an unknown tool and an unrecognised wire format return
+   inside the span without an `ok` or `err` event. Governance decisions are not tracing spans:
+   [`record_decision`](../src/governance/audit.rs) records them as forensic
+   audit rows when the forensic audit sink is running and does nothing when
+   it is not. Federation emits `tracing::info!` events on the push,
+   DLQ-replay, receive and sync paths, not a span per event. The default
+   filter is the bare level `info`
+   ([`DEFAULT_LOG_DIRECTIVE`](../src/logging.rs), #3650), which is not limited
+   to the `ai_memory` prefix. A `RUST_LOG` directive is added on top of that base:
+   `RUST_LOG=ai_memory=debug` raises the `ai_memory` targets for deep traces
+   and leaves other targets at `info`, and a bare level such as
+   `RUST_LOG=error` replaces the base level. The sinks of the `[logging]`
+   pipeline (file, stdout and syslog) do not read `RUST_LOG`: their filter is
+   `[logging].level` (default `info`) plus the two `sqlx_postgres::options`
+   credential floors at `error`, so with `level = "ai_memory=info"` those sinks
+   write nothing from other targets except `error` events from those two floor targets.
 4. **File logging** — opt-in via `[logging]` in `config.toml`.
    Rotating appender; off by default.
 5. **`ai-memory doctor`** — 10-section health dashboard run locally.
@@ -1471,6 +1820,7 @@ From `src/metrics.rs`:
 | `ai_memory_federation_fanout_retry_total` (counter) | Cross-peer retry events. Trend high under cross-DC partition. |
 | `ai_memory_federation_fanout_dropped_total` (counter) | Post-quorum drops (peer rewrote id or refused to ack). Page on sustained increment. |
 | `ai_memory_federation_partial_quorum_total` (counter) | Quorum met but some peer(s) didn't ack. Investigate trend lines. |
+| `ai_memory_federation_peer_last_success_timestamp_seconds{peer,direction}` (gauge) | Per-peer freshness (#3654). Page when `last_attempt` is newer than `last_success` for a peer for longer than your tolerance: that peer has stopped accepting pushes (`direction="push"`) or answering catch-up (`direction="pull"`). See `docs/federation.md` §Per-peer freshness. |
 | `recall_total` / `recall_latency_seconds` (histogram) | Recall throughput + latency profile. |
 | `memory_store_total` / `memory_store_latency_seconds` (histogram) | Write throughput + latency. |
 
@@ -1487,15 +1837,15 @@ scrape_configs:
 
 ### 12.3 Log routing for signed-events DLQ (#1046)
 
-The signed-events DLQ replay-into-chain contract (#1046, commit
-`371a28d7d`) documents how DLQ rows re-enter the V-4 chain when the
-replay worker re-attempts them. Tail the
-`ai_memory::federation::push_dlq` tracing target via
-`journalctl -u ai-memory --output=json | jq -c 'select(.target ==
-"ai_memory::federation::push_dlq")'` and forward to a SIEM. A non-zero
-`quarantined_total` rate is the load-bearing alarm — the substrate
-has given up on a peer push and an operator must decide whether to
-retry or hand-replicate.
+`signed_events_dlq` has no automatic replay worker in v1.0.0. Monitor
+`approval.deferred_audit_dlq_size` in the capabilities-v3 envelope and the
+`deferred_audit` ERROR/WARN records. A non-zero depth requires operator review:
+preserve a database backup and the DLQ rows, stop normal writers, and escalate
+for a chain-aware recovery. v1.0.0 ships no replay CLI or automatic procedure;
+do not delete or hand-insert these rows with ad hoc SQL. Do not confuse this
+queue with `federation_push_dlq`; only the federation queue uses the
+`ai_memory::federation::push_dlq` replay worker and its `quarantined_total`
+telemetry.
 
 ### 12.4 `ai-memory doctor` — daily health check
 
@@ -1542,7 +1892,7 @@ quarterly restore drill is the only mechanical defense against the
 Drill on a scratch host:
 
 ```bash
-ai-memory restore --from /var/backups/ai-memory             # 1. uses newest snapshot
+ai-memory restore --from /var/backups/ai-memory --latest --yes   # 1. newest signed backup (--yes: scripted, no prompt)
 ai-memory serve --db /var/lib/ai-memory/restored.db         # 2. boots; schema ladder re-applies idempotently
 ai-memory verify-signed-events-chain --format json | jq .chain_holds   # 3. expected: true
 ai-memory doctor --json                                     # 4. 10-section health pass
@@ -1559,7 +1909,7 @@ Every restored snapshot must pass `verify-signed-events-chain` before
 production traffic reopens. The chain integrity property is binary
 (`chain_holds: true` or `false`) and the substrate refuses to append
 new rows against a partially-backfilled chain (the COR-9 fix,
-`read_chain_head`, `src/signed_events.rs:207`).
+[`read_chain_head`](../src/signed_events.rs)).
 
 Restore-time chain workflow:
 
@@ -1573,7 +1923,7 @@ Restore-time chain workflow:
 ### 13.4 Federation re-sync after restore
 
 A restored peer in a federation cluster needs to catch up. The
-catchup loop (`spawn_catchup_loop`, `src/federation/receive.rs:35`)
+catchup loop ([`spawn_catchup_loop`](../src/federation/receive.rs))
 handles this automatically — the restored peer's `/sync/since`
 watermark is behind the live peers', and the next pull cycle fills
 in the gap.
@@ -1612,14 +1962,14 @@ for the single-instance baseline.
 - [ ] Every agent has its own Ed25519 keypair (`ai-memory identity generate`); private keys mode 0600 under the canonical key directory.
 - [ ] No keypair shared across agents.
 - [ ] Key rotation playbook documented; old keys preserved under `<id>.key.rotated-<timestamp>` for historical signature verification ([`signed-events-v4.md`](signed-events-v4.html)).
-- [ ] Daemon `agent_id` has a keypair on disk; the stderr "continuing unsigned" line at boot is a T3-graduation blocker (`load_daemon_signing_key`, `src/main.rs:116-118`).
+- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
 
 ### 14.2 Transport — mTLS + API key (T3+)
 
 - [ ] Server cert + key generated by your CA; SHA-256 fingerprint of every peer cert added to `peer-fingerprints.allow` ([`federation.md §"Operator checklist"`](federation.html)).
 - [ ] Cert rotation + revocation playbooks documented (allowlist edit + daemon restart, NOT OCSP/CRL).
 - [ ] `api_key` set in every daemon's config.toml (no `--api-key` CLI flag exists; container deploys inject via `AI_MEMORY_API_KEY` + `entrypoint.plan-c.sh`); key stored in your secret manager.
-- [ ] Every federation peer presents `X-API-Key` on every push; `/api/v1/health` is the only exempt endpoint.
+- [ ] Every NON-federation surface requires `X-API-Key`; under enforced mTLS the `/api/v1/sync/*` federation endpoints bypass the api-key layer by design ([#702](https://github.com/alphaonedev/ai-memory-mcp/issues/702)) — gated instead by mTLS + `X-Memory-Sig` + nonce + attestation — and `/api/v1/health` is exempt on every posture (§1 hard-rule 2).
 
 ### 14.3 Per-peer attestation + wire signing (T3+)
 
@@ -1627,6 +1977,23 @@ for the single-instance baseline.
 - [ ] No `**` globs on `allowed_namespaces` for cross-trust-boundary peers.
 - [ ] `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` and `AI_MEMORY_FED_SYNC_TRUST_PEER` both unset (the two bypass envs default to deny — only test harnesses set them).
 - [ ] `AI_MEMORY_FED_REQUIRE_SIG=1` and `AI_MEMORY_FED_REQUIRE_NONCE=1` (v0.7.0 secure defaults; ensures `X-Memory-Sig` + `X-Memory-Nonce` enforcement).
+
+**v1.0.0 fail-closed federation defaults** — these all became secure-by-default
+AFTER this checklist was written, and are listed here so an operator
+auditing against it does not conclude they are unset:
+
+- [ ] `AI_MEMORY_FED_REQUIRE_WRITE_SIG` — **defaults ON** at v1.0.0 (per-write content attestation on inbound relayed memories). Multi-hop relay of third-party content now needs the origin author's key enrolled at each receiving node.
+- [ ] `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG` — **defaults ON** at v1.0.0 (per-signal author attestation).
+- [ ] `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG` — **defaults ON** (authority-lane, per-resolution signature).
+- [ ] `AI_MEMORY_FED_REQUIRE_TRANSITION_SIG` — **defaults ON** (authority-lane, per-transition signature).
+- [ ] `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE` — **defaults ON**; an absent allowlist and an enrolled peer with empty `allowed_namespaces` are refused (#3582). With explicit peers configured, `asi-hard` requires valid `AI_MEMORY_FED_PEER_ATTESTATION` at boot; Standard warns. Valid `{}` permits boot while denying all peers. Malformed maps refuse hardened boot; shared identity key enrollment or its read errors only warn in both postures. Only Standard permits the explicit namespace opt-out. Read the [full contract](federation.html#current-defaults-and-boot-posture-3582): `=0` does not admit anonymous/unlisted peers under a configured map or override declared scopes.
+- [ ] `AI_MEMORY_FED_REQUIRE_SERVER_VERIFY` — **defaults ON**; `--insecure-skip-server-verify` no longer suffices on its own.
+- [ ] `AI_MEMORY_FED_REQUIRE_POLICY_CURRENT` — **defaults ON** for a *detected*-stale peer policy epoch (absent/undeterminable is fail-open by design).
+
+Each has a documented staged-rollout escape hatch; see the env-var table
+in `docs/reference/ARCHITECTURE_REFERENCE.md` for the exact grammar and the per-knob caveats. Setting
+any of them falsy is a deliberate, time-boxed rollout decision — record
+it, and flip it back.
 
 ### 14.4 Governance + audit chain
 
@@ -1641,6 +2008,28 @@ for the single-instance baseline.
 
 ### 14.6 At-rest encryption (regulated workloads)
 
+> ⚠️ **At-rest encryption is NOT end-to-end across federation**
+> (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)).
+> Federation catch-up **decrypts** content and the receiving peer
+> **re-seals under its own per-node key**, so a federated peer holds
+> **plaintext transiently at apply time**, and the ciphertext at rest on
+> peer B is sealed to peer B's key — not to yours.
+> [`federation.md`](federation.html) has always disclosed this; this
+> 1700-line document — the one an architect reads as their compliance
+> gate — did not. If your control requires that no peer ever holds
+> plaintext, **do not federate that namespace**: scope it out with
+> `allowed_namespaces`, or run a separate non-federated deployment.
+> This covers **`scope=private` rows and private-by-default inbox rows
+> too**: EVERY push path replicates them to every configured peer
+> without a scope filter — the write-time push
+> (`federation::broadcast_store_quorum_with_embedding`), the bulk
+> catch-up push (`federation::bulk_catchup_push`, a push despite its
+> name), and the sync-daemon cycle (`daemon_runtime::sync_cycle_once`).
+> Only the `/sync/since` PULL lane withholds them (#948). The peer re-applies the
+> owner predicate, so its other agents cannot read them, but the peer's
+> operator holds them under the peer's custody (#3928).
+
+- [ ] Federated namespaces reviewed against the plaintext-at-peer property above; namespaces under a no-plaintext control are excluded from federation scope.
 - [ ] Binary built with `--features sqlcipher`; `AI_MEMORY_ENCRYPT_AT_REST=1`.
 - [ ] `AI_MEMORY_DB_PASSPHRASE` loaded via `--db-passphrase-file` (mode 0400; v0.7.0 refuses lax perms).
 - [ ] `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS` unset.
@@ -1654,9 +2043,70 @@ for the single-instance baseline.
 ### 14.8 Backup + tooling discipline
 
 - [ ] Backup cadence per §13.1; quarterly restore drill against a scratch host (§13.2).
-- [ ] Daemon binary version pinned per-host (no auto-update); AGE minor pinned (v0.7.0 reference: 1.7.0; upgrade procedure §10.6); PgBouncer version pinned with `pool_mode = transaction`.
+- [ ] Daemon binary version pinned per-host (no auto-update); AGE pinned to its source commit (v1.0.0 reference: 1.7.0 extversion at commit c6b043d plus the pinned upstream fix 06ce678d; upgrade procedure §10.6); PgBouncer version pinned with `pool_mode = transaction`.
 
-### 14.9 Cross-references
+### 14.9 One-command hardened posture + the certified-posture gate
+
+The checklist above is the itemised view. v1.0.0 ships two mechanical
+shortcuts so a fleet operator does not audit each knob by hand:
+
+**`AI_MEMORY_SECURITY_PROFILE=asi-hard` — the NO-DISABLE hardened
+posture.** One named knob pins the fail-closed security floor: at boot
+the profile PINS **31** security env knobs to their hard value (SSOT)
+`src/security_profile.rs::KNOBS`; the copy-deployable template is
+[`deploy/asi-hard.env`](deploy/asi-hard.env), pinned by
+`tests/deploy_templates.rs`) and **refuses to boot** if an operator set
+any pinned knob below its hard floor. The pinned set is the
+attestation / audit-chain / durability / network-access-control floor —
+`AI_MEMORY_SECRET_SCREEN_MODE=refuse`,
+`AI_MEMORY_REQUIRE_AGENT_ATTESTATION`,
+`AI_MEMORY_FED_REQUIRE_WRITE_SIG` / `…_SIGNAL_SIG` / `…_TRANSITION_SIG` /
+`…_CHECKPOINT_SIG`, `AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED`,
+`AI_MEMORY_CID_ENFORCE`, `AI_MEMORY_REQUIRE_ROLLBACK_CHECK` / `…_WITNESS`
+/ `…_CAUSE_BINDING` / `…_ROLE_SEPARATION` / `…_IDENTITY_LINEAGE`,
+`AI_MEMORY_FED_REQUIRE_SERVER_VERIFY` (the first network access-control
+pin, #2448 — `--insecure-skip-server-verify` is refused), and
+`AI_MEMORY_DB_SYNCHRONOUS=FULL` (power-loss durability). **Two of the
+17 are permissive-shaped pins whose hard floor is the INVERSE:**
+`AI_MEMORY_ALLOW_SCHEMA_AHEAD` must be **unset** (the #2445
+schema-downgrade hatch — an older binary may not open/write a newer DB)
+and `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS` must be **non-truthy** (the
+#2477 plaintext-peer hatch — an `http://` peer on a non-loopback host is
+refused). asi-hard does NOT force inference-egress posture — that stays
+a deployment choice (`AI_MEMORY_INFERENCE_EGRESS=loopback-only` in the
+template).
+
+- [ ] `AI_MEMORY_SECURITY_PROFILE=asi-hard` on every federated daemon; boot banner confirms the pins (a below-floor knob aborts boot loudly — that is the intended behaviour, not a failure).
+
+**`ai-memory doctor --posture enterprise-federation` — the machine-checked
+certified gate.** The certified enterprise-federation configuration is
+verified by **18** posture checks (SSOT
+`src/enterprise_federation_posture.rs`, `ENTERPRISE_FEDERATION_CHECK_COUNT`):
+asi-hard engaged + all 17 pins at floor, peer enrollment required, `X-Memory-Sig`
++ nonce enforced, inbound-write namespace confinement, governance
+`permissions=enforce` + fail-closed, a scoped trust domain, peer
+cert-fingerprint pinning, per-peer attestation with **no `**` allow-all
+glob**, the two trust-bypass envs off, at-rest encryption, TLS on the
+bind, the boot gate armed, and `AI_MEMORY_FED_REQUIRE_POLICY_CURRENT`.
+Run it as a pre-flight and a CI gate; a non-zero exit names the failing
+control. Arm the same gate at daemon boot with
+`AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` so a node that is not
+in the certified posture refuses to start rather than serving a weaker
+configuration.
+
+- [ ] `ai-memory doctor --posture enterprise-federation` exits 0 on every node before it joins the mesh; `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` set so boot fails closed if the posture regresses.
+
+> **Certified scope (anti-overclaim).** The certified envelope is a
+> **500–1000 agent cluster composed in 500-agent blocks, ≤50 peers** — a
+> derived topology ceiling with §6 limits explicit, NOT a measured
+> million-agent capacity. The canonical, machine-checked statement of the
+> certified configuration + trust boundary is
+> [`compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md`](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md);
+> where this checklist and that document disagree, the certification
+> document supersedes. Federation is **not** end-to-end encrypted
+> (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)) — see §14.6.
+
+### 14.10 Cross-references
 
 - [`production-deployment.md`](production-deployment.html) — single-instance baseline.
 - [`federation.md`](federation.html) — three auth layers; mTLS rotation; revocation; 3am runbook.

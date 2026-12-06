@@ -11,24 +11,12 @@ The short version: **`ai-memory` does not phone home, does not register your dep
 
 ## 1. What `ai-memory` emits
 
-The binary emits structured `tracing` spans on every meaningful operation. The categories are stable across v0.7.x:
+The binary emits `tracing` output for the following, and writes audit rows separately:
 
-- **MCP tool calls** — one span per JSON-RPC request. Includes the tool name, the resolved agent_id, the namespace, duration in microseconds, and the result tag (`ok`, `denied`, `error`).
-- **Governance decisions** — one span per policy evaluation (hook deny, namespace inheritance refusal, attestation verification). Includes the rule that fired and the verdict.
-- **Federation events** — one span per outbound push, inbound pull, signature verification, and allowlist refusal. Includes peer agent_id and message-class metadata.
-- **Audit emissions** — one span per audit-trail row. Includes audit kind and the hash of the appended row (for downstream chain verification).
-
-Span format (canonical):
-
-```
-operation_name     // e.g. "memory_store", "federation_push", "hook_pre_store"
-agent_id           // resolved per the precedence ladder in CLAUDE.md §Agent Identity
-namespace          // logical store namespace, never the memory content
-duration_us        // wall-clock microseconds
-result             // "ok" | "denied" | "error"
-```
-
-Spans do **not** contain memory content, embeddings, prompts, recall results, or any payload bytes. The substrate emits operation metadata only.
+- **MCP tool calls** — one `mcp_tool_call` info span per `tools/call` request that passes the tool-name and profile checks (`src/mcp/mod.rs`). The span's own fields are the tool name (`tool`) and the JSON-RPC id (`rpc_id`). After dispatch it reports an `ok` info event with `elapsed_ms`, or an `err` warn event with `elapsed_ms` and the error. A request with a missing tool name, or for a tool not loaded in the active profile, returns before the span; non-object `arguments`, an unresolvable caller authority, the record-stop gate, an unknown tool and an unrecognised wire format return inside the span without an `ok` or `err` event. The span does not record arguments or results.
+- **Governance decisions** — not tracing spans. `record_decision` (`src/governance/audit.rs`) records the decision as a forensic audit row when the forensic audit sink is running and does nothing when it is not; it emits a `tracing::error!` when it cannot queue or append the row.
+- **Federation events** — `tracing::info!` events on the push, DLQ-replay, receive and sync paths (`src/federation/`), not a span per event.
+- **Audit emissions** — audit-trail rows, not tracing spans. Where the trail is enabled, MCP dispatch appends them through `audit_emit_for_mcp_dispatch`.
 
 ---
 
@@ -36,7 +24,7 @@ Spans do **not** contain memory content, embeddings, prompts, recall results, or
 
 `ai-memory` makes one binding commitment about telemetry that distinguishes it from competing memory stacks and most observability libraries:
 
-> **No outbound network connection is initiated by the binary except to destinations the operator has explicitly configured.**
+> **No outbound network connection is initiated by the binary except to destinations the operator has explicitly configured — with one default exception: a one-time model download from HuggingFace on first start under the default `semantic` tier (below).**
 
 That means:
 
@@ -44,13 +32,13 @@ That means:
 - **No third-party SaaS sinks compiled in.** There is no Datadog client, no Honeycomb client, no Sentry hook, and no PostHog beacon in the binary. Adding one is an operator choice via the file-logging path or a custom hook.
 - **`RUST_LOG` controls verbosity, not destination.** Setting `RUST_LOG=ai_memory=debug` increases what the binary records to stderr or your configured file sink. It does not change where logs go.
 
-If you build with default Cargo features, the only outbound network calls the binary can make are: (a) federation push/pull to peers on your mTLS allowlist, (b) embedder fetches from HuggingFace if you have explicitly enabled the smart tier, and (c) LLM completions to your configured Ollama endpoint if you have enabled the autonomous tier. All three are off by default and named in the verbose `ai-memory doctor` report.
+If you build with default Cargo features, the only outbound network calls the binary can make are: (a) federation push/pull to peers on your mTLS allowlist; (b) a one-time embedder model download (all-MiniLM-L6-v2) from HuggingFace on first start under the **default** `semantic` tier, plus the cross-encoder model on first use of the `autonomous` tier — skipped with the `keyword` tier, or when the model is pre-staged and `AI_MEMORY_EMBED_OFFLINE=1` / `HF_HUB_OFFLINE=1` is set; and (c) LLM and API-embedding calls to the endpoint you configure (`AI_MEMORY_LLM_BACKEND` / `[llm]`, `AI_MEMORY_EMBED_BACKEND` / `[embeddings]`), on any tier. (a) and (c) are off until you configure them; (b) is **on by default** (the tier defaults to `semantic`, `src/config.rs`, and the offline flags default to off, `src/embeddings.rs::remote_fetch_disabled`). An air-gapped or regulated deployment should pre-stage the model and set the offline flag, or run `--tier keyword`.
 
 ---
 
 ## 3. Sinks — where spans go
 
-Three surfaces ship in v0.7.0 (stderr, rolling file, Prometheus `/metrics`), plus a forward-looking OTLP commitment; you choose any combination:
+Three surfaces ship in v0.7.0 (stderr, rolling file, Prometheus `/metrics`), joined by the opt-in `--features syslog` RFC-5424 remote sink at v0.8.0 (#1765); you choose any combination. OTLP is **not** among them — see the deferral note below.
 
 **stdout/stderr (default).** Spans render to stderr via `tracing-subscriber::fmt`. Suitable for systemd journals (`journalctl -u ai-memory`), Docker log drivers, and pipeline ingestion (`ai-memory serve 2>&1 | vector --config ...`).
 
@@ -69,9 +57,9 @@ level = "info"        # tracing::EnvFilter syntax
 
 The appender writes rotated files (`ai-memory.log.YYYY-MM-DD`) under the resolved path. Path precedence: CLI flag `--log-dir` > `AI_MEMORY_LOG_DIR` env > `[logging] path` config > platform default. The substrate refuses world-writable log directories — set `chmod 750` on the parent. Shipped in v0.7.0 at 98.98% test coverage; see `src/logging.rs` and the SIEM ingestion runbook at [`security/audit-trail.md`](security/audit-trail.html).
 
-**OpenTelemetry OTLP exporter (forward-looking).** The substrate's span shape is intentionally OTel-compatible. An OTLP exporter that reads `OTEL_EXPORTER_OTLP_ENDPOINT` (and the standard `OTEL_*` companion variables) is a v1.0 commitment — see ROADMAP §7.6. Until then, the file-sink path with `structured = true` produces JSON that any OTel-aware collector can ingest as a log-receiver input.
+**OpenTelemetry OTLP exporter — NOT SHIPPED; DEFERRED to v1.x.** The substrate's span shape is intentionally OTel-compatible, but **no OTLP exporter exists at v1.0.0**: there is no `opentelemetry`/OTLP dependency in `Cargo.toml`, no exporter in `src/`, and no `OTEL_*` env surface. The ROADMAP §11.6 v1.0.0 disposition ruling records OpenTelemetry standardization as DEFERRED to v1.x (it was never a v1.0.0 acceptance criterion). Use the file sink with `structured = true` — it produces JSON that any OTel-aware collector ingests as a log-receiver input — or the `--features syslog` RFC-5424 remote sink.
 
-**Prometheus `/metrics` (HTTP daemon, pull-based).** The `serve` daemon additionally exposes a Prometheus scrape surface at the bare `/metrics` path (alias `/api/v1/metrics`; `src/metrics.rs`). It is pull-only — nothing is pushed anywhere. The registered series at v0.7.0 include the core counters/gauges `ai_memory_store_total`, `ai_memory_recall_total`, `ai_memory_recall_latency_seconds`, `ai_memory_memories`, the HNSW gauges (`ai_memory_hnsw_size`, `ai_memory_hnsw_evictions_total`, `ai_memory_hnsw_last_eviction_at_nanos`), the webhook/subscription series (`ai_memory_webhook_dispatched_total`, `ai_memory_webhook_failed_total`, `ai_memory_subscriptions_active`, `ai_memory_subscription_dlq_overflow_total`), the curator series (`ai_memory_curator_cycles_total`, `ai_memory_curator_cycle_duration_seconds`, `ai_memory_curator_operations_total`), the autonomy/quality series (`ai_memory_autonomy_hook_total`, `ai_memory_contradiction_detected_total`, `ai_memory_corrupt_provenance_rows_total`, `ai_memory_auto_export_spawn_failed_total`), and the federation series (`ai_memory_federation_push_dlq_depth`, `ai_memory_federation_push_dlq_quarantined_total`, `ai_memory_federation_fanout_retry_total`, `ai_memory_federation_fanout_dropped_total`, `ai_memory_federation_partial_quorum_total`, `ai_memory_federation_cred_verify_total`, `ai_memory_federation_inbound_cred_total`, `ai_memory_federation_cred_max_age_seconds`, `ai_memory_federation_renewal_lag_seconds`). Metric values are operation counts and durations only — never memory content.
+**Prometheus `/metrics` (HTTP daemon, pull-based).** The `serve` daemon additionally exposes a Prometheus scrape surface at the bare `/metrics` path (alias `/api/v1/metrics`; `src/metrics.rs`). It is pull-only — nothing is pushed anywhere. The registered series at v0.7.0 include the core counters/gauges `ai_memory_store_total`, `ai_memory_recall_total`, `ai_memory_recall_latency_seconds`, `ai_memory_memories`, the HNSW gauges (`ai_memory_hnsw_size`, `ai_memory_hnsw_evictions_total`, `ai_memory_hnsw_last_eviction_at_nanos`), the webhook/subscription series (`ai_memory_webhook_dispatched_total`, `ai_memory_webhook_failed_total`, `ai_memory_subscriptions_active`, `ai_memory_subscription_dlq_overflow_total`, `ai_memory_subscription_dispatch_truncated_total` — v1.0.0 #2592; non-zero means the subscriber scan hit its 1000-row ceiling and subscribers past it received NO event — and, v1.0.0 #3659, the delivery-audit persistence twins `ai_memory_webhook_audit_status_persisted_total`, `ai_memory_webhook_audit_update_failed_total{stage}` (closed set) and `ai_memory_webhook_audit_last_failure_at_seconds`), the curator series (`ai_memory_curator_cycles_total`, `ai_memory_curator_cycle_duration_seconds`, `ai_memory_curator_operations_total`), the autonomy/quality series (`ai_memory_autonomy_hook_total`, `ai_memory_contradiction_detected_total`, `ai_memory_corrupt_provenance_rows_total`, `ai_memory_auto_export_spawn_failed_total`), and the federation series (`ai_memory_federation_push_dlq_depth`, `ai_memory_federation_push_dlq_quarantined_total`, `ai_memory_federation_fanout_retry_total`, `ai_memory_federation_fanout_dropped_total`, `ai_memory_federation_partial_quorum_total`, the #3654 per-peer freshness series (`ai_memory_federation_peer_configured`, `ai_memory_federation_peer_last_attempt_timestamp_seconds`, `ai_memory_federation_peer_last_success_timestamp_seconds`, `ai_memory_federation_peer_consecutive_failures`, `ai_memory_federation_peer_failures_total`, `ai_memory_federation_peer_clock_skew_seconds`, `ai_memory_federation_peer_push_dlq_depth`, `ai_memory_federation_peer_push_dlq_oldest_failed_timestamp_seconds`, `ai_memory_federation_catchup_interval_seconds`; their `peer` label is the minted `peer-h1…` id, or a hashed label for an id of unknown shape, never a URL), `ai_memory_federation_pull_rows_refused_total{reason}` (#8788/#8789: delivered pull rows refused and recorded; the cursor passes them), `ai_memory_federation_cred_verify_total`, `ai_memory_federation_inbound_cred_total`, `ai_memory_federation_cred_max_age_seconds`, `ai_memory_federation_renewal_lag_seconds`). Metric values are operation counts and durations only — never memory content.
 
 ---
 
@@ -117,15 +105,17 @@ paging-on-health-check loop or a Nagios-style monitoring probe.
 
 ---
 
-## 6. v1.0 OpenTelemetry standardization — forward-looking commitment
+## 6. OpenTelemetry standardization — DEFERRED to v1.x (did NOT ship at v1.0.0)
 
-Per ROADMAP §7.6, every internal tracing span converts to canonical OTel spans at v1.0:
+**Status, stated honestly:** OTel standardization was planned for v1.0 and **did not ship**. The ROADMAP §11.6 v1.0.0 disposition ruling records it — alongside mDNS auto-discovery and MVCC strict-consistency mode — as DEFERRED to v1.x with zero implementation; it was never a v1.0.0 acceptance criterion. Nothing in this section describes shipped behavior.
+
+The v1.x shape remains:
 
 - Span attributes match the OTel semantic conventions where they exist (`code.namespace`, `code.function`, `db.system`, etc.).
 - An OTLP exporter ships in-tree, with the standard env-var configuration surface (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`).
 - Backwards compatibility: the rolling-file sink continues to ship and remains operator-toggleable; OTel becomes one more sink, not a replacement for the file path.
 
-Operators who want to forward-compatibly capture spans today can run the file sink in `structured = true` mode and route the JSON through `vector` or `fluent-bit` to their OTel collector. The output schema will gain canonical attributes at v1.0; field renaming is the only churn.
+Operators who want to forward-compatibly capture spans today run the file sink in `structured = true` mode and route the JSON through `vector` or `fluent-bit` to their OTel collector (or ship RFC-5424 to a collector via the `--features syslog` sink). The output schema gains canonical attributes when OTel lands; field renaming is the only churn.
 
 ---
 

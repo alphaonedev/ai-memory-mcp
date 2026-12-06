@@ -14,7 +14,7 @@
     1. 30-second tour      — hero + three pillars + headline numbers
     2. 5-minute tour       — architecture layers + lifecycle + tier ladder
     3. Engineering depth   — performance + coverage + federation + numbers
-    4. Audience-by-scale   — solo dev → mega-scale gov & institutions
+    4. Audience-by-scale   — solo dev → air-gapped institutional deployments
     5. Strategic context   — roadmap + comparison matrix + trust ladder
 
   Single file. No external JS dependencies. Inline SVG. Dark monochrome theme
@@ -27,10 +27,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory At a Glance — every facet, one page</title>
-<meta name="description" content="Visual atlas of ai-memory: persistent, AI-agnostic memory daemon. Three pillars (hierarchy, knowledge graph, performance), four operational tiers, sub-100ms latency, federation-ready, local-first. From solo developer to federal-scale government deployments.">
+<meta name="description" content="Visual atlas of ai-memory: persistent, AI-agnostic memory daemon. Three pillars (hierarchy, knowledge graph, performance), four operational tiers, sub-100ms latency, federation-ready, local-first. From solo developer to air-gapped institutional deployments. No FedRAMP authorization is held.">
 <meta name="theme-color" content="#0d1117">
 <meta property="og:title" content="ai-memory At a Glance">
-<meta property="og:description" content="Every aspect and facet of ai-memory, visualized for everyone from individual developers to mega-scale institutions.">
+<meta property="og:description" content="Every aspect and facet of ai-memory, visualized for everyone from individual developers to air-gapped institutions. No FedRAMP authorization is held.">
 <meta property="og:url" content="https://alphaonedev.github.io/ai-memory-mcp/at-a-glance.html">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
@@ -53,12 +53,12 @@
   --accent:       #ffffff;
 
   /* Three-pillar accents (used for the v0.6.3 grand-slam) */
-  --pillar-1:     #b07d10;  /* cyan — hierarchy */
+  --pillar-1:     #6ee7ff;  /* cyan — hierarchy */
   --pillar-2:     #ffb86b;  /* orange — knowledge graph */
   --pillar-3:     #c8a2ff;  /* purple — performance */
 
   /* Quantitative palette */
-  --good:         #b07d10;
+  --good:         #6ee7ff;
   --warn:         #ffb86b;
   --bad:          #ff6b9d;
 
@@ -99,7 +99,7 @@ p  { color: var(--text-muted); }
   position: sticky;
   top: 0;
   z-index: 50;
-  background: var(--bg);
+  background: rgba(0,0,0,0.85);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
@@ -141,7 +141,7 @@ section .eyebrow {
   border: 1px solid var(--border-hl);
   border-radius: 999px;
 }
-section .eyebrow.p1 { color: var(--pillar-1); border-color: rgba(176,125,16,.4); }
+section .eyebrow.p1 { color: var(--pillar-1); border-color: rgba(110,231,255,.4); }
 section .eyebrow.p2 { color: var(--pillar-2); border-color: rgba(255,184,107,.4); }
 section .eyebrow.p3 { color: var(--pillar-3); border-color: rgba(200,162,255,.4); }
 section .lede {
@@ -162,7 +162,7 @@ section .lede {
   justify-content: center;
   text-align: center;
   padding: 6rem 1.5rem 4rem;
-  background: radial-gradient(ellipse at top, rgba(176,125,16,0.04), transparent 50%),
+  background: radial-gradient(ellipse at top, rgba(110,231,255,0.04), transparent 50%),
               radial-gradient(ellipse at bottom, rgba(200,162,255,0.05), transparent 60%);
   border-bottom: 1px solid var(--border);
   overflow: hidden;
@@ -508,15 +508,15 @@ section .lede {
   border-radius: 8px;
   padding: .65rem .85rem;
   font-size: .85rem;
-  color: var(--ink);
+  color: #ffb0c8;
 }
 .persona .persona-fix {
-  background: rgba(176,125,16,0.07);
-  border: 1px solid rgba(176,125,16,0.2);
+  background: rgba(110,231,255,0.07);
+  border: 1px solid rgba(110,231,255,0.2);
   border-radius: 8px;
   padding: .65rem .85rem;
   font-size: .85rem;
-  color: var(--ink);
+  color: #a8eeff;
 }
 .persona .persona-bullets {
   font-size: .85rem;
@@ -619,7 +619,7 @@ section .lede {
 }
 .compare-matrix th.spec { text-align: left; }
 .compare-matrix td.spec { text-align: left; color: var(--text-muted); }
-.compare-matrix td.aim { background: rgba(176,125,16,0.04); border-left: 1px solid rgba(176,125,16,0.2); border-right: 1px solid rgba(176,125,16,0.2); }
+.compare-matrix td.aim { background: rgba(110,231,255,0.04); border-left: 1px solid rgba(110,231,255,0.2); border-right: 1px solid rgba(110,231,255,0.2); }
 .compare-matrix tbody tr:hover { background: var(--bg-raised); }
 .tick     { color: var(--good); font-weight: 700; font-size: 1.1rem; }
 .cross    { color: var(--bad); font-weight: 700; font-size: 1.1rem; }
@@ -662,7 +662,7 @@ section .lede {
 .trust-step .step-title { font-size: 1rem; font-weight: 700; margin-bottom: .35rem; margin-top: .25rem; }
 .trust-step .step-tier  { font-family: var(--font-mono); font-size: .7rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: .1em; }
 .trust-step .step-desc  { font-size: .85rem; color: var(--text-muted); margin-top: .5rem; line-height: 1.5; }
-.trust-step.shipped { border-color: rgba(176,125,16,0.4); }
+.trust-step.shipped { border-color: rgba(110,231,255,0.4); }
 .trust-step.shipped .step-num { background: var(--pillar-1); color: var(--bg); border-color: var(--pillar-1); }
 .trust-step.next { border-color: rgba(255,184,107,0.4); }
 .trust-step.next .step-num { background: var(--pillar-2); color: var(--bg); border-color: var(--pillar-2); }
@@ -696,7 +696,7 @@ section .lede {
 .cta-section {
   text-align: center;
   padding: 6rem 1.5rem;
-  background: radial-gradient(ellipse at center, rgba(176,125,16,0.04), transparent 60%);
+  background: radial-gradient(ellipse at center, rgba(110,231,255,0.04), transparent 60%);
 }
 .cta-section h2 { font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 1rem; }
 .cta-section p  { max-width: 640px; margin: 0 auto 2rem; }
@@ -751,7 +751,6 @@ footer.site-foot a { color: var(--text-muted); }
 .topnav .menu-pane a.current{color:var(--p1);background:var(--bg-elev)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -762,9 +761,9 @@ footer.site-foot a { color: var(--text-muted); }
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ At a Glance</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent-ink)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#c8a2ff">What's new</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -787,10 +786,12 @@ footer.site-foot a { color: var(--text-muted); }
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -801,6 +802,8 @@ footer.site-foot a { color: var(--text-muted); }
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -814,11 +817,13 @@ footer.site-foot a { color: var(--text-muted); }
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -827,12 +832,8 @@ footer.site-foot a { color: var(--text-muted); }
         <button class="menu-btn">Evidence<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
+          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">Enterprise-federation cert</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -870,9 +871,9 @@ footer.site-foot a { color: var(--text-muted); }
 
     <!-- The three pillar nodes -->
     <g>
-      <circle class="node-pulse" cx="180" cy="140" r="6" fill="#b07d10"/>
-      <circle cx="180" cy="140" r="40" fill="none" stroke="#b07d10" stroke-opacity="0.25" stroke-width="1"/>
-      <text x="180" y="210" fill="#b07d10" font-family="monospace" font-size="13" text-anchor="middle">HIERARCHY</text>
+      <circle class="node-pulse" cx="180" cy="140" r="6" fill="#6ee7ff"/>
+      <circle cx="180" cy="140" r="40" fill="none" stroke="#6ee7ff" stroke-opacity="0.25" stroke-width="1"/>
+      <text x="180" y="210" fill="#6ee7ff" font-family="monospace" font-size="13" text-anchor="middle">HIERARCHY</text>
       <text x="180" y="225" fill="#999" font-size="10" text-anchor="middle">tree of namespaces</text>
     </g>
     <g>
@@ -889,7 +890,7 @@ footer.site-foot a { color: var(--text-muted); }
     </g>
 
     <!-- Connecting links -->
-    <path class="link" d="M 220 140 Q 270 100 320 140" stroke="#b07d10" stroke-opacity="0.5" fill="none" stroke-width="1.5"/>
+    <path class="link" d="M 220 140 Q 270 100 320 140" stroke="#6ee7ff" stroke-opacity="0.5" fill="none" stroke-width="1.5"/>
     <path class="link" d="M 400 140 Q 450 100 500 140" stroke="#ffb86b" stroke-opacity="0.5" fill="none" stroke-width="1.5"/>
     <path class="link" d="M 220 140 Q 360 50 500 140" stroke="#c8a2ff" stroke-opacity="0.3" fill="none" stroke-width="1.5"/>
 
@@ -921,13 +922,13 @@ footer.site-foot a { color: var(--text-muted); }
      ============================================================= -->
 <div class="stats-strip">
   <div class="container" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1.5rem;">
-    <div class="stat-item"><span class="stat-num">100</span><span class="stat-label">MCP tools (--profile full)</span></div>
-    <div class="stat-item"><span class="stat-num">92</span><span class="stat-label">HTTP routes (78 unique paths)</span></div>
-    <div class="stat-item"><span class="stat-num">87</span><span class="stat-label">CLI commands</span></div>
+    <div class="stat-item"><span class="stat-num">104</span><span class="stat-label">MCP tools (--profile full)</span></div>
+    <div class="stat-item"><span class="stat-num">105</span><span class="stat-label">HTTP routes (92 unique paths)</span></div>
+    <div class="stat-item"><span class="stat-num">90</span><span class="stat-label">CLI commands</span></div>
     <div class="stat-item"><span class="stat-num">5</span><span class="stat-label">Platforms (macOS·Linux·Windows·iOS·Android)</span></div>
     <div class="stat-item"><span class="stat-num">15+</span><span class="stat-label">LLM vendors (Ollama + cloud)</span></div>
-    <div class="stat-item"><span class="stat-num">v78</span><span class="stat-label">Schema version (v0.9.0)</span></div>
-    <div class="stat-item"><span class="stat-num">10/10</span><span class="stat-label"><a href="compliance/nsa-csi-mcp.html">NSA CSI MCP concerns</a> structurally addressed</span></div>
+    <div class="stat-item"><span class="stat-num">v109</span><span class="stat-label">Schema version (v1.0.0)</span></div>
+    <div class="stat-item"><span class="stat-num">9/10</span><span class="stat-label"><a href="compliance/nsa-csi-mcp.html">NSA CSI MCP concerns</a> structurally addressed (concern (a) is posture-conditional &mdash; H1)</span></div>
   </div>
 </div>
 
@@ -986,7 +987,7 @@ footer.site-foot a { color: var(--text-muted); }
     <div class="arch-stack">
       <div class="arch-layer surface">
         <div class="icon-wrap">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#b07d10" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#6ee7ff" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
         </div>
         <div style="flex:1">
           <div class="layer-tag">Surface</div>
@@ -1016,7 +1017,7 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="arch-layer state">
         <div class="icon-wrap">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#b07d10" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v6c0 1.66 4.03 3 9 3s9-1.34 9-3V5M3 11v6c0 1.66 4.03 3 9 3s9-1.34 9-3v-6"/></svg>
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#6ee7ff" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v6c0 1.66 4.03 3 9 3s9-1.34 9-3V5M3 11v6c0 1.66 4.03 3 9 3s9-1.34 9-3v-6"/></svg>
         </div>
         <div style="flex:1">
           <div class="layer-tag">State</div>
@@ -1125,16 +1126,16 @@ footer.site-foot a { color: var(--text-muted); }
         <rect class="stage-box" x="200"  y="80"  width="160" height="60" rx="8"/>
         <text class="stage-text" x="280" y="105" text-anchor="middle">memory_recall</text>
         <text class="stage-label" x="280" y="125" text-anchor="middle">USED</text>
-        <text x="280" y="160" fill="#999" font-size="11" text-anchor="middle">access_count++</text>
-        <text x="280" y="173" fill="#666" font-size="10" text-anchor="middle">resets TTL window</text>
+        <text x="280" y="160" fill="#999" font-size="11" text-anchor="middle">access_count (folded)</text>
+        <text x="280" y="173" fill="#666" font-size="10" text-anchor="middle">TTL floor ↑ (#1596)</text>
       </g>
 
       <g>
         <rect class="stage-box" x="390" y="80"  width="160" height="60" rx="8" stroke="#ffb86b"/>
-        <text class="stage-text" x="470" y="105" text-anchor="middle" fill="#ffb86b">auto_promote</text>
-        <text class="stage-label" x="470" y="125" text-anchor="middle">PROMOTED</text>
-        <text x="470" y="160" fill="#999" font-size="11" text-anchor="middle">tier: mid → long</text>
-        <text x="470" y="173" fill="#666" font-size="10" text-anchor="middle">at 5 accesses</text>
+        <text class="stage-text" x="470" y="105" text-anchor="middle" fill="#ffb86b">no auto-promote</text>
+        <text class="stage-label" x="470" y="125" text-anchor="middle">TIER UNCHANGED</text>
+        <text x="470" y="160" fill="#999" font-size="11" text-anchor="middle">access never raises tier</text>
+        <text x="470" y="173" fill="#666" font-size="10" text-anchor="middle">Boids item 1</text>
       </g>
 
       <g>
@@ -1200,16 +1201,16 @@ footer.site-foot a { color: var(--text-muted); }
       <!-- Arrow marker -->
       <defs>
         <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#b07d10"/>
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#6ee7ff"/>
         </marker>
       </defs>
 
-      <text x="20" y="35" fill="#b07d10" font-size="13" font-family="monospace" font-weight="700">─── HAPPY PATH ───</text>
+      <text x="20" y="35" fill="#6ee7ff" font-size="13" font-family="monospace" font-weight="700">─── HAPPY PATH ───</text>
       <text x="20" y="225" fill="#ff6b9d" font-size="13" font-family="monospace" font-weight="700">─── CONTRADICTION / FORGET PATH ───</text>
     </svg>
 
     <div class="callout">
-      <strong>Reversibility is the rule, not the exception.</strong> Every destructive operation has an undo path. Archive instead of delete. Supersede instead of overwrite. The only hard delete is <code>memory_archive_purge</code> (CLI: <code>ai-memory archive purge --older-than-days &lt;N&gt;</code>) — scoped by the <code>older_than_days</code> safety knob and audit-logged.
+      <strong>Reversibility is the default, not a universal guarantee.</strong> Most destructive operations are archive-first and restorable: archive instead of delete, supersede instead of overwrite, and plain CLI <code>ai-memory delete</code> archives before it removes. Irreversible paths exist and are named here so nobody assumes an undo that is not there: <code>memory_archive_purge</code> (CLI: <code>ai-memory archive purge --older-than-days &lt;N&gt;</code>, scoped by the <code>older_than_days</code> safety knob and audit-logged); <code>ai-memory delete --hard</code>; and MCP <code>memory_delete</code> (and HTTP <code>DELETE /api/v1/memories/{id}</code>) on any row outside the caller's inbox, which erases the row and keeps only a content-free tombstone. Only an inbox message (<code>_inbox/&lt;agent&gt;</code>) is archived by those two surfaces. Recovery after an irreversible path is a <code>backup</code> restore.
     </div>
   </div>
 </section>
@@ -1222,13 +1223,13 @@ footer.site-foot a { color: var(--text-muted); }
     <span class="eyebrow p3">Pillar 3 · Performance</span>
     <h2>Every hot path has a published budget.</h2>
     <p class="lede">
-      Numbers below are real measurements, not aspirational. <code>ai-memory bench</code> runs the canonical 1,000-memory workload and reports p50/p95/p99. CI fails any PR that exceeds budget by more than 10%. Hardware baseline: Apple M4 / 32 GB / NVMe SSD.
+      The <code>memory_recall</code>, <code>memory_store</code> (no embedding), <code>memory_search</code>, <code>memory_kg_query</code> and <code>memory_kg_timeline</code> gauges are operations <code>ai-memory bench</code> runs, on its default workload of ~500 rows (a larger corpus with <code>--scale</code>), reporting p50/p95/p99. The five gauges marked <em>advisory</em> have <strong>no bench in the repository</strong>: their targets are published budgets and their figures are historical observations, not reproducible measurements (see <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/PERFORMANCE.md">PERFORMANCE.md</a>). The bench workflow is advisory and does not block a merge. Hardware baseline: Apple M4 / 32 GB / NVMe SSD.
     </p>
 
     <div class="perf-grid">
       <div class="gauge">
         <div class="gauge-op">memory_session_start</div>
-        <div class="gauge-budget">target p95 &lt; 100 ms · Claude Code hook</div>
+        <div class="gauge-budget">target p95 &lt; 100 ms · Claude Code hook · <em>advisory, no bench</em></div>
         <div class="gauge-bar-bg"><div class="gauge-bar-fill" style="width: 42%"></div><div class="gauge-bar-marker" style="left:100%"></div></div>
         <div class="gauge-numbers"><span class="gauge-measured">42 ms</span><span class="gauge-target">/ 100 ms</span></div>
       </div>
@@ -1246,7 +1247,7 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="gauge">
         <div class="gauge-op">memory_store (with embedding)</div>
-        <div class="gauge-budget">target p95 &lt; 200 ms · ONNX/Ollama call</div>
+        <div class="gauge-budget">target p95 &lt; 200 ms · ONNX/Ollama call · <em>advisory, no bench</em></div>
         <div class="gauge-bar-bg"><div class="gauge-bar-fill" style="width: 43%"></div><div class="gauge-bar-marker" style="left:100%"></div></div>
         <div class="gauge-numbers"><span class="gauge-measured">86 ms</span><span class="gauge-target">/ 200 ms</span></div>
       </div>
@@ -1258,7 +1259,7 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="gauge">
         <div class="gauge-op">memory_check_duplicate</div>
-        <div class="gauge-budget">target p95 &lt; 50 ms · pre-write check</div>
+        <div class="gauge-budget">target p95 &lt; 50 ms · pre-write check · <em>advisory, no bench</em></div>
         <div class="gauge-bar-bg"><div class="gauge-bar-fill" style="width: 44%"></div><div class="gauge-bar-marker" style="left:100%"></div></div>
         <div class="gauge-numbers"><span class="gauge-measured">22 ms</span><span class="gauge-target">/ 50 ms</span></div>
       </div>
@@ -1276,20 +1277,20 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="gauge">
         <div class="gauge-op">curator cycle (1k memories)</div>
-        <div class="gauge-budget">target p95 &lt; 60 s · background</div>
+        <div class="gauge-budget">target p95 &lt; 60 s · background · <em>advisory, no bench</em></div>
         <div class="gauge-bar-bg"><div class="gauge-bar-fill" style="width: 20%"></div><div class="gauge-bar-marker" style="left:100%"></div></div>
         <div class="gauge-numbers"><span class="gauge-measured">12 s</span><span class="gauge-target">/ 60 s</span></div>
       </div>
       <div class="gauge">
         <div class="gauge-op">federation ack (W=2 quorum)</div>
-        <div class="gauge-budget">target p99 &lt; 2 s · multi-machine</div>
+        <div class="gauge-budget">target p99 &lt; 2 s · multi-machine · <em>advisory, no bench</em></div>
         <div class="gauge-bar-bg"><div class="gauge-bar-fill" style="width: 42%"></div><div class="gauge-bar-marker" style="left:100%"></div></div>
         <div class="gauge-numbers"><span class="gauge-measured">850 ms</span><span class="gauge-target">/ 2 s</span></div>
       </div>
     </div>
 
     <div class="callout">
-      <strong>Every PR. Every push. Every release branch.</strong> The bench-CI workflow runs <code>ai-memory bench</code> on <code>ubuntu-latest</code> and posts a workflow summary with the table above. A regression of more than 10% on any p95 fails the build. There is no "we'll fix the latency later" path.
+      <strong>Every PR. Every push. Every release branch.</strong> The bench-CI workflow runs <code>ai-memory bench</code> on <code>ubuntu-latest</code> and posts a workflow summary with the table above. A regression of more than 10% on any p95 turns the bench job red — an advisory signal on every PR (bench is deliberately not in the required-status-checks, so it flags the regression loudly rather than hard-blocking the merge).
     </div>
   </div>
 </section>
@@ -1413,8 +1414,8 @@ footer.site-foot a { color: var(--text-muted); }
       <g>
         <rect class="node-bg lead" x="380" y="40" width="120" height="80" rx="12"/>
         <text class="node-text" x="440" y="70">node-1</text>
-        <text class="node-sub" x="440" y="88">leader</text>
-        <text class="node-sub" x="440" y="105">writer</text>
+        <text class="node-sub" x="440" y="88">write origin</text>
+        <text class="node-sub" x="440" y="105">no standing leader</text>
       </g>
 
       <!-- Peer nodes -->
@@ -1482,10 +1483,10 @@ footer.site-foot a { color: var(--text-muted); }
      ============================================================= -->
 <section id="audiences">
   <div class="container">
-    <span class="eyebrow p3">From One to a Million</span>
-    <h2>Same binary, every scale.</h2>
+    <span class="eyebrow p3">From One to the Certified Envelope</span>
+    <h2>Same binary, every shipped scale.</h2>
     <p class="lede">
-      ai-memory runs the same way on a developer's laptop as it does on a federation of state-government data centers. The differentiator is configuration, not code path: federation peers, mTLS allowlists, governance policies, autonomous-tier resources.
+      ai-memory runs the same way on a developer's laptop as it does on an air-gapped institutional node. The differentiator is configuration, not code path: federation peers, mTLS allowlists, governance policies, autonomous-tier resources. Scale past a laptop is an <strong>ARCHITECTED envelope, not a measured capacity</strong> &mdash; see the qualifier below.
     </p>
 
     <div class="persona-grid">
@@ -1541,9 +1542,9 @@ footer.site-foot a { color: var(--text-muted); }
       <div class="persona">
         <div class="persona-icon">🏛️</div>
         <div class="persona-scale">SCALE 4 · ENTERPRISE</div>
-        <div class="persona-title">Large corporation (500-50k)</div>
-        <div class="persona-pop">500-50,000 users · 20-100 nodes</div>
-        <div class="persona-pop-label">multi-region federation</div>
+        <div class="persona-title">Large corporation</div>
+        <div class="persona-pop">500–1000 agents · ≤50 peers</div>
+        <div class="persona-pop-label">ARCHITECTED, not MEASURED</div>
         <div class="persona-pain">"Each business unit wants AI. Each lawyer wants air-gapped. Each auditor wants logs."</div>
         <div class="persona-fix">Per-BU federated cluster. Cross-region quorum. PII redaction hooks. Backup + restore + retention.</div>
         <ul class="persona-bullets">
@@ -1558,8 +1559,8 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="persona-icon">🇺🇸</div>
         <div class="persona-scale">SCALE 5 · GOVERNMENT</div>
         <div class="persona-title">Federal · state · local · municipal</div>
-        <div class="persona-pop">Sovereign · Air-gapped</div>
-        <div class="persona-pop-label">FedRAMP / IL5 / Sovereign</div>
+        <div class="persona-pop">Air-gapped · OSS</div>
+        <div class="persona-pop-label">No FedRAMP / IL5 authorization</div>
         <div class="persona-pain">"AI is mandatory. The cloud is forbidden. The vendors are foreign."</div>
         <div class="persona-fix">Apache 2.0 OSS. Single Rust binary. Zero outbound calls. Hardware-attested keys (v0.7).</div>
         <ul class="persona-bullets">
@@ -1571,7 +1572,12 @@ footer.site-foot a { color: var(--text-muted); }
     </div>
 
     <div class="callout" style="margin-top:2.5rem;">
-      <strong>The AgenticMem commercial tiers are an addition, not a requirement.</strong> Every audience above can run the OSS ai-memory binary indefinitely with no commercial product needed. The Attest / Federate / Sovereign commercial tiers add hardware-backed identity, managed federation, and FedRAMP-certified deployments — but only when the operator chooses.
+      <strong>Design scale envelope (derived topology ceiling) &mdash; ARCHITECTED, not MEASURED.</strong>
+      The certified trust-boundary envelope is a <strong>500–1000-agent cluster</strong> composed modularly in 500-agent blocks, with a <strong>≤50-peer</strong> mesh ceiling (past ~50 peers the peer-to-peer mesh is the wrong shape). That envelope is a derived topology ceiling, not a measured capacity: the largest real-mesh-measured federation is <strong>2 nodes</strong>, and the full-scale USL capacity projection is deferred to <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/2921">#2921</a>. A previous revision of this page advertised &ldquo;From One to a Million&rdquo; and &ldquo;500-50,000 users · 20-100 nodes&rdquo;; those figures are three orders of magnitude beyond anything the topology tables support and are retired. Canonical statements: <a href="federation.html">docs/federation.html</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.
+    </div>
+
+    <div class="callout" style="margin-top:1.25rem;">
+      <strong>The AgenticMem commercial tiers are an addition, not a requirement.</strong> Every audience above can run the OSS ai-memory binary indefinitely with no commercial product needed. The Attest / Federate / Sovereign commercial tiers are a <em>forward-looking commercial offering</em> (hardware-backed identity, managed federation) &mdash; only when the operator chooses. <strong>No FedRAMP authorization is held.</strong> Do not represent ai-memory or AgenticMem as FedRAMP-, IL5-, SOC&nbsp;2-, ISO&nbsp;27001-, or HIPAA-certified. See <a href="evidence.html">evidence.html</a>.
     </div>
   </div>
 </section>
@@ -1582,9 +1588,9 @@ footer.site-foot a { color: var(--text-muted); }
 <section id="roadmap">
   <div class="container">
     <span class="eyebrow">Roadmap</span>
-    <h2>From v0.9.0 today to v1.0 federation maturity.</h2>
+    <h2>v1.0.0 is the current release.</h2>
     <p class="lede">
-      Public release sequence. Each release ships one demoable headline plus operational substrate the next release builds on. No version skipping. No quiet feature drift. <a href="https://github.com/alphaonedev/ai-memory-mcp-dev/blob/develop/ROADMAP.md" style="color:var(--pillar-1)">Public ROADMAP.md →</a>
+      Public release sequence. v1.0.0 is what ships today. Remaining federation-maturity items (blind-replica ciphertext relay, mDNS, MVCC) are still ahead &mdash; federation replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). No version skipping. No quiet feature drift. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/ROADMAP.md" style="color:var(--pillar-1)">Public ROADMAP.md →</a>
     </p>
 
     <div class="roadmap">
@@ -1600,7 +1606,7 @@ footer.site-foot a { color: var(--text-muted); }
           <ul class="rmt-bullets">
             <li>Hierarchical namespace paths (<code>projects/alpha/decisions</code>)</li>
             <li>Temporal-validity knowledge graph (recursive CTE today, AGE-ready for v0.7)</li>
-            <li>Published p95/p99 budgets + CI guard (<code>bench.yml</code>)</li>
+            <li>Published p95/p99 budgets + advisory bench regression check (<code>bench.yml</code>)</li>
             <li>92.59% test coverage (4,699 lib + integration tests, across the ubuntu/macos/windows CI matrix; v0.7.0)</li>
             <li>Two SSRF defects discovered during campaign — fixed before tag</li>
           </ul>
@@ -1653,7 +1659,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="roadmap-content">
           <div class="rmt-theme">Security Hardening + Agentic Substrate · <span style="color:var(--good)">SHIPPED</span></div>
           <div class="rmt-eta">Jul 2026 · GA</div>
-          <div class="rmt-desc">49 fixes from a 5-lane adversarial code review (#1885&ndash;#1935). Agent attestation is now REQUIRED by default on writes; MCP + HTTP mandatory-hook enforcement is live.</div>
+          <div class="rmt-desc">49 fixes from a 5-lane adversarial code review (#1885&ndash;#1935). Agent attestation is now REQUIRED by default on writes; MCP + HTTP mandatory-hook enforcement is live. <em>(v1.0.0 #1985 scoped that attestation default to the HTTP direct-write surface only.)</em></div>
           <ul class="rmt-bullets">
             <li>Attestation-by-default: unsigned store &rarr; 403 ATTESTATION_FAILED (#1751; opt out with <code>AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0</code>)</li>
             <li>Mandatory hook enforcement wired onto MCP (#1885) + HTTP (#1924)</li>
@@ -1664,15 +1670,27 @@ footer.site-foot a { color: var(--text-muted); }
         </div>
       </div>
 
-      <div class="roadmap-row future">
+      <div class="roadmap-row shipped">
         <div class="roadmap-marker">
           <div class="roadmap-dot"></div>
           <div class="version">v1.0</div>
         </div>
         <div class="roadmap-content">
-          <div class="rmt-theme">Federation Maturity</div>
-          <div class="rmt-eta">Q2 2027</div>
-          <div class="rmt-desc">Auto-discovery (mDNS), end-to-end encryption, MVCC, OpenTelemetry standardization, strict semver discipline.</div>
+          <div class="rmt-theme">Enterprise-federation trust boundary · <span style="color:var(--good)">CURRENT</span></div>
+          <div class="rmt-eta">Aug 2026 · v1.0.0</div>
+          <div class="rmt-desc">Trust-boundary certification of the enterprise-federation configuration. The 500–1000-agent / ≤50-peer envelope is <strong>ARCHITECTED, not MEASURED</strong> &mdash; largest real-mesh-measured federation is 2 nodes; USL deferred to <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/2921">#2921</a>. Federation still replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). Canonical cert: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</div>
+        </div>
+      </div>
+
+      <div class="roadmap-row future">
+        <div class="roadmap-marker">
+          <div class="roadmap-dot"></div>
+          <div class="version">later</div>
+        </div>
+        <div class="roadmap-content">
+          <div class="rmt-theme">Still ahead &mdash; not claimed as shipped</div>
+          <div class="rmt-eta">not scheduled on this page</div>
+          <div class="rmt-desc">mDNS auto-discovery; opt-in blind-replica federation (ciphertext-only relay &mdash; a distinct reduced-capability mode with no peer-side recall / embedding / FTS); MVCC; OpenTelemetry standardization. None of these are claimed as shipped.</div>
         </div>
       </div>
     </div>
@@ -1735,9 +1753,9 @@ footer.site-foot a { color: var(--text-muted); }
 <section id="trust">
   <div class="container">
     <span class="eyebrow p3">Trust Ladder</span>
-    <h2>Five steps from laptop to FedRAMP.</h2>
+    <h2>Five steps from laptop to a hardened air-gap.</h2>
     <p class="lede">
-      Each step strengthens the trust boundary without breaking the layer below it. The OSS binary is operable at every step. The AgenticMem commercial tiers add managed services on top of what's already shipped.
+      Each shipped step strengthens the trust boundary without breaking the layer below it. The OSS binary is operable at every shipped step. <strong>FedRAMP / IL5 is not a step on this ladder</strong> &mdash; no authorization is held. The AgenticMem commercial tiers are a forward-looking offering on top of what is already shipped.
     </p>
 
     <div class="trust-ladder">
@@ -1767,9 +1785,9 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="trust-step">
         <div class="step-num">5</div>
-        <div class="step-tier">AgenticMem · Sovereign</div>
+        <div class="step-tier">Not held · not claimed</div>
         <div class="step-title">FedRAMP / IL5</div>
-        <div class="step-desc">Government-grade deployments. Air-gapped, audited, contractually committed.</div>
+        <div class="step-desc">No authorization exists. Do not represent. A future ATO is forward-looking only and is a separate, unstarted process. See <a href="evidence.html">evidence.html</a>.</div>
       </div>
     </div>
   </div>
@@ -1809,17 +1827,17 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="dash-tile p2">
         <div class="dash-label">MCP tools</div>
-        <div class="dash-num">100</div>
-        <div class="dash-sub">--profile full (7 core / 100 full) · Claude / Cursor / Codex / Continue</div>
+        <div class="dash-num">104</div>
+        <div class="dash-sub">--profile full (8 advertised at core / 104 at full) · Claude / Cursor / Codex / Continue</div>
       </div>
       <div class="dash-tile p2">
         <div class="dash-label">HTTP routes</div>
-        <div class="dash-num">92</div>
-        <div class="dash-sub">92 production .route(…) bindings · 78 unique URL paths · REST + SSE + mTLS + HMAC-signed webhooks</div>
+        <div class="dash-num">94</div>
+        <div class="dash-sub">105 production .route(…) bindings · 92 unique URL paths · REST + SSE + mTLS + HMAC-signed webhooks</div>
       </div>
       <div class="dash-tile p2">
         <div class="dash-label">CLI commands</div>
-        <div class="dash-num">87</div>
+        <div class="dash-num">90</div>
         <div class="dash-sub">store, recall, sync, config migrate, doctor, ...</div>
       </div>
       <div class="dash-tile p3">
@@ -1865,7 +1883,7 @@ footer.site-foot a { color: var(--text-muted); }
       <div class="dash-tile">
         <div class="dash-label">LLM vendors supported</div>
         <div class="dash-num">15+</div>
-        <div class="dash-sub">Ollama local · xAI · OpenAI · Anthropic · Gemini · DeepSeek · Kimi · Qwen · Mistral · Groq · Together · Cerebras · OpenRouter · Fireworks · LMStudio · vLLM (#1067)</div>
+        <div class="dash-sub">Ollama local · xAI · OpenAI · Anthropic · Gemini · Mistral · Groq · Together · Cerebras · OpenRouter · Fireworks · LMStudio · vLLM (#1067)</div>
       </div>
       <div class="dash-tile">
         <div class="dash-label">SSRF defects fixed</div>
@@ -1924,7 +1942,7 @@ footer.site-foot a { color: var(--text-muted); }
         <p style="color:var(--text-muted); margin-bottom:.75rem">
           AI mandates are real. Cloud bans are real. Foreign-vendor concerns are real. <strong>An OSS Rust binary that runs entirely on your hardware, requires zero outbound traffic, and ships with auditable source code is the only AI-memory primitive that works for federal, state, local, and municipal deployments.</strong>
         </p>
-        <p style="color:var(--text-muted); font-size:.9rem">v0.7's attested-identity work targets FIPS-grade key handling. v1.0's federation maturity work targets multi-region resilience. Today's v0.9.0 already runs air-gapped with no compromise.</p>
+        <p style="color:var(--text-muted); font-size:.9rem">v0.7's attested-identity work <em>targets</em> FIPS-grade key handling &mdash; it is not a FIPS validation. Today's v1.0.0 already runs air-gapped. No FedRAMP / IL5 authorization is held; do not represent one. See <a href="evidence.html">evidence.html</a>.</p>
       </div>
     </div>
   </div>
@@ -1941,10 +1959,10 @@ footer.site-foot a { color: var(--text-muted); }
 
     <div class="grid-3" style="gap:1rem">
       <a href="compliance/nsa-csi-mcp.html" style="text-decoration:none">
-        <div class="card p1" style="height:100%;display:flex;flex-direction:column;border:2px solid rgba(176,125,16,0.4)">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column;border:2px solid rgba(110,231,255,0.4)">
           <div class="card-eyebrow" style="color:var(--pillar-1)">▸ PROCUREMENT-GRADE · COMPLIANCE</div>
           <div class="card-title">NSA CSI MCP Security Compliance</div>
-          <p class="card-body">v0.7.x substrate-level coverage of the National Security Agency Cybersecurity Information document on MCP security (U/OO/6030316-26, May 2026). <strong>10 of 10 NSA concerns structurally addressed + 7 of 7 NSA recommendations implemented.</strong> Every claim codegraph-verified, file-anchored, independently reproducible by federal procurement reviewers. 47 dedicated tests pin the #1154 daemon-serverInfo signing contract.</p>
+          <p class="card-body">v0.7.x substrate-level coverage of the National Security Agency Cybersecurity Information document on MCP security (U/OO/6030316-26, May 2026). <strong>9 of 10 NSA concerns structurally addressed as shipped; concern (a) access control is structurally addressed under the <code>enforce</code> identity-binding posture with per-agent keys enrolled (the shipped default is finding H1). 7 of 7 NSA recommendations implemented.</strong> Every claim codegraph-verified, file-anchored, independently reproducible by federal procurement reviewers. 47 dedicated tests pin the #1154 daemon-serverInfo signing contract.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">compliance/nsa-csi-mcp.html →</div>
         </div>
       </a>
@@ -1953,7 +1971,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p1" style="height:100%;display:flex;flex-direction:column;border:2px solid rgba(200,162,255,0.4)">
           <div class="card-eyebrow" style="color:var(--pillar-3)">▸ NEW · RELEASE SPOTLIGHT</div>
           <div class="card-title">What's New in v0.9.0 — security hardening</div>
-          <p class="card-body">The release that closes the attestation gap. 49 fixes from a 5-lane adversarial code review (#1885&ndash;#1935). Headline: agent attestation is now REQUIRED by default on writes — an unsigned store returns 403 ATTESTATION_FAILED (#1751; opt out with <code>AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0</code>). MCP + HTTP mandatory-hook enforcement is now actually wired (#1885 / #1924). Additive: skill memories (#1865), recall_observations shadow-feedback (#1706), memory-derivation lineage-DAG (#1859), opt-in vector-search slice (#1005). Schema v70 → v78, 101 MCP tools at full / 7 core, 9 link relations.</p>
+          <p class="card-body">The release that closes the attestation gap. 49 fixes from a 5-lane adversarial code review (#1885&ndash;#1935). Headline: agent attestation is now REQUIRED by default on writes — an unsigned store returns 403 ATTESTATION_FAILED (#1751; opt out with <code>AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0</code>). <em>Superseded at v1.0.0 by #1985, which scoped that default to the HTTP direct-write surface only — MCP <code>memory_store</code> and CLI <code>store</code> stay permissive.</em> MCP + HTTP mandatory-hook enforcement is now actually wired (#1885 / #1924). Additive: skill memories (#1865), recall_observations shadow-feedback (#1706), memory-derivation lineage-DAG (#1859), opt-in vector-search slice (#1005). Schema v70 → v78, 101 MCP tools at full / 7 core, 9 link relations.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-3)">whats-new-v09.html →</div>
         </div>
       </a>
@@ -1971,7 +1989,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p1" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-1)">▸ PRIOR RELEASE</div>
           <div class="card-title">What's New in v0.7.0 — attested-cortex</div>
-          <p class="card-body"> 74 MCP tools at full / 7 at core, schema v33 → v57, Ed25519 link attestation with V-4 cross-row hash chain, 25-event hook pipeline, sidechain transcripts + memory_replay, postgres + Apache AGE first-class backend, schema-v2 sectioned config (#1146), per-namespace K8 quota dimension (#1156), federation_nonces persistence (#1255), transcript_line_dedup idempotency (#1389), tier-default expiry backfill (#1466), sargable federation-catchup (#1476), 7-level provenance framework. The release for substrate-native attested cortex.</p>
+          <p class="card-body"> 74 MCP tools at full / 7 at core, schema v20 → v57, Ed25519 link attestation with V-4 cross-row hash chain, 25-event hook pipeline, sidechain transcripts + memory_replay, postgres + Apache AGE first-class backend, schema-v2 sectioned config (#1146), per-namespace K8 quota dimension (#1156), federation_nonces persistence (#1255), transcript_line_dedup idempotency (#1389), tier-default expiry backfill (#1466), sargable federation-catchup (#1476), 7-level provenance framework. The release for substrate-native attested cortex.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">whats-new-v07.html →</div>
         </div>
       </a>
@@ -1980,7 +1998,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p2" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-2)">▸ COMPLETE SURFACE AREA</div>
           <div class="card-title">Feature Matrix</div>
-          <p class="card-body">Every MCP tool, every HTTP route, every CLI command — categorized, cross-referenced. <strong> 101 MCP tools + 92 HTTP routes (78 unique paths) + 87 CLI subcommands</strong>. The SME's full reference.</p>
+          <p class="card-body">Every MCP tool, every HTTP route, every CLI command — categorized, cross-referenced. <strong> 104 MCP tools + 106 HTTP routes (92 unique paths) + 98 CLI subcommands (100 with <code>sal</code>)</strong>. The SME's full reference.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">feature-matrix.html →</div>
         </div>
       </a>
@@ -2025,7 +2043,7 @@ footer.site-foot a { color: var(--text-muted); }
     <div style="margin-top:3rem;padding-top:2rem;border-top:1px solid var(--border)">
       <span class="eyebrow">Feature Deep-Dive Atlas</span>
       <h2 style="margin-top:.5rem">Eleven big-sell features, one page each.</h2>
-      <p class="lede">The grand-slam features. Tiers + TTLs (the retention story). Rules (per-namespace policy stack). Archival (two-stage soft-then-hard delete). Encryption (SQLCipher, mTLS, HMAC-mandatory webhooks). Hierarchies (8-level memory trees). Knowledge Graph (<strong>9 relation variants</strong> incl. reflects_on + derives_from + the Pillar-2 typed-cognition trio + temporal validity). Autonomous (provider-agnostic LLM substrate &mdash; Ollama local OR 15+ cloud vendors via #1067). A2A messaging. Full lifecycle. Performance + bench tool. Credits (Google for Gemma, Nomic, Hugging Face, Ollama, xAI / OpenAI / Anthropic / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio, SQLite, Rust ecosystem).</p>
+      <p class="lede">The grand-slam features. Tiers + TTLs (the retention story). Rules (per-namespace policy stack). Archival (two-stage soft-then-hard delete). Encryption (SQLCipher, mTLS, HMAC-mandatory webhooks). Hierarchies (8-level memory trees). Knowledge Graph (<strong>9 relation variants</strong> incl. reflects_on + derives_from + the Pillar-2 typed-cognition trio + temporal validity). Autonomous (provider-agnostic LLM substrate &mdash; Ollama local OR 15+ cloud vendors via #1067). A2A messaging. Full lifecycle. Performance + bench tool. Credits (Google for Gemma, Nomic, Hugging Face, Ollama, xAI / OpenAI / Anthropic / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio, SQLite, Rust ecosystem).</p>
     </div>
 
     <div class="grid-3" style="gap:1rem;margin-top:1.5rem">
@@ -2096,7 +2114,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p1" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-1)">▸ PROVIDER-AGNOSTIC LLM (#1067 + #1146)</div>
           <div class="card-title">Autonomous</div>
-          <p class="card-body">Auto-tag, consolidate, expand-query, contradiction detection, memory reflection, session-start. Backed by any LLM via a <code>[llm]</code> section in <code>~/.config/ai-memory/config.toml</code> (recommended, post-<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1146">#1146</a>) or <code>AI_MEMORY_LLM_BACKEND</code> env override &mdash; Ollama (default; Gemma local) or xAI Grok / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp-server. Local-first by default, cloud-flexible by config. <strong>Canonical schema:</strong> <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/CONFIG_SCHEMA.md">CONFIG_SCHEMA.md</a>. <strong>Per-vendor recipes:</strong> <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/integrations/llm-backends.md">integrations/llm-backends.md</a>.</p>
+          <p class="card-body">Auto-tag, consolidate, expand-query, contradiction detection, memory reflection, session-start. Backed by any LLM via a <code>[llm]</code> section in <code>~/.config/ai-memory/config.toml</code> (recommended, post-<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1146">#1146</a>) or <code>AI_MEMORY_LLM_BACKEND</code> env override &mdash; Ollama (default; Gemma local) or xAI Grok / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp-server. Local-first by default, cloud-flexible by config. <strong>Canonical schema:</strong> <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/CONFIG_SCHEMA.md">CONFIG_SCHEMA.md</a>. <strong>Per-vendor recipes:</strong> <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/integrations/llm-backends.md">integrations/llm-backends.md</a>.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">autonomous.html →</div>
         </div>
       </a>
@@ -2132,7 +2150,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p3" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-3)">▸ THANKS</div>
           <div class="card-title">Credits</div>
-          <p class="card-body">Open-source acknowledgements. Google for Gemma. Nomic AI for embeddings. Hugging Face for tokenizers + reranker. Ollama for the local-LLM runtime; xAI / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM for the cloud + self-hosted LLM substrate (#1067). SQLite. Rust ecosystem.</p>
+          <p class="card-body">Open-source acknowledgements. Google for Gemma. Nomic AI for embeddings. Hugging Face for tokenizers + reranker. Ollama for the local-LLM runtime; xAI / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM for the cloud + self-hosted LLM substrate (#1067). SQLite. Rust ecosystem.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-3)">credits.html →</div>
         </div>
       </a>
@@ -2149,7 +2167,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p1" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-1)">▸ SQL ATLAS</div>
           <div class="card-title">Schema</div>
-          <p class="card-body">Every SQLite table column-by-column. <strong>Schema v78</strong> (was v33 at v0.6.4). <strong>28-field Memory struct</strong> (was 15) incl. reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, version, lifecycle_state, cid. <strong>9 MemoryLink variants</strong> (adds the v0.8.0 typed-cognition trio decomposes_into / depends_on / advances) with Ed25519 attestation columns. v78 current (v58–v71 add the v0.8.0/v0.8.1 distributed-coordination, signed-signals, attested-checkpoint, routines, typed-cognition lifecycle_state, archive-edge, and signed forget-tombstone tables; v72–v78 add the v0.9.0 append-only revision spine, audit cause-binding, BLAKE3 content-id, lineage-DAG, identity-lineage succession, recall-purity fold state, and model-attestation tables; #1476 sargable list_memories_updated_since federation-catchup rewrite + idx_memories_updated_at); v54 (#1466) backfilled tier-default expiry onto legacy NULL-expiry rows; v53 (#1418) scoped the memories_au FTS5 trigger; v52 (#1389) added the transcript_line_dedup idempotency table; v51 (#1255) added federation_nonces persistence; v50 (#1156) added per-namespace K8 quota dimension on <code>agent_quotas</code>. Postgres mirror via SAL with Apache AGE Cypher graph backend. The persistence contract.</p>
+          <p class="card-body">Every SQLite table column-by-column. <strong>Schema v109</strong> (was v20 at v0.6.4). <strong>30-field Memory struct</strong> (was 15) incl. reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, version, lifecycle_state, cid. <strong>9 MemoryLink variants</strong> (adds the v0.8.0 typed-cognition trio decomposes_into / depends_on / advances) with Ed25519 attestation columns. v109 current (v58–v71 add the v0.8.0/v0.8.1 distributed-coordination, signed-signals, attested-checkpoint, routines, typed-cognition lifecycle_state, archive-edge, and signed forget-tombstone tables; v72–v78 add the v0.9.0 append-only revision spine, audit cause-binding, BLAKE3 content-id, lineage-DAG, identity-lineage succession, recall-purity fold state, and model-attestation tables; #1476 sargable list_memories_updated_since federation-catchup rewrite + idx_memories_updated_at); v54 (#1466) backfilled tier-default expiry onto legacy NULL-expiry rows; v53 (#1418) scoped the memories_au FTS5 trigger; v52 (#1389) added the transcript_line_dedup idempotency table; v51 (#1255) added federation_nonces persistence; v50 (#1156) added per-namespace K8 quota dimension on <code>agent_quotas</code>. Postgres mirror via SAL with Apache AGE Cypher graph backend. The persistence contract.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">schema.html →</div>
         </div>
       </a>
@@ -2189,6 +2207,51 @@ footer.site-foot a { color: var(--text-muted); }
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">tracing.html →</div>
         </div>
       </a>
+
+      <a href="configuration.html" style="text-decoration:none">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ COMPLETE CONFIG REFERENCE</div>
+          <div class="card-title">Configuration (config.toml)</div>
+          <p class="card-body">Every <code>config.toml</code> section, key, Rust type, default value, environment variable override, validation rule, and <code>ai-memory config</code> CLI verb — verified 100% from <code>src/config.rs</code>.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">configuration.html →</div>
+        </div>
+      </a>
+
+      <a href="singleton-mcp-sqlite.html" style="text-decoration:none">
+        <div class="card p2" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-2)">▸ DEPLOYMENT GUIDE · T1</div>
+          <div class="card-title">Singleton MCP SQLite</div>
+          <p class="card-body">Zero-to-production single-node guide: install, <code>config.toml</code>, MCP client setup (<code>--profile core</code> vs <code>full</code>), SQLCipher at-rest encryption, signed writes, <code>VACUUM INTO</code> backup &amp; restore, and <code>ai-memory doctor</code>.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">singleton-mcp-sqlite.html →</div>
+        </div>
+      </a>
+
+      <a href="enterprise-federation-pg19.html" style="text-decoration:none">
+        <div class="card p3" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-3)">▸ DEPLOYMENT GUIDE · T3–T5</div>
+          <div class="card-title">Enterprise Federation PG 19</div>
+          <p class="card-body">Full-security guide for PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7: <code>sslmode=verify-full</code> + P-256 channel binding, mTLS allowlists, Ed25519 signing/nonces, quorum sync, and 25/25 <code>doctor --posture enterprise-federation</code> PASS.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-3)">enterprise-federation-pg19.html →</div>
+        </div>
+      </a>
+
+      <a href="crypto-key-lifecycle.html" style="text-decoration:none">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ ZERO-TOUCH CRYPTO OPS</div>
+          <div class="card-title">Crypto Key Lifecycle</div>
+          <p class="card-body">Long-term cryptographic key management in two parts: Data-at-Rest (SQLCipher, <code>0x03</code>/<code>0x05</code> envelopes, escrow, sealed backup/restore, fail-closed absent key) and Data-in-Transit (TLS, mTLS, PG verify-full, Ed25519 subkey certs, dual-allowlist rotation).</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">crypto-key-lifecycle.html →</div>
+        </div>
+      </a>
+
+      <a href="batman-mode.html" style="text-decoration:none">
+        <div class="card p2" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-2)">▸ SUBSTRATE SECURITY OPS</div>
+          <div class="card-title">Batman Mode Security Guide</div>
+          <p class="card-body">Complete security architecture &amp; operations guide: operator-signed governance rules, Form-7 invariants, enforcement boundaries, fail-closed denials, audit/forensic chain, exact CLI setup, runtime verification, and recovery.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">batman-mode.html →</div>
+        </div>
+      </a>
     </div>
 
     <div class="callout" style="margin-top:2.5rem">
@@ -2214,10 +2277,13 @@ footer.site-foot a { color: var(--text-muted); }
 
 <footer class="site-foot">
   <div>
-    ai-memory &middot; Apache 2.0 &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a> &middot; ai-memory-mcp <strong style="color:var(--text)">v0.9.0</strong> &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a>
+    ai-memory &middot; Apache 2.0 &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a> &middot; ai-memory-mcp <strong style="color:var(--text)">v1.0.0</strong> &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a>
   </div>
   <div style="margin-top:.5rem; font-size:.75rem;">
     All measurements on Apple M4 / 32 GB / NVMe SSD · numbers from <code>cargo llvm-cov --features sal --no-fail-fast --json</code>
+  </div>
+  <div style="margin-top:.75rem; font-size:.72rem; color:var(--text-dim); max-width:60rem;">
+    <strong>FedRAMP / IL5 / SOC 2 / ISO 27001 / HIPAA:</strong> no authorization is held for any release. Do not represent. See <a href="evidence.html">evidence.html</a>.
   </div>
   <div style="margin-top:.75rem; font-size:.72rem; color:var(--text-dim); max-width:60rem;">
     <strong>NSA non-endorsement:</strong> References to the National Security Agency Cybersecurity Information document on MCP security (U/OO/6030316-26 | PP-26-1834, May 2026 v1.0) describe ai-memory's substrate-level posture relative to NSA-issued guidance. The National Security Agency, the Department of Defense, and the United States Government do not endorse, certify, or recommend ai-memory, AgenticMem, AlphaOne LLC, or any commercial product. See <a href="compliance/nsa-csi-mcp.html">the full NSA CSI MCP compliance page</a> for the complete mapping + citation.

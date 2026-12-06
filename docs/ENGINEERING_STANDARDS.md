@@ -31,26 +31,27 @@ There is no separate development repo. `ai-memory-mcp-dev` is archived.
 - `develop` — active development, all PRs target this branch
 - Feature/fix branches created from `develop` (e.g., `feature/batch-import`, `fix/ttl-overflow`)
 - Maintainers merge `develop` into `main` when cutting a release
+- `CHANGELOG.md` has no union merge driver (removed in #8583: GitHub never honoured it and the local union merges produced duplicated bullets); conflicts are resolved by hand with the normal three-way markers, and before landing `git merge-tree --write-tree <tip> <head>` must exit 0 with no `CONFLICT` line and `cargo test --test qual_changelog_no_duplicate_bullets` must pass
 
 ### 1.3 Branch Protection (main)
 
 | Rule | Enforcement |
 |------|-------------|
 | Direct pushes | Blocked — PRs required |
-| Approving reviews | 1 required from `@alphaonedev` (CODEOWNERS) |
-| Stale review dismissal | Enabled — new pushes invalidate approvals |
-| CI status checks | `Check (ubuntu-latest)` + `Check (macos-latest)` must pass |
+| Approving reviews | **0 required** — single-authority model: no second account can supply one and self-approval is forbidden. `CODEOWNERS` (`* @alphaonedev`) is a routing marker, not a gate. See `AI_DEVELOPER_GOVERNANCE.md` §5.0. |
+| Stale review dismissal | Inert — no approving review is required, so none can become stale (§5.0). Freshness is enforced via branch-up-to-date (`strict`). |
+| CI status checks | the four self-hosted 2x2 `Check (…-fed, …)` legs (`linux-fed`/`macos-fed` × `sqlite`/`enterprise-fed`) + the lint/feature-gate contexts must pass |
 | Branch up-to-date | Required before merge |
 | Force pushes | Blocked |
 | Branch deletion | Blocked |
 
-No code reaches `main` without the project owner's explicit approval.
+No code reaches `main` outside the single authority: `@alphaonedev` (and the AI-NHI agents acting under it) merges every change, gated by the three-layer review model — per-PR AI review + security audit, per-PR CI/`enforce_admins`, and the independent per-release operator review at tag-cut — **not** by an independent per-PR approving review (`AI_DEVELOPER_GOVERNANCE.md` §5.0).
 
 PRs to `develop` do not require owner approval but must pass all CI checks (fmt, clippy pedantic, tests).
 
 ### 1.4 Code Style
 
-- **Rust 1.87+** minimum supported version (MSRV). Required for `is_multiple_of()` stabilization.
+- **Rust 1.98+** minimum supported version (MSRV, pinned in `Cargo.toml`; project-standard toolchain `1.99.1` in `rust-toolchain.toml`).
 - **`cargo fmt`** is mandatory. CI enforces via `cargo fmt --check`. Always run before committing.
 - **`cargo clippy`** with pedantic:
   ```
@@ -91,7 +92,7 @@ Every PR must pass these gates before merge:
 | `AI_MEMORY_NO_CONFIG=1 cargo test` | All passing, 0 failures |
 | `cargo audit` | 0 vulnerabilities (warnings acceptable if transitive) |
 | `scripts/check-vendor-literals.sh` | Zero violations — vendor-monoculture + `SECS_PER_*` magic-number HARD-BLOCK ([#1200](https://github.com/alphaonedev/ai-memory-mcp/pull/1200)) |
-| `scripts/qc-codegraph-precheck.sh` | Zero violations — C8 caller-context allowlist + structural-drift HARD-BLOCK ([#923](https://github.com/alphaonedev/ai-memory-mcp/issues/923)) |
+| `scripts/qc-codegraph-precheck.py` | Zero violations — C8 caller-context allowlist + structural-drift HARD-BLOCK ([#923](https://github.com/alphaonedev/ai-memory-mcp/issues/923)) |
 | `scripts/check-l3-boundary.sh` | Zero violations — L3-boundary perma-ban HARD-BLOCK (§25.3 S5 / RQ-10, [#1853](https://github.com/alphaonedev/ai-memory-mcp/issues/1853)) |
 | `scripts/check-hardcoded-literals.sh` | Zero violations — hardcoded-literal duplication ratchet (pm-v3.1) |
 | `scripts/check-docs-vs-ssot.sh` | Zero violations — docs-vs-SSOT drift HARD-BLOCK (operator directive 2026-05-31) |
@@ -103,10 +104,50 @@ Every PR must pass these gates before merge:
 
 Contributors are responsible for the first ten gates (four cargo + six
 script gates wired into `.github/workflows/c8-precheck.yml` — see
-[CLAUDE.md §"Lint gates (issue #1174 PR10)"](../CLAUDE.md)). Maintainers perform the
+[docs/reference/CODE_STYLE.md §"Lint gates (issue #1174 PR10)"](reference/CODE_STYLE.md)). Maintainers perform the
 functional test, security review, and documentation sync verification during PR review.
 
 ---
+
+### 1.7 Scripts are Python; production components are Rust (#3831)
+
+**GA standard, operator ruling 2026-09-19. Forward-looking.**
+
+New tooling — setup, configuration, diagnostics, audits, one-shot analysis — is
+written in **Python**. New production components are written in **Rust**. No new
+shell scripts.
+
+The rule is forward-looking by design. The existing shell is **not**
+rewritten — 47 top-level `scripts/*.sh` (66 including subdirectories), of
+which 30 are `check-*.sh` gates and 29 are named by a workflow (counted at
+`f4ab2eb6d`). They are measured, proven
+and load-bearing, and churning them would spend real risk for no customer
+value. A gate that works is not a defect. Leave it alone.
+
+What the rule prevents is the next one. Shell accumulates silent failure modes
+that Python surfaces: unquoted expansion, `$?` captured after the wrong
+command, a pipeline whose exit status is the last stage rather than the failing
+one, arithmetic that stringifies.
+
+**One** of the three instrument defects found on 2026-09-19 was exactly this
+class: [#3825](https://github.com/alphaonedev/ai-memory-mcp/issues/3825)
+reported `basename`'s exit status instead of the gate's, because `$?` was read
+after a command substitution. Being precise about that matters, because the
+other two were not shell's fault —
+[#3837](https://github.com/alphaonedev/ai-memory-mcp/issues/3837) is cargo
+fingerprint semantics and
+[#3843](https://github.com/alphaonedev/ai-memory-mcp/issues/3843) is
+feature-flag derivation, and a Python driver issuing the same cargo commands
+would have produced the same 72-byte log and the same `running 0 tests`.
+Claiming all three would overstate the case for this rule in a document whose
+next section is about not overstating cases. What is true and sufficient: the
+audit that found #3843 was written in Python precisely so that it could be
+trusted.
+
+Where a task genuinely is a two-line binary invocation, shell is still the
+honest tool — but it belongs inside an existing script or a workflow step, not
+as a new file.
+
 
 ## 2. Test Standards
 
@@ -133,7 +174,7 @@ cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic
 AI_MEMORY_NO_CONFIG=1 cargo test
 cargo audit
 scripts/check-vendor-literals.sh        # vendor-monoculture + SECS_PER_* HARD-BLOCK (#1200)
-scripts/qc-codegraph-precheck.sh        # C8 caller-context allowlist + structural drift (#923)
+scripts/qc-codegraph-precheck.py        # C8 caller-context allowlist + structural drift (#923)
 scripts/check-l3-boundary.sh            # L3-boundary perma-ban HARD-BLOCK (§25.3 S5 / RQ-10, #1853)
 scripts/check-hardcoded-literals.sh     # hardcoded-literal duplication ratchet (pm-v3.1)
 scripts/check-docs-vs-ssot.sh           # docs-vs-SSOT drift HARD-BLOCK (operator directive 2026-05-31)
@@ -175,8 +216,7 @@ Run against the compiled binary via CLI. Covers all 26 CLI commands with edge ca
 | Custom overrides | `--ttl-secs`, `--expires-at` |
 | GC behavior | Removes expired, preserves non-expired, archives before deletion |
 | TTL refresh on recall | Short: rolling +1h window. Mid: +1d extension |
-| Auto-promotion | Mid-to-long at 5+ accesses, expires_at cleared |
-| Priority reinforcement | +1 every 10 accesses (max 10) |
+| No access-driven promotion | Access past the historical `PROMOTION_THRESHOLD` leaves tier and priority unchanged (Boids item 1) |
 | Tier protection | Downgrade silently blocked, upgrades allowed |
 | Upsert semantics | Duplicate title preserves higher tier |
 
@@ -206,7 +246,104 @@ MCP tool count in:
 | `docs/DEVELOPER_GUIDE.md` | 2 |
 | `docs/USER_GUIDE.md` | 1 |
 
+### 2.7 QUAL-10 module-size ceilings (lockstep)
+
+`tests/qual_10_module_size_ceiling.rs` is the SSOT. A production
+module may not grow past its row without a **same-commit** ceiling
+bump and a dated rationale comment. Thresholds rise for justified
+growth; they do not fall below a measured size (ratchet). These are
+test-gate numbers, not `config.toml` keys — there is no `[qual]`
+section.
+
+[#3587](https://github.com/alphaonedev/ai-memory-mcp/issues/3587) U5a
+(2026-09-10, swarm anti-drift scaffolding, no behaviour) lockstep:
+
+| Module | Was | Now | Why (U5a comment) |
+|---|---|---|---|
+| `src/storage/mod.rs` | 34_000 | **35_200** | Room for U1 `archive_as_superseded` + U2 consumers. Measured 33_848 at the bump (152 headroom under 34_000 — audit-C F12). #3297 re-MEASURED **34_014** on 1880b1cc (`wc -l`; ceiling unchanged). |
+| `src/config.rs` | 15_120 | **15_500** | Room for U3 `[curator]` stale-ruling keys + U1 `[autonomy]` propose. Measured 15_028 (92 headroom under 15_120). #3297 re-MEASURED **15_213** on 1880b1cc (`wc -l`; ceiling unchanged). |
+| `src/cli/install.rs` | 3_600 | **3_900** | Room for U4 `--hook capture` + Codex capture leg. Measured 3_558 (42 headroom under 3_600). #3297 re-MEASURED **3_715** on 1880b1cc (`wc -l`; ceiling unchanged). |
+
+QUAL-6 stays **132** (`tests/qual_6_7_legacy_error_type_ceiling.rs`).
+U5a also landed `crate::models::field_names::RULING_KEY` (`"ruling_key"`)
+as a string SSOT; it does **not** join the preserved-keys set and does
+not change any write path (that is unit U1).
+
+Pointer from the config reference:
+[`CONFIG_SCHEMA.md`](CONFIG_SCHEMA.html) §"Quality-gate module-size
+ceilings".
+
 ---
+
+### 2.8 Gate legs must be non-vacuous, and the ordering rule (#3825, #3837, #3843)
+
+**A gate row that measured nothing is not a result.** Three instrument defects
+on 2026-09-19 all had the same shape: a leg reported success having checked,
+linted, or tested nothing at all, and the green was read as evidence.
+
+- [#3825](https://github.com/alphaonedev/ai-memory-mcp/issues/3825) — the
+  driver captured `$?` *after* a command substitution, so a script row reported
+  `basename`'s exit status rather than the gate's. A failing gate read as green.
+- [#3837](https://github.com/alphaonedev/ai-memory-mcp/issues/3837) — a clippy
+  leg whose target directory had just been warmed by `cargo test` finished in
+  under two seconds with a 72-byte log and exit 0, having checked nothing.
+  Cargo saw fresh fingerprints and did no work. That vacuous green is how a
+  red tip walked past a gate table.
+- [#3843](https://github.com/alphaonedev/ai-memory-mcp/issues/3843) — the
+  driver ran every derived integration binary under `--features sal`, but the
+  crate-gated `#![cfg(feature = "sal-postgres")]` files in `tests/` compile to
+  an **empty crate** without it — 132 such files at `2fe8b0ac5` where the
+  defect was found, 121 at `f4ab2eb6d`; a measurement is bound to its tree.
+  36 rows across six tables reported
+  `EXIT 0` on `running 0 tests`. The federation namespace-confinement pins on
+  Postgres had never been measured.
+
+#### The ordering rule
+
+**Lint before test, or give each leg its own target directory.** A `cargo
+clippy` leg that runs after `cargo test` in the same target directory may find
+every fingerprint fresh and do no work. Either order the legs so linting
+happens first, or isolate them with `CARGO_TARGET_DIR`. A leg that must run
+after a test run has to force the work — `cargo clean -p ai-memory` before the
+leg is the blunt, reliable form.
+
+#### What a leg must prove about itself
+
+Every gate leg asserts its own non-vacuity, and the assertion is part of the
+leg, not a thing a reviewer remembers to check:
+
+- A **clippy** leg whose log lacks `Checking ai-memory` did not check the
+  crate. Refuse it, whatever its exit status.
+- A **test** leg with no `test result:` line, or whose every `running N tests`
+  reads zero, ran nothing. Refuse it.
+- A **skip is not a pass.** A crate-gated Postgres binary with no
+  `AI_MEMORY_TEST_POSTGRES_URL` available compiles, runs, self-skips and exits
+  zero. It must report as skipped, never as green. A test row therefore has
+  **three** outcomes, not two.
+- Capture the exit status **first**, before any command substitution can
+  overwrite it.
+
+#### Measurements must be reproducible
+
+A figure that changes between runs is not a measurement, and it is the subtlest
+member of this family: a vacuous gate at least reports the same wrong thing
+every time, while a measurement contaminated by the clock reports a slightly
+different right-looking thing every time.
+
+A budget or ceiling pinned against rendered output containing **observed
+latencies, timestamps, or durations** varies run to run by the width of those
+values. Pin a fixed value in the fixture so the figure is the same integer on
+every run and every host, and say in a comment beside it why the value is
+fixed — the next person will want to make the test more realistic, and the
+comment is what stops them.
+
+#### Fixing a gate
+
+A gate fix must prove the gate still catches its target: replay the known-bad
+input and show it is refused, **and** pair that with an allowed-path control
+showing a healthy input still passes. A refusal pin with no allowed-path
+control pins nothing, and neither does a pin that cannot fail.
+
 
 ## 3. Security Review Standards
 
@@ -226,7 +363,7 @@ Every patch/release must be reviewed against these 10 areas:
 | 3 | Command injection | No `std::process::Command` in production code |
 | 4 | Path traversal | File paths use `PathBuf::join()` safely |
 | 5 | `unwrap()` calls | Zero new production `unwrap()` — use `?` or `.map_err()` |
-| 6 | Error message leakage | Only expose tier names and IDs, not internal state or stack traces |
+| 6 | Error message leakage | Only expose tier names and IDs, not internal state or stack traces. On the MCP surface every tool error string is rendered by the ONE funnel `crate::mcp::error_text::mcp_error_text` (#3713): a driver / `std::io` / codec `Display` never reaches the caller (it is logged for the operator under the `mcp.tool.error` target and rendered as its class constant); an own-vocabulary refusal riding an `anyhow` chain gets a typed root via `crate::errors::refusal` / `invalid_input` so it passes through verbatim. Gate 7 (`scripts/check-foreign-text-to-caller.py`) enforces this mechanically |
 | 7 | Race conditions | Check embedding regen, HNSW updates, consolidate paths |
 | 8 | Auth/authz | HTTP API requires `--auth-token` for non-localhost access |
 | 9 | Data in logs | Only UUIDs, error messages, GC counts; no user content |
@@ -308,10 +445,11 @@ Before tagging a release:
 | Reference | Location |
 |-----------|----------|
 | CI/CD workflow | `.github/workflows/ci.yml` |
-| Branch protection | GitHub repo settings + `.github/CODEOWNERS` |
+| Branch protection | GitHub repo settings + required-context SSOT (`scripts/qc-allowlists/required-contexts-release.txt`). `.github/CODEOWNERS` is a routing marker, not an enforced gate (§5.0). |
 | Contributing guide | `CONTRIBUTING.md` |
 | AI Developer Workflow | `docs/AI_DEVELOPER_WORKFLOW.md` |
 | AI Developer Governance Standard | `docs/AI_DEVELOPER_GOVERNANCE.md` |
+| Zero Shipped Defects policy | section 8 of this document |
 | CLA | `CLA.md` |
 | LICENSE | `LICENSE` |
 | NOTICE | `NOTICE` |
@@ -460,3 +598,60 @@ LaunchAgent plist toggles the daemon's run-state automatically.
 Full operator guide:
 [`alphaonedev/agentic-mem-labs/tools/campaign/README.md`](https://github.com/alphaonedev/agentic-mem-labs/blob/main/tools/campaign/README.md)
 (Apache 2.0 © AlphaOne LLC).
+
+---
+
+## 8. Zero Shipped Defects (operator policy, 2026-10-24)
+
+Zero defects on first write is not a promise anyone can keep. Zero defects
+SHIPPED is a process property, and this section is that process. It binds
+every agent and every PR into the chain and release branches. Each rule names
+its check.
+
+- **R1. Prove before claiming.** Every fix lands with a red-first regression
+  test that fails on the pre-fix code and passes on the fix. The PR body quotes
+  the red result line at base and the green line at tip. No proof, no landing
+  (ties to C4). Check: both result lines present in the PR body.
+- **R2. Two independent reviews before landing.** A change to `src/`
+  (non-test), the SDKs, Dockerfiles, `deploy/`, migrations or
+  `.github/workflows` needs an exact-head code review and a separate
+  exact-head security review, both LAND. Test-only, docs-only and
+  Python-tooling PRs take one code review with the security lens folded in.
+  Every finding is filed (umbrella-aware) and fixed, or explicitly waived in
+  writing, before merge. Check: the verdict files name the PR head SHA.
+- **R3. Fix by class, then lock the class.** A finding that shares a root cause
+  or fix surface with others is tracked as an umbrella. The umbrella closes
+  only when a root-cause fix AND a ratchet guard (a checker, invariant test or
+  gate that fails if the class returns) have landed. Landed example:
+  `scripts/ci/check_pg_isolate_invariants.py` (#8167 / #6383 class). For the
+  #8168 env-mutation class the landed guard today is arm (d) of
+  `scripts/check-test-env-lock.sh`, and the ratchet checker lands with PR
+  #7349, so that class is not yet locked while #8168 is open. Check: the
+  umbrella close comment links both the fix and the guard.
+- **R4. Honest CI.** A red check is never rerun to pass without first
+  classifying it: PR-caused, known class with an umbrella item, or new class
+  with a new item filed. A rerun is allowed only for a superseded run, a
+  queued-job expiry, or a classified known class whose fix PR is named in the
+  rerun note. Shared-state test infrastructure runs isolated by default
+  (per-binary Postgres isolation on the enterprise-fed tier; kill switch
+  `CI_PG_ISOLATE_OFF`). Check: every rerun carries a classification note.
+- **R5. Land on evidence, close with a URL.** A PR lands only on green required
+  checks plus LAND verdicts. Every linked issue is closed with a comment that
+  cites the merge SHA, the retest evidence line and the review verdict file,
+  and the close-comment URL is reported (C2). Check: the URL resolves.
+- **R6. Hold the line.** The open-defect count may rise only from newly
+  discovered defects, never from regressions of a locked class. A regression of
+  a locked class is a HIGH, reopens the umbrella and blocks the carrier until
+  the guard is strengthened. Check: the umbrella state after each landing.
+- **`Base:` line convention.** The `Base: <full SHA>` line on every lane
+  commit names the chain tip the conductor passed to the lane at dispatch time
+  (the parent's HEAD at spawn, per the worktree-discipline rule), not the
+  commit's own git parent. On a multi-round PR every round carries the chain
+  tip current at its dispatch. A `Base:` SHA that is not an ancestor of the
+  head is therefore expected and is not a finding; reviewers check that the
+  lane's base is not stale, not that it matches the parent commit. The line is
+  never rewritten after push (no force-push).
+
+**Done definition for a release.** Every milestone issue is closed with a URL,
+every required check is green on the release tip, and the dashboard gates are
+all green. The operator alone cuts the tag.

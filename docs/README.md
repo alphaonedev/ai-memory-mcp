@@ -5,20 +5,27 @@ layout: doc
 
 <div align="center">
 
-## 🎯 Current release · **v0.9.0** (`secure-default hardening`) · ≥92% line coverage (ratchet pinned in [`.coverage-baseline`](../.coverage-baseline))
+## 🎯 Current release · **v1.0.0** (`defaults stop lying`; `Cargo.toml` version stamp — the tag is not cut yet, so the newest PUBLISHED tag is **v0.10.0** `warn-carrier`) · ≥92% line coverage (ratchet pinned in [`.coverage-baseline`](../.coverage-baseline))
 
-[![Release](https://img.shields.io/badge/release-v0.9.0-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.9.0)
-[![A2A Gate](https://img.shields.io/badge/A2A_gate-9%2F9_green-brightgreen)](https://alphaonedev.github.io/ai-memory-ai2ai-gate/)
-[![Ship Gate](https://img.shields.io/badge/ship_gate-green-brightgreen)](https://alphaonedev.github.io/ai-memory-ship-gate/)
+[![Release](https://img.shields.io/badge/release-v0.10.0-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.10.0)
 [![crates.io](https://img.shields.io/crates/v/ai-memory)](https://crates.io/crates/ai-memory)
 
-**v0.6.3** cleared the a2a-gate certification bar (three consecutive full-testbook green runs across three agent frameworks and three transport modes — **324 passing scenarios**, zero partial greens); **v0.7.0** layers on the attested-cortex epic (Ed25519 attestation, 25-event hook pipeline, postgres+AGE first-class backend, schema v57). Full release notes: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html).
+**v0.6.3** cleared the a2a-gate certification bar (three consecutive full-testbook green runs across three agent frameworks and three transport modes — **324 passing scenarios**, zero partial greens); **v0.7.0** layers on the attested-cortex epic (Ed25519 attestation, 25-event hook pipeline, postgres+AGE as a second storage backend, schema v57). Full release notes: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html).
 
-**📦 [Release v0.9.0](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.9.0)** ·
-**📊 [A2A gate (umbrella spec)](https://alphaonedev.github.io/ai-memory-ai2ai-gate/)** ·
-**🚢 [Ship gate](https://alphaonedev.github.io/ai-memory-ship-gate/)** ·
-**📖 [AI-NHI insights](https://alphaonedev.github.io/ai-memory-ai2ai-gate/insights/)** ·
-**🐳 [Reproduce locally](https://alphaonedev.github.io/ai-memory-ai2ai-gate/local-docker-mesh/)**
+> **Postgres is not a parity backend.** At v1.0.0 the PostgreSQL + Apache AGE
+> backend supports at least one method on **79 of the 92** unique production
+> HTTP paths; the other **13 return a uniform `501 NOT IMPLEMENTED`** (fail-closed by design — never a
+> silent read/write against the wrong database), and the **stdio MCP path is
+> SQLite-only** (`ai-memory mcp` always opens a local rusqlite connection).
+> Read [Backend parity](../README.md#backend-parity) before choosing Postgres.
+
+**📦 [Latest published release — v0.10.0](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.10.0)** ·
+**🧪 [Evidence Hub (campaigns)](evidence/)** ·
+**📊 [Frozen Claims](evidence.html)**
+
+> The v0.6.x-era A2A-gate / Ship-gate GitHub Pages sites (`ai-memory-ai2ai-gate`,
+> `ai-memory-ship-gate`) are retired as of the v1.0.0 docs consolidation
+> (#2034) — their evidence is indexed on the [Evidence Hub](evidence/) above.
 
 </div>
 
@@ -28,6 +35,9 @@ Navigation hub for the `docs/` directory. Every doc below is
 authoritative for its topic; this page is just the map.
 
 ## Start here
+
+- **[Integrate any agent with A2A](a2a-integration.html)** — enrolment, wake-driven
+  loops, SDK receivers, federation and production troubleshooting.
 
 - **[QUICKSTART.md](QUICKSTART.html)** — first memory stored + recalled
   in under 5 minutes (CLI, MCP, HTTP paths).
@@ -55,6 +65,26 @@ authoritative for its topic; this page is just the map.
   SQLCipher at rest, attested identity, SSRF hardening.
 - **[ARCHITECTURAL_LIMITS.md](ARCHITECTURAL_LIMITS.html)** — performance
   bounds and constraints under the current design.
+- **[anti-drift.md](anti-drift.html)** — swarm line-file capture
+  (`ai-memory watch --host file:<path>`): path safety, per-file dedup,
+  untrusted `observed_actor`, `SWARM_LINE_TAGS`. [#3587](https://github.com/alphaonedev/ai-memory-mcp/issues/3587) U2.
+- **[ops/watch-wiring.md](ops/watch-wiring.html)** — U6 PREP systemd
+  user unit + launchd agent templates for `watch --daemon` on inbox and
+  outbox line files. Placeholders only; activation stays with the
+  Conductor. [#3587](https://github.com/alphaonedev/ai-memory-mcp/issues/3587).
+- **[wake-hub.md](wake-hub.html)** — the agent wake plane: the
+  `agent_notified` bus, the `ai-memory wake-hub` switch, the bus sink
+  between them, and the `ai-memory wake-listen` / `inbox --wait` client.
+  States the NORMATIVE backstop inbox poll, what a wake may and may not
+  carry, which topics a session may subscribe to and how it knows the
+  subscription is live, the operator ceremony and the allowlist
+  refresher, and why every bound there drops a hint rather than
+  producing a wrong one. The plane is transport-only and content-free,
+  and is explicitly NOT COVERED by the
+  [enterprise-federation certification](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md)
+  (§6): losing the hub degrades wake latency, never a row. The rules the
+  cert-expiry gate applies to that certification's amendment ledger are in
+  [CERT-AMENDMENT-LEDGER-RULES.md](compliance/CERT-AMENDMENT-LEDGER-RULES.md).
 - **[RUNBOOK-ollama-kv-tuning.md](RUNBOOK-ollama-kv-tuning.html)** —
   `OLLAMA_KV_CACHE_TYPE=q4_0` for 2–4× LLM memory reduction. Zero
   ai-memory code change.

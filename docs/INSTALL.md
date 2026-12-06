@@ -16,7 +16,7 @@ layout: doc
 >
 > This file (`INSTALL.md`) is the **SME singleton + single-node reference.** Path-A non-technical readers should use [`install-quickstart.md`](install-quickstart.html) instead — it covers configuration end-to-end without exposing every flag.
 
-> **BLUF (Bottom Line Up Front):** `ai-memory` is an AI-agnostic memory management system that works with **any MCP-compatible AI client** -- including Claude AI, OpenAI ChatGPT, xAI Grok, META Llama, OpenClaw, and others. Install the binary, configure your AI client's MCP settings, and you get **7 MCP memory tools at the default `--profile core`** (or 101 advertised entries at `--profile full` — 100 callable memory tools + the always-on `memory_capabilities` bootstrap). The default `semantic` tier includes embedding-based hybrid recall out of the box. Total time: ~60 seconds (pre-built binary + fast internet; first semantic-tier run also downloads a ~100MB embedding model).
+> **BLUF (Bottom Line Up Front):** `ai-memory` is an AI-agnostic memory management system that works with **any MCP-compatible AI client** -- including Claude AI, OpenAI ChatGPT, xAI Grok, META Llama, OpenClaw, and others. Install the binary, configure your AI client's MCP settings, and you get **7 MCP memory tools at the default `--profile core`** (or 104 advertised entries at `--profile full` — 103 callable memory tools + the always-on `memory_capabilities` bootstrap). The default `semantic` tier includes embedding-based hybrid recall out of the box. Total time: ~60 seconds (pre-built binary + fast internet; first semantic-tier run also downloads a ~100MB embedding model).
 
 ## Install in 60 Seconds (pre-built binary + fast internet)
 
@@ -25,11 +25,6 @@ layout: doc
    **One-liner (pre-built binary, Linux/macOS):**
    ```bash
    curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh
-   ```
-
-   **Windows (PowerShell):**
-   ```powershell
-   irm https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.ps1 | iex
    ```
 
    **Cargo (crates.io):**
@@ -47,10 +42,10 @@ layout: doc
    cargo binstall ai-memory
    ```
 
-   **Ubuntu/Debian (.deb manual install):**
+   **Ubuntu/Debian (.deb manual install, amd64 or arm64):**
    ```bash
    # Download from https://github.com/alphaonedev/ai-memory-mcp/releases/latest
-   sudo dpkg -i ai-memory_0.9.0_amd64.deb   # or arm64
+   sudo dpkg -i ai-memory_0.9.0_amd64.deb
    ```
 
    **Fedora/RHEL (COPR — recommended):**
@@ -94,19 +89,19 @@ layout: doc
    For production deployments, pin to an exact version. The substrate
    honours semver discipline within a minor series; `0.8.0` (released
    2026-06-25) and `0.8.1` (released 2026-06-29) already shipped their
-   schema bumps and new tools, and the current release is `0.9.0`
-   (schema v78, 101 MCP tools at `--profile full`). The supported pin
+   schema bumps and new tools, and the current release is `1.0.0`
+   (schema v109, 104 MCP tools at `--profile full`). The supported pin
    syntax per channel:
 
    | Channel       | Pin syntax                                                          |
    |---------------|---------------------------------------------------------------------|
-   | Cargo         | `cargo install ai-memory --version =0.9.0 --locked`                 |
-   | cargo-binstall| `cargo binstall ai-memory --version 0.9.0`                          |
-   | Homebrew      | The tap publishes a single rolling `Formula/ai-memory.rb` (no versioned `@0.9.0` formula). Pin by installing the desired release, then `brew pin ai-memory` to block upgrades. |
-   | COPR          | `sudo dnf install ai-memory-0.9.0-1.fc40`                           |
-   | .deb / .rpm   | Download the `0.9.0` artifact from the GH Release; pin by filename. |
-   | AUR           | AUR helpers build the latest PKGBUILD; pin by checking out the package at the `0.9.0-1` revision and `makepkg -si`, or hold with `IgnorePkg = ai-memory` in `pacman.conf`. |
-   | Docker        | `docker pull ghcr.io/alphaonedev/ai-memory:0.9.0` (digest pin is even safer: `@sha256:…`). |
+   | Cargo         | `cargo install ai-memory --version =1.0.0 --locked`                 |
+   | cargo-binstall| `cargo binstall ai-memory --version 1.0.0`                          |
+   | Homebrew      | The tap publishes a single rolling `Formula/ai-memory.rb` (no versioned `@1.0.0` formula). Pin by installing the desired release, then `brew pin ai-memory` to block upgrades. |
+   | COPR          | `sudo dnf install ai-memory-1.0.0-1.fc40`                           |
+   | .deb / .rpm   | Download the `1.0.0` artifact from the GH Release; pin by filename. |
+   | AUR           | AUR helpers build the latest PKGBUILD; pin by checking out the package at the `1.0.0-1` revision and `makepkg -si`, or hold with `IgnorePkg = ai-memory` in `pacman.conf`. |
+   | Docker        | `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0` (digest pin is even safer: `@sha256:…`). |
 
    In CI, prefer the cargo-binstall + `--version` form so the version
    appears in your build manifest and reproducibility is trivial.
@@ -125,19 +120,7 @@ layout: doc
    }
    ```
 
-   **Windows** (in `%USERPROFILE%\.claude.json`):
-   ```json
-   {
-     "mcpServers": {
-       "memory": {
-         "command": "ai-memory",
-         "args": ["--db", "C:/Users/YourName/.claude/ai-memory.db", "mcp", "--tier", "semantic"]
-       }
-     }
-   }
-   ```
-
-   **`smart` / `autonomous` tier with a cloud LLM backend** (xAI Grok shown; same shape for OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp server):
+   **`smart` / `autonomous` tier with a cloud LLM backend** (xAI Grok shown; same shape for OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp server):
 
    ### Recommended path — `[llm]` section in `~/.config/ai-memory/config.toml` ([#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146))
 
@@ -152,7 +135,7 @@ layout: doc
 
    [llm]
    backend     = "xai"                    # ollama | openai | xai | anthropic | gemini |
-                                          # deepseek | kimi | qwen | mistral | groq |
+                                          # mistral | groq |
                                           # together | cerebras | openrouter |
                                           # fireworks | lmstudio | vllm | openai-compatible
    model       = "grok-4.3"               # vendor-specific identifier
@@ -206,14 +189,14 @@ layout: doc
 
    > **`~` in `--db` args.** The binary uses a CLI `--db` value verbatim — tilde expansion happens in your shell (or in some MCP hosts), NOT inside ai-memory. Only a `db = "~/..."` line in `config.toml` is tilde-expanded by ai-memory itself (#507). If memories land in a literal `./~` directory, replace `~/.claude/ai-memory.db` in the args with the absolute path (e.g. `/Users/you/.claude/ai-memory.db`) or move the path into `config.toml`.
 
-   > The `--tier` flag selects the feature tier: `keyword`, `semantic` (default), `smart`, or `autonomous`. **Important:** The `--tier` flag must be passed in the MCP args — the `config.toml` `tier` setting is not used when the server is launched by an AI client. Smart and autonomous tiers require an LLM backend — post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0), any of: local [Ollama](https://ollama.com), LMStudio, vLLM, llama.cpp server, OR any OpenAI-compatible vendor (xAI Grok, OpenAI, Anthropic, Google Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks). Selected via `AI_MEMORY_LLM_BACKEND` env var. Full env-var matrix in [`ADMIN_GUIDE.md` § "LLM Backend Setup"](ADMIN_GUIDE.html#llm-backend-setup-smart--autonomous-tiers); MCP-config recipes in [`integrations/llm-backends.md`](integrations/llm-backends.html).
+   > The `--tier` flag selects the feature tier: `keyword`, `semantic` (default), `smart`, or `autonomous`. **Important:** The `--tier` flag must be passed in the MCP args — the `config.toml` `tier` setting is not used when the server is launched by an AI client. Smart and autonomous tiers require an LLM backend — post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0), any of: local [Ollama](https://ollama.com), LMStudio, vLLM, llama.cpp server, OR any OpenAI-compatible vendor (xAI Grok, OpenAI, Anthropic, Google Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks). Selected via `AI_MEMORY_LLM_BACKEND` env var. Full env-var matrix in [`ADMIN_GUIDE.md` § "LLM Backend Setup"](ADMIN_GUIDE.html#llm-backend-setup-smart--autonomous-tiers); MCP-config recipes in [`integrations/llm-backends.md`](integrations/llm-backends.html).
    > **Other AI platforms** (OpenAI ChatGPT, xAI Grok, META Llama, etc.) have their own MCP configuration locations. Consult your platform's documentation for where to add MCP server entries. The server command and args are the same — only the config file location differs.
 
 3. **Restart your AI client.**
 
    > **Verify the LLM backend wired through (smart/autonomous tier only).** After restart, check the ai-memory boot banner that prints on first MCP session-start (or the AI client's MCP server stderr log). You should see `LLM ready (backend=<vendor>, model=<name>, …)` matching what you put in the `env:` block, plus an `embedder loaded (…)` line reflecting the independently-resolved `[embeddings]` configuration (#1598 — the embedder can be local Ollama or any API backend; the historical `(#1143)` dedicated-Ollama embed-client banner was superseded at this boot site). If you see `llm=gemma3:4b` or another local Ollama tag when you intended a cloud backend, the `env:` block didn't land — re-check the MCP config path you edited matches the AI client's actual scope. Full troubleshooting: [`TROUBLESHOOTING.md` § LLM backend silently fell back](TROUBLESHOOTING.html#llm-backend-silently-fell-back-to-ollama).
 
-4. **Verify** — at the default `--profile core` (v0.7.0) you should see **7 new tools** registered plus the always-on `memory_capabilities` bootstrap (8 total): `memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`. To eagerly load the full surface (101 advertised entries — 100 callable memory tools + the always-on `memory_capabilities` bootstrap), launch with `ai-memory mcp --profile full`. The full-profile surface includes (highlights): `memory_update`, `memory_delete`, `memory_promote`, `memory_forget`, `memory_stats`, `memory_link`, `memory_get_links`, `memory_consolidate`, `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, the 4 archive tools, `memory_check_duplicate`, the 2 entity tools, the 3 KG tools (`memory_kg_query`/`memory_kg_timeline`/`memory_kg_invalidate`), `memory_get_taxonomy`, the 3 namespace-standard tools, the 3 pending-action tools, the 2 agent tools, `memory_notify`/`memory_inbox`, the 3 subscription tools, `memory_session_start`, `memory_gc`, and the v0.7 additions: `memory_reflect`, `memory_atomise`, `memory_ingest_multistep`, `memory_persona`, `memory_persona_generate`, `memory_offload`, `memory_deref`, `memory_calibrate_confidence`, the 7 L1-5 Agent Skills tools, `memory_check_agent_action`, `memory_rule_list`, `memory_export_reflection`, `memory_reflection_origin`, `memory_dependents_of_invalidated`, `memory_find_paths`, `memory_verify`, `memory_quota_status`, the archive-list metadata helpers (#860), and more. Full per-tool reference: [API_REFERENCE.md](API_REFERENCE.html). Run `memory_capabilities` from the agent loop to get the live family list.
+4. **Verify** — at the default `--profile core` (v0.7.0) you should see **7 new tools** registered plus the always-on `memory_capabilities` bootstrap (8 total): `memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`. To eagerly load the full surface (104 advertised entries — 103 callable memory tools + the always-on `memory_capabilities` bootstrap), launch with `ai-memory mcp --profile full`. The full-profile surface includes (highlights): `memory_update`, `memory_delete`, `memory_promote`, `memory_forget`, `memory_stats`, `memory_link`, `memory_get_links`, `memory_consolidate`, `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, the 4 archive tools, `memory_check_duplicate`, the 2 entity tools, the 3 KG tools (`memory_kg_query`/`memory_kg_timeline`/`memory_kg_invalidate`), `memory_get_taxonomy`, the 3 namespace-standard tools, the 3 pending-action tools, the 2 agent tools, `memory_notify`/`memory_inbox`, the 3 subscription tools, `memory_session_start`, `memory_gc`, and the v0.7 additions: `memory_reflect`, `memory_atomise`, `memory_ingest_multistep`, `memory_persona`, `memory_persona_generate`, `memory_offload`, `memory_deref`, `memory_calibrate_confidence`, the 7 L1-5 Agent Skills tools, `memory_check_agent_action`, `memory_rule_list`, `memory_export_reflection`, `memory_reflection_origin`, `memory_dependents_of_invalidated`, `memory_find_paths`, `memory_verify`, `memory_quota_status`, the archive-list metadata helpers (#860), and more. Full per-tool reference: [API_REFERENCE.md](API_REFERENCE.html). Run `memory_capabilities` from the agent loop to get the live family list.
 
 5. **Test** -- ask your AI assistant to store a memory. It should use `memory_store` automatically.
 
@@ -238,9 +221,9 @@ That's it. Everything below is optional detail.
 
 ## Prerequisites
 
-> **Pre-built binaries have no prerequisites** -- just run `install.sh` or `install.ps1` as shown above. The requirements below only apply when building from source.
+> **Pre-built binaries have no prerequisites** -- just run `install.sh` as shown above. The requirements below only apply when building from source.
 
-- **Rust toolchain (1.96+; `rust-version` in `Cargo.toml`)**: Install via [rustup](https://rustup.rs/)
+- **Rust toolchain (1.98+; `rust-version` in `Cargo.toml`)**: Install via [rustup](https://rustup.rs/)
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
@@ -249,7 +232,6 @@ That's it. Everything below is optional detail.
   - **Ubuntu/Debian:** `sudo apt-get install build-essential pkg-config`
   - **Fedora/RHEL:** `sudo dnf install gcc pkg-config`
   - **macOS:** Xcode command line tools (`xcode-select --install`) -- usually already present
-  - **Windows:** MSVC C++ build tools via [Visual Studio Installer](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (select "Desktop development with C++")
 
 ## Install from Source (One-Liner)
 
@@ -271,16 +253,13 @@ cargo install --path .
 
 ## Pre-built Binaries
 
-Pre-built binaries are available on the [Releases](https://github.com/alphaonedev/ai-memory-mcp/releases) page for five targets: Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), macOS (`x86_64-apple-darwin`, `aarch64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`, zipped). Releases are created on git tags. Note the pre-built binaries are default-feature builds — the `migrate` / `schema-init` subcommands and the postgres `--store-url` daemon path require a `--features sal,sal-postgres` source build.
+Pre-built binaries are available on the [Releases](https://github.com/alphaonedev/ai-memory-mcp/releases) page for four targets: Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) and macOS (`x86_64-apple-darwin`, `aarch64-apple-darwin`). Releases are created on git tags. The pre-built binaries are built with `--features sal,sal-postgres`, declared once in `scripts/release-features.sh` and used by `.github/workflows/release.yml` (and proven by the `release-shape` workflow, which round-trips a memory through a TLS PostgreSQL service), so the `migrate` / `schema-init` subcommands and the PostgreSQL + Apache AGE + pgvector `serve --store-url postgres://…` daemon path are all present in the shipped binary; the PostgreSQL driver is pure-Rust `sqlx` on rustls, so no `libpq` or system OpenSSL is needed. A PostgreSQL store must pin `sslmode=verify-full` (the #3705 transit-encryption floor); the published container image (`ghcr.io/alphaonedev/ai-memory`, built from the repository `Dockerfile`) is built with the same feature set, from the same declaration; run `ai-memory features` to print the feature set a given binary or image was compiled with.
 
 The easiest way to install is via the install scripts:
 
 ```bash
 # Linux/macOS
 curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh
-
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.ps1 | iex
 ```
 
 Or download and install manually:
@@ -300,9 +279,6 @@ sudo mv ai-memory /usr/local/bin/
   xattr -d com.apple.quarantine /usr/local/bin/ai-memory
   ```
 
-- **Windows**: Use the PowerShell install script (`install.ps1`) for pre-built binaries. For building from source, use `cargo install` with the MSVC toolchain (the default Rust target on Windows). MinGW is not supported.
-
-- **WSL (Windows Subsystem for Linux)**: Works as native Linux. Follow the Ubuntu/Debian instructions for both pre-built binaries and building from source.
 
 - **Docker**: A `Dockerfile` is included in the repository root. Build and run:
   ```bash
@@ -313,7 +289,7 @@ sudo mv ai-memory /usr/local/bin/
 ## Network Requirements
 
 - **First run with `semantic` tier (or above)**: Downloads a ~100MB embedding model from HuggingFace. No account or API key is required. The model is cached in `~/.cache/huggingface/` for subsequent runs. After the initial download, no network access is needed for keyword or semantic tiers.
-- **Smart/autonomous tiers**: Require an LLM backend. Post-#1067 (v0.7.0) any of 15 OpenAI-compatible vendors (xAI, OpenAI, Anthropic, Gemini, DeepSeek, Kimi/Moonshot, Qwen/DashScope, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio) or local Ollama works — selected via `AI_MEMORY_LLM_BACKEND`. Local Ollama is the default for zero-network installs; cloud backends require their respective API key.
+- **Smart/autonomous tiers**: Require an LLM backend. Post-#1067 (v0.7.0) any of 14 OpenAI-compatible vendors (xAI, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio) or local Ollama works — selected via `AI_MEMORY_LLM_BACKEND`. Local Ollama is the default for zero-network installs; cloud backends require their respective API key.
 
 ## Disk Space
 
@@ -351,7 +327,7 @@ Claude Code supports three scopes for MCP server configuration. Pick the one tha
 Merge the `mcpServers` key into your existing `~/.claude.json`:
 
 <table>
-<tr><th>macOS / Linux</th><th>Windows</th></tr>
+<tr><th>macOS / Linux</th></tr>
 <tr><td>
 
 File: `~/.claude.json`
@@ -362,21 +338,6 @@ File: `~/.claude.json`
     "memory": {
       "command": "ai-memory",
       "args": ["--db", "~/.claude/ai-memory.db", "mcp", "--tier", "semantic"]
-    }
-  }
-}
-```
-
-</td><td>
-
-File: `%USERPROFILE%\.claude.json`
-
-```json
-{
-  "mcpServers": {
-    "memory": {
-      "command": "ai-memory.exe",
-      "args": ["--db", "C:/Users/YourName/.claude/ai-memory.db", "mcp", "--tier", "semantic"]
     }
   }
 }
@@ -431,15 +392,14 @@ Add an `mcpServers` entry under the project path in `~/.claude.json`:
 |----------|---------------------|---------------------|
 | **macOS** | `~/.claude/ai-memory.db` | `$HOME/.claude/ai-memory.db` |
 | **Linux** | `~/.claude/ai-memory.db` | `$HOME/.claude/ai-memory.db` |
-| **Windows** | `C:\Users\YourName\.claude\ai-memory.db` | `%USERPROFILE%\.claude\ai-memory.db` |
 
-> Use forward slashes in JSON args on all platforms: `"C:/Users/YourName/.claude/ai-memory.db"`. The `AI_MEMORY_DB` environment variable can also be used to set the database path globally.
+> The `AI_MEMORY_DB` environment variable can also be used to set the database path globally.
 
 #### OpenAI Codex CLI
 
 | Scope | File | Notes |
 |-------|------|-------|
-| **Global** (user) | `~/.codex/config.toml` | macOS/Linux: `~/.codex/config.toml`; Windows: `%USERPROFILE%\.codex\config.toml` |
+| **Global** (user) | `~/.codex/config.toml` | macOS/Linux: `~/.codex/config.toml` |
 | **Project** | `.codex/config.toml` in project root | Only loaded for trusted projects |
 
 > Override config directory with the `CODEX_HOME` environment variable.
@@ -459,13 +419,11 @@ codex mcp add memory -- ai-memory --db ~/.local/share/ai-memory/memories.db mcp 
 
 > **Notes for Codex CLI:** Codex uses TOML format with underscored key `mcp_servers` (not camelCase, not hyphenated — this is critical). Additional supported options include `env` (explicit key/value pairs), `env_vars` (list of env vars to forward), `cwd`, `startup_timeout_sec`, `tool_timeout_sec`, `enabled_tools` (restrict which memory tools are exposed), and `disabled_tools`. Use `/mcp` in the TUI to view server status. Codex also supports HTTP-based MCP servers via `url` and `bearer_token_env_var`. See [Codex MCP docs](https://developers.openai.com/codex/mcp).
 
-> **Windows:** Use `%USERPROFILE%\.codex\config.toml`. WSL uses the Linux home directory by default — set `CODEX_HOME` to share config with the Windows host.
-
 #### Google Gemini CLI
 
 | Scope | File | Notes |
 |-------|------|-------|
-| **User** (global) | `~/.gemini/settings.json` | macOS/Linux: `~/.gemini/settings.json`; Windows: `%USERPROFILE%\.gemini\settings.json` |
+| **User** (global) | `~/.gemini/settings.json` | macOS/Linux: `~/.gemini/settings.json` |
 | **Project** | `.gemini/settings.json` in project root | Scoped to the project directory |
 
 ```json
@@ -492,7 +450,7 @@ gemini mcp add memory ai-memory -- --db ~/.local/share/ai-memory/memories.db mcp
 
 | Scope | File | Notes |
 |-------|------|-------|
-| **Global** (user) | `~/.cursor/mcp.json` | macOS/Linux: `~/.cursor/mcp.json`; Windows: `%USERPROFILE%\.cursor\mcp.json` |
+| **Global** (user) | `~/.cursor/mcp.json` | macOS/Linux: `~/.cursor/mcp.json` |
 | **Project** | `.cursor/mcp.json` in project root | Overrides global for same-named servers |
 
 ```json
@@ -514,7 +472,7 @@ Or add via Cursor Settings > Tools & MCP.
 
 | Scope | File | Notes |
 |-------|------|-------|
-| **Global only** | `~/.codeium/windsurf/mcp_config.json` | macOS/Linux: `~/.codeium/windsurf/mcp_config.json`; Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json` |
+| **Global only** | `~/.codeium/windsurf/mcp_config.json` | macOS/Linux: `~/.codeium/windsurf/mcp_config.json` |
 
 > **No project-level scope.** Windsurf uses global configuration only.
 
@@ -535,7 +493,7 @@ Or add via Cursor Settings > Tools & MCP.
 
 | Scope | File | Notes |
 |-------|------|-------|
-| **User** (global) | `~/.continue/config.yaml` | macOS/Linux: `~/.continue/config.yaml`; Windows: `%USERPROFILE%\.continue\config.yaml` |
+| **User** (global) | `~/.continue/config.yaml` | macOS/Linux: `~/.continue/config.yaml` |
 | **Project** | `.continue/mcpServers/` directory in workspace root | Individual YAML or JSON files per server |
 
 ```yaml
@@ -566,8 +524,10 @@ ai-memory serve --host 127.0.0.1 --port 9077
 Then add the MCP server to your Grok API call:
 
 ```bash
-curl https://api.x.ai/v1/responses \
-  -H "Authorization: Bearer $XAI_API_KEY" \
+# The key is piped to curl as a config line (printf is a shell builtin), so it is
+# never a curl argument and never appears in `ps`.
+printf 'header = "Authorization: Bearer %s"\n' "$XAI_API_KEY" |
+  curl https://api.x.ai/v1/responses --config - \
   -H "Content-Type: application/json" \
   -d '{
     "model": "grok-4.3",
@@ -598,7 +558,7 @@ ai-memory serve --host 127.0.0.1 --port 9077
 client.toolgroups.register(
     provider_id="model-context-protocol",
     toolgroup_id="mcp::memory",
-    mcp_endpoint={"uri": "http://localhost:9077/sse"}
+    mcp_endpoint={"uri": "https://localhost:9077/sse"}
 )
 ```
 
@@ -615,7 +575,7 @@ tool_groups:
   - toolgroup_id: mcp::memory
     provider_id: model-context-protocol
     mcp_endpoint:
-      uri: "http://localhost:9077/sse"
+      uri: "https://localhost:9077/sse"
 ```
 
 > **Notes for Llama Stack:** Supports `${env.VARIABLE_NAME}` syntax for environment variable interpolation in run.yaml. Transport is migrating from SSE to Streamable HTTP as the primary protocol. See [Llama Stack Tools docs](https://llama-stack.readthedocs.io/en/latest/building_applications/tools.html).
@@ -676,7 +636,7 @@ mcp_servers:
 ```yaml
 mcp_servers:
   memory:
-    url: "http://localhost:9077/mcp"
+    url: "https://localhost:9077/mcp"
 ```
 
 **With tool filtering (restrict to core tools):**
@@ -712,7 +672,7 @@ If `ai-memory` is not in your PATH, use the full path to the binary in any of th
 
 ### Step 2: Verify
 
-Restart your AI client. With `--profile core` (default at v0.7.0) you should see 7 tools available (`memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap. With `--profile full` you get all 101 advertised entries (100 callable memory tools + `memory_capabilities`). Other profiles: `graph` (19 tools — Family::Core 7 + Family::Graph 12, the latter grew to 12 with the v0.9.0 addition of `memory_lineage`, #1859), `admin` (21 tools), `power` (56 tools). The full advertised inventory is asserted by `Profile::full().expected_tool_count() = 101` in `src/profile.rs`; the canonical surface list lives in `docs/USER_GUIDE.md`.
+Restart your AI client. With `--profile core` (default at v0.7.0) you should see 7 tools available (`memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap. With `--profile full` you get all 104 advertised entries (103 callable memory tools + `memory_capabilities`). Other profiles: `graph` (19 tools — Family::Core 7 + Family::Graph 12, the latter grew to 12 with the v0.9.0 addition of `memory_lineage`, #1859), `admin` (21 tools), `power` (56 tools). The full advertised inventory is pinned by the `family_tool_names_cover_registry_all` test in `src/profile.rs` against `mcp::registry::tool_names::ALL` (104 entries) — no literal count is asserted anywhere; the canonical surface list lives in `docs/USER_GUIDE.md`.
 
 ### Step 3: Test
 
@@ -785,12 +745,13 @@ After=network.target
 Type=simple
 ExecStart=/usr/local/bin/ai-memory --db /var/lib/ai-memory/ai-memory.db serve
 Restart=on-failure
+RestartPreventExitStatus=75
 RestartSec=5
-Environment=RUST_LOG=ai_memory=info
+Environment=RUST_LOG=info
 
 # Graceful shutdown checkpoints the WAL
 KillSignal=SIGINT
-TimeoutStopSec=10
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target
@@ -822,7 +783,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | ai-memory mc
 # Expected: JSON-RPC response with serverInfo
 
 # If running as HTTP daemon, check health:
-curl http://127.0.0.1:9077/api/v1/health
+curl https://127.0.0.1:9077/api/v1/health
 # Expected: {"status":"ok","service":"ai-memory"}
 
 # Store a test memory via CLI
@@ -831,6 +792,12 @@ ai-memory store -T "Installation test" -c "It works." --tier short
 # Recall it
 ai-memory recall "installation"
 ```
+
+Before running in production, read the
+[observability and incident-tracing contract](operations/observability.md):
+which process exposes which metrics (only `ai-memory serve` serves
+`/metrics`), what an absent or stale signal means, alert examples, and how
+to trace an incident end to end.
 
 ## Post-install: migrate from v0.6.x (if upgrading)
 
@@ -907,7 +874,7 @@ ai-memory completions fish > ~/.config/fish/completions/ai-memory.fish
 Smart and autonomous tiers require an LLM backend. **Post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) + [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) (v0.7.0)** the backend is provider-agnostic — pick from:
 
 - **Local LLM:** [Ollama](https://ollama.com), [LMStudio](https://lmstudio.ai), [vLLM](https://docs.vllm.ai), or llama.cpp server (any OpenAI-compatible local endpoint).
-- **Cloud LLM:** xAI Grok, OpenAI, Anthropic (via OpenAI shim), Google Gemini, DeepSeek, Kimi (Moonshot), Qwen (Alibaba), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks.
+- **Cloud LLM:** xAI Grok, OpenAI, Anthropic (via OpenAI shim), Google Gemini, Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks.
 
 The `keyword` and `semantic` tiers do **not** require any LLM backend.
 
@@ -977,20 +944,6 @@ sudo systemctl start ollama
 ollama serve &
 
 # Pull the model for your tier
-ollama pull gemma3:4b     # Default LLM model for ai-memory (~3 GB) — handles smart-tier auto-tag + contradict + query expansion
-ollama pull nomic-embed-text:v1.5  # Default embedder (~280 MB) — semantic + autonomous tiers
-```
-
-### Windows
-
-```powershell
-# Download installer from https://ollama.com/download/windows
-# Run OllamaSetup.exe — installs and starts as a background service
-
-# Or install via winget
-winget install Ollama.Ollama
-
-# Pull the model (in PowerShell or Command Prompt)
 ollama pull gemma3:4b     # Default LLM model for ai-memory (~3 GB) — handles smart-tier auto-tag + contradict + query expansion
 ollama pull nomic-embed-text:v1.5  # Default embedder (~280 MB) — semantic + autonomous tiers
 ```
@@ -1079,15 +1032,5 @@ Memory TTLs (time-to-live) can be customized per tier via `config.toml`. When ga
 macOS / Linux (add to `~/.bashrc`, `~/.zshrc`, or equivalent):
 ```bash
 export AI_MEMORY_DB="$HOME/.claude/ai-memory.db"
-```
-
-Windows (PowerShell — persistent for current user):
-```powershell
-[Environment]::SetEnvironmentVariable("AI_MEMORY_DB", "$env:USERPROFILE\.claude\ai-memory.db", "User")
-```
-
-Windows (Command Prompt — persistent):
-```cmd
-setx AI_MEMORY_DB "%USERPROFILE%\.claude\ai-memory.db"
 ```
 {% endraw %}

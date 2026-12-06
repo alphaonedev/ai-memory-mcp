@@ -37,9 +37,16 @@ happens on a `memory_store` / recall call site. The `[logging].path`,
 file-sink-only and are ignored under `stdout` — rotation/retention is now the
 init system's job (below).
 
-`enabled = false` (the default) silences operational logging entirely
-regardless of `sink`. An unrecognized `sink` value falls back to `file` with a
-one-shot WARN.
+`enabled = false` (the default) installs no `[logging]` sink at all,
+regardless of `sink`. It does **not** silence every log line: the long-lived
+console verbs (`serve`, `curator`, `watch`, `wake-hub`, `wake-listen`) still
+install a console subscriber that writes to **stderr**, filtered by
+`RUST_LOG` (`src/daemon_runtime.rs::command_installs_console_subscriber`).
+Under systemd that stderr is captured by the journal like stdout. Other verbs,
+including `ai-memory mcp`, emit no operational log lines when logging is
+disabled. An unrecognized `sink` value falls back to `file` with a one-shot
+WARN. See [`observability.md`](observability.md) for which process emits
+which signal.
 
 ## Why this satisfies "use the pre-existing OS facilities"
 
@@ -51,7 +58,6 @@ structured-log storage, rotation, retention, and forwarding:
 | Linux (systemd) | **systemd-journald** | `journald.conf` (`SystemMaxUse`, `MaxRetentionSec`) | `systemd-journal-upload`, rsyslog → SIEM |
 | Linux (syslog) | rsyslog/syslog-ng via stdout→journal→syslog | `/etc/logrotate.d` | rsyslog `omfwd` (RFC 5424, TCP+TLS) |
 | macOS (launchd) | **unified logging** / `StandardOutPath` | `log` subsystem retention | `log collect`, MDM log pipelines |
-| Windows (service) | **Windows Event Log** (service stdout) / NSSM | Event Log retention policy | Windows Event Forwarding (WEF) |
 
 ai-memory does not reimplement any of that — it just emits clean structured
 lines and lets the platform own the lifecycle.
@@ -131,31 +137,13 @@ launchctl load ~/Library/LaunchAgents/co.alphaone.ai-memory.plist
 log stream --predicate 'process == "ai-memory"' --style json   # unified log
 ```
 
-## Windows — service stdout → Event Log
-
-Windows services don't capture stdout by default; use a service shim such as
-**NSSM** (or `sc.exe` with a wrapper) to redirect ai-memory's stdout into the
-Event Log / a managed file that Windows Event Forwarding can collect.
-
-```powershell
-nssm install ai-memory "C:\Program Files\ai-memory\ai-memory.exe" serve
-nssm set ai-memory AppEnvironmentExtra AI_MEMORY_LOG_SINK=stdout
-# Route captured stdout to a rotating file NSSM manages, or to the Event Log:
-nssm set ai-memory AppStdout C:\ProgramData\ai-memory\logs\ai-memory.log
-nssm set ai-memory AppStdoutCreationDisposition 4   # rotate
-nssm start ai-memory
-```
-
-Configure **Windows Event Forwarding (WEF)** with a subscription to ship these
-events to a central collector.
-
 ## Tier 2 — native remote `syslog` sink (`--features syslog`)
 
 > **Issue #1765 — Tier 2.** When you'd rather ship logs **directly** to a remote
 > RFC 5424 collector / SIEM than route them through the host init system (Tier 1
 > above), build with `--features syslog` and select `sink = "syslog"`. This sink
 > is **OS-agnostic** — pure network I/O (RFC 5424 over TCP, optional rustls TLS
-> per RFC 5425), so it behaves identically on Linux, macOS, Windows, and mobile —
+> per RFC 5425), so it behaves identically on Linux, macOS, and mobile —
 > and **dependency-free** (it reuses the rustls + chrono deps already in the
 > tree). The Linux-only `journald` protocol sink was intentionally **not** added;
 > it cannot be OS-agnostic, and Linux operators already reach journald via Tier 1
@@ -201,19 +189,52 @@ path to a remote host, because `tls` requires the CA file.
   unrecognized value, because the operator explicitly opted into off-host
   shipping and a silent fallback to a local file would be a confidentiality
   surprise.
-- *Collector unreachable at runtime:* **lossy, never blocking** — the sink shares
-  the file/stdout non-blocking worker, connects with a bounded timeout, and on
-  failure drops the record and reconnects on the next event. A down / slow /
-  attacker-reachable collector can never stall a `memory_store` / recall path or
-  daemon shutdown.
+- *Collector unreachable at runtime:* **lossy, never blocking, never silent** —
+  the sink shares the file/stdout non-blocking worker. Name resolution, connect,
+  write and flush are each bounded (5 s); after a failure the sink backs off
+  (1 s doubling to 60 s) and drops records immediately instead of making each
+  one wait on a dead collector. Every lost record is counted (see *Delivery
+  visibility* below). A down / slow / attacker-reachable collector can never
+  stall a `memory_store` / recall path or daemon shutdown.
 - *Zero-cost when off:* the entire syslog writer is `#[cfg(feature = "syslog")]`,
   so default / mobile / `sal` builds are byte-identical to a build without it.
+
+**Boot posture for every sink (#3651).** When `[logging].enabled = true` and the
+selected sink cannot be initialised — an unusable log directory, a syslog sink
+that is misconfigured or not compiled in, or another tracing subscriber already
+installed — every `ai-memory` command **refuses to start** with exit code 78 and
+a message naming the sink, the error and the remedies (fix the sink, select
+another sink, or set `[logging].enabled = false`). `ai-memory doctor` is the one
+exception: it still runs and reports the failure as a Critical
+"Logging pipeline (#3651)" section. Before v1.0.0 these failures printed
+"continuing without" and the process ran with no log pipeline at all.
+
+**Delivery visibility (#3651).** The worker counts what it does. A running
+daemon exposes, on `/metrics`:
+
+| Metric | Meaning |
+|---|---|
+| `ai_memory_log_pipeline_active` | 1 when the configured sink is installed and receiving events |
+| `ai_memory_log_records_delivered_total` | records written to the sink without error |
+| `ai_memory_log_write_failures_total` | failed writes and flushes; each lost at least one record |
+| `ai_memory_log_queue_dropped_total` | records dropped because the worker queue was full |
+| `ai_memory_log_last_delivery_seconds` | UNIX time of the last successful delivery; absent until the first one |
+
+The counters are present only while a pipeline is active, and the
+last-delivery gauge only once something has been delivered; absence means
+unmeasured, not zero. A fresh node therefore has no last-delivery series, so
+an alert on its age cannot fire before the first delivery. Alert on a rising `ai_memory_log_write_failures_total` or
+`ai_memory_log_queue_dropped_total`, and on
+`time() - ai_memory_log_last_delivery_seconds` growing while the daemon is
+serving traffic. Delivery failures are also reported on stderr — a channel
+independent of every sink — at most once per minute, with the number of
+failures folded into each report.
 
 **vs Tier 1 (`stdout` → init system).** Tier 1 is zero-config, zero-dep, and lets
 each OS own rotation / retention / forwarding. Reach for Tier 2 when you want
 ai-memory to ship structured records straight to a central SIEM without an
-intermediary agent — on any OS, including platforms with no syslog daemon (e.g.
-Windows).
+intermediary agent — on any supported OS, including minimal or embedded
+targets with no syslog daemon.
 
 ## Logging policy & archival guidance
 

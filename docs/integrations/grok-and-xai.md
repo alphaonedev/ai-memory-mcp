@@ -30,9 +30,8 @@ xAI consumer apps. The integration depends on the surface.
 ## Use Grok as ai-memory's LLM backend
 
 ai-memory's `smart` and `autonomous` tiers need an LLM. xAI Grok is one
-of 16+ supported backends (see [`llm-backends.md`](llm-backends.html) for
-the full vendor matrix — OpenAI, Anthropic, Gemini, DeepSeek, Kimi,
-Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
+of 13 supported backends (see [`llm-backends.md`](llm-backends.html) for
+the full vendor matrix — OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
 LMStudio, vLLM, llama.cpp server, local Ollama all work identically).
 
 ### Recommended path — `[llm]` section in `~/.config/ai-memory/config.toml` (#1146)
@@ -145,7 +144,7 @@ ai-memory wrap grok-cli -- chat --model grok-2-latest
 `ai-memory wrap` runs `ai-memory boot` in-process, builds a system
 message, and spawns the named CLI with the system message delivered
 via the appropriate strategy. Pure Rust — same binary works on macOS
-/ Linux / Windows / Docker / Kubernetes with no shell wrapper.
+/ Linux / Docker / Kubernetes with no shell wrapper.
 
 For SDK code (the pattern below) `wrap` doesn't apply — that's for
 the launcher case.

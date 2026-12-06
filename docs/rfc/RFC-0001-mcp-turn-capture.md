@@ -29,7 +29,7 @@ The substrate-as-cortex promise — "the place I write what I learn so I can be 
 
 ### Why scraping the transcript is the wrong layer
 
-The recover-on-boot mechanism (`recover-previous-session` CLI + `memory_recover_previous_session` MCP tool — see L2 of `#1389`) closes the failure for hosts that write transcripts to a known filesystem location. But it couples the substrate to the host's internal transcript format. Claude Code's JSONL format has already drifted between versions; Codex CLI and Gemini CLI have their own shapes; future hosts may not write transcripts at all. Maintenance burden compounds linearly with host count and per-host versions.
+The recover-on-boot mechanism (`recover-previous-session` CLI, CLI-only — see L2 of `#1389`) closes the failure for hosts that write transcripts to a known filesystem location. But it couples the substrate to the host's internal transcript format. Claude Code's JSONL format has already drifted between versions; Codex CLI and Gemini CLI have their own shapes; future hosts may not write transcripts at all. Maintenance burden compounds linearly with host count and per-host versions.
 
 The correct architectural layer is the protocol: the host pushes each turn to subscribing substrates as part of normal MCP flow, the substrate stores it idempotently. No filesystem scraping. No version drift coupling. Hosts that adopt get clean capture; substrates that adopt get a uniform turn surface across all participating hosts.
 
@@ -44,6 +44,18 @@ MCP is now the lingua franca across major LLM vendors as of 2025–2026: Anthrop
 Substrates that opt in advertise the following capability and tool:
 
 #### Capability advertisement
+
+> **PROPOSED — not implemented in v1.0.0.** This RFC is `Status: Draft`,
+> and the `capture_layer_4` capability block below is part of the
+> PROPOSAL, not a description of shipped behavior: the identifier
+> `capture_layer_4` appears NOWHERE in `src/` or `tests/` at v1.0.0, so
+> `memory_capabilities` does **not** advertise it and a host that keys
+> off `capture_layer_4.supported` will find it **absent**. The
+> `memory_capture_turn` tool itself IS implemented (v0.7.0 #1389 L4, in
+> the `Lifecycle` family); only the capability-advertisement contract in
+> this section is unshipped. Per the fallback below, an absent block is
+> already the defined "not supported" signal, so no host breaks — it
+> falls back to the agent-volunteers-via-`memory_store` pattern.
 
 ```json
 {
@@ -60,7 +72,7 @@ Substrates that opt in advertise the following capability and tool:
 }
 ```
 
-Hosts read `capture_layer_4.supported = true` to decide whether to volunteer turns. When `false` or absent the host falls back to the legacy "agent volunteers via `memory_store`" pattern with no behavior change.
+Under this PROPOSAL hosts would read `capture_layer_4.supported = true` to decide whether to volunteer turns. When `false` or absent the host falls back to the legacy "agent volunteers via `memory_store`" pattern with no behavior change — and **absent is what ai-memory v1.0.0 actually returns**, since the block is not yet advertised.
 
 #### Tool input schema (JSON Schema draft, `schemars`-flavored)
 
@@ -199,7 +211,7 @@ For procurement-grade deployment (FFIEC / SOX §404 / HIPAA / GDPR §32) the sig
 
 Adoption is incremental and additive:
 
-1. **Discovery.** At session boot the host calls `memory_capabilities` and checks `capture_layer_4.supported`. Hosts that don't perform discovery can hard-code support — the substrate's response shape is stable.
+1. **Discovery (PROPOSED).** At session boot the host would call `memory_capabilities` and check `capture_layer_4.supported`. **Not yet available on ai-memory v1.0.0** — the key is absent, which the fallback above treats as "not supported". Hosts that don't perform discovery can hard-code support against the implemented `memory_capture_turn` tool; the substrate's response shape is stable.
 2. **Per-turn invocation.** After every conversation turn (whether the agent generated it or the user submitted it), the host calls `memory_capture_turn` with the turn payload. Failure to call leaves the substrate without that turn; L1-L3 layers cover the gap.
 3. **Reconnect.** On disconnect + reconnect, the host re-delivers turns since the last `(host_session_id, host_turn_index)` it has acknowledgement for. Substrate dedup makes this safe.
 4. **Signature path.** Hosts that ship a signing keypair add `host_signature_b64` + `host_pubkey_b64` to each call. Enrollment is via existing federation flows.
@@ -210,7 +222,7 @@ A reference host integration for Claude Code lands in `docs/integrations/claude-
 
 A substrate that wants to implement this RFC:
 
-1. Advertises `capture_layer_4.supported = true` in `memory_capabilities`.
+1. Advertises `capture_layer_4.supported = true` in `memory_capabilities`. *(PROPOSED — ai-memory v1.0.0 does not yet do this; the other four points below ARE implemented.)*
 2. Implements the `memory_capture_turn` MCP tool per the schema above.
 3. Maintains a dedup table keyed by `(host_session_id, host_turn_index)`. The canonical reference is the ai-memory `transcript_line_dedup` table (schema v52).
 4. Writes a `signed_events` row per call with `layer = "L4"`.
@@ -264,7 +276,7 @@ The canonical implementation ships in `alphaonedev/ai-memory-mcp` at v0.7.0:
 - Capabilities advertisement: in `src/mcp/tools/capabilities.rs`.
 - Dedup table: schema v52 — see `migrations/sqlite/0044_v52_transcript_line_dedup.sql` + the postgres twin in `src/store/postgres.rs::migrate_v52`.
 - Regression test: `tests/capture_turn_idempotent.rs`.
-- Perf-budget test: `tests/capture_layers_perf_budget.rs` (pins L4 at <10ms p95; see issue `#1394`).
+- Perf-budget test: `tests/capture_layers_perf_budget.rs` (pins L4 at <10ms p95; see issue `#1394`). The L4 wall-clock p95 assertion is enforced unconditionally in a **release** build; in a **debug** build it is enforced only when the test-harness knob `AI_MEMORY_PERF_BUDGET=1` is set, because a debug binary's wall clock on a shared, saturated host measures the host rather than the code (issue `#3509`). The default debug path still drives every call, asserts the behavioural contract, and records the measured p95.
 - Reference host integration (Claude Code): `docs/integrations/claude-code-capture-v1.md` + `clients/host-adapter-shim/bash/claude-code-capture-turn.sh`.
 
 ## Acknowledgements

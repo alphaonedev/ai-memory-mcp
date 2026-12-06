@@ -1,5 +1,7 @@
 # Grok 3×7 Assessment — ai-memory v0.8.0 Development Gaps
 
+> **Point-in-time record, dated 2026-06-28.** The src/ file:line references in this document refer to the source tree as of that date and are not maintained, so they may not match the current code.
+
 **Assessment date:** 2026-06-28  
 **Method:** 21-lens adversarial audit (3 waves × 7 lenses) of `docs/design/TRACT-the-definitive-endpoint-ai-memory.md` against `release/v0.8.0` @ `14a34566`, cross-checked with [main `ROADMAP.md`](https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/refs/heads/main/ROADMAP.md) and **CodeGraph** structural probes.  
 **Analyst:** Grok (xAI) — synthesis round 4 of the TRACT design lineage.  
@@ -277,7 +279,7 @@ FED-RQ-02..05 OPEN: epoch manifest federation, `/sync/since` checkpoint catch-up
 
 ### G-P2-13 · Postgres snapshot/restore link edges (v70)
 
-`archived_memory_links` table exists; postgres snapshot/restore wiring tracked follow-up.
+`archived_memory_links` table exists; postgres snapshot/restore wiring tracked follow-up. **[Superseded 2026-07-30, #2318: the postgres wiring had in fact already shipped — `forget` / `archive_by_ids` snapshot and `archive_restore` re-inserts, pinned by `archive_restore_preserves_links_pg_1771`. Finding left verbatim: this document is a dated 2026-06-28 assessment of `release/v0.8.0 @ 14a34566` and is not retroactively edited.]**
 
 ### G-P2-14 · Capability honesty (#1672–#1674)
 

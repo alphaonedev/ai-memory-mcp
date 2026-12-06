@@ -49,11 +49,88 @@ Sixty seconds is a CEILING, not a target. A client that observes a
 
 ## Self-healing after a lost wake
 
-Every wake carries `seq_high_watermark`: the producer's host-wide monotonic wake
-counter at the instant the hint was minted. It is deliberately NOT a
-per-recipient inbox depth — the bus has no per-recipient counter, and a truthful
-one would put a database read on the very latency path this plane exists to
-remove.
+Every wake carries `seq_high_watermark`: the RECIPIENT's own wake number,
+assigned by the producer at publish time (#4125). It moves only when a wake is
+published to that recipient, so a gap between two of your values counts wakes
+YOU missed and never measures another tenant's notify volume (the host-wide
+wake sequence did). That same host-wide sequence is the cross-tenant channel
+tracked by #4071, which is OPEN and NOT fixed by this change: the inbox SSE
+stream still emits the host-wide `seq` until #4071 lands. It is a count of wakes, not an inbox depth — a
+truthful depth would put a database read on the very latency path this plane
+exists to remove.
+
+The number is assigned BEFORE the frame enters the bounded broadcast bus and is
+forwarded verbatim by every sink, never renumbered: a counter kept in a sink
+would only advance for frames the sink actually received, so a lagging sink
+would hand you contiguous numbers across a real drop. Values start from a
+wall-clock base, so only their ORDER is meaningful, and a difference is a wake
+count only between two values with no rebase in between. A producer restart or
+an eviction from the producer's per-recipient table is a rebase: it moves your
+number FORWARD by a clock delta (microseconds of elapsed wall-clock time, unbounded: it passes 10^12 after about 11.6 days), which is not a count. The
+client therefore clamps `AI_MEMORY_WAKE_MISSED` to
+`wake_client::MAX_REPORTED_MISSED` (65,536, saturating): treat `missed > 0`
+(reason `gap`) as the only reliable signal, never as a loop or batch bound.
+A rebase moves your number FORWARD — at worst one wake is labelled `gap`, which costs nothing
+extra because every wake already triggers exactly one catch-up read.
+
+**Memory bound.** The producer's per-recipient table is bounded in BYTES, not
+entries (`wake_hub::limits::RECIPIENT_SEQ_BUDGET_BYTES` = 8 MiB): each entry is
+accounted as its recipient-id bytes plus
+`RECIPIENT_SEQ_ENTRY_OVERHEAD_BYTES` (192), a generous upper bound on the
+per-entry cost. Recipient ids are caller-supplied up to 128 bytes, so an entry-count cap
+would not bound memory. At the 128-byte ceiling the table holds about 26,000
+recipients; shorter ids fit proportionally more. An id over 128 bytes
+(`MAX_ID_BYTES`) is never tracked: the hub cannot carry it, and tracking one
+would only evict real recipients. The hash table is a fixed reservation ON TOP of that
+budget, allocated once at twice the most entries the budget can hold (4.12 MiB,
+4,325,384 bytes, measured, at the default): churn leaves tombstones, and a table more than half
+full doubles to reclaim them (measured: 120k-id churn doubled a table sized to
+exactly the ceiling), whereas one at most half full rehashes in place, so this
+table never grows and has no transient peak. An in-place rehash, when one
+happens, runs under the producer's short lock; at the shipped size none was
+observed in about 258,000 evictions (worst single assign 76 microseconds), so
+treat any rehash frequency as at most that, not as a measured rate. The per-entry
+accounting is an argued upper bound, not a measured RSS figure.
+
+**Eviction and what it reveals.** At the budget the producer evicts the
+LEAST-RECENTLY-WOKEN recipient, one entry at a time. A recipient that stays
+resident always sees its number advance by exactly 1; only an evicted
+recipient sees a jump, on its next wake, and pays one extra catch-up read. That
+jump is a residual signal and it is NOT nothing. Stated exactly:
+
+- **What a full table lets an observer learn.** A party that controls ONE
+  recipient id A (its own inbox, so it sees A's numbers) and can notify arbitrary
+  ids can flood fresh ids until the table is full of its own ids, with A the
+  least-recently-woken entry. From then on ANY wake to ANY recipient not in
+  the table evicts A, so A's next number jumps. The observer learns whether at
+  least one other recipient was woken inside a window it chooses (a presence
+  oracle), and by varying how many fresh ids it floods it can bound how many
+  DISTINCT other recipients were woken (a threshold test on a distinct-recipient
+  count). It is the observer's own idle id that is evicted, not an idle victim.
+- **What it cannot learn.** Which recipient, which sender, any content,
+  digest or inbox row, or how many wakes any one recipient received: once a
+  victim is in the table, repeat wakes to it change nothing. It sees only its
+  own number.
+- **Cost.** Each probe needs about one full table turnover: at least about
+  26,000 notifies (the cheapest case, 128-byte ids), up to about 43,000 with the
+  shortest ids, each to a DISTINCT recipient id and each leaving a durable inbox
+  row (loud forensically, but not a quota). The per-agent daily write quota
+  (`AI_MEMORY_MAX_MEMORIES_PER_DAY`, default 1,000) does NOT bound the probe,
+  locally or over federation. Locally the quota is counted per sender per
+  recipient inbox namespace and the flood targets distinct recipients, so every
+  notify lands on a fresh quota row (measured: 1,500 notifies to 1,500 distinct
+  ids all succeed, while 1,001 to one id is refused); that general defect is #4359. On the
+  federation lane a wake is published for every applied inbox row
+  (`federation/applied_wake.rs`, #3631), the receive path charges storage bytes
+  only and not the daily count (#1544), and storage is keyed per (agent,
+  namespace) (#1156), so an enrolled peer whose push scope covers inbox
+  namespaces is bounded only by its push rate (about 26 pushes of 1,000 rows);
+  #4354 is its narrower federation instance. One identity can therefore run a probe, bounded only by
+  admission control and request latency. An observer holding k hub identities
+  can lay k canaries at the least-recently-woken end and read a count (or k time
+  slices) from one flood instead of one threshold bit. This is a residual, not a
+  closed channel, and it is strictly weaker than the host-wide sequence still
+  emitted on the inbox SSE stream (#4071, open).
 
 Read it as *"wakes happened that you did not see"*. The correct response to a
 gap is ONE catch-up inbox read. That is fail-safe by construction: a client may
@@ -285,6 +362,24 @@ every peer uses. There is no privileged side channel and no second admission
 path — the hub applies its peer-credential gate, its identity verifier, its
 token buckets and its queue bounds to the daemon exactly as it does to an agent.
 
+**The hub process needs no signing key and writes no ledger row**
+([#9562](https://github.com/alphaonedev/ai-memory-mcp/issues/9562)). Every
+`ai-memory wake-hub` mode is classified per mode for the #3354 unsigned-ledger
+refusal by one exhaustive match (`WakeHubMode::writes_ledger`), and every mode
+is read-only: serve binds and unlinks its socket and routes frames in memory,
+`--posture` (also `--json`, `--require-admits`) reads the configuration, the
+allowlist snapshot and the socket's mode, and `--health` (also `--json`) only
+connects and reads the challenge. The boot skips the signing-key setup for
+every mode: no key is loaded, ensured or generated, even under a writable home,
+and the forensic sink starts without a key, creating only its directory and no
+forensic file. So the packaged unit's three command lines
+(the serve `ExecStart`, the `--health` and the `--posture --require-admits`
+`ExecStartPost` gates) start for the `ai-memory-hub` user, whose home cannot be
+written, and a key problem is never reported as the admit gate's exit `3`. When
+the forensic sink cannot start, the hub prints the one
+`Continuing WITHOUT the forensic audit sink` warning and records no outage row,
+since it writes no ledger rows at all.
+
 ## Identity, and why it fails closed
 
 A substrate wake is stamped with the reserved `wake-hub-producer` identity, NOT
@@ -385,6 +480,26 @@ and `--force-restore` is the recovery path.
 
 Nothing pushes wakes until an operator asks for it. The default posture is no
 forwarder, no socket and no identity load.
+
+**Before you start: the store directory must be owner-only (`0700`)
+([#3635](https://github.com/alphaonedev/ai-memory-mcp/issues/3635)).**
+`serve` keeps its crash-durable deferred-audit journal and spool beside the
+database file (`<db>.deferred-audit.journal`, spool under the same directory).
+At boot it checks every ancestor directory of that spool, up to `/`: each
+must be owned by root or by the daemon's own user, and must not be group- or
+world-writable unless the sticky bit is set
+(`src/governance/deferred_audit.rs::spool_ancestor_permissions_trusted`).
+A failing ancestor is not a warning: audit delivery fails CLOSED and the log
+shows `deferred-audit journal open failed … deferred-audit spool ancestor
+permits untrusted rename: <dir>`. A store directory created `0775` by a
+group-shared deploy is the usual cause; `chmod 0700 <store dir>` fixes it.
+
+**Certificates for the federation listener.** If the daemons that feed this
+hub also federate over mTLS, generate EC client/server keys as PKCS#8 with a
+NAMED curve. On macOS the stock `openssl` is LibreSSL, whose
+`req -newkey ec` output the daemon refuses at boot (`failed to parse private
+key as RSA, ECDSA, or EdDSA`); see the mTLS note in
+[`federation.md`](federation.md#operator-checklist) for the working recipe.
 
 **1. Run the hub.** `ai-memory wake-hub --allowlist <allow.json>` in its own
 process (see `docs/CLI_REFERENCE.md`; `--posture` prints the resolved socket,
@@ -693,9 +808,9 @@ missed tick costs nothing, writing to the SAME path the hub reads:
 ai-memory identity hub-cache \
     --include-agent <each agent that may listen> \
     --out /var/lib/ai-memory/hub-allow.json
-# The shipped refresher then install(1)s that file 0600 owned by
-# ai-memory-hub into /run/ai-memory-hub/hub-allow.json — the hub uid
-# must own the snapshot at exact mode 0600.
+# The shipped refresher then hands that file to ai-memory-hub at 0600 in
+# /run/ai-memory-hub/hub-allow.json with `wake-hub --publish-snapshot`
+# (below); the hub uid must own the snapshot at exact mode 0600.
 
 # macOS (the path dev.alphaone.ai-memory.wake-hub.plist reads)
 ai-memory identity hub-cache \
@@ -711,8 +826,42 @@ is refused. On Linux the hub runtime directory is created `0700` by the hub
 unit (`RuntimeDirectory=ai-memory-hub`, `User=ai-memory-hub`,
 `RuntimeDirectoryPreserve=yes`). The refresher is a DISTINCT user
 (`User=ai-memory`) because it opens the store; it cannot write the 0700 hub
-directory, so `ExecStartPost=+/usr/bin/install -o ai-memory-hub …` is the
-hand-off that satisfies the hub's owner-only 0600 allowlist gate (#3578).
+directory, so a root `ExecStartPost=+` step is the hand-off that satisfies
+the hub's owner-only 0600 allowlist gate (#3578).
+
+**The root hand-off is `wake-hub --publish-snapshot` (#3971).** The shipped
+line is
+
+```ini
+ExecStartPost=+/usr/bin/env -i AI_MEMORY_NO_CONFIG=1 /usr/bin/ai-memory wake-hub \
+    --publish-snapshot /var/lib/ai-memory/hub-allow.json \
+    --allowlist /run/ai-memory-hub/hub-allow.json
+```
+
+It is the only line of the package that runs as root. It replaced
+`install(1)`, which dereferenced a source path the `ai-memory` uid can
+rewrite (CWE-59) and unlinked the destination before re-creating it (not
+atomic). `--publish-snapshot` is a **packaging-internal interface**: its
+argument shape and exit codes (`0` published, `1` refused with nothing
+published, `2` usage) are stable for units; its output text is not. Note that
+`--allowlist` means two things: the path the hub **reads** when it serves or
+reports, and the **destination** written when `--publish-snapshot` is given.
+
+The mode is the first action after argument parsing and opens nothing but its
+two paths: no config, store, key, log or socket, and no environment variable
+changes it (`env -i` empties the environment anyway). It walks both paths from
+`/` with `O_NOFOLLOW`, so a symlink at any level is refused, and refuses with
+one named reason unless the staging directory belongs to a non-root uid, the
+hub directory belongs to a different uid, and neither is group- or
+world-writable. The staged file is proven through its own descriptor (regular,
+one link, mode `0600`, owned by the staging directory's owner, at most 1 MiB;
+a FIFO is refused without blocking), then validated with the hub's own reader.
+The snapshot is written to an `O_EXCL` temp file in the hub directory, given
+to the directory's owner at `0600`, `fsync`ed, renamed over the old snapshot
+and the directory `fsync`ed. A refusal publishes nothing: the previous
+snapshot stays and ages out, which refuses hellos rather than admitting
+anything new. The two-uid real-root proof runs in CI
+(`scripts/wake_hub_publish_root_3971.py`).
 
 **Grant the database's DIRECTORY, not the database file.** The systemd
 refresher runs under `ProtectSystem=strict`, so every path it writes has to be
@@ -868,6 +1017,22 @@ written against a documented contract:
 | `drops.*` | WHY a delivery was refused: `recipient_queue_full` (one slow reader), `global_egress_full` (the hub is saturated), `channel_full` (a burst deeper than the queue), `write_failed` (accepted then unwritable), `offline_unknown` |
 | `denied.*` | peer credential, connection ceiling, hello, malformed, forged `from`, rate limit |
 | `fanout_latency_us`, `wake_latency_us` | `count` / `mean` / `max` / `p50` / `p99` — fan-out is the hub-internal hand-off span, wake latency is mint-to-delivery |
+
+Every frame the hub sends a peer, whether an `error` reply or a non-error hub
+frame such as a `welcome` or `pong`, goes through the same enqueue as a routed
+wake and is charged to that peer's own egress queue. If any of the three bounds
+(the peer's per-recipient byte cap, the hub-wide egress budget, or the depth of
+the peer's frame channel) refuses the `welcome`, a `pong`, a
+`subscribe`/`unsubscribe` acknowledgement or an `error` reply, the hub closes
+that peer's session rather than continue to speak to a peer that is not
+listening. The wakes the hub replays right after the `welcome` for the ids that
+coalesced while the peer was offline are best-effort: the `welcome` already carries the
+authoritative pending count and the `lagged` marker, so when one of those replay
+wakes is refused the hub stops the replay and keeps the session. A refused
+routed wake is answered with a per-message `error/507`, which on its own keeps
+the session open (Rule s), but a sender that floods refused wakes and never
+reads those replies fills its own queue until a reply no longer fits, and is
+then disconnected (#7951).
 
 Two properties are load-bearing. The histograms are **fixed-bucket and
 allocation-free** — an observability surface the hub can be made to allocate
@@ -1064,7 +1229,7 @@ and fails the unit only if the hub is still unreachable after that. A
 single-shot probe would fail every start and, with `Restart=on-failure`,
 convert a healthy host into a restart loop. The unit also sets
 `RuntimeDirectoryPreserve=yes`, so the allowlist snapshot the refresher
-install(1)s at `/run/ai-memory-hub/hub-allow.json` survives a stop or restart
+publishes at `/run/ai-memory-hub/hub-allow.json` survives a stop or restart
 instead of being deleted with the runtime directory — which would leave the
 restarted hub admitting nobody. `/run` is a tmpfs, so that path still does not
 survive a **reboot**; republish it after boot.

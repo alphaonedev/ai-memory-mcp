@@ -76,11 +76,63 @@ The `auto_atomise` field on
 [`crate::models::GovernancePolicy`](../src/models/namespace.rs)
 enables the WT-1-D pre_store hook
 ([`src/hooks/pre_store/auto_atomise.rs`](../src/hooks/pre_store/auto_atomise.rs)).
-When a namespace's `metadata.governance.auto_atomise = true`, every
-successful `memory_store` enqueues a curator pass on a detached worker
-thread. The store response **never blocks** on the curator — failures
-inside the worker are notify-class (logged via `tracing::warn`, never
-propagated). Operators opt in per namespace; the default is off.
+On sqlite, when the namespace policy resolves to `Deferred`, eligible
+writes enqueue a curator pass on a **bounded, single-consumer background
+worker** ([`src/background/atomise_worker.rs`](../src/background/atomise_worker.rs)).
+That path returns before the curator finishes; worker failures are logged
+rather than propagated as write failures. `Synchronous` on MCP stdio runs
+the curator inline. HTTP + sqlite uses the deferred path even when the
+namespace requests `Synchronous`; a postgres-backed daemon does not run
+the atomiser. Operators opt in per namespace; the default is off.
+
+Three requirements are load-bearing at v1.0.0 (#2983-#2987):
+
+* **auto_atomise requires a wired curator.** `LlmCurator` is the only
+  production `Curator` impl, so on a daemon with no `[llm]` backend (or
+  with `AI_MEMORY_INFERENCE_EGRESS` refusing the resolved target) the
+  knob is dead: the write lands whole and reports
+  `atomise_outcome: "skipped_no_curator"`. A **loopback Ollama satisfies
+  the certified loopback-only egress posture**. `ai-memory doctor` has an
+  **Atomisation Curator** section for this, and the daemon WARNs at boot.
+* **Form-2 "atoms before the response returns" is an MCP-stdio + sqlite
+  property.** The HTTP `POST /api/v1/memories` funnel always runs
+  DEFERRED and reports the divergence honestly
+  (`atomise_mode_configured` + `atomise_mode_reason: "deferred_on_http"`).
+* **The atomiser is sqlite-bound.** A postgres-backed daemon reports
+  `atomise_outcome: "skipped_backend_unsupported"` at the enqueue site
+  and never falls through to a sqlite handle.
+
+See the [Form 2 transport/backend table](batman-active-mode.html#what-form-2-actually-requires-v100-2983-2987)
+for the exact response tokens. A postgres daemon with a curator reports
+`atomise_mode: "off"`, `atomise_mode_reason: "backend_unsupported"`, and
+`atomise_outcome: "skipped_backend_unsupported"`; without a curator it
+omits the atomisation disposition. Its `capabilities.atomisation` marks
+`tool`, `cli`, `auto`, and `curator` as `"unsupported_on_postgres"` and
+includes `unsupported_on_postgres: true` plus `unsupported_reason`.
+The **Atomisation Curator** note in `ai-memory doctor` states the same
+MCP-stdio + sqlite limit. [Issue #8255](https://github.com/alphaonedev/ai-memory-mcp/issues/8255)
+tracks the PostgreSQL port; its milestone remains the operator's decision.
+
+When a store response reports an atomisation disposition, it carries
+`atomise_mode` (the mode that ACTUALLY ran)
+and `atomise_outcome`; when the mode that ran differs from the configured
+one, `atomise_mode_configured` + `atomise_mode_reason` say why. The
+bounded worker's queue depth is `AI_MEMORY_ATOMISE_QUEUE_CAPACITY`
+(default 256); a full queue drops the job with a counted WARN and an
+honest `skipped_queue_full` token — never a write failure.
+
+`ai-memory store` fires the same hook (v1.0.0 #3402). Pre-#3402 the CLI
+one-shot was exempt, which meant the SAME namespace standard was
+half-applied depending on the surface: its ACL half was enforced on the
+CLI, its `auto_atomise` half was not. The CLI now resolves the curator
+through the same ladder `ai-memory atomise` uses and reports the same
+`atomise_mode` / `atomise_outcome` tokens (in `--json`, and as an
+`auto_atomise: mode=... outcome=...` stderr note otherwise). A one-shot
+process has no daemon to defer to, so a `deferred` namespace runs the
+same bounded single-consumer worker in-process and joins it before the
+command exits; a `keyword`-tier host, a missing `[llm]` backend or an
+egress refusal still degrade to `skipped_no_curator` with the durable
+text untouched.
 
 ### MCP tool (interactive)
 
@@ -198,7 +250,8 @@ THEN embed" order set the policy explicitly.
 
 ### What changes in Synchronous mode
 
-When the policy resolves to `Synchronous`:
+On **MCP stdio + sqlite**, with a wired curator and an eligible source,
+a successful `Synchronous` atomisation follows this sequence:
 
 1. The MCP `memory_store` handler SKIPS source embedding (the
    `Synchronous`-policy branch in `src/mcp/tools/store/mod.rs`).
@@ -214,6 +267,12 @@ When the policy resolves to `Synchronous`:
    caller can verify the substrate did what the policy asked for.
 
 ### When to choose which mode
+
+This comparison describes successful atomisation on sqlite through MCP
+stdio. HTTP requests remain deferred, and PostgreSQL has no atomisation
+engine. Inspect `atomise_outcome`: a skip or failure does not promise an
+atom set. Failure atomicity is tracked separately in
+[issue #8256](https://github.com/alphaonedev/ai-memory-mcp/issues/8256).
 
 | Concern | Deferred (default) | Synchronous (Form 2) |
 |---------|--------------------|----------------------|
@@ -287,8 +346,8 @@ namespace at the cost of longer envelopes override per-namespace via
 Setting `auto_atomise_max_retries: 3` restores the pre-Cluster-F
 behaviour (4 total attempts, up to ~3.1 s extra envelope). The
 deferred path ignores this override; it always uses
-`AtomiserConfig::curator_max_retries` (default 3) since it runs on a
-detached worker thread.
+`AtomiserConfig::curator_max_retries` (default 3) since it runs on the
+bounded background worker rather than inside the operator's call.
 
 ## See also
 

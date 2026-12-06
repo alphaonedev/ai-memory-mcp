@@ -26,8 +26,9 @@ like an `ai-memory` regression rather than a routing-table issue.
 
 Typical operator-visible failure modes:
 
-- `ai-memory serve --store-url postgres://user:pass@192.168.50.1/db`
-  fails to start with a connect error before the daemon binds its
+- `ai-memory serve` with `AI_MEMORY_STORE_URL_FILE` naming a `0600` file that holds
+  `postgres://user:pass@192.168.50.1/db` (keep the password off the `--store-url` argv,
+  #4577) fails to start with a connect error before the daemon binds its
   HTTP listener.
 - `psql -h 192.168.50.1 -U <user> <db>` from a Homebrew install fails
   with `could not connect to server: No route to host`.
@@ -48,8 +49,8 @@ interception of LAN-range packets:
   the extension, which returns `EHOSTUNREACH` for LAN destinations
   it hasn't been instructed to allow.
 
-The behaviour is documented at the NEAR AI / Apple / Tailscale
-notarization layer and is not actionable from inside `ai-memory`.
+The behaviour lives at the Apple / Tailscale notarization layer and
+is not actionable from inside `ai-memory`.
 
 ### Workaround — use the tailnet address
 
@@ -65,10 +66,13 @@ psql -h 100.70.167.11 -U fed_user fed_meta
 ```
 
 On the Postgres side, allow the CGNAT tailnet range in `pg_hba.conf`
-alongside (not instead of) the LAN range:
+alongside (not instead of) the LAN range. In the examples below,
+`<pg-major>` stands for the PostgreSQL major version of the certified tier
+(19); check the package name for your platform before copying a path or
+package name:
 
 ```text
-# /etc/postgresql/16/main/pg_hba.conf
+# /etc/postgresql/<pg-major>/main/pg_hba.conf
 host  fed_meta  fed_user  192.168.50.0/24   scram-sha-256
 host  fed_meta  fed_user  100.64.0.0/10     scram-sha-256
 ```
@@ -78,7 +82,7 @@ address; you don't need to enumerate per-node IPs.
 
 ### Long-term outlook
 
-No substrate-level fix. The NEAR AI / Apple / Tailscale notarization
+No substrate-level fix. The Apple / Tailscale notarization
 landscape would need to change — either Tailscale ships its extension
 with broader allowlisting for unsigned binaries, or Apple's
 notarization policy changes — and neither is actionable from this
@@ -95,7 +99,7 @@ If you suspect this is what you're hitting, the quickest check is:
 nc -zv 192.168.50.1 5432   # or whatever LAN-IP:port
 
 # Non-Apple-signed binary — should fail with EHOSTUNREACH:
-/opt/homebrew/opt/postgresql@16/bin/psql -h 192.168.50.1 -U fed_user -c 'SELECT 1' fed_meta
+/opt/homebrew/opt/postgresql@<pg-major>/bin/psql -h 192.0.2.1 -U fed_user -c 'SELECT 1' fed_meta
 ```
 
 If `nc` succeeds and `psql` fails with `No route to host`, you have a

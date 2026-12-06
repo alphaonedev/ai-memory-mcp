@@ -9,10 +9,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · Lifecycle — store to purge, end to end</title>
-<meta name="description" content="ai-memory v0.9.0 memory lifecycle. The full journey of a memory from store → tier → access → promote → link → consolidate → expire → archive → restore or purge. With timeline visualization.">
+<meta name="description" content="ai-memory v1.0.0 memory lifecycle. The full journey of a memory from store → tier → access → promote → link → consolidate → expire → archive → restore or purge. With timeline visualization.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/lifecycle.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#b07d10;--p2:#ffb86b;--p3:#c8a2ff;--good:#b07d10;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -21,7 +21,7 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 .container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
 p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
@@ -87,7 +87,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -95,8 +94,8 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Lifecycle</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent-ink)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -119,10 +118,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html" class="current">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -133,6 +134,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -146,11 +149,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -160,11 +165,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -177,7 +177,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -194,16 +194,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -213,21 +217,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -253,22 +254,22 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">Timeline</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">A memory through time.</h2>
-    <p class="lede">An illustrative example: a memory enters at Mid tier, gets accessed twice (each access resets the expiry window to <code>now + 1d</code>), gets linked to a related memory, gets consolidated with siblings into a Long-tier retro, the original ages into the archive, and finally gets purged after a 30-day compliance window.</p>
+    <p class="lede">An illustrative example: a memory enters at Mid tier, gets recalled twice (each access raises the expiry floor to <code>MAX(expiry, now + 1d)</code> — never earlier, #1596), gets linked to a related memory, gets consolidated with siblings into a Long-tier retro, the original ages into the archive, and finally gets purged after a 30-day compliance window.</p>
     <svg class="timeline-svg" viewBox="0 0 1180 320" xmlns="http://www.w3.org/2000/svg">
       <style>
-        .axis{stroke:var(--border-hi);stroke-width:1.2}
-        .grid{stroke:var(--line-soft);stroke-width:1;stroke-dasharray:2 4}
-        .lab{fill:var(--ink-mid);font-family:monospace;font-size:11px}
-        .lab.big{fill:var(--ink);font-size:13px;font-weight:700}
+        .axis{stroke:#3d3d3d;stroke-width:1.2}
+        .grid{stroke:#262626;stroke-width:1;stroke-dasharray:2 4}
+        .lab{fill:#999;font-family:monospace;font-size:11px}
+        .lab.big{fill:#fff;font-size:13px;font-weight:700}
         .ev{font-family:monospace;font-size:10px}
-        .ev.t1{fill:#b07d10}
+        .ev.t1{fill:#6ee7ff}
         .ev.t2{fill:#c8a2ff}
         .ev.t3{fill:#ffb86b}
         .ev.t4{fill:#ffd700}
         .ev.t5{fill:#a5d6a7}
         .ev.t6{fill:#ff6b9d}
         .pt{stroke-width:0}
-        .pt.t1{fill:#b07d10}
+        .pt.t1{fill:#6ee7ff}
         .pt.t2{fill:#c8a2ff}
         .pt.t3{fill:#ffb86b}
         .pt.t4{fill:#ffd700}
@@ -288,7 +289,7 @@ footer a{color:var(--text-muted)}
       <text class="lab big" x="600" y="290" text-anchor="middle">elapsed time →</text>
 
       <!-- Lifeline -->
-      <line class="lifeline" x1="100" y1="240" x2="950" y2="240" stroke="#b07d10"/>
+      <line class="lifeline" x1="100" y1="240" x2="950" y2="240" stroke="#6ee7ff"/>
       <line class="lifeline" x1="950" y1="240" x2="1000" y2="240" stroke="#ffb86b"/>
       <line class="lifeline" x1="1000" y1="240" x2="1100" y2="240" stroke="#ff6b9d" stroke-dasharray="6 6"/>
 
@@ -299,8 +300,8 @@ footer a{color:var(--text-muted)}
       <text class="ev t1" x="100" y="190" text-anchor="middle">expires_at=+7d</text>
 
       <circle class="pt t2" cx="280" cy="240" r="6"/>
-      <text class="ev t2" x="280" y="220" text-anchor="middle">access</text>
-      <text class="ev t2" x="280" y="205" text-anchor="middle">expires_at = now+1d</text>
+      <text class="ev t2" x="280" y="220" text-anchor="middle">recall</text>
+      <text class="ev t2" x="280" y="205" text-anchor="middle">expiry floor ↑ (#1596)</text>
 
       <circle class="pt t3" cx="460" cy="240" r="6"/>
       <text class="ev t3" x="460" y="220" text-anchor="middle">link added</text>
@@ -331,7 +332,7 @@ footer a{color:var(--text-muted)}
 
       <!-- Status legend -->
       <text class="lab big" x="60" y="40">Live</text>
-      <rect x="100" y="32" width="20" height="12" fill="#b07d10"/>
+      <rect x="100" y="32" width="20" height="12" fill="#6ee7ff"/>
       <text class="lab big" x="200" y="40">Archived</text>
       <rect x="270" y="32" width="20" height="12" fill="#ffb86b"/>
       <text class="lab big" x="370" y="40">Gone</text>
@@ -353,7 +354,7 @@ footer a{color:var(--text-muted)}
 
     <div class="stage s2">
       <div class="stage-head"><span class="stage-num">stage 2</span><span class="stage-name">Active — accessed, recalled, linked</span><span class="stage-when">days 0–N · while live</span></div>
-      <div class="stage-desc">Every <code>memory_get</code>, recall hit, and search hit bumps <code>access_count</code> and <code>last_accessed_at</code>. Mid-tier memories also get their <code>expires_at</code> <strong>raised to <code>MAX(current expires_at, now + mid_extend_secs)</code></strong> (default 1 day; Short uses <code>short_extend_secs</code>, default 1h) — an extension floor (#1596): an access can never move an expiry earlier than it already was. At 5 accesses (<code>PROMOTION_THRESHOLD</code>) a Mid-tier memory auto-promotes to Long. Memories that get used earn more time. Updates (<code>memory_update</code>) preserve <code>created_at</code> but bump <code>updated_at</code>. KG edges added via <code>memory_link</code> at any time.</div>
+      <div class="stage-desc">Recall is <strong>pure</strong> (#1869): a recall <em>records</em> the hit, and a periodic access-fold (default 60s) later folds those hits into <code>access_count</code> + <code>last_accessed_at</code> — never a synchronous per-request write. (<code>memory_get</code> is read-only and does not count.) The same fold raises a Mid-tier memory's <code>expires_at</code> to <strong>MAX(current expires_at, now + mid_extend_secs)</strong> (default 1 day; Short uses <code>short_extend_secs</code>, default 1h) — an extension floor (#1596): an access can never move an expiry earlier than it already was. Access never changes the tier or priority (v1.0.0 Boids item 1): a Mid-tier memory reaches Long only through <code>memory_promote</code>. Memories that get used earn more time. Updates (<code>memory_update</code>) preserve <code>created_at</code> but bump <code>updated_at</code>. KG edges added via <code>memory_link</code> at any time.</div>
       <div class="snip">{<span class="key">"event"</span>: <span class="val">"accessed"</span>,  <span class="key">"access_count"</span>: <span class="num">3</span>, <span class="key">"last_accessed_at"</span>: <span class="val">"day 3"</span>, <span class="key">"expires_at"</span>: <span class="val">"+1d"</span>}
 {<span class="key">"event"</span>: <span class="val">"link_added"</span>, <span class="key">"relation"</span>: <span class="val">"related_to"</span>, <span class="key">"target_id"</span>: <span class="val">"…"</span>}
 {<span class="key">"event"</span>: <span class="val">"updated"</span>,   <span class="key">"updated_at"</span>: <span class="val">"day 5"</span>, <span class="key">"changes"</span>: [<span class="val">"tags"</span>, <span class="val">"priority"</span>]}</div>
@@ -440,7 +441,7 @@ SELECT id, archived_at, reason, namespace, tier, original_metadata
 </section>
 
 <footer>
-  <p>ai-memory v0.9.0 · Apache 2.0 · lifecycle paths cross every module — primary entry points: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/storage/">src/storage/</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/governance/">src/governance/</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/curator/">src/curator/</a></p>
+  <p>ai-memory v1.0.0 · Apache 2.0 · lifecycle paths cross every module — primary entry points: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/storage/">src/storage/</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/governance/">src/governance/</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/curator/">src/curator/</a></p>
   <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="at-a-glance.html">Atlas</a> · <a href="memory-tiers.html">Tiers</a> · <a href="ttl-controls.html">TTLs</a> · <a href="archival.html">Archival</a> · <a href="schema.html">Schema</a></p>
 </footer>
 

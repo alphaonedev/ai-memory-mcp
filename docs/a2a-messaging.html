@@ -9,10 +9,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · A2A Messaging — agent-to-agent</title>
-<meta name="description" content="ai-memory v0.9.0 agent-to-agent messaging. memory_notify pushes to inbox, memory_subscribe webhooks fan out events, federation propagates messages across peers, HMAC-SHA256 signs every dispatch.">
+<meta name="description" content="ai-memory v1.0.0 agent-to-agent messaging. memory_notify pushes to inbox, memory_subscribe webhooks fan out events, federation propagates messages across peers, HMAC-SHA256 signs every dispatch.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/a2a-messaging.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#b07d10;--p2:#ffb86b;--p3:#c8a2ff;--good:#b07d10;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -21,12 +21,12 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 .container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
 p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
 .topnav .right{display:flex;gap:1.25rem;flex-wrap:wrap}@media(max-width:800px){.topnav .right{display:none}}
-.hero{padding:4rem 1.5rem 2.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.08),transparent 60%);border-bottom:1px solid var(--border)}
+.hero{padding:4rem 1.5rem 2.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(110,231,255,0.08),transparent 60%);border-bottom:1px solid var(--border)}
 .hero h1{font-size:clamp(2rem,4.5vw,3.25rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
 .hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:780px;margin:0 auto 1rem}
 .hero .pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.25rem}
@@ -91,7 +91,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -99,8 +98,8 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ A2A Messaging</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -123,10 +122,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html" class="current">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -137,6 +138,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -150,11 +153,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -164,11 +169,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -181,7 +181,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -198,16 +198,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -217,21 +221,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -256,6 +257,7 @@ footer a{color:var(--text-muted)}
 <section>
   <div class="container">
     <span class="eyebrow">Two patterns</span>
+    <p class="lede">The <a href="wake-hub.md">wake plane</a> pushes content-free hints after daemon notifications; the recipient reads the durable inbox row. Polling is the bounded safety net. Start with <a href="a2a-integration.html">Integrate any agent</a> for enrolment, receive patterns and a complete agent loop.</p>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">Inbox vs. webhook — when to use which.</h2>
     <div class="compare">
       <div class="compare-col">
@@ -295,17 +297,21 @@ footer a{color:var(--text-muted)}
 
     <div class="tool notify">
       <div class="tool-head"><span class="tool-name">memory_inbox</span><span class="tool-tag">since v0.6.0</span></div>
-      <div class="tool-desc">Recipient drains their inbox. Returns messages sent via <code>memory_notify</code> — <code>access_count == 0</code> is the unread marker. Filter with <code>unread_only</code> and cap with <code>limit</code> (default 50, max 500).</div>
+      <div class="tool-desc">Recipient reads their inbox: the messages sent via <code>memory_notify</code> that it has not yet handled. Handled = the recipient deleted the message (<code>memory_delete</code> archives an inbox message, #3730); reads never mark anything and there is no read marker. <code>unread_only</code> is accepted for compatibility and narrows nothing; cap with <code>limit</code> (default 50, max 500).</div>
       <div class="snip"><span class="cm">// MCP — memory_inbox</span>
 {
   <span class="key">"agent_id"</span>:        <span class="val">"alphaone/eng/platform/team-a/bob"</span>,    <span class="cm">// optional · defaults to caller</span>
-  <span class="key">"unread_only"</span>:     <span class="ok">true</span>,
-  <span class="key">"limit"</span>:           <span class="num">50</span>
+  <span class="key">"unread_only"</span>:     <span class="ok">true</span>,                           <span class="cm">// accepted + echoed for compatibility · narrows nothing (#3730)</span>
+  <span class="key">"limit"</span>:           <span class="num">50</span>                             <span class="cm">// default 50 · capped at 500</span>
 }
 
 <span class="ok">→ {"messages": [{"id": "…", "from": "…", "title": "OKR review — your input needed",
                   "payload": "…", "priority": 7, "tier": "short", "created_at": "…",
-                  "read": false, "access_count": 0}, …], "count": 3, "unread_only": true}</span></div>
+                  "access_count": 0}, …], "count": 3, "unread_only": true}</span>
+<span class="cm">// No `read` field is returned: nothing marks an inbox message read. `access_count`
+// counts TOUCHES (a namespaced recall landed by the fold), never handling — do not
+// key a redelivery loop on it. A message leaves the inbox when its recipient
+// deletes it; every message still listed is one nobody has declared handled.</span></div>
     </div>
   </div>
 </section>
@@ -373,11 +379,11 @@ X-AI-Memory-Signature: <span class="val">sha256=a1b2c3d4e5f6…</span>
       <style>
         .b{stroke-width:1.8;rx:10;ry:10}
         .b.s{fill:rgba(255,184,107,0.15);stroke:#ffb86b}
-        .b.f{fill:rgba(176,125,16,0.10);stroke:#b07d10}
+        .b.f{fill:rgba(110,231,255,0.10);stroke:#6ee7ff}
         .b.h{fill:rgba(200,162,255,0.15);stroke:#c8a2ff}
         .b.r{fill:rgba(165,214,167,0.15);stroke:#a5d6a7}
         .ll{stroke:#999;stroke-width:1.5;fill:none}
-        .h{fill:var(--ink);font-family:monospace;font-size:13px;font-weight:700}
+        .h{fill:#fff;font-family:monospace;font-size:13px;font-weight:700}
         .s{fill:#999;font-family:monospace;font-size:11px}
         .lab{fill:#c8a2ff;font-family:monospace;font-size:11px;font-weight:700}
       </style>
@@ -452,7 +458,7 @@ X-AI-Memory-Signature: <span class="val">sha256=a1b2c3d4e5f6…</span>
 </section>
 
 <footer>
-  <p>ai-memory v0.9.0 · Apache 2.0 · A2A flows in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a> (notify/inbox) + <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/subscriptions.rs">subscriptions.rs</a> (webhooks)</p>
+  <p>ai-memory v1.0.0 · Apache 2.0 · A2A flows in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a> (notify/inbox) + <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/subscriptions.rs">subscriptions.rs</a> (webhooks)</p>
   <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="at-a-glance.html">Atlas</a> · <a href="data-flow.html">Data flow</a> · <a href="encryption.html">Encryption</a></p>
 </footer>
 

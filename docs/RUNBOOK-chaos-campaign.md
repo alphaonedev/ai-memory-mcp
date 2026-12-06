@@ -29,7 +29,11 @@ without a statistically-rigorous model; it is a campaign summary.
 1. Three hosts (physical or VM), each with:
    - 4 vCPU, 8 GB RAM minimum
    - Docker 20+ with compose v2
-   - Outbound network to pull `pgvector/pgvector:pg16` and
+   - Outbound network to pull a PostgreSQL + pgvector container image. The
+     certified data tier is PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector
+     0.8.7; the stock `pgvector/pgvector:pg16` image this runbook was written
+     against is a tested alternate, not the certified tier (certification on
+     19 is in progress), and
      `ghcr.io/alphaonedev/ai-memory:v0.7.0-alpha`
    - Port 5433/tcp open inbound from the other two
    - Port 9077/tcp open inbound from the chaos-client host
@@ -47,8 +51,10 @@ On each peer host:
 # postgres fixture
 docker compose -f packaging/docker-compose.postgres.yml up -d
 
-# ai-memory daemon with federation
-export AI_MEMORY_DB=postgres://ai_memory:ai_memory_test@localhost:5433/ai_memory_test
+# ai-memory daemon with federation (credentials supplied via ~/.pgpass / PGPASSFILE)
+psql -h localhost -p 5433 -U ai_memory -d postgres \
+    -c 'CREATE DATABASE ai_memory_test_chaos'
+export AI_MEMORY_STORE_URL=postgres://ai_memory:ai_memory_test@localhost:5433/ai_memory_test_chaos
 ai-memory serve \
     --host 0.0.0.0 --port 9077 \
     --tls-cert /etc/ai-memory/cert.pem \
@@ -63,6 +69,11 @@ ai-memory serve \
 
 Each peer points `--quorum-peers` at the **other two**.
 `--quorum-writes 2` = majority quorum on N=3.
+
+`AI_MEMORY_STORE_URL` is the postgres connection string.
+`AI_MEMORY_DB` is the **SQLite file path** (`--db`); setting it to a
+`postgres://` URL creates a file with that name and silently runs the
+campaign on SQLite.
 
 ## Running the campaign
 
@@ -125,7 +136,7 @@ line per cycle plus a summary. Final convergence-bound:
 
 ## Publication
 
-On pass, the report lands as `docs/CHAOS-REPORT-v0.7.0.md` with:
+On pass, the chaos report is written up (it is not published in this repository) with:
 
 - Date, commit SHA, hardware specs.
 - Per-fault-class summary table.

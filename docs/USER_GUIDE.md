@@ -39,17 +39,17 @@ Below is an example for **Claude Code** (user scope: merge `mcpServers` into `~/
 
 > **Claude Code note:** MCP server configuration does **not** go in `settings.json` or `settings.local.json` -- those files do not support `mcpServers`.
 
-> **Tier flag:** The `--tier` flag must be passed in the args: `keyword`, `semantic` (default), `smart`, or `autonomous`. The `config.toml` tier setting is not used when launched by an AI client. Smart/autonomous tiers require an LLM backend — post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0) that is local [Ollama](https://ollama.com), LMStudio, vLLM, llama.cpp server, OR any OpenAI-compatible cloud vendor (xAI / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks), selected via `AI_MEMORY_LLM_BACKEND`.
+> **Tier flag:** The `--tier` flag must be passed in the args: `keyword`, `semantic` (default), `smart`, or `autonomous`. The `config.toml` tier setting is not used when launched by an AI client. Smart/autonomous tiers require an LLM backend — post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0) that is local [Ollama](https://ollama.com), LMStudio, vLLM, llama.cpp server, OR any OpenAI-compatible cloud vendor (xAI / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks), selected via `AI_MEMORY_LLM_BACKEND`.
 
 > **Other platforms** (Codex, Gemini, Cursor, Windsurf, Continue.dev, etc.): config paths vary by platform. The command and args are the same -- only the config file location differs. Refer to the [Installation Guide](INSTALL.html) for exact paths.
 
 > **Grok note:** Grok connects via remote MCP over HTTPS only (no stdio). Run `ai-memory serve` and expose it behind an HTTPS reverse proxy. `server_label` is required. See the [Installation Guide](INSTALL.html) for details.
 
-> **Llama note:** Llama Stack connects over HTTP rather than stdio MCP. Run `ai-memory serve` to start the HTTP daemon, then point your client at `http://localhost:9077`. See the [Installation Guide](INSTALL.html) for details.
+> **Llama note:** Llama Stack connects over HTTP rather than stdio MCP. Run `ai-memory serve` to start the HTTP daemon, then point your client at `https://localhost:9077`. See the [Installation Guide](INSTALL.html) for details.
 
 ### How It Works
 
-With MCP configured, your AI client gains 101 memory tools at `--profile full` (100 callable tools + the always-on `memory_capabilities` bootstrap) (highlights below; see [API_REFERENCE.md](API_REFERENCE.html) for the full reference):
+With MCP configured, your AI client gains 104 memory tools at `--profile full` (103 callable tools + the always-on `memory_capabilities` bootstrap) (highlights below; see [API_REFERENCE.md](API_REFERENCE.html) for the full reference):
 
 - **memory_store** -- Store new knowledge (auto-deduplicates by title+namespace, reports contradictions)
 - **memory_recall** -- Recall relevant memories for the current context (supports `until` date filter)
@@ -77,7 +77,9 @@ Your AI assistant uses these tools automatically during conversations. You can a
 
 ## MCP Tool Reference
 
-This section documents the MCP tools with their exact parameter schemas, example requests, and response formats. **The surface advertises 101 entries at `--profile full`** (100 callable "memory tools" + the always-on `memory_capabilities` bootstrap — both numbers are intentional; see issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862) for the disambiguation). Default `--profile core` exposes 7 (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities`. Canonical counts on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and asserted by `Profile::full().expected_tool_count()` in `src/profile.rs`. All tools are invoked via JSON-RPC 2.0 using method `tools/call` with the tool name in `params.name` and tool parameters in `params.arguments`.
+This section presents selected MCP tools, selected parameters, and example response formats. For complete declared input schemas, call `memory_capabilities` with `{"family":"core","include_schema":true,"verbose":true}`; select the relevant family for other tools. Declared schemas do not by themselves enumerate undocumented dynamic handler behavior. **The surface advertises 104 entries at `--profile full`** (103 callable "memory tools" + the always-on `memory_capabilities` bootstrap — both numbers are intentional; see issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862) for the disambiguation). Default `--profile core` exposes 7 (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities`. Canonical counts on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and asserted by `Profile::full().expected_tool_count()` in `src/profile.rs`. All tools are invoked via JSON-RPC 2.0 using method `tools/call` with the tool name in `params.name` and tool parameters in `params.arguments`.
+
+`tools/list` descriptions are a compacted gist (32-byte preferred cut, extend to 80 on a dangling last token). Verbose per-tool docs and full schemas live in `memory_capabilities { verbose: true }` — optionally with `family` and `include_schema` to drill one family. The compact `memory_capabilities` label on the wire is `Discover runtime capabilities; full per-tool docs: verbose=true`.
 
 All responses are wrapped in the MCP content envelope:
 
@@ -97,9 +99,9 @@ On error, the envelope includes `"isError": true` and the text contains the erro
 
 ### memory_store
 
-Store a new memory. Deduplicates by title+namespace -- if a memory with the same title and namespace already exists, it updates the existing memory instead of creating a duplicate.
+Store a new memory. A title-and-namespace collision follows `on_conflict`: `error` refuses the write, `merge` follows the existing-row merge path subject to write admission, and `version` chooses a suffixed title. If omitted, clients whose normalized name begins `ai:claude-code` or `ai:ai-memory-cli/v2` default to `error`; other clients default to `merge`.
 
-**Parameters:**
+**Parameters (selected — 9 of the 23 fields `StoreRequest` declares):**
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
@@ -111,7 +113,7 @@ Store a new memory. Deduplicates by title+namespace -- if a memory with the same
 | `priority` | integer (1-10) | No | `5` | Priority ranking |
 | `confidence` | number (0.0-1.0) | No | `1.0` | Certainty level |
 | `source` | string | No | `"nhi"` (v0.7.x vendor-neutral default, #1175) | Origin — one of `VALID_SOURCES`: `"user"`, `"nhi"`, `"claude"` (deprecated), `"hook"`, `"api"`, `"cli"`, `"import"`, `"consolidation"`, `"system"`, `"chaos"`, `"notify"` |
-| `kind` | string | No | `"observation"` | Memory kind. Omit for the `observation` default; a supplied value MUST be one of the canonical variants (`observation`, `reflection`, `persona`, `concept`, `entity`, `claim`, `relation`, `event`, `conversation`, `decision`) or the write is rejected (#1467). See `docs/memory-kind-vocab.md`. |
+| `kind` | string | No | `"observation"` | Memory kind. Omit for the `observation` default; a supplied value MUST be one of the 16 `MemoryKind` slugs (`observation`, `reflection`, `persona`, `concept`, `entity`, `claim`, `relation`, `event`, `conversation`, `decision`, `goal`, `plan`, `step`, `told`, `instruction`, `intervention`) or the write is rejected (#1467). See `docs/memory-kind-vocab.md`. |
 
 **Example request:**
 
@@ -166,7 +168,7 @@ Store a new memory. Deduplicates by title+namespace -- if a memory with the same
 
 Recall memories relevant to a context. Uses fuzzy OR matching, ranked by a composite score of relevance + priority + access frequency + confidence + tier boost + recency decay. At semantic tier and above, uses hybrid scoring (semantic + keyword blending).
 
-**Parameters:**
+**Parameters (selected — 7 of the 20 fields `RecallRequest` declares):**
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
@@ -235,7 +237,7 @@ a1b2c3d4-...|Project uses PostgreSQL 15|long|my-app|8|0.763|database
 
 Search memories by exact keyword match with AND semantics (all terms must match).
 
-**Parameters:**
+**Parameters (selected — 7 of the 9 fields `SearchRequest` declares):**
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
@@ -279,7 +281,7 @@ Search memories by exact keyword match with AND semantics (all terms must match)
 
 List memories, optionally filtered by namespace or tier.
 
-**Parameters:**
+**Parameters (selected — 4 of the 6 fields `ListRequest` declares):**
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
@@ -640,14 +642,20 @@ Get all links for a memory (both directions -- where the memory is source or tar
       "valid_from": "2026-05-18T12:00:00Z",
       "valid_until": null,
       "observed_by": "ai:claude-opus-4.7@host:pid-3812",
-      "signature": null,
-      "attest_level": "unsigned",
-      "signed_at": null
+      "attest_level": "unsigned"
     }
   ],
   "count": 1
 }
 ```
+
+> **#3171 correction.** Two keys shown here previously do not exist on the
+> response. `signed_at` is not a field of a link on any surface, and
+> `signature` is deliberately never emitted by `memory_get_links` — the
+> signature bytes are the verification surface owned by `memory_verify`.
+> `valid_from` / `valid_until` / `observed_by` are omitted entirely (not
+> rendered as `null`) when the column is NULL. `attest_level` is always
+> present: it fails closed to `"unsigned"` for a row whose column is NULL.
 
 Relations accepted by `memory_link` and surfaced by `memory_get_links` (nine at v0.8.0; six at v0.7.0; was four at v0.6.x): `related_to`, `supersedes`, `contradicts`, `derived_from`, `reflects_on` (recursive-learning Task 1/8), `derives_from` (WT-1-A atomisation), `decomposes_into`, `depends_on`, `advances`.
 
@@ -705,7 +713,7 @@ Consolidate multiple memories into one long-term summary. Deletes source memorie
 
 ### memory_capabilities
 
-Report the active feature tier, loaded models, and available capabilities of the memory system. Call once per session to discover what features are available.
+Report the active feature tier, loaded models, and available capabilities of the memory system. Call once per session to discover what features are available. Pass `verbose: true` for the full per-tool docs and schemas that `tools/list` omits from its compacted labels.
 
 **Parameters:** all optional — `accept` (envelope version negotiation:
 `"1"` / `"2"` / `"3"`), `family` (drill into one tool family),
@@ -967,7 +975,7 @@ Permanently delete archived memories. Optionally only those older than N days. T
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
-| `older_than_days` | integer | No | -- | Only purge entries archived more than N days ago. Omit to purge all |
+| `older_than_days` | integer | No | -- | Only purge entries archived more than N days ago (`1..=36500`; `0`, a negative or a malformed value is refused and deletes nothing). Omit to purge all |
 
 **Example request:**
 
@@ -1212,8 +1220,16 @@ accumulated path matching.
 }
 ```
 
-Ordering: `depth ASC, COALESCE(valid_from, link_created_at) ASC,
-link_created_at ASC`.
+Ordering, per backend, always applied before the row cap:
+
+- SQLite: `depth ASC, COALESCE(valid_from, link_created_at) ASC,
+  link_created_at ASC`, then the deterministic tie-break `target_id ASC,
+  relation ASC, path ASC` (byte order).
+- PostgreSQL (recursive CTE and AGE): the total key `depth ASC, target_id ASC,
+  relation ASC, path ASC` (byte order; `memory_links` has no link id, its
+  key is `(source_id, target_id, relation)`).
+
+`valid_until` is returned in the canonical `Z` form on every backend.
 
 ---
 
@@ -1305,7 +1321,7 @@ every tool so you know the surface exists.
 |---|---|---|
 | **Actions** (8) | `memory_action_create`, `memory_action_get`, `memory_action_transition`, `memory_action_list`, `memory_action_add_edge`, `memory_action_edges`, `memory_action_frontier`, `memory_action_next` | Typed action DAG + state machine. Create/get/list actions, transition state (CAS), wire typed dependency edges, then query the ready **frontier** (ranked unblocked actions) and pick the single **next** action. |
 | **Leases** (4) | `memory_lease_acquire`, `memory_lease_renew`, `memory_lease_release`, `memory_lease_get` | Single-holder TTL leases over the action substrate — acquire/renew/release a lease and read its current holder, for at-most-one-worker handoff. |
-| **Signals** (5) | `memory_signal_send`, `memory_signal_read`, `memory_signal_inbox`, `memory_signal_thread`, `memory_signal_ack` | Typed, Ed25519-signed inter-agent messages — send, read, list your inbox, walk a thread, and acknowledge. |
+| **Signals** (5) | `memory_signal_send`, `memory_signal_read`, `memory_signal_inbox`, `memory_signal_thread`, `memory_signal_ack` | Typed, Ed25519-signed inter-agent messages — send, read, list your inbox, walk a thread, and acknowledge. Only a signal's addressee may acknowledge it (#3364). |
 | **Checkpoints** (4) | `memory_checkpoint_create`, `memory_checkpoint_resolve`, `memory_checkpoint_query`, `memory_checkpoint_verify` | Conditional coordination gates with Ed25519-attested resolution — create a gate, resolve it, query state, and verify the attestation. |
 | **Routines** (5) | `memory_routine_create`, `memory_routine_freeze`, `memory_routine_run`, `memory_routine_status`, `memory_routine_list` | Replayable scheduled-coordination routines — create, freeze (pin a version), run, check status, and list. |
 
@@ -1419,7 +1435,7 @@ the signature against the agent's **bound public key** (registered via
 verbatim (±300 s freshness window). A forged signature is rejected with
 `403 ATTESTATION_FAILED`.
 
-As of v0.9.0 ([#1751](https://github.com/alphaonedev/ai-memory-mcp/issues/1751)), attestation is **required by default**: an unsigned
+As of v1.0.0 ([#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985), correcting [#1751](https://github.com/alphaonedev/ai-memory-mcp/issues/1751)), attestation is **required by default on the HTTP direct-write surface only** (`POST /api/v1/memories` + `/bulk`); MCP `memory_store` and CLI `store` are the operator-as-actor path and stay permissive, landing `claimed`. On the HTTP direct-write surface an unsigned
 write is **rejected** (`403 ATTESTATION_FAILED`) rather than landing claimed.
 Operators who need the pre-v0.9 permissive posture (unsigned → claimed) must
 set the explicit opt-out `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` (or
@@ -1442,7 +1458,7 @@ pass `--agent-id` or `AI_MEMORY_AGENT_ID` to scrub that exposure. Tracking issue
 
 ## Zero Token Cost
 
-Unlike built-in memory systems (Claude Code auto-memory, ChatGPT memory) that load your entire memory into every conversation, ai-memory uses **zero context tokens until recalled**. Only relevant memories come back, ranked by a 6-factor scoring algorithm. For Claude Code users: disable auto-memory (`"autoMemoryEnabled": false` in settings.json) to stop paying for 200+ lines of idle context.
+Unlike built-in memory systems (Claude Code auto-memory, ChatGPT memory) that load your entire memory into every conversation, ai-memory puts **no memory content into the context until recalled** (the MCP tool schemas themselves cost a fixed per-request budget; `ai-memory doctor --tokens` prints it). Only relevant memories come back, ranked by a 6-factor scoring algorithm. For Claude Code users: disable auto-memory (`"autoMemoryEnabled": false` in settings.json) to stop paying for 200+ lines of idle context.
 
 ## TOON Format (Token-Oriented Object Notation)
 
@@ -1540,10 +1556,11 @@ This performs a fuzzy OR search across all your memories and returns the most re
 5. **Tier boost** -- long-term gets +3.0, mid gets +1.0, short gets +0.0
 6. **Recency decay** -- `1/(1 + days_old * 0.1)` so recent memories rank higher
 
-Recall also automatically:
+Recall also records the access; the periodic fold job then:
 - Bumps the access count
 - Extends the TTL (1 hour for short, 1 day for mid)
-- Auto-promotes mid-tier memories to long-term after 5 accesses
+
+Recall never changes a memory's tier or priority. Use `memory_promote` to make a memory long-term.
 
 ### Search for Exact Matches
 
@@ -1609,7 +1626,7 @@ Update an existing memory by ID. Only the fields you provide are changed.
 
 ### recall
 
-Recall memories relevant to a context. Fuzzy OR search with ranked results; auto-touches recalled memories.
+Recall memories relevant to a context. Fuzzy OR search with ranked results. Recall is a PURE read (#1953): it writes zero rows to `memories`; the access ladders (access-count, TTL extension, promotion) are folded from the append-only `recall_observations` ledger out of band by the periodic fold job.
 
 | Flag | Short | Type | Default | Description |
 |------|-------|------|---------|-------------|
@@ -1912,11 +1929,24 @@ Show archive statistics (count, size, oldest/newest).
 
 ### Automatic Behaviors
 
-- **TTL extension**: Every time a memory is recalled, its expiry extends (1 hour for short, 1 day for mid)
-- **Auto-promotion**: A mid-tier memory recalled 5+ times automatically becomes long-term (expiry cleared)
-- **Priority reinforcement**: Every 10 accesses, a memory's priority increases by 1 (max 10)
+Recall itself is a **pure read** — it writes zero rows to `memories` and records each access in the append-only `recall_observations` ledger instead (#1953). The behaviors below are applied out of band by the periodic **fold job** (`db::fold_recall_accesses`) from that ledger, not inline on the recall path:
+
+- **TTL extension**: A recalled memory's expiry is floor-extended (1 hour for short, 1 day for mid; an access never moves an expiry earlier)
+- **No access-driven promotion**: recall never changes a memory's tier or priority (v1.0.0 Boids item 1). Promote with `memory_promote`; change priority with `memory_update`
 - **Garbage collection**: Expired memories are cleaned up every 30 minutes (optionally archived instead of deleted when `archive_on_gc = true` in `config.toml`)
 - **Deduplication**: Storing a memory with the same title+namespace updates the existing one (tier never downgrades, priority takes the higher value)
+
+### Read-path side effects
+
+"Pure read" (#1953, P01) means recall writes zero rows to `memories` and to every other table except the sanctioned ledger and the opportunistic sweep below. The declared read-path side-effect set is exactly these three members, and nothing else except the CLI backfill named below (#7779):
+
+1. **`gc_if_needed` probe.** The MCP recall handler (`handle_recall_dto`, `src/mcp/tools/recall.rs`) and the CLI `ai-memory recall` (`src/cli/recall.rs`) each call `db::gc_if_needed` once per recall (`src/storage/mod.rs`, #2308). It runs one indexed `EXISTS` probe for expired rows and reaps only when that probe finds any; the probe error is swallowed inside the function (`unwrap_or(false)`), and both callers discard the returned `Result` on purpose, with a comment citing rust-1.98 ERRORS-19. Reaping goes through `gc`, which folds pending recall accesses first, so a row whose folded expiry lies in the future survives (fold-before-gc).
+2. **`recall_observations` append.** `record_recall_observations` (`src/mcp/tools/recall.rs`) appends one row per returned memory to the append-only `recall_observations` ledger. This is the sanctioned P01 exception: it is neither silent nor memory state, and the purity kill-test `tests/recall_purity_p01.rs` excludes exactly this table from its full-database dump-compare. The HTTP (`src/handlers/recall.rs`), CLI (`src/cli/recall.rs`), shell (`src/cli/shell.rs`) and SAL SQLite (`src/store/sqlite.rs`) recall paths append the same rows through `observations::record_recall_with_identity`, the function `record_recall_observations` wraps. On Postgres, `recall_hybrid` and the HTTP daemon append them through `MemoryStore::record_recall_observation` / `recall_observation_insert` (`src/store/postgres.rs`).
+3. **Background fold of recall accesses.** `fold_recall_accesses` (`src/storage/mod.rs`, its SAL twin `MemoryStore::fold_recall_accesses` with the SQLite and Postgres implementations) applies the access ladders (access count, TTL floor-extension) from unfolded ledger rows, out of band. Its callers are the periodic fold job (`src/background/access_fold.rs`), the daemon gc and maintenance ticks (`src/daemon_runtime.rs`), the admin gc handler (`src/handlers/admin.rs`), the MCP archive tool (`src/mcp/tools/archive.rs`), the `ai-memory gc` CLI (`src/cli/gc.rs`) and the pre-gc fold inside `gc`. Recall itself never calls it inline.
+
+One read-path write is outside this set today: `ai-memory recall` with an embedder configured backfills missing embedding vectors into `memories` (`run_embedding_backfill_with_batch_size`, `src/cli/recall.rs`) before it reads; it is a P01 purity defect tracked in #7779, and the keyword tier, MCP, HTTP and shell recall do not do it.
+
+This is the set the Mission-Critical Certification Standard's `EXPECTED_REFUSAL` delta excludes: a read-path write outside these three members is a purity defect, and `tests/recall_purity_p01.rs` fails on it (its assertion message cites this section). `scripts/check-docs-vs-ssot.sh` (rule `READ_PATH_SIDE_EFFECTS`) fails if that citation stops resolving to this heading or if this section stops naming all three members.
 
 ## Namespaces
 
@@ -2119,6 +2149,14 @@ Restore (preserves links):
 ```bash
 ai-memory import < memories-backup.json
 ```
+
+Re-importing a backup is idempotent and safe to run onto an existing
+corpus: rows already present (same `id`) are kept unchanged and reported
+as `idempotent_skipped`, missing rows are added, and nothing is
+duplicated or clobbered — the default `--on-conflict version` never
+overwrites a live row. A per-row warning is emitted where a backup row's
+content diverges from the live row it would replace; to overwrite diverged
+rows with the backup copy, add `--on-conflict merge`.
 
 ## Priority Guide
 
@@ -2351,6 +2389,14 @@ ai-memory man | man -l -
 ai-memory man | sudo tee /usr/local/share/man/man1/ai-memory.1 > /dev/null
 ```
 
+## Webhook delivery and proxies
+
+Webhook delivery connects directly over HTTPS and pins the addresses checked by
+the SSRF guard. It ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their
+lowercase equivalents, so a proxy cannot perform a second, unchecked DNS lookup.
+Webhook receivers must be directly reachable; redirects are refused. For a
+receiver using a private certificate authority, configure `[subscriptions] ca_cert`.
+
 ## Troubleshooting
 
 Common issues, their causes, and how to fix them.
@@ -2386,7 +2432,7 @@ Common issues, their causes, and how to fix them.
 
 **Solution:**
 1. Ensure you have internet access and can reach `huggingface.co`.
-2. If behind a corporate proxy, set `HTTPS_PROXY` before starting ai-memory.
+2. If behind a corporate proxy, set `HTTPS_PROXY` before starting ai-memory for the Hugging Face download. Webhook delivery ignores environment proxies.
 3. Wait -- the first download can take a few minutes on slow connections. Subsequent runs use the cached model.
 4. If the download is corrupted, delete the cached model directory (`~/.cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/`) and retry.
 
@@ -2489,7 +2535,7 @@ A: Content is limited to 65,536 bytes (64 KB).
 A: A factor of `1/(1 + days_old * 0.1)` applied during recall ranking. A memory updated today gets a boost of 1.0, a memory from 10 days ago gets 0.5, and a memory from 100 days ago gets 0.09. This ensures recent memories are preferred when relevance is similar.
 
 **Q: Can I use this with AI tools other than Claude Code?**
-A: Absolutely. `ai-memory` is AI-agnostic. The MCP server speaks standard JSON-RPC over stdio and works with any MCP-compatible client -- Claude AI, OpenAI ChatGPT, xAI Grok, META Llama, and others. The HTTP API at `http://127.0.0.1:9077/api/v1/` is completely platform-independent -- any tool, framework, or script that can make HTTP requests can store and recall memories.
+A: Absolutely. `ai-memory` is AI-agnostic. The MCP server speaks standard JSON-RPC over stdio and works with any MCP-compatible client -- Claude AI, OpenAI ChatGPT, xAI Grok, META Llama, and others. The HTTP API at `https://127.0.0.1:9077/api/v1/` is completely platform-independent -- any tool, framework, or script that can make HTTP requests can store and recall memories.
 
 **Q: Are there limits on bulk operations?**
 A: Yes. Bulk create (`POST /memories/bulk`) and import (`POST /import`) are limited to 1,000 items per request to prevent abuse and memory exhaustion.

@@ -14,7 +14,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory — Compliance & Procurement</title>
-<meta name="description" content="ai-memory v0.7.0 procurement-grade compliance evidence: NSA CSI MCP security mapping (10/10 concerns + 7/7 recommendations structurally addressed), honest-limitations companion document, Memory Portability Spec v1, ship-gate certification, A2A gate evidence, MCP Registry presence.">
+<meta name="description" content="ai-memory v1.0.0 procurement-grade compliance evidence: NSA CSI MCP security mapping (9 of 10 concerns structurally addressed as shipped; concern (a) access control addressed under the enforce identity-binding posture; 7/7 recommendations), honest-limitations companion document, Memory Portability Spec v1, ship-gate certification, A2A gate evidence, MCP Registry presence.">
 <meta name="theme-color" content="#0d1117">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/compliance/">
 <style>
@@ -22,8 +22,8 @@
   --bg:#000; --bg-raised:#0a0a0a; --bg-card:#111; --bg-elev:#161616; --bg-code:#1a1a1a;
   --border:#262626; --border-hl:#3d3d3d;
   --text:#fff; --text-muted:#999; --text-dim:#666; --accent:#fff;
-  --good:#b07d10; --warn:#ffb86b; --bad:#ff6b9d;
-  --pillar-1:#b07d10; --pillar-2:#ffb86b; --pillar-3:#c8a2ff;
+  --good:#6ee7ff; --warn:#ffb86b; --bad:#ff6b9d;
+  --pillar-1:#6ee7ff; --pillar-2:#ffb86b; --pillar-3:#c8a2ff;
   --font-mono:'SF Mono','Cascadia Code','Fira Code','JetBrains Mono',Consolas,monospace;
   --font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
   --max-w:1200px;
@@ -39,14 +39,14 @@ h1{font-weight:800;letter-spacing:-0.03em;font-size:2.6rem;line-height:1.1;margi
 h2{font-weight:700;letter-spacing:-0.02em;font-size:1.9rem;line-height:1.2;margin-bottom:.75rem}
 h3{font-weight:700;letter-spacing:-0.01em;font-size:1.2rem;margin-bottom:.5rem}
 p{color:var(--text-muted);margin-bottom:.85rem}
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.9);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;align-items:center;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}
 .topnav a:hover,.topnav a.active{color:var(--text);text-decoration:none}
 .topnav .home-link{color:var(--text);font-weight:600}
 .topnav .right{display:flex;gap:1.25rem;align-items:center}
 .hero{padding:4.5rem 0 3rem;border-bottom:1px solid var(--border)}
-.eyebrow{display:inline-block;padding:.3rem .8rem;border-radius:999px;background:rgba(176,125,16,0.1);color:var(--good);font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:1rem;border:1px solid rgba(176,125,16,0.25)}
+.eyebrow{display:inline-block;padding:.3rem .8rem;border-radius:999px;background:rgba(110,231,255,0.1);color:var(--good);font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:1rem;border:1px solid rgba(110,231,255,0.25)}
 .hero .tagline{font-size:1.1rem;color:var(--text-muted);max-width:68ch}
 section{padding:3rem 0;border-bottom:1px solid var(--border)}
 section:last-child{border-bottom:none}
@@ -59,12 +59,11 @@ section:last-child{border-bottom:none}
 .card h3{color:var(--text);margin-bottom:.5rem}
 .card-body{color:var(--text-muted);font-size:.95rem;flex:1}
 .card-arrow{margin-top:1rem;font-family:var(--font-mono);font-size:.78rem;color:var(--good)}
-.card.featured{border:2px solid rgba(176,125,16,0.4);background:linear-gradient(135deg,rgba(176,125,16,0.06),rgba(200,162,255,0.03))}
+.card.featured{border:2px solid rgba(110,231,255,0.4);background:linear-gradient(135deg,rgba(110,231,255,0.06),rgba(200,162,255,0.03))}
 .card.featured .card-eyebrow{color:var(--good)}
 footer{padding:3rem 0 4rem;border-top:1px solid var(--border);background:var(--bg-raised);color:var(--text-dim);font-size:.85rem}
 footer a{color:var(--text-muted)}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -89,9 +88,26 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">▸ Procurement-grade evidence · Public-facing</span>
     <h1>Compliance &amp; Procurement</h1>
-    <p class="tagline">ai-memory v0.7.0 ships procurement-grade compliance evidence as a paired document set: the NSA CSI MCP security mapping (every concern + recommendation structurally addressed) and the honest-limitations companion (every substrate boundary plainly stated). Plus the Memory Portability Spec v1, ship-gate certification, the A2A-gate evidence, and the MCP Registry presence. Every artefact codegraph-anchored to <code>release/v0.7.0</code> HEAD.</p>
+    <p class="tagline">ai-memory ships procurement-grade compliance evidence as a paired document set: the NSA CSI MCP security mapping and the honest-limitations companion (every substrate boundary plainly stated). Plus the Memory Portability Spec v1, ship-gate certification, the A2A-gate evidence, and the MCP Registry presence. <strong>The pair is re-stamped to v1.0.0 (schema v109);</strong> nine of the ten NSA concerns are structurally addressed as shipped, and concern (a) access control is addressed under the <code>enforce</code> identity-binding posture with per-agent keys enrolled — the shipped default is finding H1 of the v1.0.0 assessment below. The pair now cites <strong>symbols, not <code>file:line</code> anchors</strong>.</p>
   </div>
 </header>
+
+<section>
+  <div class="container">
+    <span class="section-eyebrow">▸ v1.0.0 release assurance</span>
+    <h2>Current-release assurance documents.</h2>
+    <p class="lede">For v1.0.0 release assurance and reproduction, these SHA-bound links point at the Enterprise-Federation Certification, declaration, procurement appendix, certification standard, security assessment and reproduction instructions in the release repository (commit <code>626f52a482eb</code>). Historical v0.7.0 evidence follows separately below. Each document retains its own scope and certification exclusions; none of these links upgrades a vendor self-certification to an external certification.</p>
+    <ul>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md"><code>docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md</code></a> — Enterprise-Federation Certification (canonical trust boundary)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/v1.0.0-DECLARATION.md"><code>docs/compliance/v1.0.0-DECLARATION.md</code></a> — §0.2 Declaration (SLO / RPO / RTO / growth budget)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/PROCUREMENT-APPENDIX-v1.0.0.md"><code>docs/compliance/PROCUREMENT-APPENDIX-v1.0.0.md</code></a> — Procurement appendix (§8 of the standard) — labelled VENDOR SELF-CERTIFIED; none of its areas is certified today</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md"><code>docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md</code></a> — Mission-Critical Certification Standard (v1)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/v1.0.0-security-assessment.html"><code>docs/compliance/v1.0.0-security-assessment.html</code></a> — v1.0.0 Adversarial Security Assessment (page source)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/enterprise-federation-repro.html"><code>docs/compliance/enterprise-federation-repro.html</code></a> — Enterprise-Federation reproduction instructions (page source)</li>
+    </ul>
+    <p>The rules the cert-expiry gate applies to the certification's amendment ledger (#6124) are in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/c12faaf08909ce250a78040ea10f91f8b9cae56f/docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md"><code>docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md</code></a> (pinned to commit <code>c12faaf08909</code>, the rules as of that commit; the #9303 paragraph and the #9305 re-issue section are in the file on the branch that carries them, not in this revision).</p>
+  </div>
+</section>
 
 <section>
   <div class="container">
@@ -104,7 +120,7 @@ footer a{color:var(--text-muted)}
         <div class="card featured">
           <div class="card-eyebrow">▸ Featured · NSA CSI MCP Security</div>
           <h3>NSA CSI MCP Security Compliance</h3>
-          <p class="card-body"><strong>10 of 10 NSA security concerns structurally addressed at the substrate layer. 7 of 7 NSA recommendations implemented.</strong> Closure of concern (j) tool invocation path confusion landed via #1154 (daemon serverInfo Ed25519 signing at MCP initialize) — 47 dedicated tests pin the contract. Every claim traces to a codegraph-verified <code>capability_id</code> in the inventory. Public-facing procurement-grade page with per-concern anchors, file references, and verification commands for independent review.</p>
+          <p class="card-body"><strong>9 of 10 NSA security concerns structurally addressed as shipped; concern (a) access control structurally addressed under the <code>enforce</code> identity-binding posture with per-agent keys enrolled. 7 of 7 NSA recommendations implemented.</strong> The shipped default for concern (a) — <code>AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=advisory</code> with zero keys enrolled — is finding H1 of the v1.0.0 adversarial assessment; the mapping's §3.1 states which posture the claim describes and how to close it. Concern (j) closed via #1154 (daemon serverInfo Ed25519 signing at MCP initialize), 47 dedicated tests. The mapping cites <strong>symbols, not <code>file:line</code> anchors</strong>.</p>
           <div class="card-arrow">nsa-csi-mcp.html →</div>
         </div>
       </a>
@@ -116,12 +132,28 @@ footer a{color:var(--text-muted)}
           <div class="card-arrow">nsa-control-test-matrix.html →</div>
         </div>
       </a>
+      <a href="v1.0.0-security-assessment.html" style="text-decoration:none">
+        <div class="card">
+          <div class="card-eyebrow">▸ Verification evidence · v1.0.0</div>
+          <h3>v1.0.0 Adversarial Security Assessment</h3>
+          <p class="card-body">A five-agent adversarial security review (OWASP-aligned) of the HTTP/MCP surface — auth &amp; access control, injection, SSRF, transport/deployment exposure, federation-crypto/DoS — plus a full re-verification of NSA CSI MCP compliance: <strong>580 control tests green, 0 failed</strong>. 13 findings with file:line evidence + remediation. Tracking issue #2032.</p>
+          <div class="card-arrow">v1.0.0-security-assessment.html →</div>
+        </div>
+      </a>
       <a href="honest-limitations.html" style="text-decoration:none">
         <div class="card">
           <div class="card-eyebrow">▸ Procurement-grade companion</div>
           <h3>Honest Limitations</h3>
           <p class="card-body">What ai-memory does NOT defend against. Operating-system boundary, hardware attestation (AgenticMem commercial-layer concern), LLM hallucination above the substrate, operator policy authoring, prompt injection at LLM input. Modeled on Microsoft AGT <code>LIMITATIONS.md</code> discipline — substrate honesty as procurement asset.</p>
           <div class="card-arrow">honest-limitations.md →</div>
+        </div>
+      </a>
+      <a href="enterprise-federation-repro.html" style="text-decoration:none">
+        <div class="card">
+          <div class="card-eyebrow">▸ Reproduce the audit</div>
+          <h3>Enterprise-Federation Reproduction + 3&times;7 scheme</h3>
+          <p class="card-body">The single, sourceable procedure for standing up the EXACT audit environment — Docker PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 over TLS 1.3 (hostssl-only, cleartext refused) + mTLS to the store, <code>ai-memory</code> served on the client&harr;daemon mTLS API under the certified posture — and re-running the 3&times;7 audit scheme (7 feature domains &times; 3 adversarial lenses, with mTLS-curl + pg-SQL + codegraph probe recipes and a verdict rubric). Committed kit: <code>deploy/enterprise-federation-repro/</code>.</p>
+          <div class="card-arrow">enterprise-federation-repro.html →</div>
         </div>
       </a>
     </div>
@@ -132,42 +164,55 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="section-eyebrow">▸ Source-of-truth artefacts</span>
     <h2>Codegraph-verified inventory.</h2>
-    <p class="lede">Every claim in the mapping document traces to a <code>capability_id</code> in this inventory. The inventory in turn traces every <code>capability_id</code> to a file path + line number + (where applicable) GitHub issue or PR reference. Reproducible from a fresh checkout at commit <code>4add7a852</code>.</p>
+    <p class="lede">The mapping document's claims each carry a <code>capability_id</code> in the v1.0.0 inventory, which traces it to a file path + line number + (where applicable) GitHub issue or PR reference, reproducible from a fresh checkout at commit <code>580d8427</code>. The mapping document itself publishes <strong>symbols</strong>, not <code>file:line</code> anchors — a stale anchor that lands on unrelated code costs a reviewer more than it buys. The inventory JSON is the pin-verified coordinate surface.</p>
 
     <div class="grid-2">
+      <a href="_inventory/v1.0.0-capabilities.json" style="text-decoration:none">
+        <div class="card">
+          <div class="card-eyebrow">▸ Machine-readable · current</div>
+          <h3>v1.0.0-capabilities.json</h3>
+          <p class="card-body">46 substrate primitives catalogued (27 re-anchored from the v0.7.0 Task I set + 19 v0.8–v1.0 defensive layers), each with codegraph anchor, file path + line numbers at <code>580d8427</code>, issue/PR references, and grep verification commands. The JSON inventory is the source of truth Task E's mapping document consumes.</p>
+          <div class="card-arrow">_inventory/v1.0.0-capabilities.json →</div>
+        </div>
+      </a>
+      <a href="_inventory/v1.0.0-summary.html" style="text-decoration:none">
+        <div class="card">
+          <div class="card-eyebrow">▸ Human-readable · current</div>
+          <h3>v1.0.0-summary.md</h3>
+          <p class="card-body">Capability rollup, surface-count deltas vs v0.7.0, honesty corrections (LongMemEval headline, HookEvent 25→22, concern (a) H1 qualification), 19 newly-documented defensive layers, full reproducibility methodology (extends v0.7.0-summary.md §5).</p>
+          <div class="card-arrow">_inventory/v1.0.0-summary.md →</div>
+        </div>
+      </a>
+    </div>
+
+    <div class="grid-2" style="margin-top:1rem">
       <a href="_inventory/v0.7.0-capabilities.json" style="text-decoration:none">
         <div class="card">
-          <div class="card-eyebrow">▸ Machine-readable</div>
+          <div class="card-eyebrow">▸ Historical artefact</div>
           <h3>v0.7.0-capabilities.json</h3>
-          <p class="card-body">27 substrate primitives catalogued, each with codegraph anchor, file path + line numbers, issue/PR references, and grep verification commands. The JSON inventory is the source of truth Task E's mapping document consumes.</p>
+          <p class="card-body">The original 27-primitive Task I inventory, codegraph-verified at <code>4add7a85</code> on <code>release/v0.7.0</code>. Retained unchanged so a reviewer can diff the re-derivation. Not the current source of truth.</p>
           <div class="card-arrow">_inventory/v0.7.0-capabilities.json →</div>
         </div>
       </a>
       <a href="_inventory/v0.7.0-summary.html" style="text-decoration:none">
         <div class="card">
-          <div class="card-eyebrow">▸ Human-readable</div>
+          <div class="card-eyebrow">▸ Historical method</div>
           <h3>v0.7.0-summary.md</h3>
-          <p class="card-body">Capability rollup, newly-documented defensive layers (RequestValidator, DoS multi-layer, substrate-native verify-* family, MCP client attestation, sqlcipher), originating-brief corrections applied, v0.7.x gap-fix candidates, full reproducibility methodology.</p>
+          <p class="card-body">The #1153 Task I derivation method this refresh extends. Read §5 Reproducibility for the original codegraph + grep recipe.</p>
           <div class="card-arrow">_inventory/v0.7.0-summary.md →</div>
         </div>
       </a>
     </div>
 
     <div style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--good);border-radius:8px;padding:1.25rem 1.5rem;margin-top:1.25rem;font-size:.9rem;color:var(--text-muted)">
-      <strong style="color:var(--text)">Inventory currency note (#1938 Gate-0 W3, 2026-07-11).</strong>
-      This inventory (<code>_inventory/v0.7.0-capabilities.json</code>,
-      <code>_inventory/v0.7.0-summary.md</code>) is still the latest published
-      NSA CSI capability mapping — it has not been re-derived against the
-      v0.8.0, v0.8.1, or v0.9.0 source tree. No structural regression against
-      any of the 27 catalogued primitives is known or claimed for those
-      releases; the mapping is simply not yet re-verified against the current
-      tree, and this page should not be read as asserting v0.8.x/v0.9.0
-      coverage beyond what a v0.7.0-tree audit can honestly claim. A v1.0.0
-      refresh of this inventory (a new <code>_inventory/v1.0.0-capabilities.json</code>
-      + companion summary, re-anchored to the v1.0.0 HEAD) rides the v1.0.0
-      Gate-3 full-spectrum docs drive — tracked under
-      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1938">#1938</a>
-      and the v1.0.0 program epic.
+      <strong style="color:var(--text)">Inventory currency note (#1938, 2026-08-13).</strong>
+      The current NSA CSI capability mapping is
+      <code>_inventory/v1.0.0-capabilities.json</code> +
+      <code>_inventory/v1.0.0-summary.md</code>, re-derived against
+      <code>release/v1.0.0</code> @ <code>580d8427</code> by extending the
+      #1153 Task I method. The v0.7.0 pair remains in-tree as a historical
+      artefact (coordinates at <code>4add7a85</code>) and is no longer the
+      source of truth.
     </div>
   </div>
 </section>
@@ -183,7 +228,7 @@ footer a{color:var(--text-muted)}
         <div class="card">
           <div class="card-eyebrow">▸ Spec</div>
           <h3>Memory Portability Spec v1</h3>
-          <p class="card-body">Export envelope contract: any ai-memory deployment may produce and any ai-memory deployment may ingest without data loss. Source-of-truth for the schema is the SQLite + Postgres ladder (v33 → v78).</p>
+          <p class="card-body">Export envelope contract: any ai-memory deployment may produce and any ai-memory deployment may ingest without data loss. Source-of-truth for the schema is the SQLite + Postgres ladder (v33 → v109).</p>
           <div class="card-arrow">spec/v1.md →</div>
         </div>
       </a>
@@ -225,7 +270,7 @@ footer a{color:var(--text-muted)}
       <div class="card">
         <div class="card-eyebrow">▸ #1154 · Shipped</div>
         <h3>Daemon serverInfo Ed25519 signing at MCP initialize</h3>
-        <p class="card-body">Closes the partial-coverage edge on NSA concern (j) Tool invocation path confusion. Substrate already has <code>load_daemon_signing_key</code> at <code>src/governance/audit.rs:558</code>; #1154 threads it into the MCP initialize response so clients can TOFU-pin daemon identity on first connect.</p>
+        <p class="card-body">Closes the partial-coverage edge on NSA concern (j) Tool invocation path confusion. Substrate already has <code>governance::audit::load_daemon_signing_key</code>; #1154 threads it into the MCP initialize response so clients can TOFU-pin daemon identity on first connect.</p>
       </div>
       <div class="card">
         <div class="card-eyebrow">▸ #1155 · Shipped</div>
@@ -243,8 +288,8 @@ footer a{color:var(--text-muted)}
 
 <footer>
   <div class="container">
-    <p style="margin-bottom:.5rem"><strong>ai-memory v0.7.0</strong> · Compliance &amp; Procurement landing page · public-facing · maintained by AlphaOne LLC under Apache 2.0.</p>
-    <p>Verification commit: <code>4add7a8528d4c16d696b391ec6e2890269669a84</code> on <code>release/v0.7.0</code> · Audit issue: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1153">#1153</a>.</p>
+    <p style="margin-bottom:.5rem"><strong>ai-memory v1.0.0</strong> · Compliance &amp; Procurement landing page · public-facing · maintained by AlphaOne LLC under Apache 2.0.</p>
+    <p>Procurement pair (<code>nsa-csi-mcp-security-mapping.md</code> + <code>honest-limitations.md</code>) re-verified against <code>release/v1.0.0</code> HEAD on 2026-08-01 · capability inventory re-derived at <code>580d8427bb4da887f7a25731792c55c4e49d56d6</code> on 2026-08-13 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1938">#1938</a>) · original Task I audit: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1153">#1153</a>.</p>
   </div>
 </footer>
 

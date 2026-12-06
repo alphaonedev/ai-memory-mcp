@@ -26,10 +26,10 @@ Topology index:
 Enterprise embedding-architecture companions (#1598 — which embedder
 shape a federated fleet runs; orthogonal to the topologies above):
 
-- [Enterprise Reference Architecture: CPU + Memory Federated Nodes](reference-architecture/enterprise-cpu-memory.md)
-  — API embeddings (OpenRouter `google/gemini-embedding-2` cloud shape
+- [Enterprise Reference Architecture: CPU + Memory Federated Nodes](reference-architecture/enterprise-cpu-memory.html)
+  — API embeddings (OpenRouter `google/gemini-embedding-001` cloud shape
   or self-hosted TEI/vLLM airgapped shape); no Ollama anywhere.
-- [Enterprise Reference Architecture: CPU + Memory + GPU Federated Nodes](reference-architecture/enterprise-cpu-memory-gpu.md)
+- [Enterprise Reference Architecture: CPU + Memory + GPU Federated Nodes](reference-architecture/enterprise-cpu-memory-gpu.html)
   — local Ollama embeddings on GPU-equipped nodes (operator GPU
   policy), with the when-to-choose-which comparison table.
 
@@ -119,7 +119,7 @@ default — every `ai-memory install claude-code` lands you here.
 
 Several AI agents share the same physical machine and the same
 sqlite database. Each agent is namespaced by its `agent_id` (see
-`CLAUDE.md` §Agent Identity for the resolution ladder). MCP agents
+`docs/reference/ARCHITECTURE_REFERENCE.md` §Agent Identity for the resolution ladder). MCP agents
 spawn their own `ai-memory mcp` child; HTTP agents talk to a single
 `ai-memory serve` daemon. The HTTP daemon serializes writes through
 the `Arc<Mutex<Connection>>` (`src/handlers/transport.rs:22`); the
@@ -172,8 +172,10 @@ Three (or more) ai-memory servers in a rack, full-mesh federated
 via the `federation/` module's quorum protocol. Each peer holds an
 independent copy of the substrate; a write commits locally first,
 then fans out to peers — the success response is gated on W−1 peer
-acks within the quorum deadline (W defaults to majority, counting
-the local commit). The Ed25519 `X-Memory-Sig` header
+acks within the quorum deadline (W includes the local commit). Bare
+`ai-memory serve` defaults to `--quorum-writes 0`; a quorum-enabled
+deployment must explicitly select W and peers. The DigitalOcean hive
+recipe defaults W to 2, while a majority quorum is a topology choice. The Ed25519 `X-Memory-Sig` header
 (`AI_MEMORY_FED_REQUIRE_SIG=1`) + per-message nonce
 (`AI_MEMORY_FED_REQUIRE_NONCE=1`) gate replay and forgery.
 

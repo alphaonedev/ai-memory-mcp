@@ -8,22 +8,35 @@
 [![CI](https://github.com/alphaonedev/ai-memory-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/alphaonedev/ai-memory-mcp/actions/workflows/ci.yml)
 [![Bench](https://github.com/alphaonedev/ai-memory-mcp/actions/workflows/bench.yml/badge.svg)](https://github.com/alphaonedev/ai-memory-mcp/actions/workflows/bench.yml)
 [![Session-boot lifetime](https://github.com/alphaonedev/ai-memory-mcp/actions/workflows/session-boot-lifetime.yml/badge.svg)](https://github.com/alphaonedev/ai-memory-mcp/actions/workflows/session-boot-lifetime.yml)
-[![Rust](https://img.shields.io/badge/rust-1.96%2B-orange?logo=rust)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.98%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![SQLite](https://img.shields.io/badge/sqlite-FTS5-003B57?logo=sqlite)](https://www.sqlite.org/)
-[![Tests](https://img.shields.io/badge/tests-2%2C400%2B_%E2%80%A2_%E2%89%A592%25_cov-brightgreen)](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)
-[![Test Hub](https://img.shields.io/badge/test--hub-live_results-6ee7ff?logo=githubpages)](https://alphaonedev.github.io/ai-memory-test-hub/)
-[![Discovery Gate](https://img.shields.io/badge/discovery--gate-6%2F6_PASS_%E2%80%A2_GATE_GREEN-2ea043?logo=githubpages)](https://alphaonedev.github.io/ai-memory-discovery-gate/)
-[![v0.6.4 Cert](https://img.shields.io/badge/v0.6.4_cert-CERT_GREEN-2ea043?logo=githubpages)](https://github.com/alphaonedev/ai-memory-test-hub/blob/main/campaigns/v0.6.4.md)
-[![MCP](https://img.shields.io/badge/MCP-7_default_%E2%80%A2_101_full-blueviolet)]()
-[![NSA CSI](https://img.shields.io/badge/NSA_CSI_MCP-10%2F10_concerns_%E2%80%A2_7%2F7_recs-2ea043)](https://alphaonedev.github.io/ai-memory-mcp/compliance/nsa-csi-mcp.html)
+[![Tests](https://img.shields.io/badge/test_attributes-15%2C885_%E2%80%A2_%E2%89%A590%25_cov-brightgreen)](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)
+[![Evidence Hub](https://img.shields.io/badge/evidence--hub-campaigns-6ee7ff?logo=githubpages)](https://alphaonedev.github.io/ai-memory-mcp/evidence/)
+[![v0.6.4 Cert](https://img.shields.io/badge/v0.6.4_cert-CERT_GREEN-2ea043?logo=github)](https://github.com/alphaonedev/ai-memory-test-hub/blob/main/campaigns/v0.6.4.md)
+[![MCP](https://img.shields.io/badge/MCP-7_default_%2B_1_bootstrap_%E2%80%A2_104_full-blueviolet)]()
+[![NSA CSI](https://img.shields.io/badge/NSA_CSI_MCP-9%2F10_concerns_%E2%80%A2_7%2F7_recs-2ea043)](https://alphaonedev.github.io/ai-memory-mcp/compliance/nsa-csi-mcp.html)
 [![Evidence v0.6.4](https://img.shields.io/badge/claims-frozen_v0.6.4-c8a2ff)](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)
 [![Evidence v0.7.0](https://img.shields.io/badge/claims-frozen_v0.7.0-7e57c2)](docs/v0.7.0/release-notes.md)
 [![Crates.io Version](https://img.shields.io/crates/v/ai-memory)](https://crates.io/crates/ai-memory)
 [![npm](https://img.shields.io/npm/v/@alphaone/ai-memory?label=npm&logo=npm)](https://www.npmjs.com/package/@alphaone/ai-memory)
 [![PyPI](https://img.shields.io/pypi/v/ai-memory-mcp?label=pypi&logo=pypi&logoColor=white)](https://pypi.org/project/ai-memory-mcp/)
 
-**ai-memory is a persistent memory system for AI assistants.** It works with **any AI that supports MCP** -- Claude, ChatGPT, Grok, Llama, and more. It stores what your AI learns in a local SQLite database, ranks memories by relevance when recalling, and auto-promotes important knowledge to permanent storage. Install it once, and every AI assistant you use remembers your architecture, your preferences, your corrections -- forever.
+> **On the NSA CSI badge.** ai-memory is **self-assessed** against the NSA
+> Cybersecurity Information document on MCP security (U/OO/6030316-26 |
+> PP-26-1834, May 2026 v1.0): **9 of 10** concerns structurally addressed
+> (concern (a), access control, is posture-conditional — see H1), 7/7
+> recommendations — **not independently audited**. Full mapping:
+> [`docs/compliance/nsa-csi-mcp-security-mapping.md`](docs/compliance/nsa-csi-mcp-security-mapping.md).
+>
+> **NSA non-endorsement.** References to the National Security Agency
+> Cybersecurity Information document on MCP security (U/OO/6030316-26 |
+> PP-26-1834, May 2026 v1.0) describe ai-memory's substrate-level posture
+> relative to NSA-issued guidance. The NSA, the Department of Defense, and
+> the United States Government do not endorse, certify, or recommend
+> ai-memory, AgenticMem, AlphaOne LLC, or any commercial product.
+
+**ai-memory is a persistent memory system for AI assistants.** It works with **any AI that supports MCP** -- Claude, ChatGPT, Grok, Llama, and more. It stores what your AI learns in a local SQLite database, ranks memories by relevance when recalling, and lets your AI promote important knowledge to permanent storage with `memory_promote`. Install it once, and every AI assistant you use remembers your architecture, your preferences, your corrections -- forever.
 
 ---
 
@@ -34,18 +47,22 @@
 | **A single developer** trying ai-memory | One AI client on a laptop | [`docs/install-quickstart.md`](docs/install-quickstart.md) — 5-min super-simple install + LLM-backend wired in one block |
 | **An engineer / architect** | Single-node production, or multiple agents on one node | [`docs/INSTALL.md`](docs/INSTALL.md) → [`docs/production-deployment.md`](docs/production-deployment.md) |
 | **An engineer / architect** | Multi-server / multi-rack / multi-DC / swarm / hive / federation | [`docs/enterprise-deployment.md`](docs/enterprise-deployment.md) — 8 topologies, singleton → multi-region |
-| **An engineer / architect** | PostgreSQL + Apache AGE storage (multi-writer, 10M+ memories, KG-heavy) | [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md) — first-class postgres operator guide |
+| **An engineer / architect** | PostgreSQL + Apache AGE storage (multi-writer, KG-heavy) | [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md) — postgres operator guide. Read [Backend parity](#backend-parity) first: Postgres serves a **subset** of the HTTP surface and cannot host the stdio MCP path. |
 | **A decision-maker** evaluating adoption | — | [`docs/audience/decision-maker.html`](https://alphaonedev.github.io/ai-memory-mcp/audience/decision-maker.html) |
 
-> Configuring the LLM backend (xAI Grok, OpenAI, Anthropic, Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, or local Ollama)? See [`docs/integrations/llm-backends.md`](docs/integrations/llm-backends.md) — the MCP env-block recipe is the same regardless of installation path.
+> Configuring the LLM backend (xAI Grok, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, or local Ollama)? See [`docs/integrations/llm-backends.md`](docs/integrations/llm-backends.md) — the MCP env-block recipe is the same regardless of installation path.
 
 ---
 
-**v0.9.0 — current release.** A security-hardening and code-review release: 49 fixes from a 5-lane adversarial review ([#1885](https://github.com/alphaonedev/ai-memory-mcp/issues/1885)–[#1935](https://github.com/alphaonedev/ai-memory-mcp/issues/1935)) plus a smaller set of additive features. The headline change is a secure-default flip: **agent attestation is required by default on HTTP direct-write** ([#1751](https://github.com/alphaonedev/ai-memory-mcp/issues/1751), surface-scoped by [#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985)) — an unsigned HTTP `POST /api/v1/memories` (+`/bulk`) is **rejected** (`403 ATTESTATION_FAILED`) instead of landing `attest_level="claimed"`, unless the operator sets the explicit opt-out `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`. The MCP `memory_store` and CLI `store` surfaces are the operator-as-actor path and stay permissive by default (an unsigned write lands `claimed`); `=1` forces strict on every surface. (The v0.9.0 GA shipped this as require-*everywhere*, which was unsatisfiable on MCP hosts — corrected to surface-scoped in the current release.) Alongside it, the mandatory-hook-presence **enforcement gate now fires on both the MCP write path** ([#1885](https://github.com/alphaonedev/ai-memory-mcp/issues/1885)) **and the HTTP write path** ([#1924](https://github.com/alphaonedev/ai-memory-mcp/issues/1924)), closing a silent-bypass gap where a configured mandatory hook could be skipped on one surface but not the other. The hardening pass also closes `bulk_create` per-row attestation gating ([#1919](https://github.com/alphaonedev/ai-memory-mcp/issues/1919)), routes inbound federated PENDING approvals through the registered-approver gate ([#1920](https://github.com/alphaonedev/ai-memory-mcp/issues/1920)), tightens `team`/`unit`/`org` visibility scope so it is no longer over-broad across the namespace hierarchy ([#1921](https://github.com/alphaonedev/ai-memory-mcp/issues/1921)), and confines `skill_register`'s `folder_path` import under the configured root with a symlink jail ([#1923](https://github.com/alphaonedev/ai-memory-mcp/issues/1923)). A new non-argv credential channel — `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` (a `0600` file) — keeps the postgres/store password off world-readable `/proc/<pid>/cmdline` and `ps` ([#1927](https://github.com/alphaonedev/ai-memory-mcp/issues/1927)). Additive feature work: agent-authored **skill memories** with a `parameters_schema` + `invocation_record` (B7-SKILL, [#1865](https://github.com/alphaonedev/ai-memory-mcp/issues/1865)), the `recall_observations` shadow-feedback loop ([#1706](https://github.com/alphaonedev/ai-memory-mcp/issues/1706)), a **memory-derivation lineage DAG** (`memory_lineage`, [#1859](https://github.com/alphaonedev/ai-memory-mcp/issues/1859)), and an opt-in **vector-search** minimal slice ([#1005](https://github.com/alphaonedev/ai-memory-mcp/issues/1005)). Surface: schema **v78**, **101** MCP tools at `--profile full` (100 callable + the always-on `memory_capabilities` bootstrap) / **7** at `--profile core`, **92** HTTP route registrations (78 unique URL paths), **89** CLI subcommands under `--features sal`/`sal-postgres` (**87** in the default build), **9** typed `MemoryLink` relations, a **28-field** `Memory`. Runs on **two production backends behind one identical API — embedded SQLite and PostgreSQL + Apache AGE** — across desktop, server, and on-device (iOS + Android). Everything is additive over v0.8.1 except the attestation and hook-enforcement flips, which are secure-by-default breaking changes — review them before upgrading. **Full changelog:** [`CHANGELOG.md`](CHANGELOG.md) §"[0.9.0] — 2026-07-08".
+**v1.0.0 — current release.** The GA of the *defaults stop lying* program: knobs that shipped OFF — or shipped non-functional — through v0.10.0 now resolve to their secure posture by default, each carrying the one-cycle deprecation WARN the v0.10.0 `warn-carrier` release delivered ahead of it. Federation per-write content attestation (`AI_MEMORY_FED_REQUIRE_WRITE_SIG`, [#1954](https://github.com/alphaonedev/ai-memory-mcp/issues/1954)) and per-signal author attestation (`AI_MEMORY_FED_REQUIRE_SIGNAL_SIG`, [#1843](https://github.com/alphaonedev/ai-memory-mcp/issues/1843)) flip their compiled defaults `false` → **`true`**; the reflection decorrelation probe flips `off` → **`advisory`** ([#1952](https://github.com/alphaonedev/ai-memory-mcp/issues/1952)); the macaroon capability layer flips ON *additively* — a token-less caller gains **zero** new denials — with a zero-config `owner` mint ([#1960](https://github.com/alphaonedev/ai-memory-mcp/issues/1960)); and `AI_MEMORY_RECALL_TOUCH_SYNC` is **removed** ([#1953](https://github.com/alphaonedev/ai-memory-mcp/issues/1953)), making recall unconditionally pure on every surface. Agent attestation becomes **surface-scoped** ([#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985), resolving the [#1981](https://github.com/alphaonedev/ai-memory-mcp/issues/1981) break): an unsigned HTTP `POST /api/v1/memories` (+`/bulk`) is rejected `403 ATTESTATION_FAILED`, while MCP `memory_store` and CLI `store` stay permissive as the operator-as-actor path — a presented-but-forged signature is rejected on every surface regardless. Net-new machinery: an open-time rollback-evidence check ([#1946](https://github.com/alphaonedev/ai-memory-mcp/issues/1946)), an inference-plane egress gate (`AI_MEMORY_INFERENCE_EGRESS`, [#1963](https://github.com/alphaonedev/ai-memory-mcp/issues/1963)), human-key-signed m-of-n approvals ([#1957](https://github.com/alphaonedev/ai-memory-mcp/issues/1957)), M-of-N threshold key recovery ([#1831](https://github.com/alphaonedev/ai-memory-mcp/issues/1831)), and the named **`asi-hard`** no-disable security posture ([#1961](https://github.com/alphaonedev/ai-memory-mcp/issues/1961)) whose 31-entry pin-and-refuse table (`src/security_profile.rs`) pins each fail-closed knob ON and refuses to boot if an operator set any of them below its hard floor. v1.0.0 also lands the swarm-cascade MVG on the SQLite MCP/CLI surface (not on Postgres — see [Backend parity](#backend-parity)): `memory_swarm_rewind` — a one-command, atomic cascade rewind (node-local and reversible: a peer does not inherit a rewind — each node rewinds its own copy — and replication can neither clear a local taint nor taint a row from the wire, [#3750](https://github.com/alphaonedev/ai-memory-mcp/issues/3750); the audited operator `quarantine release` decontaminates to the recorded prior state with a signed `swarm.decontaminate` event) — an auto-propagating `Contaminated` lifecycle that spreads on invalidate, and per-lineage token/cost accounting ([#3266](https://github.com/alphaonedev/ai-memory-mcp/issues/3266)/[#3323](https://github.com/alphaonedev/ai-memory-mcp/issues/3323)/[#3324](https://github.com/alphaonedev/ai-memory-mcp/issues/3324)/[#3322](https://github.com/alphaonedev/ai-memory-mcp/issues/3322)). The schema ladder advances **v78 → v109** — additive except **v86 and v87, which rewrite rows** (one-time, instant-preserving timestamp-rendering normalisation). Surface at v1.0.0: schema **v109** sqlite + postgres lockstep, **104 advertised entries at `--profile full`** at v1.0.0 (103 callable + the always-on `memory_capabilities` bootstrap) / **8 advertised at `--profile core`** (the 7 Core-family tools + that same bootstrap), **106 production HTTP route registrations** over 92 unique URL paths, **100 CLI subcommands** under `--features sal`/`sal-postgres` (98 in the default build — the 2-variant gap is `Migrate` + `SchemaInit`; plus `features` self-report #2676 and `quarantine` operator route-OUT #2402), **9** typed `MemoryLink` relations, **16** `MemoryKind` variants, and a `Memory` record of **30** fields (`Memory::FIELD_COUNT = 30`). Two storage backends ship — embedded SQLite and PostgreSQL + Apache AGE — but they are **not the same surface**: read [Backend parity](#backend-parity) before choosing Postgres. **The v1.0.0 tag is not cut.** The release is operator-gated; no `v1.0.0*` tag exists in this repository yet, and the version stamp above is `Cargo.toml`'s, not a published artifact. **Full changelog:** [`CHANGELOG.md`](CHANGELOG.md) §"[1.0.0]". **Release notes:** [`docs/v1.0.0/release-notes.md`](docs/v1.0.0/release-notes.md).
 
-**v0.8.0 (`distributed-coordination`) — prior release.** This is the release where the memory substrate becomes a **coordination substrate**. It adds the distributed-coordination machinery from [#1709](https://github.com/alphaonedev/ai-memory-mcp/issues/1709): a typed **action DAG** with a real state machine (`memory_action_*`), TTL-bounded single-holder **leases** (`memory_lease_*`), Ed25519-**signed signals** (`memory_signal_*`), Ed25519-**attested checkpoints** (`memory_checkpoint_*`), and frozen, replayable **routines** (`memory_routine_*`) — so a heterogeneous fleet of agents can take turns, hand off work, and prove who said what without having to trust each other. It layers **typed cognition** on top (the `Goal`/`Plan`/`Step` memory kinds, a `lifecycle_state` machine, and the `decomposes_into` / `depends_on` / `advances` link relations), **hardens federation secure-by-default** (peer enrollment ON by default [#1789](https://github.com/alphaonedev/ai-memory-mcp/issues/1789), per-transition signatures [#1718](https://github.com/alphaonedev/ai-memory-mcp/issues/1718), per-write content attestation [#1464](https://github.com/alphaonedev/ai-memory-mcp/issues/1464), transition-replay nonces [#1805](https://github.com/alphaonedev/ai-memory-mcp/issues/1805), outbound peer-cert pinning [#1678](https://github.com/alphaonedev/ai-memory-mcp/issues/1678)), and ships **governance that actually blocks** — the Claude Code PreToolUse hook is reworked to a `type:command` wrapper so a substrate `Refuse` truly denies the tool ([#1811](https://github.com/alphaonedev/ai-memory-mcp/issues/1811)). At the v0.8.0 release, surface was: schema **v70**, **100** MCP tools at `--profile full` (99 callable + the always-on `memory_capabilities` bootstrap) / **7** at `--profile core`, **91** HTTP route registrations (78 unique URL paths), **83/85** CLI subcommands, **9** typed `MemoryLink` relations, a **27-field** `Memory`. Runs on **two production backends behind one identical API — embedded SQLite and PostgreSQL + Apache AGE** — across desktop, server, and on-device (iOS + Android). Everything is additive over v0.7.0; review the secure-default flips before upgrading. **Full release notes:** [`docs/v0.8.0/release-notes.md`](docs/v0.8.0/release-notes.md).
+What the v1.0.0 GA candidate certifies and what it does not claim: see the [certification scope statement](docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262) (#8262).
 
-**v0.7.0 (`attested-cortex`) — prior release.** Rolled together the cortex-fluent legibility work with the full v0.7 trust + A2A scope from ROADMAP §7.3, **plus** (per operator directive 2026-05-09) the originally-v0.7.1 postgres+AGE first-class work, **plus** the post-grand-slam ship-readiness wave (Batman Forms 1-6 + 7th-form Option-B foundation + QW-1/2/3 + reconciliation security sweep). The substrate becomes both **more articulate** (capabilities v3, named loader tools, compacted schemas, Batman `MemoryKind` vocabulary, persona/atomisation/multistep-ingest primitives) and **cryptographically trustworthy** (Ed25519 attestation, sidechain transcripts, programmable 25-event hook pipeline, enforced namespace inheritance, V-4 cross-row signed-events hash chain). v0.7.0 also ships **postgres + Apache AGE as a first-class storage backend** — `ai-memory serve --store-url postgres://…` for live daemon use, schema parity across both backends (at the v0.7.0 release, sqlite + postgres converged on logical schema v57, where `CURRENT_SCHEMA_VERSION` was 57; the v0.8.0 release substrate has advanced this lockstep to schema 70, with the additive v58–v70 coordination + visibility tables landed on both backends — see CLAUDE.md §Database for the v58–v70 ladder) (canonical anchors: [`src/storage/migrations.rs`](src/storage/migrations.rs) for sqlite + [`src/store/postgres.rs`](src/store/postgres.rs) for postgres); on-disk migration files end at `migrations/sqlite/0047_v56_list_composite_indexes.sql` and the postgres in-process `migrate_v57()` ladder arm (file-name counters lag the logical schema version because both ladders apply post-v34 deltas via in-process arms — see [`docs/MIGRATION_v0.7.md`](docs/MIGRATION_v0.7.md) §schema-ladder for the v35-v57 narrative; v48 [#933](https://github.com/alphaonedev/ai-memory-mcp/issues/933) added the federation-push DLQ table; v49 [#1025](https://github.com/alphaonedev/ai-memory-mcp/issues/1025) added 14 nullable columns to `archived_memories` so archive → restore is lossless for the full v0.7.0 Memory shape; v50 [#1156](https://github.com/alphaonedev/ai-memory-mcp/issues/1156) extended `agent_quotas` PRIMARY KEY from `(agent_id)` to `(agent_id, namespace)` so per-namespace K8 quota allotments hold even when a single agent operates across many namespaces — pre-v50 rows backfill to the `_global` sentinel namespace; v51 [#1255](https://github.com/alphaonedev/ai-memory-mcp/issues/1255) (PR [#1296](https://github.com/alphaonedev/ai-memory-mcp/pull/1296)) added the `federation_nonce_cache` table so peer-replay-prevention nonces persist across daemon restarts; v52 [#1389](https://github.com/alphaonedev/ai-memory-mcp/issues/1389) added the `transcript_line_dedup` table backing RFC-0001 `memory_capture_turn` L4 + `recover_from_transcript` L2 idempotency so a SIGKILL between turns never produces a duplicate memory on subsequent rehydration; v53 [#1418](https://github.com/alphaonedev/ai-memory-mcp/issues/1418) scoped the `memories_au` FTS5 sync trigger to `(title, content, tags)` only so non-FTS column updates no longer fire a needless sync; v54 [#1466](https://github.com/alphaonedev/ai-memory-mcp/issues/1466) backfilled tier-default expiry onto legacy NULL-expiry mid/short rows to close the TTL-leak immortal-rows class; v55 [#1476](https://github.com/alphaonedev/ai-memory-mcp/issues/1476) made the W=2 federation-catchup query (`updated_at > ? ORDER BY updated_at ASC LIMIT`) sargable and added the sqlite `idx_memories_updated_at` index — postgres adds no new index because `memories_updated_at_idx` DESC already serves the range scan via Index Scan Backward; v56 [#1579](https://github.com/alphaonedev/ai-memory-mcp/issues/1579) added the composite list/archive ordering indexes (`idx_memories_list_order`, `idx_memories_ns_list_order`, `idx_archived_ns_archived_at`) paired with the sargable `storage::list` rewrite — sqlite-side DDL; the postgres `migrate_v56()` arm is a version-stamp no-op; v57 [#1579](https://github.com/alphaonedev/ai-memory-mcp/issues/1579) added the postgres stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index so the search/recall shapes match AND rank on the precomputed column instead of re-computing the tsvector per matched row — the legacy `memories_content_fts` expression index is dropped and the sqlite twin is a version-stamp no-op because FTS5 already materialises the indexed text)), the new `ai-memory schema-init` CLI verb, and 6-factor recall scoring parity. **The v0.6.4 default surface grows by two always-on loaders to 7 tools** (`memory_load_family` + `memory_smart_load` join the original five); the runtime ceiling at `--profile full` is **74 advertised entries** (73 callable memory tools + the always-on `memory_capabilities` bootstrap; verified against `Profile::full().expected_tool_count()` — see [`src/profile.rs`](src/profile.rs)). Everything new is additive and (for the trust + postgres surfaces) opt-in. **Upgrading from v0.6.x?** Read [`docs/MIGRATION_v0.7.md`](docs/MIGRATION_v0.7.md) first — most v0.6.4 callers see no behavior change, but pre-v0.6.3.1 v0.6.x users hit the G1 namespace-inheritance fix. **Switching to postgres+AGE?** See [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md) and [`docs/migration-v0.7.0-postgres.md`](docs/migration-v0.7.0-postgres.md). **Full release notes:** [`docs/v0.7.0/release-notes.md`](docs/v0.7.0/release-notes.md).
+**v0.9.0 — prior release.** A security-hardening and code-review release: 49 fixes from a 5-lane adversarial review ([#1885](https://github.com/alphaonedev/ai-memory-mcp/issues/1885)–[#1935](https://github.com/alphaonedev/ai-memory-mcp/issues/1935)) plus a smaller set of additive features. The headline change is a secure-default flip: **agent attestation is required by default on HTTP direct-write** ([#1751](https://github.com/alphaonedev/ai-memory-mcp/issues/1751), surface-scoped by [#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985)) — an unsigned HTTP `POST /api/v1/memories` (+`/bulk`) is **rejected** (`403 ATTESTATION_FAILED`) instead of landing `attest_level="claimed"`, unless the operator sets the explicit opt-out `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`. The MCP `memory_store` and CLI `store` surfaces are the operator-as-actor path and stay permissive by default (an unsigned write lands `claimed`); `=1` forces strict on every surface. (The v0.9.0 GA shipped this as require-*everywhere*, which was unsatisfiable on MCP hosts — corrected to surface-scoped at v1.0.0.) Alongside it, the mandatory-hook-presence **enforcement gate now fires on both the MCP write path** ([#1885](https://github.com/alphaonedev/ai-memory-mcp/issues/1885)) **and the HTTP write path** ([#1924](https://github.com/alphaonedev/ai-memory-mcp/issues/1924)), closing a silent-bypass gap where a configured mandatory hook could be skipped on one surface but not the other. The hardening pass also closes `bulk_create` per-row attestation gating ([#1919](https://github.com/alphaonedev/ai-memory-mcp/issues/1919)), routes inbound federated PENDING approvals through the registered-approver gate ([#1920](https://github.com/alphaonedev/ai-memory-mcp/issues/1920)), tightens `team`/`unit`/`org` visibility scope so it is no longer over-broad across the namespace hierarchy ([#1921](https://github.com/alphaonedev/ai-memory-mcp/issues/1921)), and confines `skill_register`'s `folder_path` import under the configured root with a symlink jail ([#1923](https://github.com/alphaonedev/ai-memory-mcp/issues/1923)). A new non-argv credential channel — `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` (a `0600` file) — keeps the postgres/store password off world-readable `/proc/<pid>/cmdline` and `ps` ([#1927](https://github.com/alphaonedev/ai-memory-mcp/issues/1927)). Additive feature work: agent-authored **skill memories** with a `parameters_schema` + `invocation_record` (B7-SKILL, [#1865](https://github.com/alphaonedev/ai-memory-mcp/issues/1865)), the `recall_observations` shadow-feedback loop ([#1706](https://github.com/alphaonedev/ai-memory-mcp/issues/1706)), a **memory-derivation lineage DAG** (`memory_lineage`, [#1859](https://github.com/alphaonedev/ai-memory-mcp/issues/1859)), and an opt-in **vector-search** minimal slice ([#1005](https://github.com/alphaonedev/ai-memory-mcp/issues/1005)). At the v0.9.0 release, surface was: schema v78, 101 MCP tools at `--profile full` (100 callable + the always-on `memory_capabilities` bootstrap), 8 advertised at `--profile core`, 92 HTTP route registrations over 83 unique URL paths, 89 CLI subcommands under `--features sal`/`sal-postgres` (87 in the default build), 9 typed `MemoryLink` relations, a 28-field `Memory` — see the v1.0.0 paragraph above for the current surface. Ran on **two production storage backends — embedded SQLite and PostgreSQL + Apache AGE** — across desktop, server, and on-device (iOS + Android); the two backends do not expose the same HTTP surface (see [Backend parity](#backend-parity)). Everything is additive over v0.8.1 except the attestation and hook-enforcement flips, which are secure-by-default breaking changes — review them before upgrading. **Full changelog:** [`CHANGELOG.md`](CHANGELOG.md) §"[0.9.0] — 2026-07-08".
+
+**v0.8.0 (`distributed-coordination`) — prior release.** This is the release where the memory substrate becomes a **coordination substrate**. It adds the distributed-coordination machinery from [#1709](https://github.com/alphaonedev/ai-memory-mcp/issues/1709): a typed **action DAG** with a real state machine (`memory_action_*`), TTL-bounded single-holder **leases** (`memory_lease_*`), Ed25519-**signed signals** (`memory_signal_*`), Ed25519-**attested checkpoints** (`memory_checkpoint_*`), and frozen, replayable **routines** (`memory_routine_*`) — so a heterogeneous fleet of agents can take turns, hand off work, and prove who said what without having to trust each other. It layers **typed cognition** on top (the `Goal`/`Plan`/`Step` memory kinds, a `lifecycle_state` machine, and the `decomposes_into` / `depends_on` / `advances` link relations), **hardens federation secure-by-default** (peer enrollment ON by default [#1789](https://github.com/alphaonedev/ai-memory-mcp/issues/1789), per-transition signatures [#1718](https://github.com/alphaonedev/ai-memory-mcp/issues/1718), per-write content attestation [#1464](https://github.com/alphaonedev/ai-memory-mcp/issues/1464), transition-replay nonces [#1805](https://github.com/alphaonedev/ai-memory-mcp/issues/1805), outbound peer-cert pinning [#1678](https://github.com/alphaonedev/ai-memory-mcp/issues/1678)), and ships **governance that actually blocks** — the Claude Code PreToolUse hook is reworked to a `type:command` wrapper so a substrate `Refuse` truly denies the tool ([#1811](https://github.com/alphaonedev/ai-memory-mcp/issues/1811)). At the v0.8.0 release, surface was: schema **v70**, **100** MCP tools at `--profile full` (99 callable + the always-on `memory_capabilities` bootstrap) / **7** at `--profile core`, **91** HTTP route registrations (83 unique URL paths), **83/85** CLI subcommands, **9** typed `MemoryLink` relations, a **27-field** `Memory`. Ran on **two production storage backends — embedded SQLite and PostgreSQL + Apache AGE** — across desktop, server, and on-device (iOS + Android). Everything is additive over v0.7.0; review the secure-default flips before upgrading. **Full release notes:** [`docs/v0.8.0/release-notes.md`](docs/v0.8.0/release-notes.md).
+
+**v0.7.0 (`attested-cortex`) — prior release.** Rolled together the cortex-fluent legibility work with the full v0.7 trust + A2A scope from ROADMAP §7.3, **plus** (per operator directive 2026-05-09) the originally-v0.7.1 postgres+AGE first-class work, **plus** the post-grand-slam ship-readiness wave (Batman Forms 1-6 + 7th-form Option-B foundation + QW-1/2/3 + reconciliation security sweep). The substrate becomes both **more articulate** (capabilities v3, named loader tools, compacted schemas, Batman `MemoryKind` vocabulary, persona/atomisation/multistep-ingest primitives) and **cryptographically trustworthy** (Ed25519 attestation, sidechain transcripts, programmable 25-event hook pipeline, enforced namespace inheritance, V-4 cross-row signed-events hash chain). v0.7.0 also ships **postgres + Apache AGE as a first-class storage backend** — `ai-memory serve --store-url postgres://…` for live daemon use, schema parity across both backends (at the v0.7.0 release, sqlite + postgres converged on logical schema v57, where `CURRENT_SCHEMA_VERSION` was 57; the v0.8.0 release substrate has advanced this lockstep to schema 70, with the additive v58–v70 coordination + visibility tables landed on both backends — see [`docs/reference/ARCHITECTURE_REFERENCE.md`](docs/reference/ARCHITECTURE_REFERENCE.md) §Database for the v58–v70 ladder) (canonical anchors: [`src/storage/migrations.rs`](src/storage/migrations.rs) for sqlite + [`src/store/postgres.rs`](src/store/postgres.rs) for postgres); on-disk migration files end at `migrations/sqlite/0047_v56_list_composite_indexes.sql` and the postgres in-process `migrate_v57()` ladder arm (file-name counters lag the logical schema version because both ladders apply post-v34 deltas via in-process arms — see [`docs/MIGRATION_v0.7.md`](docs/MIGRATION_v0.7.md) §schema-ladder for the v35-v57 narrative; v48 [#933](https://github.com/alphaonedev/ai-memory-mcp/issues/933) added the federation-push DLQ table; v49 [#1025](https://github.com/alphaonedev/ai-memory-mcp/issues/1025) added 14 nullable columns to `archived_memories` so archive → restore is lossless for the full v0.7.0 Memory shape; v50 [#1156](https://github.com/alphaonedev/ai-memory-mcp/issues/1156) extended `agent_quotas` PRIMARY KEY from `(agent_id)` to `(agent_id, namespace)` so per-namespace K8 quota allotments hold even when a single agent operates across many namespaces — pre-v50 rows backfill to the `_global` sentinel namespace; v51 [#1255](https://github.com/alphaonedev/ai-memory-mcp/issues/1255) (PR [#1296](https://github.com/alphaonedev/ai-memory-mcp/pull/1296)) added the `federation_nonce_cache` table so peer-replay-prevention nonces persist across daemon restarts; v52 [#1389](https://github.com/alphaonedev/ai-memory-mcp/issues/1389) added the `transcript_line_dedup` table backing RFC-0001 `memory_capture_turn` L4 + `recover_from_transcript` L2 idempotency so a SIGKILL between turns never produces a duplicate memory on subsequent rehydration; v53 [#1418](https://github.com/alphaonedev/ai-memory-mcp/issues/1418) scoped the `memories_au` FTS5 sync trigger to `(title, content, tags)` only so non-FTS column updates no longer fire a needless sync; v54 [#1466](https://github.com/alphaonedev/ai-memory-mcp/issues/1466) backfilled tier-default expiry onto legacy NULL-expiry mid/short rows to close the TTL-leak immortal-rows class; v55 [#1476](https://github.com/alphaonedev/ai-memory-mcp/issues/1476) made the W=2 federation-catchup query (`updated_at > ? ORDER BY updated_at ASC LIMIT`) sargable and added the sqlite `idx_memories_updated_at` index — postgres adds no new index because `memories_updated_at_idx` DESC already serves the range scan via Index Scan Backward; v56 [#1579](https://github.com/alphaonedev/ai-memory-mcp/issues/1579) added the composite list/archive ordering indexes (`idx_memories_list_order`, `idx_memories_ns_list_order`, `idx_archived_ns_archived_at`) paired with the sargable `storage::list` rewrite — sqlite-side DDL; the postgres `migrate_v56()` arm is a version-stamp no-op; v57 [#1579](https://github.com/alphaonedev/ai-memory-mcp/issues/1579) added the postgres stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index so the search/recall shapes match AND rank on the precomputed column instead of re-computing the tsvector per matched row — the legacy `memories_content_fts` expression index is dropped and the sqlite twin is a version-stamp no-op because FTS5 already materialises the indexed text)), the new `ai-memory schema-init` CLI verb, and 6-factor recall scoring parity. **The v0.6.4 default surface grows by two always-on loaders to 7 tools** (`memory_load_family` + `memory_smart_load` join the original five); the runtime ceiling at `--profile full` is **74 advertised entries** (73 callable memory tools + the always-on `memory_capabilities` bootstrap; verified against `Profile::full().expected_tool_count()` — see [`src/profile.rs`](src/profile.rs)). Everything new is additive and (for the trust + postgres surfaces) opt-in. **Upgrading from v0.6.x?** Read [`docs/MIGRATION_v0.7.md`](docs/MIGRATION_v0.7.md) first — most v0.6.4 callers see no behavior change, but pre-v0.6.3.1 v0.6.x users hit the G1 namespace-inheritance fix. **Switching to postgres+AGE?** See [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md) and [`docs/migration-v0.7.0-postgres.md`](docs/migration-v0.7.0-postgres.md). **Full release notes:** [`docs/v0.7.0/release-notes.md`](docs/v0.7.0/release-notes.md).
 
 **v0.6.4 (`quiet-tools`)** — the MCP server ships with a **5-tool default surface** (`memory_store`, `memory_recall`, `memory_list`, `memory_get`, `memory_search`) plus the always-on `memory_capabilities` bootstrap. The other 38 tools remain reachable via `--profile graph|admin|power|full` or runtime expansion through `memory_capabilities --include-schema family=<name>`. Eager-loading harnesses (Claude Desktop / Codex CLI / Grok CLI / Gemini CLI) drop ~4,700 input tokens of tool schemas per request — a **76.4% reduction** measured against `cl100k_base` BPE. To preserve v0.6.3 behavior 1:1, run `ai-memory mcp --profile full`. See `docs/MIGRATION_v0.6.4.md`.
 
@@ -105,9 +122,9 @@ HTTP admission control ([#1733](https://github.com/alphaonedev/ai-memory-mcp/iss
 
 ### Schema v57 → v70 (all additive)
 
-Coordination + typed-cognition + visibility + encryption-prep + cold-path + archive-edge tables (v58–v70), mirrored on both the sqlite and postgres adapters; auto-migrates on first open and archive → restore round-trips losslessly. See CLAUDE.md §Database for the canonical v58–v70 ladder.
+Coordination + typed-cognition + visibility + encryption-prep + cold-path + archive-edge tables (v58–v70), mirrored on both the sqlite and postgres adapters; auto-migrates on first open and archive → restore round-trips losslessly. See docs/reference/ARCHITECTURE_REFERENCE.md §Database for the canonical v58–v70 ladder.
 
-> **Where to start:** [`docs/v0.8.0/release-notes.md`](docs/v0.8.0/release-notes.md) (full release notes), [`docs/coordination.md`](docs/coordination.md) (coordination tool reference), and CLAUDE.md §Database (schema-ladder SSOT).
+> **Where to start:** [`docs/v0.8.0/release-notes.md`](docs/v0.8.0/release-notes.md) (full release notes), [`docs/coordination.md`](docs/coordination.md) (coordination tool reference), and docs/reference/ARCHITECTURE_REFERENCE.md §Database (schema-ladder SSOT).
 
 ## What's new in v0.7
 
@@ -119,28 +136,67 @@ v0.7.0 closes the `attested-cortex` epic (69/69 across 11 tracks A–K), folds i
 - **Form 2 — synchronous atomise-before-embed** (issue [#755](https://github.com/alphaonedev/ai-memory-mcp/issues/755)). New `memory_atomise` tool + `auto_atomise_mode = Synchronous|Deferred|Off` pre-store hook. Curator decomposes long writes into 2–10 atomic propositions before recall ever sees them. See [`docs/atomisation.md`](docs/atomisation.md).
 - **Form 3 — multi-step ingest orchestrator** (issue [#756](https://github.com/alphaonedev/ai-memory-mcp/issues/756)). `memory_ingest_multistep` threads deterministic Jaccard+FTS helpers through prompt-cache-stable LLM stages. See [`docs/multistep-ingest.md`](docs/multistep-ingest.md) + [`cookbook/multistep-ingest/01-two-phase.sh`](cookbook/multistep-ingest/01-two-phase.sh).
 - **Form 4 — fact provenance** (issue [#757](https://github.com/alphaonedev/ai-memory-mcp/issues/757)). Citations + source-URI + atom-grain spans ride on existing `memory_store` / `memory_atomise` payloads. See [`docs/provenance.md`](docs/provenance.md).
-- **Form 5 — auto-confidence + shadow calibration + freshness decay** (issue [#758](https://github.com/alphaonedev/ai-memory-mcp/issues/758)). `memory_calibrate_confidence` MCP tool + per-source baseline sweep. Env vars `AI_MEMORY_AUTO_CONFIDENCE`, `AI_MEMORY_CONFIDENCE_SHADOW`, `AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE`, `AI_MEMORY_CONFIDENCE_DECAY`. See [`docs/confidence-calibration.md`](docs/confidence-calibration.md).
+- **Form 5 — auto-confidence + shadow calibration + freshness decay** (issue [#758](https://github.com/alphaonedev/ai-memory-mcp/issues/758)). `memory_calibrate_confidence` MCP tool + per-source baseline sweep — a **caller-scoped aggregate** on both backends since [#3507](https://github.com/alphaonedev/ai-memory-mcp/issues/3507): the report is computed only over rows the caller can read (the store's own visibility predicates), an admin caller keeps the global sweep, and a caller that cannot be resolved is refused rather than served the corpus. Env vars `AI_MEMORY_AUTO_CONFIDENCE`, `AI_MEMORY_CONFIDENCE_SHADOW`, `AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE`, `AI_MEMORY_CONFIDENCE_DECAY`. See [`docs/confidence-calibration.md`](docs/confidence-calibration.md).
 - **Form 6 — `MemoryKind` Batman vocabulary** (issue [#759](https://github.com/alphaonedev/ai-memory-mcp/issues/759)). 10-variant enum (`Observation` default + `Reflection` / `Persona` / `Concept` / `Entity` / `Claim` / `Relation` / `Event` / `Conversation` / `Decision`). Optional `auto_classify_kind` pre-store hook (off / regex_only / regex_then_llm). See [`docs/memory-kind-vocab.md`](docs/memory-kind-vocab.md).
 - **7th-form — agent-EXTERNAL Layer-4 wiring (Option-B foundation)** (issue [#760](https://github.com/alphaonedev/ai-memory-mcp/issues/760); v0.8.0 complete cover at [#697](https://github.com/alphaonedev/ai-memory-mcp/issues/697)). Operator-keypair-signed seed rules `R001..R004`, `memory_check_agent_action` + `memory_rule_list` MCP tools, substrate `storage::insert` pre-write hook. See [`docs/policy-engine.md`](docs/policy-engine.md) + [`docs/governance/agent-action-rules.md`](docs/governance/agent-action-rules.md).
 - **Operator how-to — turning Forms 1–6 + 7th from capable → active** (issue [#800](https://github.com/alphaonedev/ai-memory-mcp/issues/800)). 7-step recipe (operator keygen → sign-seed → enable R001–R004 → curator daemon → optional reflection-pass → namespace policies), launchd / systemd / Task-Scheduler permanence, verification block, rollback path. See [`docs/batman-active-mode.md`](docs/batman-active-mode.md) and the [GitHub Pages atlas](https://alphaonedev.github.io/ai-memory-mcp/batman-active-mode.html).
 
-### Quick wins (Tencent QW-1/2/3)
+### Quick wins (System Y QW-1/2/3)
 
-- **QW-1 — file-backed reflection chain export.** `memory_export_reflection` MCP tool + `auto_export_reflections_to_filesystem` namespace policy → `~/.ai-memory/reflections/<ns>/<id>.md`.
+- **QW-1 — file-backed reflection chain export.** `memory_export_reflection` MCP tool + `auto_export_reflections_to_filesystem` namespace policy → `~/.ai-memory/reflections/<ns>/<id>.md`; every row passes the same export confidentiality boundary as `export` (forbidden classes are withheld with a signed refusal, credential values redacted).
 - **QW-2 — persona-as-artifact.** `memory_persona` + `memory_persona_generate` tools, `MemoryKind::Persona` rows, `auto_persona_trigger_every_n_memories` namespace policy. See [`docs/persona.md`](docs/persona.md).
 - **QW-3 — context offload primitive.** `memory_offload` + `memory_deref` move large tool outputs out of the agent context window into addressable blob storage. See [`docs/context-offload.md`](docs/context-offload.md).
 
 ### Attested cortex epic (Tracks A–K)
 
-- **Attested links (Ed25519).** The dead `signature` column shipped in v0.6.3 is now filled with real per-agent Ed25519 attestation, and `memory_verify(link_id)` returns `{signature_verified, attest_level, signed_by, signed_at}` on demand. Generate a keypair with `ai-memory identity generate`; opt-in via `attest_level = "self_signed"`. Signing is **gated on the resolved daemon `agent_id` having a `*.priv` keypair on disk** under the configured key directory — when `load_daemon_signing_key` returns `None` (`src/main.rs:116-118`), rows still write but `sig` is empty and the daemon emits a "continuing unsigned" line at boot. The cross-row hash chain on `signed_events` remains tamper-evident either way. See the [`attested-cortex` RFC](docs/v0.7/rfc-attested-cortex.md#decision-1--why-ed25519-over-x25519--chacha20).
+- **Attested links (Ed25519).** The dead `signature` column shipped in v0.6.3 is now filled with real per-agent Ed25519 attestation, and `memory_verify(link_id)` returns `{signature_verified, attest_level, signed_by, signed_at}` on demand. Generate a keypair with `ai-memory identity generate`; opt-in via `attest_level = "self_signed"`. Signing is **gated on the resolved daemon `agent_id` having a `*.priv` keypair on disk** under the configured key directory — a ledger-writing command ensures that key at boot (generating it when absent) and refuses to start if it can neither load nor generate one (#3354, `ensure_daemon_signing_key` / `unsigned_ledger_refusal` in `src/governance/audit.rs`); a writer never runs keyless (a writer is every command outside the egress, remediation and read-only verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp and sync-daemon are examples). A read-only, egress or remediation verb whose key cannot be ensured runs keyless (it is not refused at boot); the state is reported by the `doctor` identity facts (`daemon_signing`, `signing`), not by a boot line. See the [`attested-cortex` RFC](docs/v0.7/rfc-attested-cortex.md#decision-1--why-ed25519-over-x25519--chacha20).
 - **Signed events V-4 closeout (cross-row hash chain)** (issue [#698](https://github.com/alphaonedev/ai-memory-mcp/issues/698)). Each `signed_events` row carries `prev_hash` + `sequence`; first-row `prev_hash` is zero, subsequent rows chain the SHA-256 of the prior canonical-CBOR payload. `ai-memory verify-signed-events-chain` walks the chain end-to-end. See [`docs/signed-events-v4.md`](docs/signed-events-v4.md).
-- **Hook pipeline (25 lifecycle events).** A programmable extension surface fires on the 20 baseline `pre_/post_store|recall|search|delete|promote|link|consolidate|governance_decision|archive|transcript_store` + `on_index_eviction` events, plus 5 grand-slam additions (`pre_recall_expand` G10 + `pre_reflect`/`post_reflect` recursive-learning Task 6/8 + `pre_compaction`/`on_compaction_rollback` L1-7). Hooks return `Allow` / `Modify` / `Deny` / `AskUser`. Default off; opt in via `~/.config/ai-memory/hooks.toml`. See [`docs/hook-pipeline.md`](docs/hook-pipeline.md).
+- **Hook pipeline (22 lifecycle events).** A programmable extension surface fires on 15 baseline events (`pre_/post_` on `store|delete|promote|link|consolidate|governance_decision`, the read-side `post_recall`/`post_search` notifies, and `on_index_eviction`), plus 5 grand-slam additions (`pre_recall_expand` G10 + `pre_reflect`/`post_reflect` recursive-learning Task 6/8 + `pre_compaction`/`on_compaction_rollback` L1-7) and 2 v0.8.0 signal events (`pre_signal_send`/`post_signal_ack`) — 15+5+2=22, pinned by `HOOK_EVENTS_COUNT` in `src/config.rs`. Five never-fired events were REMOVED at v1.0.0: `pre_archive` ([#2637](https://github.com/alphaonedev/ai-memory-mcp/issues/2637)) and `pre_recall` / `pre_search` / `pre_transcript_store` / `post_transcript_store` ([#2758](https://github.com/alphaonedev/ai-memory-mcp/issues/2758)) — a hook the substrate advertises must actually fire, or it must not be advertised. Hooks return `Allow` / `Modify` / `Deny` / `AskUser`. Default off; opt in via `~/.config/ai-memory/hooks.toml`. **Firing status:** all 10 decision-class `pre_*` events are wired, so hook-based *enforcement* is real — but **11 of the 22 advertised events have no production fire site at v1.0.0** (`post_store`, `post_recall`, `post_search`, `post_delete`, `post_promote`, `post_link`, `post_consolidate`, `post_governance_decision`, `post_reflect`, `on_index_eviction`, `on_compaction_rollback`); a hook configured on one of those parses and lists but never executes. That is the same advertised-but-inert class the removals above addressed, and it is not yet resolved for these 11. See [`docs/hook-pipeline.md`](docs/hook-pipeline.md) for the per-event table.
 - **Sidechain transcripts + replay.** zstd-3 BLOB sidechain stores raw conversation/reasoning trails; `memory_replay(memory_id)` walks `memory_transcript_links` to reconstruct the chain. Opt-in per namespace via `[transcripts.namespaces."team/*"]`. See [`docs/sidechain-transcripts.md`](docs/sidechain-transcripts.md).
-- **Federation hardening.** mTLS + X-API-Key + SHA-256 cert fingerprint allowlist; env vars `AI_MEMORY_FED_PEER_ATTESTATION`, `AI_MEMORY_FED_SYNC_TRUST_PEER`, `AI_MEMORY_FED_TRUST_BODY_AGENT_ID`. See [`docs/federation.md`](docs/federation.md).
+- **Federation hardening.** Behaviour change: a node without `AI_MEMORY_FED_PEER_ATTESTATION` now refuses all inbound federated namespace writes and catchup pulls by default; configure per-peer `allowed_namespaces`, or (Standard posture only) set `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE=0` to keep legacy replication. Peer key enrollment, signatures and nonce freshness remain required. Explicit federation peers without an allowlist, malformed allowlists and unreadable federation bindings refuse `asi-hard` boot; Standard warns. A valid `{}` declares no peers and permits boot while refusing inbound replication. Shared identity key enrollment or enrollment read errors only warn in both postures. Doctor and `/capabilities` v2/v3 report these separate facts. See [`docs/federation.md`](docs/federation.md).
+
+<details>
+<summary>Federation #3582 old-contract fixture census (rule e)</summary>
+
+The following tests previously expected namespace writes without an allowlist.
+Their fixtures now declare `AI_MEMORY_FED_PEER_ATTESTATION` with exact peer and
+namespace scopes and send `X-Peer-Id`; namespace enforcement retains its default.
+Assertions and signature/replay controls are unchanged.
+
+| Suite | Old-contract test | Explicit peer / namespace |
+|---|---|---|
+| `cov_ga2_federation` | `sync_push_applies_signals_sqlite` | `ai:cov-ga2-sigpeer` / `covga2sig` |
+| `cov_ga2_federation` | `sync_push_applies_action_transition_sqlite` | `ai:cov-ga2-txactor` / `covga2tx` |
+| `cov_ga2_federation` | `sync_push_replayed_action_transition_refused_1805` | `ai:cov-ga2-replayactor` / `covga2replay` |
+| `federation_1936_checkpoint_fed` | `epoch_advance_resolution_round_trips_strict` | `peer-1936` / `_epoch` |
+| `federation_1936_checkpoint_fed` | `escape_hatch_permissive_applies_unenrolled` | `peer-1936` / `_epoch` |
+| `federation_1936_checkpoint_fed` | `idempotent_replay_is_noop` | `peer-1936` / `_epoch` |
+| `federation_1936_checkpoint_fed` | `divergent_resolution_conflicts_first_wins` | `peer-1936` / `_epoch` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_applies_nonempty_memory_batch` | `ai:cov-ga2-pg-peer-<uuid>` / `cov-ga2-pg-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_applies_signal` | `ai:cov-ga2-pg-sigpeer-<uuid>` / `cov-ga2-pg-sig-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_applies_action_transition` | `ai:cov-ga2-pg-txactor-<uuid>` / `covga2pgtx-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_shipped_embedding_defers_no_embedder` | `ai:cov-ga2-pg-emb-<uuid>` / `cov-ga2-pg-emb-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_shipped_embedding_stamps_space_2167` | `ai:cov-ga2-pg-stamp-<uuid>` / `cov-ga2-pg-stamp-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_invalid_memory_is_skipped` | `ai:cov-ga2-pg-skip-<uuid>` / `cov-ga2-pg-skip-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_via_store_deletions_and_links` | `ai:cov-ga2-pg-link-<uuid>` / `cov-ga2-pg-link-<uuid>` |
+| `cov_ga2_pg_federation` | `pg_sync_push_enrolled_signed_nonce_drives_deep_body` | `ai:cov-ga2-pg-signed-<uuid>` / `cov-ga2-pg-signed-<uuid>` |
+| `cov_ga2_r4_federation` | `pg_sync_push_quota_refusal_returns_429` | `ai:cov-ga2-r4-quota-<uuid>` / `cov-ga2-r4-quota-<uuid>` |
+
+The shared checkpoint fixture also scopes `strict_refuses_unenrolled_resolver`
+and `forged_signature_rejected_even_permissive`, ensuring those refusals reach
+their signature checks. Environment guards restore the prior namespace posture
+under each binary's async environment mutex, including on assertion failure.
+The closed default remains pinned by
+`federation_namespace_gate_3582::no_allowlist_requires_explicit_opt_out_on_every_helper_3582`
+and `federation_checkpoint_ns_scope_2708::no_allowlist_checkpoint_posture_matrix_3582`;
+PostgreSQL parity is covered by `fed_checkpoint_lane_3075_pg`.
+
+</details>
+
 - **K8 quota tool + K10 SSE approvals.** `memory_quota_status` + `/api/v1/quota/status` (K8). `/api/v1/approvals/stream` server-sent events with HMAC nonce, method+pending_id binding, lagged-event count strip (K10). See [`docs/k8-quotas.md`](docs/k8-quotas.md) + [`docs/k10-sse-approvals.md`](docs/k10-sse-approvals.md).
-- **Postgres + Apache AGE first-class backend.** `ai-memory serve --store-url postgres://…`, schema parity, 6-factor recall scoring parity, link migration, KG features (`kg_query`, `kg_timeline`, `kg_invalidate`, `find_paths`) on AGE Cypher with recursive-CTE fallback when AGE is absent, plus a new `ai-memory schema-init` CLI verb. Bench-gated — AGE p95 must beat CTE p95 by ≥30% at depth=5. Operator how-to: [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md). Migration runbook: [`docs/migration-v0.7.0-postgres.md`](docs/migration-v0.7.0-postgres.md).
+- **Postgres + Apache AGE first-class backend.** `ai-memory serve --store-url postgres://…`, schema parity, 6-factor recall scoring parity, link migration, KG features (`kg_query`, `kg_timeline`, `kg_invalidate`) on AGE Cypher with recursive-CTE fallback when AGE is absent; `find_paths` is the relational recursive-CTE on **both** backends (not AGE Cypher — #2582 / #3297), plus a new `ai-memory schema-init` CLI verb. The AGE-vs-CTE comparison is a local bench (`benches/age_vs_cte.rs`) that self-skips with exit 0 unless `AI_MEMORY_TEST_AGE_URL` points at a live AGE-enabled Postgres — **no CI workflow runs it**, so treat any AGE-over-CTE speedup figure as a local measurement, not an enforced exit criterion. Operator how-to: [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md). Migration runbook: [`docs/migration-v0.7.0-postgres.md`](docs/migration-v0.7.0-postgres.md).
 - **Capabilities v3 + smart loaders.** `memory_capabilities` v3 adds `summary`, `to_describe_to_user`, per-tool `callable_now`, `agent_permitted_families`, `schema_version="3"`; the new always-on `memory_load_family(family)` and `memory_smart_load(intent)` tools join the default `core` profile. The pinned phrasings live in [`docs/v0.7/canonical-phrasings.md`](docs/v0.7/canonical-phrasings.md).
-- **Permissions + A2A approvals.** The v0.6.x governance subsystem is refactored into rules + modes + hooks → a single `Decision`, with namespace inheritance (G1) actually enforced. `memory_pending_list` / `memory_pending_approve` / `memory_pending_reject(remember=forever)` enable progressive trust; HMAC signing on the approval API is mandatory. `permissions.mode` defaults to `enforce` (was `advisory` in v0.6.4). Migrate with `ai-memory governance migrate-to-permissions` (dry-run preview; add `--config-out ~/.config/ai-memory/config.toml` to apply in place). See [`docs/governance.md`](docs/governance.md).
+- **Permissions + A2A approvals.** The v0.6.x governance subsystem is refactored into rules + modes + hooks → a single `Decision`, with namespace inheritance (G1) actually enforced. `memory_pending_list` / `memory_pending_approve` / `memory_pending_reject` enable progressive trust (`remember=session` is process-local; `remember=forever` is refused, #3394); HMAC signing on the approval API is mandatory. `permissions.mode` defaults to `enforce` (was `advisory` in v0.6.4). Migrate with `ai-memory governance migrate-to-permissions` (dry-run preview; add `--config-out ~/.config/ai-memory/config.toml` to apply in place). See [`docs/governance.md`](docs/governance.md).
 
 ### Recursive-learning + L1/L2 grand-slam wave
 
@@ -150,8 +206,8 @@ v0.7.0 closes the `attested-cortex` epic (69/69 across 11 tracks A–K), folds i
 
 **One binary, four operational modes** (v0.6.4). The `ai-memory` Rust binary (tokio + axum) can run any of these in isolation or simultaneously, sharing a single SQLite database:
 
-1. **stdio MCP server** -- 101 advertised entries over JSON-RPC at full profile (v0.9.0; 100 callable memory tools + the always-on `memory_capabilities` bootstrap; verified against `Profile::full().expected_tool_count()`). Default `--profile core` advertises 7 (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap. `ai-memory mcp` / `ai-memory mcp --profile full`
-2. **HTTP / mTLS daemon** -- 92 REST route registrations (78 unique URL paths) on `127.0.0.1:9077`, TLS + optional mTLS allowlist + API-key auth, background GC loop. `ai-memory serve`
+1. **stdio MCP server** -- 104 advertised entries over JSON-RPC at full profile (v1.0.0; 103 callable memory tools + the always-on `memory_capabilities` bootstrap; verified against `Profile::full().expected_tool_count()`). Default `--profile core` advertises **8** — the 7 Core-family tools (the original 5 + `memory_load_family` + `memory_smart_load`) plus that same always-on `memory_capabilities` bootstrap. **SQLite only** — `ai-memory mcp` always opens a local rusqlite connection; a Postgres deployment serves MCP clients through the HTTP daemon instead (see [Backend parity](#backend-parity)). `ai-memory mcp` / `ai-memory mcp --profile full`
+2. **HTTP / mTLS daemon** -- 106 REST route registrations (92 unique URL paths) on `127.0.0.1:9077`, TLS + optional mTLS allowlist + API-key auth, background GC loop. `ai-memory serve`
 3. **Autonomous curator daemon** -- self-scheduling loop (default 1h cadence) that auto-tags, surfaces contradictions across namespace siblings, consolidates near-duplicates, and adjusts priority by access pattern. Every action goes to a rollback log; destructive ops can be gated behind a governance approval flow. `ai-memory curator --daemon`
 4. **Sync daemon** -- quorum-based peer federation across instances. W-of-N writes (default majority), vector-clock CRDT-lite merge, mTLS allowlist between peers. `ai-memory sync-daemon`
 
@@ -165,7 +221,7 @@ The MCP, HTTP, and CLI surfaces are reactive. The curator is the part that makes
 
 **Substrate for multi-agent AI.** ai-memory is not an agent runtime and not "autonomous AI" on its own. It is the memory layer that *multi-agent* autonomous deployments need underneath them. Federation (`broadcast_store_quorum` + `spawn_catchup_loop`) handles W-of-N consistency across peers when many agents write in parallel; the curator daemon keeps the shared corpus from degrading into noise as a swarm scribbles into it; webhook subscriptions (HMAC-signed, namespace/agent-filtered, SSRF-hardened) turn the store into a message bus that triggers downstream agents on memory events; namespace hierarchy with N-level inheritance and per-namespace governance policies (write/promote/delete authority, approver type, optional N-of-M consensus) bound the swarm. Stack this under a 24/7 multi-machine agent runner with auto-generated skills, and the combined system clears the *behavioral* bar for autonomous AI. The remaining gaps (no weight-level learning, stateless reasoning kernel, human-seeded root goals) are real and not what ai-memory addresses; ai-memory provides the multi-agent memory substrate that any serious attempt at closing those gaps will need.
 
-**Zero token cost until recall.** Unlike built-in memory systems (Claude Code auto-memory, ChatGPT memory) that load your entire memory into every conversation -- burning tokens and money on every message -- ai-memory uses zero context tokens until the AI explicitly calls `memory_recall`. Only relevant memories come back, ranked by a 6-factor scoring algorithm. **TOON format** (Token-Oriented Object Notation) cuts response tokens by another 40-60% by eliminating repeated field names -- 3 memories in JSON = 1,600 bytes; in TOON = 626 bytes (61% smaller); in TOON compact = 336 bytes (79% smaller). For Claude Code users: **disable auto-memory** (`"autoMemoryEnabled": false` in settings.json) and replace it with ai-memory to stop paying for 200+ lines of memory context on every single message.
+**No memory content in context until recall.** Unlike built-in memory systems (Claude Code auto-memory, ChatGPT memory) that load your entire memory into every conversation -- burning tokens and money on every message -- ai-memory puts no memory content into the context until the AI explicitly calls `memory_recall`. The tool schemas themselves are not free: an MCP client loads them through `tools/list` on every request, a fixed per-request cost that depends on the profile (see [Token-Budget Check](#token-budget-check-advisory-ci-check-v07-c5); `ai-memory doctor --tokens` prints the per-tool cost). Only relevant memories come back, ranked by a 6-factor scoring algorithm. **TOON format** (Token-Oriented Object Notation) eliminates repeated field names; on the pinned 5-memory fixture in `src/toon.rs` the compact form is mechanically held **below 65% of JSON bytes** (`test_toon_size_invariant_5_memories_under_threshold`). The 1,600/626/336-byte figures are a single illustrative 3-memory example, not a guaranteed ratio. For Claude Code users: **disable auto-memory** (`"autoMemoryEnabled": false` in settings.json) and replace it with ai-memory to stop paying for 200+ lines of memory context on every single message.
 
 ---
 
@@ -214,11 +270,13 @@ ai-memory integrates with any AI platform that supports the **Model Context Prot
 | **OpenClaw** | MCP stdio | JSON (`mcp.servers` in config) | Fully supported |
 | **Any MCP client** | MCP stdio or HTTP | Varies | Universal |
 
-MCP is the primary integration layer. For AI platforms that do not yet support MCP natively, the **HTTP API** (92 route registrations / 78 unique URL paths on localhost) and the **CLI** (89 subcommands under `--features sal` OR `--features sal-postgres`; 87 in the default build (post-#1389 L2 `RecoverPreviousSession` for cross-session context rehydration + #1443 `Expand` for the `ai-memory expand` query-expansion surface + #1598 `Reembed` for the `ai-memory reembed` vector-space migration surface); SSOT pinned by `ai_memory::EXPECTED_CLI_SUBCOMMANDS_DEFAULT` + `EXPECTED_CLI_SUBCOMMANDS_SAL` + the mechanical `tests/cli_subcommand_count_invariant.rs` parity test) provide universal access -- any AI, script, or automation that can make HTTP calls or run shell commands can use ai-memory.
+MCP is the primary integration layer. For AI platforms that do not yet support MCP natively, the **HTTP API** (106 route registrations / 92 unique URL paths on localhost) and the **CLI** (100 subcommands under `--features sal` OR `--features sal-postgres`; 98 in the default build (post-#1389 L2 `RecoverPreviousSession` for cross-session context rehydration + #1443 `Expand` for the `ai-memory expand` query-expansion surface + #1598 `Reembed` for the `ai-memory reembed` vector-space migration surface + #1955 `Stop` for graceful daemon shutdown + #1978 `Watch` for the L3 substrate poll-based filesystem-watcher capture daemon); SSOT pinned by `ai_memory::EXPECTED_CLI_SUBCOMMANDS_DEFAULT` + `EXPECTED_CLI_SUBCOMMANDS_SAL` + the mechanical `tests/cli_subcommand_count_invariant.rs` parity test) provide universal access -- any AI, script, or automation that can make HTTP calls or run shell commands can use ai-memory.
 
 ---
 
 ## Install in 60 Seconds
+
+v1.0.0 GA drops Windows support; supported platforms are Linux and macOS (both including the enterprise-federation postgresql+AGE+pgvector tier).
 
 Pre-built binaries require no dependencies. Building from source needs Rust and a C compiler.
 
@@ -227,13 +285,15 @@ Pre-built binaries require no dependencies. Building from source needs Rust and 
 ```bash
 # macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh
-
-# Fedora/RHEL (COPR)
-sudo dnf copr enable alpha-one-ai/ai-memory && sudo dnf install ai-memory
-
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.ps1 | iex
 ```
+
+Fedora/RHEL (COPR):
+
+```bash
+sudo dnf copr enable alpha-one-ai/ai-memory && sudo dnf install ai-memory
+```
+
+Pre-built release binaries and the container image (`ghcr.io/alphaonedev/ai-memory`) are built with `--features sal,sal-postgres`: the PostgreSQL + Apache AGE + pgvector tier (`serve --store-url postgres://…`, `migrate`, `schema-init`) ships in the artifact, and `ai-memory features` prints what a given binary was compiled with.
 
 **Step 1: Install Rust** (skip if using pre-built binaries)
 
@@ -260,8 +320,10 @@ cargo install --git https://github.com/alphaonedev/ai-memory-mcp.git
 This compiles the binary and puts it in your PATH. It takes a minute or two.
 
 > **Build dependencies for source builds:**
-> - Ubuntu/Debian: `sudo apt-get install build-essential pkg-config`
-> - Fedora/RHEL: `sudo dnf install gcc pkg-config`
+>
+> Ubuntu/Debian: `sudo apt-get install build-essential pkg-config`
+>
+> Fedora/RHEL: `sudo dnf install gcc pkg-config`
 
 **Step 3: Connect your AI**
 
@@ -280,7 +342,7 @@ Claude Code supports three MCP configuration scopes:
 
 **User scope (recommended — works everywhere):**
 
-Add the `mcpServers` key to `~/.claude.json` (macOS/Linux) or `%USERPROFILE%\.claude.json` (Windows):
+Add the `mcpServers` key to `~/.claude.json` (macOS/Linux):
 
 ```json
 {
@@ -339,20 +401,18 @@ Export `XAI_API_KEY` in your shell rc (`.zshrc` / `.bashrc`); the MCP config sta
 Verify: `ai-memory boot --quiet --limit 1` should report `llm=xai:grok-4.3`. Canonical schema reference: [`docs/CONFIG_SCHEMA.md`](docs/CONFIG_SCHEMA.md).
 
 > **Override path — `env:` block.** Adding an `env:` block to the MCP config with `AI_MEMORY_LLM_BACKEND` / `_API_KEY` / `_MODEL` still works and takes precedence over `config.toml` — useful for CI / per-session tweaks:
->
-> ```json
-> "env": {
->   "AI_MEMORY_LLM_BACKEND": "xai",
->   "AI_MEMORY_LLM_API_KEY": "xai-...",
->   "AI_MEMORY_LLM_MODEL": "grok-4.3"
-> }
-> ```
->
+
+```json
+"env": {
+  "AI_MEMORY_LLM_BACKEND": "xai",
+  "AI_MEMORY_LLM_API_KEY": "xai-...",
+  "AI_MEMORY_LLM_MODEL": "grok-4.3"
+}
+```
+
 > MCP clients spawn the server as a fresh subprocess with only the `env:` keys from the MCP config — shell exports in `.zshrc` / `.bashrc` don't reach it. The `[llm]` config-file path above retires this paper-cut (every surface reads the same file). **Inline API keys in `config.toml` are rejected at parse time** — use `api_key_env` or `api_key_file`. Background: [#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144) → [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146). Full per-backend recipes: [`docs/integrations/llm-backends.md`](docs/integrations/llm-backends.md).
 
-> **Windows paths:** Use forward slashes or escaped backslashes in `--db`. Example: `"--db", "C:/Users/YourName/.claude/ai-memory.db"`.
-
-> **Tier flag:** The `--tier` flag selects the feature tier: `keyword`, `semantic` (default), `smart`, or `autonomous`. Smart and autonomous tiers need an LLM backend — **post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0)** that is any of: local [Ollama](https://ollama.com), xAI Grok, OpenAI, Anthropic, Google Gemini, DeepSeek, Kimi (Moonshot), Qwen (Alibaba), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, or llama.cpp server — selected via `AI_MEMORY_LLM_BACKEND`. The `--tier` flag **must** be passed in the args — the `config.toml` tier setting is not used when the MCP server is launched by an AI client.
+> **Tier flag:** The `--tier` flag selects the feature tier: `keyword`, `semantic` (default), `smart`, or `autonomous`. Smart and autonomous tiers need an LLM backend — **post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0)** that is any of: local [Ollama](https://ollama.com), xAI Grok, OpenAI, Anthropic, Google Gemini, Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, or llama.cpp server — selected via `AI_MEMORY_LLM_BACKEND`. The `--tier` flag **must** be passed in the args — the `config.toml` tier setting is not used when the MCP server is launched by an AI client.
 
 > **Important:** MCP servers are **not** configured in `settings.json` or `settings.local.json` — those files do not support `mcpServers`.
 
@@ -363,7 +423,7 @@ Verify: `ai-memory boot --quiet --limit 1` should report `llm=xai:grok-4.3`. Can
 <details>
 <summary><strong>OpenAI Codex CLI</strong></summary>
 
-Add to `~/.codex/config.toml` (global) or `.codex/config.toml` (project). Windows: `%USERPROFILE%\.codex\config.toml`. Override with `CODEX_HOME` env var.
+Add to `~/.codex/config.toml` (global) or `.codex/config.toml` (project). Override with `CODEX_HOME` env var.
 
 ```toml
 [mcp_servers.memory]
@@ -381,7 +441,7 @@ Or add via CLI: `codex mcp add memory -- ai-memory --db ~/.local/share/ai-memory
 <details>
 <summary><strong>Google Gemini CLI</strong></summary>
 
-Add to `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project). Windows: `%USERPROFILE%\.gemini\settings.json`.
+Add to `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project).
 
 ```json
 {
@@ -404,7 +464,7 @@ Or add via CLI: `gemini mcp add memory ai-memory -- --db ~/.local/share/ai-memor
 <details>
 <summary><strong>Cursor IDE</strong></summary>
 
-Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project). Windows: `%USERPROFILE%\.cursor\mcp.json`. Project config overrides global for same-named servers.
+Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project). Project config overrides global for same-named servers.
 
 ```json
 {
@@ -424,7 +484,7 @@ Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project). Windows: `
 <details>
 <summary><strong>Windsurf</strong> (Codeium)</summary>
 
-Add to `~/.codeium/windsurf/mcp_config.json` (global only — no project-level scope). Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`.
+Add to `~/.codeium/windsurf/mcp_config.json` (global only — no project-level scope).
 
 ```json
 {
@@ -444,7 +504,7 @@ Add to `~/.codeium/windsurf/mcp_config.json` (global only — no project-level s
 <details>
 <summary><strong>Continue.dev</strong></summary>
 
-Add to `~/.continue/config.yaml` (user) or `.continue/mcpServers/` directory in project root (per-server YAML/JSON files). Windows: `%USERPROFILE%\.continue\config.yaml`.
+Add to `~/.continue/config.yaml` (user) or `.continue/mcpServers/` directory in project root (per-server YAML/JSON files).
 
 ```yaml
 mcpServers:
@@ -503,8 +563,10 @@ ai-memory serve --host 127.0.0.1 --port 9077
 Then add the MCP server to your Grok API call:
 
 ```bash
-curl https://api.x.ai/v1/responses \
-  -H "Authorization: Bearer $XAI_API_KEY" \
+# The key is piped to curl as a config line (printf is a shell builtin), so it is
+# never a curl argument and never appears in `ps`.
+printf 'header = "Authorization: Bearer %s"\n' "$XAI_API_KEY" |
+  curl https://api.x.ai/v1/responses --config - \
   -H "Content-Type: application/json" \
   -d '{
     "model": "grok-4.3",
@@ -538,7 +600,7 @@ ai-memory serve --host 127.0.0.1 --port 9077
 client.toolgroups.register(
     provider_id="model-context-protocol",
     toolgroup_id="mcp::memory",
-    mcp_endpoint={"uri": "http://localhost:9077/sse"}
+    mcp_endpoint={"uri": "https://localhost:9077/sse"}
 )
 ```
 
@@ -549,7 +611,7 @@ tool_groups:
   - toolgroup_id: mcp::memory
     provider_id: model-context-protocol
     mcp_endpoint:
-      uri: "http://localhost:9077/sse"
+      uri: "https://localhost:9077/sse"
 ```
 
 > **Notes:** Supports `${env.VAR_NAME}` interpolation in run.yaml. Transport is migrating from SSE to Streamable HTTP. See [Llama Stack Tools docs](https://llama-stack.readthedocs.io/en/latest/building_applications/tools.html).
@@ -597,15 +659,15 @@ args: ["--db", "/path/to/ai-memory.db", "mcp"]
 For HTTP-only clients, start the REST API:
 
 ```bash
-ai-memory serve
-# 92 REST route registrations (78 unique URL paths) at http://127.0.0.1:9077/api/v1/
+ai-memory serve   # TLS only (#3705): first boot generates <key_dir>/tls/ and renews it (#3709)
+# 106 REST route registrations (92 unique URL paths) at https://127.0.0.1:9077/api/v1/
 ```
 
 </details>
 
 **Step 4: Done. Test it.**
 
-Restart your AI assistant. If using MCP, it now has the **7-tool default surface** advertised on session boot (the original 5 + `memory_load_family` + `memory_smart_load`; the other 93 of the 100 callable tools load on demand via `--profile` or `memory_capabilities --include-schema`). Ask it: "Store a memory that my favorite language is Rust." Then in a new conversation, ask: "What is my favorite language?" It will remember.
+Restart your AI assistant. If using MCP, it now advertises **8 entries** on session boot — the 7 Core-family tools (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap; the other 96 of the 103 callable tools become callable only when the server is restarted with a wider `--profile`; `memory_capabilities --include-schema` describes their schemas but does not load them. Ask it: "Store a memory that my favorite language is Rust." Then in a new conversation, ask: "What is my favorite language?" It will remember.
 
 ---
 
@@ -673,7 +735,7 @@ ai-memory recall "database"
 ai-memory stats
 ```
 
-**6. Use with your AI.** Restart your AI client. It now has **7 default memory tools** advertised on boot (101 advertised entries reachable via runtime expansion or `--profile full`) over MCP -- it can store and recall memories natively during conversations.
+**6. Use with your AI.** Restart your AI client. It now advertises **8 entries** on boot — 7 Core-family memory tools plus the always-on `memory_capabilities` bootstrap (104 advertised entries reachable via runtime expansion or `--profile full`) — over MCP -- it can store and recall memories natively during conversations.
 
 ---
 
@@ -696,11 +758,11 @@ pip install ai-memory-mcp
 ```python
 from ai_memory import AiMemoryClient, require_profile
 
-with AiMemoryClient(base_url="http://127.0.0.1:9077", api_key="...") as client:
+with AiMemoryClient(base_url="https://127.0.0.1:9077", api_key="...") as client:
     require_profile(client, "graph")  # raises ProfileNotLoaded on miss
 ```
 
-Both SDKs are versioned with the server (`0.9.0` matches `ai-memory 0.9.0`). v0.6.4+ daemons enforce the profile contract; pre-v0.6.4 daemons fall back to a permissive warn-and-continue so SDK upgrades don't break old servers. Source lives in [`sdk/typescript/`](sdk/typescript/) and [`sdk/python/`](sdk/python/).
+Both SDKs are versioned with the server: `@alphaone/ai-memory` **1.0.0** (`sdk/typescript/package.json`) and `ai-memory-mcp` **1.0.0** (`sdk/python/ai_memory/_version.py`) match `ai-memory 1.0.0` (`Cargo.toml`). Pin the SDK to the server version you run. v0.6.4+ daemons enforce the profile contract; pre-v0.6.4 daemons fall back to a permissive warn-and-continue so SDK upgrades don't break old servers. Source lives in [`sdk/typescript/`](sdk/typescript/) and [`sdk/python/`](sdk/python/).
 
 ---
 
@@ -714,23 +776,25 @@ It runs as an MCP (Model Context Protocol) tool server -- a background process t
 - **Mid-term** (7 days default, configurable) -- working knowledge like sprint goals and recent decisions
 - **Long-term** (permanent) -- architecture, user preferences, hard-won lessons
 
-Memories that keep getting accessed automatically promote from mid to long-term. Each recall extends the TTL. Priority increases with usage. The system is self-curating.
+Memories that keep getting accessed automatically promote from mid to long-term, their TTL extends, and their priority rises with usage. The system is self-curating.
 
-Beyond MCP, ai-memory also exposes a full HTTP REST API (92 route registrations / 78 unique URL paths on port 9077) and a complete CLI (89 subcommands under `--features sal` OR `--features sal-postgres`; 87 in the default build (post-#1389 L2 `RecoverPreviousSession` for cross-session context rehydration + #1443 `Expand` for the `ai-memory expand` query-expansion surface + #1598 `Reembed` for the `ai-memory reembed` vector-space migration surface); SSOT pinned by `ai_memory::EXPECTED_CLI_SUBCOMMANDS_{DEFAULT,SAL}` + the mechanical `tests/cli_subcommand_count_invariant.rs` parity test) for direct interaction, scripting, and integration with any AI platform or tool.
+**Recall itself is pure.** A recall mutates **zero** rows in `memories` — it appends one row to the append-only `recall_observations` ledger and returns ([#1953](https://github.com/alphaonedev/ai-memory-mcp/issues/1953); the `AI_MEMORY_RECALL_TOUCH_SYNC` opt-back-in is gone, not merely deprecated). That is a stronger property than the write-on-read design it replaced: recall is **safe on a read replica** and **idempotent under retry**, and a client that retries a timed-out recall cannot double-count an access. The access ladders above (access-count, `last_accessed_at`, TTL floor-extend, mid→long promotion, priority) are applied by the periodic **fold job** (`db::fold_recall_accesses`, every `AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS`, default 60 s), which also runs at the top of every GC tick. **Honest caveat:** the fold job is a `serve`-daemon loop. On the MCP-stdio deployment this README leads with — no `ai-memory serve` running — nothing folds until a gc chokepoint (`ai-memory gc`, `memory_gc`, or the internal `gc_if_needed`), so access counts, promotions and TTL extensions lag until then.
+
+Beyond MCP, ai-memory also exposes a full HTTP REST API (106 route registrations / 92 unique URL paths on port 9077) and a complete CLI (100 subcommands under `--features sal` OR `--features sal-postgres`; 98 in the default build (post-#1389 L2 `RecoverPreviousSession` for cross-session context rehydration + #1443 `Expand` for the `ai-memory expand` query-expansion surface + #1598 `Reembed` for the `ai-memory reembed` vector-space migration surface + #1955 `Stop` for graceful daemon shutdown + #1978 `Watch` for the L3 filesystem-watcher capture daemon); SSOT pinned by `ai_memory::EXPECTED_CLI_SUBCOMMANDS_{DEFAULT,SAL}` + the mechanical `tests/cli_subcommand_count_invariant.rs` parity test) for direct interaction, scripting, and integration with any AI platform or tool.
 
 ---
 
 ## Features
 
 ### Core
-- **MCP tool server** -- 101 tools over stdio JSON-RPC (full profile), compatible with any MCP client
+- **MCP tool server** -- 104 advertised entries over stdio JSON-RPC at `--profile full` (103 callable tools + the always-on `memory_capabilities` bootstrap), compatible with any MCP client
 - **Three-tier memory** -- short (6h TTL default), mid (7d TTL default), long (permanent) -- TTLs are configurable
 - **Full-text search** -- SQLite FTS5 with ranked retrieval
 - **Hybrid recall** -- FTS5 keyword + cosine similarity with adaptive blending: the semantic weight varies 0.50 (short content) → 0.15 (long content) because embeddings lose information on long text
 - **6-factor recall scoring** -- FTS relevance + priority + access frequency + confidence + tier boost + recency decay
-- **Auto-promotion** -- memories accessed 5+ times promote from mid to long
-- **TTL extension** -- each recall extends expiry (short +1h, mid +1d)
-- **Priority reinforcement** -- +1 every 10 accesses (max 10)
+- **Pure recall** -- a recall writes nothing to `memories`; it appends one `recall_observations` ledger row ([#1953](https://github.com/alphaonedev/ai-memory-mcp/issues/1953)). Safe on a read replica, idempotent under retry.
+- **TTL extension** -- a recorded access raises expiry (short +1h, mid +1d; floor-only, never earlier), applied by the fold job
+- **Explicit promotion only** -- recall never changes a memory's tier or priority; `memory_promote` is the only verb that raises a tier and `update` changes priority (Boids item 1, vote `4d3ea1c5`)
 - **Contradiction detection** -- warns when storing memories that conflict with existing ones
 - **Deduplication** -- upsert on title+namespace, tier never downgrades
 - **Confidence scoring** -- 0.0-1.0 certainty factored into ranking
@@ -747,9 +811,9 @@ Beyond MCP, ai-memory also exposes a full HTTP REST API (92 route registrations 
 - **Tagging** -- comma-separated tags with filter support
 
 ### Interfaces
-- **92 HTTP routes (78 unique paths)** -- full REST API on 127.0.0.1:9077 (works with any AI or tool)
-- **89 CLI subcommands under `--features sal` OR `--features sal-postgres`** (87 in the default build) -- complete CLI with identical capabilities
-- **101 MCP tools** at full profile (7 default; verified against `Profile::full().expected_tool_count()`) -- native integration for any MCP-compatible AI
+- **106 HTTP route registrations (92 unique URL paths)** -- full REST API on 127.0.0.1:9077 (works with any AI or tool). 78 of the 92 unique paths are served on the PostgreSQL backend; the remaining 13 are fully fail-closed 501, and MCP-stdio is SQLite-only — see [Backend parity](#backend-parity).
+- **100 CLI subcommands under `--features sal` OR `--features sal-postgres`** (98 in the default build) -- complete CLI with identical capabilities, including `ai-memory features` (#2676)
+- **104 advertised MCP entries** at `--profile full`, **8 advertised at `--profile core`** (verified against `Profile::full().expected_tool_count()`) -- native integration for any MCP-compatible AI
 - **Interactive REPL shell** -- recall, search, list, get, stats, namespaces, delete with color output
 - **JSON output** -- `--json` flag on all CLI commands
 - **Distributed coordination (v0.8.0 Pillar-1 + Pillar-2)** -- action DAG (`memory_action_*`), single-holder leases (`memory_lease_*`), Ed25519-signed signals (`memory_signal_*`), attested checkpoints (`memory_checkpoint_*`), parameterised routines (`memory_routine_*`), and the Goal/Plan/Step typed-cognition lifecycle. See [`docs/coordination.md`](docs/coordination.md).
@@ -759,7 +823,7 @@ Beyond MCP, ai-memory also exposes a full HTTP REST API (92 route registrations 
 - **Import/Export** -- full JSON roundtrip preserving memory links
 - **Garbage collection** -- automatic background expiry every 30 minutes
 - **Graceful shutdown** -- SIGTERM/SIGINT checkpoints WAL for clean exit
-- **Deep health check** -- verifies DB accessibility and FTS5 integrity
+- **Health probe with a dated integrity verdict** -- `GET /api/v1/health` is a constant-time liveness check (the connection answers SQL; the FTS5 index is *reachable*) plus the **cached** verdict of a paced background FTS5 integrity check. It returns **503** whenever liveness fails or the cached verdict is a confirmed corruption. See [Health endpoint](#health-endpoint) for what the verdict does and does not prove.
 - **Shell completions** -- bash, zsh, fish
 - **Man page** -- `ai-memory man` generates roff to stdout
 - **Time filters** -- `--since`/`--until` on list and search
@@ -767,29 +831,39 @@ Beyond MCP, ai-memory also exposes a full HTTP REST API (92 route registrations 
 - **Color CLI output** -- ANSI tier labels (red/yellow/green), priority bars, bold titles, cyan namespaces
 
 ### Quality
-- **~10,000 tests across the full surface** -- roughly 6,712 `#[test]`/`#[tokio::test]` attributes under `src/` (5,759 `#[test]` + 953 `#[tokio::test]`) plus roughly 3,362 under `tests/` (2,138 `#[test]` + 1,224 `#[tokio::test]`), grown from the v0.6.4-era ~2,400-test baseline (1,960 lib + 211 integration + 16 mcp_integration + 4 webhook_http_parity + 16 recipe_contract + ~150 across other binary targets). Line coverage held above the **≥92% project bar**; net-new v0.6.4 modules at 100% (`sizes.rs`), 99.50% (`profile.rs`), 97.58% (`cli/audit.rs`), 97.05% (`cli/doctor.rs`), 92.56% (`handlers.rs`), 92.26% (`cli/install.rs`). v0.6.3.x baselines (1,809 / 93.08% and 1,886 / 93.84%) remain frozen on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html); v0.6.4 metrics in the release notes and on the [test-hub campaign](https://github.com/alphaonedev/ai-memory-test-hub/blob/main/campaigns/v0.6.4.md). Empirical NHI discovery acceptance proven separately by the [Discovery Gate](https://alphaonedev.github.io/ai-memory-discovery-gate/) (T1–T4 matrix vs. live xAI Grok 4.3, 6/6 PASS, **GATE GREEN**).
-- **LongMemEval benchmark** -- **97.0% R@5** pure FTS5 keyword (LLM-independent, 2.2 seconds, 232 q/s, zero API costs) on the ICLR 2025 LongMemEval-S dataset; LLM query expansion with the current-generation Gemma 4 model measures **97.2% R@5 / 99.6% R@10 / 99.8% R@20** (cloud-API venue; the historical `gemma3:4b` 97.8% figure is retired as headline per [#1975](https://github.com/alphaonedev/ai-memory-mcp/issues/1975)). See [benchmark details](benchmarks/longmemeval/).
+- **15,885 test attributes under `src/` and `tests/`** at commit `626f52a482ebf42afe029917442250d225e8e352` — **9,429** under `src/` (8,130 `#[test]` + 1,299 `#[tokio::test...]`) and **6,456** under `tests/` (3,806 `#[test]` + 2,650 `#[tokio::test...]`), grown from the v0.6.4-era ~2,400-test baseline. This is a source-attribute count, not executed-test evidence. Re-derivable in four commands:
+
+```bash
+rg -c --no-filename '^\s*#\[test\]'      src/   | awk '{s+=$1} END {print s}'   # 8130
+rg -c --no-filename '^\s*#\[tokio::test' src/   | awk '{s+=$1} END {print s}'   # 1299
+rg -c --no-filename '^\s*#\[test\]'      tests/ | awk '{s+=$1} END {print s}'   # 3806
+rg -c --no-filename '^\s*#\[tokio::test' tests/ | awk '{s+=$1} END {print s}'   # 2650
+```
+
+  The `#[tokio::test` prefix (no closing bracket) is deliberate — it also counts `#[tokio::test(flavor = "multi_thread")]`, which is a test. This is a count of test *attributes*, not of test cases executed by any one `cargo test` invocation. Re-derive before citing; the numbers move every release.
+- **Line coverage is held above the 90% workspace floor** enforced by `coverage/thresholds.toml` `[global].min_line_coverage`, plus a per-module floor for every module (see [Coverage Floor](#coverage-floor-hard-ci-gate)). Net-new v0.6.4 modules measured 100% (`sizes.rs`), 99.50% (`profile.rs`), 97.58% (`cli/audit.rs`), 97.05% (`cli/doctor.rs`), 92.56% (`handlers.rs`), 92.26% (`cli/install.rs`). v0.6.3.x baselines (1,809 / 93.08% and 1,886 / 93.84%) remain frozen on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html); v0.6.4 metrics in the release notes and on the [test-hub campaign](https://github.com/alphaonedev/ai-memory-test-hub/blob/main/campaigns/v0.6.4.md). Empirical NHI discovery acceptance proven separately by the Discovery Gate (T1–T4 matrix vs. live xAI Grok 4.3, 6/6 PASS, **GATE GREEN**) — see the [Evidence Hub](https://alphaonedev.github.io/ai-memory-mcp/evidence/) (the `ai-memory-discovery-gate` Pages site is retired per #2034).
+- **LongMemEval benchmark** -- on ICLR 2025 LongMemEval-S (500 questions, 6 categories), the **shipped binary** measures **96.4% R@5** on the pure FTS5 keyword tier — LLM-independent, fully local, zero API cost — and **96.8% R@5** on the semantic tier. Those come from `harness.py`, which drives one real `ai-memory recall` subprocess per question; it is the binary-faithful path. LLM query expansion with the current-generation Gemma 4 model measures **97.2% R@5 / 99.6% R@10 / 99.8% R@20** on the *shadow* harness (`harness_99.py`, which re-implements scoring outside the binary; cloud-API venue; the historical `gemma3:4b` 97.8% figure is retired as headline per [#1975](https://github.com/alphaonedev/ai-memory-mcp/issues/1975)). Binary-faithful and shadow numbers are comparable **within** a harness, never across. Full per-tier and per-category disclosure: [`benchmarks/longmemeval/results.md`](benchmarks/longmemeval/results.md).
 - **MCP Prompts** -- `recall-first` and `memory-workflow` prompts teach AI clients to use memory proactively
-- **TOON-default** -- recall/list/search responses use TOON compact by default (79% smaller than JSON)
+- **TOON-default** -- recall/list/search responses use TOON compact by default. TOON eliminates repeated field names; on the pinned 5-memory fixture in `src/toon.rs` the compact form is mechanically held **below 65% of JSON bytes** (`test_toon_size_invariant_5_memories_under_threshold`). The 1,600/626/336-byte figures quoted elsewhere are a single illustrative 3-memory example, not a guaranteed ratio.
 - **Criterion benchmarks** -- insert, recall, search at 1K scale
 - **GitHub Actions CI/CD** -- fmt, clippy, test, build on Ubuntu + macOS, release on tag
 
 ### Coverage Floor (hard CI gate)
-The `Code Coverage` job is a **required status check**. CI re-asserts two invariants on every PR: an **absolute floor of >= 90% lines** (catastrophic-regression backstop, set at the current measurement rounded down to the nearest 5%), and a **ratchet against the value pinned in [`.coverage-baseline`](.coverage-baseline)** with a 0.5% slack window (the day-to-day enforcement). PRs that raise coverage should bump the baseline file in the same commit so future PRs benefit from the new floor; PRs that regress more than 0.5% are blocked from merging. Current measurement: **93.13%** lines.
+The `Per-Module Coverage Thresholds` job (`.github/workflows/coverage.yml`) is the coverage gate. It re-asserts two invariants on every PR over the `--features sal,sal-postgres --lib --tests --workspace` sweep (live PG + AGE + pgvector): a **global line floor** (`coverage/thresholds.toml` `[global].min_line_coverage`, >= 90%, the catastrophic-regression backstop) and a **per-module floor** for every module, so no single module can quietly slide while the workspace average stays high. A PR that drops any module — or the workspace total — below its floor is blocked from merging; thresholds rise across releases and never fall without explicit operator approval. (The redundant `Code Coverage` job in `ci.yml` was removed in #1993 — it duplicated this gate and timed out mid-generation.)
 
-### Token-Budget Gate (hard CI gate, v0.7 C5)
-The `token-budget` workflow is a **required status check**. It enforces three cl100k_base-measured invariants on every PR:
+### Token-Budget Check (advisory CI check, v0.7 C5)
+The `token-budget` workflow runs on every PR and reports three cl100k_base-measured invariants. **It is advisory** — the branch-protection mirror for `release/v1.0.0` declares no token-budget context, so a red run is a signal to fix, not a merge stop. The three invariants:
 
 - **Per-tool ceiling of 1500 tokens** -- no single MCP tool's serialized schema (name + description + inputSchema) may exceed 1500 cl100k_base tokens.
 - **Full-profile honest range (5K-8K)** -- the v0.6.4 backstop, kept in place to detect pathological shrinkage (accidentally dropping tools).
-- **Full-profile hard ceiling (v0.7 C5, raised post-D1.6/D1.7)** -- the trimmed `tools/list` payload under `--profile full` may not exceed **11,000** cl100k_base tokens (`TRIMMED_FULL_PROFILE_CEILING_TOKENS` in `tests/token_budget_guard.rs`; the original C5 target was 3500 against the pre-D1.6 hand-coded schemas — the schemars-derived D1.6/D1.7 expansion raised the pinned ceiling). C2 (split docs field), C3 (collapse repeated schema boilerplate), and C4 (hide rarely-used optional params) drove the original compaction; this gate forces future PRs that grow the surface to claw back budget elsewhere. Inspect `ai-memory doctor --tokens --raw-table` to see per-tool costs. See [`.github/workflows/token-budget.yml`](.github/workflows/token-budget.yml) and [`docs/v0.7/schema-compaction-audit.md`](docs/v0.7/schema-compaction-audit.md).
+- **Full-profile hard ceiling (v0.7 C5, raised post-D1.6/D1.7)** -- the trimmed `tools/list` payload under `--profile full` may not exceed **7,760** cl100k_base tokens in the workflow (`.github/workflows/token-budget.yml`, dated bumps 6500 -> 6650 -> 6750 -> 7650 -> 7760; the last raise, #3266/#3322 swarm_rewind MVG, measured 7,684). The `cargo test` twin holds a deliberately looser backstop of **11,000** (`TRIMMED_FULL_PROFILE_CEILING_TOKENS` in `tests/token_budget_guard.rs`) — the workflow number is the binding one. ( the original C5 target was 3500 against the pre-D1.6 hand-coded schemas — the schemars-derived D1.6/D1.7 expansion raised the pinned ceiling). C2 (split docs field), C3 (collapse repeated schema boilerplate), and C4 (hide rarely-used optional params) drove the original compaction; this gate forces future PRs that grow the surface to claw back budget elsewhere. Inspect `ai-memory doctor --tokens --raw-table` to see per-tool costs. See [`.github/workflows/token-budget.yml`](.github/workflows/token-budget.yml) and [`docs/v0.7/schema-compaction-audit.md`](docs/v0.7/schema-compaction-audit.md).
 
 ### ML and LLM Dependencies (semantic tier+)
 - **candle-core, candle-nn, candle-transformers** -- Hugging Face Candle ML framework for native Rust inference
 - **hf-hub** -- download models from Hugging Face Hub
 - **tokenizers** -- Hugging Face tokenizers for text preprocessing
 - **instant-distance** -- approximate nearest neighbor search
-- **reqwest** -- HTTP client for LLM-backend communication (smart/autonomous tiers — any provider per #1067: Ollama, xAI, OpenAI, Anthropic, Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server)
+- **reqwest** -- HTTP client for LLM-backend communication (smart/autonomous tiers — any provider per #1067: Ollama, xAI, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server)
 
 ---
 
@@ -807,27 +881,60 @@ The `token-budget` workflow is a **required status check**. It enforces three cl
   <img src="docs/benchmark.svg" alt="LongMemEval benchmark results" width="820">
 </p>
 
-Evaluated on the [ICLR 2025 LongMemEval-S](benchmarks/longmemeval/) dataset (500 questions, 6 categories). Pure FTS5 keyword tier achieves 97.0% R@5 in 2.2 seconds — LLM-independent, fully local, zero cloud API calls, zero cost. LLM query expansion (smart tier) measures 97.2% R@5 with the current-generation Gemma 4 model (cloud-API venue).
+Evaluated on the [ICLR 2025 LongMemEval-S](benchmarks/longmemeval/) dataset (500 questions, 6 categories). Against the **shipped binary**, the pure FTS5 keyword tier measures **96.4% R@5** — LLM-independent, fully local, zero cloud API calls, zero cost — and the semantic tier **96.8%**. LLM query expansion (smart tier) measures **97.2% R@5** with the current-generation Gemma 4 model, on the shadow harness and at a cloud-API venue.
 
-> **Benchmark-model note (updated 2026-07-10, [#1975](https://github.com/alphaonedev/ai-memory-mcp/issues/1975) ruling):** the historical 97.8% R@5 smart-tier figure was measured with **Gemma 3 4B** (still the *compiled* default expansion model) and is retired as the headline. The published current-generation anchor is the measured **OpenRouter Gemma 4** run: **97.2% R@5 / 99.6% R@10 / 99.8% R@20** (2026-05-31, 500 questions, 0 expansion failures). No local-Ollama Gemma-4 number exists — the reference benchmark host is CPU-only, where a valid full-protocol local run is infeasible (see [#1983](https://github.com/alphaonedev/ai-memory-mcp/issues/1983)); a local GPU re-run stays open post-v1.0. The **keyword-tier 97.0% R@5 is LLM-independent** and unaffected.
+> **Keyword figures measured on the v1.0.0 binary (2026-08-11, [#2888](https://github.com/alphaonedev/ai-memory-mcp/issues/2888)).** The binary-faithful keyword tier (**96.4% R@5 / 98.4% R@10 / 99.6% R@20**, 500 questions) was re-measured on the v1.0.0 release binary (commit `811ce105`) via `harness.py`, so the published keyword number is measured on the product it is claimed for rather than carried over from the original v0.7.0 run. It reproduces the v0.7.0 keyword figures **exactly at R@5/R@10** and by one additional question at R@20 (99.4%→99.6%); the FTS5 keyword recall pipeline is materially unchanged. The `semantic` / `autonomous` and shadow LLM-expanded numbers remain their v0.7.0 measurements — see [`benchmarks/longmemeval/results.md`](benchmarks/longmemeval/results.md).
 
-| Tier | R@5 | Speed | Dependencies |
-|------|-----|-------|-------------|
-| **keyword** | 97.0% | 232 q/s | None |
-| **semantic** | 97.4% | 45 q/s | Embedding model (~100MB) |
-| **smart** | 97.2% (Gemma 4, API venue; historical `gemma3:4b` 97.8%) | 12 q/s | Any LLM backend (e.g. local Ollama + Gemma; or xAI Grok 4.3, OpenAI gpt-5, Anthropic Claude Opus 4.7, Gemini, DeepSeek, etc. post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067)) |
+> **The table and prose in this section are the published numbers.** If the image above shows **97.0% R@5** or **232 q/s**, you are looking at a stale render of `docs/benchmark.svg` — neither figure was produced by the shipped binary; both came from Python shadow harnesses. The binary-faithful keyword row is **96.4% R@5** (482/500) at **1.2 q/s** (`harness.py`).
 
-### Performance Budgets (v0.6.4)
+> **Benchmark-model note (updated 2026-07-10, [#1975](https://github.com/alphaonedev/ai-memory-mcp/issues/1975) ruling):** the historical 97.8% R@5 smart-tier figure was measured with **Gemma 3 4B** (still the *compiled* default expansion model) and is retired as the headline. The published current-generation anchor is the measured **OpenRouter Gemma 4** run: **97.2% R@5 / 99.6% R@10 / 99.8% R@20** (2026-05-31, 500 questions, 0 expansion failures). No local-Ollama Gemma-4 number exists — the reference benchmark host is CPU-only, where a valid full-protocol local run is infeasible (see [#1983](https://github.com/alphaonedev/ai-memory-mcp/issues/1983)); a local GPU re-run stays open post-v1.0. The **keyword-tier 96.4% R@5 is LLM-independent** and unaffected by this ruling — note it is a *binary-faithful* number and the 97.2% anchor is a *shadow-harness* number, so the two are not directly comparable.
 
-Every release ships with **published p95/p99 budgets** for hot-path
-operations and a CI gate that fails any PR whose measured p95 exceeds
-the budget by more than 10 %. Targets are calibrated for M4 reference
-hardware; full table and methodology in
-[`PERFORMANCE.md`](PERFORMANCE.md).
+| Tier | R@5 | Harness | Dependencies |
+|------|-----|---------|-------------|
+| **keyword** | **96.4%** | binary-faithful (`harness.py`) | None |
+| **semantic** | **96.8%** | binary-faithful (`harness.py`) | Embedding model (~100 MB) |
+| **autonomous** | **95.8%** | binary-faithful (`harness.py`) | Embedding model + cross-encoder reranker |
+| **smart** (keyword + LLM query expansion) | **97.2%** (Gemma 4, cloud-API venue; historical `gemma3:4b` 97.8% retired per [#1975](https://github.com/alphaonedev/ai-memory-mcp/issues/1975)) | **shadow** (`harness_99.py` — re-implements scoring outside the binary) | Any LLM backend (e.g. local Ollama + Gemma; or xAI Grok 4.3, OpenAI gpt-5, Anthropic Claude Opus 4.7, Gemini, etc. post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067)) |
+
+**Read the `autonomous` row.** On this dataset the cross-encoder reranker measures *below* both the semantic tier and the keyword baseline at every K. LongMemEval-S is lexical-match-heavy; paying for embeddings + rerank buys nothing here. We publish the row because a benchmark table that silently drops its worst tier is not a benchmark table.
+
+**Throughput — read the harness, not the number.** Three figures are in circulation and they measure three different programs; only one of them runs the shipped binary. Source: `docs/DEVELOPER_GUIDE.md` §LongMemEval, whose rows cross-check against their own elapsed times (q/s × elapsed ≈ 500 questions in every row — which is exactly what makes them auditable).
+
+| Harness | What it actually runs | Elapsed (500 q) | q/s |
+|---|---|---:|---:|
+| `harness.py` | **the shipped binary** — one `ai-memory recall` subprocess per question | 414 s | **1.2** |
+| `harness_fast.py` | single-process native Python + SQLite, no subprocesses | 8.8 s | 57 |
+| `harness_99.py --no-expand` | parallel FTS5, 10 cores, in-process | 2.2 s | 232 |
+
+**The 1.2 q/s is subprocess-spawn-dominated, not recall-dominated — and no real integrator pays it.** ~830 ms per question is the cost of forking a fresh `ai-memory` process, opening the database, resolving configuration and tearing the whole thing down again, **once per query**. That is a property of the benchmark harness's shape, not of the recall path. An MCP client holds one long-lived stdio process and an HTTP client holds one daemon; both issue N queries against a process that started once, and neither pays a per-query spawn. For the latency an integrator actually sees, use the hot-path budgets in [Performance budgets](#performance-budgets) (`memory_recall` hot, depth=1: p95 < 50 ms) — not any row in this table. Equally, **232 q/s is not a product number**: it is a 10-core parallel Python reimplementation of FTS5 scoring that never loads the Rust ranker at all.
+
+### Performance budgets
+
+Every release ships **published p95/p99 budgets** for hot-path operations, and
+`ai-memory bench` checks each measured p95 against its budget with a **10 %
+tolerance** — `P95_TOLERANCE = 1.10` in [`src/bench.rs`](src/bench.rs). That
+tolerance is real and mechanically pinned.
+
+**The Bench workflow is advisory. It is not a merge gate.**
+[`.github/workflows/bench.yml`](.github/workflows/bench.yml) says so in its own
+header — *"Bench is advisory (not in required-status-checks)"* — and
+`scripts/qc-allowlists/required-contexts-release.txt` contains no bench entry.
+A budget miss exits the job non-zero and produces a red advisory report; it
+**cannot block a merge**. The workflow also carries
+`paths-ignore: ['docs/**','**/*.md']`, so a docs-only PR never runs it. Treat
+this table as a published budget *report*, not an enforcement contract.
+
+Targets are calibrated for M4 reference hardware; full table and methodology in
+[`PERFORMANCE.md`](PERFORMANCE.md). Two caveats that belong next to the numbers:
+rows marked *[advisory]* have **no `Operation` variant in `src/bench.rs`** and
+are therefore never measured by `ai-memory bench` at all; and on macOS the
+effective pass bar is **3× the published budget**
+(`MACOS_BUDGET_MULT = 3.0` in `src/bench.rs`), so a macOS run that "passes"
+may be up to 3.3× the number in this table once the 10 % tolerance is applied.
 
 | Operation | Target p95 | Target p99 |
 |---|---|---|
-| `memory_session_start` (Claude Code hook) | < 100 ms | < 200 ms |
+| `memory_session_start` (Claude Code hook) | < 100 ms *[advisory]* | < 200 ms *[advisory]* |
 | `memory_store` (no embedding) | < 20 ms | < 50 ms |
 | `memory_search` (FTS5) | < 100 ms | < 250 ms |
 | `memory_recall` (hot, depth=1) | < 50 ms | < 150 ms |
@@ -842,7 +949,7 @@ ai-memory bench                      # human-readable table
 ai-memory bench --json               # machine-parseable
 ```
 
-Substrate is unchanged across v0.6.3.x → v0.6.4 (the `quiet-tools` release ships a smaller default tool surface, not a different hot-path). p99 targets here remain informational pending the next dedicated soak window; latest soak evidence is on the [test hub](https://alphaonedev.github.io/ai-memory-test-hub/).
+Substrate is unchanged across v0.6.3.x → v0.6.4 (the `quiet-tools` release ships a smaller default tool surface, not a different hot-path). p99 targets here remain informational pending the next dedicated soak window; latest soak evidence is on the [Evidence Hub](https://alphaonedev.github.io/ai-memory-mcp/evidence/) (the `ai-memory-test-hub` Pages site is retired per #2034).
 
 ---
 
@@ -850,7 +957,7 @@ Substrate is unchanged across v0.6.3.x → v0.6.4 (the `quiet-tools` release shi
 
 ### MCP (Primary -- for MCP-compatible AI platforms)
 
-MCP is the recommended integration. Your AI gets **7 native memory tools advertised by default** (the original 5 + `memory_load_family` + `memory_smart_load`; plus the always-on `memory_capabilities` bootstrap) with zero glue code. The other 93 callable tools (101 advertised entries — verified against `Profile::full().expected_tool_count()` and pinned by `const_count_matches_full_profile` in `src/mcp/registry.rs`) remain reachable via `--profile graph|admin|power|full` or runtime expansion through `memory_capabilities --include-schema family=<name>`. Configure the MCP server in your AI platform's config:
+MCP is the recommended integration. Your AI gets **8 entries advertised by default** — the 7 Core-family memory tools (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap — with zero glue code. The other 96 callable tools (104 advertised entries at `--profile full` — verified against `Profile::full().expected_tool_count()` and pinned by `const_count_matches_full_profile` in `src/mcp/registry.rs`) remain reachable via `--profile graph|admin|power|full` or runtime expansion through `memory_capabilities --include-schema family=<name>`. Configure the MCP server in your AI platform's config:
 
 ```json
 {
@@ -868,8 +975,8 @@ MCP is the recommended integration. Your AI gets **7 native memory tools adverti
 Start the HTTP server for REST API access. Any AI, script, or automation that can make HTTP calls can use this:
 
 ```bash
-ai-memory serve
-# 92 REST route registrations (78 unique URL paths) at http://127.0.0.1:9077/api/v1/
+ai-memory serve   # TLS only (#3705): first boot generates <key_dir>/tls/ and renews it (#3709)
+# 106 REST route registrations (92 unique URL paths) at https://127.0.0.1:9077/api/v1/
 ```
 
 ### CLI (Universal -- for scripting and direct use)
@@ -890,10 +997,10 @@ ai-memory supports 4 feature tiers, selected at startup with `ai-memory mcp --ti
 
 | Tier | Recall Method | Extra Capabilities | Approx. Overhead |
 |------|---------------|-------------------|-----------------|
-| **keyword** | FTS5 only | Baseline 101-entry surface — tier gates models/features, NOT the advertised tool surface | 0 MB |
-| **semantic** | FTS5 + cosine similarity (hybrid) | MiniLM-L6-v2 embeddings (384-dim), HNSW index, semantic tier (subset of 101-entry surface) | ~256 MB |
-| **smart** | Hybrid + LLM query expansion | + nomic-embed-text (768-dim) + LLM-backed `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, full 101-entry surface. LLM provider is operator-selected via `AI_MEMORY_LLM_BACKEND` ([#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067)) — local Ollama, xAI, OpenAI, Anthropic, Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, or llama.cpp. | ~1 GB (local Ollama) / ~0 GB (remote API) |
-| **autonomous** | Hybrid + LLM expansion + cross-encoder reranking | + neural cross-encoder (ms-marco-MiniLM), memory reflection, full 101-entry surface. Same LLM-provider freedom as smart tier. | ~4 GB (local Ollama) / ~3 GB (remote LLM, local cross-encoder only) |
+| **keyword** | FTS5 only | Baseline surface (104 entries at `--profile full`; default `--profile core` advertises 8) — tier gates models/features, NOT the advertised tool surface | 0 MB |
+| **semantic** | FTS5 + cosine similarity (hybrid) | MiniLM-L6-v2 embeddings (384-dim), HNSW index — same surface (104 entries at `--profile full`) | ~256 MB |
+| **smart** | Hybrid + LLM query expansion | + nomic-embed-text (768-dim) + LLM-backed `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, 104-entry surface at `--profile full`. LLM provider is operator-selected via `AI_MEMORY_LLM_BACKEND` ([#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067)) — local Ollama, xAI, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, or llama.cpp. | ~1 GB (local Ollama) / ~0 GB (remote API) |
+| **autonomous** | Hybrid + LLM expansion + cross-encoder reranking | + neural cross-encoder (ms-marco-MiniLM), memory reflection, 104-entry surface at `--profile full`. Same LLM-provider freedom as smart tier. | ~4 GB (local Ollama) / ~3 GB (remote LLM, local cross-encoder only) |
 
 ### Capability Matrix
 
@@ -921,21 +1028,21 @@ Every capability mapped to its minimum tier. Each tier includes all capabilities
 | LLM | -- | -- | operator-selected (#1067) — default `gemma3:4b` local; remote endpoints carry no local footprint | operator-selected (#1067) — default `gemma3:4b` local; remote endpoints carry no local footprint |
 | **Resources** | | | | |
 | RAM | 0 MB | ~256 MB | ~1 GB | ~4 GB |
-| External dependencies | None | None | LLM backend (Ollama / xAI / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp — #1067) | LLM backend (same choices as smart) |
-| MCP tools exposed (at `--profile full`) [^tools] | 101 | 101 | 101 | 101 |
+| External dependencies | None | None | LLM backend (Ollama / xAI / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp — #1067) | LLM backend (same choices as smart) |
+| MCP tools exposed (at `--profile full`) [^tools] | 104 | 104 | 104 | 104 |
 
-[^tools]: MCP tool surface is orthogonal to recall tier — every tier sees the same 101 tools at `--profile full` (the default `--profile core` advertises 8 at boot regardless of tier — the 7 Core-family tools plus the always-on `memory_capabilities` bootstrap; the other 93 load on demand). What tier gates is models (embedder, cross-encoder, LLM) and feature behaviour (cosine similarity, LLM expansion, reranking), not the advertised tool count. Pinned by `Profile::full().expected_tool_count()` + `const_count_matches_full_profile` in `src/mcp/registry.rs`.
+[^tools]: MCP tool surface is orthogonal to recall tier — every tier sees the same 104 advertised entries at `--profile full` (103 callable tools + the always-on `memory_capabilities` bootstrap). The default `--profile core` advertises **8** at boot regardless of tier, counted the same way: the 7 Core-family tools plus that same bootstrap entry; the other 96 callable tools are listed by `memory_capabilities` but are callable only after restarting the server with a wider `--profile` (no runtime call loads tools). Both numbers on this page are *advertised entries*, so 8 and 104 are directly comparable. What tier gates is models (embedder, cross-encoder, LLM) and feature behaviour (cosine similarity, LLM expansion, reranking), not the advertised tool count. Pinned by `Profile::full().expected_tool_count()` + `const_count_matches_full_profile` in `src/mcp/registry.rs`.
 
-**Semantic tier** (default) bundles the Candle ML framework and downloads the all-MiniLM-L6-v2 model on first run (~90 MB). **Smart** and **autonomous** tiers require an LLM backend — post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0) that can be local ([Ollama](https://ollama.com), LMStudio, vLLM, llama.cpp server) or any OpenAI-compatible remote endpoint (xAI, OpenAI, Anthropic via OpenAI shim, Google Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks). Selection is by `AI_MEMORY_LLM_BACKEND` env var; per-vendor API keys via `XAI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `DEEPSEEK_API_KEY` / `MOONSHOT_API_KEY` / `DASHSCOPE_API_KEY` / etc. or the canonical `AI_MEMORY_LLM_API_KEY`.
+**Semantic tier** (default) bundles the Candle ML framework and downloads the all-MiniLM-L6-v2 model on first run (~90 MB). **Smart** and **autonomous** tiers require an LLM backend — post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0) that can be local ([Ollama](https://ollama.com), LMStudio, vLLM, llama.cpp server) or any OpenAI-compatible remote endpoint (xAI, OpenAI, Anthropic via OpenAI shim, Google Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks). Selection is by `AI_MEMORY_LLM_BACKEND` env var; per-vendor API keys via `XAI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / / / etc. or the canonical `AI_MEMORY_LLM_API_KEY`.
 
-**Tiers gate features, not models — and post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0), tiers gate features, not vendors either.** The `--tier` flag controls which tools are exposed. The LLM backend + model are independently configurable via `AI_MEMORY_LLM_BACKEND` + `AI_MEMORY_LLM_MODEL` env vars (or via the canonical `[llm]` section in `~/.config/ai-memory/config.toml` — see [docs/CONFIG_SCHEMA.md](docs/CONFIG_SCHEMA.md) for the v0.7.x enterprise schema and the migration tool). For example, run autonomous tier (full 101-entry surface + reranker) against xAI Grok 4 via the OpenAI-compatible alias:
+**Tiers do not choose tools — and post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) (v0.7.0), tiers do not choose LLM vendors either.** The `--tier` flag selects recall capabilities and model requirements. The `--profile` flag determines the tools advertised and callable in this server session. `memory_capabilities` describes available families and schemas; it does not load additional tools. Restart the server with the desired profile to change the callable surface. The LLM backend + model are independently configurable via `AI_MEMORY_LLM_BACKEND` + `AI_MEMORY_LLM_MODEL` env vars (or via the canonical `[llm]` section in `~/.config/ai-memory/config.toml` — see [docs/CONFIG_SCHEMA.md](docs/CONFIG_SCHEMA.md) for the v0.7.x enterprise schema and the migration tool). For example, run autonomous tier with `--profile full` (the 104-entry surface at that profile + reranker; the default `--profile core` advertises 8) against xAI Grok 4 via the OpenAI-compatible alias:
 
 ```bash
 # Quick path: env vars
 export AI_MEMORY_LLM_BACKEND=xai
 export AI_MEMORY_LLM_MODEL=grok-4.3
 export XAI_API_KEY=xai-…   # or AI_MEMORY_LLM_API_KEY
-ai-memory mcp --tier autonomous
+ai-memory mcp --tier autonomous --profile full
 ```
 
 ```toml
@@ -983,7 +1090,7 @@ The `memory_capabilities` tool reports the active tier, loaded models, and avail
 
 ## MCP Tools
 
-These 101 tools (full profile; canonical count via `Profile::full().expected_tool_count()` in [`src/profile.rs`](src/profile.rs)) are available to any MCP-compatible AI when configured as an MCP server (the v0.6.4-frozen evidence page lists the 63-tool baseline; the table below documents the core subset most clients use day-to-day):
+These 104 tools (full profile; canonical count via `Profile::full().expected_tool_count()` in [`src/profile.rs`](src/profile.rs)) are available to any MCP-compatible AI when configured as an MCP server (the v0.6.4-frozen evidence page lists the 63-tool baseline; the table below documents the core subset most clients use day-to-day):
 
 | Tool | Description |
 |------|-------------|
@@ -1013,13 +1120,13 @@ These 101 tools (full profile; canonical count via `Profile::full().expected_too
 
 ## HTTP API
 
-92 route registrations / 78 unique URL paths on `127.0.0.1:9077`. Start with `ai-memory serve`. The table below shows the most commonly used REST endpoints; see [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) for the full surface (governance, federation, subscriptions, knowledge-graph, quotas, approvals SSE).
+106 route registrations / 92 unique URL paths on `127.0.0.1:9077`. Start with `ai-memory serve`. The table below shows the most commonly used REST endpoints; see [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) for the full surface (governance, federation, subscriptions, knowledge-graph, quotas, approvals SSE).
 
-> **Security:** The HTTP server binds to 127.0.0.1 and ships with no authentication configured by default, plus permissive CORS. Set `api_key` in `config.toml` to require the `x-api-key` header on every request (the legacy `?api_key=` query-param form is deprecated at v0.7.0 — #1574), and set `AI_MEMORY_REQUIRE_API_KEY=1` to hard-refuse keyless startup (#1458). Do not expose to the network without authentication (and prefer TLS via `--tls-cert`/`--tls-key` or a reverse proxy).
+> **Security:** The HTTP server binds to 127.0.0.1 and ships with no authentication configured by default; CORS is deny-by-default (no origin is allowed). Set `api_key` in `config.toml` to require the `x-api-key` header on every request, and set `AI_MEMORY_REQUIRE_API_KEY=1` to hard-refuse keyless startup (#1458). **Breaking at v1.0.0:** the legacy `?api_key=` query-string credential is **no longer accepted** ([#2032](https://github.com/alphaonedev/ai-memory-mcp/issues/2032) L1) — it soaked a deprecation WARN from v0.7.0 (#1574) and is now header-only. A client still sending `?api_key=` gets a 401; move the credential to the `x-api-key` header. Do not expose to the network without authentication (and prefer TLS via `--tls-cert`/`--tls-key` or a reverse proxy).
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/v1/health` | Health check (verifies DB + FTS5 integrity) |
+| GET | `/api/v1/health` | Liveness + cached FTS5-integrity verdict; **503** on failure. See [Health endpoint](#health-endpoint) |
 | GET | `/api/v1/memories` | List memories (supports namespace, tier, tags, since, until, limit) |
 | POST | `/api/v1/memories` | Create a memory |
 | POST | `/api/v1/memories/bulk` | Bulk create memories (with limits) |
@@ -1044,11 +1151,39 @@ These 101 tools (full profile; canonical count via `Profile::full().expected_too
 | DELETE | `/api/v1/archive` | Purge archived memories matching filters |
 | GET | `/api/v1/archive/stats` | Archive statistics (counts by tier, namespace, age) |
 
+### Health endpoint
+
+`GET /api/v1/health` answers in constant time and returns **503** whenever the liveness probe fails **or** the cached integrity verdict is a confirmed corruption (`health_status_code`, `src/handlers/transport.rs`).
+
+**What it proves per request:** the connection answers SQL, and the FTS5 index is *reachable* — module registered, shadow tables readable, one bounded `MATCH`. Reachable is not verified.
+
+**What it does not prove per request:** that the FTS5 index agrees with the `memories` table. Since [#2579](https://github.com/alphaonedev/ai-memory-mcp/issues/2579) that deep `'integrity-check'` runs on its own background connection on a jittered cadence — `AI_MEMORY_FTS_INTEGRITY_INTERVAL_SECS`, **default 21600 s (6 hours)**; `0` disables it — and `/health` renders the *cached* verdict under `fts_integrity` (`status`, `checked_at`, `interval_secs`):
+
+| `fts_integrity.status` | Meaning | HTTP |
+|---|---|---|
+| `ok` | The last completed check found no corruption; `checked_at` says when | 200 |
+| `failed` | Confirmed `SQLITE_CORRUPT` | **503** |
+| `pending` | No check has completed yet in this process — no assertion, not a pass | 200 |
+| `stale` | The last `ok` is older than 3 intervals; the checker stopped running — no assertion, not a pass | 200 |
+| `disabled` | The cadence is `0` — no assertion, not a pass | 200 |
+
+**If you wire `/health` as a corruption detector, read `fts_integrity.checked_at`, not just the HTTP status.** At the default cadence the integrity assertion can be up to six hours old. Only a *confirmed* corruption 503s: `pending` / `stale` / `disabled` are deliberately "no assertion" so a rolling fleet restart is not deadlocked before any node has completed its first background pass. `ai-memory doctor` runs the same deep check on demand. The body also carries `version`, `embedder_ready`, `federation_enabled` and `checks.{connection,fts_index}`.
+
+### Backend parity
+
+ai-memory ships two production storage backends. They are **not** one identical API, and the difference is worth knowing before you pick Postgres.
+
+- **HTTP surface.** `postgres_endpoint_supported()` (`src/handlers/postgres_gate.rs`) is an explicit allowlist. **79 of the 92 unique production HTTP paths are served on the PostgreSQL backend; the remaining 13 are fully fail-closed — every HTTP method returns a uniform `501 NOT IMPLEMENTED`, never a silent read/write against the wrong database.** The gate FAILS CLOSED by design: an un-migrated handler can never reach the empty in-memory scratch SQLite the daemon opens against `--db`, so the worst case on Postgres is a 501, never data corruption. The unsupported set is the Agent Skills surface (`/api/v1/skill/*`, 8 paths mirroring the 9 `memory_skill_*` tools), the `memory_*` MCP-parity routes that have no pg SAL trait method yet (`memory_rule_list`, `memory_check_agent_action`, `memory_subscription_replay`, `memory_subscription_dlq_list`), and `/api/v1/share` (blocked on [#3379](https://github.com/alphaonedev/ai-memory-mcp/issues/3379) — sqlite has no caller-owns-source gate — not on a missing pg SAL method). The legacy `/api/v1/find_paths` alias, `memory_smart_load`, `memory_calibrate_confidence` and `memory_atomise` are **supported** as of [#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064) lane L-PGP; the alias is wired to the same `handlers::kg_find_paths` handler as `/api/v1/kg/find_paths` (as are `kg_query` / `kg_invalidate` / `kg_timeline` across all 9 relations). As of [#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064), `memory_verify`, `memory_replay`, `memory_export_reflection`, and `memory_dependents_of_invalidated` SAL-dispatch on Postgres and are **no longer** in the unsupported set. Core CRUD, recall, search, links, KG, archive, federation sync, coordination and governance writes are all in the supported set. `memory_rule_list` / `memory_check_agent_action` 501 only the governance INSPECTION/read API — governance ENFORCEMENT itself works on Postgres.
+- **Swarm-cascade rewind on Postgres is the admin HTTP route** (#3926, #3266 item 3). `memory_swarm_rewind` (#3322) runs on BOTH backends through `POST /api/v1/memory_swarm_rewind` (admin-only; the server-resolved admin principal is the signed event's issuer). The MCP tool stays stdio/SQLite-only and the `swarm-rewind` CLI refuses a Postgres store (#3924), so on Postgres the route IS the rewind. The rewind report carries the lineage's token/cost rollup (#3323) on both backends; no other surface reads the PG rollup yet. The automatic `Contaminated` stamp (#3324) fires on a `supersedes` link between two reflections on both backends: sqlite stamps on the MCP link tool; Postgres on HTTP `POST /links`, its only link surface (neither stamps on `kg_invalidate`). Containment is **node-local**: a rewind does not propagate to federated peers at v1.0.0. The cascade sensor and the corroboration gate are v1.1 scope (#3266).
+- **MCP stdio is SQLite-only** (#1675/n24). `--store-url` is wired on `serve` and `curator`; `ai-memory mcp` always opens a local rusqlite connection. **A Postgres deployment cannot use the stdio MCP path this README's integration story is built on** — it serves MCP clients through the HTTP daemon (or an MCP-over-HTTP proxy) instead. That is the supported workaround, not a defect, but it changes your client configuration: MCP clients point at the daemon, not at a `command: ai-memory … mcp` stanza.
+
+Both statements are mechanically checkable and pinned against regression: `postgres_endpoint_supported` is the allowlist, `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (`src/lib.rs`) is the denominator (89), and `tests/pg_supported_route_inventory_gate_2799.rs` freezes the exact 76-supported / 13-fully-501 inventory so a silent drift between the router and the allowlist fails CI.
+
 ---
 
 ## CLI Commands
 
-89 top-level subcommands under `--features sal` OR `--features sal-postgres` (87 in the default build; the 2-variant gap is `Migrate` + `SchemaInit`, both gated `#[cfg(feature = "sal")]` per `src/daemon_runtime.rs::Command::{Migrate,SchemaInit}`; was 40 at v0.6.4). Run `ai-memory <command> --help` for details on any command, or `ai-memory --help` for the full list.
+94 top-level subcommands under `--features sal` OR `--features sal-postgres` (92 in the default build; the 2-variant gap is `Migrate` + `SchemaInit`, both gated `#[cfg(feature = "sal")]` per `src/daemon_runtime.rs::Command::{Migrate,SchemaInit}`; was 40 at v0.6.4). Run `ai-memory <command> --help` for details on any command, or `ai-memory --help` for the full list.
 
 | Command | Description |
 |---------|-------------|
@@ -1056,14 +1191,14 @@ These 101 tools (full profile; canonical count via `Profile::full().expected_too
 | `serve` | Start the HTTP daemon on port 9077 |
 | `store` | Store a new memory (deduplicates by title+namespace) |
 | `update` | Update an existing memory by ID |
-| `recall` | Fuzzy OR search with ranked results + auto-touch (supports `--tier` for hybrid recall). Pipeline caps results at 50 per request. |
+| `recall` | Fuzzy OR search with ranked results (supports `--tier` for hybrid recall). **Pure** — writes nothing to `memories`; the access is ledgered and applied later by the fold job. Pipeline caps results at 50 per request. |
 | `search` | AND search for precise keyword matches. |
 | `get` | Retrieve a single memory by ID (includes links) |
 | `list` | Browse memories with filters (namespace, tier, tags, date range). Capped at 1000 items per request (`LIST_MAX_LIMIT`; HTTP list/bulk additionally honour `AI_MEMORY_MAX_PAGE_SIZE`). |
 | `delete` | Delete a memory by ID |
 | `promote` | Promote a memory to long-term (clears expiry) |
 | `forget` | Bulk delete by pattern + namespace + tier |
-| `link` | Link two memories (related_to, supersedes, contradicts, derived_from) |
+| `link` | Link two memories. All 9 relations are accepted: `related_to`, `supersedes`, `contradicts`, `derived_from`, `reflects_on`, `derives_from`, `decomposes_into`, `depends_on`, `advances` (`derived_from` = N→1 consolidation-merge, `derives_from` = 1→N atomisation-split — opposite directions). An unknown value is rejected. |
 | `consolidate` | Merge multiple memories into one long-term summary |
 | `resolve` | Resolve a contradiction: mark winner, demote loser |
 | `shell` | Interactive REPL with color output |
@@ -1109,8 +1244,8 @@ Every recall query ranks memories by 6 factors:
 ```
 score = (fts_relevance * -1)
       + (priority * 0.5)
-      + (MIN(access_count, 50) * 0.1)
-      + (confidence * 2.0)
+      + (MIN(access_count, 10) * 0.1)          -- ACCESS_SCORE_CAP=10 ⇒ max +1.0 (Boids item 1)
+      + (confidence_provenance * 2.0)         -- unassessed/NULL provenance ⇒ neutral 0.5
       + tier_boost
       + recency_decay
 ```
@@ -1119,10 +1254,34 @@ score = (fts_relevance * -1)
 |--------|--------|-------|
 | FTS relevance | -1.0x | SQLite FTS5 rank (negative = better match) |
 | Priority | 0.5x | User-assigned 1-10 scale |
-| Access count | 0.1x | How often recalled (capped at 50 for scoring) |
-| Confidence | 2.0x | 0.0-1.0 certainty score |
+| Access count | 0.1x | How often recalled (capped at `ACCESS_SCORE_CAP` = 10 for scoring ⇒ max +1.0, Boids item 1) |
+| Confidence | 2.0x | 0.0-1.0 certainty; **provenance-aware** — an unassessed row (caller omitted confidence, or a NULL provenance) scores neutral 0.5 |
 | Tier boost | +3.0 / +1.0 / +0.0 | long / mid / short |
 | Recency decay | `1/(1 + days*0.1)` | Recent memories rank higher |
+
+> **Trust posture (GA disclosure, Boids items 1+2 / #3922, 5-agent vote `4d3ea1c5`).**
+> At v1.0.0 recall popularity is capped (+1.0 max) and no longer escalates
+> priority or tier; unassessed rows score as neutral confidence. Per-reader
+> trust weighting (distinct readers) is NOT in GA — it needs bound reader
+> identity in the recall ledger (v1.1, with items 4-6). Note the residual:
+> **priority, tier and an explicit confidence remain caller-asserted and
+> unattested and now dominate the score** (a writer declaring priority 10 /
+> tier long / confidence 1.0 earns ~+10.0 of self-asserted rank with zero
+> reads); the controls for declaration-gaming — corroboration and
+> Sybil-correct independent writers (plan items 5-6) — are behind the
+> benchmark gate, not in GA.
+> A quantified residual on the confidence term: the schema-v39 SQLite
+> migration added `confidence_source` as `TEXT NOT NULL DEFAULT
+> 'caller_provided'`, so **every row predating v39 was backfilled to
+> `caller_provided` and keeps the full +2.0** — and those are the oldest,
+> most-recalled rows. The same holds on Postgres, whose `memories`
+> `confidence_source` is likewise `NOT NULL DEFAULT 'caller_provided'`
+> (bootstrap + migrate_v38), so legacy rows there are also backfilled to
+> `caller_provided`. Only a `'default'` provenance (caller omitted
+> confidence) is neutralised; a legacy `caller_provided` row is
+> indistinguishable from an explicit caller value and is not. (The CASE's
+> `OR ... IS NULL` arm is defensive-dead on `memories`, NOT NULL on both
+> backends.)
 
 ---
 
@@ -1136,9 +1295,10 @@ score = (fts_relevance * -1)
 
 ### Automatic Behaviors
 
-- **TTL extension on recall**: short memories get +1 hour, mid memories get +1 day
-- **Auto-promotion**: mid-tier memories accessed 5+ times promote to long (expiry cleared)
-- **Priority reinforcement**: every 10 accesses, priority increases by 1 (capped at 10)
+Recall records the access in the append-only `recall_observations` ledger and returns without touching `memories`. The access bookkeeping below is applied by the periodic **fold job** (`db::fold_recall_accesses`, `AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS`, default 60 s, plus a fold at the top of every GC tick) — so on an MCP-stdio-only deployment with no `ai-memory serve` daemon it does not run until a gc chokepoint. The fold bumps `access_count` (capped at 1,000,000), `last_accessed_at` and the TTL floor only.
+
+- **TTL extension on a recorded access**: short memories get +1 hour, mid memories get +1 day (floor-only — an access can extend a memory's life, never shorten it)
+- **No access-driven promotion**: recall access extends TTL only; tier promotion and priority changes are explicit operations (`memory_promote`, `update`). v1.0.0 Boids item 1 (vote `4d3ea1c5`) removed the former mid→long auto-promotion and the priority ladder on both backends
 - **Contradiction detection**: warns when a new memory conflicts with an existing one in the same namespace
 - **Deduplication**: upsert on title+namespace; tier never downgrades on update
 
@@ -1218,9 +1378,9 @@ ai-memory includes hardening across all input paths:
 - **Transaction safety** -- all multi-step database operations use transactions; no partial writes on failure
 - **FTS injection prevention** -- user input is sanitized before reaching FTS5 queries; special characters are escaped
 - **Error sanitization** -- internal database paths and system details are stripped from error responses; clients see structured error types (NOT_FOUND, VALIDATION_FAILED, DATABASE_ERROR, CONFLICT)
-- **Body size limits** -- HTTP request bodies are capped at 50 MB via Axum's DefaultBodyLimit
+- **Body size limits** -- HTTP request bodies are capped at **2 MiB** (`HTTP_BODY_LIMIT_BYTES` in `src/lib.rs`) via Axum's `DefaultBodyLimit`, applied as a **root-level router layer** (the `.layer(DefaultBodyLimit::max(HTTP_BODY_LIMIT_BYTES))` on the root router in `src/lib.rs`) — so it covers every route, including `POST /api/v1/memories/bulk`, `POST /api/v1/import` and `POST /api/v1/sync/push`. Size your bulk ingest and federation batches against 2 MiB, not against a per-route exception; there is none. The MCP stdio line cap is separately 16 MiB (`-32700` on overrun)
 - **Bulk operation limits** -- bulk create endpoints enforce maximum batch sizes to prevent resource exhaustion
-- **CORS** -- permissive CORS layer enabled for localhost development workflows
+- **CORS** -- deny by default: the router installs `CorsLayer::new()` (`src/lib.rs`), which allows no origin, so browsers receive no `Access-Control-Allow-Origin` header. A keyless daemon also refuses a non-loopback bind: `api_key_bind_guard` (`src/daemon_runtime.rs`) rejects startup without an `api_key` on any host other than loopback (#1458, #7247)
 - **Input validation** -- every write path validates title length, content length, namespace format, source values, priority range (1-10), confidence range (0.0-1.0), tag format, tier values, relation types, and ID format
 - **Link validation in sync** -- all links are validated (both IDs, relation type, no self-links) before import during sync operations
 - **Thread-safe color** -- terminal color detection uses `AtomicBool` for safe concurrent access
@@ -1233,7 +1393,9 @@ ai-memory includes hardening across all input paths:
 
 | Guide | Audience |
 |-------|----------|
-| [Changelog v0.9.0](CHANGELOG.md) | **Current release (`secure-default hardening`)** — store-path agent attestation required by default (#1751), dual MCP+HTTP hook-enforcement gate (#1885/#1924), schema v78 |
+| [Release notes v1.0.0](docs/v1.0.0/release-notes.md) | **Current release** — "defaults stop lying" secure-default flips, crypto-core stage, `asi-hard` posture, schema v78→v88. Tag not cut; release is operator-gated |
+| [Changelog](CHANGELOG.md) | Every release, newest first (`[1.0.0]` + `[Unreleased]` at the top) |
+| [Release notes v0.9.0](docs/v0.9.0/release-notes.md) | Prior release (`security-hardening`) — store-path agent attestation, dual MCP+HTTP hook-enforcement gate, schema v78 |
 | [Release notes v0.8.0](docs/v0.8.0/release-notes.md) | Prior release (`distributed-coordination`) — coordination substrate, typed cognition, federation hardening, enforcing governance, schema v58→v70 |
 | [Coordination tool reference](docs/coordination.md) | The v0.8.0 action / lease / signal / checkpoint / routine primitives (`memory_action_*` / `_lease_*` / `_signal_*` / `_checkpoint_*` / `_routine_*`) |
 | [Migration Guide v0.7](docs/MIGRATION_v0.7.md) | Upgrading from v0.6.x (covers attested-cortex, hooks, transcripts, AGE, permissions, G1 inheritance fix) |
@@ -1266,3 +1428,5 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+For authenticated, metadata-only operator access, see the [health monitoring API](docs/HEALTH-MONITORING.md).

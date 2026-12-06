@@ -12,13 +12,15 @@ timestamp inside a 300-second replay window, and the signature itself
 is consumed single-use to defeat replay within that window.
 
 - **Code paths:** [`src/approvals.rs`](../src/approvals.rs),
-  [`src/handlers/approvals.rs:481`](../src/handlers/approvals.rs)
-  (the `approvals_sse` handler),
-  [`src/handlers/approvals.rs:107`](../src/handlers/approvals.rs)
-  (the `verify_approval_hmac` core),
+  [`approvals_sse`](../src/handlers/approvals.rs)
+  (the SSE handler),
+  [`verify_approver_bound_hmac`](../src/handlers/approvals.rs)
+  (the decide verifier, signature layout v2; the layout-agnostic
+  [`verify_approval_hmac`](../src/handlers/approvals.rs) core remains only for
+  the agent api-key approval route, #8550),
   [`src/handlers/routes.rs`](../src/handlers/routes.rs)
   (`APPROVALS_STREAM = "/api/v1/approvals/stream"`),
-  [`src/lib.rs:914`](../src/lib.rs) (route registration).
+  [`build_router_with_timeout`](../src/lib.rs) (route registration).
 - **Schema:** [`migrations/sqlite/0015_v07_pending_action_timeouts.sql`](../migrations/sqlite/0015_v07_pending_action_timeouts.sql)
   + [`migrations/sqlite/0021_v07_a2a_correlation.sql`](../migrations/sqlite/0021_v07_a2a_correlation.sql).
 - **Reconciliation security-sweep commits:**
@@ -30,13 +32,14 @@ is consumed single-use to defeat replay within that window.
 ## Stream contract
 
 ```bash
-curl -N -H "X-API-Key: $API_KEY" \
+printf 'header = "X-API-Key: %s"\n' "$API_KEY" |
+  curl -N --config - \
      -H "X-Agent-Id: ai:dashboard@host" \
-     http://127.0.0.1:9077/api/v1/approvals/stream
+     https://127.0.0.1:9077/api/v1/approvals/stream
 ```
 
 The stream emits one named event per state change. Frame names
-([`src/handlers/approvals.rs:481-596`](../src/handlers/approvals.rs)):
+([`approvals_sse`](../src/handlers/approvals.rs)):
 
 | Event | Frame body | Fires on |
 |---|---|---|
@@ -45,15 +48,21 @@ The stream emits one named event per state change. Frame names
 | `lagged`             | `{"lagged": true}` (no per-event detail) | The subscriber dropped frames; reconnect to re-sync. |
 
 A keepalive comment line fires every 15s
-([`src/handlers/approvals.rs:596`](../src/handlers/approvals.rs)) to prevent
-intermediary timeouts. The stream is intentionally unauthenticated
-beyond `api_key_auth` middleware — SSE re-key handshakes are clunky,
+([`approvals_sse`](../src/handlers/approvals.rs)) to prevent
+intermediary timeouts. The stream is intentionally not HMAC-signed:
+beyond `api_key_auth` middleware it carries only the per-agent-key identity
+gate at stream open ([`enforce_idor_identity`](../src/handlers/identity_binding.rs),
+#2154). That gate refuses a merely self-asserted named principal with
+`403 attested_identity_required` only under `enforce` AND once at least
+one per-agent key is enrolled; with zero enrolled keys it is inert in every
+mode, `enforce` included ([`enforce_for_request`](../src/handlers/identity_binding.rs),
+#1985, #3155) — SSE re-key handshakes are clunky,
 and the HMAC gate sits on the **write** side (the decide endpoint),
 not the read side.
 
 The `lagged` event carries **only the boolean flag**, never the
 per-event count — closing the K10 lagged-event-leak finding (commit
-`d1f6c9f`, [`src/handlers/approvals.rs:577-584`](../src/handlers/approvals.rs)).
+`d1f6c9f`, the `Lagged` arm of [`approvals_sse`](../src/handlers/approvals.rs)).
 The count would leak cross-tenant traffic volume to a noisy-neighbour
 subscriber. Subscribers that see `lagged` must reconnect and re-fetch
 the pending list via `GET /api/v1/pending`.
@@ -62,9 +71,9 @@ the pending list via `GET /api/v1/pending`.
 
 The subscriber's `agent_id` is captured at subscribe time from the
 `X-Agent-Id` header
-([`src/handlers/approvals.rs:495`](../src/handlers/approvals.rs)) and every event
-is filtered through `sse_event_visible_to`
-([`src/handlers/approvals.rs:425`](../src/handlers/approvals.rs)) before fan-out.
+([`approvals_sse`](../src/handlers/approvals.rs)) and every event
+is filtered through [`sse_event_visible_to`](../src/handlers/approvals.rs)
+before fan-out.
 Cross-tenant events are silently dropped — the subscriber sees only
 their own pending rows and decisions, plus rows in namespaces an
 active K9 `Allow` rule grants them.
@@ -86,7 +95,7 @@ The companion decide path:
 POST /api/v1/approvals/{pending_id}
 ```
 
-with body `{"decision": "approve|deny", "remember": "once|session|forever"}`,
+with body `{"decision": "approve|deny", "remember": "once|session"}` (`forever` is refused, #3394),
 requires two headers when the substrate has an
 `[hooks.subscription].hmac_secret` configured:
 
@@ -95,11 +104,30 @@ requires two headers when the substrate has an
 - `X-AI-Memory-Timestamp: <unix seconds>` — request freshness clock.
 
 The canonical request that the HMAC covers is
-([`src/handlers/approvals.rs:100,164`](../src/handlers/approvals.rs)):
+([`verify_approver_bound_hmac`](../src/handlers/approvals.rs)):
 
 ```text
-canonical = "<unix_ts>.<METHOD>.<pending_id>.<body>"
+canonical = "<unix_ts>.<METHOD>.<n>:<pending_id>@<m>:<X-Agent-Id>.<body>"
 ```
+
+This is signature layout version 2 (#8495), the same subject shape the agent
+api-key approval route uses (`approval_subject`). `<n>` and `<m>` are the
+decimal byte lengths of `<pending_id>` and `<X-Agent-Id>` (#8546): an agent id
+may contain `.` and a pending id may contain `@`, so without the lengths two
+different (pending id, approver, body) triples could produce the same signed
+bytes. The governance `approve` / `reject` routes also
+refuse a non-empty body that is not JSON with `400` before the signature is
+checked. The approver named by the
+`X-Agent-Id` header is inside the signed bytes, so a signature made for one
+approver cannot be presented under another identity. A layout 1 signature
+(subject `<pending_id>` alone) is refused `401` with
+`{"error":"legacy_unbound_approver","signature_layout_version":2}` and a hint
+naming the new subject; its nonce is not consumed, so the client can re-sign.
+Under `identity_mode = enforce` the caller's `X-Agent-Id` must also be bound to
+its credential, so one shared secret cannot cast every vote of a consensus
+quorum. Otherwise the decide is `403`: `identity_binding_mismatch` when a
+per-agent api-key is bound to a different agent (the transport middleware
+refuses first), `attested_identity_required` with the shared api-key (#8549).
 
 Both signer and verifier MUST use the exact same join. Reformatting
 even a single byte of the body invalidates the signature.
@@ -114,17 +142,17 @@ even a single byte of the body invalidates the signature.
 - **pending_id binding** (`99ffacc`) prevents replay across pending
   actions — a captured signature for pending row A cannot be
   redirected to pending row B by changing the URL.
+- **Approver binding** (#8495) prevents a signature made for approver X
+  from being counted as approver Y's vote by changing `X-Agent-Id`.
 - **Body binding** prevents post-hoc decision flipping. Captured
   signature must replay the exact body that was signed.
 - **Timestamp + 300s window**
-  ([`src/handlers/approvals.rs:63`](../src/handlers/approvals.rs),
-  `APPROVAL_HMAC_MAX_AGE_SECS`) bounds the replay window. The 60s
+  ([`APPROVAL_HMAC_MAX_AGE_SECS`](../src/handlers/approvals.rs)) bounds the replay window. The 60s
   future-skew tolerance
-  ([`src/handlers/approvals.rs:69`](../src/handlers/approvals.rs),
-  `APPROVAL_HMAC_MAX_SKEW_SECS`) absorbs NTP drift without admitting
+  ([`APPROVAL_HMAC_MAX_SKEW_SECS`](../src/handlers/approvals.rs)) absorbs NTP drift without admitting
   forged-future-dated signatures.
 - **Nonce single-use within window** (`a69325f`,
-  [`src/handlers/approvals.rs:173-197`](../src/handlers/approvals.rs)) — the
+  [`record_hmac_nonce`](../src/handlers/approvals.rs)) — the
   signature hex itself is recorded in a process-wide replay cache for
   600s (`APPROVAL_HMAC_MAX_AGE_SECS * 2`). A captured signature
   cannot be replayed even within the freshness window. Entries expire
@@ -132,7 +160,7 @@ even a single byte of the body invalidates the signature.
 
 When no `[hooks.subscription].hmac_secret` is configured, the decide
 endpoint **rejects every request** with 401
-([`src/handlers/approvals.rs:121`](../src/handlers/approvals.rs)). The K10
+([`verify_approver_bound_hmac`](../src/handlers/approvals.rs)). The K10
 contract is strict by default — better to refuse a write than to
 accept an unauthenticated one.
 
@@ -161,28 +189,30 @@ BODY='{"decision":"approve","remember":"session"}'
 Step 2. Build the canonical preimage:
 
 ```bash
-CANONICAL="${TS}.POST.${PENDING_ID}.${BODY}"
-# "1747300800.POST.pa-12345.{\"decision\":\"approve\",\"remember\":\"session\"}"
+APPROVER=operator-alice
+CANONICAL="${TS}.POST.${PENDING_ID}@${APPROVER}.${BODY}"
+# "1747300800.POST.pa-12345@operator-alice.{\"decision\":\"approve\",\"remember\":\"session\"}"
 ```
 
-Step 3. Compute the key (`SHA256(secret)`) and the signature:
+Step 3. Compute the key (`SHA256(secret)`) and the signature (`openssl dgst -hmac` would put the key on its argv visible in `ps`; `python3` reads it from the environment instead, producing a result byte-identical to `openssl dgst -sha256 -hmac "$KEY_HEX"`):
 
 ```bash
 SECRET="$(cat /etc/ai-memory/hmac.secret)"
 KEY_HEX=$(printf '%s' "$SECRET" | openssl dgst -sha256 -hex | awk '{print $2}')
-SIG=$(printf '%s' "$CANONICAL" | openssl dgst -sha256 -hmac "$KEY_HEX" -hex | awk '{print $2}')
+SIG=$(printf '%s' "$CANONICAL" | KEY_HEX="$KEY_HEX" python3 -c 'import hashlib, hmac, os, sys; print(hmac.new(os.environ["KEY_HEX"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
 ```
 
 Step 4. Send the request:
 
 ```bash
-curl -X POST \
-  -H "X-API-Key: $API_KEY" \
+printf 'header = "X-API-Key: %s"\n' "$API_KEY" |
+  curl -X POST --config - \
   -H "X-AI-Memory-Timestamp: $TS" \
   -H "X-AI-Memory-Signature: sha256=$SIG" \
+  -H "X-Agent-Id: $APPROVER" \
   -H "Content-Type: application/json" \
   --data-binary "$BODY" \
-  "http://127.0.0.1:9077/api/v1/approvals/${PENDING_ID}"
+  "https://127.0.0.1:9077/api/v1/approvals/${PENDING_ID}"
 ```
 
 Step 5. Verify with the SSE consumer — within one round-trip the
@@ -190,7 +220,7 @@ stream emits an `approval_decided` frame whose `pending_id` matches.
 
 The mirror outbound construction
 ([`src/subscriptions.rs`](../src/subscriptions.rs) `hmac_sha256_hex` /
-`sha256_hex`; config-key docs at [`src/config.rs:3997`](../src/config.rs)) is what
+`sha256_hex`; config-key docs on [`HooksSubscriptionConfig`](../src/config.rs)) is what
 `[hooks.subscription]` peers use to sign their own requests; signers
 must produce byte-identical canonical strings or the verify will
 401.
@@ -200,8 +230,8 @@ must produce byte-identical canonical strings or the verify will
 The 300s / 60s constants are intentionally hardcoded — they mirror
 AWS SigV4 and Stripe webhook windows and have been validated against
 both NTP drift and exfiltration windows. They are NOT operator-tunable
-via config today. The constants are visible at
-[`src/handlers/approvals.rs:63-69`](../src/handlers/approvals.rs).
+via config today. The constants are [`APPROVAL_HMAC_MAX_AGE_SECS`](../src/handlers/approvals.rs) and
+[`APPROVAL_HMAC_MAX_SKEW_SECS`](../src/handlers/approvals.rs).
 
 **Why 300s.** Long enough to absorb client-side retry jitter
 (network blip, queue lag), short enough that an exfiltrated
@@ -251,7 +281,7 @@ with httpx.Client(timeout=None) as client:
         "X-Agent-Id": "ai:dashboard@host",   # NOT host:-prefixed
     }
     with connect_sse(client, "GET",
-                     "http://127.0.0.1:9077/api/v1/approvals/stream",
+                     "https://127.0.0.1:9077/api/v1/approvals/stream",
                      headers=headers) as event_source:
         for sse in event_source.iter_sse():
             if sse.event == "approval_requested":
@@ -283,26 +313,24 @@ construction from the walkthrough above. Validate the response is
 2xx; on 401, log the reason (most likely stale timestamp or replay-
 cache hit) and retry with a fresh timestamp.
 
-## `remember=forever` progressive trust
+## `remember` persistence (#3394)
 
-`POST /api/v1/approvals/{pending_id}` with body
-`{"decision":"deny", "remember":"forever"}` (or
-`memory_pending_reject(remember=forever)`) writes a permanent
-deny-rule into the rule corpus via
-`record_synthetic_rule`
-([`src/approvals.rs:115`](../src/approvals.rs)), so the same action
-shape is auto-rejected without re-prompting. The reverse — `approve`
-+ `remember=forever` — similarly writes a permanent allow. Use
-sparingly; pinned by
+`remember='session'` writes a process-local synthetic rule via
+[`record_synthetic_rule`](../src/approvals.rs) so the same action
+shape can auto-decide **until this process exits**. `remember='forever'`
+is refused with a clear error (`REMEMBER_FOREVER_UNHONOURABLE`): the
+registry is not a durable store (lost on every MCP stdio exit, and
+never consulted by `enforce_governance`). Durable remembered decisions
+are #3580 (v1.1.0). Pinned by
 [`tests/k10_remember_forever.rs`](../tests/k10_remember_forever.rs).
 
-`Remember` variants ([`src/approvals.rs:71`](../src/approvals.rs)):
+`Remember` variants ([`Remember`](../src/approvals.rs)):
 
 | Variant | Effect |
 |---|---|
 | `once` (default) | Decision applies to this row only. |
-| `session` | Decision applies until the agent's session ends. |
-| `forever` | Decision is written to the persistent rule corpus. |
+| `session` | Decision applies until this process exits. |
+| `forever` | Refused. Cannot be honoured durably. |
 
 ## Tuning guidance
 
@@ -313,7 +341,7 @@ sparingly; pinned by
 | Multi-tenant SaaS | 10-100 | hundreds/min | Watch for `lagged` frames — every subscriber sees every event before filtering. If lag is chronic, shard tenants across daemons. |
 | Compliance gate | 1-5 (with audit) | low (every write) | `fail_mode = "closed"` on the upstream K9 hooks so denied writes raise visible refusals. |
 
-`APPROVAL_BROADCAST_CAPACITY` ([`src/approvals.rs:50`](../src/approvals.rs))
+[`APPROVAL_BROADCAST_CAPACITY`](../src/approvals.rs)
 is the broadcast-channel capacity (currently 1024). A slow SSE
 subscriber that exceeds the channel depth triggers `lagged`, never
 loses correctness (it must reconnect-and-resync), but does cause a
@@ -328,7 +356,7 @@ practice (the channel grows on demand).
 | Decide returns 401 with no logs | No HMAC secret configured | Check `[hooks.subscription].hmac_secret` in config.toml; daemon logs `no [hooks.subscription].hmac_secret configured` on every refused decide. |
 | Decide returns 401 `stale signature` | Timestamp older than 300s OR signer/daemon clock skew | Check `date` on both hosts; re-sign with current `$(date +%s)`. |
 | Decide returns 401 `future-dated signature` | Signer clock is >60s ahead | Fix signer NTP. |
-| Decide returns 401 with valid-looking signature | Canonical request mismatch (body reformatted, wrong method, wrong pending_id) OR signature replayed | Recompute `<ts>.POST.<id>.<body>` byte-exact. If it still 401s and the timestamp is fresh, the signature already hit the replay cache; generate a fresh signature. |
+| Decide returns 401 with valid-looking signature | Canonical request mismatch (body reformatted, wrong method, wrong pending_id, wrong approver) OR signature replayed | Recompute `<ts>.POST.<n>:<id>@<m>:<X-Agent-Id>.<body>` byte-exact (`<n>`, `<m>` = byte lengths) (a `legacy_unbound_approver` error means the client still signs layout 1). If it still 401s and the timestamp is fresh, the signature already hit the replay cache; generate a fresh signature. |
 | SSE stream emits no events for one tenant | Subscriber agent_id wasn't recognized (host:-prefixed or empty) | Check the SSE handshake's `X-Agent-Id`. Tenant-filtered events are silently dropped from cross-tenant subscribers. |
 | `lagged` frames every few seconds | Subscriber too slow OR cross-tenant fan-out volume too high | Profile the subscriber; reconnect and re-fetch. If chronic, consider sharding tenants across daemons. |
 | SSE connection drops every minute | Intermediary timeout | Check intermediary keepalive; the substrate sends `:keepalive` every 15s. |

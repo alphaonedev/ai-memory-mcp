@@ -6,13 +6,13 @@ layout: doc
 `memory_recall` (MCP) / `POST /api/v1/recall` (HTTP) / `ai-memory recall`
 (CLI) returns the highest-ranked memories matching a query context.
 Recall is multi-stage and **never read-only** — every successful recall
-mutates the database (touch, TTL extension, auto-promotion).
+mutates the database (touch, TTL extension — but NOT tier/priority escalation, removed at v1.0.0 by Boids item 1, vote 4d3ea1c5).
 
 ## Pipeline
 
 1. **FTS5 keyword search** — fuzzy OR query over the bundled SQLite
    `memories_fts` virtual table; scored by
-   `(fts.rank * -1) + priority*0.5 + MIN(access_count, 50)*0.1 + confidence*2.0 + tier_bonus + recency_factor`
+   `(fts.rank * -1) + priority*0.5 + MIN(access_count, 10)*0.1 + (CASE WHEN confidence_source='default' OR confidence_source IS NULL THEN 0.5 ELSE confidence END)*2.0 + tier_bonus + recency_factor` (v1.0.0 Boids item 1, vote 4d3ea1c5: popularity capped at `ACCESS_SCORE_CAP`=10 ⇒ max +1.0; confidence reads provenance so an unassessed/NULL row scores neutral 0.5)
    (the access-count term is capped at 50 so high-traffic rows can't
    dominate; tier bonus is long=3.0 / mid=1.0 / short=0).
 2. **Semantic search** — cosine similarity via the in-memory HNSW index
@@ -30,12 +30,18 @@ mutates the database (touch, TTL extension, auto-promotion).
    (contains `/`), recall broadens to the ancestor chain and applies a
    small score bonus to memories nearer the queried leaf.
 6. **Token-budget greedy fill** (Phase P6 / R1) — see below.
-7. **Touch** — increment `access_count`, reset the sliding TTL window
-   (`expires_at = now + 1h` short / `now + 1d` mid — a per-access
-   **replacement**, not a max-of-old-and-new extend; long-tier rows
-   are untouched), auto-promote mid → long at 5 accesses, increment
-   priority every 10. Touch runs only on memories that survive every
-   prior stage, including the budget cut.
+7. **Ledger append (recall is PURE)** — recall writes **zero** rows to
+   `memories`; it appends one `recall_observations` row per returned
+   memory that survived every prior stage (including the budget cut) and
+   returns (#1953; the `AI_MEMORY_RECALL_TOUCH_SYNC` opt-back-in was
+   removed at v1.0.0). The access ladders — increment `access_count`,
+   TTL floor-extend (`expires_at = MAX(expires_at, now + 1h)` short /
+   `MAX(expires_at, now + 1d)` mid, an access can never move an expiry
+   earlier per [#1596](https://github.com/alphaonedev/ai-memory-mcp/issues/1596);
+   long-tier rows are untouched). v1.0.0 Boids item 1 (vote 4d3ea1c5) REMOVED the recall-driven mid→long auto-promote and the priority ladder;
+   increment priority every 10 — are applied out of band by the periodic
+   fold job (`db::fold_recall_accesses`, default every 60 s, plus a fold
+   at the top of every GC tick), never inline on the recall path.
 
 ---
 
@@ -166,7 +172,7 @@ MCP:
 HTTP:
 
 ```bash
-curl -sS -X POST http://localhost:9077/api/v1/recall \
+curl -sS -X POST https://localhost:9077/api/v1/recall \
   -H 'content-type: application/json' \
   -d '{"context":"what is our refund policy","budget_tokens":4096}'
 ```

@@ -47,16 +47,17 @@ Capabilities v3 stamps:
 The four enumerated wire-points (`src/governance/agent_action.rs`
 module docs):
 
-| Wire-point                          | AgentAction variant   | File:line                                   |
+| Wire-point                          | AgentAction variant   | File / symbol                               |
 |-------------------------------------|-----------------------|---------------------------------------------|
-| Skill manifest emission             | `FilesystemWrite`     | `src/mcp/tools/skill_export.rs:162,209`     |
-| Federation peer POST                | `NetworkRequest`      | `src/federation/sync.rs:66`                 |
-| Hooks subprocess spawn              | `ProcessSpawn`        | `src/hooks/executor.rs:399,783`             |
-| LLM (Ollama / OpenAI) HTTP          | `NetworkRequest`      | `src/llm.rs:421`                            |
+| Skill manifest emission             | `FilesystemWrite`     | [`handle_skill_export_in_root`](../../src/mcp/tools/skill_export.rs) (two sites: `SKILL.md` and each resource file) |
+| Federation peer POST                | `NetworkRequest`      | [`build_governed_peer_post`](../../src/federation/sync.rs) |
+| Hooks subprocess spawn              | `ProcessSpawn`        | [`fire_inner`](../../src/hooks/executor.rs) (exec hooks) and [`spawn_one`](../../src/hooks/executor.rs) (daemon hooks) |
+| LLM (Ollama / OpenAI) HTTP          | `NetworkRequest`      | [`check_outbound`](../../src/llm.rs) |
 
-Each wire-point calls `crate::governance::wire_check::check(&action)`
+Each wire-point calls a `crate::governance::wire_check` entry point
+(`check`, `check_governed` or `check_anyhow`, depending on the site)
 before issuing the syscall. The daemon `bootstrap_serve` installs ONE
-shared closure into the process-wide `GOVERNANCE_PRE_ACTION` OnceLock
+shared closure into the process-wide [`GOVERNANCE_PRE_ACTION`](../../src/governance/wire_check.rs) OnceLock
 that consults `check_agent_action_no_audit` against the live
 `governance_rules` table.
 
@@ -72,8 +73,8 @@ wire boundary honors each as follows:
 | **Refuse**  | Returns `Err(GovernanceRefusal { reason })`; caller short-circuits with HTTP `403 / GOVERNANCE_REFUSED`. |
 | **Warn**    | Logged via the audit chain; returns `Ok(())`. The action proceeds; the warning is operator-observable.  |
 | **Escalate** | v0.8.0 (#697 / §22 PE-5, schema v66). **Fails closed:** an unresolved `Decision::Escalate` blocks exactly like `Refuse` (`Decision::is_block`) pending human review — the wire boundary returns `Err(GovernanceRefusal { reason })`. |
-| **Modify**  | Rules engine pre-rewrites the action's args; the wire boundary sees the modified payload and Allows it. |
-| **Ask**     | Future K10 surface — operator-approval queueing. Today reduces to Refuse (action does not proceed).      |
+| **Modify**  | Reserved — **not** a `Decision` variant today (`src/governance/agent_action.rs::Decision` is exactly `Allow`/`Refuse`/`Warn`/`Escalate`). No arg-rewrite path is wired; this row documents the intended future shape (a rules-engine arg pre-rewrite the wire boundary would then Allow). |
+| **Ask**     | Future K10 surface — operator-approval queueing. Also **not** a `Decision` variant today; reduces to Refuse (action does not proceed).      |
 
 ## Schema
 
@@ -105,13 +106,116 @@ CREATE TABLE governance_rules (
 
 ## Per-kind matcher shapes
 
-| `kind`             | Matcher JSON                                       | Notes                                                                 |
-|--------------------|----------------------------------------------------|-----------------------------------------------------------------------|
-| `bash`             | `{"command_regex":"..."}`                          | Substring match on the command line.                                  |
-| `filesystem_write` | `{"glob":"/tmp/**"}`                               | Reuses the substrate glob vocabulary (`*` per-segment, `**` cross-`/`). |
-| `network_request`  | `{"host":"evil.example.com"}`                      | Exact host match.                                                     |
-| `process_spawn`    | `{"binary":"cargo","disk_free_min_gib":20}`        | Binary name match plus optional disk-threshold refusal.               |
-| `custom`           | `{"kind":"<your_kind>"}`                           | Extension point for caller-specific actions.                          |
+Each kind has a REQUIRED key set (at least one must be present, with a value of
+the stated JSON type) and an optional set. `ai-memory rules add` validates key
+names AND value types at write time (see
+[Write-time validation](#write-time-validation-and-inert-rules-3031)). The value
+type is load-bearing: every matcher reader uses a typed accessor (`as_str` /
+`as_u64` / `as_bool`) and treats a mismatch as "field absent", so `{"glob": 123}`
+is exactly as inert as a misspelled key.
+
+| `kind`             | Required (one of)                                    | Optional (ANDed)                        | Notes                                                                 |
+|--------------------|------------------------------------------------------|-----------------------------------------|-----------------------------------------------------------------------|
+| `bash`             | `command_substring`:string (or the legacy alias `command_regex`:string) | —                     | LITERAL substring match on the command line — never a regex.          |
+| `filesystem_write` | `glob`:string                                        | —                                       | Reuses the substrate glob vocabulary (`*` per-segment, `**` cross-`/`). |
+| `network_request`  | `host`:string                                        | —                                       | Glob host match on the CANONICAL host (see below).                    |
+| `process_spawn`    | `binary`:string                                      | `args_contain`:string, `disk_free_min_gib`:uint | Binary name match plus optional argv-substring / disk-threshold refusal. |
+| `custom`           | `kind`:string                                        | `namespace_glob`:string, `tier`:string, `title_contains`:string | Extension point for caller-specific actions.  |
+| `read_action`      | `surface`:string, `namespace`:string, `query_substring`:string, or `all`:bool | —                       | PE-2 read gating; `{"all": true}` is the explicit blanket opt-in.     |
+
+### `network_request` host canonicalisation (#4300, #4414, #4415)
+
+The rule `host` and the evaluated host are both canonicalised by one shared
+function before the glob runs: ASCII-lowercase, exactly one trailing root dot
+removed, Unicode labels converted to the A-label (punycode) form, IPv4 as a
+dotted quad (`127.1` and `127.000.000.001` become `127.0.0.1`), IPv6 bracketed
+and compressed. An IPv4-mapped IPv6 literal (`::ffff:127.0.0.1`,
+`[::ffff:7f00:1]`) becomes the IPv4 dotted quad on both sides, so each
+spelling matches the other. Empty labels, labels over 63 bytes, hosts over 253
+bytes and whitespace/control/NUL characters are rejected. `EVIL.example.com`,
+`evil.example.com.` and a Unicode spelling therefore match a rule written for
+`evil.example.com`.
+
+**Wildcards.** `*` spans any run of characters including dots:
+`*.example.com` matches a subdomain at any depth, never the bare apex
+`example.com`. Punycode does not preserve substrings, so a `*` that shares a
+label with non-ASCII text (`bü*.example`) is REJECTED by `rules add` and, if
+already stored, is inert (a blocking inert rule refuses, #3031); write a
+whole-label wildcard (`*.bücher.example`) instead. An ASCII in-label wildcard
+(`evil*.com`) is matched against both the request's A-label and Unicode forms,
+so `evilü.com` is caught. A wildcard pattern whose all-digit or `0x` labels are
+not canonical decimal octets (`0177.0.0.*`) is rejected the same way; write
+`127.0.0.*`.
+
+**Ports.** A rule WITHOUT a port compares the host only and matches any port
+or none (`example.com` matches `example.com:8443`). A rule WITH a port
+(`example.com:443`) matches only the same effective port: the request's
+explicit port, else the scheme default (`https`/`wss` 443, `http`/`ws` 80,
+`ftp` 21). When the effective port cannot be established (unknown scheme, no
+port) the port rule matches (over-block). The LLM client and federation peer
+POST pass the URL's explicit port to the gate, so port-scoped rules enforce
+there. A malformed rule port, including `evil.com:*`, is an inert pattern;
+there is no "any port" spelling beyond omitting the port.
+
+**Failure is never allow-by-default.** A host that cannot be canonicalised
+matches every `refuse`/`escalate` `network_request` rule and no `warn`/`log`
+rule. This deliberately over-blocks: a malformed host is refused by an
+UNRELATED blocking rule, and the audit reason is that rule's reason. Likewise an
+inert stored host pattern (such as `evil.com:*`) makes its blocking rule refuse
+every `network_request`. With zero blocking network rules configured there is
+nothing to deny and the action is allowed.
+
+### Write-time validation and inert rules (#3031)
+
+A matcher carrying NONE of its kind's required keys — or any key the kind does
+not recognise (a `command_substrng` typo) — can never fire. Before v1.0.0 such
+a rule could be signed and enabled, and the engine returned `allow` for every
+action it was written to block, with nothing in `rules list` to show it.
+
+- **`ai-memory rules add` REFUSES** a matcher that is not a JSON object, carries
+  an unrecognised key, carries a recognised key whose value has the wrong JSON
+  type, or carries none of the required keys. A kind this binary does not know is
+  accepted unvalidated (forward compatibility).
+- **`ai-memory rules list` reports `inert: true`** for any rule whose matcher
+  can never fire — the way to find a legacy row written before this validation.
+- **The engine FAILS CLOSED** on an enabled inert rule whose severity BLOCKS:
+  a `refuse` rule REFUSES and an `escalate` rule ESCALATES, each with a loud
+  `tracing::error!` naming the rule id, rather than silently allowing. `warn`
+  and `log` are non-blocking by definition, so an inert one is reported and
+  otherwise skipped.
+
+  This deliberately inverts one previously-documented property: for
+  `read_action`, an unrecognised matcher used to match NOTHING so an operator
+  "can't accidentally deny every read with a typo". That still holds for
+  `warn`/`log`, but for `refuse`/`escalate` a typo that silently DISABLES an
+  intended refusal is the worse failure — and the typo is now unmintable
+  through `rules add` in the first place. To disable enforcement, disable the
+  rule (`ai-memory rules disable <id> --sign`); never rely on a broken matcher.
+
+### Real enforcement state (#3430)
+
+`enabled` is **not** the enforcement state. Once an operator pubkey is
+resolved, the L1-6 load gate drops every enabled row that is not
+`operator_signed`, or whose signature no longer verifies over the row's
+canonical bytes. Both `ai-memory rules list` and the MCP
+`memory_rule_list` tool therefore project two extra fields, computed by the
+SAME predicate the engine applies at load time:
+
+- **`enforced`** (bool) — the only honest answer to "is this rule live?".
+- **`enforcement_state`** (string) — why, when it is not:
+  - `enforced` — the engine evaluates this rule.
+  - `disabled` — `enabled = 0`; never loaded.
+  - `skipped_unsigned` — enabled, pubkey resolved, `attest_level` is not
+    `operator_signed`. Run `ai-memory rules sign-seed --key <path>`.
+  - `skipped_signature_invalid` — enabled and `operator_signed`, but the
+    signature does not verify: the row was mutated after signing (a
+    direct `UPDATE governance_rules SET enabled = 1`, a tampered row, or
+    the wrong operator key). Re-sign, after audit.
+
+`ai-memory doctor` reports the same posture in its **Governance**
+section — `l1_6_attest_active`, `rules_total`, `rules_enabled`,
+`rules_enforced` and `rules_enabled_but_inert` — and raises a WARNING
+whenever an enabled rule enforces nothing.
 
 ## Seed rules (land at `enabled=0`)
 
@@ -143,9 +247,43 @@ ai-memory governance install-defaults --yes     # for CI / scripts
 ai-memory governance install-defaults --yes --json
 ```
 
-Flips `enabled = 1` on every present seed row; does NOT touch the
-`signature` column. Outputs `activated`, `already_enabled`, and
-`missing` lists so the operator can verify migration 0024 landed.
+Enables every present seed row **through the signed-mutation path**
+([#3430](https://github.com/alphaonedev/ai-memory-mcp/issues/3430)).
+When a seed row is `attest_level = operator_signed` — i.e. the operator
+already ran `rules sign-seed` — the activation goes through
+`rules_store::set_enabled_signed`, which flips `enabled`, re-signs the
+canonical bytes over the POST-state, appends the operator-signed audit
+row and advances the policy version in ONE transaction. If the operator
+key cannot be loaded (`--key-dir` / `AI_MEMORY_KEY_DIR`), the verb
+**refuses before any write** rather than leaving a signature that no
+longer verifies. Rows that are still `unsigned` on a node with no
+operator pubkey resolved (the pre-L1-6 bootstrap posture) keep the plain
+flip — they are enforced there without a signature check.
+
+Before #3430 this verb issued a raw `UPDATE governance_rules SET
+enabled = 1` that did not touch the `signature` column, so the
+documented ceremony `rules sign-seed` → `install-defaults` produced four
+**silently inert** rules: every signature stopped verifying, the L1-6
+load gate dropped all four rows, and `rules check` answered `allow`
+while the CLI reported them active.
+
+Outputs `activated`, `already_enabled` and `missing` lists so the
+operator can verify migration 0024 landed, plus the #3430 enforcement
+lists: `resigned`, `repaired` (rows that were enabled-but-inert on entry
+and were self-healed), `enforced` (what the engine will ACTUALLY
+evaluate, derived from signature validity) and `not_enforced`
+(`[{ "id", "enforcement_state" }]`). A non-empty `not_enforced` is a
+hard failure — the verb prints the report and exits non-zero rather than
+claiming the ruleset is live.
+
+The ceremony order does not matter any more; both of these end with four
+enforcing rules:
+
+```bash
+ai-memory rules keygen
+ai-memory rules sign-seed --key ~/.config/ai-memory/keys/operator.key
+ai-memory governance install-defaults --yes
+```
 
 **Per-rule activation (re-signs the row with the operator key):**
 

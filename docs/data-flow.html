@@ -15,7 +15,7 @@
 <meta name="description" content="Animated write path, read path with hybrid recall fusion, and W-of-N quorum federation diagrams.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/data-flow.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#b07d10;--p2:#ffb86b;--p3:#c8a2ff;--good:#b07d10;--bad:#ff6b9d;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -25,13 +25,13 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:2rem;margin-bottom:.5rem}h3{font-size:1.2rem}
 p{color:var(--text-muted)}
 
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
 .topnav .right{display:flex;gap:1.25rem}@media(max-width:800px){.topnav .right{display:none}}
 
-.hero{padding:5rem 1.5rem 3rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.06),transparent 60%);border-bottom:1px solid var(--border)}
+.hero{padding:5rem 1.5rem 3rem;text-align:center;background:radial-gradient(ellipse at center,rgba(110,231,255,0.06),transparent 60%);border-bottom:1px solid var(--border)}
 .hero h1{font-size:clamp(2rem,4.5vw,3.5rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
 .hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:760px;margin:0 auto 1.5rem}
 
@@ -51,7 +51,7 @@ section .lede{color:var(--text-muted);font-size:1rem;max-width:780px;margin-bott
 .flow-svg .data-line.write{stroke:var(--p2)}
 .flow-svg .data-line.opt{stroke-opacity:.5;stroke-dasharray:3 3}
 @keyframes dash-anim{to{stroke-dashoffset:-100}}
-.flow-svg .group-bg{fill:var(--bg2);stroke:var(--border);stroke-width:1;stroke-dasharray:2 2}
+.flow-svg .group-bg{fill:rgba(255,255,255,0.02);stroke:var(--border);stroke-width:1;stroke-dasharray:2 2}
 .flow-svg .group-label{fill:var(--text-muted);font-size:10px;letter-spacing:.1em;text-transform:uppercase}
 
 /* fusion explainer */
@@ -95,7 +95,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -103,8 +102,8 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Data Flow</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent-ink)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn active">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -127,10 +126,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -141,6 +142,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -154,11 +157,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -168,11 +173,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -185,7 +185,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -202,16 +202,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -221,21 +225,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -288,7 +289,7 @@ footer a{color:var(--text-muted)}
 
       <g><rect class="stage-box optional" x="700" y="100" width="100" height="60" rx="10"/><text x="750" y="135" text-anchor="middle">contradict?</text></g>
 
-      <g><rect class="stage-box optional" x="830" y="60" width="140" height="60" rx="10"/><text x="900" y="95" text-anchor="middle">fanout_or_503</text><text x="900" y="110" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:9px">W-of-N peers</text></g>
+      <g><rect class="stage-box optional" x="830" y="60" width="140" height="60" rx="10"/><text x="900" y="95" text-anchor="middle">fanout_or_pending</text><text x="900" y="110" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:9px">W-of-N peers</text></g>
       <g><rect class="stage-box optional" x="830" y="150" width="140" height="60" rx="10"/><text x="900" y="180" text-anchor="middle">dispatch_event</text><text x="900" y="195" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:9px">webhook subs</text></g>
       <g><rect class="stage-box" x="830" y="240" width="140" height="60" rx="10"/><text x="900" y="270" text-anchor="middle">return Memory</text><text x="900" y="285" text-anchor="middle" class="label" style="fill:var(--good);font-size:9px">with id</text></g>
 
@@ -327,7 +328,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow p1">Read Path · memory_recall</span>
     <h2>Hybrid recall: FTS5 + HNSW + reranker, fused.</h2>
-    <p class="lede">memory_recall combines three retrieval modalities and reconciles them into one ranked result set. Each modality has different strengths; the fusion model produces something none of them could alone. p95 hot-path: 18ms.</p>
+    <p class="lede">memory_recall combines three retrieval modalities and reconciles them into one ranked result set. Each modality has different strengths; the fusion model produces something none of them could alone. p95 hot-path: 18ms. At v1.0.0 recall is <strong>pure</strong> (#1869/#1953): it writes zero rows to <code>memories</code> — the access signal (access-count, TTL floor-extend, promotion, priority) is appended to the append-only <code>recall_observations</code> ledger and applied later by an async fold job, so the "access ledger" box below is a durable append, not an in-line mutation.</p>
 
     <svg class="flow-svg" viewBox="0 0 1180 380" xmlns="http://www.w3.org/2000/svg">
       <rect class="group-bg" x="10" y="10" width="170" height="340"/>
@@ -365,7 +366,7 @@ footer a{color:var(--text-muted)}
       <!-- Filters -->
       <g><rect class="stage-box" x="890" y="60" width="80" height="60" rx="10"/><text x="930" y="95" text-anchor="middle" style="font-size:11px">budget</text><text x="930" y="110" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:9px">tokens</text></g>
       <g><rect class="stage-box" x="890" y="150" width="80" height="60" rx="10"/><text x="930" y="185" text-anchor="middle" style="font-size:11px">scope</text><text x="930" y="200" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:9px">visibility</text></g>
-      <g><rect class="stage-box" x="890" y="240" width="80" height="60" rx="10"/><text x="930" y="275" text-anchor="middle" style="font-size:11px">TTL reset</text><text x="930" y="290" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:9px">touch hits</text></g>
+      <g><rect class="stage-box" x="890" y="240" width="80" height="60" rx="10"/><text x="930" y="272" text-anchor="middle" style="font-size:11px">access</text><text x="930" y="286" text-anchor="middle" style="font-size:11px">ledger</text><text x="930" y="298" text-anchor="middle" class="label" style="fill:var(--text-dim);font-size:8px">pure · async fold</text></g>
 
       <!-- Result -->
       <g><rect class="stage-box hot" x="1010" y="150" width="140" height="80" rx="10"/><text x="1080" y="185" text-anchor="middle">top-K ranked</text><text x="1080" y="205" text-anchor="middle" class="label" style="fill:var(--good);font-size:9px">18ms p95 hot</text></g>
@@ -425,14 +426,14 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow p3">Federation · W-of-N Quorum</span>
     <h2>Multi-machine sync without a coordinator.</h2>
-    <p class="lede">Each node accepts writes locally and fans out to peers via mTLS. The local commit lands first; the quorum (default W=2, counting the local commit) is met once W−1 peers ack within the deadline. Eventual consistency. Per-peer cursors for catchup after partition. Federation private endpoints under <code>/api/v1/sync/*</code>.</p>
+    <p class="lede">Each node accepts writes locally and fans out to peers via mTLS. The local commit lands first; the quorum is met once W−1 peers ack within the deadline (W includes the local commit). Bare <code>ai-memory serve</code> defaults to <code>--quorum-writes 0</code> (federation off); a quorum-enabled deployment must explicitly select W and peers. The DigitalOcean hive recipe defaults W to 2, while a majority quorum is a topology choice. Eventual consistency. Per-peer cursors for catchup after partition. Federation private endpoints under <code>/api/v1/sync/*</code>.</p>
 
     <svg class="flow-svg" viewBox="0 0 1180 460" xmlns="http://www.w3.org/2000/svg">
       <!-- Three peers -->
       <g>
         <rect class="stage-box hot" x="40" y="200" width="170" height="100" rx="10"/>
-        <text x="125" y="235" text-anchor="middle" style="font-size:14px">node-1 (leader)</text>
-        <text x="125" y="255" text-anchor="middle" class="label" style="fill:var(--p1);font-size:10px">accepts the write</text>
+        <text x="125" y="235" text-anchor="middle" style="font-size:14px">node-1 (write origin)</text>
+        <text x="125" y="255" text-anchor="middle" class="label" style="fill:var(--p1);font-size:10px">accepts the write · no standing leader</text>
         <text x="125" y="275" text-anchor="middle" style="fill:var(--text-muted);font-size:11px;font-family:monospace">SQLite + WAL</text>
       </g>
       <g>
@@ -468,7 +469,7 @@ footer a{color:var(--text-muted)}
 
       <!-- Quorum threshold annotation -->
       <text x="350" y="50" text-anchor="middle" style="fill:var(--good);font-family:monospace;font-size:14px;font-weight:700">W=2 met (local commit + first peer ack) → COMMIT</text>
-      <text x="350" y="70" text-anchor="middle" class="label" style="fill:var(--text-muted)">leader returns 200 after 240ms (first ack; node-3's 410ms ack lands post-quorum)</text>
+      <text x="350" y="70" text-anchor="middle" class="label" style="fill:var(--text-muted)">write-origin node returns 200 after 240ms (first ack; node-3's 410ms ack lands post-quorum)</text>
 
       <!-- Catchup annotation -->
       <text x="1025" y="330" text-anchor="middle" style="fill:var(--text-muted);font-family:monospace;font-size:11px">when node-4 returns:</text>
@@ -489,7 +490,7 @@ footer a{color:var(--text-muted)}
       </div>
       <div class="fusion-card f2">
         <h3>quorum write</h3>
-        <p>Local commit lands first; the write returns 200 once W is met — the local commit plus W−1 peer ACKs within the deadline. Default W=2 (majority).</p>
+        <p>Local commit lands first; the write returns 200 once W is met — the local commit plus W−1 peer ACKs within the deadline. W is set explicitly: bare <code>serve</code> defaults to <code>--quorum-writes 0</code>, the DigitalOcean hive recipe uses W=2, and a majority quorum is a topology choice. The diagram shows W=2.</p>
       </div>
       <div class="fusion-card f3">
         <h3>catchup loop</h3>
@@ -498,14 +499,14 @@ footer a{color:var(--text-muted)}
     </div>
 
     <div class="callout">
-      <strong>What if quorum can't be reached?</strong> The leader returns <strong>503 with structured peer status</strong>: which peers responded, which timed out, when the deadline hit. No silent partial writes. Caller can retry or escalate to the operator. The failure payload includes error classification (<code>QuorumFailureReason</code>: Unreachable / Timeout / IdDrift / InFlight; <code>QuorumError</code>: InvalidPolicy / LocalWriteFailed).
+      <strong>What if quorum can't be reached?</strong> After a local commit, a quorum shortfall returns <strong>HTTP 202 Accepted</strong> with <code>quorum_met:false</code>, <code>acks</code>, <code>needed</code>, <code>reason</code> and <code>durability:"local"</code>. The response does not enumerate individual peer outcomes. Treat the write as locally committed but under-replicated, not as a rejected write. The <code>reason</code> field carries the classification (<code>QuorumFailureReason</code>: Unreachable / Timeout / IdDrift / InFlight; <code>QuorumError</code>: InvalidPolicy / LocalWriteFailed).
     </div>
   </div>
 </section>
 
 <footer>
   <div class="container">
-    <p>ai-memory-mcp · Apache 2.0 · v0.9.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="integrations.html">Integrations</a></p>
+    <p>ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="integrations.html">Integrations</a></p>
   </div>
 </footer>
 

@@ -12,17 +12,17 @@
 <meta name="description" content="ai-memory for product, PM, exec: what problem this solves, measured comparison to vector-DB-only, risk profile, total cost, roadmap v0.8 to v1.0.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/audience/decision-maker.html">
 <style>
-:root{--bg:#0a0a0a;--panel:#121212;--border:#262626;--border-hi:#3a3a3a;--text:#f5f5f5;--muted:#9a9a9a;--dim:#6b6b6b;--accent:#b07d10;--warn:#ffb86b;--good:#7cd992;--code-bg:#161616;--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;--font-mono:"SF Mono","JetBrains Mono","Cascadia Code",Consolas,monospace;--w-mid:840px;--w-wide:1080px}
+:root{--bg:#0a0a0a;--panel:#121212;--border:#262626;--border-hi:#3a3a3a;--text:#f5f5f5;--muted:#9a9a9a;--dim:#6b6b6b;--accent:#6ee7ff;--warn:#ffb86b;--good:#7cd992;--code-bg:#161616;--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;--font-mono:"SF Mono","JetBrains Mono","Cascadia Code",Consolas,monospace;--w-mid:840px;--w-wide:1080px}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
 body{background:var(--bg);color:var(--text);font-family:var(--font-sans);line-height:1.65;-webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 code,pre{font-family:var(--font-mono);font-size:.88rem}
-code{background:var(--code-bg);padding:.1em .35em;border-radius:3px;color:var(--ink)}
+code{background:var(--code-bg);padding:.1em .35em;border-radius:3px;color:#d4d4d4}
 pre{background:var(--code-bg);border:1px solid var(--border);border-radius:6px;padding:1rem 1.15rem;overflow-x:auto;line-height:1.55;margin:1rem 0}
 .wrap-mid{max-width:var(--w-mid);margin:0 auto;padding:0 1.5rem}
-.topnav{border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);backdrop-filter:blur(8px);z-index:50}
+.topnav{border-bottom:1px solid var(--border);position:sticky;top:0;background:rgba(10,10,10,.92);backdrop-filter:blur(8px);z-index:50}
 .topnav .row{display:flex;align-items:center;justify-content:space-between;padding:1rem 1.5rem;max-width:var(--w-wide);margin:0 auto;font-size:.9rem}
 .topnav .brand{color:var(--text);font-weight:600}
 .topnav .links{display:flex;gap:1.5rem}
@@ -49,7 +49,7 @@ li{margin-bottom:.4rem}
 .cmp .yes{color:var(--good)}
 .cmp .no{color:var(--dim)}
 .cmp .meh{color:var(--warn)}
-.callout{border-left:3px solid var(--accent);padding:1rem 1.25rem;background:rgba(176,125,16,.04);border-radius:0 6px 6px 0;margin:1.5rem 0;font-size:.92rem}
+.callout{border-left:3px solid var(--accent);padding:1rem 1.25rem;background:rgba(110,231,255,.04);border-radius:0 6px 6px 0;margin:1.5rem 0;font-size:.92rem}
 .callout strong{color:var(--text)}
 .risk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:1rem;margin:1.5rem 0}
 .risk{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:1.25rem}
@@ -68,15 +68,8 @@ footer a{color:var(--muted)}
 .next a:hover{border-color:var(--accent);text-decoration:none}
 .next a .desc{display:block;color:var(--muted);font-size:.78rem;margin-top:.2rem;font-weight:400}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
-
-<div style="display:flex;align-items:center;justify-content:center;gap:8px 22px;flex-wrap:wrap;background:linear-gradient(90deg,#0a2233,#0c2119);color:#e8eef6;font:600 13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:9px 16px;border-bottom:1px solid #1e2836;text-align:center">
-  <span style="display:inline-flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:50%;background:#2ee6a0;box-shadow:0 0 8px #2ee6a0;display:inline-block"></span><b style="color:#2ee6a0">LIVE</b> v1.0.0 acceptance testing &rarr; <a href="https://test.agenticmem.co" target="_blank" rel="noopener" style="color:#3fb5ff;text-decoration:none;border-bottom:1px solid #3fb5ff">test.agenticmem.co</a></span>
-  <span style="opacity:.4">|</span>
-  <span>📊 Reproducible results for peer review &rarr; <a href="../testing/" style="color:#3fb5ff;text-decoration:none;border-bottom:1px solid #3fb5ff">testing methodology &amp; outcomes</a></span>
-</div>
 
 <nav class="topnav">
   <div class="row">
@@ -87,9 +80,6 @@ footer a{color:var(--muted)}
       <a href="operator.html">Operator</a>
       <a href="developer.html">Developer</a>
       <a href="decision-maker.html" style="color:var(--text)">Decision</a>
-      <a href="cybersecurity.html">Cybersecurity</a>
-      <a href="https://test.agenticmem.co" target="_blank" rel="noopener">Live Testing</a>
-      <a href="../testing/">Test Results</a>
       <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
     </div>
   </div>
@@ -117,13 +107,13 @@ footer a{color:var(--muted)}
     <thead><tr><th>Capability</th><th>Vector DB only</th><th>ai-memory</th></tr></thead>
     <tbody>
       <tr><td>Semantic similarity search</td><td class="yes">Yes</td><td class="yes">Yes (hybrid: FTS5 + cosine)</td></tr>
-      <tr><td>Typed memory kinds</td><td class="no">No</td><td class="yes">10 governed kinds (Form-6 vocabulary)</td></tr>
+      <tr><td>Typed memory kinds</td><td class="no">No</td><td class="yes">16 typed kinds (Form-6 base + typed-cognition + epistemic)</td></tr>
       <tr><td>Knowledge graph with temporal validity</td><td class="no">No</td><td class="yes">Apache AGE, <code>valid_from</code> / <code>valid_until</code></td></tr>
       <tr><td>Ed25519-signed memory links</td><td class="no">No</td><td class="yes">Per-link attest_level</td></tr>
       <tr><td>Operator-signed substrate rules</td><td class="no">No</td><td class="yes">L1&ndash;L6, key on disk</td></tr>
       <tr><td>HMAC-required event subscriptions</td><td class="no">No</td><td class="yes">SSRF gate by default</td></tr>
       <tr><td>NHI agent_id semantics</td><td class="no">No</td><td class="yes">Resolution ladder, preservation invariants</td></tr>
-      <tr><td>Autonomous tier (consolidate / contradict / auto-tag)</td><td class="no">No</td><td class="yes">LLM-backed, vendor-agnostic &mdash; Ollama local OR 15+ cloud vendors (xAI Grok, OpenAI, Anthropic, Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM)</td></tr>
+      <tr><td>Autonomous tier (consolidate / contradict / auto-tag)</td><td class="no">No</td><td class="yes">LLM-backed, vendor-agnostic &mdash; Ollama local OR 14+ cloud vendors (xAI Grok, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM)</td></tr>
       <tr><td>Single binary, zero cloud dependency</td><td class="meh">Often hosted</td><td class="yes">Single Rust binary, sqlite default</td></tr>
       <tr><td>Apache-2.0</td><td class="meh">Mixed</td><td class="yes">Yes</td></tr>
     </tbody>
@@ -140,7 +130,7 @@ footer a{color:var(--muted)}
     <div class="risk"><h4>Supply chain</h4><p>Rust, <code>cargo audit</code> required to be clean as a release gate. Binary is statically linkable; reproducible builds are on the v1.0 roadmap.</p></div>
     <div class="risk"><h4>Security posture</h4><p>v0.7.0 secure-default: permissions enforced by default, SSRF gate on webhooks, signed audit chain, HMAC subscriptions, optional sqlcipher for at-rest encryption.</p></div>
     <div class="risk"><h4>Operational risk</h4><p>One process, one DB file. Failure modes are SQLite failure modes (well-understood). Migrations dry-run-tested by the maintainer dogfood loop before every release tag.</p></div>
-    <div class="risk"><h4>Project maturity</h4><p>v0.9.0 is the latest major release. 101 MCP entries at <code>--profile full</code> (100 callable), 92 HTTP route registrations (78 unique paths), 87 CLI subcommands (89 with <code>--features sal</code> or <code>--features sal-postgres</code>). CI gates on Linux x64/arm64, macOS x64/arm64, Windows x64, plus iOS + Android cross-compile (Posture 1a, #1068). Test campaigns are reproducible and publicly logged under <code>docs/v0.7.0/test-campaign-*</code>.</p></div>
+    <div class="risk"><h4>Project maturity</h4><p>v1.0.0 is the latest major release. 104 MCP entries at <code>--profile full</code> (7 at <code>--profile core</code>), 106 HTTP route registrations (92 unique paths), 98 CLI subcommands (100 with <code>--features sal</code> or <code>--features sal-postgres</code>). CI gates on Linux x64/arm64, macOS x64/arm64, Windows x64, plus iOS + Android cross-compile (Posture 1a, #1068). Test campaigns are reproducible and publicly logged under <code>docs/v0.7.0/test-campaign-*</code>.</p></div>
   </div>
 </section>
 
@@ -152,7 +142,7 @@ footer a{color:var(--muted)}
     <li><strong>Hosting: $0 to whatever you spend on the host.</strong> Single binary. Runs on a developer laptop; runs on a $5/mo VPS; runs on a multi-region fleet. No mandatory cloud.</li>
     <li><strong>Infrastructure: SQLite or Postgres+AGE.</strong> SQLite is bundled. Postgres+AGE is optional for the T3+ graph backend.</li>
     <li><strong>Ops: one process to monitor.</strong> Standard <code>tracing</code> output, append-only audit chain, capabilities endpoint for health checks.</li>
-    <li><strong>LLM cost: optional, vendor-agnostic, deployment-flexible.</strong> Post-#1067, every tier accepts any LLM provider via <code>AI_MEMORY_LLM_BACKEND</code> &mdash; Ollama for local/free, xAI Grok / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp-server for cloud or self-hosted GPU. GPU is optional &mdash; local Ollama needs one; cloud vendors shift inference to their side. Keyword and semantic tiers need no LLM at all.</li>
+    <li><strong>LLM cost: optional, vendor-agnostic, deployment-flexible.</strong> Post-#1067, every tier accepts any LLM provider via <code>AI_MEMORY_LLM_BACKEND</code> &mdash; Ollama for local/free, xAI Grok / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp-server for cloud or self-hosted GPU. GPU is optional &mdash; local Ollama needs one; cloud vendors shift inference to their side. Keyword and semantic tiers need no LLM at all.</li>
   </ul>
   <p>There is no SaaS billing surface in ai-memory itself. The only cost you incur is your own hosting plus (optionally) your own LLM call budget, paid directly to whichever vendor you choose.</p>
 </section>
@@ -169,7 +159,7 @@ footer a{color:var(--muted)}
       <tr><td><strong>2. CPU-only cloud VPS</strong></td><td>Any $5/mo VPS (Linode, Hetzner, DigitalOcean droplet)</td><td>1 vCPU / 1 GB / none</td><td>Cloud LLM only (no local inference floor)</td><td>~$5/mo host + LLM-metered</td></tr>
       <tr><td><strong>3. CPU-only container (Plan C)</strong></td><td>GHCR Docker image, K8s, ECS, Cloud Run</td><td>1 vCPU / 512 MB / none</td><td>Cloud LLM (env-injected)</td><td>Container-metered + LLM-metered</td></tr>
       <tr><td><strong>4. CPU-only sidecar (in-pod)</strong></td><td>Sidecar to an existing app pod</td><td>0.25 vCPU / 256 MB / none</td><td>Cloud LLM via vendor API</td><td>Negligible host + LLM-metered</td></tr>
-      <tr><td><strong>5. GPU workstation</strong></td><td>Dev box with NVIDIA / Apple-Silicon NPU</td><td>4 core / 8 GB / 8 GB VRAM</td><td>Local Ollama (gemma3:4b, llama3, qwen3)</td><td>$0 marginal once hardware owned</td></tr>
+      <tr><td><strong>5. GPU workstation</strong></td><td>Dev box with NVIDIA / Apple-Silicon NPU</td><td>4 core / 8 GB / 8 GB VRAM</td><td>Local Ollama (gemma3:4b, llama3, 3)</td><td>$0 marginal once hardware owned</td></tr>
       <tr><td><strong>6. GPU server (single-node)</strong></td><td>Bare-metal or cloud GPU instance</td><td>8 core / 32 GB / 24 GB VRAM</td><td>Local vLLM / Ollama / llama.cpp-server (OpenAI-compatible)</td><td>$0.5-3/hr GPU instance</td></tr>
       <tr><td><strong>7. Private DC vLLM cluster</strong></td><td>On-prem K8s + vLLM autoscaler</td><td>Cluster-scale</td><td>Self-hosted vLLM (OpenAI-compatible endpoint)</td><td>Capex + power; no per-token fees</td></tr>
       <tr><td><strong>8. Multi-region federation (T4-T5)</strong></td><td>Multi-region quorum sync, per-region LLM choice</td><td>3+ nodes</td><td>Mixed: each region picks Ollama / cloud / vLLM independently</td><td>Region-aggregated</td></tr>
@@ -201,7 +191,7 @@ footer a{color:var(--muted)}
   <div class="timeline">
     <div class="tl-item">
       <div class="when">v0.7.0 &mdash; attested-cortex (shipped, GA)</div>
-      <h4>Ed25519 attestation chain + 25-event hook pipeline + Apache AGE acceleration.</h4>
+      <h4>Ed25519 attestation chain + 22-event hook pipeline + Apache AGE acceleration.</h4>
       <p>Per-agent signed events, programmable hooks, operator-signed substrate rules L1&ndash;L6, capabilities v3, real permission system. 6/6 PASS on the NHI Discovery Gate vs. live xAI Grok 4.3.</p>
     </div>
     <div class="tl-item">
@@ -210,9 +200,9 @@ footer a{color:var(--muted)}
       <p>Actions, leases, signals, attested checkpoints, and scheduled routines (#1709); typed-cognition lifecycle state; federation hardening &mdash; secure-default peer enrollment (#1789), signed action-transition replication (#1718), and per-write content attestation (#1464).</p>
     </div>
     <div class="tl-item">
-      <div class="when">v1.0 &mdash; targeted</div>
-      <h4>Wire-format stability, reproducible builds, SOC 2-friendly audit packaging.</h4>
-      <p>Frozen MCP tool + HTTP API contract, reproducible-build verification, evidence-pack tooling for compliance auditors.</p>
+      <div class="when">v0.9.0 &ndash; v1.0.0 &mdash; crypto-core + federation certification (current release line)</div>
+      <h4>Append-only audit spine, identity lineage, per-write content attestation, and a certified enterprise-federation scope.</h4>
+      <p>Signed revision spine and witness-anchored audit chain (G5/G6), Ed25519 identity-lineage succession, capability macaroons, and content-attested federation receive. Enterprise-federation is certified for 500&ndash;1000-agent clusters across &le;50 peers &mdash; the explicit scope and its limits are stated in the <a href="../compliance/index.html">compliance docs</a>, not extrapolated to millions. Remaining v1.0.0 finalization: wire-format freeze, reproducible-build verification, and SOC 2-friendly evidence packaging.</p>
     </div>
   </div>
 </section>
@@ -220,7 +210,7 @@ footer a{color:var(--muted)}
 <section class="wrap-mid">
   <div class="eyebrow-h2">Who is using it</div>
   <h2>The dogfooders.</h2>
-  <p>ai-memory is dogfooded by the maintainer's own multi-agent Claude Code workflow (the same workflow that builds every release). Every <code>release/v0.8.x.y</code> branch sits in real use for at least 24 hours against the operator's live MCP database before a tag cuts. Migration round-trips (now through schema v78) are tested against the operator's own DB on every commit. The project is also exercised by the IronClaw A2A 4-domain campaign on Docker against xAI Grok 4.3.</p>
+  <p>ai-memory is dogfooded by the maintainer's own multi-agent Claude Code workflow (the same workflow that builds every release). Every <code>release/v1.0.0</code> branch sits in real use for at least 24 hours against the operator's live MCP database before a tag cuts. Migration round-trips are exercised by per-rung regression tests on every commit, and the sqlite ladder writes its own pre-migration <code>VACUUM INTO</code> snapshot beside the database before any schema mutation. The real-corpus dogfood attestation is narrower than the ladder: it covers <strong>v78 &rarr; v86</strong> and nothing above it (see the release notes, &sect;&quot;Migration evidence, at its true bound&quot;). The project is also exercised by the IronClaw A2A 4-domain campaign on Docker against xAI Grok 4.3.</p>
   <p>External adoption is intentionally early-and-honest; if you are evaluating for production, the recommended path is to dogfood it against a non-critical agent first and reach out via GitHub issues for any gaps.</p>
 </section>
 

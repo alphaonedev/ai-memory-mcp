@@ -12,7 +12,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · Feature Matrix — every tool, endpoint, command</title>
-<meta name="description" content="Complete surface-area atlas: 101 MCP tools at --profile full (100 callable + always-on capabilities; 7 at --profile core), 92 HTTP routes (78 unique paths) at /api/v1/, 87 CLI subcommands (default build) / 89 with --features sal; canonical counts on the evidence page. Every operation cross-referenced across the three protocol fronts.">
+<meta name="description" content="Complete surface-area atlas: 104 MCP tools at --profile full (7 at --profile core), 106 HTTP routes (92 unique paths) at /api/v1/, 98 CLI subcommands (default build) / 100 with --features sal; canonical counts on the evidence page. Every operation cross-referenced across the three protocol fronts.">
 <meta name="theme-color" content="#0d1117">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/feature-matrix.html">
 <style>
@@ -20,8 +20,8 @@
   --bg:#000; --bg-raised:#0a0a0a; --bg-card:#111; --bg-elev:#161616; --bg-code:#1a1a1a;
   --border:#262626; --border-hl:#3d3d3d;
   --text:#fff; --text-muted:#999; --text-dim:#666;
-  --pillar-1:#b07d10; --pillar-2:#ffb86b; --pillar-3:#c8a2ff; --good:#b07d10; --warn:#ffb86b; --bad:#ff6b9d;
-  --read:#b07d10;       /* cyan — reads */
+  --pillar-1:#6ee7ff; --pillar-2:#ffb86b; --pillar-3:#c8a2ff; --good:#6ee7ff; --warn:#ffb86b; --bad:#ff6b9d;
+  --read:#6ee7ff;       /* cyan — reads */
   --write:#ffb86b;      /* orange — writes */
   --admin:#c8a2ff;      /* purple — admin/system */
   --kg:#ff79c6;         /* pink — knowledge graph */
@@ -46,7 +46,7 @@ h3{font-size:1.2rem;margin-bottom:.5rem}
 p{color:var(--text-muted)}
 
 /* NAV */
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;align-items:center;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem;text-decoration:none}
 .topnav a:hover,.topnav a.active{color:var(--text)}
@@ -55,7 +55,7 @@ p{color:var(--text-muted)}
 @media(max-width:800px){.topnav .right{display:none}}
 
 /* HERO */
-.hero{padding:5rem 1.5rem 3rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.06),transparent 60%);border-bottom:1px solid var(--border)}
+.hero{padding:5rem 1.5rem 3rem;text-align:center;background:radial-gradient(ellipse at center,rgba(110,231,255,0.06),transparent 60%);border-bottom:1px solid var(--border)}
 .hero h1{font-size:clamp(2rem,4.5vw,3.5rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
 .hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:680px;margin:0 auto 1.5rem}
 .hero .pill-row{display:flex;justify-content:center;gap:1rem;flex-wrap:wrap;margin-top:1.5rem}
@@ -105,7 +105,7 @@ section .lede{color:var(--text-muted);font-size:1rem;max-width:780px;margin-bott
 .http-table td{padding:.65rem .85rem;border-bottom:1px solid var(--border)}
 .http-table tr:hover td{background:var(--bg-raised)}
 .method{display:inline-block;padding:.15rem .55rem;border-radius:4px;font-size:.7rem;font-weight:700;letter-spacing:.04em;font-family:var(--font-mono);min-width:54px;text-align:center}
-.method.GET{background:rgba(176,125,16,0.15);color:var(--read);border:1px solid rgba(176,125,16,0.4)}
+.method.GET{background:rgba(110,231,255,0.15);color:var(--read);border:1px solid rgba(110,231,255,0.4)}
 .method.POST{background:rgba(255,184,107,0.15);color:var(--write);border:1px solid rgba(255,184,107,0.4)}
 .method.PUT{background:rgba(255,184,107,0.15);color:var(--write);border:1px solid rgba(255,184,107,0.4)}
 .method.DEL{background:rgba(255,107,157,0.15);color:var(--bad);border:1px solid rgba(255,107,157,0.4)}
@@ -175,7 +175,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -183,9 +182,9 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Feature Matrix</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent-ink)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
-      <a href="whats-new-v09.html" style="color:var(--accent-ink)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#c8a2ff">What's new</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn active">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -208,10 +207,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -222,6 +223,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -235,11 +238,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -249,11 +254,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -266,8 +266,8 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -284,16 +284,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -303,21 +307,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -331,12 +332,12 @@ footer a{color:var(--text-muted)}
 <section class="hero">
   <h1>The complete surface area.</h1>
   <p class="tagline">
-    Every MCP tool, every HTTP route, every CLI subcommand — categorized, cross-referenced, signed off. <strong>101 + 92 + 87 = 280 operations</strong> exposed across three protocol fronts (Pillar-1 added the distributed-coordination tool families — <code>memory_action_*</code>, <code>memory_signal_*</code>, <code>memory_checkpoint_*</code>, <code>memory_lease_*</code>, <code>memory_routine_*</code>). One implementation underneath, three ways to call it.
+    Every MCP tool, every HTTP route, every CLI subcommand — categorized, cross-referenced, signed off. <strong>103 + 94 + 90 = 287 operations</strong> exposed across three protocol fronts (Pillar-1 added the distributed-coordination tool families — <code>memory_action_*</code>, <code>memory_signal_*</code>, <code>memory_checkpoint_*</code>, <code>memory_lease_*</code>, <code>memory_routine_*</code>). One implementation underneath, three ways to call it.
   </p>
   <div class="pill-row">
-    <span class="pill"><strong>101</strong>MCP tools (<code>--profile full</code>; 100 callable)</span>
-    <span class="pill"><strong>92</strong>HTTP routes (78 unique paths)</span>
-    <span class="pill"><strong>87</strong>CLI subcommands (89 w/ <code>--features sal</code>)</span>
+    <span class="pill"><strong>104</strong>MCP tools (<code>--profile full</code>; 103 callable)</span>
+    <span class="pill"><strong>106</strong>HTTP routes (92 unique paths)</span>
+    <span class="pill"><strong>90</strong>CLI subcommands (92 w/ <code>--features sal</code>)</span>
     <span class="pill"><strong>4</strong>operational modes</span>
   </div>
 </section>
@@ -378,15 +379,21 @@ footer a{color:var(--text-muted)}
         <div class="mode-desc">Auto-tag, contradiction detection, consolidation. Tier-gated: smart adds LLM tagging, autonomous adds rerank + auto-merge.</div>
       </div>
     </div>
+
+    <p class="lede" style="margin-top:1.5rem">Two <strong>off-by-default cargo features</strong> layer optional acceleration onto that same binary; a stock build never compiles either in, and both <strong>fail closed to the default path</strong>:</p>
+    <ul>
+      <li><strong><code>vectorlite</code></strong> — an optional ANN vector-index backend. The native loadable extension is acquired <em>out-of-band</em> (there is no Rust crate; the crates.io <code>vectorlite</code> name is unrelated) via <code>scripts/fetch-vectorlite.sh</code>, then pointed to at runtime with <code>AI_MEMORY_VECTORLITE_EXTENSION=/path/to/vectorlite.so</code>. On any load or smoke-test failure it <strong>degrades to the built-in pure-Rust HNSW index</strong> — the durable memory text is never at risk (the index is derived, regenerable data). See <a href="https://alphaonedev.github.io/ai-memory-mcp/CONFIG_SCHEMA.html#optional-vector-index-backend-vectorlite-off-by-default">CONFIG_SCHEMA § "Optional vector-index backend"</a>.</li>
+      <li><strong><code>fs-notify</code></strong> — an event-driven (<code>inotify</code>/FSEvents/ReadDirectoryChangesW) watch path for the L3 capture daemon (<code>ai-memory watch</code>). Off by default the daemon uses a dependency-free std-only mtime/size poll loop; the feature layers the event-driven path <em>alongside</em> the poll fallback, degrading to the poll loop on any init failure.</li>
+    </ul>
   </div>
 </section>
 
 <!-- =============== MCP TOOLS =============== -->
 <section id="mcp-tools">
   <div class="container">
-    <span class="eyebrow">101 MCP Tools (--profile full)</span>
+    <span class="eyebrow">104 MCP Tools (--profile full)</span>
     <h2>Every tool a host AI can call.</h2>
-    <p class="lede">Auto-discovered by Claude Code, Cursor, Codex, Continue, Gemini CLI, Windsurf, and any MCP-compliant client. Tool names follow <code>memory_&lt;verb&gt;</code> convention. <strong>101 advertised entries at <code>--profile full</code></strong> (100 callable memory tools + the always-on <code>memory_capabilities</code> bootstrap; 7 at <code>--profile core</code>). The cards below are a representative sample; v0.8.0 added the Pillar-1 coordination families (<code>memory_action_*</code> state machine, <code>memory_signal_*</code> signed messaging, <code>memory_checkpoint_*</code> attested gates, <code>memory_lease_*</code> lease/heartbeat, <code>memory_routine_*</code> scheduled coordination) and Pillar-2 typed-cognition links.</p>
+    <p class="lede">Auto-discovered by Claude Code, Cursor, Codex, Continue, Gemini CLI, Windsurf, and any MCP-compliant client. Tool names follow <code>memory_&lt;verb&gt;</code> convention. <strong>104 advertised entries at <code>--profile full</code></strong> (103 callable memory tools + the always-on <code>memory_capabilities</code> bootstrap; 7 at <code>--profile core</code>). The cards below are a representative sample; v0.8.0 added the Pillar-1 coordination families (<code>memory_action_*</code> state machine, <code>memory_signal_*</code> signed messaging, <code>memory_checkpoint_*</code> attested gates, <code>memory_lease_*</code> lease/heartbeat, <code>memory_routine_*</code> scheduled coordination) and Pillar-2 typed-cognition links.</p>
 
     <div class="legend">
       <div class="legend-item"><span class="dot" style="background:var(--read)"></span> READ — recall, search, list</div>
@@ -444,7 +451,7 @@ footer a{color:var(--text-muted)}
       <div class="tool-card cat-read">
         <span class="tcat read">▸ READ</span>
         <div class="tname">memory_inbox</div>
-        <div class="tdesc">Messages addressed to this agent (sent via memory_notify). access_count==0 is the unread marker.</div>
+        <div class="tdesc">Messages addressed to this agent (sent via memory_notify) that it has not yet handled. Handled = deleted by the recipient (archived, #3730); no read marker.</div>
         <div class="tparams">agent_id?, unread_only?, limit?</div>
       </div>
 
@@ -638,9 +645,11 @@ footer a{color:var(--text-muted)}
 <!-- =============== HTTP ENDPOINTS =============== -->
 <section id="http-endpoints">
   <div class="container">
-    <span class="eyebrow">92 HTTP Routes</span>
+    <span class="eyebrow">106 HTTP Routes (92 Unique Paths)</span>
     <h2>REST surface for services + federation peers.</h2>
-    <p class="lede">Axum-served. mTLS-aware. CORS layer. Prometheus metrics at <code>/metrics</code>. Body limit 2 MiB. Trace spans on every request. The same operations as MCP, plus federation-private peer endpoints. <strong>92 production <code>.route(...)</code> registrations / 78 unique URL paths</strong> (the table below lists a representative subset; v0.8.0 added the coordination write surfaces <code>POST /api/v1/actions/{id}/transition</code> + <code>POST /api/v1/signals</code>; v0.9.0 #1859 G13-mem added <code>GET /api/v1/memories/{id}/lineage</code>).</p>
+    <p class="lede">Axum-served. mTLS-aware. CORS layer. Prometheus metrics at <code>/metrics</code>. Body limit 2 MiB. Trace spans on every request. The same operations as MCP, plus federation-private peer endpoints. <strong>106 production <code>.route(...)</code> registrations / 92 unique URL paths</strong> (the table below lists a representative subset; v0.8.0 added the coordination write surfaces <code>POST /api/v1/actions/{id}/transition</code> + <code>POST /api/v1/signals</code>; v0.9.0 #1859 G13-mem added <code>GET /api/v1/memories/{id}/lineage</code>).</p>
+
+    <p class="lede" style="border-left:3px solid var(--gold);padding-left:1rem"><strong>Backend scope — read before integrating.</strong> This table describes the <strong>SQLite</strong> surface. The two backends are <strong>not</strong> one identical API: <strong>PostgreSQL supports at least one registered method on 79 of the 92 unique production paths; 13 paths are wholly unsupported on PostgreSQL and fail closed with a uniform <code>501 NOT IMPLEMENTED</code></strong> on every HTTP method — never a silent read/write against the wrong database. The fully-501 set is the eight Agent Skills paths (<code>/api/v1/skill/*</code>), <code>/api/v1/share</code>, and four <code>memory_*</code> MCP-parity routes with no Postgres SAL trait method yet. The legacy <code>POST /api/v1/find_paths</code> alias is supported (it routes to the same handler as <code>/api/v1/kg/find_paths</code>). Path support does not imply all methods are supported. Core CRUD, recall, search, links, KG, archive, federation sync, coordination and governance writes are all pg-supported. The allowlist is <code>postgres_endpoint_supported()</code> in <code>src/handlers/postgres_gate.rs</code>, pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>. MCP stdio is structurally SQLite-only — Postgres deployments serve MCP clients through this HTTP daemon.</p>
 
     <div style="overflow-x:auto;">
       <table class="http-table">
@@ -730,7 +739,7 @@ footer a{color:var(--text-muted)}
 <!-- =============== CLI =============== -->
 <section id="cli-commands">
   <div class="container">
-    <span class="eyebrow">89 CLI Subcommands (sal/sal-postgres) · 87 default-build</span>
+    <span class="eyebrow">100 CLI Subcommands (sal/sal-postgres) · 98 default-build</span>
     <h2>For humans, scripts, and CI.</h2>
     <p class="lede">Direct subcommands of the <code>ai-memory</code> binary. No daemon required for read/write commands. Run against any database file via <code>--db &lt;path&gt;</code>.</p>
 
@@ -846,7 +855,7 @@ footer a{color:var(--text-muted)}
 
 <footer>
   <div class="container">
-    <p style="color:var(--text-dim)">ai-memory-mcp · Apache 2.0 · v0.9.0 · <a href="./" style="color:var(--text-muted)">main</a> · <a href="at-a-glance.html" style="color:var(--text-muted)">At a Glance</a> · <a href="data-flow.html" style="color:var(--text-muted)">Data Flow</a> · <a href="integrations.html" style="color:var(--text-muted)">Integrations</a></p>
+    <p style="color:var(--text-dim)">ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./" style="color:var(--text-muted)">main</a> · <a href="at-a-glance.html" style="color:var(--text-muted)">At a Glance</a> · <a href="data-flow.html" style="color:var(--text-muted)">Data Flow</a> · <a href="integrations.html" style="color:var(--text-muted)">Integrations</a></p>
   </div>
 </footer>
 

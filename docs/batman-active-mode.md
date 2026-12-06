@@ -30,12 +30,74 @@ agent-EXTERNAL actions at write time). The forms:
 | Form | What it does | Activation gate |
 |---|---|---|
 | 1 — Online dedup-and-synthesis | One batch action-emitting LLM call BEFORE write (add/update/delete/no-op verbs). | **Always on** in MCP write path (autonomous tier) |
-| 2 — Synchronous atomise-before-embed | Source is decomposed into atoms BEFORE embedding so atoms get vectors. | **Schema always on; behavior gated on `GovernancePolicy.auto_atomise = true` + `auto_atomise_mode = "synchronous"` in a namespace standard memory** |
+| 2 — Synchronous atomise-before-embed | On **MCP stdio + sqlite**, a successful synchronous atomisation decomposes the source before embedding its atoms. HTTP + sqlite runs deferred; postgres does not run the atomiser. | **Schema always on; behavior gated on `GovernancePolicy.auto_atomise = true` + `auto_atomise_mode = "synchronous"` in a namespace standard memory, AND on a wired curator — see the note below** |
 | 3 — Multi-step ingest orchestrator | Prompt-cache reuse + explicit-trust deterministic-then-LLM helpers. | **Always available** as `memory_ingest_multistep` MCP tool (`Family::Power`+) |
 | 4 — Fact-provenance | `citations` + `source_uri` + `source_span` (atom-grain span) columns. | **Always on** in store schema (sqlite v38+) |
 | 5 — Confidence + shadow-mode + freshness decay | Auto-confidence calibration; shadow-mode side-by-side scoring; exponential freshness decay on recall. | **Three process-level env vars** on the MCP server + curator daemon: `AI_MEMORY_AUTO_CONFIDENCE=1`, `AI_MEMORY_CONFIDENCE_SHADOW=1`, `AI_MEMORY_CONFIDENCE_DECAY=1` |
-| 6 — MemoryKind vocabulary | 10-variant enum: `Observation` / `Reflection` / `Persona` / `Concept` / `Entity` / `Claim` / `Relation` / `Event` / `Conversation` / `Decision`. | Vocabulary always in schema (`memories.memory_kind`); **auto-classify gated on `GovernancePolicy.auto_classify_kind = "regex_then_llm"` (or `regex_only`) in a namespace standard memory** |
+| 6 — MemoryKind vocabulary | 16-variant enum: `Observation` / `Reflection` / `Persona` / `Concept` / `Entity` / `Claim` / `Relation` / `Event` / `Conversation` / `Decision` / `Goal` / `Plan` / `Step` / `Told` / `Instruction` / `Intervention` (see [`memory-kind-vocab.md`](memory-kind-vocab.md)). | Vocabulary always in schema (`memories.memory_kind`); **auto-classify gated on `GovernancePolicy.auto_classify_kind = "regex_then_llm"` (or `regex_only`) in a namespace standard memory** |
 | 7 — Substrate-authority at write | `check_agent_action` consulted at substrate-internal write paths AND at the four agent-EXTERNAL daemon wire-points (skill emission, federation POST, hook subprocess spawn, LLM HTTP) via `wire_check::check` — shipped v0.7.0 (#760). | **Operator key + R001–R004 signed + enabled**; the agent-EXTERNAL hook is armed only under the `serve`/curator daemon |
+
+### What Form 2 actually requires (v1.0.0, #2983-#2987)
+
+The v1.0.0 guarantee is specific to the transport and backend:
+
+| Write surface / backend | Execution | Response evidence |
+|---|---|---|
+| MCP stdio / sqlite, configured `synchronous` | Curator runs inline; successful atoms and parent archive are visible before the response. | `atomise_mode: "synchronous"`, `atomise_outcome: "atomised"` |
+| HTTP / sqlite, configured `synchronous` | Work is deferred to the bounded worker; the response does not promise atoms already exist. | On enqueue: `atomise_mode: "deferred"`, `atomise_mode_configured: "synchronous"`, `atomise_mode_reason: "deferred_on_http"`, `atomise_outcome: "queued"` |
+| Postgres-backed daemon | The parent write is stored; the atomiser does not run. | With a wired curator: `atomise_mode: "off"`, `atomise_mode_reason: "backend_unsupported"`, `atomise_outcome: "skipped_backend_unsupported"` |
+
+A configured mode alone does not prove a split happened. Check the outcome:
+`skipped_*` and `failed` do not carry the successful Form 2 guarantee. A
+postgres daemon without a curator omits the atomisation disposition rather
+than reporting an attempted split. PostgreSQL support is tracked in
+[issue #8255](https://github.com/alphaonedev/ai-memory-mcp/issues/8255);
+the backend port requires the operator's milestone decision.
+
+Three things are load-bearing, and two of them were undocumented until
+v1.0.0:
+
+1. **A wired curator.** `LlmCurator` is the ONLY production `Curator`
+   implementation, so `auto_atomise: true` on a daemon with no `[llm]`
+   backend — or with `AI_MEMORY_INFERENCE_EGRESS` refusing the resolved
+   target — is a **dead knob**: the write lands whole and reports
+   `atomise_outcome: "skipped_no_curator"`. **auto_atomise REQUIRES a
+   wired curator.** A **loopback Ollama satisfies the certified
+   loopback-only egress posture** (`AI_MEMORY_INFERENCE_EGRESS=loopback-only`),
+   so the certified deployment shape can run Form 2 without any external
+   vendor egress. `ai-memory doctor` carries an **Atomisation Curator**
+   section that names this condition, and the daemon WARNs at boot.
+   There is deliberately **no deterministic splitter fallback**:
+   atomisation ARCHIVES the parent, so a heuristic substitute would be
+   an unintentional-data-loss path.
+
+2. **The right surface.** At v1.0.0, Form 2's *atoms-before-the-response*
+   guarantee is an **MCP-stdio + sqlite** property. The HTTP
+   `POST /api/v1/memories` funnel always runs **DEFERRED** — even for a
+   `synchronous`-configured namespace — because a synchronous curator
+   round trip there would hold the daemon's single sqlite handle and an
+   admission-control permit for the whole LLM call. The response says so
+   honestly: `atomise_mode: "deferred"`,
+   `atomise_mode_configured: "synchronous"`,
+   `atomise_mode_reason: "deferred_on_http"`.
+
+3. **A sqlite backend.** The atomiser is `rusqlite::Connection`-bound.
+   A postgres-backed daemon reports
+   `atomise_outcome: "skipped_backend_unsupported"` and NEVER falls
+   through to a sqlite handle — atoms landing in a different store than
+   their source would be mixed-state corruption.
+
+`ai-memory doctor`'s **Atomisation Curator** note states the same
+MCP-stdio + sqlite boundary. On a postgres daemon, `capabilities.atomisation`
+marks `tool`, `cli`, `auto`, and `curator` as `"unsupported_on_postgres"`,
+sets `unsupported_on_postgres: true`, and supplies `unsupported_reason`.
+These are backend capability disclosures, not confirmation that a particular
+write produced atoms; use the store response for that check.
+
+The `deferred` mode routes through a **bounded, single-consumer
+background worker**. A full queue drops the job with a counted WARN and
+an honest `atomise_outcome: "skipped_queue_full"` — a DEGRADE (no atoms
+for that write; `memory_atomise` recovers it), never a write failure.
 
 Forms 1, 3, 4 are on by default in the MCP write path the moment you
 launch with `--tier autonomous`. Forms 2, 5, 6, 7 need explicit
@@ -50,11 +112,13 @@ make them permanent.
 - Ollama running locally with `gemma4:e4b` and `nomic-embed-text-v1.5`
   pulled (or your equivalent autonomous-tier stack)
 - The MCP server launched with `--tier autonomous` and a non-`core`
-  profile (`--profile full` exposes all 101 tools; `power` is
+  profile (`--profile full` exposes all 104 advertised entries — 103 callable tools plus `memory_capabilities`; `power` is
   the recommended ceiling for normal operators)
-- `~/.config/ai-memory/config.toml` exists (default location; macOS uses
-  `~/Library/Application Support/ai-memory/` for keys but `~/.config/`
-  for the config file)
+- `~/.config/ai-memory/config.toml` exists (default location on every
+  platform; on macOS the identity **keys** live under
+  `~/Library/Application Support/ai-memory/` but the **config file** resolves at
+  `~/.config/ai-memory/config.toml` — the keys/config split enforced by #3329.
+  See [`CONFIG_SCHEMA.md` §Where config.toml is looked for](CONFIG_SCHEMA.html))
 
 Recommended `config.toml`:
 
@@ -515,25 +579,6 @@ For reboot-survival on a headless box, also run
 `loginctl enable-linger $USER` so user services run without a login
 session.
 
-### Windows — Task Scheduler
-
-```powershell
-$Action = New-ScheduledTaskAction `
-  -Execute "C:\Users\YOU\.local\bin\ai-memory.exe" `
-  -Argument "--db C:\Users\YOU\.claude\ai-memory.db curator --daemon --interval-secs 300 --max-ops 100"
-
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User "YOU"
-
-$Settings = New-ScheduledTaskSettingsSet `
-  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
-  -StartWhenAvailable -DontStopOnIdleEnd
-
-Register-ScheduledTask `
-  -TaskName "ai-memory curator" `
-  -Action $Action -Trigger $Trigger -Settings $Settings `
-  -Description "ai-memory autonomous curator daemon"
-```
-
 ## Rollback
 
 To return to Batman-capable-but-inactive:
@@ -571,7 +616,7 @@ them back on without re-signing.
 | Form | What it does | After this recipe |
 |---|---|---|
 | 1 — Online dedup-and-synthesis | Already in MCP write path | ACTIVE (autonomous tier) |
-| 2 — Synchronous atomise-before-embed | Already in MCP write path | ACTIVE |
+| 2 — Synchronous atomise-before-embed | Already in MCP write path | ACTIVE **on MCP stdio + sqlite, with a wired curator** (see "What Form 2 actually requires") |
 | 3 — Multi-step ingest | Already in MCP write path | ACTIVE |
 | 4 — Citations + source-URI + atom-grain | Already in store schema | ACTIVE |
 | 5 — Confidence + freshness decay | Curator daemon + the three `AI_MEMORY_*CONFIDENCE*` process env vars | ACTIVE |

@@ -2,14 +2,14 @@
 
 > **Document classification:** Public-facing strategic roadmap. This is the **canonical, singular roadmap**.
 >
-> **Date:** 2026-05-25 (moonshot-aligned revision). Prior 2026-04-29 revision (charter-set reconciliation) and 2026-05-21 revision (ROADMAP2.md retirement) are preserved historically via git but are subsumed by this revision.
+> **Date:** 2026-09-18 (release-line revision: records the 2026-09-09 operator freeze ruling in §9.8 and opens the §11.8 v1.0.x and §11.9 v1.1.0 lines). Prior revisions — 2026-05-25 (moonshot-aligned), 2026-05-21 (ROADMAP2.md retirement) and 2026-04-29 (charter-set reconciliation) — are preserved historically via git but are subsumed by this revision.
 >
 > **Supersedes:** all prior ROADMAP revisions. Where they conflict, this document wins.
 >
 > **Anchor document:** [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md) — the strategic anchor from which §0–§6 of this roadmap derive. The synthesis is the North Star; this document is the implementation plan that derives from it. If a future revision of the synthesis changes the anchor, this roadmap must be revised to match. The synthesis is the constraint; the roadmap is the consequence.
 >
 > **License:** Apache 2.0 — permanent, non-revocable, non-relicenseable.
-> **Production version:** v0.9.0 (schema v78, 101 MCP tools at `--profile full`), a security-hardening and code-review release. It supersedes v0.8.1 (patch release, 2026-06-29) and v0.8.0 (GA, released 2026-06-25; `distributed-coordination`). The prior v0.7.1 patch line (surface area identical to v0.7.0) is itemized in §11.3.1.
+> **Current release:** v1.0.0 (schema v109 on `release/v1.0.0` and on the rehearsal branch `rehearsal/audit-wip`, 104 MCP tools at `--profile full`; this header follows the promotion, not the rehearsal), the *defaults stop lying* GA — the version stamp is `Cargo.toml`'s; **no `v1.0.0*` tag is cut yet**, so the newest PUBLISHED tag is **v0.10.0** (released 2026-07-12, schema v80 — the `warn-carrier` release: deprecation WARNs only ahead of the v1.0.0 secure-default flips, with zero default flips, zero schema change and zero behavior change for any correctly-configured deployment; #1972 under the #1940 v1.0.0 epic). v0.10.0 supersedes v0.9.0 (schema v78, 101 MCP tools), a security-hardening and code-review release, which supersedes v0.8.1 (patch release, 2026-06-29) and v0.8.0 (GA, released 2026-06-25; `distributed-coordination`). The prior v0.7.1 patch line (surface area identical to v0.7.0) is itemized in §11.3.1.
 
 ---
 
@@ -112,7 +112,7 @@ The substrate enforces that no cognition's account of its own actions is accepte
 
 The substrate does not bind to any specific model family at any cognitive layer. Producer, reflector, curator, and persona-synthesizer roles are all configurable. The substrate provides the structural roles; the deployment provides the model instances filling them.
 
-**Code anchors (v0.7.0):** [#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) provider-agnostic LLM substrate (Ollama-native OR any OpenAI-compatible vendor: xAI / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp server). The v0.8 vLLM first-class backend (§11.4.C) deepens this with PagedAttention for serious inference at the federation node within customer trust boundaries.
+**Code anchors (v0.7.0):** [#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) provider-agnostic LLM substrate (Ollama-native OR any OpenAI-compatible vendor: xAI / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp server). The v0.8 vLLM first-class backend (§11.4.C) deepens this with PagedAttention for serious inference at the federation node within customer trust boundaries.
 
 **Why this is permanent.** A substrate that binds to one frontier lab cannot govern endpoints running cognition from another lab. The endpoints of an AGI/ASI world will run cognition from many sources. The substrate must remain neutral to which source's cognition is operating through it. This is also the property that makes §2.6 (bias-displacement) actually decorrelated — same-family reflection is not decorrelated, and the substrate's neutrality is what lets deployments choose decorrelated families.
 
@@ -148,7 +148,7 @@ The test is derivable from the seven properties. It does not produce judgment ca
 | §11.4.F Real-time WebSocket viewer | **OUT — sibling repo** | Observability tooling; does not strengthen any of the seven properties |
 | §11.4.G Schema-change methodology | **OUT — sibling repo** | Build/release tooling; does not strengthen any of the seven properties |
 | §22 Policy Engine 100% Audit Trail closeout | IN, cutline-protected at PE-1/PE-5/PE-8 | Stoppable + attested at the structural layer (2.3 + 2.5) |
-| §23 Vector Index Substrate (minimal slice shipped v0.9.0 via #1005; persistent substrate re-homed to v1.0 [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860)) | IN | Endpoint-resident persistent index with audit chain integration (2.1 + 2.5) |
+| §23 Vector Index Substrate (minimal slice shipped v0.9.0 via #1005; v1.0.0 landed only default-OFF `vectorlite`-only scaffolding via [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) — no sqlite-vec, no `--index` factory, fail-closed to builtin HNSW; full persistent substrate continues past v1.0.0) | IN | Endpoint-resident persistent index with audit chain integration (2.1 + 2.5) |
 | `alphaone-dev-skills` (knowledge base) | **SIBLING** | Bare propositions; referenced by source-URI; not endpoint-state |
 
 **Two cuts surfaced by the scope test:** §11.4.F (WebSocket viewer) and §11.4.G (schema-change methodology). Both are useful work. Both should land. Neither belongs in this substrate. They are tracked for sibling-repo relocation in §13. The work is preserved; the substrate's center of gravity is preserved.
@@ -227,7 +227,7 @@ The substrate scales by being deployed at more endpoints, more kinds of endpoint
 
 - **Endpoints:** federated organizations running thousands-to-millions of agents on shared substrate.
 - **Cognition:** cross-organizational federated cognition with cryptographic non-repudiation, multi-region distributed consensus.
-- **Substrate adds:** vector index substrate at scale (§23; minimal slice shipped v0.9.0, persistent substrate → #1860 at v1.0), end-to-end encryption for federation push/pull, mDNS auto-discovery, MVCC strict-consistency mode for namespaces that need CP rather than AP, Memory Portability Spec v2 with multi-implementation interop, public security audit (§11.6 v1.0).
+- **Substrate adds:** vector index substrate at scale (§23; minimal slice shipped v0.9.0, v1.0.0 landed default-OFF `vectorlite`-only scaffolding via #1860, full persistent substrate continues past v1.0.0), mDNS auto-discovery, MVCC strict-consistency mode for namespaces that need CP rather than AP, Memory Portability Spec v2 with multi-implementation interop, public security audit (§11.6 v1.0).
 
 ### 6.4 AGI scale — v1.x → vN.x (horizon)
 
@@ -281,11 +281,11 @@ This is the floor every plan below builds on. Numbers are sourced from the publi
 | Metric | Result | Source |
 |---|---|---|
 | Library tests passing (v0.7.0) | 6,961+ | release notes |
-| Line coverage gate (current, corrects a stale ≥93%/`--fail-under-lines 92`/"locked at 93.84%" claim per [#1970](https://github.com/alphaonedev/ai-memory-mcp/issues/1970)) | **Not a single flat percentage.** Two independent CI jobs enforce it: (1) `ci.yml`'s "Code Coverage" job — an absolute floor `MIN_COVERAGE_PCT=90` on TOTAL line coverage (`--features sal` build), plus a ratchet requiring `>= .coverage-baseline − 0.5%` slack (`.coverage-baseline` currently `92.59`, bumped forward-only as coverage rises, never lowered); (2) `coverage.yml`'s "Per-Module Coverage Thresholds" job — a **uniform 90% per-module floor** (`coverage/thresholds.toml`, operator standard 2026-06-11: "every module must reach 90%; a module may sit below 90 ONLY when structurally impossible to cover, proven in `coverage/policy.md`") plus its own `min_line_coverage = 90.0` workspace-global floor (`--features sal,sal-postgres`, live-PG+AGE+pgvector). A documented set of per-module floors sits below 90% as recorded structural exceptions (e.g. `handlers/power.rs` 53%, `handlers/governance.rs` 57%, `store/postgres.rs` 79%) — these are NOT gate weakenings; thresholds rise across releases and never fall without explicit operator approval (`coverage/check-thresholds.sh`). | `coverage/check-thresholds.sh`, `coverage/thresholds.toml`, `.coverage-baseline`, `.github/workflows/ci.yml`, `.github/workflows/coverage.yml` |
+| Line coverage gate (current; corrects BOTH a stale ≥93%/`--fail-under-lines 92`/"locked at 93.84%" claim per [#1970](https://github.com/alphaonedev/ai-memory-mcp/issues/1970) **and** this row's own "two independent CI jobs + `.coverage-baseline` ratchet" claim, corrected 2026-08-01) | **ONE CI job, one global floor, per-module floors, NO ratchet.** The sole live control is `coverage.yml`'s **"Per-Module Coverage Thresholds"** job, which since #1993 owns coverage end-to-end and enforces two things via `coverage/check-thresholds.sh` over a `--features sal,sal-postgres` (live-PG+AGE+pgvector) sweep: (1) the workspace-global absolute floor **`min_line_coverage = 90.0`** (`coverage/thresholds.toml`), and (2) every per-module floor in that file's `[modules]` table (operator standard 2026-06-11: "every module must reach 90%; a module may sit below 90 ONLY when structurally impossible to cover, proven in `coverage/policy.md`"). Documented per-module floors below 90% are recorded structural exceptions (e.g. `handlers/power.rs` 53%, `handlers/governance.rs` 57%, `store/postgres.rs` 79%), not gate weakenings; thresholds rise across releases and never fall without explicit operator approval. **What does NOT exist:** `ci.yml`'s "Code Coverage" job was **REMOVED** (`.github/workflows/ci.yml`, NOTE #1993 — it duplicated this gate and died mid-report under disk/wall pressure), and with it went its `MIN_COVERAGE_PCT=90` floor **and the `.coverage-baseline` ratchet with 0.5% slack**. Nothing in any workflow or script reads `.coverage-baseline` today — `rg 'coverage-baseline'` hits prose only. The file survives on disk carrying `92.59`; **it is dead config**, and the practical consequence is that the live floor is 90.0, i.e. roughly **2.6pp of coverage regression is undetectable** relative to the ratchet this row used to advertise. Re-wiring a ratchet into `check-thresholds.sh` or deleting the dead file is an open decision. | `coverage/check-thresholds.sh`, `coverage/thresholds.toml`, `.github/workflows/coverage.yml` |
 | Region coverage | 93.11% (v0.6.3 baseline; trending up) | evidence.html |
 | Function coverage | 92.55% (v0.6.3 baseline; trending up) | evidence.html |
-| Platform CI matrix | ubuntu-latest, macos-latest, windows-latest, iOS sim, Android emulator | evidence.html, mobile-runtime.yml |
-| Schema version (v0.7.1 release HEAD) | **v57** (sqlite) / **v57** (postgres) — the v0.7.1 `CURRENT_SCHEMA_VERSION` was 57 in `src/storage/migrations.rs` and `src/store/postgres.rs` (the current v0.9.0 GA substrate has advanced to schema **78** via the v58–v78 ladder). Ladder: v15→v19 (v0.6.3.1) → v20 (v0.6.4 audit log) → v22 (v0.7.0 RC) → v29 (recursive-learning Task 1/8) → v30 (L1-1) → v33 (L2 wave `memory_links.relation` CHECK) → v34 (V-4 closeout #698) → v35-v48 (provenance / DLQ / archive carry-forward) → v49 (archived_memories full column carry, #1025) → v50 (per-namespace K8 quota dimension extension, #1156) → v51 (federation_nonces persistence, #1255 / PR #1296) → v52 (`transcript_line_dedup` table backing #1389 L1+L2+L4 layered-capture architecture — single-column `PRIMARY KEY (sha256)` BLOB; `memory_id` carried but **not** an enforced FK) → v53 (scope `memories_au` FTS5 sync trigger to `(title, content, tags)` only — R5.F5.2 / #1418) → v54 (tier-default expiry backfill on legacy NULL-expiry mid/short rows — #1466) → v55 (federation-catchup `updated_at` index — sargable rewrite of `list_memories_updated_since` + sqlite `idx_memories_updated_at`; postgres no new index because `memories_updated_at_idx` DESC already serves it — #1476) → v56 (composite list/archive ordering indexes `idx_memories_list_order` / `idx_memories_ns_list_order` / `idx_archived_ns_archived_at`, paired with the sargable `storage::list` rewrite — #1579 A2+B6d; postgres `migrate_v56()` is a version-stamp no-op) → v57 (postgres stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index, paired with the search/recall/contradiction query rewrite to match AND rank on the precomputed column instead of re-computing the tsvector per matched row — #1579 B2; sqlite version-stamp no-op). Lockstep enforced by `tests/postgres_schema_parity.rs::schema_versions_match_across_adapters`; test-side SSOT via `ai_memory::storage::current_schema_version_for_tests()` per #1311. | release/v0.7.1 HEAD |
+| Platform CI matrix | ubuntu-latest, macos-latest, iOS sim, Android emulator | evidence.html, mobile-runtime.yml |
+| Schema version (v0.7.1 release HEAD) | **v57** (sqlite) / **v57** (postgres) — the v0.7.1 `CURRENT_SCHEMA_VERSION` was 57 in `src/storage/migrations.rs` and `src/store/postgres.rs` (the current v1.0.0 substrate has advanced to schema **109** via the v58–v109 ladder). Ladder: v15→v19 (v0.6.3.1) → v20 (v0.6.4 audit log) → v22 (v0.7.0 RC) → v29 (recursive-learning Task 1/8) → v30 (L1-1) → v33 (L2 wave `memory_links.relation` CHECK) → v34 (V-4 closeout #698) → v35-v48 (provenance / DLQ / archive carry-forward) → v49 (archived_memories full column carry, #1025) → v50 (per-namespace K8 quota dimension extension, #1156) → v51 (federation_nonces persistence, #1255 / PR #1296) → v52 (`transcript_line_dedup` table backing #1389 L1+L2+L4 layered-capture architecture — single-column `PRIMARY KEY (sha256)` BLOB; `memory_id` carried but **not** an enforced FK) → v53 (scope `memories_au` FTS5 sync trigger to `(title, content, tags)` only — R5.F5.2 / #1418) → v54 (tier-default expiry backfill on legacy NULL-expiry mid/short rows — #1466) → v55 (federation-catchup `updated_at` index — sargable rewrite of `list_memories_updated_since` + sqlite `idx_memories_updated_at`; postgres no new index because `memories_updated_at_idx` DESC already serves it — #1476) → v56 (composite list/archive ordering indexes `idx_memories_list_order` / `idx_memories_ns_list_order` / `idx_archived_ns_archived_at`, paired with the sargable `storage::list` rewrite — #1579 A2+B6d; postgres `migrate_v56()` is a version-stamp no-op) → v57 (postgres stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index, paired with the search/recall/contradiction query rewrite to match AND rank on the precomputed column instead of re-computing the tsvector per matched row — #1579 B2; sqlite version-stamp no-op). Lockstep enforced by `tests/postgres_schema_parity.rs::schema_versions_match_across_adapters`; test-side SSOT via `ai_memory::storage::current_schema_version_for_tests()` per #1311. | release/v0.7.1 HEAD |
 
 > **Doc-vs-substrate qualifier.** Schema versions can advance ahead of this document during in-flight work; the doc is updated at every layer §22 gate.
 
@@ -318,46 +318,148 @@ This is the floor every plan below builds on. Numbers are sourced from the publi
 
 ### 9.5 LongMemEval — published
 
+Binary-faithful figures (keyword / semantic / autonomous) come from the shipped
+`ai-memory recall` pipeline via `harness.py`; the LLM-expanded anchor is a
+*shadow* harness (`harness_99.py`, scoring re-implemented outside the binary).
+Binary-faithful and shadow numbers are comparable **within** a harness, never
+across. Canonical per-tier / per-category source of truth:
+[`benchmarks/longmemeval/results.md`](benchmarks/longmemeval/results.md).
+
+> **Keyword figures measured on the v1.0.0 binary (2026-08-11, #2888).**
+> The binary-faithful **keyword** row (R@1 86.6% / R@5 96.4% / R@10 98.4% /
+> R@20 99.6%) was re-measured on the v1.0.0 release binary (commit
+> `811ce105`) over all 500 questions, so the published number is measured
+> on the product it is claimed for — not carried over from the v0.7.0 run.
+> It reproduces the 2026-05-31 v0.7.0 keyword figures EXACTLY at
+> R@1/R@5/R@10 and by one additional `temporal-reasoning` question at R@20
+> (99.4%→99.6%); the FTS5 keyword recall pipeline is materially unchanged.
+> The `semantic` / `autonomous` binary-faithful rows and the shadow
+> LLM-expanded anchor remain their 2026-05-31 v0.7.0 measurements.
+
 | Metric | Result |
 |---|---|
-| Recall@5 (keyword, LLM-independent) | **97.0%** (485/500) |
-| Recall@5 (LLM-expanded, current-gen anchor) | **97.2%** (Gemma 4, API venue) |
-| Recall@10 / Recall@20 (keyword) | 98.2% (491/500) / 99.4% (497/500) |
-| Recall@10 / Recall@20 (LLM-expanded anchor) | 99.6% / 99.8% |
-| Throughput (keyword) | 232 q/s |
-| Throughput (LLM-expanded) | 142 q/s |
+| Recall@5 (keyword, binary-faithful, LLM-independent) | **96.4%** (482/500) |
+| Recall@5 (LLM-expanded anchor, shadow) | **97.2%** (Gemma 4, API venue) |
+| Recall@10 / Recall@20 (keyword, binary-faithful) | 98.4% (492/500) / 99.6% (498/500) |
+| Recall@10 / Recall@20 (LLM-expanded anchor, shadow) | 99.6% / 99.8% |
+| Throughput (keyword, binary-faithful `harness.py`) | 1.2 q/s |
+| Throughput (LLM-expanded, shadow `harness_99.py`) | 142 q/s |
 | Cloud cost (keyword tier) | $0 |
 
-ICLR 2025 benchmark, pure SQLite FTS5+BM25. Keyword tier is fully local / zero cloud. Reranker-on / reranker-off / curator-on variants disclosed at v0.6.3.1. §11.4.A Gemma-4 refresh DISCHARGED by the #1975 ruling (2×5 vote wf_8ac90aca, 2026-07-10): historical gemma3:4b 97.8% headline retired; the measured OpenRouter Gemma-4 leg (2026-05-31) promoted as the expansion anchor; no local-Ollama Gemma-4 number exists (CPU-only reference host, #1983); local GPU re-run reopenable post-v1.0.
+ICLR 2025 benchmark, pure SQLite FTS5+BM25. Keyword tier is fully local / zero
+cloud. **Retirement note (matches `README.md` §Benchmark):** the earlier keyword
+figures **97.0% R@5 (485/500)** and **232 q/s** were Python-shadow-harness
+numbers and are retired — the binary-faithful keyword R@5 is **96.4% (482/500)**
+at **1.2 q/s** (`harness.py`), and `232 q/s` (a 10-core parallel Python FTS5
+reimplementation that never loads the Rust ranker) is not a product number. The
+1.2 q/s is subprocess-spawn-dominated (one process fork per query), not
+recall-dominated; an integrator on a long-lived MCP stdio or HTTP daemon pays no
+per-query spawn — for real latency use the §9.6 Performance-budget hot-path
+p95s, not any throughput row here. Reranker-on / reranker-off / curator-on
+variants disclosed at v0.6.3.1. §11.4.A Gemma-4 refresh DISCHARGED by the #1975
+ruling (2×5 vote wf_8ac90aca, 2026-07-10): historical gemma3:4b 97.8% headline
+retired; the measured OpenRouter Gemma-4 leg (2026-05-31) promoted as the
+expansion anchor; no local-Ollama Gemma-4 number exists (CPU-only reference
+host, #1983); local GPU re-run reopenable post-v1.0.
 
-### 9.6 Performance budgets (Apple M2, 16 GB, SQLite reference)
+### 9.6 Performance budgets (Apple M4, 32 GB, NVMe SSD — SQLite reference)
 
-| Operation | Tier | p95 budget |
+> **Reference machine (corrected 2026-08-01).** This section previously
+> headed the budget table with "Apple M2, 16 GB". The latency-budget family
+> is calibrated on **Apple M4 / 32 GB / NVMe SSD** — the machine
+> `PERFORMANCE.md §Hardware Baseline` has named since the budgets were first
+> published (commit `3ba1b8b0`, #383) and that `CHANGELOG.md` records for the
+> same change. The M2 / 16 GB machine (Apple Mac mini 2023, macOS 14.5) is
+> real and fully documented, but it is the **LongMemEval retrieval-quality**
+> reference (`benchmarks/longmemeval/methodology.md §1`), a different
+> measurement family. One machine per family; do not mix them.
+
+#### Budgets that are actually pinned and exercised
+
+These are the budgets `ai-memory bench` measures against, single-sourced in
+`src/bench.rs::Operation::target_p95_ms` and mechanically pinned to
+`PERFORMANCE.md` by `operation_targets_match_performance_md`. Every row here
+has a real `Operation` variant behind it.
+
+| Operation (`src/bench.rs`) | p95 budget (default workload) | p95 budget at `--scale 10000` |
 |---|---|---|
-| memory_store | keyword | ≤ 5 ms |
-| memory_store | semantic | ≤ 25 ms (MiniLM 384d) |
-| memory_store | autonomous | ≤ 60 ms (nomic 768d) |
-| memory_get | any | ≤ 2 ms |
-| memory_search | keyword | ≤ 8 ms |
-| memory_recall | semantic | ≤ 35 ms (FTS5 70% / HNSW 30%) |
-| memory_recall | autonomous | ≤ 90 ms (cross-encoder 100→10) |
-| memory_link | any | ≤ 4 ms |
-| memory_promote | any | ≤ 8 ms |
-| memory_consolidate | smart | ≤ 1500 ms (LLM-bound) |
-| memory_kg_query | any | ≤ 50 ms (depth 3, <1k edges) |
-| memory_get_taxonomy | any | ≤ 30 ms (depth 8) |
-| memory_archive_purge | any | ≤ 200 ms / 1000 rows |
-| sync_push | any | ≤ 15 ms (TLS 1.3) |
-| bulk_create | any | ≤ 2000 ms (100 rows + fanout) |
+| `memory_store` (no embedding) | ≤ 20 ms | ≤ 120 ms |
+| `memory_search` (FTS5) | ≤ 100 ms | ≤ 60 ms |
+| `memory_recall` (hot, depth=1) | ≤ 50 ms | ≤ 80 ms |
+| `memory_recall` (rerank stage, depth=1) | ≤ 60 ms | ≤ 100 ms |
+| `memory_kg_query` (depth=1) | ≤ 100 ms | unchanged (fixture is scale-independent) |
+| `memory_kg_query` (depth=3) | ≤ 100 ms | unchanged |
+| `memory_kg_query` (depth=5) | ≤ 250 ms | unchanged |
+| `memory_kg_timeline` | ≤ 100 ms | unchanged |
 
-CI guard (corrected 2026-07-11 per #1938 ruling wf_26d176ac): the Bench workflow gates every PR/push against the ABSOLUTE p95 budgets above (>10% over budget fails) plus the 10k-scale corpus gate; the baseline-COMPARE guard (`ai-memory bench --baseline <prior-run.json> --regression-threshold <pct>`, non-zero exit on regression) is a fully-shipped OPERATOR CLI tool, not yet a CI job — no committed `performance/baseline.json` exists; CI wiring (runner-class-pinned baseline + advisory soak) is carried by [#1987](https://github.com/alphaonedev/ai-memory-mcp/issues/1987). **These budgets are the latency contract of being at the endpoint (§2.1) — they are not arbitrary engineering targets.**
+Under `--verified` two more operations append, at the plain budget plus a
+fixed, corpus-scale-invariant crypto headroom: `memory_store`
+(verified/attested) = store + `VERIFIED_SIGN_HEADROOM_MS` (10 ms), and
+`memory_recall` (verified/attested) = recall + `VERIFIED_VERIFY_HEADROOM_MS`
+(20 ms). `MAX_SCALE = 1_000_000`; beyond the largest pinned `SCALE_BUDGETS`
+row (10k) the resolver reuses that row best-effort and `PERFORMANCE.md`
+deliberately declines to pin invented 1M budgets.
 
-### 9.7 Surface area shipped (v0.7.0 grand-slam baseline, advanced through v0.8.0 GA)
+#### Unmeasured design targets — no bench producer, gated by nothing
 
-- **101 MCP tools at `--profile full`** (count pinned by `Profile::full().expected_tool_count()` in `src/profile.rs`; the callable/bootstrap split is whatever that constant declares, plus the always-on `memory_capabilities`; grown from the 74-tool v0.7.0 baseline through the v0.8.0 #1709 coordination tooling). 7 at `--profile core`.
-- **92 production HTTP route registrations** / 78 unique URL paths.
-- **90 CLI subcommands** under `--features sal`/`sal-postgres`; 88 in default build (the 2-variant gap is `Migrate` + `SchemaInit`, both `#[cfg(feature = "sal")]`; grown via #1720 B2 `Reown` + PE-8 `VerifyAuditTrail` + #1727 `UndoEdit` + v0.9.0 #1859 `Lineage` + v0.9.0 #1827 `Capability` (macaroon capability-token lifecycle); pinned by `ai_memory::EXPECTED_CLI_SUBCOMMANDS_DEFAULT=87` / `EXPECTED_CLI_SUBCOMMANDS_SAL=89` + `tests/cli_subcommand_count_invariant.rs`).
-- **27 hook lifecycle events** (17 baseline + 3 transcript-capture additions `PreArchive`/`PreTranscriptStore`/`PostTranscriptStore` + 5 reflection/compaction additions `PreRecallExpand`/`PreReflect`/`PostReflect`/`PreCompaction`/`OnCompactionRollback` + 2 v0.8.0 #1709 signal events `pre_signal_send`/`post_signal_ack` — per `src/hooks/events.rs::HookEvent`; 17+3+5+2=27).
+The operations below have **no `Operation` variant** in `src/bench.rs`, so no
+harness measures them and nothing — CI or otherwise — checks them. They are
+recorded as design intent only. Do not cite them as measured or as enforced.
+
+`memory_store` (semantic / autonomous tiers) · `memory_get` ·
+`memory_recall` (semantic hybrid, and the neural cross-encoder autonomous
+path — the bench's rerank row uses a **lexical stand-in**, not the neural
+model) · `memory_link` · `memory_promote` · `memory_consolidate` ·
+`memory_get_taxonomy` · `memory_archive_purge` · `sync_push` ·
+`bulk_create`. The advisory-target subset that is still published with
+numbers lives in `PERFORMANCE.md`'s budget table, explicitly marked
+`*[advisory]*`; the per-tier variants that duplicated it are dropped here
+rather than restated, because a number no harness produces is not data.
+
+#### What CI actually does (corrected 2026-08-01)
+
+- The **Bench workflow is ADVISORY.** `.github/workflows/bench.yml:18` says
+  so verbatim — "Bench is advisory (not in required-status-checks)" — and
+  the workflow contributes **zero** entries to
+  `scripts/qc-allowlists/required-contexts-release.txt`. Its bench step and
+  its 10k-scale step both exit non-zero on a >10% budget breach and redden
+  the run, but a red Bench run **does not block a merge**. Both triggers
+  also carry `paths-ignore: ['docs/**', '**/*.md']`, so a docs-only PR never
+  runs it at all. (This corrects the prior "the Bench workflow gates every
+  PR/push" wording, which the workflow's own header contradicted.)
+- The **baseline-COMPARE guard IS a CI step, and `performance/baseline.json`
+  DOES exist.** The prior text — "not yet a CI job — no committed
+  `performance/baseline.json` exists" — was false in both halves. The step
+  is `bench.yml`'s "Baseline regression (advisory, #1987)"; it prints
+  "ADVISORY — never fails the build" and swallows the CLI's regression exit
+  code. The committed `performance/baseline.json` carries `"bootstrap":
+  true` (a dev-machine capture, 10 rows), and the step **self-skips the
+  comparison entirely** while that flag is set, because a
+  dev-vs-`ubuntu-latest` compare is pure hardware noise. Activating it
+  requires running the `regenerate-baseline` `workflow_dispatch` job on
+  `ubuntu-latest` (median-of-3) and committing the result with
+  `bootstrap: false`. Promotion to blocking is gated on a soak proving a
+  <1% false-positive rate over ≥20 runs (ruling `d6a366ea`); tracked by
+  [#1987](https://github.com/alphaonedev/ai-memory-mcp/issues/1987).
+- **macOS runs are held to a 3× looser bar.** `MACOS_BUDGET_MULT = 3.0`
+  (`src/bench.rs`) multiplies the budget before the 10% tolerance is
+  applied, so a macOS pass bar is 3.3× the published number (recall PASSes
+  at 165 ms against a published <50 ms). The advisory CI run is on
+  `ubuntu-latest`, where the multiplier is 1.0. Full disclosure in
+  `PERFORMANCE.md §Hardware Baseline`.
+
+**The pinned budgets above are the latency contract of being at the endpoint
+(§2.1) — they are not arbitrary engineering targets.** They are enforced by
+review and by a loud advisory signal, not yet by branch protection.
+
+### 9.7 Surface area shipped (v0.7.0 grand-slam baseline, advanced through v1.0.0 GA)
+
+> **Attribution note ([#2409](https://github.com/alphaonedev/ai-memory-mcp/issues/2409), 2026-07-24).** Every count in this section is the **v1.0.0** state, not the v0.7.0 or v0.8.0 state — the section header previously read "advanced through v0.8.0 GA" while carrying v1.0.0 numbers. Each bullet's *current* value is pinned to a Rust SSOT const and gated by `scripts/check-docs-vs-ssot.sh`; the per-release history below each is narrative.
+
+- **104 MCP tools at `--profile full`** — the **v1.0.0** count, pinned by `Profile::full().expected_tool_count()` in `src/profile.rs` (derived from the per-family `tool_names()` slices; no hand-maintained literal). The callable/bootstrap split is whatever that constant declares, plus the always-on `memory_capabilities`. Per-release history: **74** at v0.7.0 → **100** advertised / 99 callable at v0.8.0 GA (the #1709 coordination tooling — `docs/v0.8.0/release-notes.md:74`) → **101** advertised / 100 callable at v0.9.0 (`docs/v0.9.0/release-notes.md:80`) → **104** advertised / 103 callable at v1.0.0 (`docs/v1.0.0/release-notes.md:84`). The prior wording attributed the 103 count to the v0.8.0 baseline, which shipped 100. **8** advertised at `--profile core` (7 callable Core-family tools + the always-on `memory_capabilities` bootstrap) — the same advertised basis as the 104.
+- **106 production HTTP route registrations** / 92 unique URL paths.
+- **100 CLI subcommands** under `--features sal`/`sal-postgres`; 98 in default build (the 2-variant gap is `Migrate` + `SchemaInit`, both `#[cfg(feature = "sal")]`; grown via #1720 B2 `Reown` + PE-8 `VerifyAuditTrail` + #1727 `UndoEdit` + v0.9.0 #1859 `Lineage` + v0.9.0 #1827 `Capability` (macaroon capability-token lifecycle) + v1.0.0 #1978 `Watch` (L3 substrate poll-based filesystem-watcher capture daemon); pinned by `ai_memory::EXPECTED_CLI_SUBCOMMANDS_DEFAULT=97` / `EXPECTED_CLI_SUBCOMMANDS_SAL=100` + `tests/cli_subcommand_count_invariant.rs`).
+- **22 hook lifecycle events** (15 baseline + 5 reflection/compaction additions `PreRecallExpand`/`PreReflect`/`PostReflect`/`PreCompaction`/`OnCompactionRollback` + 2 v0.8.0 #1709 signal events `pre_signal_send`/`post_signal_ack` — per `src/hooks/events.rs::HookEvent`; 15+5+2=22. v1.0.0 #2637 REMOVED the never-fired `PreArchive` gate (27 → 26); v1.0.0 #2758 REMOVED the never-fired `PreRecall`/`PreSearch` gates (read paths, no op to gate) + the whole transcript hook family `PreTranscriptStore`/`PostTranscriptStore` (no production transcript-write path, so even the notify event never fired) + the now-uninhabited `Transcript` `EventClass`, dropping 26 → 22). **Firing caveat (claims audit, 2026-08-22):** 22 is the count of ADVERTISED events, not of firing ones. All 10 decision-class `Pre*` events are wired — hook-based ENFORCEMENT is real — but 11 of the 22 (`post_store`, `post_recall`, `post_search`, `post_delete`, `post_promote`, `post_link`, `post_consolidate`, `post_governance_decision`, `post_reflect`, `on_index_eviction`, `on_compaction_rollback`) have ZERO production fire sites at v1.0.0: the same advertised-but-inert #2444 class the #2637/#2758 removals addressed for other events, still OPEN for these. See `docs/hook-pipeline.md` for the per-event table.
 - **7 Agent Skills tools** (L1-5 register/list/get/resource/export + L2-6 `promote_from_reflection` + L2-7 `compositional_context`) — **load-bearing for §2.4 (improvable across model generations)**.
 - **4 feature tiers:** keyword · semantic · smart · autonomous.
 - **3 memory tiers:** short (6 h) · mid (7 d) · long (permanent).
@@ -372,10 +474,37 @@ CI guard (corrected 2026-07-11 per #1938 ruling wf_26d176ac): the Bench workflow
 
 ### 9.8 Certification posture (cold honesty)
 
+> **Freeze ruling — operator, 2026-09-09 17:05Z (final; supersedes the earlier “GA = certified” reading).**
+> **v1.0.0 GA ships at the freeze line.** It describes itself as **production-supported inside its published
+> envelope** and **NOT CERTIFIED for mission-critical use** under the Mission-Critical Certification Standard.
+> **v1.1.0 is the certification release** — the release that produces the G1–G8 evidence and issues the
+> certificate; `v1.0.0-rc.N` pre-release tags ship as the freeze list clears. 81 open issues were ruled inside
+> the line (`ga-freeze`); 60 moved to `v1.1.0`. A buyer may rely on a certificate only when G1–G8 are green for
+> the artifact they deploy, the §0.1 envelope contains their backend/transport/host range/topology/posture, and
+> the certificate is neither expired nor labelled in a way their procurement rules disallow. Sources on this
+> branch: [`docs/reviews/FABLE-5.1-FULL-SPECTRUM-AUDIT-OF-GPT-6-ASTRA-2026-09-09.md`](docs/reviews/FABLE-5.1-FULL-SPECTRUM-AUDIT-OF-GPT-6-ASTRA-2026-09-09.md)
+> and [`docs/reviews/AI-MEMORY-V1.0.0-MISSION-CRITICAL-CERTIFICATION-STANDARD-2026-09-09.md`](docs/reviews/AI-MEMORY-V1.0.0-MISSION-CRITICAL-CERTIFICATION-STANDARD-2026-09-09.md).
+>
+> **VENDOR SELF-CERTIFIED.** The standard and its companion audit were reviewed **3×3 by one principal**. The
+> standard requires at least one wave-3 ballot from a reviewer independent of the vendor and of the model family
+> that authored the artifact; until that exists, anything issued on this basis carries the **VENDOR
+> SELF-CERTIFIED** label. Assessor independence is a §11.9 v1.1.0 item, not a v1.0.0 one.
+>
+> **Where the normative documents live.** The standard is adopted into `docs/compliance/` as
+> `docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md`, with the pre-registered §0.2 SLO/RPO/RTO
+> declaration at `docs/compliance/v1.0.0-DECLARATION.md` and the procurement appendix at
+> `docs/compliance/PROCUREMENT-APPENDIX-v1.0.0.md` ([#3557](https://github.com/alphaonedev/ai-memory-mcp/issues/3557)). **Those three paths are not on
+> `release/v1.0.0` yet** — they arrive here when the rehearsal branch is promoted ([#3769](https://github.com/alphaonedev/ai-memory-mcp/issues/3769)); until
+> then the two `docs/reviews/` files linked above are the on-branch source of the same text. Do not cite the
+> `docs/compliance/` paths as present on this branch before that promotion lands.
+
+The bullets below are the v0.7.0/v1.0.0 historical attestation record and are unchanged by the ruling above;
+none of them is a certificate under the standard.
+
 - **A2A-Certified internal:** yes (v0.6.2 + v0.6.3 + v0.7.0).
 - **Ship-Gate internal:** yes (9/9 certifications + 5/5 channels green at v0.7.0 cut).
 - **Third-party compliance held:** none (no SOC 2 / ISO 27001 / FedRAMP / HIPAA).
-- **NSA CSI MCP Security mapping:** 10/10 concerns structurally met at v0.7.0 (codegraph-verified at HEAD `4add7a8`); evidence inventory at `docs/compliance/_inventory/v0.7.0-capabilities.json`. Attestation is **v0.7.0-pinned** (HEAD `4add7a8`); the v0.7.1 surface is unchanged (re-attestation / `v0.7.1-capabilities.json` pending). Does not imply NSA endorsement.
+- **NSA CSI MCP Security mapping:** 10/10 concerns structurally met at v0.7.0 (codegraph-verified at HEAD `4add7a8`); that attestation remains a **v0.7.0-pinned historical artefact** at `docs/compliance/_inventory/v0.7.0-capabilities.json`. The current source of truth is the v1.0.0 re-derivation (`docs/compliance/_inventory/v1.0.0-capabilities.json`, 46 primitives, codegraph-verified at `580d8427` under #1938) — 9/10 fully as shipped; concern (a) access_control structurally addressed only under `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` with per-agent keys enrolled. Does not imply NSA endorsement.
 - **Cryptographic agent attestation:** shipped at v0.7.0 on two surfaces — link-level Ed25519 signatures (`memory_links.signature`, closes G12 from §10.4) and store-path agent attestation (#626 Layer-3: a detached signature over the canonical `SignableWrite` envelope upgrades a directly-authored CLI/MCP/HTTP write from `claimed` to `agent_attested`, verified against the agent's bound key; `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` makes it mandatory). The federation receive path additionally gained **CA-rooted zero-touch peer-credential identity at v0.7.0** (the federation-identity-at-scale "enterprise zero-touch trust" epic, [#1512](https://github.com/alphaonedev/ai-memory-mcp/issues/1512) — a first-party CA issues short-lived federation credentials that the receive path chain-verifies to the trusted root, replacing the hand-maintained per-peer fingerprint allowlist; with chain-of-N hierarchical intermediates, a renewal-worker lifecycle, declarative-inventory reconciler, and credential-lifecycle audit into the V-4 `signed_events` chain — capstone `0a133a664`). Two edges stay claimed-by-design — the **per-write `agent_id` attestation** on the federation receive path (mTLS + the CA-rooted peer-credential boundary gate the connection, but the synced memory's author identity is not re-verified per write) and the permissive default posture — both tracked for v0.8 hardening under #1464.
 - **Multi-region distributed consensus:** v1.0+ commitment.
 
@@ -420,8 +549,8 @@ The v3 L3-5 blocks report compile-time-static presence, so on the default `sqlit
 | # | Finding | Severity | Status at v0.7.0 |
 |---|---|---|---|
 | **G1** | Namespace inheritance enforcement gap | **High** | ✅ SHIPPED v0.7 Bucket 3 (cutline-protected closeout) |
-| G2 | HNSW silent oldest-eviction at 100k | High | ✅ Hook event v0.7 Bucket 0; v0.9.0 shipped the capacity knob + opt-in hard-fail (#1005); full close (persistent substrate) → v1.0 [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) |
-| G3 | HNSW in-memory only; cold-start O(N) | Medium | 🔜 v1.0 [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) (deferred from #1005 at v0.9.0) |
+| G2 | HNSW silent oldest-eviction at 100k | High | ✅ Hook event v0.7 Bucket 0; v0.9.0 shipped the capacity knob + opt-in hard-fail (#1005); full close (persistent substrate) still OPEN — v1.0.0 landed only default-OFF `vectorlite`-only scaffolding ([#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860)), the persistent substrate continues past v1.0.0 |
+| G3 | HNSW in-memory only; cold-start O(N) | Medium | 🔜 [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) — OPEN past v1.0.0 (v1.0.0 shipped only default-OFF `vectorlite`-only scaffolding, not the persistent substrate; deferred from #1005 at v0.9.0) |
 | G4 | Mixed embedding dims silently tolerated | Medium-High | ✅ SHIPPED v0.6.3.1 (embedding_dim column + refusal) |
 | G5 | `archived_memories` no embedding column | Medium | ✅ SHIPPED v0.6.3.1 |
 | G6 | UNIQUE INSERT silent merge | Medium | ✅ SHIPPED v0.6.3.1 (`on_conflict` parameter) |
@@ -446,6 +575,9 @@ The v3 L3-5 blocks report compile-time-static presence, so on the default `sqlit
 
 Each release section below names the seven-property contributions explicitly. Every commitment passes the §3 scope test or is reclassified.
 
+> **Companion documents.** [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md) is the v1.1.0 workstream document — ten workstreams (w1–w10) on use-time applicability, measurement, docs truth and enterprise-federation hardening, with the MemTrapBench workstream 5 harness as the **P1 gate** on any downstream-benefit claim. §11.9 below is the release-line summary; that file is the workstream detail, and the two must be read together.
+> Certification posture, the standard, the pre-registered declaration and the procurement appendix live in `docs/compliance/` (see §9.8 for what is on this branch today and what arrives with the rehearsal promotion).
+
 ### 11.1 v0.6.3 — Structured Memory + Performance — SHIPPED 2026-04-27
 
 Six streams (A: hierarchy taxonomy · B: schema v15 with temporal columns + signature placeholder · C: KG query/timeline/invalidate + entity registry · D: duplicate detection · E: bench tool · F: PERFORMANCE.md + bench.yml CI guard).
@@ -467,13 +599,13 @@ The first proposal (single recover-on-boot mechanism) was correctly identified a
 | Layer | Surface | Catches | Position |
 |---|---|---|---|
 | **L1 — Agent discipline** | CLAUDE.md HARD-RULE + START-HERE memory + `memory_capture_nag` substrate watcher | The common case (agent forgot to call `memory_store`) | Prompt-level + cheap substrate hook |
-| **L2 — Recover-on-boot** | `ai-memory recover-previous-session` CLI + `memory_recover_previous_session` MCP tool | The narrow case (SIGKILL between sessions on same host) | BACKSTOP only; never positioned as "the fix" |
+| **L2 — Recover-on-boot** | `ai-memory recover-previous-session` CLI (CLI-only — no MCP-tool counterpart) | The narrow case (SIGKILL between sessions on same host) | BACKSTOP only; never positioned as "the fix" |
 | **L3 — Substrate watcher** | Filesystem-notify daemon thread inside the ai-memory daemon | Mid-session crashes + multi-session-on-same-host concurrent capture | Universal scrape backstop while L4 propagates |
 | **L4 — Protocol layer** | New `memory_capture_turn` MCP tool + capabilities advertisement + RFC + per-host adapter shims | Everything L1-L3 catch, cleanly — no host-format coupling | THE FIX; survives 50 years of vendor churn |
 
 L4 is the architecturally clean removal of the entire problem class: hosts volunteer each conversation turn through MCP-protocol flow rather than the substrate scraping their internal formats. The substrate ships the SERVER side + the RFC + the host-adapter shims in v0.7.0; vendor adoption proceeds at vendor pace AFTER v0.7.0 ships. L1-L3 cover hosts that haven't adopted yet.
 
-[#1392](https://github.com/alphaonedev/ai-memory-mcp/issues/1392) (MCP-protocol-extension RFC, was a v0.8 deferral) is closed as superseded by this expanded #1389 scope. L1 + L2 + L4-server-side ship in v0.7.0; the L3 substrate watcher is deferred to v0.7.x (per the §11.3 status note + §11.3.1 + §24, pending operator `notify`-dependency approval), and only the multi-vendor L4 adoption work happens post-ship. See §11.3.1 for the v0.7.1 patch line and §11.4.H below for what remains in v0.8 (SDK shims, IDE plugin coverage, decision-detector).
+[#1392](https://github.com/alphaonedev/ai-memory-mcp/issues/1392) (MCP-protocol-extension RFC, was a v0.8 deferral) is closed as superseded by this expanded #1389 scope. L1 + L2 + L4-server-side ship in v0.7.0; the L3 substrate watcher **SHIPPED at v1.0.0** — the `ai-memory watch` poll-based std-only watcher ([#1978](https://github.com/alphaonedev/ai-memory-mcp/issues/1978)) plus the OPT-IN, OFF-by-default `fs-notify` cargo feature that layers an event-driven `notify`-crate watch loop alongside the poll fallback (operator `notify`-dependency approval granted 2026-07-18; [#2220](https://github.com/alphaonedev/ai-memory-mcp/issues/2220)); and only the multi-vendor L4 adoption work happens post-ship. See §11.3.1 for the v0.7.1 patch line and §11.4.H below for what remains in v0.8 (SDK shims, IDE plugin coverage, decision-detector).
 
 **Strengthens (all seven properties advance):**
 - §2.1 endpoint-resident: mobile cross-compile gate, iOS/Android artifacts.
@@ -495,7 +627,7 @@ L4 is the architecturally clean removal of the entire problem class: hosts volun
 - **Claude Code install hardening — MERGED** ([#1667](https://github.com/alphaonedev/ai-memory-mcp/issues/1667)) — scopes the installed `PreToolUse` hook matcher to `Bash|Edit|Write` (commit `ca6b5d17`).
 - **`entity_id` ergonomics — MERGED** ([#1666](https://github.com/alphaonedev/ai-memory-mcp/issues/1666)) — a top-level `entity_id` param that desugars to `metadata.entity_id` (`src/mcp/tools/reflect.rs:102`). This is a **discoverability/ergonomics** improvement, **not** a binding fix — `metadata.entity_id` already worked (per `CHANGELOG.md`) — bundled with an unrelated auto-persona whitespace-trim bugfix.
 - **Curator reflection-pass namespace wiring** — load the per-namespace `reflection_pass.enabled` standard from config so `ai-memory curator --reflect --all-namespaces` actually fans out. At v0.7.0 the `--all-namespaces` path is an **inert no-op** (the enabled-gate returns `false` for every namespace until this wiring lands; single `--namespace <ns>` is the only working path) — `src/cli/curator.rs:466-473, 516-523`. This is the source's own "v0.7.1 follow-up" deferral. Strengthens §2.4 (improvable — autonomous reflection synthesis across namespaces).
-- **L3 substrate watcher** — the filesystem-notify capture daemon (the one #1389 layer deferred from v0.7.0) lands in the v0.7.x line, pending operator `notify`-dependency approval (§11.3 status note + §24). Strengthens §2.2 (coherent across mid-session crashes).
+- **L3 substrate watcher** — the filesystem-watch capture daemon (the one #1389 layer deferred from v0.7.0) **SHIPPED at v1.0.0**: `ai-memory watch` as a std-only mtime/size poll loop ([#1978](https://github.com/alphaonedev/ai-memory-mcp/issues/1978)) plus the OPT-IN, OFF-by-default `fs-notify` cargo feature layering an event-driven `notify`-crate loop alongside the poll fallback (operator `notify`-dependency approval granted 2026-07-18; [#2220](https://github.com/alphaonedev/ai-memory-mcp/issues/2220)). Strengthens §2.2 (coherent across mid-session crashes).
 - **Docs:** ROADMAP §18 build-note added (this patch) stating `curator --reflect` requires `--features sal`. The parallel `docs/cli-design-rationale.md` update is **tracked separately** (not yet applied on this branch).
 
 **Explicitly NOT v0.7.1 — deferred to v0.8.0 (§11.4):**
@@ -527,7 +659,7 @@ L4 is the architecturally clean removal of the entire problem class: hosts volun
 - `memory_action_create / update / transition / delete / query / dag` MCP tools.
 - Action state machine (pending → claimed → in_progress → done | failed | abandoned).
 - Dependency DAG with typed edges (`requires` / `unlocks` / `blocks` / `gated_by` / `sibling`).
-- Lease + heartbeat for resilience (sweeper releases expired leases, emits `signed_events` audit entry).
+- Lease + heartbeat for resilience (sweeper releases expired leases, emitting one `coordination.lease_expire_reclaim` `signed_events` audit entry per reclaimed lease on both backends — #2371).
 - Federation-aware quorum claiming (W-of-N agreement on transitions).
 - Vector clock per `action_id` for federation merge.
 - `memory_lease_acquire / renew / release / query` MCP tools.
@@ -610,10 +742,14 @@ MCP tools (5): `memory_routine_create`, `memory_routine_freeze`, `memory_routine
 **The module primitive.** 1 module = N agents (each 1:1 with its own SQLite hot tier) + 1 PostgreSQL+Apache AGE backbone (shared consolidated corpus + graph). Swarms and hives compose from modules. Self-similar; bounds every backend constraint per module; makes AGE permanently module-local (resolves the cross-tenant distributed-graph problem by construction). **Default module size: 1000 agents/module** (AI-DevOps-managed; sized for operating headroom at ~⅓ of the measured per-module envelope, not for minimizing module count).
 
 > **Shipped state (v0.8.0 — reconciled at [#1488](https://github.com/alphaonedev/ai-memory-mcp/issues/1488) close).** All four sub-tasks landed on `release/v0.8.0`:
-> - **4.A** ([#1733](https://github.com/alphaonedev/ai-memory-mcp/issues/1733)) — HTTP admission control: `compose_admission_control` (semaphore + `axum::middleware::from_fn`), typed `503 server_overloaded` + `ai_memory_admission_shed_total`, config-driven ceiling `AI_MEMORY_MAX_INFLIGHT_REQUESTS` (`[limits].max_inflight_requests`, default `0` = opt-in).
-> - **4.B** ([#1736](https://github.com/alphaonedev/ai-memory-mcp/issues/1736)) — PgBouncer per-module pooler: copy-deployable templates in [`infra/pgbouncer/`](infra/pgbouncer/) (transaction-mode `pgbouncer.ini` with `max_prepared_statements = 256`, `role-defaults.sql`, `docker-compose.yml`, `smoke-test.sh`) + the rationale in `docs/enterprise-deployment.md §5.6` (the config-only guidance the directory materializes; the design's "§10.4" placeholder landed as §5.6). The `smoke-test.sh` proves AGE transaction-mode pinning + role-default timeouts survive the pooler's `DISCARD ALL`; it is a Docker-rig test, deliberately outside the 8-workflow CI gate (like `infra/lan-parity-test/`).
-> - **4.C** ([#1735](https://github.com/alphaonedev/ai-memory-mcp/issues/1735)) — staggered AGE cold-path: schema-v69 `kg_projection_outbox` + `AI_MEMORY_AGE_PROJECTION_MODE` (`sync`/`deferred`) + the `PostgresStore` cold drainer (`drain_kg_projection_outbox`/`spawn_drainer`).
-> - **4.D** ([#1737](https://github.com/alphaonedev/ai-memory-mcp/issues/1737)) — empirical envelope measurement: the harness ships in [`infra/pillar4-envelope/`](infra/pillar4-envelope/) (`measure-envelope.sh` + README). Publishing the measured **X** + confirming the 1000-agents/module default at ~⅓ X is an operator-run on a postgres/pgvector/AGE rig (the campaign is a hardware measurement, not application code).
+>
+> **4.A** ([#1733](https://github.com/alphaonedev/ai-memory-mcp/issues/1733)) — HTTP admission control: `compose_admission_control` (semaphore + `axum::middleware::from_fn`), typed `503 server_overloaded` + `ai_memory_admission_shed_total`, config-driven ceiling `AI_MEMORY_MAX_INFLIGHT_REQUESTS` (`[limits].max_inflight_requests`, default `0` = opt-in).
+>
+> **4.B** ([#1736](https://github.com/alphaonedev/ai-memory-mcp/issues/1736)) — PgBouncer per-module pooler: copy-deployable templates in [`infra/pgbouncer/`](infra/pgbouncer/) (transaction-mode `pgbouncer.ini` with `max_prepared_statements = 256`, `role-defaults.sql`, `docker-compose.yml`, `smoke-test.sh`) + the rationale in `docs/enterprise-deployment.md §5.6` (the config-only guidance the directory materializes; the design's "§10.4" placeholder landed as §5.6). The `smoke-test.sh` proves AGE transaction-mode pinning + role-default timeouts survive the pooler's `DISCARD ALL`; it is a Docker-rig test, deliberately outside the 8-workflow CI gate (like `infra/lan-parity-test/`).
+>
+> **4.C** ([#1735](https://github.com/alphaonedev/ai-memory-mcp/issues/1735)) — staggered AGE cold-path: schema-v69 `kg_projection_outbox` + `AI_MEMORY_AGE_PROJECTION_MODE` (`sync`/`deferred`) + the `PostgresStore` cold drainer (`drain_kg_projection_outbox`/`spawn_drainer`).
+>
+> **4.D** ([#1737](https://github.com/alphaonedev/ai-memory-mcp/issues/1737)) — empirical envelope measurement: the harness ships in [`infra/pillar4-envelope/`](infra/pillar4-envelope/) (`measure-envelope.sh` + README). Publishing the measured **X** + confirming the 1000-agents/module default at ~⅓ X is an operator-run on a postgres/pgvector/AGE rig (the campaign is a hardware measurement, not application code).
 
 ##### §11.4.Pillar4.A Admission control / load-shed layer (enhancement b) (+2 sessions)
 
@@ -631,10 +767,11 @@ queue-collapse.
 
 PgBouncer (≥1.21, for `max_prepared_statements`) as the per-module connection pooler
 in front of each module's Postgres+AGE backbone. Transaction-mode multiplexing with
-`max_prepared_statements` set so the Fix #4 sqlx prepared-statement / generic-plan
-pinning (shipped v0.7.0) survives the pooler (pre-1.21 transaction-mode broke named
-prepared statements). Deliverables: deploy templates (compose + k8s), expansion of
-`docs/enterprise-deployment.md §10.4`, and an `infra/lan-parity-test/` integration
+`max_prepared_statements` set, because the sqlx layer uses named prepared statements
+(no code sets `plan_cache_mode` or forces generic plans, so there is no plan pinning to
+preserve; pre-1.21 transaction-mode broke named prepared statements). Deliverables:
+deploy templates (compose + k8s), expansion of
+`docs/enterprise-deployment.md §10.4` (posture detail in §5.6.6), and an `infra/lan-parity-test/` integration
 test proving plan-caching holds through PgBouncer. **Supavisor is explicitly NOT
 adopted** — the documented hive (Topology 8/9, `docs/reference-architectures.md`)
 absorbs millions-agent fan-in via hierarchical tiering (1:10–1:100 per tier) + the
@@ -714,9 +851,9 @@ Per §3 scope test: build/release tooling for the substrate, not the substrate i
 
 ##### §11.4.H Auto-capture portfolio — v0.8 follow-ons after v0.7.0 layered-defense ship
 
-**Strengthens §2.2 (coherent across sessions and model generations) + §2.7 (LLM-agnostic at every cognitive boundary).** Background: v0.7.0 ships L1 (agent discipline) + L2 (recover-on-boot) + L4 (`memory_capture_turn` MCP tool + RFC + host-adapter shims) per [#1389](https://github.com/alphaonedev/ai-memory-mcp/issues/1389); the **L3 substrate watcher is deferred to v0.7.x** (consistent with §11.3, §11.3.1, and §24). The items below are the v0.8 follow-ons that extend coverage to surfaces L1-L4 don't fully reach yet — direct-API users, IDE-plugin surfaces, and quality-refinement classifier passes.
+**Strengthens §2.2 (coherent across sessions and model generations) + §2.7 (LLM-agnostic at every cognitive boundary).** Background: v0.7.0 ships L1 (agent discipline) + L2 (recover-on-boot) + L4 (`memory_capture_turn` MCP tool + RFC + host-adapter shims) per [#1389](https://github.com/alphaonedev/ai-memory-mcp/issues/1389); the **L3 substrate watcher SHIPPED at v1.0.0** (`ai-memory watch` poll-based [#1978](https://github.com/alphaonedev/ai-memory-mcp/issues/1978) + OPT-IN `fs-notify` event-driven [#2220](https://github.com/alphaonedev/ai-memory-mcp/issues/2220), operator-authorized 2026-07-18). The items below are the v0.8 follow-ons that extend coverage to surfaces L1-L4 don't fully reach yet — direct-API users, IDE-plugin surfaces, and quality-refinement classifier passes.
 
-- **§11.4.H.1 Direct-API SDK shims** ([#1390](https://github.com/alphaonedev/ai-memory-mcp/issues/1390), ~1 session). Anthropic + OpenAI Python + TypeScript thin wrappers (~100 LOC each) that proxy `messages.create` / `chat.completions.create` and forward each turn to ai-memory via MCP before returning. Coverage for users who hit LLM APIs directly without a host harness; complements L4 by giving non-MCP-aware programs a thin shim that does the L4 call.
+- **§11.4.H.1 Direct-API SDK shims** — **SHIPPED v1.0.0** ([#1390](https://github.com/alphaonedev/ai-memory-mcp/issues/1390) / PR [#2212](https://github.com/alphaonedev/ai-memory-mcp/pull/2212)). Anthropic + OpenAI Python + TypeScript thin wrappers (`clients/{anthropic,openai}-shim-{py,ts}`, published via `.github/workflows/publish-sdk-shims.yml`) that proxy `messages.create` / `chat.completions.create` and forward each turn to ai-memory via MCP before returning. Coverage for users who hit LLM APIs directly without a host harness; complements L4 by giving non-MCP-aware programs a thin shim that does the L4 call.
 - **§11.4.H.2 IDE plugin coverage** ([#1391](https://github.com/alphaonedev/ai-memory-mcp/issues/1391), ~2 sessions). Per-IDE investigation (Cursor / Continue / Aider / Zed / Cline) for transcript location + hook surface; extend the v0.7.0 L2/L3 `transcript_paths` resolver table. IDEs that already write JSONL transcripts in a known location inherit from L2 + L3 for free once their paths are added.
 - **§11.4.H.3 — REMOVED.** Previously tracked MCP-protocol extension for host-streamed turns under [#1392](https://github.com/alphaonedev/ai-memory-mcp/issues/1392). **Promoted into v0.7.0 ship scope as L4 of the layered-capture architecture** per operator directive 2026-05-28 ("we only do CORRECT — time is not a factor — get it right the 1st time — longevity"); #1392 closed as superseded by expanded #1389. Substrate ships the SERVER side + the RFC + the host-adapter shims in v0.7.0; multi-vendor adoption is the post-ship long-tail work and proceeds at vendor pace.
 - **§11.4.H.4 Decision-detector substrate watcher** ([#1393](https://github.com/alphaonedev/ai-memory-mcp/issues/1393), ~1 session). LLM-classifier-driven re-classification of `recovered-from-transcript` / `captured-via-l4` atoms into `plan` / `decision` / `commitment` / `question` / `observation`. Quality refinement over the simpler atomiser fallback that L1-L4 ship with. Quota-aware + audit-trail per re-classification.
@@ -725,7 +862,7 @@ Per §3 scope test: build/release tooling for the substrate, not the substrate i
 
 #### Hook pipeline expansion — v0.7.0 → v0.8.0
 
-v0.7.0 grand-slam ships 25 lifecycle events. v0.8.0 planned 10 events for the coordination substrate below; only `pre_signal_send` / `post_signal_ack` actually shipped (`src/hooks/events.rs::HookEvent`, 27 variants total — verified via `awk '/^pub enum HookEvent/,/^}/' src/hooks/events.rs | grep -cE '^    [A-Z][a-zA-Z0-9]*,$'`) — the other 8 rows below (`pre_action_create`, `pre_state_change`, `post_state_change`, `pre_lease_acquire`, `on_lease_expire`, `pre_checkpoint_create`, `post_checkpoint_resolve`, `pre_routine_run`) were never implemented (zero `src/` hits for any of the 8 names) and remain unshipped/deferred; the underlying actions/leases/checkpoints/routines CRUD substrate itself DID ship (§11.4.D / Pillar 1) — only the governance-hook wiring AROUND those writes is missing. **Disposition RULED 2026-07-11** (#1938, 2×5 vote wf_26d176ac, 9/1): the 8 events are **DEFERRED to v1.x** on carrier [#1988](https://github.com/alphaonedev/ai-memory-mcp/issues/1988) — with a binding SUNSET: if no concrete consumer materializes by v1.x planning, the deferral self-converts to CUT (carrier closes, this table's unshipped rows are struck) rather than riding a third release as speculative prose. Row dated 2026-07-11.
+v0.7.0 grand-slam ships 25 lifecycle events. v0.8.0 planned 10 events for the coordination substrate below; only `pre_signal_send` / `post_signal_ack` actually shipped (`src/hooks/events.rs::HookEvent`, 27 variants total AT v0.8.0; **22 at v1.0.0** after #2637 + #2758 removed the five never-fired events — see §11.4 above — verified via `awk '/^pub enum HookEvent/,/^}/' src/hooks/events.rs | grep -cE '^    [A-Z][a-zA-Z0-9]*,$'`, and pinned by `HOOK_EVENTS_COUNT` in `src/config.rs`) — the other 8 rows below (`pre_action_create`, `pre_state_change`, `post_state_change`, `pre_lease_acquire`, `on_lease_expire`, `pre_checkpoint_create`, `post_checkpoint_resolve`, `pre_routine_run`) were never implemented (zero `src/` hits for any of the 8 names) and remain unshipped/deferred; the underlying actions/leases/checkpoints/routines CRUD substrate itself DID ship (§11.4.D / Pillar 1) — only the governance-hook wiring AROUND those writes is missing. **Disposition RULED 2026-07-11** (#1938, 2×5 vote wf_26d176ac, 9/1): the 8 events are **DEFERRED to v1.x** on carrier [#1988](https://github.com/alphaonedev/ai-memory-mcp/issues/1988) — with a binding SUNSET: if no concrete consumer materializes by v1.x planning, the deferral self-converts to CUT (carrier closes, this table's unshipped rows are struck) rather than riding a third release as speculative prose. Row dated 2026-07-11.
 
 | Event | Fires at | Decision types |
 |---|---|---|
@@ -744,7 +881,7 @@ v0.7.0 grand-slam ships 25 lifecycle events. v0.8.0 planned 10 events for the co
 
 Surfaced by the v0.7.1 adversarial audit as real deferrals that previously lacked a roadmap home; landed here so none is silently dropped:
 
-- **Outbound TLS server-cert pinning** (`--peer-fingerprint`) for federation push/pull beyond the mTLS allowlist — [#1678](https://github.com/alphaonedev/ai-memory-mcp/issues/1678). Composes with the §11.6 E2E-encryption line. Strengthens §2.5 + §2.1.
+- **Outbound TLS server-cert pinning** (`--peer-fingerprint`) for federation push/pull beyond the mTLS allowlist — [#1678](https://github.com/alphaonedev/ai-memory-mcp/issues/1678). Composes with the §11.6 federation content encryption line. Strengthens §2.5 + §2.1.
 - **At-rest signing-keypair persistence/rotation** hardening — [#1679](https://github.com/alphaonedev/ai-memory-mcp/issues/1679). Strengthens §2.5.
 - **Legacy v0.6.x flat config-field removal** ([#1175](https://github.com/alphaonedev/ai-memory-mcp/issues/1175)) + retirement of the `source='claude'` back-compat allowlist arm.
 - **Deprecated `crate::db` alias removal** — the `pub use storage as db` shim retires at v0.8.0.
@@ -779,7 +916,7 @@ v0.7.0/v0.7.1 terminal schema is **v57** (sqlite + postgres lockstep; the v53→
 | Schema migration v57 → vN | 0 | +0.5 | 0.5 |
 | Test suite (~540 new tests) | 0 | +3 | 3 |
 | Documentation + reproducibility scripts | 0 | +1 | 1 |
-| §11.4.H.1 — SDK shims (#1390) | 0 | +1 | 1 |
+| §11.4.H.1 — SDK shims (#1390) — SHIPPED v1.0.0 (PR #2212) | 0 | +1 | 1 |
 | §11.4.H.2 — IDE plugin coverage (#1391) | 0 | +2 | 2 |
 | §11.4.H.3 — REMOVED (promoted to v0.7.0 as L4; #1392 closed) | 0 | 0 | 0 |
 | §11.4.H.4 — Decision-detector (#1393) | 0 | +1 | 1 |
@@ -835,7 +972,7 @@ Commercial deployment surfaces in generic terms. Brand-specific commitments live
 
 #### Operator-controlled telemetry — v0.7.0 commitment carried forward
 
-`ai-memory` does not phone home. No outbound network call is initiated by the binary except to destinations the operator has explicitly configured (federation peers on the mTLS allowlist, optional HuggingFace embedder fetch, optional Ollama LLM endpoint). All tracing spans go to operator-configured sinks only: stderr by default, opt-in rolling file appender via `[logging]` in `config.toml`, and an OTLP exporter shipping at v1.0 per §11.6. Span content is operation metadata only — `agent_id`, namespace, duration, result — never memory content. `AI_MEMORY_ANONYMIZE=1` redacts the agent_id in externally-visible spans. **This is structural to §2.1 (endpoint-resident — no phone-home is what makes endpoint-resident defensible at procurement).**
+`ai-memory` does not phone home. No outbound network call is initiated by the binary except to destinations the operator has explicitly configured (federation peers on the mTLS allowlist, configured LLM / API-embedding endpoints), with one default exception: a one-time embedder model download from HuggingFace on first start under the default `semantic` tier (skipped with `--tier keyword` or offline mode, `AI_MEMORY_EMBED_OFFLINE=1`). All tracing spans go to operator-configured sinks only: stderr by default, opt-in rolling file appender via `[logging]` in `config.toml` (`[logging].enabled` defaults `false`), and the opt-in `--features syslog` RFC-5424 remote sink (#1765). **There is NO OTLP exporter at v1.0.0** — OpenTelemetry standardization is ruled **DEFERRED to v1.x** by the §11.6 disposition ruling below (`grep -ri 'otlp\|opentelemetry' src/ Cargo.toml` = 0 hits at the v1.0.0 tag: no dependency, no exporter, no `OTEL_*` env surface). The earlier "an OTLP exporter shipping at v1.0 per §11.6" wording contradicted §11.6's own deferral and is corrected here ([#2407](https://github.com/alphaonedev/ai-memory-mcp/issues/2407)). Span content is operation metadata only — `agent_id`, namespace, duration, result — never memory content. `AI_MEMORY_ANONYMIZE=1` redacts the agent_id in externally-visible spans. **This is structural to §2.1 (endpoint-resident — no phone-home is what makes endpoint-resident defensible at procurement).**
 
 Full policy: [`docs/telemetry.md`](docs/telemetry.md).
 
@@ -851,10 +988,12 @@ Full policy: [`docs/telemetry.md`](docs/telemetry.md).
 
 **Strengthens §2.5 (attested at public-audit maturity) + §2.1 (endpoint-resident at federation maturity) + §2.7 (LLM-agnostic locked at API stability).**
 
-- **Auto-discovery** — mDNS for local-network peer discovery; hardcoded peer list fallback.
-- **End-to-end encryption** — operator-side keys, transport-layer encryption for federation push/pull beyond mTLS.
-- **MVCC strict-consistency mode** — opt-in per namespace for CP rather than AP. CRDTs from v0.8 remain default.
-- **OpenTelemetry standardization** — all internal tracing converts to OTel spans.
+> **v1.0.0 disposition ruling (pre-ship reconciliation; federation content encryption line added 2026-07-24 per [#2411](https://github.com/alphaonedev/ai-memory-mcp/issues/2411)).** **Three** items in this section have ZERO implementation at the v1.0.0 ship and are hereby ruled **postponed to v1.x** (recorded, not dropped): **mDNS auto-discovery**, **MVCC strict-consistency mode**, and **OpenTelemetry standardization** — *carry status as of the 2026-09-18 revision: OpenTelemetry now has a named home in §11.9 (commercial line); mDNS and MVCC are still in the undifferentiated §11.7 v1.x bucket with no v1.0.x or v1.1.0 commitment, and this revision does not create one for them* — none shipped at v1.0.0 and none is a v1.0.0 acceptance criterion. *(Superseded by #8278 on 2026-10-28: federation content encryption was removed from this deferred set and is in v1.0.0 GA scope. Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262).)* What DID land under the "§11.6 v1.0" umbrella is the Portability Spec v2 freeze-critical core (§27 Gate 1; see [`docs/spec/PORTABILITY-V2.md`](docs/spec/PORTABILITY-V2.md)) and the AI-NHI multi-agent security review (§27 Gate 3, superseding the external-firm audit line below). The header date is aspirational, not a shipped-at commitment.
+
+- **Auto-discovery** — mDNS for local-network peer discovery; hardcoded peer list fallback. **DEFERRED to v1.x** per the ruling above; **carried to §11.7 only** — no carrier issue, not in §11.8 and not in §11.9.
+- **Federation content encryption** — operator-side keys for federation push/pull beyond mTLS. Status superseded by #8278 on 2026-10-28 (the earlier v1.x postponement no longer applies). Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262). What v1.0.0 protects federated content with today is **transport mTLS only**, plus optional **per-node at-rest** encryption at each end: `src/encryption/mod.rs` is explicitly "per-node at-rest" and states "**NOT end-to-end across federation (#1809):** … federation catch-up (`memories_updated_since`) decrypts `content` and the receiving peer re-seals under its own per-node key, so a federated peer holds plaintext transiently at apply time" (`src/encryption/mod.rs:4-16`; `grep -rni 'content_encryption\|e2e_encrypt' src/` = 0 hits). #1809 (CLOSED) was the documentation correction that stopped the at-rest primitive being *labelled* E2E; it shipped no E2E mechanism.
+- **MVCC strict-consistency mode** — opt-in per namespace for CP rather than AP. CRDTs from v0.8 remain default. **DEFERRED to v1.x** per the ruling above; **carried to §11.7 only** — no carrier issue, not in §11.8 and not in §11.9.
+- **OpenTelemetry standardization** — all internal tracing converts to OTel spans. **DEFERRED to v1.x** per the ruling above — ZERO implementation at v1.0.0 (no `opentelemetry`/OTLP dependency, no exporter in `src/`, no `OTEL_*` env surface). §11.5's telemetry paragraph and [`docs/telemetry.md`](docs/telemetry.md) §6 are reconciled to this ([#2407](https://github.com/alphaonedev/ai-memory-mcp/issues/2407), CLOSED — that issue was the docs-drift reconciliation, **not** an implementation carrier). **Carried to §11.9** as a commercial/operability line item, with [#3800](https://github.com/alphaonedev/ai-memory-mcp/issues/3800) as the open implementation carrier.
 - **Strict semver discipline** — breaking changes require major-version bumps from v1.0.
 - **Memory Portability Spec v2** — multi-implementation interop tests. Reference implementations in two languages besides Rust.
 - **Public security audit** — by named third-party firm, full report published. Specifically tests: namespace-inheritance enforcement, signature verification, approval timeout sweeper, HMAC coverage on every privileged endpoint, attestation chain integrity, federation tamper-evidence. *(SUPERSEDED FOR THE v1.0.0 EPIC — Sprint-0 W5 reconciliation, operator correction 2026-07-09 memory 9a62049d: the v1.0.0 security review is AI-NHI multi-agent (§27 Gate 3), NOT an external firm; this line remains the v1.x+ aspiration.)*
@@ -871,6 +1010,174 @@ Forever. Including:
 - **Custom embedder integrations** — OpenAI, Voyage, Cohere, Ollama, local Sentence Transformers, all behind a trait (§2.7 evolution). *Partially shipped at v0.7.x (#1598): `[embeddings].backend` already speaks to any OpenAI-compatible `/v1/embeddings` endpoint (cloud vendor aliases + self-hosted TEI/vLLM/llama.cpp server) and native Ollama; the remaining scope here is the in-process trait for non-HTTP embedders.*
 - **§5 family-attestation mechanism** — adjudicated by the heterogeneous panel; landed in whatever release the panel synthesis directs.
 - **AGI/ASI primitives** — substrate evolution to absorb whatever cognitive artifacts higher-capability entities produce, while preserving the seven properties.
+
+
+### 11.8 v1.0.x — post-GA maintenance
+
+**Strengthens §2.2 (coherent — the data-integrity item at the top of this list) + fleet manageability.**
+
+> **What this line is.** The work that was ruled outside the v1.0.0 freeze line on 2026-09-09 (§9.8) but is not
+> certification work: defects, sweeps and CI hygiene that land on the patch line after GA. It is ordered by cost
+> to an operator, not by effort. Items here are *deferred*, never dropped — each has an open carrier issue,
+> verified open at the 2026-09-18 revision.
+> #3152 (one commit per logical update) was on this line and is no longer: the 2026-09-26 GA-freeze audit
+> (#3969) pulled it into v1.0.0 and it ships there.
+
+1. **[#3717](https://github.com/alphaonedev/ai-memory-mcp/issues/3717) — “make ALL encryption manageable … rotation and tested recovery for every role.”**
+   Stages S2–S4: key rotation for the non-identity roles. *Cost to an operator:* 11 of the 12 key roles have no
+   rotation path, so rotating after a suspected compromise is a hand-run procedure, and a botched hand-run
+   rotation loses the at-rest key — and with it the memory text that key protects.
+
+2. **[#3777](https://github.com/alphaonedev/ai-memory-mcp/issues/3777) — “postgres integration cells hard-code a developer lane database name in their guard.”**
+   The 234-file PostgreSQL lane-guard sweep, per the ruling on that issue. *Cost to an operator:* the
+   enterprise-federation checks can never pass in CI as written, so the PostgreSQL evidence an operator would
+   re-run to satisfy themselves does not actually run.
+
+3. **[#3786](https://github.com/alphaonedev/ai-memory-mcp/issues/3786) — “branch hygiene for v1.0.1 — retire 395 content-free remote branches, archive 216
+   unmerged ones.”** Parts 2–4 of the four-part procedure. *Cost to an operator:* an operator or auditor looking
+   at the remote cannot tell which branches are live work and which are residue, so “what is actually in the
+   release” takes a person rather than a listing.
+
+4. **[#3796](https://github.com/alphaonedev/ai-memory-mcp/issues/3796) — “coverage job headroom ~5 min of 75: add a step-level timeout … so exhaustion fails
+   loud, not by cancellation.”** *Cost to an operator:* when the coverage job runs out of budget it is reported
+   as a cancellation rather than a failure, so a genuine regression is indistinguishable from CI flake and gets
+   retried instead of investigated.
+
+5. **[#3702](https://github.com/alphaonedev/ai-memory-mcp/issues/3702) — “two live branches can claim the same schema version, ceiling entry or count pin — git
+   merges it silently.”** *Cost to an operator:* two migrations can ship under one schema number, and the
+   operator's upgrade then applies a ladder whose rungs do not correspond one-to-one to the versions recorded in
+   their database.
+
+6. **[#3725](https://github.com/alphaonedev/ai-memory-mcp/issues/3725) — “`--keep` is inert on a default install with no operator key: every snapshot is
+   `kept_unverified`, rotation never prunes.”** *Cost to an operator:* backup retention silently does nothing on
+   a default install — the disk fills, and the flag the operator set to bound it reports success while bounding
+   nothing.
+
+7. **[#3200](https://github.com/alphaonedev/ai-memory-mcp/issues/3200) — the truthy-SSOT consolidation: “two truthy grammars in one binary …
+   `=yes` makes a TLS MANDATE silently inert.”** One truth-value grammar for every boolean env knob.
+   *Cost to an operator:* an operator who writes `AI_MEMORY_REQUIRE_TLS=yes` — valid in the documented project
+   grammar — gets a daemon with no TLS mandate and no warning. The required-context lockstep owed once
+   [#3769](https://github.com/alphaonedev/ai-memory-mcp/issues/3769) promotes is tracked with this item.
+
+### 11.9 v1.1.0 — the certification release
+
+**Strengthens §2.5 (attested — this is the release that produces evidence about the shipped binary rather than
+claims about the source) + §2.2 + fleet manageability.**
+
+> **What this line is.** Per the 2026-09-09 freeze ruling recorded in §9.8, **v1.1.0 is the certification
+> release**: the release that produces the G1–G8 evidence required by the Mission-Critical Certification
+> Standard and issues the certificate. v1.0.0 GA carries none of it and says so. Workstream detail lives in
+> [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md); the gate rows below are the release-line summary. Every issue
+> cited was verified OPEN at the 2026-09-18 revision.
+
+**The eight gates**
+
+- **G1 — surface inventory.** [#3558](https://github.com/alphaonedev/ai-memory-mcp/issues/3558) “generated surface inventory with a mutating flag — every
+  operation maps to a case row or a declared boundary.” *Cost until done:* the “zero unauthorized effects” claim
+  has nothing to diff against, so it cannot be checked by the reader or by CI.
+- **G2/G3 — continuity and the mission suite.** [#3559](https://github.com/alphaonedev/ai-memory-mcp/issues/3559) “continuity qualification — five clocks,
+  mission ledger, acked-op loss by digest+revision, fault boundaries” (this is where RTO comes from) and
+  [#3564](https://github.com/alphaonedev/ai-memory-mcp/issues/3564) “G3 two-mission GA subset — correction reachability and poisoned memory with the reference
+  agent, n >= 30.” *Cost until done:* the product's central claim — a replacement agent boots from the store —
+  has no measured number, and correction reachability has no baseline.
+- **G4 — CONFIG-2 and E3.** [#3563](https://github.com/alphaonedev/ai-memory-mcp/issues/3563) “docker-1461 D6 -> CONFIG-2 acceptance harness … wired to a
+  required context” and [#3560](https://github.com/alphaonedev/ai-memory-mcp/issues/3560) “E3 f1<->f2 negative set (dup, stale revision, reorder, wrong peer
+  key, unauthorized restore).” *Cost until done:* the at-rest and cross-host negative paths are asserted, not
+  demonstrated.
+- **G5 — soak, power-loss and the growth ledger.** [#3561](https://github.com/alphaonedev/ai-memory-mcp/issues/3561) “24 h / 72 h qualification soak host +
+  hard-reset VM for the power-loss boundary.” **Prerequisite: [#3011](https://github.com/alphaonedev/ai-memory-mcp/issues/3011)** “Coordination plane has NO
+  retention anywhere — signals/actions/action_edges/checkpoints/routine_runs never pruned.” *Cost until done:*
+  G5's growth budget cannot be met for those tables at all, because nothing prunes them — an operator running
+  the coordination plane has unbounded growth with no knob.
+- **G6 — reproducible build and the negative release fixtures.** [#3799](https://github.com/alphaonedev/ai-memory-mcp/issues/3799) “[v1.1.0][cert G6 / item
+  11b] reproducible build + the four negative release fixtures (tampered tag, unsigned tag, unpinned tool, digest
+  drift).” *Cost until done:* a published number cannot be re-derived by a third party from the same source, and
+  the four ways a release can be tampered with have no fixture that proves the pipeline rejects them.
+- **G8 — certificate expiry and re-issue.** [#3556](https://github.com/alphaonedev/ai-memory-mcp/issues/3556) “check-cert-expiry.sh is green with a VOID
+  certificate — widen the watch set, add banner-and-ancestor check” and [#3501](https://github.com/alphaonedev/ai-memory-mcp/issues/3501) “cert §7
+  re-validation and re-issue after #3464.” *Cost until done:* the one certificate in the tree claims LIVE
+  against a watched surface that has since moved, and the gate that should have caught it passes.
+- **Artifact binding.** [#3798](https://github.com/alphaonedev/ai-memory-mcp/issues/3798) “[v1.1.0][cert 3b] artifact binding: the daemon reports
+  `binary_sha256` + `source_commit` on `/api/v1/capabilities`; evidence runs bind to it; `envelope_ref` enforced
+  by the bundle validator.” *Cost until done:* no published measurement can be tied to the binary that produced
+  it — which is the premise the rest of the standard rests on — and the declaration's core FAIL sentence has no
+  enforcer, because a run record whose `envelope_ref` is not the pinned hash is accepted today.
+- **Assessor independence.** At least one wave-3 ballot from a reviewer independent of the vendor and of the
+  authoring model family, so the **VENDOR SELF-CERTIFIED** label of §9.8 can be dropped. No carrier issue;
+  process, not code.
+
+**Measurement and acceptance**
+
+- [#3473](https://github.com/alphaonedev/ai-memory-mcp/issues/3473) “wake-hub acceptance: wake latency p50/p99 at 128 and 256 agents … hub kill under load
+  loses no inbox rows.” *Cost until done:* every wake-latency sentence stays a design target rather than a
+  measured envelope.
+- [#3565](https://github.com/alphaonedev/ai-memory-mcp/issues/3565) “recall budget: candidate / emitted / dropped token accounting with reasons; document
+  oversized-first-result” — make `budget_tokens` a hard ceiling with accounting. *Cost until done:* a caller
+  that sets a token budget can still be handed a response over it, so context budgeting cannot be relied on.
+- [#3566](https://github.com/alphaonedev/ai-memory-mcp/issues/3566) “recall: comment the `gc_if_needed` discard (ERRORS-19); document `fold_recall_accesses` +
+  `recall_observations` ledger” — the mutation-free-reads item. *Cost until done:* a read path performs writes
+  the caller did not ask for and cannot see accounted.
+- [#3335](https://github.com/alphaonedev/ai-memory-mcp/issues/3335) “semantic recall throughput COLLAPSES under concurrency on the certified pg tier — 56 ops/s
+  @16 agents → 32 ops/s @64 (p50 265ms → 1.77s).” *Cost until done:* the certified PostgreSQL tier has no
+  honest concurrency envelope to publish at 64 agents.
+- [#3793](https://github.com/alphaonedev/ai-memory-mcp/issues/3793) (test-plan T13, source-edge integrity across delete / invalidate / restore / export),
+  [#3794](https://github.com/alphaonedev/ai-memory-mcp/issues/3794) (T15, governance rule-set atomicity) and [#3795](https://github.com/alphaonedev/ai-memory-mcp/issues/3795) (T18, the cryptographic-erasure
+  boundary). *Cost until done:* three integrity classes — a deleted source reappearing through restore or
+  export, a half-applied governance rule set, and an erasure claim that quietly does not cover archives,
+  derived indexes, queues, keys or backups — have no acceptance pin at all.
+
+**Fleet manageability at scale (North-Star class)**
+
+- [#2671](https://github.com/alphaonedev/ai-memory-mcp/issues/2671) “the catch-up loop has no jitter — a fleet-wide upgrade or restart synchronizes every
+  peer's pull onto the same tick.” *Cost until done:* a fleet restart becomes a synchronized blast against every
+  peer simultaneously.
+- [#2631](https://github.com/alphaonedev/ai-memory-mcp/issues/2631) “v88 CREATE INDEX CONCURRENTLY runs on the boot path under the cluster-wide advisory lock
+  with a 900s bound vs the 90s deadline it cites.” *Cost until done:* an upgrade can hold a cluster-wide lock on
+  the boot path for ten times the deadline the code itself states.
+
+**V-series — measurement of the claims the reviews tested ([#3567](https://github.com/alphaonedev/ai-memory-mcp/issues/3567)–[#3574](https://github.com/alphaonedev/ai-memory-mcp/issues/3574))**
+
+[#3567](https://github.com/alphaonedev/ai-memory-mcp/issues/3567) recall insufficient-evidence signal and selectable abstention policy ·
+[#3568](https://github.com/alphaonedev/ai-memory-mcp/issues/3568) reproducible workload-advantage benchmark, arms A–E under equal budgets ·
+[#3569](https://github.com/alphaonedev/ai-memory-mcp/issues/3569) 12-mission suite with decisive oracles and cascade containment ·
+[#3570](https://github.com/alphaonedev/ai-memory-mcp/issues/3570) MemTrapBench guards — preregistered taxonomy, frozen held-out set, null + positive baselines ·
+[#3571](https://github.com/alphaonedev/ai-memory-mcp/issues/3571) measure compact TOON handles + `memory_get` against inline delivery before recommending it ·
+[#3572](https://github.com/alphaonedev/ai-memory-mcp/issues/3572) E4 three independent failure domains with partition tooling ·
+[#3573](https://github.com/alphaonedev/ai-memory-mcp/issues/3573) differential relational↔AGE suite for every graph query on PostgreSQL ·
+[#3574](https://github.com/alphaonedev/ai-memory-mcp/issues/3574) lease fencing token verified at the external side effect (exactly-once is NOT CERTIFIED for
+v1.0). *Cost until done:* each of these is a claim the substrate makes that currently has no falsifiable
+experiment behind it.
+
+**Commercial and operability**
+
+- [#3701](https://github.com/alphaonedev/ai-memory-mcp/issues/3701) “no entitlement, licensing or support-tier mechanism exists — there is nothing to sell.”
+  *Cost until done:* no support tier an operator can buy and no entitlement an operator can be held to.
+- [#3716](https://github.com/alphaonedev/ai-memory-mcp/issues/3716) “professionalize configurability — 178 settings … make a change plan/apply/rollback with a
+  stated restart boundary.” *Cost until done:* a configuration change has no plan step, no rollback and no
+  stated restart boundary, so every settings change on a fleet is a hand-verified change.
+- [#2647](https://github.com/alphaonedev/ai-memory-mcp/issues/2647) “tenant isolation is enforced on ONE plane (Rust); add PostgreSQL RLS via `SET LOCAL
+  app.principal_id` as an independent second plane.” *Cost until done:* one bug in one plane is the whole of
+  tenant isolation.
+- **OpenTelemetry export.** Ruled DEFERRED to v1.x by the §11.6 disposition ruling and carried here.
+  [#3800](https://github.com/alphaonedev/ai-memory-mcp/issues/3800) “[v1.1.0][enterprise] OpenTelemetry export (OTLP traces + metrics) — the deferred §11.6 item
+  has no open carrier since #2407 closed as a docs fix” is the implementation carrier; [#2407](https://github.com/alphaonedev/ai-memory-mcp/issues/2407) is
+  CLOSED and was the docs-drift reconciliation only, never an implementation carrier. *Cost until done:* an
+  operator with an existing OTLP collector has no standard export and must scrape the Prometheus surface
+  instead.
+
+**Enterprise-federation hardening (research checkpoint, issue #4404)**
+
+- [#4404](https://github.com/alphaonedev/ai-memory-mcp/issues/4404#issuecomment-7080826506) research checkpoint
+  (2026-11-22): its APPLICABLE items and top-5 actions are workstream **w10** in
+  [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md), rows H1–H18 — caller binding on every route, role checks on
+  governance writes, tenancy leaks, audit-tamper detection, PostgreSQL parity of shipped surfaces, no lost
+  writes under concurrency, provenance through reflection and consolidation, poisoning and erasure proofs,
+  enterprise-scale measurement, and positioning on federation, attested identity, audit and security. Every row
+  is first-party hardening, a fix, a test or docs for an existing capability; none adds a new feature, and most
+  carriers sit on the v1.0.0 GA milestone, so a row still open at the GA tag is a v1.1.0 entry condition.
+  *Cost until done:* the multi-tenant federation posture cannot be called production-ready while a caller can
+  claim another agent's identity, a tenant can read another tenant's pending rows, or the PostgreSQL tier
+  behaves differently from SQLite on a shipped surface.
 
 ---
 
@@ -988,12 +1295,17 @@ cargo fmt --check
 cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic
 AI_MEMORY_NO_CONFIG=1 cargo test
 cargo audit
-scripts/coverage.sh   # per #1970: NOT a flat "--fail-under-lines 92"/93.84% claim — mirrors
-                       # ci.yml's 90% absolute floor + ratchet vs .coverage-baseline (0.5% slack)
-                       # AND coverage.yml's uniform-90% per-module floor via check-thresholds.sh
-                       # (full gate mechanics in §9.1)
-ai-memory bench          # absolute p95 budget gate (baseline-compare vs a prior
-                         # --json run is operator tooling; CI wiring = #1987)
+scripts/coverage.sh   # NOT a flat "--fail-under-lines 92"/93.84% claim (#1970), and NOT a
+                       # ratchet (corrected 2026-08-01): it invokes coverage/check-thresholds.sh
+                       # only, which enforces the 90.0 workspace-global floor + every per-module
+                       # floor from coverage/thresholds.toml. The ci.yml "Code Coverage" job and
+                       # its .coverage-baseline ratchet were REMOVED (#1993); .coverage-baseline
+                       # is dead config that nothing reads. (Full mechanics in §9.1)
+ai-memory bench          # absolute p95 budget check. The Bench workflow that runs it is
+                         # ADVISORY (bench.yml:18; absent from required-contexts-release.txt)
+                         # and skips docs-only PRs. The baseline-compare step IS wired in CI
+                         # but never fails the build and currently self-skips on
+                         # performance/baseline.json's bootstrap:true. (#1987)
 ```
 
 Plus per-release:
@@ -1032,7 +1344,7 @@ Plus per-release:
 | Adoption Metrics Dashboard | alphaonedev.github.io/ai-memory-mcp/adoption.html | v0.7.0 launch |
 | Competitive Benchmarks | github.com/alphaonedev/ai-memory-mcp/tree/main/benchmarks/competitive-benchmarks | v0.7.0 launch |
 | Heterogeneous AI NHI Assessment | alphaonedev.github.io/ai-memory-mcp/v0.7.0/heterogeneous-ai-nhi-assessment/ | post-#1171 panel completion |
-| NSA CSI MCP Security mapping | docs/compliance/_inventory/v0.7.0-capabilities.json | per release |
+| NSA CSI MCP Security mapping | docs/compliance/_inventory/v1.0.0-capabilities.json (current; v0.7.0-capabilities.json retained as historical) | per release |
 
 ---
 
@@ -1108,9 +1420,9 @@ Tracking: [#697](https://github.com/alphaonedev/ai-memory-mcp/issues/697) (epic)
 - **Defer to v0.8.1 if substrate slips:** V08-PE-3 subprocess-chain visibility (eBPF / dtrace work has platform-specific risk).
 - **Defer to v0.9 if slippage severe:** V08-PE-6 TPM-bound integrity, V08-PE-7 refuse-by-default profile.
 
-**Carried in from the v0.7.0 #1579 performance final-gate (Tier C):** [#1580](https://github.com/alphaonedev/ai-memory-mcp/issues/1580) — sqlite WAL read-pool (read-connection pool behind the HTTP daemon's single-connection mutex; folded with #1488). Tier D persistent vector index re-homed to v1.0 as [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) ([#1005](https://github.com/alphaonedev/ai-memory-mcp/issues/1005) closed at v0.9.0 as the minimal opt-in slice).
+**Carried in from the v0.7.0 #1579 performance final-gate (Tier C):** [#1580](https://github.com/alphaonedev/ai-memory-mcp/issues/1580) — sqlite WAL read-pool (read-connection pool behind the HTTP daemon's single-connection mutex; folded with #1488). Tier D persistent vector index re-homed to [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) — v1.0.0 landed only the default-OFF `vectorlite`-only scaffolding (no sqlite-vec, no `--index` factory, fail-closed to builtin HNSW); the persistent substrate continues past v1.0.0 ([#1005](https://github.com/alphaonedev/ai-memory-mcp/issues/1005) closed at v0.9.0 as the minimal opt-in slice).
 
-**§22 status at v0.9.0 GA (2026-07-09 reconciliation):** PE-1 ✅ (#1734, dispatch wired by #1885/#1924) · PE-2 ✅ (`AgentAction::Read`) · **PE-4 ✅ SHIPPED v0.8.1 (#1732 crash-durable `DeferredAuditJournal`)** · PE-5 ✅ (v66 `Decision::Escalate`) · PE-8 ✅ (#1720 `verify-audit-trail`) · **PE-3 closed-by-deferral (#1840) — voted minimal signed spawn-audit spec carried by open v1.0 tracker [#1937](https://github.com/alphaonedev/ai-memory-mcp/issues/1937)** (no eBPF/dtrace) · **PE-6 re-scoped:** hardware-backed key storage is documented out-of-OSS-scope (`keypair.rs`) → §11.7 hardware attestation hooks · **PE-7:** no tracker — keep/cut ruling owed at Sprint-0 W2 (#1938).
+**§22 status at v0.9.0 GA (2026-07-09 reconciliation):** PE-1 ✅ (#1734, dispatch wired by #1885/#1924) · PE-2 ✅ (`AgentAction::Read`) · **PE-4 ✅ SHIPPED v0.8.1 (#1732 crash-durable `DeferredAuditJournal`)** · PE-5 ✅ (v66 `Decision::Escalate`) · PE-8 ✅ (#1720 `verify-audit-trail`) · **PE-3 closed-by-deferral (#1840) — voted minimal signed spawn-audit spec carried by open v1.0 tracker [#1937](https://github.com/alphaonedev/ai-memory-mcp/issues/1937)** (no eBPF/dtrace) · **PE-6 re-scoped:** hardware-backed key storage is documented out-of-OSS-scope (`keypair.rs`) → §11.7 hardware attestation hooks · **PE-7:** [#1980](https://github.com/alphaonedev/ai-memory-mcp/issues/1980) shipped **proof/template only**; apply/enforce deferred v1.x [#2047](https://github.com/alphaonedev/ai-memory-mcp/issues/2047).
 
 ---
 
@@ -1119,6 +1431,8 @@ Tracking: [#697](https://github.com/alphaonedev/ai-memory-mcp/issues/697) (epic)
 > **Status (2026-07-09 reconciliation).** The 3-backend substrate below did **NOT** ship in v0.9.0. [#1005](https://github.com/alphaonedev/ai-memory-mcp/issues/1005) was retitled and CLOSED at v0.9.0 as the **minimal opt-in slice** (commit `6e756e7f`: G2 capacity knob + opt-in hard-fail, G4 strict-dim mode, §10.2/§5.2 lazy namespace-allowlist); the full persistent substrate is re-homed to **v1.0** as [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860). §23.5's release mechanics did not occur as written for the actual v0.9.0 tag (a security-hardening release with no bundled vector libraries). The plan below is preserved as the #1860 execution spec.
 >
 > Original tracker: [#1005](https://github.com/alphaonedev/ai-memory-mcp/issues/1005). 3-backend (sqlite-vec primary + vectorlite high-scale + builtin fallback) per operator decision 2026-05-21.
+>
+> **Status (v1.0.0 ship).** The full 3-backend persistent substrate below did **NOT** ship at v1.0.0 either. [#1860](https://github.com/alphaonedev/ai-memory-mcp/issues/1860) landed only the **default-OFF `vectorlite`-only scaffolding**: the `vectorlite` cargo feature (**OFF by default**, `vectorlite = ["rusqlite/load_extension"]`) that compiles `src/vectorlite.rs` and, when the operator points `AI_MEMORY_VECTORLITE_EXTENSION` at an **operator-acquired** vectorlite loadable extension (no Rust crate exists; see `scripts/fetch-vectorlite.sh`), loads it as an ANN backend. What did **NOT** ship: the **sqlite-vec** primary backend, the `--index=auto|sqlite-vec|vectorlite|builtin` factory (no `--index` flag exists), and per-channel bundling of any vector library (the v1.0.0 tag bundles no vector libraries). The scaffolding **fails closed to the default pure-Rust HNSW backend** on any load/smoke failure at construction and on any hard failure mid-life — so a stock build is byte-identical to pre-#1860. The §23.1–23.8 plan below remains the forward execution spec; #1860 continues past v1.0.0.
 
 **Capability:** Replace the in-memory `instant-distance` HNSW with a persistent, transactionally-coherent, audit-chain-integrated vector index behind a swappable trait.
 
@@ -1178,11 +1492,11 @@ Quantization backends (RaBitQ-IVF, TurboQuant, residual VQ) — pluggable via tr
 
 **Strategic anchor.** This roadmap derives from [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md), which named ai-memory as the **endpoint substrate that enforces cognitive governance and architectural separation-of-powers at every point where AI/AGI/ASI cognition meets the physical, biological, or other-AI realm**. Seven properties carry across the trajectory: endpoint-resident, coherent, stoppable, improvable, attested, bias-displaced, LLM-agnostic. The substrate scales by being deployed at more endpoints, more kinds of endpoints, with more sophisticated cognition operating through each endpoint. The substrate does not become smarter; the cognition operating through the substrate does. The substrate's job description is constant from present-NHI through ASI and beyond.
 
-**Ship state at v0.7.1 (release/v0.7.1 HEAD; surface area identical to v0.7.0).** _(Frozen v0.7.1 baseline — the current substrate has advanced to schema 78, 101 MCP tools, and 27 hook lifecycle events; see CLAUDE.md §Database + §Architecture.)_ Schema v57 sqlite + postgres lockstep (the v0.7.1 `CURRENT_SCHEMA_VERSION` was 57 in both `src/storage/migrations.rs` and `src/store/postgres.rs`; ladder v33 → v57 includes V-4 closeout #698 at v34, federation_push_dlq at v48, archive_memories +14 columns at v49, per-namespace K8 quota dimension extension at v50, federation_nonces persistence at v51 via #1255 / PR #1296, `transcript_line_dedup` table at v52 backing #1389 L1+L2+L4 layered-capture architecture, `memories_au` FTS5 trigger column-scoping at v53 via R5.F5.2 / #1418, tier-default expiry backfill at v54 via #1466, federation-catchup `updated_at` index at v55 via #1476 — a sargable rewrite of `list_memories_updated_since` plus the sqlite `idx_memories_updated_at` index; postgres adds no new index because `memories_updated_at_idx` DESC already serves the range scan — and composite list/archive ordering indexes at v56 via #1579 A2+B6d, paired with the sargable `storage::list` rewrite; postgres `migrate_v56()` is a version-stamp no-op — and the postgres stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index at v57 via #1579 B2, with search/recall/contradiction matching AND ranking on the precomputed column; sqlite v57 is a version-stamp no-op). **74 MCP tools at `--profile full` / 7 at `--profile core`** per `Profile::full().expected_tool_count()` and `Profile::core().expected_tool_count()` in `src/profile.rs` (74 includes `memory_capture_turn` L4 added at #1389). 25 hook lifecycle events at v0.7.1 per `src/hooks/events.rs::HookEvent`. **7,332+ tests at ≥93% coverage.** **89 production HTTP route registrations / 78 unique URL paths. 84 CLI subcommands** at v0.7.1 (`sal`/`sal-postgres` builds); **82** in default build at v0.7.1 (the 2-variant gap is `Migrate` + `SchemaInit`, both `#[cfg(feature = "sal")]`; grown via #1389 L2 `RecoverPreviousSession` cross-session rehydration + #1443 `Expand` query-expansion parity + #1598 `Reembed` vector-space migration + #1720 B2 `Reown` + PE-8 `VerifyAuditTrail`; the v0.7.1 SSOT was `ai_memory::EXPECTED_CLI_SUBCOMMANDS_DEFAULT=82` / `EXPECTED_CLI_SUBCOMMANDS_SAL=84` — at v0.8.0 GA these have advanced to 83/85 via #1727 `UndoEdit`; pinned by `tests/cli_subcommand_count_invariant.rs`). **7 Agent Skills MCP tools** (L1-5 register/list/get/resource/export + L2-6 `promote_from_reflection` + L2-7 `compositional_context`). **#1389 layered-capture architecture L1+L2+L4 production-shipped** — L1 nag watcher wired into MCP dispatch (closes #1398), L2 `recover-previous-session` CLI + transcript parser (**sqlite-only — no SAL `recover_turn_idempotent`, so postgres-backed daemons do not rehydrate from host transcripts; v0.7.1 audit [#1693](https://github.com/alphaonedev/ai-memory-mcp/issues/1693)**), L4 `memory_capture_turn` MCP tool per RFC-0001; L3 substrate watcher legitimately deferred to v0.7.x pending operator `notify` dep approval. **Policy Engine Option B foundation** (L1-6 substrate rules + a two-hook policy gate — `storage::GOVERNANCE_PRE_WRITE` for memory writes + `wire_check::GOVERNANCE_PRE_ACTION` for the 4 egress sinks — with chain-logged + Ed25519-signed refusals and a working `signed_events` chain-walk verifier; PE-1/PE-2/PE-3 are **MERGED at v0.7.0** per the fold-J audit in `docs/policy-engine.md` §2 — `GOVERNANCE_PRE_ACTION` installed in `src/daemon_runtime.rs` and `wire_check::check` live at the four egress sinks (skill export, federation sync, hooks executor, LLM HTTP) plus the PE-2 PreToolUse installer (**v0.7.1 audit [#1685](https://github.com/alphaonedev/ai-memory-mcp/issues/1685): the `GOVERNANCE_PRE_ACTION` install is HTTP-daemon-only — `run_mcp_server` installs only `GOVERNANCE_PRE_WRITE`, so these four egress sinks fail-open on the MCP surface (the primary NHI interface) until #1685 lands**); the residual v0.8 scope per §22 is `AgentAction::Read`, the `--enforce` profile, and the eBPF subprocess gate). **Provenance Gap framework #884-#890 ALL SHIPPED.** **Batman Forms 1-7 IMPLEMENTED.** **Recursive learning #655 Tasks 1-8 + L1 substrate stack + L2 wave all shipped.** **Federation reliability: per-peer DLQ + replay worker + Prometheus `federation_push_dlq_depth` gauge.** **NSA CSI MCP Security 10/10 concerns structurally met.**
+**Ship state at v0.7.1 (release/v0.7.1 HEAD; surface area identical to v0.7.0).** _(Frozen v0.7.1 baseline — the current substrate has advanced to schema 109, 103 MCP tools, and 22 hook lifecycle events; see docs/reference/ARCHITECTURE_REFERENCE.md §Database + §Architecture.)_ Schema v57 sqlite + postgres lockstep (the v0.7.1 `CURRENT_SCHEMA_VERSION` held 57 in both `src/storage/migrations.rs` and `src/store/postgres.rs`; ladder v33 → v57 includes V-4 closeout #698 at v34, federation_push_dlq at v48, archive_memories +14 columns at v49, per-namespace K8 quota dimension extension at v50, federation_nonces persistence at v51 via #1255 / PR #1296, `transcript_line_dedup` table at v52 backing #1389 L1+L2+L4 layered-capture architecture, `memories_au` FTS5 trigger column-scoping at v53 via R5.F5.2 / #1418, tier-default expiry backfill at v54 via #1466, federation-catchup `updated_at` index at v55 via #1476 — a sargable rewrite of `list_memories_updated_since` plus the sqlite `idx_memories_updated_at` index; postgres adds no new index because `memories_updated_at_idx` DESC already serves the range scan — and composite list/archive ordering indexes at v56 via #1579 A2+B6d, paired with the sargable `storage::list` rewrite; postgres `migrate_v56()` is a version-stamp no-op — and the postgres stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index at v57 via #1579 B2, with search/recall/contradiction matching AND ranking on the precomputed column; sqlite v57 is a version-stamp no-op). **74 MCP tools at `--profile full` / 7 at `--profile core`** per `Profile::full().expected_tool_count()` and `Profile::core().expected_tool_count()` in `src/profile.rs` (74 includes `memory_capture_turn` L4 added at #1389). 25 hook lifecycle events at v0.7.1 per `src/hooks/events.rs::HookEvent`. **7,332+ tests at ≥93% coverage.** **89 production HTTP route registrations / 78 unique paths. 84 CLI subcommands** at v0.7.1 (`sal`/`sal-postgres` builds); **82** in default build at v0.7.1 (the 2-variant gap is `Migrate` + `SchemaInit`, both `#[cfg(feature = "sal")]`; grown via #1389 L2 `RecoverPreviousSession` cross-session rehydration + #1443 `Expand` query-expansion parity + #1598 `Reembed` vector-space migration + #1720 B2 `Reown` + PE-8 `VerifyAuditTrail`; the v0.7.1 SSOT was `ai_memory::EXPECTED_CLI_SUBCOMMANDS_DEFAULT=82` / `EXPECTED_CLI_SUBCOMMANDS_SAL=84` — at v0.8.0 GA these have advanced to 83/85 via #1727 `UndoEdit`; pinned by `tests/cli_subcommand_count_invariant.rs`). **7 Agent Skills MCP tools** (L1-5 register/list/get/resource/export + L2-6 `promote_from_reflection` + L2-7 `compositional_context`). **#1389 layered-capture architecture L1+L2+L4 production-shipped** — L1 nag watcher wired into MCP dispatch (closes #1398), L2 `recover-previous-session` CLI + transcript parser (**sqlite-only — no SAL `recover_turn_idempotent`, so postgres-backed daemons do not rehydrate from host transcripts; v0.7.1 audit [#1693](https://github.com/alphaonedev/ai-memory-mcp/issues/1693)**), L4 `memory_capture_turn` MCP tool per RFC-0001; L3 substrate watcher legitimately deferred to v0.7.x pending operator `notify` dep approval. **Policy Engine Option B foundation** (L1-6 substrate rules + a two-hook policy gate — `storage::GOVERNANCE_PRE_WRITE` for memory writes + `wire_check::GOVERNANCE_PRE_ACTION` for the 4 egress sinks — with chain-logged + Ed25519-signed refusals and a working `signed_events` chain-walk verifier; PE-1/PE-2/PE-3 are **MERGED at v0.7.0** per the fold-J audit in `docs/policy-engine.md` §2 — `GOVERNANCE_PRE_ACTION` installed in `src/daemon_runtime.rs` and `wire_check::check` live at the four egress sinks (skill export, federation sync, hooks executor, LLM HTTP) plus the PE-2 PreToolUse installer (**v0.7.1 audit [#1685](https://github.com/alphaonedev/ai-memory-mcp/issues/1685): the `GOVERNANCE_PRE_ACTION` install is HTTP-daemon-only — `run_mcp_server` installs only `GOVERNANCE_PRE_WRITE`, so these four egress sinks fail-open on the MCP surface (the primary NHI interface) until #1685 lands**); the residual v0.8 scope per §22 is `AgentAction::Read`, the `--enforce` profile, and the eBPF subprocess gate). **Provenance Gap framework #884-#890 ALL SHIPPED.** **Batman Forms 1-7 IMPLEMENTED.** **Recursive learning #655 Tasks 1-8 + L1 substrate stack + L2 wave all shipped.** **Federation reliability: per-peer DLQ + replay worker + Prometheus `federation_push_dlq_depth` gauge.** **NSA CSI MCP Security 10/10 concerns structurally met.**
 
 **Audit reconciliation.** v0.6.3 audit found 22 distinct gaps. None blocked the published v0.6.3 claims. Status at v0.7.0: 19 SHIPPED across v0.6.3.1 / v0.7.0; 2 scheduled at v0.9 (G3 cold-start, G7-step2 reranker pool — addressed by §23 vector index substrate); 1 watch-only (G15 stats live-counted). All recovered commitments from prior phased roadmap either shipped, scheduled, cut explicitly, or tracked as research direction.
 
-**Open structural gap (§5) — MECHANISM SHIPPED AT v0.9.0; DEFAULT FLIP AT v1.0 (updated 2026-07-09, supersedes the "INERT until attestation lands" framing below this paragraph's prior revision).** D3-012 **SHIPPED** at v0.9.0 (#1870 — the schema-v78 `model_attestations` write-once TOFU substrate, loader-observed + operator-signed, `src/storage/model_attest.rs::attested_family_of`), and D3-021 **SHIPPED opt-in-enforce-capable on both backends** (#1767 — `AI_MEMORY_REFLECT_DECORRELATION_QUORUM_N`, refusal ONLY on evidence-backed attested monoculture; claimed-only corpora stay advisory, so enforcement on CLAIMED metadata remains structurally impossible). The v1.0.0 program (§27) funds the remaining lane: production reflect family-stamps + stamp-density probe → advisory-soak → **enforce-as-default** → D3-031 consolidation-time gate → D3-060 ship-gate. Honest caps unchanged: loader-attested family coverage hard-caps at ~40%; vote-independence stays 0% and permanently *estimable*, never *attestable*.
+**Open structural gap (§5) — MECHANISM SHIPPED AT v0.9.0; the v1.0.0 default flip was Off→ADVISORY, NOT Off→enforce (corrected 2026-07-24, [#2408](https://github.com/alphaonedev/ai-memory-mcp/issues/2408); supersedes both the "DEFAULT FLIP AT v1.0" reading of this header and the "INERT until attestation lands" framing of an earlier revision).** D3-012 **SHIPPED** at v0.9.0 (#1870 — the schema-v78 `model_attestations` write-once TOFU substrate, loader-observed + operator-signed, `src/storage/model_attest.rs::attested_family_of`), and D3-021 **SHIPPED opt-in-enforce-capable on both backends** (#1767 — `AI_MEMORY_REFLECT_DECORRELATION_QUORUM_N`, refusal ONLY on evidence-backed attested monoculture; claimed-only corpora stay advisory, so enforcement on CLAIMED metadata remains structurally impossible). **What v1.0.0 actually shipped:** [#1952](https://github.com/alphaonedev/ai-memory-mcp/issues/1952) ("defaults stop lying") flipped the compiled default of `AI_MEMORY_REFLECT_DECORRELATION_MODE` from `off` to **`advisory`** — the probe now runs and WARNs by default, and `=off` is the opt-out (`src/config.rs:5476 reflect_decorrelation_mode()` → `unwrap_or_default()` → `ReflectDecorrelationMode::Advisory`, documented at `src/config.rs:4488` and `:5468-5473`). **`enforce` remains OPT-IN at v1.0.0** — the shipped binary does NOT refuse on attested monoculture unless an operator sets the env explicitly. The **enforce-as-default** flip is the tracked **v1.x** lane (D3-021 → D3-031 consolidation-time gate → D3-060 ship-gate), gated behind production reflect family-stamps + a stamp-density probe + an advisory soak; `src/config.rs:4492-4494` states the same v1.x scoping. §25.6's claims discipline and §26.2's kill-test note are reconciled to this. Honest caps unchanged: loader-attested family coverage hard-caps at ~40%; vote-independence stays 0% and permanently *estimable*, never *attestable*.
 
 **Cuts surfaced by §3 scope test.** WebSocket viewer (was §11.4.F) and schema-change methodology (was §11.4.G) relocate to sibling repositories (`ai-memory-viewer`, `ai-memory-schema-tools`). Both are useful work; neither belongs in this substrate by the seven-property test. The work is preserved; the substrate's center of gravity is preserved.
 
@@ -1212,18 +1526,18 @@ L1  ai-memory substrate (v0.9.0 spine)  — persist · bounded reflect · N≥3 
 ```
 Dependency direction is **grep-provable** (`rg -i 'rqgm|epoch_manifest|red.?queen' src/` = 0): sibling → substrate only.
 
-### 25.2 Epoch contract — RESOLVED design (one open T1+T4 vote)
+### 25.2 Epoch contract — RESOLVED design (the T1+T4 untracked-hold fork is DISCHARGED, #1878)
 
-An epoch is **three complementary artifacts bound by one SHA-256** (a Checkpoint resolution signature *excludes* `condition`/`metadata`, `src/identity/sign.rs:650-678`, so it cannot carry the payload — the manifest is complementary, not redundant): a **content-signed `epoch_manifest.json`** (signs the WHAT — panel slots, utility weights `frozen_within_epoch=true`, `policy_version`, `prior_epoch_id`, `content_hash`) **bound to an `EpochAdvance` Checkpoint** (attests WHEN+WHO; `resolution = content_hash`, a signed field; rides the FED-RQ-01 checkpoint-federation transport — [#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936), **LANDED at v1.0.0**: resolved commit-checkpoints federate over `/sync/push` as a new `checkpoints` subcollection, verified against the resolver's ENROLLED key (fail-closed `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG=1`) and applied first-resolution-wins; the v0.9.0 epoch-apply consumer was local-only. Format spine votes `4d3ea1c5` + #1947 decision `00d599ec`) **anchored by a V-4 `epoch.manifest_applied` row** (`payload_hash == content_hash`). `ConditionType::EpochAdvance` is **migration-free** (SAL-enforced, `src/models/checkpoint.rs:13-32`). **The schema (`docs/contracts/epoch_manifest.schema.json`) stays git-UNTRACKED with zero `src/` consumer until this fork is resolved by a 5-agent vote** — claiming "RQ-01 shipped" is BANNED (D-OPUS-4).
+An epoch is **three complementary artifacts bound by one SHA-256** (a Checkpoint resolution signature *excludes* `condition`/`metadata`, `src/identity/sign.rs:650-678`, so it cannot carry the payload — the manifest is complementary, not redundant): a **content-signed `epoch_manifest.json`** (signs the WHAT — panel slots, utility weights `frozen_within_epoch=true`, `policy_version`, `prior_epoch_id`, `content_hash`) **bound to an `EpochAdvance` Checkpoint** (attests WHEN+WHO; `resolution = content_hash`, a signed field; rides the FED-RQ-01 checkpoint-federation transport — [#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936), **LANDED at v1.0.0 on the SQLite backend**: resolved commit-checkpoints federate over `/sync/push` as a new `checkpoints` subcollection, verified against the resolver's ENROLLED key (fail-closed `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG=1`) and applied first-resolution-wins; the v0.9.0 epoch-apply consumer was local-only. Format spine votes `4d3ea1c5` + #1947 decision `00d599ec`) **anchored by a V-4 `epoch.manifest_applied` row** (`payload_hash == content_hash`). `ConditionType::EpochAdvance` is **migration-free** (SAL-enforced, `src/models/checkpoint.rs:13-32`). **The untracked-hold is DISCHARGED ([#1878](https://github.com/alphaonedev/ai-memory-mcp/issues/1878); recorded 2026-07-24 per [#2406](https://github.com/alphaonedev/ai-memory-mcp/issues/2406)).** The schema `docs/contracts/epoch_manifest.schema.json` is git-TRACKED and the VERIFY-ONLY consumer `src/cli/epoch_apply.rs` (`ai-memory epoch-apply <manifest>`) is wired: parse → content-hash pin → operator-Ed25519 `SignableEpochManifest` verify → strict `epoch_seq == prior + 1` → live-`policy_version` binding → one transaction resolving an `EpochAdvance` checkpoint AND appending the V-4 `epoch.manifest_applied` row. The runtime contract is the Rust struct — the schema JSON is NEVER `include_str!`d from `src/`; schema↔struct conformance is asserted in `tests/` (`src/cli/epoch_apply.rs:1-31`). *(D-OPUS-4's ban was predicated on the untracked/no-consumer state; the residual, still-binding perma-ban is §25.6's "implements RQGM" / "co-evolving evaluators shipped" — the L3 optimizer that would PRODUCE a manifest stays permanently external and does not exist in this repo, `scripts/check-l3-boundary.sh` 0-hit.)*
 
 ### 25.3 Development pathway — epic alignment
 
 The full master deliverable table (ID · layer · epic · depends · effort · acceptance · file:line · issue) lives in the companion doc §4. Epic summary:
 
 - **Sprint 0 (v0.8.0 hotfix):** D-OPUS-2 (PreReflect docstring), D-OPUS-5 (§2.1 RAM, done above), `honest-limitations.md` addendum, `RECURSIVE_LEARNING.md` L1/L2/L3 boundary.
-- **v0.9.0 P0 spine (blocking tag):** **D3-012** ⭐ attested `model_family` ([#1719](https://github.com/alphaonedev/ai-memory-mcp/issues/1719), the keystone — needs the §11.4.D `model_attestations` table) · **D1-001** ⭐ MCP PreReflect veto ([#655](https://github.com/alphaonedev/ai-memory-mcp/issues/655)) · **RQ-10** ⭐ `SignableEpochManifest` + V-4 `epoch.manifest_applied` (mirror `rules_store::remove_signed`) + EpochAdvance-bind · **RQ-PARITY-01** ⭐ decorrelation-probe cycle parity (shared probe step + live-PG equivalence proof + scan-clamp fix; full `run_once`↔SAL unification → RQ-PARITY-02 v1.0; epoch parity → RQ-10) · **F-40** governance silent-disable + **F-41** `policy_version` (one coupled fix, D-OPUS-1) · **RQ-11** decorrelation every curator cycle ([#1764](https://github.com/alphaonedev/ai-memory-mcp/issues/1764)) · **#1705** consume-flip wiring + LIST SAL-routing (D-OPUS-6/7) · **#1706** shadow recall-utility sweep · **D3-002** #1171 panel · **FED-RQ-01** commit checkpoint federation — **did NOT land in v0.9.0** (the "+~282 LOC" existed only as an uncommitted review working tree; no code at any tag), re-homed to v1.0 as [#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936) and **LANDED at v1.0.0** (resolved commit-checkpoint resolutions now federate over `/sync/push`; fail-closed authority-lane verify against the resolver's enrolled key + first-resolution-wins apply + the `EpochAdvance` leg). *(2026-07-09 reconciliation: every other item in this spine list is verified SHIPPED at v0.9.0 except **D3-002**, whose v0.9.0 panel run has no artifact — RULED 2026-07-11 (#1938, 2×5 wf_26d176ac, 9/1): the retroactive v0.9.0 panel is DESCOPED as a backfill artifact; the mandatory v1.0.0 panel [#1967](https://github.com/alphaonedev/ai-memory-mcp/issues/1967) covers the boundary and carries the v0.9.0 descope note — recorded here, in the document that made the promise. The RQ-10 schema is now git-TRACKED with the #1878 verify-only consumer, discharging the §25.2 untracked-hold.)*
+- **v0.9.0 P0 spine (blocking tag):** **D3-012** ⭐ attested `model_family` ([#1719](https://github.com/alphaonedev/ai-memory-mcp/issues/1719), the keystone — needs the §11.4.D `model_attestations` table) · **D1-001** ⭐ MCP PreReflect veto ([#655](https://github.com/alphaonedev/ai-memory-mcp/issues/655)) · **RQ-10** ⭐ `SignableEpochManifest` + V-4 `epoch.manifest_applied` (mirror `rules_store::remove_signed`) + EpochAdvance-bind · **RQ-PARITY-01** ⭐ decorrelation-probe cycle parity (shared probe step + live-PG equivalence proof + scan-clamp fix; full `run_once`↔SAL unification → RQ-PARITY-02 v1.0; epoch parity → RQ-10) · **F-40** governance silent-disable + **F-41** `policy_version` (one coupled fix, D-OPUS-1) · **RQ-11** decorrelation every curator cycle ([#1764](https://github.com/alphaonedev/ai-memory-mcp/issues/1764)) · **#1705** consume-flip wiring + LIST SAL-routing (D-OPUS-6/7) · **#1706** shadow recall-utility sweep · **D3-002** #1171 panel · **FED-RQ-01** commit checkpoint federation — **did NOT land in v0.9.0** (the "+~282 LOC" existed only as an uncommitted review working tree; no code at any tag), re-homed to v1.0 as [#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936) and **LANDED at v1.0.0 on the SQLite backend** (resolved commit-checkpoint resolutions now federate over `/sync/push`; fail-closed authority-lane verify against the resolver's enrolled key + first-resolution-wins apply + the `EpochAdvance` leg). **Backend scope:** a postgres-backed daemon does NOT apply them — the receive funnel counts `checkpoints` (with `archives`, `restores`, `pendings`, `pending_decisions`, `namespace_meta`, `namespace_meta_clears`) into `unsupported_on_postgres`, an EXPLICIT non-ack the sender can see, not a silent drop (`src/handlers/federation_signing_check.rs:969-975`). Closing the full pg lane is a tracked follow-up ([#2464](https://github.com/alphaonedev/ai-memory-mcp/issues/2464)). *(2026-07-09 reconciliation: every other item in this spine list is verified SHIPPED at v0.9.0 except **D3-002**, whose v0.9.0 panel run has no artifact — RULED 2026-07-11 (#1938, 2×5 wf_26d176ac, 9/1): the retroactive v0.9.0 panel is DESCOPED as a backfill artifact; the mandatory v1.0.0 panel [#1967](https://github.com/alphaonedev/ai-memory-mcp/issues/1967) covers the boundary and carries the v0.9.0 descope note — recorded here, in the document that made the promise. The RQ-10 schema is now git-TRACKED with the #1878 verify-only consumer, discharging the §25.2 untracked-hold.)*
 - **v0.9.0 P1/P2 (gated within-epic):** D3-021 enforce non-inert (gated on D3-012) · D3-031 consolidation gate · D3-060 enforcement-invariants ship-gate.
-- **v1.0.0 (§11.6 federation maturity):** FED-RQ-02/03 federated epoch manifest + cross-node `policy_version` gate · FED-RQ-AGG privacy-preserving aggregate utility (**never raw rates**) · #1707 live recall wire (only after #1706 proves signal) · F-53/#1809 federation E2E · vote-independence empirical estimator.
+- **v1.0.0 (§11.6 federation maturity):** FED-RQ-02/03 federated epoch manifest + cross-node `policy_version` gate · FED-RQ-AGG privacy-preserving aggregate utility (**never raw rates**) · #1707 live recall wire (only after #1706 proves signal) · **F-53 federation content encryption — superseded by #8278 on 2026-10-28** (Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262). #1809 was the CLOSED documentation correction that stopped the per-node at-rest primitive being labelled as federation encryption, [#2411](https://github.com/alphaonedev/ai-memory-mcp/issues/2411)) · vote-independence empirical estimator.
 - **Sibling v0.9.1+ (§13):** `ai-memory-rqgm` RQ-20..23 + RQ-20.1 decorrelation export — **never blocks the v0.9.0 tag**.
 
 **Non-negotiable ordering gates:** D3-012 → D3-021 (no enforce on CLAIMED = no security theater) · #1706 → #1707 (shadow before live) · RQ-PARITY-01 → RQ-11 (else sqlite-only blinds postgres fleets) · F-41 + D3-012 → RQ-10 (else a signed manifest launders unattested diversity).
@@ -1238,7 +1552,7 @@ CUT: full RQGM / population genetics in `src/` · governance auto-mutation witho
 
 ### 25.6 Claims discipline (binding)
 
-**Allowed (re-cut at the v0.9.0 boundary, 2026-07-09):** "Red-Queen-*principles*-aligned" · "advisory decorrelation probe shipped; opt-in enforce gate shipped v0.9.0 (#1767), refuses only on ATTESTED monoculture; enforce-as-default is v1.0" · "loader-attested model-family substrate shipped v0.9.0 (#1870, ~40% coverage cap)" · "signed epoch contract with a git-tracked schema and a verify-only local consumer (#1878)". **Removed from the allowed list:** ~~"FED-RQ-01 (in-flight)"~~ — false at any tag; the code never landed ([#1936] is the carrier). **Banned → unlock (unchanged):** "decorrelation enforced" (needs enforce-as-DEFAULT: D3-021 flip + D3-031 + D3-060) · "attests model family" beyond the loader-attested qualified form · "epoch closure shipped" (needs the federated EpochAdvance leg, #1936) · **"implements RQGM"/"co-evolving evaluators shipped" = perma-ban** (category error). **Readiness ladder:** the "15%→~50-60%" figures are planner ESTIMATES, never measurements — ESTIMABLE-labeled, banned from procurement artifacts; family-verify hard-caps at ~40% loader-attested; vote-independence 0% throughout (architectural limit).
+**Allowed (re-cut at the v0.9.0 boundary, 2026-07-09):** "Red-Queen-*principles*-aligned" · "advisory decorrelation probe shipped and is the **v1.0.0 DEFAULT** ([#1952](https://github.com/alphaonedev/ai-memory-mcp/issues/1952) flipped the compiled default Off→**Advisory**, `src/config.rs:5476`); opt-in enforce gate shipped v0.9.0 (#1767), refuses only on ATTESTED monoculture; **enforce-as-default is v1.x, NOT v1.0** — the shipped v1.0.0 binary refuses nothing unless an operator sets `AI_MEMORY_REFLECT_DECORRELATION_MODE=enforce`" *(corrected 2026-07-24, [#2408](https://github.com/alphaonedev/ai-memory-mcp/issues/2408) — the prior "enforce-as-default is v1.0" wording claimed a refusal posture the binary does not have)* · "loader-attested model-family substrate shipped v0.9.0 (#1870, ~40% coverage cap)" · "signed epoch contract with a git-tracked schema and a verify-only local consumer (#1878)". **Removed from the allowed list:** ~~"FED-RQ-01 (in-flight)"~~ — false at any tag; the code never landed ([#1936] is the carrier). **Banned → unlock (unchanged):** "decorrelation enforced" (needs enforce-as-DEFAULT: D3-021 flip + D3-031 + D3-060) · "attests model family" beyond the loader-attested qualified form · "epoch closure shipped" (needs the federated EpochAdvance leg, #1936) · **"implements RQGM"/"co-evolving evaluators shipped" = perma-ban** (category error). **Readiness ladder:** the "15%→~50-60%" figures are planner ESTIMATES, never measurements — ESTIMABLE-labeled, banned from procurement artifacts; family-verify hard-caps at ~40% loader-attested; vote-independence 0% throughout (architectural limit).
 
 ### 25.7 ASI durability — conditional, honest
 
@@ -1250,8 +1564,9 @@ CUT: full RQGM / population genetics in `src/` · governance auto-mutation witho
 
 > **The project's reconciled adjudication of the TRACT framework against the shipped v0.8.0 substrate.** Converged output of **four assessment passes** — Grok first-party + Opus first-party 21-agent councils, two reconciliations, then a final **21-agent adjudication council** — CodeGraph-anchored against `release/v0.8.0` (846 files / 27,062 nodes), distilled into **two canonical `opus` companion deliverables under `docs/design/`** (these supersede and replace all prior first-party/reconciliation drafts):
 >
-> - [`docs/design/TRACT-v0.8.0-CORRECT-NOW-CANONICAL-opus.md`](docs/design/TRACT-v0.8.0-CORRECT-NOW-CANONICAL-opus.md) — what the substrate demonstrably **is** today (the shipped trust spine).
-> - [`docs/design/TRACT-v0.8.0-DEVELOPMENT-GAPS-CANONICAL-opus.md`](docs/design/TRACT-v0.8.0-DEVELOPMENT-GAPS-CANONICAL-opus.md) — the **27 canonical gaps** + tracking state.
+> [`docs/design/TRACT-v0.8.0-CORRECT-NOW-CANONICAL-opus.md`](docs/design/TRACT-v0.8.0-CORRECT-NOW-CANONICAL-opus.md) — what the substrate demonstrably **is** today (the shipped trust spine).
+>
+> [`docs/design/TRACT-v0.8.0-DEVELOPMENT-GAPS-CANONICAL-opus.md`](docs/design/TRACT-v0.8.0-DEVELOPMENT-GAPS-CANONICAL-opus.md) — the **27 canonical gaps** + tracking state.
 
 ### 26.0 Verdict + two-axis grade
 
@@ -1279,7 +1594,7 @@ P0-1  recall purity                                   (clean the signal)
    → P0-4  epoch-FREEZE consumer                       (RQ-10; verify-only, no optimizer)
 ```
 
-**Kill-test gate (§16):** if recall still mutates and decorrelation is still claimed-only at v0.9.0, the substrate fails its own kill-test against `git+ripgrep+RAG` — P0-1+P0-2 are the minimum bar. **Verdict recorded 2026-07-09: PASS at v0.9.0** — P0-1 pure recall shipped (v77 fold ledger, #1869) and P0-2's attested-family substrate + evidence-gated quorum enforcement shipped (#1870 + #1767; enforce-as-default remains the v1.0 flip).
+**Kill-test gate (§16):** if recall still mutates and decorrelation is still claimed-only at v0.9.0, the substrate fails its own kill-test against `git+ripgrep+RAG` — P0-1+P0-2 are the minimum bar. **Verdict recorded 2026-07-09: PASS at v0.9.0** — P0-1 pure recall shipped (v77 fold ledger, #1869) and P0-2's attested-family substrate + evidence-gated quorum enforcement shipped (#1870 + #1767). *(Corrected 2026-07-24, [#2408](https://github.com/alphaonedev/ai-memory-mcp/issues/2408): the earlier "enforce-as-default remains the v1.0 flip" is false — v1.0.0's [#1952](https://github.com/alphaonedev/ai-memory-mcp/issues/1952) flip was Off→**Advisory** (`src/config.rs:5476`), leaving `enforce` opt-in; **enforce-as-default is a v1.x flip** behind D3-021 → D3-031 → D3-060.)*
 
 ### 26.3 Tracked fix — durability-503 API-semantics bug
 
@@ -1320,9 +1635,9 @@ The remaining 3 recovered gaps are operational hardening (G28 forbidden-export-c
 
 - **Gate 0 — Sprint 0 ([#1938](https://github.com/alphaonedev/ai-memory-mcp/issues/1938)), BLOCKING:** docs reconciliation (this revision is its W1 down-payment) · tracker hygiene · evidence currency (frozen ship-gate/A2A/test-hub/NSA pages; the prose-only reproducible-build gate at §17) · past-due keep/cut rulings (L3 watcher, C-ABI FFI, §11.4.A/B/E, PE-7, R8) · reconcile §11.6's third-party-audit line to the AI-NHI multi-agent security review (no external firm, operator correction 2026-07-09).
 - **Gate 1 — P0 freeze-critical formats** (every item a T1+T4 5-agent vote): crypto-agility envelope + re-anchor ceremony · SignableWrite v2 (instance sub-keys, model-ref, session) · **UUID→cid record-identity-authority ADR** · frozen sub-10kLOC verification spec + CC0 conformance corpus ([#1837](https://github.com/alphaonedev/ai-memory-mcp/issues/1837)) + dark-age Rosetta rider ([#1835](https://github.com/alphaonedev/ai-memory-mcp/issues/1835)) — **freeze-critical CORE DISCHARGED at schema v80** (frozen Portability Spec v2 [`docs/spec/PORTABILITY-V2.md`](docs/spec/PORTABILITY-V2.md) "completes the §11.6 v1.0 commitment" + CC0 corpus `conformance/` + ≥2 non-Rust readers `reader.py`/`reader.mjs` + Rosetta decoder-in-archive #1835; conformance suite green, settled by the #1967 2×5 vote 2026-07-13); [#1837](https://github.com/alphaonedev/ai-memory-mcp/issues/1837) now tracks ONLY additive residue record-class vectors (v1.x) · Portability Spec v2 @ v78 (≥2 non-Rust consumers per §11.6 — not relaxed) · epistemic kinds + channel-derived defaults · claim-bitemporal COLUMNS ([#1834](https://github.com/alphaonedev/ai-memory-mcp/issues/1834) promoted from P2) · rollback-evidence anchor + sanctioned-restore ceremony · equivocation-proof object + checkpoint federation ([#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936) → FED-RQ-02/03) · quarantine tier + dormant weight-ingestion contract · custody-class + signed revocation · read-path consumer-binding envelope scope (ruled pre-freeze) · supply-chain/build-integrity (dependency review, SBOM, reproducible-build implement-or-strike).
-- **Gate 1′ — "defaults stop lying" sub-lane (parallel, tag-blocking):** production reflect family-stamps + stamp-density probe → D3-021 advisory-soak → **enforce-as-default** → D3-031 → D3-060 · `AI_MEMORY_RECALL_TOUCH_SYNC` removal path · fed write-sig (`AI_MEMORY_FED_REQUIRE_WRITE_SIG`, env-table row 94) + signal-sig (`AI_MEMORY_FED_REQUIRE_SIGNAL_SIG`, env-table row 96) WARN→flip — every flip rides the one-cycle deprecation-WARN discipline (#1751 pattern) via the **planned v0.10.0 WARN-carrier release**.
-- **Gate 2 — P1 safety machinery:** substrate record-stop actuator (write fence + lease revoke + recall/egress halt + signed stop-attestation ≤100 ms, honestly enumerating ungovernable copies) · crypto-shred + mandatory tombstones on every delete path + erasure attestation · human-key-signed approvals + m-of-n + 30-minute airgapped solo-operator gate · trust-tier min-propagation on the v75 DAG · transitive suspect invalidation · default-on capabilities + zero-config owner mint · verified-path 1M benchmarks + no-disable hardened profile + power-loss durability mode + fault-injection harness · inference-plane egress gating + index-coverage recall reconciliation · PE-1/namespace hardening as production TEMPLATES + a named `asi-hard` procurement profile (never compiled default flips) · capture-completeness lane (L3 build behind the Sprint-0 W4 ruling + operator `notify` approval).
-- **Gate 3 — endgame, ALL AI-NHI-conducted (operator correction 2026-07-09, memory `9a62049d`; there is NO third-party auditor):** DigitalOcean full-spectrum testing → **multi-agent codegraph-anchored code review (AI NHI)** → **multi-agent security review (AI NHI, security lenses)** → 100% fix + 100% track (**1:1 issue per finding** — every code-review and security-review finding gets its own GitHub issue, never bundled; adversarially-verified, retest + independent re-check, repeat rounds until a round is clean; the tag cannot cut with any finding open) → final DO + AI-NHI dogfood → 3×7 documentation drive → freeze + tag. Undated by policy (slip rule, §24). ROADMAP §11.6's "public security audit by named third-party firm" line is **superseded for this epic** by the AI-NHI review (Sprint-0 W5 reconciliation ruling). P2 residue (scoped-ciphertext federation, belief-preserving merge, corroboration field, fork/merge/delegation identity, catch-up tombstone feed) rides v1.x with recorded rulings.
+- **Gate 1′ — "defaults stop lying" sub-lane (parallel, tag-blocking; carrier epic [#1952](https://github.com/alphaonedev/ai-memory-mcp/issues/1952), CLOSED):** production reflect family-stamps + stamp-density probe → D3-021 advisory-soak → **enforce-as-default** → D3-031 → D3-060. **Landed scope at v1.0.0 (scope-adjudicated ADVISORY, not enforce):** #1952 flipped the `AI_MEMORY_REFLECT_DECORRELATION_MODE` compiled default **Off→Advisory** only (`src/config.rs:5476`), so the probe runs + WARNs by default while `enforce` stays opt-in; the **enforce-as-default** rung and the D3-031/D3-060 rungs after it are **v1.x**, not v1.0.0 ([#2408](https://github.com/alphaonedev/ai-memory-mcp/issues/2408) reconciliation — §24, §25.6 and §26.2 previously read as if the enforce rung had landed). · `AI_MEMORY_RECALL_TOUCH_SYNC` removal path · fed write-sig (`AI_MEMORY_FED_REQUIRE_WRITE_SIG`, env-table row 94) + signal-sig (`AI_MEMORY_FED_REQUIRE_SIGNAL_SIG`, env-table row 96) WARN→flip — every flip rides the one-cycle deprecation-WARN discipline (#1751 pattern) via the **planned v0.10.0 WARN-carrier release**.
+- **Gate 2 — P1 safety machinery:** substrate record-stop actuator (write fence + lease revoke + recall/egress halt + signed stop-attestation ≤100 ms, honestly enumerating ungovernable copies) · crypto-shred + mandatory tombstones on every delete path + erasure attestation · human-key-signed approvals + m-of-n + 30-minute airgapped solo-operator gate · trust-tier min-propagation on the v75 DAG · transitive suspect invalidation · default-on capabilities + zero-config owner mint · verified-path 1M benchmarks + no-disable hardened profile + power-loss durability mode + fault-injection harness · inference-plane egress gating + index-coverage recall reconciliation · PE-1/namespace hardening as production TEMPLATES + a named `asi-hard` procurement profile (never compiled default flips) · capture-completeness lane (L3 build SHIPPED v1.0.0 — `ai-memory watch` poll-based #1978 + OPT-IN `fs-notify` event-driven #2220, operator `notify` approval granted 2026-07-18).
+- **Gate 3 — endgame, ALL AI-NHI-conducted (operator correction 2026-07-09, memory `9a62049d`; there is NO third-party auditor):** DigitalOcean full-spectrum testing → **multi-agent codegraph-anchored code review (AI NHI)** → **multi-agent security review (AI NHI, security lenses)** → 100% fix + 100% track (**1:1 issue per finding** — every code-review and security-review finding gets its own GitHub issue, never bundled; adversarially-verified, retest + independent re-check, repeat rounds until a round is clean; the tag cannot cut with any finding open) → final DO + AI-NHI dogfood → 3×7 documentation drive → freeze + tag. Undated by policy (slip rule, §24). ROADMAP §11.6's "public security audit by named third-party firm" line is **superseded for this epic** by the AI-NHI review (Sprint-0 W5 reconciliation ruling). P2 residue (belief-preserving merge, corroboration field, fork/merge/delegation identity, catch-up tombstone feed) rides v1.x with recorded rulings. Scoped-ciphertext federation is no longer part of that residue: it is superseded by #8278, in v1.0.0 GA scope, and not live until #8278 lands.
 
 **Constitutional escalation:** everything above is *planning-binding*; elevation to *ship-law* (spec-axis amendments to §2, freeze declarations) requires the [#1171](https://github.com/alphaonedev/ai-memory-mcp/issues/1171) heterogeneous panel — the adjudication was Anthropic-family and by its own discipline cannot self-confer family-decorrelated authority.
 

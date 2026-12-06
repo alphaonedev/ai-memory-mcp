@@ -111,7 +111,7 @@ Ed25519 `signature` + sender `signer_pubkey`, and threads via
 | `memory_signal_read` | Read one signal by id. |
 | `memory_signal_inbox` | List signals addressed to an agent. |
 | `memory_signal_thread` | Walk a correlation thread (`correlation_id` / `in_reply_to`). |
-| `memory_signal_ack` | Acknowledge a signal. |
+| `memory_signal_ack` | Acknowledge a signal. **Addressee-only (#3364):** the caller identity is resolved from the MCP session (`AI_MEMORY_AGENT_ID`, else the `clientInfo` id, else the durable host id) and must equal the signal's `to_agent`; a namespace broadcast has no addressee and cannot be acknowledged. The `coordination.signal_ack` audit row records the resolved caller. |
 
 **Signal types** (`SignalType`, `src/models/signal.rs`): `authorize`,
 `notify` (default), `request`, `response`, `broadcast`.
@@ -185,13 +185,30 @@ daemon so Postgres-backed / MCP-over-HTTP deployments can drive them
   (`0`/`false`/`no`/`off`) for a heterogeneous-rollout window. A *forged*
   signature is rejected unconditionally regardless of the knob. Source:
   [`src/federation/receive_auth.rs`](../src/federation/receive_auth.rs)
-  (`require_transition_sig_enabled`).
+  (`require_transition_sig_enabled`). **Verified-only identity contract (#4024):**
+  a transition's durable operation identity is recorded ONLY when its
+  signature verified against the actor's enrolled key. An unsigned op (or
+  one from an unenrolled actor) admitted under `=0` takes the plain CAS and
+  records NO identity, so replay protection (#1805) covers VERIFIED ops only
+  and an unauthenticated nonce can never pre-empt the real actor's signed
+  op. The identity row binds a SHA-256 of the canonical signed bytes: a
+  re-delivery of the same op is an idempotent `noop`; nonces are PER-SIGNER (the key is
+  `(action_id, claimed_by, nonce)`), so another node cannot occupy a
+  signer\'s nonce; the only collision is a signer reusing its OWN nonce for a
+  different op, which is `skipped` (collision WARN), never a
+  `noop`; a nonce that is not exactly 16 bytes is refused. Under the hatch an unsigned op's
+  re-delivery is NOT a noop (no identity): its CAS misses, so it is `skipped`,
+  lands in the push-DLQ and is quarantined after about 100 retries. On a shared
+  postgres DSN upgrade every binary together (an already-connected older
+  daemon applies without recording until it reconnects).
 - **Transition-replay nonce** (#1805) — each signed transition delivery
   binds 16 random CSPRNG bytes as a per-delivery anti-replay nonce into
   the signed surface (`src/handlers/coordination.rs`).
 
 (The DATA-lane sibling for relayed memory writes is
-`AI_MEMORY_FED_REQUIRE_WRITE_SIG` (#1464), default permissive — see
+`AI_MEMORY_FED_REQUIRE_WRITE_SIG` (#1464), which defaults **fail-closed
+(required)** at v1.0.0 (`FED_REQUIRE_WRITE_SIG_DEFAULT = true`, #1801 →
+#1954; it was permissive through v0.10.0) — see
 [`docs/federation.md`](federation.html).)
 
 ## Pillar-2 — typed cognition

@@ -1,7 +1,7 @@
 ---
 layout: doc
 ---
-# ai-memory v0.9.0 — install quickstart (Path A: super simple)
+# ai-memory v1.0.0 — install quickstart (Path A: super simple)
 
 A friendly, no-jargon install guide. If you can use a terminal, you can
 get ai-memory running in under five minutes. No software engineering
@@ -28,8 +28,8 @@ Cursor, ChatGPT, Grok, Gemini, Continue.dev, Aider, Cody, Windsurf,
 Zed, Goose — anything that speaks the Model Context Protocol (MCP) —
 can plug into it. It stores what your AI learns in a local SQLite
 database on your machine, ranks those memories by relevance when the
-AI asks to recall them, and auto-promotes important ones to permanent
-storage. **It runs entirely locally and never phones home.** No
+AI asks to recall them, and lets the AI promote important ones to permanent
+storage with `memory_promote`. **It runs entirely locally and never phones home.** No
 cloud account, no telemetry, no outbound network calls (except when
 *you* deliberately enable peer-federation or a hosted LLM provider).
 The same database is shared across every AI client you wire up, so
@@ -45,13 +45,10 @@ Pick the row that matches your machine. If you're not sure, the
 | **macOS / Linux** — pre-built binary (recommended) | `curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh \| sh` | Downloads the right binary for your CPU, drops it in `~/.cargo/bin` or `~/.local/bin`. No Rust toolchain needed. |
 | **macOS / Linux** — Homebrew tap | `brew install alphaonedev/tap/ai-memory` | The Homebrew tap is owned by AlphaOne. If the tap is not yet live in your region or the formula lags the latest release, fall back to the curl one-liner above or `cargo install ai-memory`. |
 | **Linux / any Unix** — cargo | `cargo install ai-memory` | Needs the Rust toolchain (`rustup`) installed first. Build takes ~2 minutes on a modern laptop. |
-| **Linux** — Docker | `docker pull ghcr.io/alphaonedev/ai-memory:0.9.0` then `docker run --rm -v ai-memory-data:/data ghcr.io/alphaonedev/ai-memory:0.9.0 --version` *(the image's entrypoint is the `ai-memory` binary — pass subcommands/flags directly)* | Zero-toolchain install. The image carries the binary and ships ready to run as a daemon. |
+| **Linux** — Docker | `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0` then `docker run --rm -v ai-memory-data:/data ghcr.io/alphaonedev/ai-memory:1.0.0 --version` *(the image's entrypoint is the `ai-memory` binary — pass subcommands/flags directly)* | Zero-toolchain install. The image carries the binary and ships ready to run as a daemon. |
 | **Fedora / RHEL** — COPR | `sudo dnf copr enable alpha-one-ai/ai-memory && sudo dnf install ai-memory` | Official RPM channel. |
 | **Arch / Manjaro** — AUR | `paru -S ai-memory` *(or your AUR helper of choice)* | Community-maintained, tracking upstream. |
-| **Windows** — PowerShell (pre-built binary) | `irm https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.ps1 \| iex` | Drops `ai-memory.exe` into your `%USERPROFILE%\.local\bin` (or equivalent). |
-| **Windows** — cargo via WSL | Inside WSL: `cargo install ai-memory` | Treat WSL like Linux. |
-| **Windows** — cargo native | From a Developer PowerShell: `cargo install ai-memory` | Native Windows build; requires the MSVC toolchain and `rustup` installed first. |
-| **Mobile (iOS / Android) / IoT / edge** | See [`docs/mobile-iot-deployment.md`](mobile-iot-deployment.html) | The mobile artifacts (`ai-memory-ios.xcframework.tar.gz`, `ai-memory-android.tar.gz`) ship with every release, including v0.9.0, and embed into your mobile app via the FFI layer. Not a stand-alone CLI install. |
+| **Mobile (iOS / Android) / IoT / edge** | See [`docs/mobile-iot-deployment.md`](mobile-iot-deployment.html) | The mobile artifacts (`ai-memory-ios.xcframework.tar.gz`, `ai-memory-android.tar.gz`) ship with every release, including v1.0.0, and embed into your mobile app via the FFI layer. Not a stand-alone CLI install. |
 
 > **Don't have `cargo`?** Install Rust first:
 > `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
@@ -59,6 +56,7 @@ Pick the row that matches your machine. If you're not sure, the
 
 > **Behind a corporate proxy?** Set `HTTPS_PROXY` before running the
 > curl one-liner or any `cargo install` command.
+> This applies to installation downloads; webhook delivery ignores environment proxies.
 
 ## 3. Verify the install
 
@@ -71,7 +69,7 @@ ai-memory --version
 You should see something like:
 
 ```
-ai-memory 0.9.0
+ai-memory 1.0.0
 ```
 
 If you see `command not found`, your shell's `PATH` is missing the
@@ -127,11 +125,6 @@ them stay on your machine.** Nothing is uploaded.
 | `~/.local/state/ai-memory/logs/` | Operational logs (rotated). |
 | `~/.ai-memory/reflections/` | File-backed reflection chain (only if you opt into auto-export). |
 
-**Windows equivalents** — replace `~/.config/ai-memory/` with
-`%APPDATA%\ai-memory\` and `~/.local/state/ai-memory/` with
-`%LOCALAPPDATA%\ai-memory\state\`. The database default path becomes
-`%USERPROFILE%\.claude\ai-memory.db`.
-
 You can move the database anywhere with the `--db` flag, or by
 setting the `AI_MEMORY_DB` environment variable:
 
@@ -167,14 +160,14 @@ might want to set once and forget:
 |---|---|---|
 | Database path | `export AI_MEMORY_DB=/path/to/db` | Move the SQLite file anywhere on disk. |
 | Default agent ID | `export AI_MEMORY_AGENT_ID=alice` | Stamps every memory `alice` wrote with that ID (instead of the `host:<hostname>` fallback (still exposes the hostname)). Recommended on shared machines. |
-| LLM backend | **Recommended:** `[llm]` section in `~/.config/ai-memory/config.toml` (see below). **Override:** `export AI_MEMORY_LLM_BACKEND=xai` etc. | Picks which LLM the `smart` and `autonomous` tiers talk to. Aliases for `ollama`, `openai`, `xai`, `anthropic`, `gemini`, `deepseek`, `kimi`, `qwen`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio` are recognized. Pair with `api_key_env = "<NAME>"` (config-file path) or `AI_MEMORY_LLM_API_KEY=…` / per-vendor env (override path) for hosted providers; `ollama` and `lmstudio` need no key. See [`CONFIG_SCHEMA.md`](CONFIG_SCHEMA.html) for the canonical `[llm]` schema, [`integrations/llm-backends.md`](integrations/llm-backends.html) for per-backend MCP env-block recipes, and [#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144) → [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) for the operator paper-cut history + retirement. |
+| LLM backend | **Recommended:** `[llm]` section in `~/.config/ai-memory/config.toml` (see below). **Override:** `export AI_MEMORY_LLM_BACKEND=xai` etc. | Picks which LLM the `smart` and `autonomous` tiers talk to. Aliases for `ollama`, `openai`, `xai`, `anthropic`, `gemini`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm` are recognized. Pair with `api_key_env = "<NAME>"` (config-file path) or `AI_MEMORY_LLM_API_KEY=…` / per-vendor env (override path) for hosted providers; `ollama` and `lmstudio` need no key. See [`CONFIG_SCHEMA.md`](CONFIG_SCHEMA.html) for the canonical `[llm]` schema, [`integrations/llm-backends.md`](integrations/llm-backends.html) for per-backend MCP env-block recipes, and [#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144) → [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) for the operator paper-cut history + retirement. |
 | Permissions mode | `export AI_MEMORY_PERMISSIONS_MODE=advisory` | Loosens v0.7.0's enforced governance gate to the v0.6.x permissive posture. Default is `enforce` and you should leave it on unless you're debugging. |
 | Encrypted DB | `export AI_MEMORY_ENCRYPT_AT_REST=1` | Requires a sqlcipher build + `--db-passphrase-file`. See [`docs/INSTALL.md`](INSTALL.html) § encrypted-at-rest. |
 
-Put any of those in `~/.bashrc` / `~/.zshrc` (or `~/.config/fish/config.fish`,
-or Windows `setx`) and every new shell session picks them up. For
+Put any of those in `~/.bashrc` / `~/.zshrc` (or `~/.config/fish/config.fish`)
+and every new shell session picks them up. For
 the full env-var ladder, see the **Environment Variables** section
-of the project [`CLAUDE.md`](../CLAUDE.md).
+of [`docs/reference/ARCHITECTURE_REFERENCE.md`](reference/ARCHITECTURE_REFERENCE.md).
 
 You can also put settings in `~/.config/ai-memory/config.toml`
 instead of env vars — useful when you want one config for both
@@ -278,10 +271,9 @@ client's config and restores the pre-install backup if one exists.
 | curl one-liner | `rm ~/.local/bin/ai-memory` (or wherever `which ai-memory` reports) |
 | Homebrew | `brew uninstall alphaonedev/tap/ai-memory && brew untap alphaonedev/tap` |
 | cargo | `cargo uninstall ai-memory` |
-| Docker | `docker rmi ghcr.io/alphaonedev/ai-memory:0.9.0` |
+| Docker | `docker rmi ghcr.io/alphaonedev/ai-memory:1.0.0` |
 | DNF (COPR) | `sudo dnf remove ai-memory && sudo dnf copr disable alpha-one-ai/ai-memory` |
 | AUR | `paru -R ai-memory` (or your AUR helper's remove command) |
-| Windows installer | `Remove-Item $env:USERPROFILE\.local\bin\ai-memory.exe` |
 
 **Step 3 — remove the data** (optional — skip this if you want to
 keep your memory corpus for a future reinstall):
@@ -335,7 +327,7 @@ Read on **only if** any of these is true:
 The Path-B doc set, in reading order:
 
 1. **[`INSTALL.md`](INSTALL.html)** — full SME install reference. Every
-   package channel, every flag, every Windows / Docker / Kubernetes
+   package channel, every flag, every Docker / Kubernetes
    variant.
 2. **[`production-deployment.md`](production-deployment.html)** — 10-min
    hardening checklist: keypair provisioning, mTLS allowlist, backup
@@ -358,7 +350,7 @@ The Path-B doc set, in reading order:
 7. **[`integrations/llm-backends.md`](integrations/llm-backends.html)** —
    MCP env-block recipes for every supported LLM provider (Ollama /
    LMStudio / vLLM / llama.cpp server / xAI / OpenAI / Anthropic /
-   Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together /
+   Gemini / Mistral / Groq / Together /
    Cerebras / OpenRouter / Fireworks). Includes a fleet / multi-agent
    / multi-DC considerations section.
 8. **[`batman-active-mode.md`](batman-active-mode.html)** — multi-agent
@@ -374,7 +366,7 @@ The Path-B doc set, in reading order:
 - [`docs/integration-guide.md`](integration-guide.html) — wire ai-memory
   to any AI.
 - [`docs/INSTALL.md`](INSTALL.html) — full install reference (every
-  package channel, every flag, every Windows variant).
+  package channel, every flag).
 - [`docs/QUICKSTART.md`](QUICKSTART.html) — first memory in five
   minutes (CLI / MCP / HTTP path comparisons).
 - [`docs/CLI_REFERENCE.md`](CLI_REFERENCE.html) — every CLI subcommand

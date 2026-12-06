@@ -33,7 +33,10 @@ autonomous" with a measured activity + reversal + cost profile.
    - 4 vCPU, 16 GB RAM minimum
    - Ollama running with an embedding-capable model (default: Gemma
      4 E2B for `feature_tier = smart`)
-   - Outbound network to pull pgvector/pgvector:pg16 and the
+   - Outbound network to pull a PostgreSQL + pgvector container image (the
+     certified data tier is PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector
+     0.8.7; the stock pgvector/pgvector:pg16 image this runbook was written
+     against is a tested alternate; certification on 19 is in progress) and the
      ai-memory release binary
 3. A snapshot pinned to the soak commit SHA so the audit trail is
    reproducible.
@@ -42,7 +45,7 @@ autonomous" with a measured activity + reversal + cost profile.
 
 ```sh
 # 1. Restore the corpus snapshot.
-ai-memory restore --from ./corpus-snapshot.db --skip-verify  # verify yourself first
+ai-memory restore --from ./corpus-snapshot.db --skip-verify --yes  # verify yourself first; --yes: scripted, no prompt
 
 # 2. Start the HTTP daemon (optional but useful for observability).
 ai-memory serve --host 127.0.0.1 --port 9077 --tls-cert … &
@@ -68,7 +71,18 @@ ai-memory list --namespace _curator/rollback --limit 1 --json > baseline-rollbac
 
 Let the curator run for **168 hours (7 × 24)**. One cycle per hour
 × 7 days = 168 cycles. Each cycle writes a self-report memory in
-`_curator/reports/<ts>`; accumulate ≥168 of these over the window.
+`_curator/reports`.
+
+> **#3345 — the reports are now BOUNDED.** A per-sweep report is `Tier::Short`
+> with a **24-hour** expiry and the curator daemon runs the GC tick, so
+> `_curator/reports` holds roughly one day of cycles at any moment — you will
+> NOT find 168 live rows at T+168 h. The day's aggregate is preserved: every
+> cycle folds its day into ONE summary row in `_curator/reports/daily`
+> (90-day retention). For a 7-day soak, either snapshot
+> `audit-cycles.json` **once per day** (below) or read the seven daily
+> summaries, which carry the same summed counters. This is deliberate: the
+> pre-#3345 writer produced 24,930 permanently-retained, fully-embedded rows
+> against 512 real memories on the certified f1 tier.
 
 During the soak:
 
@@ -92,6 +106,12 @@ ai-memory list --namespace _curator/rollback --limit 10000 --json \
     > audit-actions.json
 ai-memory list --namespace _curator/reports --limit 10000 --json \
     > audit-cycles.json
+
+# #3345 — the per-day summaries (one row per UTC date, 90-day retention).
+# On a soak longer than 24 h these are the complete record; the per-sweep
+# rows above are only the last day's detail.
+ai-memory list --namespace _curator/reports/daily --limit 1000 --json \
+    > audit-cycles-daily.json
 
 # Aggregate cycle reports for the headline numbers.
 # Field shapes map to src/curator.rs::CuratorReport + src/autonomy.rs::AutonomyPassReport:
@@ -159,7 +179,7 @@ R = (reversed actions / sampled actions) * 100
 
 ## Publication
 
-On pass, the soak report lands as `docs/CURATOR-SOAK-v0.7.0.md`
+On pass, the soak report is written up (it is not published in this repository)
 with:
 
 - Date, commit SHA, corpus stats (N memories, N namespaces, total

@@ -3,6 +3,12 @@ layout: doc
 ---
 # ai-memory v0.7.0 — `attested-cortex` (release notes)
 
+> Historical record: the `signed_events_dlq` TIMESTAMPTZ-promotion and
+> replay-into-chain statements below were superseded before v1.0.0. The
+> authoritative v1.0.0 schema intentionally stores those timestamps as
+> `TEXT`, and v1.0.0 preserves chain-or-DLQ/spool evidence for operator
+> disposition; it ships no automatic replay path or replay CLI.
+
 ## Release procedure (operator-gated, post v0.7.0)
 
 v0.7.0 separates CI verification from publish. `ci.yml` runs on every
@@ -324,7 +330,7 @@ and
 
 The historical Ollama-only LLM client is now a **provider-agnostic LLM
 substrate**. Every tier (keyword / semantic / smart / autonomous) can
-speak to any vendor — one code path, two wire shapes, fifteen
+speak to any vendor — one code path, two wire shapes, eleven
 pre-configured vendor aliases.
 
 **Wire shapes:**
@@ -343,9 +349,6 @@ pre-configured vendor aliases.
 | `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` |
 | `anthropic` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
-| `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
-| `kimi` (= `moonshot`) | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY`, `KIMI_API_KEY` |
-| `qwen` (= `dashscope`) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY`, `QWEN_API_KEY` |
 | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` |
 | `together` | `https://api.together.xyz/v1` | `TOGETHER_API_KEY` |
@@ -367,8 +370,7 @@ pre-configured vendor aliases.
   Treated as **secret** (never echoed in capabilities / banners / audit
   rows).
 - `AI_MEMORY_LLM_MODEL` — model identifier passed through verbatim.
-  Vendor-specific (e.g. `grok-4` for xAI, `deepseek-chat` for DeepSeek,
-  `qwen-max` for Qwen, `gemma3:4b` for Ollama).
+  Vendor-specific (e.g. `grok-4` for xAI, `gemma3:4b` for Ollama).
 
 **Tier independence.** The substrate's tier no longer dictates which
 vendor speaks. Pre-#1067 the autonomous tier required local Ollama,
@@ -701,7 +703,7 @@ Three v0.7.0 postures flip from v0.6.x fail-open behaviour to v0.7.0 fail-CLOSED
 - **#1055 passphrase_from_file rejects lax permissions** (commit [`0ef54ae64`](https://github.com/alphaonedev/ai-memory-mcp/commit/0ef54ae64)) — see Operator advisories.
 - **#1057 + #1058 + #1059 MCP wire honesty trio — token budget + default:null strip + overlay parity** (commit [`357b40873`](https://github.com/alphaonedev/ai-memory-mcp/commit/357b40873)).
 - **#1060 + #1062 constant_time_eq no len leak + for_admin_checked typed gate** (commit [`2c7356ca1`](https://github.com/alphaonedev/ai-memory-mcp/commit/2c7356ca1)).
-- **#1066 + #1067 provider-agnostic LLM substrate** (commit [`b8d94a89e`](https://github.com/alphaonedev/ai-memory-mcp/commit/b8d94a89e)). Every tier × every vendor (15 OpenAI-compatible aliases + Ollama).
+- **#1066 + #1067 provider-agnostic LLM substrate** (commit [`b8d94a89e`](https://github.com/alphaonedev/ai-memory-mcp/commit/b8d94a89e)). Every tier × every vendor (11 OpenAI-compatible aliases + Ollama).
 - **#1068 + #1070 mobile target CI** (commits [`29fef82aa`](https://github.com/alphaonedev/ai-memory-mcp/commit/29fef82aa) + [`6f4584daf`](https://github.com/alphaonedev/ai-memory-mcp/commit/6f4584daf)).
 
 ### MEDIUM — postgres parity, audit-trail hygiene, performance
@@ -858,7 +860,7 @@ replaces the dual `ACTIVE_*` / `OVERRIDE_*` static pairs.
 [`scripts/check-vendor-literals.sh`](../../scripts/check-vendor-literals.sh)
 ([#1200](https://github.com/alphaonedev/ai-memory-mcp/pull/1200))
 HARD-BLOCKs (a) vendor-monoculture literals (`"claude"`, `"openai"`,
-`"xai"`, `"anthropic"`, `"gemini"`, `"deepseek"`, `"groq"`, `"ollama"`,
+`"xai"`, `"anthropic"`, `"gemini"`, `"groq"`, `"ollama"`,
 `"grok"`, `"mistral"`, `"cohere"`, `"huggingface"`) outside the 7-file
 substrate carve-out (`src/llm.rs`, `src/config.rs`, `src/mine.rs`,
 `src/validate.rs`, `src/cli/wrap.rs`, `src/llm_cli_wrap.rs`,
@@ -1639,8 +1641,8 @@ folded into the v0.7.0 tag rather than slipping to v0.7.1:
     MCP tools, substrate `storage::insert` pre-write hook. Doc:
     [`docs/policy-engine.md`](../policy-engine.html) +
     [`docs/governance/agent-action-rules.md`](../governance/agent-action-rules.html).
-- **QW (Tencent quick-wins).** Four QW items are referenced in the
-  Tencent positioning work; **three carry code (QW-1/QW-2/QW-3); QW-4
+- **QW (System Y quick-wins).** Four QW items are referenced in the
+  System Y positioning work; **three carry code (QW-1/QW-2/QW-3); QW-4
   is a docs-only deliverable** (competitive positioning page +
   landscape comparison, no substrate or wire-surface change). Per
   [`docs/internal/v070-ship-readiness-adrs.md` ADR-1](../internal/v070-ship-readiness-adrs.html#adr-1--qw-4-disposition-docs-only-no-code-feature).
@@ -1657,11 +1659,11 @@ folded into the v0.7.0 tag rather than slipping to v0.7.1:
     addressable blob store with a background TTL sweep. Doc:
     [`docs/context-offload.md`](../context-offload.html). Cookbook:
     `cookbook/context-offload/`.
-  - **QW-4** *(docs-only — competitive positioning)* — Tencent
+  - **QW-4** *(docs-only — competitive positioning)* — System Y
     landscape page at [`docs/positioning.md`](../positioning.html).
     Not a code feature; included for inventory completeness so a
     procurement reader counting "QW items shipped" against the
-    Tencent analysis sees the same denominator.
+    System Y analysis sees the same denominator.
 - **Reconciliation security sweep (11 late-cycle commits, merged
   into trunk at `64528b1`).** K9 governance gate on `handle_kg_invalidate`
   (`a41c08f`), K10 SSE `host:` prefix bypass (`7496a6e`), K10 HMAC
@@ -1780,7 +1782,8 @@ Follow [`docs/migration-v0.7.0-postgres.md`](../migration-v0.7.0-postgres.html):
 1. Provision postgres + Apache AGE + pgvector per
    [`docs/postgres-age-guide.md`](../postgres-age-guide.html).
 2. `ai-memory schema-init --store-url postgres://…`.
-3. `ai-memory migrate --from sqlite:///… --to postgres://… --dry-run`.
+3. `ai-memory migrate --from sqlite:///… --to-url-file /etc/ai-memory/store-url --dry-run`
+   (the file holds the `postgres://…` URL, mode `0600`; a password never goes on argv).
 4. Real migration; verify row counts + content fingerprint.
 5. Re-point the daemon at postgres via `--store-url` or
    `AI_MEMORY_STORE_URL`.
@@ -1795,7 +1798,7 @@ Follow [`docs/migration-v0.7.0-postgres.md`](../migration-v0.7.0-postgres.html):
 2. Restart the daemon.
 3. (Optional) Re-run the migration tool to backfill links if your
    v0.7-alpha migration predated the Wave 1 link-walk fix:
-   `ai-memory migrate --from sqlite:///… --to postgres://… --since
+   `ai-memory migrate --from sqlite:///… --to-url-file /etc/ai-memory/store-url --since
    <ISO8601>` — only the delta migrates.
 
 ## Operator references

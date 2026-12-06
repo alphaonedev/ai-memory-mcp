@@ -10,10 +10,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · Batman Mode — Activating full-spectrum write-time investment</title>
-<meta name="description" content="ai-memory v0.9.0 operator how-to: take a fresh install from Batman-capable to Batman-active. Operator key, signed seed rules, curator daemon, namespace policies, and per-OS persistence (launchd / systemd / Task Scheduler).">
+<meta name="description" content="ai-memory v1.0.0 operator how-to: take a fresh install from Batman-capable to Batman-active. Operator key, signed seed rules, curator daemon, namespace policies, and per-OS persistence (launchd / systemd / Task Scheduler).">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/batman-active-mode.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#b07d10;--p2:#ffb86b;--p3:#c8a2ff;--good:#b07d10;--bad:#ff6b9d;--warn:#ffd700;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--warn:#ffd700;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -22,7 +22,7 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 .container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
 p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:var(--bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
@@ -99,7 +99,6 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
-  <link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 </head>
 <body>
 
@@ -107,8 +106,8 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Batman Mode</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="whats-new-v09.html" style="color:var(--accent)">v0.9.0</a>
+      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -131,10 +130,12 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
           <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
           <a href="lifecycle.html">Lifecycle</a>
           <a href="performance.html">Performance</a>
           <a href="agent-identity.html">Agent Identity (NHI)</a>
@@ -145,6 +146,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -158,11 +161,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn active">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html" class="current">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -172,11 +177,6 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-          <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-          <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -189,7 +189,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -206,16 +206,20 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
         <a href="a2a-messaging.html">A2A Messaging</a>
+          <a href="a2a-integration.html">Integrate an Agent</a>
         <a href="lifecycle.html">Lifecycle</a>
         <a href="performance.html">Performance</a>
         <a href="agent-identity.html">Agent Identity (NHI)</a>
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -225,21 +229,18 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/">Test Hub</a>
-        <a href="https://alphaonedev.github.io/ai-memory-a2a-v0.6.3.1/">v0.6.3.1 A2A (live)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-test-hub/releases/v0.6.3/">v0.6.3 evidence (historical)</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ship-gate/">Ship Gate</a>
-        <a href="https://alphaonedev.github.io/ai-memory-ai2ai-gate/">A2A Gate</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -252,7 +253,7 @@ footer a{color:var(--text-muted)}
 
 <section class="hero">
   <h1>Going Batman-active.</h1>
-  <p class="tagline">v0.9.0 ships <strong style="color:var(--good)">6 of 6</strong> of Batman's write-time-investment forms <strong style="color:var(--good)">+ the 7th</strong> (substrate-authority at write). All <code>IMPLEMENTED</code>. None active by default. This page is the operator-facing recipe to take a fresh install from <strong style="color:var(--warn)">Batman-capable</strong> to <strong style="color:var(--good)">Batman-active</strong> — and make it survive reboot.</p>
+  <p class="tagline">v1.0.0 ships <strong style="color:var(--good)">6 of 6</strong> of Batman's write-time-investment forms <strong style="color:var(--good)">+ the 7th</strong> (substrate-authority at write). All <code>IMPLEMENTED</code>. None active by default. This page is the operator-facing recipe to take a fresh install from <strong style="color:var(--warn)">Batman-capable</strong> to <strong style="color:var(--good)">Batman-active</strong> — and make it survive reboot.</p>
   <div class="pills">
     <span class="pill">7-step recipe</span>
     <span class="pill">launchd / systemd / Task Scheduler</span>
@@ -265,7 +266,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">The thesis</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">Pay at write time, read for free.</h2>
-    <p class="lede"><strong>Batman</strong> is the published 6-form write-time-investment framework. Memory quality is set at WRITE time, not retrieval time. No amount of rerank fixes a substrate that ingested duplicates, un-atomized blobs, untyped facts, no provenance, no confidence, and no governance. ai-memory v0.9.0 implements all 6 + adds a 7th (substrate-authority over agent-EXTERNAL actions). On a default install the cognitive forms in the write path are on the moment you launch with <code>--tier autonomous</code>; the governance + namespace-policy forms are opt-in and need this recipe.</p>
+    <p class="lede"><strong>Batman</strong> is the published 6-form write-time-investment framework. Memory quality is set at WRITE time, not retrieval time. No amount of rerank fixes a substrate that ingested duplicates, un-atomized blobs, untyped facts, no provenance, no confidence, and no governance. ai-memory v1.0.0 implements all 6 + adds a 7th (substrate-authority over agent-EXTERNAL actions). On a default install the cognitive forms in the write path are on the moment you launch with <code>--tier autonomous</code>; the governance + namespace-policy forms are opt-in and need this recipe.</p>
 
     <table class="matrix">
       <thead>
@@ -283,8 +284,13 @@ footer a{color:var(--text-muted)}
         <tr>
           <td class="form-id">Form 2</td>
           <td>Synchronous atomise-before-embed (source decomposed into atoms BEFORE embedding)</td>
-          <td class="verdict active">ACTIVE</td>
-          <td>On by default in MCP write path</td>
+          <td class="verdict opt-in">OPT-IN</td>
+          <td>Per-namespace <code>auto_atomise</code> + <code>auto_atomise_mode</code> standard, AND a wired curator
+            (<code>LlmCurator</code> is the only production implementation — a loopback Ollama satisfies the certified
+            loopback-only egress posture). At v1.0.0 <em>atoms-before-the-response</em> is an MCP-stdio + sqlite
+            property: the HTTP create funnel always runs DEFERRED and says so
+            (<code>atomise_mode_reason: "deferred_on_http"</code>), and a postgres-backed daemon reports
+            <code>skipped_backend_unsupported</code>. See #2983-#2987.</td>
         </tr>
         <tr>
           <td class="form-id">Form 3</td>
@@ -327,7 +333,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">Default state</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">Capable, not active.</h2>
-    <p class="lede">A fresh v0.9.0 install with <code>--tier autonomous --profile full</code> running gives you Forms 1–4 the moment the MCP server boots. Everything else is dormant by design. The recipe below activates Forms 5, 6, 7 and makes the activation survive reboot.</p>
+    <p class="lede">A fresh v1.0.0 install with <code>--tier autonomous --profile full</code> running gives you Forms 1–4 the moment the MCP server boots. Everything else is dormant by design. The recipe below activates Forms 5, 6, 7 and makes the activation survive reboot. For the complete Batman Mode security architecture, threat model, Form-7 invariants, and incident recovery runbook, see the <a href="batman-mode.html" style="color:var(--p1);text-decoration:underline">Batman Mode Security &amp; Operations Guide &rarr;</a></p>
     <div class="cards">
       <div class="card always">
         <div class="lbl">already on</div>
@@ -484,7 +490,7 @@ ai-memory namespace get-standard --namespace main --json
   <div class="container">
     <span class="eyebrow">Permanence</span>
     <h2 style="font-family:var(--font-sans);font-size:1.75rem">Making it survive reboot.</h2>
-    <p class="lede">Operator key, signed/enabled rules, and namespace policies all live on disk or in SQLite and survive reboot. The curator daemon does not — it needs the OS service manager. The full plist / unit / scheduler XML lives in the <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/batman-active-mode.md#making-it-permanent">markdown companion</a>; here is the shape:</p>
+    <p class="lede">Operator key, signed/enabled rules, and namespace policies all live on disk or in SQLite and survive reboot. The curator daemon does not — it needs the OS service manager. The full plist / unit lives in the <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/batman-active-mode.md#making-it-permanent">markdown companion</a>; here is the shape:</p>
     <div class="cards">
       <div class="card always">
         <div class="lbl">macOS</div>
@@ -495,11 +501,6 @@ ai-memory namespace get-standard --namespace main --json
         <div class="lbl">Linux</div>
         <h3>systemd user unit</h3>
         <p><code>~/.config/systemd/user/ai-memory-curator.service</code>, <code>Restart=on-failure</code>, <code>RestartSec=30s</code>, <code>Nice=5</code>. Pair with <code>loginctl enable-linger $USER</code> for headless hosts.</p>
-      </div>
-      <div class="card always">
-        <div class="lbl">Windows</div>
-        <h3>Task Scheduler</h3>
-        <p><code>New-ScheduledTask -Trigger AtLogOn</code> with <code>-RestartCount 3</code>, <code>-RestartInterval 1m</code>, <code>-StartWhenAvailable</code>.</p>
       </div>
     </div>
     <p class="lede" style="margin-top:1.25rem"><strong>Cloud-LLM key wiring.</strong> A service manager does <strong>not</strong> inherit your login-shell exports: launchd's GUI domain and systemd service units never see an <code>OPENROUTER_API_KEY</code> / <code>XAI_API_KEY</code> you <code>export</code> from <code>~/.zshrc</code>. A curator daemon that can't resolve its key reports <code>key_source=error</code> and every cycle silently logs <code>tagged=0</code>. Prefer <code>[llm].api_key_file = "&hellip;/openrouter-api.key"</code> (mode <code>0400</code>) in <code>config.toml</code> — env-independent and identical across launchd/systemd — or declare the key var inside the plist <code>EnvironmentVariables</code> dict / unit <code>Environment=</code> line.</p>

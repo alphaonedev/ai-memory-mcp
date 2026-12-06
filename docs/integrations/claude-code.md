@@ -6,28 +6,25 @@ layout: doc
 **Category 1 (hook-capable). 100% reliable.** This is the load-bearing
 remediation for issue [#487](https://github.com/alphaonedev/ai-memory-mcp/issues/487).
 
-> ### ⚠️ v0.9.0 — attestation is required by default; Claude Code's MCP client doesn't sign
-> As of **v0.9.0**, ai-memory **rejects unsigned writes** with `403 ATTESTATION_FAILED`.
-> Claude Code's MCP client sends `memory_store` **without a signature**, and ai-memory
-> does **not** self-sign memory writes server-side — so on a v0.9.0 MCP server your
-> Claude Code memory captures would fail.
+> ### ℹ️ v1.0.0 — attestation is surface-scoped; MCP needs no opt-out
+> **This note previously told you to set `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`. Do not do
+> that.** It described the v0.9.0 posture (#1751), which required attestation on *every*
+> surface. Claude Code's MCP client sends `memory_store` **without a signature** and no MCP
+> host can construct the canonical `SignableWrite` envelope, which made that default
+> unsatisfiable on MCP ([#1981](https://github.com/alphaonedev/ai-memory-mcp/issues/1981)).
 >
-> **For a normal single-operator Claude Code setup, opt out** — add this to the
-> ai-memory MCP server's `env` block in `~/.claude.json`:
+> **v1.0.0 ([#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985)) fixed it in the
+> substrate, not in your config:** with `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` **unset**, the
+> fail-closed `403 ATTESTATION_FAILED` applies to the **HTTP direct-write surface only**
+> (`POST /api/v1/memories` + `/bulk`). The MCP `memory_store` and CLI `store` surfaces are the
+> operator-as-actor path: an unsigned write is accepted and lands `attest_level="claimed"`.
+> **A stock Claude Code setup works out of the box with no `env` override.**
 >
-> ```jsonc
-> "mcpServers": {
->   "ai-memory": {
->     "command": "ai-memory",
->     "args": ["mcp", "--profile", "full"],
->     "env": { "AI_MEMORY_REQUIRE_AGENT_ATTESTATION": "0" }
->   }
-> }
-> ```
->
-> Keep attestation **required** only for multi-agent / shared / federated deployments
-> (where the client signs) — attested writes are still available on the CLI
-> (`ai-memory store --sign`). Full guide: **[Attestation setup](../attestation.html)**.
+> Setting `=0` is a **global** override — it also disables the one surface where the gate is
+> genuinely load-bearing (HTTP direct-write, the network surface). Leave it unset. Use `=1`
+> only if you want strict on every surface and your clients can sign; attested writes remain
+> available on the CLI via `ai-memory store --sign`.
+> Full guide: **[Attestation setup](../attestation.html)**.
 
 ## Quick install
 
@@ -138,8 +135,8 @@ the host config.
 **Schema-drift detection.** From v0.6.3.1, boot also surfaces a
 `# ai-memory boot: warn` header when the DB's `schema_version` lies
 outside the binary's supported range. The canonical
-schema is **v78** (verified via `CURRENT_SCHEMA_VERSION` in
-`src/storage/migrations.rs`); an older DB is brought up to v78
+schema is **v109** (verified via `CURRENT_SCHEMA_VERSION` in
+`src/storage/migrations.rs`); an older DB is brought up to that version
 via the in-process migration ladder applied on first daemon start. An agent or
 human running an older `ai-memory` binary against a newer DB (or
 vice versa) sees the drift directly in their session log instead of
@@ -156,8 +153,8 @@ no black-box behaviour:
 
 ```text
 # ai-memory boot: ok
-#   version:    0.8.1
-#   db:         /home/u/.claude/ai-memory.db (schema=v78, 161 memories)
+#   version:    1.0.0
+#   db:         /home/u/.claude/ai-memory.db (schema=v109, 161 memories)
 #   tier:       autonomous (embedder=nomic-embed-text-v1.5, reranker=ms-marco-MiniLM-L-6-v2, llm=xai:grok-4.3)
 #   latency:    12ms
 #   namespace:  ai-memory-mcp (loaded 10 memories)
@@ -417,6 +414,42 @@ ai-memory install claude-code --hook pretool --uninstall --apply
 
 This removes only our managed entry; operator-authored PreToolUse
 entries (under different markers) are left untouched.
+
+## Running more than one ai-memory build
+
+Several ai-memory builds on one machine (a release install plus a build from
+source, or an upgrade you want to try before committing to it) must never share
+one live database file. A database records the schema version of the newest
+build that opened it, and an older build refuses a newer database instead of
+operating it. The refusal reads:
+
+```text
+database schema is AHEAD of this binary: ... this database was written by a
+newer ai-memory build (schema vN); this binary (ai-memory X.Y.Z) supports schema
+vM; upgrade ai-memory to the build that wrote this database, or open a backup
+copy with --db <copy> ...
+```
+
+The refusal is the guard working, not a fault: it leaves the file byte-identical
+and writes nothing. A newer build that opens an older database takes a
+`*.pre-migration-vFROM-to-vTO-*.bak` snapshot next to the file before the
+migration ladder runs, and the same snapshot precedes the documented
+derived-state repair when a build of the same schema version finds damaged
+derived triggers (it is taken before the ladder or repair runs, not before
+every open-time write). The snapshot carries the same permission bits as the
+database (owner-only when the mode cannot be read). On postgres the copy
+selector is `--store-url <copy-url>` instead of `--db <copy>`.
+
+Safe practice:
+
+1. Back up first with `ai-memory backup` (it keeps working against a database
+   that is ahead of the binary).
+2. Point any second or test build at a copy through the `--db <copy>` flag,
+   never at the live file.
+3. Never point a test or source build at the live database. If a refusal names
+   a newer schema, install the build that wrote the database or restore a
+   backup; do not set `AI_MEMORY_ALLOW_SCHEMA_AHEAD` to get past it unless you
+   have verified the build can safely operate that schema.
 
 ## What this does NOT solve
 

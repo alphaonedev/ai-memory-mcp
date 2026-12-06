@@ -75,12 +75,12 @@ approval). [governance atlas](../governance.html) · [`AI_DEVELOPER_GOVERNANCE.m
   peer attestation scopes what each peer may send. The enterprise posture is
   machine-checked by `ai-memory doctor --posture enterprise-federation` and
   can be armed as a boot gate. [enterprise deployment](../enterprise.html) ·
-  [certification](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
+  [certification](../compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
 - **Coordination substrate (v0.8+):** actions (a dependency DAG with a state
   machine), leases (single-holder TTL claims), signals (signed inter-agent
   messages), checkpoints (attested gates) and routines (frozen, replayable
   plans) — all chain-logged. [A2A messaging](../a2a-messaging.html) ·
-  [coordination](../coordination/).
+  [coordination](../coordination.html).
 
 ## Module 6 — Operating it
 
@@ -138,9 +138,14 @@ posture check, a test, or a published evidence bundle behind it.
 
 Certified operating scope for the top stages: **500–1000-agent clusters,
 composed in 500-agent blocks**, within the documented peer-federation
-ceiling — [certification §1 and §6](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
+ceiling — [certification §1 and §6](../compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md).
 
-### 9.2 The data tier: PostgreSQL 18.6 + Apache AGE 1.8.0 + pgvector 0.8.6
+### 9.2 The data tier: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7
+
+Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit
+06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for
+PostgreSQL 19). The pins, the patch's SHA-256 included, live in
+`deploy/docker-1461/provision/lib.sh` (#9927, #9965).
 
 - **Why this triple:** multi-writer durability and strong consistency
   (Postgres), native graph traversal of `memory_links` via Cypher (AGE) with
@@ -215,7 +220,7 @@ The committed kit `deploy/enterprise-federation-repro/` (`gen-certs.sh`,
 substrate the audit used — certificates, the pg + AGE + pgvector tier over
 TLS, the seed corpus, the posture env, the mTLS daemon — and re-runs the
 verification. Narrated walkthrough:
-[enterprise-federation-repro](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/enterprise-federation-repro.html).
+[enterprise-federation-repro](../compliance/enterprise-federation-repro.html).
 Operational runbook order: keys → tier (superuser pre-create) →
 `schema-init --embedding-dim N` → posture (must be all-PASS) → `serve` with
 `--tls-cert/--tls-key/--mtls-allowlist` → enroll agents and bind keys →
@@ -235,5 +240,5 @@ purpose, is the [PR #3260 audit record](../audit/pr-3260-3x7-vote-and-nhi-assess
 1. [at a glance](../at-a-glance.html) → 2. [data flow](../data-flow.html) →
 3. [schema](../schema.html) → 4. [attestation](../attestation.html) →
 5. [governance](../governance.html) → 6. [postgres + AGE guide](../postgres-age-guide.md) →
-7. [enterprise deployment](../enterprise.html) → 8. [certification](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md) → 9. [Batman mode](../batman-active-mode.html) + [repro kit](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/enterprise-federation-repro.html) →
+7. [enterprise deployment](../enterprise.html) → 8. [certification](../compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md) → 9. [Batman mode](../batman-active-mode.html) + [repro kit](../compliance/enterprise-federation-repro.html) →
 9. the source: [github.com/alphaonedev/ai-memory-mcp](https://github.com/alphaonedev/ai-memory-mcp).

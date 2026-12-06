@@ -36,7 +36,7 @@ layout: doc
 | QW-1 file-backed reflection export | `memory_export_reflection` MCP tool | Opt-IN per namespace | `auto_export_reflections_to_filesystem = true` |
 | QW-2 persona-as-artifact | `memory_persona` + `memory_persona_generate` tools, `MemoryKind::Persona` | Opt-IN per namespace | `auto_persona_trigger_every_n_memories = N` ([doc](persona.html)) |
 | QW-3 context-offload primitive | `memory_offload` + `memory_deref` tools | Caller-driven | [doc](context-offload.html) |
-| Provider-agnostic LLM substrate ([#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067)) | `LlmProvider::OpenAiCompatible` wire shape, 15 vendor aliases, `OllamaClient::from_env()` | Backend defaults to `ollama` if `AI_MEMORY_LLM_BACKEND` unset — every v0.6.4 caller keeps working | Set `AI_MEMORY_LLM_BACKEND` + (alias-specific) API key env var to route the smart / autonomous tier to any of xAI / OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Qwen / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp |
+| Provider-agnostic LLM substrate ([#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067)) | `LlmProvider::OpenAiCompatible` wire shape, 11 vendor aliases, `OllamaClient::from_env()` | Backend defaults to `ollama` if `AI_MEMORY_LLM_BACKEND` unset — every v0.6.4 caller keeps working | Set `AI_MEMORY_LLM_BACKEND` + (alias-specific) API key env var to route the smart / autonomous tier to any of xAI / OpenAI / Anthropic / Gemini / Mistral / Groq / Together / Cerebras / OpenRouter / Fireworks / LMStudio / vLLM / llama.cpp |
 | Mobile target CI ([#1068](https://github.com/alphaonedev/ai-memory-mcp/issues/1068)) | `aarch64-apple-ios` + `aarch64-linux-android` cross-compile gates, iOS xcframework + Android jniLibs release artifacts, simulator/emulator runtime tests | No change for desktop deploys | Consume `ai-memory-ios.xcframework.tar.gz` + `ai-memory-android.tar.gz` release artifacts; C-ABI FFI surface itself lands v0.7.x |
 
 ---
@@ -105,14 +105,14 @@ post-grand-slam inventory: [`docs/internal/v070-feature-inventory.md`](internal/
 
 | Tool | Family | Track / form | One-line description |
 |---|---|---|---|
-| `memory_load_family(family)` | Core | B1 | Always-on loader — registers the named family's tools without restarting the MCP server. |
-| `memory_smart_load(intent)` | Core | B2 | Embedding-matched loader — picks the family that best fits a natural-language intent string. |
+| `memory_load_family(family)` | Core | B1 | Always-on MEMORY loader — returns top-k recent + high-priority memories tagged with the named family. It does NOT register tools (corrected 2026-08-09, [#2781](https://github.com/alphaonedev/ai-memory-mcp/issues/2781); this row previously said it "registers the named family's tools without restarting the MCP server", which was never true). |
+| `memory_smart_load(intent)` | Core | B2 | Embedding-matched MEMORY loader — picks the family that best fits a natural-language intent string, then forwards to `memory_load_family`. |
 | `memory_find_paths(source, target, max_depth=5)` | Graph | J7 | Returns paths through the knowledge graph; Cypher on AGE, recursive CTE on SQLite. |
 | `memory_replay(memory_id, depth?)` | Graph | I4 / L2-4 | Reconstructs the transcript chain for a memory by traversing `memory_transcript_links`. |
 | `memory_verify(link_id)` | Graph | H4 | Returns `{signature_verified, attest_level, signed_by, signed_at}` for a link. |
 | `memory_pending_list` | Power | K10 | Lists pending approval requests. **Note:** the original v0.7-alpha drafts called this `memory_approval_pending`; the shipped name is `memory_pending_list`. |
 | `memory_pending_approve(id, …)` | Power | K10 | Approves a pending action. HMAC-signed body required. |
-| `memory_pending_reject(id, …, remember=forever?)` | Power | K10 | Rejects a pending action; `remember=forever` enables progressive trust. |
+| `memory_pending_reject(id, …, remember=once|session?)` | Power | K10 | Rejects a pending action; `remember=session` remembers it for this process (`remember=forever` is refused, #3394). |
 | `memory_subscription_dlq_list` | Power | K7 | Lists dead-letter subscription deliveries. |
 | `memory_subscription_replay` | Power | K7 | Replays a DLQ entry. |
 | `memory_quota_status` | Power | K8 | Returns the caller's per-agent daily quota row. See [`docs/k8-quotas.md`](k8-quotas.html). |
@@ -191,7 +191,7 @@ Operator doc: [`docs/provenance.md`](provenance.html).
 - `AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE` — shadow-mode sample rate (default 0.1).
 - `AI_MEMORY_CONFIDENCE_DECAY` — enable per-memory freshness decay.
 
-Schema migration `0033_v07_form5_confidence_calibration.sql`. Capability registry entry: `CapabilityConfidenceCalibration` at `src/config.rs:1331`.
+Schema migration `0033_v07_form5_confidence_calibration.sql`. Capability registry entry: [`CapabilityConfidenceCalibration`](../src/config.rs).
 
 Operator doc: [`docs/confidence-calibration.md`](confidence-calibration.html).
 
@@ -383,8 +383,7 @@ Operator docs: [`docs/governance.md`](governance.html), [`docs/policy-engine.md`
 v0.7.0 promotes the LLM client to a provider-agnostic substrate. Pre-v0.7.0
 the smart and autonomous tiers required local Ollama; post-v0.7.0 the same
 tiers run against any of: local Ollama, xAI Grok, OpenAI, Anthropic (via
-the OpenAI shim), Google Gemini, DeepSeek, Kimi (Moonshot), Qwen (Alibaba),
-Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio,
+the OpenAI shim), Google Gemini, Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio,
 vLLM, or llama.cpp server.
 
 **No action required for v0.6.4 callers** — `AI_MEMORY_LLM_BACKEND`
@@ -409,7 +408,7 @@ db   = "/Users/<you>/.claude/ai-memory.db"
 
 [llm]
 backend     = "xai"                    # ollama | openai | xai | anthropic | gemini |
-                                       # deepseek | kimi | qwen | mistral | groq |
+                                       # mistral | groq |
                                        # together | cerebras | openrouter |
                                        # fireworks | lmstudio | openai-compatible
 model       = "grok-4.3"               # vendor-specific identifier

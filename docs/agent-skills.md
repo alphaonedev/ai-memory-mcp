@@ -45,6 +45,28 @@ makes a skill portable, audit-trail-attested, content-addressed,
 and round-trip-stable across registration, export, and
 re-registration on a different node.
 
+## Storage-backend support: SQLite only (#3183)
+
+> **The skills plane requires a SQLite-backed daemon.** Postgres ships
+> no `skills` table (`migrate_v82` is a version stamp with no DDL) and the
+> substrate below is typed on a `rusqlite::Connection`, so on a daemon
+> started with `--store-url postgres://…` every one of the 8
+> `/api/v1/skill/*` paths returns `501 NOT IMPLEMENTED` and the
+> `memory_skill_*` MCP tools are unavailable. `/api/v1/capabilities`
+> reports `skills.implemented: false` there, with an explicit
+> `unsupported_on_postgres` / `unsupported_reason` disclosure.
+>
+> This is a hard, fail-closed refusal rather than a degraded mode, and
+> deliberately so: the handlers would otherwise have written the skill row
+> to the node-local scratch SQLite file the daemon opens against `--db` —
+> empty, invisible to every peer, and discarded on container restart.
+> Refusing loudly is the data-integrity posture; silently persisting an
+> executable artefact somewhere it will vanish is not. Postgres skills
+> storage is tracked by
+> [#2804](https://github.com/alphaonedev/ai-memory-mcp/issues/2804); see
+> [`postgres-age-guide.md` § What still returns 501 on postgres](postgres-age-guide.html)
+> for the whole postgres 501 inventory.
+
 ## Substrate vs runtime relationship
 
 | Layer | What ai-memory does | What the host agent does |
@@ -58,9 +80,9 @@ agent a content-addressed, signed, optionally-composed activation
 payload. What the agent does with that payload is opaque to
 ai-memory.
 
-## MCP tools — the seven `memory_skill_*` verbs
+## MCP tools — the nine `memory_skill_*` verbs
 
-The 7 MCP tools that make up the Agent Skills wire surface:
+The 9 MCP tools that make up the Agent Skills wire surface:
 
 | Tool | Family | Wave | Purpose |
 |---|---|---|---|
@@ -68,19 +90,23 @@ The 7 MCP tools that make up the Agent Skills wire surface:
 | `memory_skill_list` | `other` | L1-5 | List current (non-superseded) skills with `~100 tokens/skill`. Returns id, name, description, namespace, digest, metadata. **Body is NOT decompressed** — use `memory_skill_get` for activation. |
 | `memory_skill_get` | `other` | L1-5 | Return the full activation payload: metadata + decompressed body. Old version ids remain addressable after supersession (durable history). |
 | `memory_skill_resource` | `other` | L1-5 | Fetch a single resource by `(skill_id, resource_path)`, digest-verified against the row's SHA-256 before return. Errors on digest mismatch. |
-| `memory_skill_export` | `other` | L1-5 | Write SKILL.md + `resources/` to a target folder. Re-registering from the exported folder produces the **identical SHA-256 digest** — the round-trip guarantee. Appends a `skill.exported` row to `signed_events`. |
+| `memory_skill_export` | `other` | L1-5 | Write SKILL.md + `resources/` to a target folder **inside the export root** (#3357 — see *Export root* below). Re-registering from the exported folder produces the **identical SHA-256 digest** — the round-trip guarantee (for a promoted skill, only when re-registered by the same authenticated principal; see *Round-trip semantics*). Appends a `skill.exported` row to `signed_events`. |
 | `memory_skill_promote_from_reflection` | `other` | L2-6 | Promote a `Reflection`-kind memory (depth ≥ 1, default floor `1`) to a SKILL.md-format skill. Each `reflects_on` source becomes a `references/source_{i}.md` resource. Frontmatter records `derived_from_reflection_id` + `original_reflection_depth`. The resulting digest is identical to a hand-authored SKILL.md with the same content. |
 | `memory_skill_compositional_context` | `other` | L2-7 | Return a skill body + reflection memories from the namespaces declared in its `composes_with_reflections` frontmatter list, bounded by `max_reflection_depth` and a caller-supplied token budget (`budget_tokens`, default 4000, max 32000). |
+| `memory_skill_retire` | `other` | #2024 | **Reversible.** Retire (hide + block re-register) or unretire a skill lineage. Default target is the whole `(namespace, name)` lineage; pass `skill_id` to act on a single version. Idempotent (`affected=0` when already in the requested state). Set `unretire=true` to reverse. Backed by the schema-v82 `retired_at` / `retired_by` / `retire_reason` columns — the skill rows are NOT deleted. Admin-gated; HTTP twin `POST /api/v1/skill/{id}/retire`. |
+| `memory_skill_delete` | `other` | #2024 | **IRREVERSIBLE.** Hard-purge an entire `(namespace, name)` lineage — every version plus its resources. Refused unless the lineage is already retired, or `force=true` is passed: retire-first is the explicit-intent gate. Emits a signed `skill.purged` `signed_events` row that survives the erasure, so the destruction itself stays auditable. No HTTP route by design. |
 
-(All seven report the `other` family in the MCP registry —
+(All nine report the `other` family in the MCP registry —
 `crate::profile::Family::Other`; they ship in `--profile full`.)
 
-Total: 7 MCP tools in the `memory_skill_*` family. The MCP tool
+Total: 9 MCP tools in the `memory_skill_*` family at v1.0.0 —
+the 7 L1-5/L2 verbs below plus the two #2024 lifecycle verbs
+(`memory_skill_retire`, `memory_skill_delete`). The MCP tool
 count grew from 60 → 63 across the L2 wave (L2-3 +
 `memory_dependents_of_invalidated`; L2-6 +
 `memory_skill_promote_from_reflection`; L2-7 +
 `memory_skill_compositional_context`). The skill-family count alone
-is 7 because the original L1-5 substrate landed 5 of the verbs
+was 7 through v0.9.0 because the original L1-5 substrate landed 5 of the verbs
 (`register`, `list`, `get`, `resource`, `export`) before L2-6 and
 L2-7 added the closing-loop verbs.
 
@@ -170,10 +196,58 @@ across operating systems, and across the v0.7.0 → v0.8.0 schema
 revisions documented in
 [`docs/MIGRATION_v0.7.md`](MIGRATION_v0.7.html).
 
+**Promoted skills are principal-bound (v1.0.0 #8832).** A skill promoted
+from a reflection carries a `metadata._visibility` scope binding naming
+the promoting principal, and export keeps it so the digest is unchanged.
+The round trip above therefore holds for a promoted skill only when the
+re-registering caller is the same authenticated principal that promoted
+it. Registered by a DIFFERENT principal, or with no resolved principal,
+the binding is refused (`AGENT_ID_MISMATCH` / `IDENTITY_REQUIRED`); the
+cross-principal text is `memory_skill_register refused: metadata '_visibility' is bound to a different principal; remove the '_visibility' binding and register the skill as your own (its digest then differs from the exported digest), or register it as the principal that promoted it` (no principal id is echoed). A skill without a binding (every
+hand-authored skill) keeps the guarantee for every principal.
+
+A `_visibility` binding supplied on the register path is accepted only
+as the promote shape for the authenticated principal (3-agent vote
+(71472661) B 3-0, conditions B-1..B-14): `agent_id` comes only from the
+authenticated principal, and `scope` is caller-declared, must be a
+canonical scope token the principal is a member of in the namespace,
+and only narrows relative to an unbound register. It is NOT evidence of
+promote's narrowest-scope derivation and grants nothing a plain register
+does not. A bound register may not supersede a current skill of the same
+namespace and name that is not bound to the same principal (`CONFLICT`).
+The default agent id is host-derived (`host:<hostname>`) and differs per
+host, so it owns no binding.
+
 `memory_skill_export` appends one `skill.exported` row to the
 append-only `signed_events` audit table on every export, so a
 downstream auditor can re-derive when and by whom a skill was
 moved off the substrate.
+
+## Export root (#3357)
+
+`memory_skill_export` writes on the host, so its caller-supplied
+`target_folder` is CONFINED to an export root — the write-side twin of the
+`AI_MEMORY_SKILLS_IMPORT_ROOT` register jail (#1923). The root is resolved
+fail-closed, before any filesystem I/O:
+
+- `AI_MEMORY_SKILLS_EXPORT_ROOT`, when the operator sets it. It must already
+  exist — an operator root is never created, so an env typo refuses rather
+  than silently minting a jail nowhere anyone meant.
+- Otherwise a `skills-export` directory **beside the resolved store**: the
+  parent directory of the `--db` path this process opened. It is created on
+  first export with mode `0700`.
+
+If neither resolves to an existing directory the export is REFUSED; there is
+no unconfined fallback, and the process working directory is deliberately not
+one — a daemon's CWD is arbitrary (frequently `/` or `$HOME`), which is not a
+jail.
+
+A `target_folder` must then resolve inside that root. A `..` component is
+rejected lexically, a relative path is anchored at the root, the deepest
+existing ancestor is canonicalized (so a planted `<root>/link -> /etc` is
+caught), and containment is re-asserted after the directory is created and
+before `SKILL.md` is written. The response still echoes the caller's
+`target_folder` spelling, so the round-trip guarantee above is unchanged.
 
 ## Cross-node interchange (export-folder round-trip)
 
@@ -189,6 +263,20 @@ content-addressed over the canonical serialisation, node B's
 registered row carries the **identical SHA-256 digest** — pinned
 end-to-end by
 [`tests/cov_17_skills_federation_roundtrip.rs`](../tests/cov_17_skills_federation_roundtrip.rs).
+
+That guarantee is for an unbound skill. A **promoted** skill carries
+the promoting principal's scope binding (see *Round-trip semantics*),
+so on node B it registers with the identical digest only for the same
+authenticated principal (set `AI_MEMORY_AGENT_ID` on node B to the
+promoting principal; the host-default id differs per host and is
+refused). Registered by a different principal it is refused with the
+message that names the remedies (remove the binding and register the
+skill as your own, its digest then differs, or register it as the
+promoting principal), and the refusal never echoes the other
+principal's id. Both outcomes and the
+unbound cross-principal digest are pinned by
+`exported_promoted_skill_is_principal_bound_on_reregister_8832` in
+[`tests/skill_scope_integrity_8832_8834.rs`](../tests/skill_scope_integrity_8832_8834.rs).
 
 On the receiving node:
 
@@ -226,10 +314,72 @@ signature) carry `attest_level = "unsigned"` and the signature
 column is empty — verification surfaces this honestly rather than
 silently passing.
 
-Verification on read is **always-on**: `memory_skill_resource`
-re-derives the resource's SHA-256 digest and compares to the
-recorded value before returning the decompressed bytes. Mismatch is
-an error, never a quiet fallback.
+Verification on read is **always-on and single-funnel** (v1.0.0
+#8834): every read path (`memory_skill_get`, `memory_skill_list`,
+`memory_skill_resource`, `memory_skill_export`,
+`memory_skill_compositional_context`, the CLI twins and the HTTP
+routes) loads the row through one verified reader that re-derives
+each resource digest and the skill digest, and checks the stored
+signature over the digest. Failures are fail-closed and exact:
+`skill integrity check failed: digest mismatch for skill <id>`,
+`skill integrity check failed: skill <id>` (a resource whose content
+no longer matches its stored digest, or that has no stored digest; the
+stored resource path goes to the operator log only, #9174),
+`… signature invalid for skill <id>` and
+`… signer public key unavailable for skill <id>` (a signed skill
+whose signer has no enrolled key is refused, never read as
+unsigned) and `… signing agent named without a signature for
+skill <id>` (a row that names a signer but carries no signature is
+refused, never read as unsigned). A stored `allowed_tools` or
+`metadata` column that does not parse, or a corrupt or oversize
+stored blob, is refused the same way instead of being read as empty
+(a stored blob that does not decode renders `zstd decompress body:
+stored blob does not decode` or `zstd decompress resource: stored blob
+does not decode`; the decoder message stays on the operator log). A signer is stored only when the
+register call signs the digest (a keypair with no private half
+stores no signer), and the read paths return `signing_agent` only
+for a signature that verified. The visibility check runs before
+any integrity verdict, so a caller who may not read a skill gets
+`skill not found: <id>` even when the row is damaged.
+`memory_skill_list` omits a row that fails verification (with a
+warning in the log) and refuses the whole call with the sanitized
+`internal storage error` when the store itself fails; it filters
+in SQL and returns at most `SKILL_LIST_PAGE_LIMIT` (1000) rows,
+setting `truncated: true` when more matched. The HTTP read routes
+(get, resource, export and compose) share one renderer: `400` with
+the skill-level text (a resource-level failure renders
+`skill integrity check failed: skill <id>`, never a stored path),
+`404` for a missing or hidden skill or resource, and the sanitized
+`500` for a store or decode failure.
+
+**Promoted-skill scope (v1.0.0 #8832).** A skill promoted from a
+reflection takes the NARROWEST scope of its sources: any `private`
+source, a `team`/`unit`/`org` source in another namespace, or an
+absent or unknown scope makes the skill `private` to the promoting
+caller. The binding is stored under `metadata._visibility`, is part
+of the digest (only when present, so pre-#8832 digests are
+unchanged), and every read funnel applies the memory visibility
+predicate to it, so private source content is never republished to
+another agent. Keys beginning with `_` are stamped by the substrate.
+`memory_skill_register` (and its CLI and HTTP twins) accepts exactly
+one of them: a top-level `_visibility` binding in the shape promote
+stamps, `{scope: <private|team|unit|org|collective>, agent_id:
+<registering principal>}` with no other key, where the registering
+principal is the authenticated caller (the HTTP admin caller; for MCP
+and the CLI the process identity, `AI_MEMORY_AGENT_ID` first), never a
+request field or the skill body. A binding naming another principal is
+refused with the remedy message above; any other binding shape with
+`memory_skill_register refused: metadata '_visibility' must be exactly
+{"scope": <private|team|unit|org|collective>, "agent_id": <registering
+principal>} with no other key`; and every other reserved key, at any
+depth, with `memory_skill_register refused: metadata carries a reserved
+key (keys beginning with '_' are stamped by the substrate, never
+supplied by the caller; only a top-level '_visibility' binding exported
+for the registering principal is accepted)`. `memory_skill_export`
+keeps the binding (it is digest-bound) and strips every other reserved
+key. The CLI read verbs refuse a set but shape-invalid
+`AI_MEMORY_AGENT_ID` (exit 2) rather than reading as the local
+operator.
 
 The skill-level signature complements (does not replace) the
 forensic-bundle attestation described in

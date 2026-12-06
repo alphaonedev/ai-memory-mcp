@@ -80,7 +80,7 @@ This page is the engineering-precise primer. The procurement-level
 introduction lives in [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html).
 The CHANGELOG block sits under v0.7.0 in [`../CHANGELOG.md`](../CHANGELOG.md).
 The category-level comparison against other agent-memory projects
-(mem0, Letta, Tencent TencentDB Agent Memory, etc.) lives in
+(mem0, Letta, System Y, etc.) lives in
 [`positioning.md`](positioning.html).
 
 ## Conceptual model
@@ -491,6 +491,18 @@ promote) and refuses depths below
 **round-trip digest guarantee** holds: promote → export → re-register
 produces the IDENTICAL SHA-256 digest as the in-DB row — the lineage
 is preserved cryptographically across promotion and re-registration.
+The promoted skill carries a `_visibility` binding that names the
+promoting principal, so the guarantee holds when that principal
+re-registers; a different principal is refused with a message naming
+the remedies (v1.0.0 #8832, see `docs/agent-skills.md` *Round-trip
+semantics*).
+
+The reflection and every linked source must be readable by the resolved caller
+before promotion renders, audits, signs or registers the bundle (#3551).
+Hidden and missing members both refuse with `reflection not found: <requested id>`;
+deleted-source stubs are no longer produced. `metadata.promoted_by` records the
+resolved actor. HTTP promotion remains admin-only and SQLite-only; PostgreSQL
+returns 501, and its promotion allowed path is not applicable until #2804.
 
 Full surface is documented in [`docs/agent-skills.md`](agent-skills.html);
 this section pins the substrate-side contract for the reflection ↔
@@ -515,6 +527,25 @@ opening a `sqlite3` shell. The on-disk artefact is **derived** —
 the SQL row stays canonical; the directory is safe to delete and
 regenerate.
 
+On Unix, CLI and automatic exports create mode 0700 export roots and namespace
+directories owned by the current user, and atomically publish mode 0600 files.
+Existing managed directories must already have permission bits 0700 (owner only;
+a setgid bit inherited from the parent directory is accepted, as are sticky and
+setuid bits, which are ignored); the exporter refuses broader directories
+instead of changing permissions. Choose a new private root or explicitly repair
+the owned export directories before retrying an older 0755 tree. Existing
+ancestors are not changed and must remain under trusted
+control. Symlink directories and symlink/non-regular file destinations are
+refused. Ordinary `team/alpha` namespace nesting is preserved.
+Platforms without Unix permissions refuse these exports.
+Refusal cannot undo earlier disclosure. A crash can leave a private
+`.private-export-*.stage` file. Before publication, a sweep runs once per destination
+directory per CLI run and once per automatic reflection or persona export call. It removes only regular staging
+files whose modification time is older than one hour; newer or future modification
+times are retained, as are symlinks and non-regular entries. Cleanup errors warn
+without stopping export. Remove any remaining incomplete stages manually only with
+exporters stopped.
+
 ```bash
 # Bulk export, operator-driven.
 ai-memory export-reflections \
@@ -532,13 +563,30 @@ Frontmatter fields (in this order): `memory_id`, `namespace`,
 level across the row's outbound `reflects_on` edges), `created_at`,
 `agent_id`, then a sequence-shaped `reflects_on` block listing
 target ids + per-edge attest levels. Body is the reflection's
-`content` field, untouched.
+`content` field, untouched apart from the export confidentiality boundary.
+
+Both the CLI and the automatic export run every row through the export
+confidentiality boundary that `export` uses (#9606). A row classified into
+a forbidden export class (private-key material, master or threshold secret,
+governance signing key, biometric embedding) is never written and leaves one
+signed `export.forbidden_class_refused` audit row; credential values in the
+surviving rows are written redacted when secret screening is on. The CLI
+prints a structured `export_report` line on stderr and exits `3` when a row
+was withheld; the automatic export writes nothing for that row and logs a
+warning.
 
 The companion MCP tool `memory_export_reflection` returns the
 rendered content + a suggested filename without touching the
 filesystem — the agent harness owns disk I/O so the substrate
 stays under the operator's capability gate. Symmetric with
-`memory_skill_export` (L1-5).
+`memory_skill_export` (L1-5). MCP and HTTP export admit the reflection and every
+linked source before rendering; a hidden or missing member returns the same
+`reflection not found: <requested id>` refusal. HTTP uses its header-bound caller
+on both backends. Export and HTTP promotion permit an admin read exemption only
+when the caller passes both the explicit admin allowlist and the existing trusted,
+identity-bound admin check. Substrate namespaces remain excluded from these
+unscoped reads. MCP with no configured identity retains local single-operator
+visibility; a configured but malformed identity fails closed.
 
 Per-namespace auto-export: setting
 `governance.auto_export_reflections_to_filesystem: true` on a
@@ -580,7 +628,9 @@ full bypass-impossibility surface.
 - Bypass-impossibility integration tests covering the
   `storage::insert` pre-write hook, the `check_agent_action`
   helper, and the operator-keypair gating on rule mutations
-  ([`tests/governance/`](../tests/governance/)).
+  ([`tests/governance_storage_insert_hook.rs`](../tests/governance_storage_insert_hook.rs),
+  [`tests/governance_agent_action.rs`](../tests/governance_agent_action.rs),
+  [`tests/governance_l16_activation.rs`](../tests/governance_l16_activation.rs)).
 - MCP read-only inspection of the rule corpus
   (`memory_rule_list`, `memory_check_agent_action`); rule
   mutation is operator-only via CLI/HTTP with the signed operator
