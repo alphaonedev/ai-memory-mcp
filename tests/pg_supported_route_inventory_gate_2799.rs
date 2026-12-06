@@ -80,9 +80,10 @@ fn all_registered_paths() -> Vec<&'static str> {
         // v1.0.0 #8444 - the Agent2Agent standard binding pair (served on postgres).
         routes::A2A,
         routes::AGENT_CARD,
-        // v1.0.0 #2402 — the operator quarantine route-OUT pair.
+        // v1.0.0 #2402 + #10646 G-13b — operator quarantine route-OUT + subtree decontamination.
         routes::ADMIN_QUARANTINE,
         routes::ADMIN_QUARANTINE_ID_RELEASE,
+        routes::ADMIN_QUARANTINE_SUBTREE,
         routes::AGENTS,
         routes::AGENTS_ID_PUBKEY,
         // v1.0.0 #3464 — the proof-of-possession bind challenge.
@@ -380,9 +381,14 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // through `app.store.raise_link_attestation` (`PostgresStore` impl in
 // `src/store/postgres/link_raise_attest_10410.rs`), never `app.db.lock()`.
 // Proof: `tests/link_raise_attest_10410.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 79;
+// 2026-12-06 (#10646 G-13b) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `POST /api/v1/admin/quarantine/{id}/release-subtree`. Admin-gated (`require_admin`),
+// record-stop gated, dispatches through `app.store.decontaminate_subtree`
+// (`PostgresStore` impl in `store::postgres::swarm_rewind`), never `app.db.lock()`.
+// Proof: `tests/boid_s2_rewind_decontam_10646.rs`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 80;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 92;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 93;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -470,6 +476,8 @@ const EXPECTED_ALLOWLIST_HELPERS: &[&str] = &[
     "actions_transition_path",
     // v1.0.0 #2402 — /api/v1/admin/quarantine/{id}/release
     "admin_quarantine_release_path",
+    // #10646 G-13b — /api/v1/admin/quarantine/{id}/release-subtree
+    "admin_quarantine_release_subtree_path",
     // v1.0.0 #3474 — /api/v1/agents/{id}/api-key and
     // /api/v1/agents/{id}/api-key/revoke (admin per-agent api-key enrolment).
     "agents_api_key_path",

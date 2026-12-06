@@ -542,9 +542,12 @@ fn swarm_rewind_refuses_on_a_postgres_store_url_without_phantom_writing_3924() {
         "`swarm-rewind` must exit non-zero on a postgres:// store URL; status={:?} out={combined}",
         out.status
     );
+    #[cfg(not(feature = "sal-postgres"))]
     assert!(
-        combined.contains("#2572") && combined.contains("HTTP daemon"),
-        "the refusal must cite #2572 and name the HTTP-daemon remedy: {combined}"
+        combined.contains("#2572")
+            && combined.contains("HTTP daemon")
+            && combined.contains("sal-postgres"),
+        "on a SQLite-only build, refusal must cite #2572, sal-postgres, and the HTTP-daemon remedy: {combined}"
     );
     assert!(
         !combined.contains(PG_PASSWORD),

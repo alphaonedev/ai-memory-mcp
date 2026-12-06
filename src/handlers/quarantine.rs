@@ -49,8 +49,10 @@
 use crate::handlers::identity_binding::IdentityHeaders;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::response::IntoResponse;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -63,6 +65,19 @@ use crate::db;
 const LIST_ENDPOINT: &str = "quarantine_list";
 /// `require_admin` endpoint tag for the release.
 const RELEASE_ENDPOINT: &str = "quarantine_release";
+/// `require_admin` endpoint tag for atomic subtree decontamination (#10646 G-13b).
+const RELEASE_SUBTREE_ENDPOINT: &str = "quarantine_release_subtree";
+
+/// Optional JSON body for `POST /api/v1/admin/quarantine/{id}/release-subtree`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ReleaseSubtreeRequest {
+    /// Maximum lineage depth to walk downstream of `{id}` (clamped to server ceiling).
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    /// Preview only when `true` (zero writes and no audit event).
+    #[serde(default)]
+    pub dry_run: bool,
+}
 
 /// Query parameters for `GET /api/v1/admin/quarantine`.
 #[derive(Debug, Deserialize)]
@@ -216,6 +231,111 @@ fn release_body(id: &str, released: bool) -> serde_json::Value {
         "id": id,
         "released": released,
     })
+}
+
+/// Parse an optional JSON body for `POST /api/v1/admin/quarantine/{id}/release-subtree`.
+/// An empty body resolves to `ReleaseSubtreeRequest::default()`; a non-empty
+/// malformed JSON body fails closed with `400 Bad Request`.
+fn parse_release_subtree_body(body: &Bytes) -> Result<ReleaseSubtreeRequest, Response> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(ReleaseSubtreeRequest::default());
+    }
+    serde_json::from_slice::<ReleaseSubtreeRequest>(body).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("invalid release-subtree JSON body: {e}") })),
+        )
+            .into_response()
+    })
+}
+
+/// `POST /api/v1/admin/quarantine/{id}/release-subtree` — Epic #10646 (`G-13b`):
+/// atomically decontaminate a contaminated subtree rooted at `{id}` in ONE
+/// transaction on BOTH SQLite and PostgreSQL 19.0.
+///
+/// Admin-gated via [`crate::handlers::admin_role::require_admin`] and
+/// record-stop gated (`503 RECORD_STOPPED` on mutating runs). Walks
+/// contaminated rows via `contaminated_from` / `derives_from` lineage, restores
+/// each row's `prior_lifecycle_state`, strips `metadata.contamination`, leaves
+/// `quarantined` / `tombstoned` rows untouched, and appends ONE signed
+/// `swarm.decontaminate` audit event binding all released ids. Idempotent on
+/// already-open rows.
+pub async fn release_quarantined_subtree(
+    State(app): State<AppState>,
+    headers: IdentityHeaders,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let (caller, is_admin) = match crate::handlers::admin_role::require_admin(
+        &app,
+        &headers,
+        RELEASE_SUBTREE_ENDPOINT,
+    ) {
+        Ok(c) => (c, true),
+        Err(resp) => return resp,
+    };
+    #[cfg(not(feature = "sal"))]
+    let _ = is_admin;
+
+    if let Err(e) = crate::validate::RequestValidator::validate_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let req = match parse_release_subtree_body(&body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let max_depth = crate::storage::decontaminate::clamp_subtree_depth(req.max_depth);
+
+    crate::governance::audit::record_decision(
+        &caller,
+        "allow",
+        RELEASE_SUBTREE_ENDPOINT,
+        "",
+        crate::governance::audit::ForensicPayload::new().ident("id", &id),
+    );
+
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        let ctx = crate::store::CallerContext::for_admin_checked(caller.clone(), is_admin);
+        return match app
+            .store
+            .decontaminate_subtree(&ctx, &id, max_depth, req.dry_run, None)
+            .await
+        {
+            Ok(report) => Json(report).into_response(),
+            Err(e @ crate::store::StoreError::Stopped { .. }) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "code": crate::errors::error_codes::RECORD_STOPPED,
+                    "error": e.to_string(),
+                })),
+            )
+                .into_response(),
+            Err(e) => super::store_err_to_response(e),
+        };
+    }
+
+    let mut lock = app.db.lock().await;
+    if !req.dry_run
+        && let Err(e) = crate::storage::record_stop::gate_storage_conn(&lock.0)
+    {
+        return crate::handlers::errors::record_stopped_response(&e);
+    }
+    match db::decontaminate::decontaminate_subtree_sqlite(
+        &mut lock.0,
+        &id,
+        max_depth,
+        &caller,
+        req.dry_run,
+        None,
+    ) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => crate::handlers::errors::handler_error_500(&e),
+    }
 }
 
 #[cfg(test)]

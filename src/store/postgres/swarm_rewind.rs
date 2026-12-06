@@ -24,11 +24,19 @@
 //! [`crate::cost::postgres::lineage_nodes_rollup_pg`] — the first production reader
 //! of the #3323 postgres counters.
 
+use std::collections::{BTreeSet, HashSet};
+
 use super::{
     CallerContext, PgSignedEventInsert, PostgresStore, StoreError, StoreResult,
     pg_append_signed_event_with_chain_in_tx, to_store_err,
 };
-use crate::models::LifecycleState;
+use crate::models::{LifecycleState, RoutineState};
+use crate::storage::decontaminate::{
+    AUTO_FREEZE_ELIGIBLE_STATES, OperatorDecontaminateKey, ReleasePlan, SubtreeDecontaminateReport,
+    build_decontaminate_signed_event, clamp_subtree_depth, decontaminate_audit_payload_with_signer,
+    decontaminate_subtree_audit_payload, plan_release, release_now, routine_references_any_memory,
+    warn_released, warn_subtree_released,
+};
 use crate::storage::{
     CONTAMINATION_METADATA_KEY, SWARM_REWIND_MARKER_KEY, StampAuthority, SwarmRewindCost,
     SwarmRewindReport,
@@ -71,64 +79,148 @@ fn object_or_empty(v: Option<serde_json::Value>) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
+const DECONTAMINATE_PG_UPDATE_SQL: &str = "UPDATE memories SET \
+    metadata = CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata - $2::text ELSE '{}'::jsonb END, \
+    lifecycle_state = $1, updated_at = $3, version = version + 1 \
+    WHERE id = $4 AND lifecycle_state = $5";
+
 impl PostgresStore {
-    /// Boids item 3 R2.5 (#3266) — the postgres twin of
-    /// `storage::decontaminate::observe_and_release_sqlite`: inside the
-    /// `operator_dequarantine` transaction, which read the row `FOR UPDATE`
-    /// (lock held to commit) and OBSERVED `contaminated`, restore the planned
-    /// state, delete `metadata.contamination` with an atomic `jsonb -` (never a
-    /// write-back of the copy read earlier — f1-review F2), append ONE signed
-    /// `swarm.decontaminate` event (the same canonical payload as sqlite) and
-    /// commit. Gated in its own body
-    /// for the B7 scan. `Ok(false)` = nothing written (the CAS missed).
+    /// Operator release of one quarantined or contaminated row on Postgres,
+    /// with optional Ed25519 operator key attestation for `swarm.decontaminate`
+    /// (`#2402` + `#3266` + `#10646` G-13c). Lives here to keep
+    /// `src/store/postgres.rs` within its `qual_10` ceiling.
+    pub(super) async fn operator_dequarantine_pg(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        operator_key: Option<&OperatorDecontaminateKey>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop().await?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("operator_dequarantine begin", e))?;
+        let observed: Option<(String, Option<serde_json::Value>)> =
+            sqlx::query_as(SELECT_STATE_METADATA_FOR_UPDATE)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("operator_dequarantine read", e))?;
+        match observed {
+            Some((st, _)) if st == LifecycleState::Quarantined.as_str() => {}
+            Some((st, meta)) if st == LifecycleState::Contaminated.as_str() => {
+                return self
+                    .release_contaminated_pg(tx, ctx, id, meta, operator_key)
+                    .await;
+            }
+            _ => return Ok(false),
+        }
+        let changed = sqlx::query(
+            "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), \
+             version = version + 1 WHERE id = $2 AND lifecycle_state = $3",
+        )
+        .bind(LifecycleState::Open.as_str())
+        .bind(id)
+        .bind(LifecycleState::Quarantined.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("operator_dequarantine update", e))?
+        .rows_affected();
+        if changed == 0 {
+            return Ok(false);
+        }
+        let now = chrono::Utc::now();
+        let action_kind = crate::signed_events::event_types::MEMORY_DEQUARANTINED;
+        let ph = crate::signed_events::payload_hash(
+            format!("{action_kind}|{id}|{}", ctx.agent_id).as_bytes(),
+        );
+        let cause = crate::signed_events::compute_cause_hash(&ctx.agent_id, action_kind, id, id);
+        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+            ph,
+            ctx.agent_id.clone(),
+            action_kind.to_string(),
+            now.to_rfc3339(),
+            Some(&cause),
+        );
+        let anchor = pg_append_signed_event_with_chain_in_tx(
+            &mut tx,
+            PgSignedEventInsert {
+                id: &event.id,
+                agent_id: &event.agent_id,
+                event_type: &event.event_type,
+                payload_hash: &event.payload_hash,
+                signature: event.signature.as_deref(),
+                attest_level: &event.attest_level,
+                timestamp: now,
+                cause_hash: event.cause_hash.as_deref(),
+            },
+        )
+        .await
+        .map_err(|e| to_store_err("operator_dequarantine append signed_event", e))?;
+        crate::store::postgres::pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("operator_dequarantine commit", e))?;
+        tracing::warn!(
+            target: crate::storage::decontaminate::QUARANTINE_TRACE_TARGET,
+            memory_id = %id,
+            operator = %ctx.agent_id,
+            "quarantine.operator_release: an operator RELEASED a quarantined memory back to \
+             lifecycle_state=open, overriding the #1948 federation containment decision; a \
+             memory.dequarantined signed-chain row was appended in the same transaction (#2402)"
+        );
+        crate::metrics::inc_operator_dequarantined();
+        Ok(true)
+    }
+
+    /// Boids item 3 R2.5 (#3266) + #10646 (`G-13c`) — the postgres twin of
+    /// `storage::decontaminate::observe_and_release_sqlite`.
     pub(super) async fn release_contaminated_pg(
         &self,
         mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
         ctx: &CallerContext,
         id: &str,
         metadata: Option<serde_json::Value>,
+        operator_key: Option<&OperatorDecontaminateKey>,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
-        let plan = crate::storage::decontaminate::plan_release(metadata.as_ref());
-        let now_dt = crate::storage::decontaminate::release_now();
+        let plan = plan_release(metadata.as_ref());
+        let now_dt = release_now();
         let now = now_dt.to_rfc3339();
-        let n = sqlx::query(
-            "UPDATE memories SET lifecycle_state = $1, metadata = CASE WHEN \
-             jsonb_typeof(metadata) = 'object' THEN metadata - $2::text ELSE '{}'::jsonb END, \
-             updated_at = $3, version = version + 1 WHERE id = $4 AND lifecycle_state = $5",
-        )
-        .bind(plan.target.as_str())
-        .bind(CONTAMINATION_METADATA_KEY)
-        .bind(now_dt)
-        .bind(id)
-        .bind(LifecycleState::Contaminated.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("decontaminate update", e))?
-        .rows_affected();
+        let n = sqlx::query(DECONTAMINATE_PG_UPDATE_SQL)
+            .bind(plan.target.as_str())
+            .bind(CONTAMINATION_METADATA_KEY)
+            .bind(now_dt)
+            .bind(id)
+            .bind(LifecycleState::Contaminated.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("decontaminate update", e))?
+            .rows_affected();
         if n == 0 {
             return Ok(false);
         }
         let kind = crate::signed_events::event_types::SWARM_DECONTAMINATE;
-        let payload = crate::storage::decontaminate::decontaminate_audit_payload(
-            id,
-            &plan,
-            &ctx.agent_id,
-            &now,
+        let payload =
+            decontaminate_audit_payload_with_signer(id, &plan, &ctx.agent_id, operator_key, &now)
+                .map_err(|e| StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                detail: format!("decontaminate audit payload: {e}"),
+                sqlstate: None,
+            })?;
+        let cause = crate::signed_events::compute_cause_hash(&ctx.agent_id, kind, id, id);
+        let (event, _signer_key_id, _verified) = build_decontaminate_signed_event(
+            crate::signed_events::payload_hash(&payload),
+            ctx.agent_id.clone(),
+            now,
+            &cause,
+            operator_key,
         )
         .map_err(|e| StoreError::BackendUnavailable {
             backend: "postgres".to_string(),
-            detail: format!("decontaminate audit payload: {e}"),
+            detail: format!("decontaminate sign event: {e}"),
             sqlstate: None,
         })?;
-        let cause = crate::signed_events::compute_cause_hash(&ctx.agent_id, kind, id, id);
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
-            crate::signed_events::payload_hash(&payload),
-            ctx.agent_id.clone(),
-            kind.to_string(),
-            now,
-            Some(&cause),
-        );
         let anchor = pg_append_signed_event_with_chain_in_tx(
             &mut tx,
             PgSignedEventInsert {
@@ -147,8 +239,373 @@ impl PostgresStore {
         crate::store::postgres::pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("decontaminate commit", e))?;
-        crate::storage::decontaminate::warn_released(id, &ctx.agent_id, plan.target);
+        warn_released(id, &ctx.agent_id, plan.target);
         Ok(true)
+    }
+
+    /// Collect candidate memory ids for atomic subtree decontamination on
+    /// Postgres (`G-13b`): `{root_id}` ∪ `derives_from` lineage descendants ∪
+    /// rows whose `metadata.contamination.contaminated_from == root_id`.
+    async fn collect_subtree_candidates_pg(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<Vec<String>> {
+        let mut ids = BTreeSet::new();
+        ids.insert(root_id.to_string());
+        let descendants = self.lineage_cte(root_id, max_depth, false).await?;
+        for node in descendants {
+            ids.insert(node.id);
+        }
+        let stamped_rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT id FROM memories \
+             WHERE lifecycle_state = $1 \
+               AND jsonb_typeof(metadata) = 'object' \
+               AND metadata->$2->>$3 = $4",
+        )
+        .bind(LifecycleState::Contaminated.as_str())
+        .bind(CONTAMINATION_METADATA_KEY)
+        .bind(crate::storage::contamination_marker::CONTAMINATED_FROM_KEY)
+        .bind(root_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("decontaminate subtree marker scan", e))?;
+        for (id,) in stamped_rows {
+            ids.insert(id);
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Read-only preview of atomic subtree decontamination on Postgres (`G-13b`).
+    async fn decontaminate_subtree_preview_pg(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<SubtreeDecontaminateReport> {
+        let candidates = self
+            .collect_subtree_candidates_pg(root_id, max_depth)
+            .await?;
+        let mut report = SubtreeDecontaminateReport {
+            root_id: root_id.to_string(),
+            dry_run: true,
+            ..SubtreeDecontaminateReport::default()
+        };
+        let rows: Vec<(String, String, Option<serde_json::Value>)> = sqlx::query_as(
+            "SELECT id, lifecycle_state, metadata FROM memories \
+             WHERE id = ANY($1) ORDER BY id COLLATE \"C\"",
+        )
+        .bind(&candidates)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("decontaminate subtree preview", e))?;
+        for (id, state_str, meta) in rows {
+            report.candidates_inspected += 1;
+            match LifecycleState::from_str(&state_str) {
+                Some(LifecycleState::Contaminated) => {
+                    let plan = plan_release(meta.as_ref());
+                    report.released_count += 1;
+                    report.released_ids.push(id.clone());
+                    report
+                        .restored_states
+                        .insert(id, plan.target.as_str().to_string());
+                }
+                Some(s) if s.is_system_only() => {
+                    report.skipped_system_only += 1;
+                }
+                Some(_) => {
+                    report.already_open += 1;
+                }
+                None => {}
+            }
+        }
+        Ok(report)
+    }
+
+    /// Mutating half of atomic subtree decontamination on Postgres (`G-13b` + `G-13c`).
+    /// Runs in ONE transaction, acquires all row locks in global `id COLLATE "C"`
+    /// order (`CONCURRENCY-04`), restores each contaminated row's prior state,
+    /// strips `metadata.contamination` via `jsonb -`, leaves `quarantined` /
+    /// `tombstoned` rows untouched, and appends ONE signed `swarm.decontaminate`
+    /// audit event binding all released ids.
+    async fn decontaminate_subtree_write_pg(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        operator_key: Option<&OperatorDecontaminateKey>,
+    ) -> StoreResult<SubtreeDecontaminateReport> {
+        // Unconditional record-stop gate at line 1 (B7 dominance).
+        self.gate_record_stop().await?;
+        let mut candidates_set: BTreeSet<String> = self
+            .collect_subtree_candidates_pg(root_id, max_depth)
+            .await?
+            .into_iter()
+            .collect();
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("decontaminate subtree begin", e))?;
+
+        // Re-scan contaminated_from inside tx so concurrently committed stamps are seen.
+        let in_tx_stamped: Vec<(String,)> = sqlx::query_as(
+            "SELECT id FROM memories \
+             WHERE lifecycle_state = $1 \
+               AND jsonb_typeof(metadata) = 'object' \
+               AND metadata->$2->>$3 = $4",
+        )
+        .bind(LifecycleState::Contaminated.as_str())
+        .bind(CONTAMINATION_METADATA_KEY)
+        .bind(crate::storage::contamination_marker::CONTAMINATED_FROM_KEY)
+        .bind(root_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("decontaminate subtree tx marker scan", e))?;
+        for (id,) in in_tx_stamped {
+            candidates_set.insert(id);
+        }
+        let candidates: Vec<String> = candidates_set.into_iter().collect();
+
+        // CONCURRENCY-04: acquire every candidate row lock in global C-collation id order.
+        let locked_rows: Vec<(String, String, Option<serde_json::Value>)> = sqlx::query_as(
+            "SELECT id, lifecycle_state, metadata FROM memories \
+             WHERE id = ANY($1) ORDER BY id COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(&candidates)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("decontaminate subtree lock rows", e))?;
+
+        let now_dt = release_now();
+        let now = now_dt.to_rfc3339();
+        let mut report = SubtreeDecontaminateReport {
+            root_id: root_id.to_string(),
+            dry_run: false,
+            ..SubtreeDecontaminateReport::default()
+        };
+        let mut released_entries: Vec<(String, ReleasePlan)> = Vec::new();
+        for (id, state_str, meta) in locked_rows {
+            report.candidates_inspected += 1;
+            match LifecycleState::from_str(&state_str) {
+                Some(LifecycleState::Contaminated) => {
+                    let plan = plan_release(meta.as_ref());
+                    let n = sqlx::query(DECONTAMINATE_PG_UPDATE_SQL)
+                        .bind(plan.target.as_str())
+                        .bind(CONTAMINATION_METADATA_KEY)
+                        .bind(now_dt)
+                        .bind(&id)
+                        .bind(LifecycleState::Contaminated.as_str())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("decontaminate subtree update", e))?
+                        .rows_affected();
+                    if n == 1 {
+                        report.released_count += 1;
+                        report.released_ids.push(id.clone());
+                        report
+                            .restored_states
+                            .insert(id.clone(), plan.target.as_str().to_string());
+                        released_entries.push((id, plan));
+                    }
+                }
+                Some(s) if s.is_system_only() => {
+                    report.skipped_system_only += 1;
+                }
+                Some(_) => {
+                    report.already_open += 1;
+                }
+                None => {}
+            }
+        }
+        if released_entries.is_empty() {
+            // Idempotent no-op: no writes, no audit event.
+            return Ok(report);
+        }
+        let kind = crate::signed_events::event_types::SWARM_DECONTAMINATE;
+        let payload = decontaminate_subtree_audit_payload(
+            root_id,
+            &released_entries,
+            &ctx.agent_id,
+            operator_key,
+            &now,
+        )
+        .map_err(|e| StoreError::BackendUnavailable {
+            backend: "postgres".to_string(),
+            detail: format!("decontaminate subtree audit payload: {e}"),
+            sqlstate: None,
+        })?;
+        let cause = crate::signed_events::compute_cause_hash(&ctx.agent_id, kind, root_id, root_id);
+        let (event, signer_key_id, verified) = build_decontaminate_signed_event(
+            crate::signed_events::payload_hash(&payload),
+            ctx.agent_id.clone(),
+            now,
+            &cause,
+            operator_key,
+        )
+        .map_err(|e| StoreError::BackendUnavailable {
+            backend: "postgres".to_string(),
+            detail: format!("decontaminate subtree sign event: {e}"),
+            sqlstate: None,
+        })?;
+        let anchor = pg_append_signed_event_with_chain_in_tx(
+            &mut tx,
+            PgSignedEventInsert {
+                id: &event.id,
+                agent_id: &event.agent_id,
+                event_type: &event.event_type,
+                payload_hash: &event.payload_hash,
+                signature: event.signature.as_deref(),
+                attest_level: &event.attest_level,
+                timestamp: now_dt,
+                cause_hash: event.cause_hash.as_deref(),
+            },
+        )
+        .await
+        .map_err(|e| to_store_err("decontaminate subtree append signed_event", e))?;
+        crate::store::postgres::pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("decontaminate subtree commit", e))?;
+        warn_subtree_released(
+            root_id,
+            &ctx.agent_id,
+            report.released_count,
+            &signer_key_id,
+            &event.attest_level,
+        );
+        report.signed_event_id = Some(event.id);
+        report.attest_level = Some(event.attest_level);
+        report.signer_key_id = Some(signer_key_id);
+        report.signature_verified = verified;
+        Ok(report)
+    }
+
+    /// Epic #10646 (`G-13b` + `G-13c`) — Postgres atomic subtree decontamination.
+    pub(super) async fn decontaminate_subtree_pg(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        dry_run: bool,
+        operator_key: Option<&OperatorDecontaminateKey>,
+    ) -> StoreResult<SubtreeDecontaminateReport> {
+        let depth = clamp_subtree_depth(Some(max_depth));
+        if dry_run {
+            return self.decontaminate_subtree_preview_pg(root_id, depth).await;
+        }
+        self.decontaminate_subtree_write_pg(ctx, root_id, depth, operator_key)
+            .await
+    }
+
+    /// Read-only preview of routines that would be frozen on Postgres (`G-17`).
+    async fn preview_routines_to_freeze_pg(
+        &self,
+        rewind_ids: &HashSet<&str>,
+        explicit_ids: &[String],
+        auto_freeze: bool,
+    ) -> StoreResult<(Vec<String>, Vec<String>)> {
+        let should_discover = auto_freeze || !explicit_ids.is_empty();
+        let mut discovered = Vec::new();
+        if should_discover && !rewind_ids.is_empty() {
+            let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT id, template, parameters, metadata FROM routines ORDER BY id COLLATE \"C\"",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("swarm_rewind preview discover routines", e))?;
+            for (id, template, parameters, metadata) in rows {
+                if routine_references_any_memory(&template, &parameters, &metadata, rewind_ids) {
+                    discovered.push(id);
+                }
+            }
+        }
+        let discovered_set: HashSet<&str> = discovered.iter().map(String::as_str).collect();
+        let mut all_ids: BTreeSet<String> = explicit_ids.iter().cloned().collect();
+        for id in &discovered {
+            all_ids.insert(id.clone());
+        }
+        let mut frozen_ids = Vec::new();
+        let mut auto_frozen_ids = Vec::new();
+        let frozen_state = RoutineState::Frozen.as_str();
+        for rid in all_ids {
+            let st: Option<(String,)> = sqlx::query_as("SELECT state FROM routines WHERE id = $1")
+                .bind(&rid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err("swarm_rewind preview routine state", e))?;
+            if let Some((state,)) = st
+                && (state == frozen_state || AUTO_FREEZE_ELIGIBLE_STATES.contains(&state.as_str()))
+            {
+                if discovered_set.contains(rid.as_str()) {
+                    auto_frozen_ids.push(rid.clone());
+                }
+                frozen_ids.push(rid);
+            }
+        }
+        Ok((frozen_ids, auto_frozen_ids))
+    }
+
+    /// Atomically discover and freeze routines inside the open `swarm_rewind`
+    /// Postgres transaction (`G-17`). Transitions `draft` / `active` routines
+    /// to `frozen`, preserving already-`frozen` routines idempotently.
+    async fn freeze_routines_in_tx_pg(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        rewind_ids: &HashSet<&str>,
+        explicit_ids: &[String],
+        auto_freeze: bool,
+        frozen_at: i64,
+    ) -> StoreResult<(Vec<String>, Vec<String>)> {
+        self.gate_record_stop().await?;
+        let should_discover = auto_freeze || !explicit_ids.is_empty();
+        let mut discovered = Vec::new();
+        if should_discover && !rewind_ids.is_empty() {
+            let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT id, template, parameters, metadata FROM routines ORDER BY id COLLATE \"C\"",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| to_store_err("swarm_rewind discover routines", e))?;
+            for (id, template, parameters, metadata) in rows {
+                if routine_references_any_memory(&template, &parameters, &metadata, rewind_ids) {
+                    discovered.push(id);
+                }
+            }
+        }
+        let discovered_set: HashSet<&str> = discovered.iter().map(String::as_str).collect();
+        let mut all_ids: BTreeSet<String> = explicit_ids.iter().cloned().collect();
+        for id in &discovered {
+            all_ids.insert(id.clone());
+        }
+        let frozen_state = RoutineState::Frozen.as_str();
+        let mut frozen_ids = Vec::new();
+        let mut auto_frozen_ids = Vec::new();
+        for rid in all_ids {
+            sqlx::query(
+                "UPDATE routines SET state = $1, frozen_at = $2 \
+                 WHERE id = $3 AND state IN ($4, $5)",
+            )
+            .bind(frozen_state)
+            .bind(frozen_at)
+            .bind(&rid)
+            .bind(AUTO_FREEZE_ELIGIBLE_STATES[0])
+            .bind(AUTO_FREEZE_ELIGIBLE_STATES[1])
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| to_store_err("swarm_rewind freeze routine", e))?;
+            let st: Option<(String,)> = sqlx::query_as("SELECT state FROM routines WHERE id = $1")
+                .bind(&rid)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| to_store_err("swarm_rewind read routine", e))?;
+            if st.is_some_and(|(s,)| s == frozen_state) {
+                if discovered_set.contains(rid.as_str()) {
+                    auto_frozen_ids.push(rid.clone());
+                }
+                frozen_ids.push(rid);
+            }
+        }
+        Ok((frozen_ids, auto_frozen_ids))
     }
 
     /// Contaminate one row inside `tx` (sqlite `contaminate_row` twin).
@@ -379,6 +836,29 @@ impl PostgresStore {
         freeze_routine_ids: &[String],
         dry_run: bool,
     ) -> StoreResult<SwarmRewindReport> {
+        self.swarm_rewind_pg_with_auto_freeze(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            !freeze_routine_ids.is_empty(),
+            dry_run,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn swarm_rewind_pg_with_auto_freeze(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        auto_freeze_routines: bool,
+        dry_run: bool,
+    ) -> StoreResult<SwarmRewindReport> {
         let root: Option<(String, Option<serde_json::Value>)> =
             sqlx::query_as("SELECT lifecycle_state, metadata FROM memories WHERE id = $1")
                 .bind(root_id)
@@ -447,6 +927,17 @@ impl PostgresStore {
                     None => {}
                 }
             }
+            let rewind_ids: HashSet<&str> = node_ids.iter().copied().collect();
+            let (frozen_ids, auto_ids) = self
+                .preview_routines_to_freeze_pg(
+                    &rewind_ids,
+                    freeze_routine_ids,
+                    auto_freeze_routines,
+                )
+                .await?;
+            report.routines_frozen = frozen_ids.len();
+            report.frozen_routine_ids = frozen_ids;
+            report.auto_discovered_routine_ids = auto_ids;
             return Ok(report);
         }
 
@@ -593,31 +1084,21 @@ impl PostgresStore {
             }
         }
 
-        // 2. Freeze the operator-named routines inside the SAME transaction
-        //    (the pool-level `routine_freeze` would commit outside it). Draft
-        //    -> Frozen only; an already-frozen routine keeps its frozen_at and
-        //    still counts, a missing id does not (sqlite parity).
-        let frozen = crate::models::RoutineState::Frozen.as_str();
-        for rid in freeze_routine_ids {
-            sqlx::query(
-                "UPDATE routines SET state = $1, frozen_at = $2 WHERE id = $3 AND state = $4",
+        // 2. Freeze operator-supplied + auto-discovered routines inside the SAME
+        //    transaction (#10646 G-17).
+        let rewind_ids: HashSet<&str> = node_ids.iter().copied().collect();
+        let (frozen_ids, auto_ids) = self
+            .freeze_routines_in_tx_pg(
+                &mut tx,
+                &rewind_ids,
+                freeze_routine_ids,
+                auto_freeze_routines,
+                now_dt.timestamp(),
             )
-            .bind(frozen)
-            .bind(now_dt.timestamp())
-            .bind(rid)
-            .bind(crate::models::RoutineState::Draft.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("swarm_rewind freeze routine", e))?;
-            let st: Option<(String,)> = sqlx::query_as("SELECT state FROM routines WHERE id = $1")
-                .bind(rid)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("swarm_rewind read routine", e))?;
-            if st.is_some_and(|(s,)| s == frozen) {
-                report.routines_frozen += 1;
-            }
-        }
+            .await?;
+        report.routines_frozen = frozen_ids.len();
+        report.frozen_routine_ids = frozen_ids;
+        report.auto_discovered_routine_ids = auto_ids;
 
         // 3. The signed `swarm.rewind` event, same canonical payload as sqlite.
         let payload = crate::storage::swarm_rewind_audit_payload(

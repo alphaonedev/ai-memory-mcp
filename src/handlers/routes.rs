@@ -126,6 +126,10 @@ pub const ADMIN_QUARANTINE: &str = "/api/v1/admin/quarantine";
 /// `memory.dequarantined` signed audit row in the same transaction as the
 /// state change, on both backends.
 pub const ADMIN_QUARANTINE_ID_RELEASE: &str = "/api/v1/admin/quarantine/{id}/release";
+/// Epic #10646 (`G-13b`) — admin-gated atomic subtree decontamination surface.
+/// Reverses a false-positive rewind in ONE transaction on both SQLite and
+/// PostgreSQL 19.0, appending one signed `swarm.decontaminate` audit event.
+pub const ADMIN_QUARANTINE_SUBTREE: &str = "/api/v1/admin/quarantine/{id}/release-subtree";
 pub const STATS: &str = "/api/v1/stats";
 pub const SUBSCRIPTIONS: &str = "/api/v1/subscriptions";
 pub const SYNC_PUSH: &str = "/api/v1/sync/push";

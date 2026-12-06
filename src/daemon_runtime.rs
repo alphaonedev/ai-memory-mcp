@@ -3166,12 +3166,8 @@ pub async fn run(
             )
         }
         Command::SwarmRewind(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::swarm_rewind::cmd_swarm_rewind(&db_path, &a, &mut out)
+            cli::commands::swarm_rewind::dispatch(&a, &db_path, app_config, cli_agent_id.as_deref())
+                .await
         }
         Command::ReflectionOrigin(a) => {
             let stdout = std::io::stdout();

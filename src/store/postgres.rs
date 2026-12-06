@@ -23662,83 +23662,32 @@ impl MemoryStore for PostgresStore {
     /// [`PostgresStore::release_contaminated_pg`].
     async fn operator_dequarantine(&self, ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop().await?;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| to_store_err("operator_dequarantine begin", e))?;
-        let observed: Option<(String, Option<serde_json::Value>)> =
-            sqlx::query_as(swarm_rewind::SELECT_STATE_METADATA_FOR_UPDATE)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("operator_dequarantine read", e))?;
-        match observed {
-            Some((st, _)) if st == crate::models::LifecycleState::Quarantined.as_str() => {}
-            Some((st, meta)) if st == crate::models::LifecycleState::Contaminated.as_str() => {
-                return self.release_contaminated_pg(tx, ctx, id, meta).await;
-            }
-            _ => return Ok(false),
+        self.operator_dequarantine_pg(ctx, id, None).await
+    }
+
+    async fn operator_dequarantine_with_key(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop().await?;
+        self.operator_dequarantine_pg(ctx, id, operator_key).await
+    }
+
+    async fn decontaminate_subtree(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        dry_run: bool,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        if !dry_run {
+            self.gate_record_stop().await?;
         }
-        let changed = sqlx::query(
-            "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), \
-             version = version + 1 WHERE id = $2 AND lifecycle_state = $3",
-        )
-        .bind(crate::models::LifecycleState::Open.as_str())
-        .bind(id)
-        .bind(crate::models::LifecycleState::Quarantined.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("operator_dequarantine update", e))?
-        .rows_affected();
-        if changed == 0 {
-            return Ok(false);
-        }
-        let now = chrono::Utc::now();
-        let action_kind = crate::signed_events::event_types::MEMORY_DEQUARANTINED;
-        let ph = crate::signed_events::payload_hash(
-            format!("{action_kind}|{id}|{}", ctx.agent_id).as_bytes(),
-        );
-        let cause = crate::signed_events::compute_cause_hash(&ctx.agent_id, action_kind, id, id);
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
-            ph,
-            ctx.agent_id.clone(),
-            action_kind.to_string(),
-            now.to_rfc3339(),
-            Some(&cause),
-        );
-        let anchor = pg_append_signed_event_with_chain_in_tx(
-            &mut tx,
-            PgSignedEventInsert {
-                id: &event.id,
-                agent_id: &event.agent_id,
-                event_type: &event.event_type,
-                payload_hash: &event.payload_hash,
-                signature: event.signature.as_deref(),
-                attest_level: &event.attest_level,
-                timestamp: now,
-                cause_hash: event.cause_hash.as_deref(),
-            },
-        )
-        .await
-        .map_err(|e| to_store_err("operator_dequarantine append signed_event", e))?;
-        crate::store::postgres::pg_commit_and_emit(tx, anchor)
+        self.decontaminate_subtree_pg(ctx, root_id, max_depth, dry_run, operator_key)
             .await
-            .map_err(|e| to_store_err("operator_dequarantine commit", e))?;
-        // #2402 — the SAME observability the sqlite funnel emits, at the same
-        // point (post-commit, release-only). Emitted from the backend primitive
-        // so neither surface nor backend can skip it — the #1552 SAL-port-fanout
-        // failure mode applied to the observability half.
-        tracing::warn!(
-            target: crate::storage::decontaminate::QUARANTINE_TRACE_TARGET,
-            memory_id = %id,
-            operator = %ctx.agent_id,
-            "quarantine.operator_release: an operator RELEASED a quarantined memory back to \
-             lifecycle_state=open, overriding the #1948 federation containment decision; a \
-             memory.dequarantined signed-chain row was appended in the same transaction (#2402)"
-        );
-        crate::metrics::inc_operator_dequarantined();
-        Ok(true)
     }
 
     /// v1.0.0 #2402 — operator quarantine listing (postgres twin of
@@ -31388,6 +31337,31 @@ impl MemoryStore for PostgresStore {
             max_depth,
             target_kind,
             freeze_routine_ids,
+            dry_run,
+        )
+        .await
+    }
+
+    async fn swarm_rewind_with_auto_freeze(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        auto_freeze_routines: bool,
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !dry_run {
+            self.gate_record_stop().await?;
+        }
+        self.swarm_rewind_pg_with_auto_freeze(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            auto_freeze_routines,
             dry_run,
         )
         .await
