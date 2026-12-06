@@ -489,7 +489,7 @@ fn by_id_refusal(e: anyhow::Error, action: &str) -> StoreError {
             target: refused.id.clone(),
             reason: refused.to_string(),
         },
-        Err(other) => box_err(other),
+        Err(other) => write_funnel_err(other),
     }
 }
 
@@ -1997,7 +1997,7 @@ impl MemoryStore for SqliteStore {
             crate::storage::LinkClaimWindow::from_link(link),
         )
         .map(|_| ())
-        .map_err(box_err)
+        .map_err(write_funnel_err)
     }
 
     async fn restore_link(
@@ -2649,7 +2649,7 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::create_link_inbound(&conn, link, attest_level).map_err(box_err)
+        db::create_link_inbound(&conn, link, attest_level).map_err(write_funnel_err)
     }
 
     /// #2488 — scalar namespace projection (`SELECT namespace FROM memories

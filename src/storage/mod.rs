@@ -9828,31 +9828,25 @@ pub fn create_link_signed_with_window(
     // Every value is truncated to microseconds BEFORE it is signed or
     // persisted (see the H6/G3 rationale above and on this function's
     // docblock) so the CBOR pre-image survives a postgres round-trip.
-    let now_dt = Utc::now();
-    let parse_claim = |label: &str, raw: &str| -> Result<DateTime<Utc>> {
-        DateTime::parse_from_rfc3339(raw)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|e| anyhow::anyhow!("invalid rfc3339 link {label} {raw}: {e}"))
-    };
-    // Field labels come from the `field_names` SSOT (pm-v3.1 no-scattered-
-    // literal rule) so a refusal names the same spelling the column does.
-    let created_at_dt = match window.created_at {
-        Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::CREATED_AT, raw)?,
-        _ => now_dt,
-    };
-    let valid_from_dt = match window.valid_from {
-        Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::VALID_FROM, raw)?,
-        _ => now_dt,
-    };
-    let valid_until_dt = match window.valid_until {
-        Some(raw) if !raw.is_empty() => {
-            Some(parse_claim(crate::models::field_names::VALID_UNTIL, raw)?)
+    // #10430 — normalize caller-supplied link timestamps through `WriteClock`
+    // (leap-second folding, microsecond flooring, UTC `+00:00`, 0000..=9999
+    // year bounds, 64B cap, fail-closed `WriteClockError`) so SQLite and
+    // PostgreSQL store identical canonical rows and CBOR pre-images.
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
+    let resolve_claim = |field: &'static str, raw: Option<&str>| -> Result<Option<String>> {
+        match raw {
+            Some(s) if !s.is_empty() => Ok(Some(
+                crate::models::write_clock::canonical_write_clock(field, s)?,
+            )),
+            _ => Ok(None),
         }
-        _ => None,
     };
-    let created_at_str = truncate_to_microseconds(created_at_dt).to_rfc3339();
-    let valid_from_str = truncate_to_microseconds(valid_from_dt).to_rfc3339();
-    let valid_until_str = valid_until_dt.map(|t| truncate_to_microseconds(t).to_rfc3339());
+    let created_at_str = resolve_claim(crate::models::field_names::CREATED_AT, window.created_at)?
+        .unwrap_or_else(|| now_clock.canonical());
+    let valid_from_str = resolve_claim(crate::models::field_names::VALID_FROM, window.valid_from)?
+        .unwrap_or_else(|| now_clock.canonical());
+    let valid_until_str =
+        resolve_claim(crate::models::field_names::VALID_UNTIL, window.valid_until)?;
 
     // v0.7 H2 — sign if we have a private key. We compute the signature
     // BEFORE issuing INSERT so a CBOR/sign failure surfaces as an
@@ -10177,7 +10171,14 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // re-derives the pre-image from the stored row and reported `Tampered`
     // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
     // byte-identical below: the receiver must never rewrite an attested claim.
-    let now = truncate_to_microseconds(Utc::now()).to_rfc3339();
+    // #10430 — validate peer clocks fail-closed before INSERT while keeping
+    // valid peer-signed bytes verbatim below so `memory_verify` still passes.
+    crate::models::write_clock::validate_inbound_link_clocks(
+        &link.created_at,
+        link.valid_from.as_deref(),
+        link.valid_until.as_deref(),
+    )?;
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     // Preserve peer's `valid_from` byte-identical so `memory_verify`
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or_else(|| now.clone());
