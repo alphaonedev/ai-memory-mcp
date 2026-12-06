@@ -36,6 +36,7 @@ authoritative for its topic; this page is just the map.
 
 ## Start here
 
+- **[The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html)** — v1.0.0 GA release standards ([checklist.agenticmem.co](https://checklist.agenticmem.co/)), 4 North Star pillars ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)), [`moonshot-synthesis.md`](strategy/moonshot-synthesis.html), and why enterprises & autonomous AI NHIs / AGI / ASI choose `ai-memory` (especially Enterprise Federation Full-Security PG `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, Apache License 2.0).
 - **[What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)** — flagship v1.0.0 GA walk-through (Open Source · Apache License 2.0; schema `v109`, `104` MCP tools, `106` HTTP routes / `92` paths, `98`/`100` CLI subcommands, `31` `asi-hard` knobs, `25` enterprise-federation checks).
 - **[Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html)** — all 28 sections, 50 fields, defaults, env overrides, and `ai-memory config` commands.
 - **[Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html)** — zero-to-production local-first MCP setup, SQLCipher/at-rest sealing, backups, and `doctor`.
