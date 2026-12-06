@@ -193,6 +193,21 @@ pub(crate) fn checkpoint_root_memory_id(cp: &crate::models::Checkpoint) -> Optio
 /// * substrate errors from [`crate::storage::swarm_rewind`] (root not found,
 ///   root already contained, record plane stopped, ...).
 pub fn handle_swarm_rewind(conn: &rusqlite::Connection, params: &Value) -> Result<Value, String> {
+    handle_swarm_rewind_with_auto_freeze(conn, params, false)
+}
+
+/// Epic #10646 (`G-17`) — [`handle_swarm_rewind`] with an explicit
+/// `auto_freeze_routines` toggle (used by CLI `--auto-freeze-routines` without
+/// changing the frozen MCP `tools/list` schema).
+///
+/// # Errors
+///
+/// Same refusal contract as [`handle_swarm_rewind`].
+pub fn handle_swarm_rewind_with_auto_freeze(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    auto_freeze_routines: bool,
+) -> Result<Value, String> {
     let to = params[param_names::TO]
         .as_str()
         .map(str::trim)
@@ -298,13 +313,14 @@ pub fn handle_swarm_rewind(conn: &rusqlite::Connection, params: &Value) -> Resul
     // (defence in depth against a malformed checkpoint reference).
     validate::RequestValidator::validate_id(&root_id).map_err(|e| e.to_string())?;
 
-    let report = db::swarm_rewind(
+    let report = db::swarm_rewind_with_auto_freeze(
         conn,
         &root_id,
         max_depth,
         &actor,
         target_kind,
         &freeze_routines,
+        auto_freeze_routines || !freeze_routines.is_empty(),
         dry_run,
     )
     .map_err(|e| crate::mcp::error_text::mcp_foreign_err("swarm_rewind", e))?;
@@ -326,6 +342,8 @@ pub(crate) fn render_report(r: &crate::storage::SwarmRewindReport) -> Value {
         "descendants_total": r.descendants_total,
         "routines_requested": r.routines_requested,
         (crate::storage::SWARM_REWIND_ROUTINES_FROZEN_KEY): r.routines_frozen,
+        "frozen_routine_ids": r.frozen_routine_ids,
+        "auto_discovered_routine_ids": r.auto_discovered_routine_ids,
         "signed_event_id": r.signed_event_id,
         "cost": {
             "scope_key": r.cost.scope_key,

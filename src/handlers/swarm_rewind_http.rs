@@ -36,12 +36,16 @@ use crate::mcp::param_names;
 /// `require_admin` endpoint tag (the forensic `endpoint` field).
 const ENDPOINT: &str = "memory_swarm_rewind";
 
+/// JSON request key for Epic #10646 (`G-17`) auto-discover routine freeze.
+const AUTO_FREEZE_ROUTINES_KEY: &str = "auto_freeze_routines";
+
 /// The request, parsed and clamped exactly as the MCP tool parses it.
 struct RewindArgs {
     to: String,
     max_depth: usize,
     dry_run: bool,
     freeze_routines: Vec<String>,
+    auto_freeze_routines: bool,
 }
 
 fn bad_request(e: impl std::fmt::Display) -> Response {
@@ -78,11 +82,13 @@ fn parse(body: &Value) -> Result<RewindArgs, Response> {
                 .collect()
         })
         .unwrap_or_default();
+    let auto_freeze_routines = body[AUTO_FREEZE_ROUTINES_KEY].as_bool().unwrap_or(false);
     Ok(RewindArgs {
         to,
         max_depth,
         dry_run,
         freeze_routines,
+        auto_freeze_routines,
     })
 }
 
@@ -143,13 +149,14 @@ pub async fn handle_swarm_rewind_http(
     {
         return crate::handlers::errors::record_stopped_response(&e);
     }
-    match crate::storage::swarm_rewind(
+    match crate::storage::swarm_rewind_with_auto_freeze(
         &lock.0,
         &root_id,
         args.max_depth,
         &caller,
         kind,
         &args.freeze_routines,
+        args.auto_freeze_routines || !args.freeze_routines.is_empty(),
         args.dry_run,
     ) {
         Ok(report) => Json(crate::mcp::render_swarm_rewind_report(&report)).into_response(),
@@ -216,12 +223,13 @@ async fn rewind_via_store(
     }
     match app
         .store
-        .swarm_rewind(
+        .swarm_rewind_with_auto_freeze(
             &ctx,
             &root_id,
             args.max_depth,
             kind,
             &args.freeze_routines,
+            args.auto_freeze_routines || !args.freeze_routines.is_empty(),
             args.dry_run,
         )
         .await

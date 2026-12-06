@@ -12,6 +12,10 @@ src/cli/commands/undo_edit.rs:AI_OPERATOR
 # posture). `actor` is the RESOLVED operator principal (`reown::resolve_operator`,
 # anonymous refused) and is the attribution of the `memory.reowned` chain row.
 src/cli/reown.rs:actor
+# #10646 G-13a — `ai-memory swarm-rewind` on a postgres store: operator-only
+# CLI admin lane (same structural credential gate as `quarantine` and `reown`;
+# `actor` is the resolved CLI principal recorded as the signed rewind issuer).
+src/cli/commands/swarm_rewind.rs:actor
 src/cli/curator.rs:AI_CURATOR
 src/cli/stop.rs:AI_OPERATOR
 src/curator/compaction.rs:CONSOLIDATOR_AGENT_ID
