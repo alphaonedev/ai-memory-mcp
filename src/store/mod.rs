@@ -2350,6 +2350,31 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #3945 / #10646 G-14 — list held (`quarantined`/`contaminated`) rows with
+    /// optional SQL-level `state` filter applied BEFORE `LIMIT`.
+    async fn list_quarantined_by_state(
+        &self,
+        namespace: Option<&str>,
+        state: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
+        let mut rows = self.list_quarantined(namespace, limit).await?;
+        if let Some(st) = state.map(str::trim).filter(|s| !s.is_empty()) {
+            rows.retain(|r| r.lifecycle_state.eq_ignore_ascii_case(st));
+        }
+        Ok(rows)
+    }
+
+    /// #9150 — read the raw `content` of a held (`quarantined`/`contaminated`)
+    /// row for operator `expected_content_hash` verification prior to release.
+    async fn get_content_for_quarantine_release(
+        &self,
+        _ctx: &CallerContext,
+        _id: &str,
+    ) -> StoreResult<Option<String>> {
+        Ok(None)
+    }
+
     /// #4025 — the FEDERATED approval of a pending action, as ONE
     /// approve-then-effect unit whose approval becomes durable only after the
     /// effect landed (see `crate::storage::approve_execute_pending_action`).

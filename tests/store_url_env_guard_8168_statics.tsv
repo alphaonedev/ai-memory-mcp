@@ -116,6 +116,7 @@ src/federation/outbound_scope_serve.rs	PULL_INDEX_CACHE	lock: shared state behin
 src/federation/peer_attestation.rs	ENV_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/federation/peer_attestation.rs	WARNED	once: value computed once; no lock is held after init (Emit the "present but empty" zero-config WARN at most once per process.)
 src/federation/peer_posture.rs	BOOT_REPORT	lock: shared state behind a lock; guards data, not the process environment (Snapshot of the last completed in-process boot evaluation.)
+src/federation/peer_reputation.rs	TRACKER	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide sliding-window peer-reputation violation tracker (#10646 G-14).)
 src/federation/pull_cursor.rs	HOLD_STALLS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/push_dlq.rs	DLQ_DEPTH_OVER_THRESHOLD	atomic: atomic value; single atomic operations, not a lock over the environment (#1544 — rising-edge tracker so the DLQ-depth WARN fires ONCE when the depth crosses up through the threshold ...)
 src/federation/push_dlq.rs	LEGACY_PEER_ID_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (#2442 — fires the operator-facing WARN once per process rather than once per row per tick.)

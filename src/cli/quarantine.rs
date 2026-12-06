@@ -57,11 +57,14 @@ pub struct QuarantineArgs {
 /// `ai-memory quarantine` sub-subcommands.
 #[derive(Subcommand)]
 pub enum QuarantineAction {
-    /// List the memories currently held in quarantine. Read-only.
+    /// List the memories currently held in quarantine or contamination. Read-only.
     List {
         /// Restrict the listing to one namespace.
         #[arg(long)]
         namespace: Option<String>,
+        /// Optional lifecycle state filter (`quarantined` or `contaminated`).
+        #[arg(long)]
+        state: Option<String>,
         /// Maximum rows to return.
         #[arg(long, default_value_t = DEFAULT_LIST_LIMIT)]
         limit: i64,
@@ -92,6 +95,10 @@ pub enum QuarantineAction {
         /// of the daemon key (#10646 G-13c).
         #[arg(long = "operator-key", value_name = "PATH")]
         operator_key: Option<PathBuf>,
+        /// #9150 — optional SHA-256 hex digest of the reviewed content; refuses
+        /// single-row release if the stored content changed since operator review.
+        #[arg(long)]
+        expected_content_hash: Option<String>,
     },
 }
 
@@ -174,11 +181,20 @@ pub fn run(
         .context("quarantine: resolve caller agent id")?;
     let agent_id = agent_id.as_str();
     match &args.action {
-        QuarantineAction::List { namespace, limit } => {
+        QuarantineAction::List {
+            namespace,
+            state,
+            limit,
+        } => {
             let conn = crate::db::open(db_path)
                 .with_context(|| format!("quarantine: open db at {}", db_path.display()))?;
-            let rows = crate::db::list_quarantined(&conn, namespace.as_deref(), *limit)
-                .context("quarantine: list quarantined memories")?;
+            let rows = crate::db::list_quarantined_by_state(
+                &conn,
+                namespace.as_deref(),
+                state.as_deref(),
+                *limit,
+            )
+            .context("quarantine: list quarantined memories")?;
             crate::cli::rules::emit_ok(json_out, out, "quarantine.list", &list_payload(&rows))
         }
         QuarantineAction::Release {
@@ -187,6 +203,7 @@ pub fn run(
             max_depth,
             dry_run,
             operator_key,
+            expected_content_hash,
         } => {
             let loaded_key = load_optional_operator_key(operator_key.as_deref())?;
             let mut conn = crate::db::open(db_path)
@@ -213,6 +230,18 @@ pub fn run(
             let target_id = id
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("quarantine release: id or --subtree required"))?;
+            if let Some(expected) = expected_content_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(row) = crate::db::get_any(&conn, target_id)
+                    .context("quarantine: read row for content-hash verification")?
+                && !crate::federation::peer_reputation::content_hash_matches(&row.content, expected)
+            {
+                anyhow::bail!(
+                    "quarantine release refused (#9150): stored content hash does not match --expected-content-hash"
+                );
+            }
             let released = crate::db::decontaminate::operator_dequarantine_with_key_sqlite(
                 &mut conn,
                 target_id,
@@ -249,9 +278,13 @@ pub async fn run_store(
     let agent_id = crate::identity::resolve_agent_id(cli_agent_id, None)
         .context("quarantine: resolve caller agent id")?;
     match &args.action {
-        QuarantineAction::List { namespace, limit } => {
+        QuarantineAction::List {
+            namespace,
+            state,
+            limit,
+        } => {
             let rows = store
-                .list_quarantined(namespace.as_deref(), *limit)
+                .list_quarantined_by_state(namespace.as_deref(), state.as_deref(), *limit)
                 .await
                 .context("quarantine: list quarantined memories")?;
             crate::cli::rules::emit_ok(json_out, out, "quarantine.list", &list_payload(&rows))
@@ -262,6 +295,7 @@ pub async fn run_store(
             max_depth,
             dry_run,
             operator_key,
+            expected_content_hash,
         } => {
             let loaded_key = load_optional_operator_key(operator_key.as_deref())?;
             let ctx = crate::store::CallerContext::for_admin(agent_id.clone());
@@ -282,6 +316,20 @@ pub async fn run_store(
             let target_id = id
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("quarantine release: id or --subtree required"))?;
+            if let Some(expected) = expected_content_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(content) = store
+                    .get_content_for_quarantine_release(&ctx, target_id)
+                    .await
+                    .context("quarantine: read row for content-hash verification")?
+                && !crate::federation::peer_reputation::content_hash_matches(&content, expected)
+            {
+                anyhow::bail!(
+                    "quarantine release refused (#9150): stored content hash does not match --expected-content-hash"
+                );
+            }
             let released = store
                 .operator_dequarantine_with_key(&ctx, target_id, loaded_key.as_ref())
                 .await
@@ -364,6 +412,7 @@ mod tests {
             memory_kind: "observation".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-02T00:00:00Z".into(),
+            lifecycle_state: "quarantined".into(),
         }];
         let payload = list_payload(&rows);
         assert_eq!(payload["count"], json!(1));

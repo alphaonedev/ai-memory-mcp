@@ -771,6 +771,15 @@ pub(super) async fn sync_push_via_store(
             bound_pubkey.as_ref(),
             crate::federation::receive_auth::require_write_sig_enabled(),
         ) {
+            if let Some(pid) = peer_header_owned
+                .as_deref()
+                .or(Some(body.sender_agent_id.as_str()))
+            {
+                crate::federation::peer_reputation::global_peer_reputation().record_violation(
+                    pid,
+                    crate::federation::peer_reputation::ViolationKind::ForgedSignature,
+                );
+            }
             // #3502 — the SSOT refusal funnel shared with the sqlite twin
             // (`federation_receive::report_inbound_attestation_rejection`), so
             // the cause taxonomy, the WARN fields and the response entry cannot
@@ -803,6 +812,21 @@ pub(super) async fn sync_push_via_store(
         crate::handlers::federation_receive::maybe_quarantine_unattributed(
             &mut to_insert,
             crate::federation::receive_auth::quarantine_unattributed_enabled(),
+        );
+        let reputation_peer = peer_header_owned
+            .as_deref()
+            .or(Some(body.sender_agent_id.as_str()));
+        if to_insert.lifecycle_state == crate::models::LifecycleState::Quarantined
+            && let Some(pid) = reputation_peer
+        {
+            crate::federation::peer_reputation::global_peer_reputation().record_violation(
+                pid,
+                crate::federation::peer_reputation::ViolationKind::UnattributedQuarantine,
+            );
+        }
+        crate::federation::peer_reputation::apply_peer_reputation_quarantine(
+            &mut to_insert,
+            reputation_peer,
         );
         // #10646 G-05 — pre-apply inbound ancestor taint guard (postgres twin).
         let batch_link_triples: Vec<(&str, &str, &str)> = body
@@ -1869,6 +1893,16 @@ pub(super) async fn sync_push_via_store(
                 status = %pa.status,
                 "sync_push(store): refusing federated pendings entry with non-pending status \
                  (#2529) — use pending_decisions[] to converge decisions"
+            );
+            skipped += 1;
+            continue;
+        }
+        // #4445 — reject non-object pending payloads for parity with SQLite.
+        if !pa.payload.is_object() {
+            tracing::warn!(
+                target: ATTESTATION_TRACE_TARGET,
+                pending_id = %pa.id,
+                "sync_push(store): refusing federated pendings entry with non-object payload (#4445)"
             );
             skipped += 1;
             continue;

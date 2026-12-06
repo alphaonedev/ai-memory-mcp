@@ -27,6 +27,9 @@ impl PostgresStore {
         verified_inbound: &Memory,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
+        if crate::federation::peer_reputation::disable_auto_dequarantine_enabled() {
+            return Ok(false);
+        }
         let mut tx = self
             .pool
             .begin()
@@ -38,12 +41,15 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("dequarantine_verified read row", e))?;
         let Some(row) = row else {
+            let _ = tx.rollback().await;
             return Ok(false);
         };
         let persisted = Self::row_to_memory(&row)?;
         if persisted.lifecycle_state != LifecycleState::Quarantined
+            || crate::federation::peer_reputation::is_peer_reputation_quarantined(&persisted)
             || !crate::models::persisted_is_verified_unit(&persisted, verified_inbound)
         {
+            let _ = tx.rollback().await;
             return Ok(false);
         }
         let released = sqlx::query(
@@ -62,5 +68,105 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("dequarantine_verified commit", e))?;
         Ok(released)
+    }
+
+    /// #2402 + #3945 — list held (`quarantined` and/or `contaminated`) memories
+    /// on Postgres with optional SQL-level `state` filter applied BEFORE `LIMIT`.
+    pub(super) async fn list_quarantined_in_pg(
+        &self,
+        namespace: Option<&str>,
+        state: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
+        use chrono::{DateTime, Utc};
+        let q = LifecycleState::Quarantined.as_str();
+        let c = LifecycleState::Contaminated.as_str();
+        let normalized_state = state
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let (s1, s2): (&str, &str) = match normalized_state.as_deref() {
+            Some(s) if s == q => (q, q),
+            Some(s) if s == c => (c, c),
+            Some(_) => return Ok(Vec::new()),
+            None => (q, c),
+        };
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            String,
+        )> = match namespace {
+            Some(ns) => {
+                sqlx::query_as(
+                    "SELECT id, namespace, title, source, memory_kind, created_at, updated_at, lifecycle_state \
+                       FROM memories WHERE lifecycle_state IN ($1, $2) AND namespace = $3 \
+                      ORDER BY updated_at DESC LIMIT $4",
+                )
+                .bind(s1)
+                .bind(s2)
+                .bind(ns)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query_as(
+                    "SELECT id, namespace, title, source, memory_kind, created_at, updated_at, lifecycle_state \
+                       FROM memories WHERE lifecycle_state IN ($1, $2) \
+                      ORDER BY updated_at DESC LIMIT $3",
+                )
+                .bind(s1)
+                .bind(s2)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
+        .map_err(|e| to_store_err("list quarantined memories", e))?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    namespace,
+                    title,
+                    source,
+                    memory_kind,
+                    created_at,
+                    updated_at,
+                    lifecycle_state,
+                )| {
+                    crate::models::QuarantinedMemory {
+                        id,
+                        namespace,
+                        title,
+                        source,
+                        memory_kind,
+                        created_at: created_at.to_rfc3339(),
+                        updated_at: updated_at.to_rfc3339(),
+                        lifecycle_state,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    /// #9150 — read `content` of a held row on Postgres for content-hash
+    /// verification prior to `operator_dequarantine`.
+    pub(super) async fn get_content_for_quarantine_release_pg(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<String>> {
+        sqlx::query_scalar::<_, String>("SELECT content FROM memories WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| to_store_err("get_content_for_quarantine_release", e))
     }
 }

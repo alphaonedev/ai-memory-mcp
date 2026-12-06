@@ -741,6 +741,22 @@ pub async fn broadcast_store_quorum_with_embedding(
     let tracker = Arc::new(Mutex::new(AckTracker::new(config.policy.clone(), now)));
     tracker.lock().await.record_local();
 
+    // #9099 / #3928 — when `AI_MEMORY_FED_SKIP_PRIVATE_PUSH=1`, never push
+    // `scope = 'private'` rows outbound to peers.
+    if super::peer_reputation::skip_private_push_enabled()
+        && super::peer_reputation::is_private_scope(mem)
+    {
+        tracing::info!(
+            target: super::SYNC_TRACE_TARGET,
+            memory_id = %mem.id,
+            namespace = %mem.namespace,
+            "federation::broadcast: skipping outbound push of scope=private memory (#9099)"
+        );
+        return Ok(Arc::try_unwrap(tracker)
+            .expect("tracker has no spawned peer tasks when skipping private push")
+            .into_inner());
+    }
+
     let mut body = serde_json::json!({
         (field_names::SENDER_AGENT_ID): config.sender_agent_id,
         "memories": [mem],

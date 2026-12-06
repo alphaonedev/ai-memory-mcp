@@ -309,6 +309,9 @@ pub struct QuarantinedMemory {
     pub created_at: String,
     /// RFC3339 last-update timestamp (quarantining bumps it).
     pub updated_at: String,
+    /// #3945 / #10646 G-14 — held lifecycle state (`"quarantined"` or `"contaminated"`).
+    #[serde(default)]
+    pub lifecycle_state: String,
 }
 
 /// v0.8.0 Pillar 2 (#1709) — typed-cognition lifecycle state stored on the
