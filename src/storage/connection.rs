@@ -1162,12 +1162,27 @@ pub fn resolve_schema_posture(conn: &Connection, target: &str) -> Result<SchemaP
     })
 }
 
-/// Shared pragma application for [`open`] and [`open_unmigrated`] so the two
-/// funnels can never drift in connection posture — only in whether they go on
-/// to apply the bootstrap schema + ladder.
+/// Default `busy_timeout` (ms) applied before any schema probe or write so
+/// ordinary lock contention retries instead of looking like database damage.
+const DEFAULT_BUSY_TIMEOUT_MS: i64 = 5_000;
+
+/// #9942 (GA Std 2) — connection-local pre-guard pragmas applied BEFORE
+/// [`resolve_schema_posture`] / [`assert_schema_not_ahead`].
+///
+/// Sets `busy_timeout` only — zero header writes and zero `-wal`/`-shm`
+/// sidecars — so a refused open leaves any non-WAL database byte-identical.
+fn apply_pre_guard_pragmas(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, PRAGMA_BUSY_TIMEOUT, DEFAULT_BUSY_TIMEOUT_MS)?;
+    Ok(())
+}
+
+/// Shared writer pragma application for [`open`], [`open_armed`], and
+/// [`open_unmigrated`] so the funnels never drift in connection posture.
+///
+/// Called AFTER the schema guard passes in [`open`] and [`open_armed`] so a
+/// refused open never mutates a non-WAL database header (`#9942`).
 fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "busy_timeout", 5000)?;
     // v1.0.0 #1961 (R23/R7) — resolved `PRAGMA synchronous`. Default
     // `NORMAL` (perf posture); `AI_MEMORY_DB_SYNCHRONOUS=FULL` upgrades to
     // power-loss durability. The `asi-hard` profile pins `FULL`.
@@ -1251,6 +1266,7 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
         .context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
+    apply_pre_guard_pragmas(&conn)?;
     apply_writer_pragmas(&conn)?;
     crate::storage::row_attest::sqlite::refuse_attested_writes(&conn)
         .context("row attestation refusal funnel (#10091)")?;
@@ -1272,8 +1288,9 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
 pub fn open_armed(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
-    apply_writer_pragmas(&conn)?;
+    apply_pre_guard_pragmas(&conn)?;
     assert_schema_not_ahead(&conn, &path.display().to_string())?;
+    apply_writer_pragmas(&conn)?;
     arm_session_write_seal(&conn)?;
     Ok(conn)
 }
@@ -1307,18 +1324,21 @@ pub fn open(path: &Path) -> Result<Connection> {
         .context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
+    apply_pre_guard_pragmas(&conn)?;
+    // v1.0.0 #2445 / #9942 — the DOWNGRADE guard, deliberately placed HERE:
+    // after `apply_pre_guard_pragmas` (so `busy_timeout` is already in force
+    // and ordinary write-lock contention is retried rather than misread as
+    // damage) and BEFORE `apply_writer_pragmas` (`journal_mode=WAL`) and
+    // `execute_batch(SCHEMA)`, so a refused open leaves any non-WAL database
+    // byte-identical with zero `-wal`/`-shm` sidecars. Refusing inside
+    // `migrate` alone — the issue's literal suggestion — would leave this
+    // binary's `CREATE … IF NOT EXISTS` bootstrap set replaying over a NEWER
+    // database first, which can resurrect a table or index the newer ladder
+    // deliberately removed. #2424 proved bootstrap-vs-ladder shape
+    // disagreement is a live class here.
+    let posture = resolve_schema_posture(&conn, &crate::url_display::db_path_display(path))?;
     apply_writer_pragmas(&conn)?;
-    // v1.0.0 #2445 — the DOWNGRADE guard, deliberately placed HERE: after the
-    // pragma block (so `busy_timeout` is already in force and ordinary
-    // write-lock contention is retried rather than misread as damage) and
-    // BEFORE `execute_batch(SCHEMA)`. Refusing inside `migrate` alone — the
-    // issue's literal suggestion — would leave this binary's `CREATE … IF NOT
-    // EXISTS` bootstrap set replaying over a NEWER database first, which can
-    // resurrect a table or index the newer ladder deliberately removed. #2424
-    // proved bootstrap-vs-ladder shape disagreement is a live class here.
-    if resolve_schema_posture(&conn, &crate::url_display::db_path_display(path))?
-        == SchemaPosture::AheadButAuthorised
-    {
+    if posture == SchemaPosture::AheadButAuthorised {
         // The operator hatch authorised THIS database. Hand it back exactly as
         // found: no bootstrap replay, no ladder, no trigger install, and no
         // rollback-evidence check (that check APPENDS a signed evidence row,
