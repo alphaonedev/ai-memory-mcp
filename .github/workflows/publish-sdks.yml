@@ -55,6 +55,9 @@ name: publish-sdks
 on:
   workflow_dispatch:
     inputs:
+      tag:
+        description: "Release tag to publish (annotated, SSH-signed; must sit on this release branch, e.g. v1.0.0)."
+        required: true
       target:
         description: "Which SDK(s) to publish"
         required: true
@@ -73,14 +76,87 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.verify.outputs.sha }}
     steps:
+      # #9941 2-commit Commit A -> Commit B dance (mirrors release.yml):
+      # A git commit cannot contain docs/certification/signoff-<own-sha>.json.
+      # Commit A is the tagged release commit; Commit B sits on release/vX.Y.Z
+      # and carries docs/certification/signoff-<CommitA>.json{,.sig}.
+      # Resolve the SemVer tag and the trusted release branch BEFORE checkout
+      # so verify-tag.sh, release-tag-signers.txt, check_ga_signoff.py, and
+      # docs/certification/ always come from the protected release branch tip.
+      - name: Resolve tag and trusted release branch (#9941)
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_REF: ${{ github.ref }}
+          DISPATCH_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            case "$DISPATCH_REF" in
+              refs/heads/release/*) ;;
+              *)
+                echo "::error::publish-sdks.yml workflow_dispatch must run from a release branch (--ref release/vX.Y.Z); got '$DISPATCH_REF'"
+                exit 1 ;;
+            esac
+            TAG="$INPUT_TAG"
+            TRUSTED_REF="$DISPATCH_SHA"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$REF_NAME"
+            if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[A-Za-z0-9.\-]+)?$ ]]; then
+              echo "::error::tag '$TAG' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
+              exit 1
+            fi
+            TRUSTED_REF="refs/heads/release/v${BASH_REMATCH[1]}"
+          else
+            echo "::error::unsupported event '$EVENT_NAME' (fail-closed)"
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.\-]+)?$ ]]; then
+            echo "::error::tag '$TAG' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "trusted_ref=$TRUSTED_REF" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ steps.resolve.outputs.trusted_ref }}
+          fetch-depth: 0
+
+      - name: Verify annotated SSH-signed tag and ancestry (#3546, #9941)
+        id: verify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          TRUSTED_TIP="$(git rev-parse HEAD)"
+          git fetch --no-tags --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          bash scripts/release/verify-tag.sh --repo . --tag "$TAG" --signers scripts/qc-allowlists/release-tag-signers.txt
+          SHA="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if [[ "$EVENT_NAME" == "push" && "$SHA" != "$EVENT_SHA" ]]; then
+            echo "::error::tag '$TAG' peeled to $SHA, expected pushed commit $EVENT_SHA"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$SHA" "$TRUSTED_TIP"; then
+            echo "::error::tagged commit $SHA is not an ancestor of trusted release branch tip $TRUSTED_TIP"
+            exit 1
+          fi
+
       - name: Enforce GA 5-standards sign-off gate (#9941)
         shell: bash
         env:
-          SHA: ${{ github.sha }}
+          SHA: ${{ steps.verify.outputs.sha }}
         run: |
           set -euo pipefail
           python3 -I scripts/ci/check_ga_signoff.py --enforce --sha "$SHA"
@@ -98,7 +174,7 @@ jobs:
     # test mirrors `release.yml`'s preflight (`if [[ "$TAG" == *-* ]]`, :76-82).
     # `release.yml` guards SIX publishing jobs this way but is `workflow_dispatch`-
     # only -- the automatic publisher was the unguarded one.
-    if: ${{ (github.event_name == 'push' && !contains(github.ref_name, '-')) || github.event.inputs.target == 'both' || github.event.inputs.target == 'pypi' }}
+    if: ${{ !contains(needs.ga-signoff-gate.outputs.tag, '-') && (github.event_name == 'push' || github.event.inputs.target == 'both' || github.event.inputs.target == 'pypi') }}
     name: publish ai-memory to PyPI
     runs-on: ubuntu-latest
     environment:
@@ -111,6 +187,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ needs.ga-signoff-gate.outputs.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -141,7 +218,7 @@ jobs:
   publish-npm:
     needs: [ga-signoff-gate]
     # #2467 — PRERELEASE GUARD; see the rationale on `publish-pypi` above.
-    if: ${{ (github.event_name == 'push' && !contains(github.ref_name, '-')) || github.event.inputs.target == 'both' || github.event.inputs.target == 'npm' }}
+    if: ${{ !contains(needs.ga-signoff-gate.outputs.tag, '-') && (github.event_name == 'push' || github.event.inputs.target == 'both' || github.event.inputs.target == 'npm') }}
     name: publish @alphaone/ai-memory to npm
     runs-on: ubuntu-latest
     environment:
@@ -154,6 +231,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ needs.ga-signoff-gate.outputs.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
