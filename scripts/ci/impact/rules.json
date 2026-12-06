@@ -98,7 +98,8 @@
       "docs/ci/PG-ISOLATION.md",
       "scripts/ci/tests/test_pg_isolated_binary_hygiene_6983.py",
       "scripts/ci/tests/test_pg_workflows_fed_label_8174.py",
-      "scripts/ci/tests/test_pgbouncer_smoke_compose_4734.py"
+      "scripts/ci/tests/test_pgbouncer_smoke_compose_4734.py",
+      "docs/security/audit-trail-coverage.md"
     ]
   },
   "job_map": {

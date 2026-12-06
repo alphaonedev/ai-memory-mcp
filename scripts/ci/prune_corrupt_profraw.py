@@ -177,8 +177,8 @@ def find_llvm_profdata(override: str | None = None) -> str:
             cand_exe = cand.with_suffix(".exe")
             if cand_exe.is_file():
                 return str(cand_exe)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        wa.err(f"prune_corrupt_profraw: rustc sysroot probe failed ({type(exc).__name__}); falling back to PATH")
     found = shutil.which("llvm-profdata")
     if found:
         return found
@@ -228,8 +228,8 @@ def run_merge(llvm_profdata: str, files: list[Path], scratch: Path, tag: str) ->
         for tmp in (list_file, out_file):
             try:
                 tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                wa.err(f"prune_corrupt_profraw: unable to unlink scratch {tmp.name} ({type(exc).__name__})")
 
 
 def parse_corrupt_paths(output: str, allowed_by_real: dict[str, Path]) -> list[Path]:

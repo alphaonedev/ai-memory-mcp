@@ -102,7 +102,8 @@ jobs:
             case "$DISPATCH_REF" in
               refs/heads/release/*) ;;
               *)
-                echo "::error::publish-sdks.yml workflow_dispatch must run from a release branch (--ref release/vX.Y.Z); got '$DISPATCH_REF'"
+                echo "got DISPATCH_REF='$DISPATCH_REF'" >&2
+                echo "::error::publish-sdks.yml workflow_dispatch must run from a release branch (--ref release/vX.Y.Z)"
                 exit 1 ;;
             esac
             TAG="$INPUT_TAG"
@@ -110,16 +111,19 @@ jobs:
           elif [[ "$EVENT_NAME" == "push" ]]; then
             TAG="$REF_NAME"
             if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[A-Za-z0-9.\-]+)?$ ]]; then
-              echo "::error::tag '$TAG' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
+              echo "invalid TAG='$TAG'" >&2
+              echo "::error::tag does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
               exit 1
             fi
             TRUSTED_REF="refs/heads/release/v${BASH_REMATCH[1]}"
           else
-            echo "::error::unsupported event '$EVENT_NAME' (fail-closed)"
+            echo "unsupported EVENT_NAME='$EVENT_NAME'" >&2
+            echo "::error::unsupported event (fail-closed)"
             exit 1
           fi
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.\-]+)?$ ]]; then
-            echo "::error::tag '$TAG' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
+            echo "invalid TAG='$TAG'" >&2
+            echo "::error::tag does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -145,13 +149,16 @@ jobs:
           bash scripts/release/verify-tag.sh --repo . --tag "$TAG" --signers scripts/qc-allowlists/release-tag-signers.txt
           SHA="$(git rev-parse "refs/tags/$TAG^{commit}")"
           if [[ "$EVENT_NAME" == "push" && "$SHA" != "$EVENT_SHA" ]]; then
-            echo "::error::tag '$TAG' peeled to $SHA, expected pushed commit $EVENT_SHA"
+            echo "tag '$TAG' peeled to $SHA, expected pushed commit $EVENT_SHA" >&2
+            echo "::error::tag peeled to unexpected commit"
             exit 1
           fi
           if ! git merge-base --is-ancestor "$SHA" "$TRUSTED_TIP"; then
-            echo "::error::tagged commit $SHA is not an ancestor of trusted release branch tip $TRUSTED_TIP"
+            echo "tagged commit $SHA is not an ancestor of trusted release branch tip $TRUSTED_TIP" >&2
+            echo "::error::tagged commit is not an ancestor of trusted release branch tip"
             exit 1
           fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Enforce GA 5-standards sign-off gate (#9941)
         shell: bash
