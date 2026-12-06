@@ -113,6 +113,7 @@ tr:last-child td{border-bottom:none}
     <div class="links">
       <a href="./">Home</a>
       <a href="whats-new-v10.html" class="active">What's New (v1.0.0)</a>
+      <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
       <a href="at-a-glance.html">Atlas</a>
       <a href="configuration.html">config.toml</a>
       <a href="singleton-mcp-sqlite.html">Singleton SQLite</a>
@@ -140,7 +141,8 @@ tr:last-child td{border-bottom:none}
     </div>
     <div class="cta-row">
       <a class="btn primary" href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide</a>
-      <a class="btn teal" href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide</a>
+      <a class="btn teal" href="north-star-moonshot.html">The Big 5, North Star &amp; Moonshot</a>
+      <a class="btn" href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide</a>
       <a class="btn" href="configuration.html">Complete config.toml Reference</a>
       <a class="btn" href="whats-new-v09.html">Prior Release: v0.9.0 Archive</a>
     </div>
@@ -215,7 +217,7 @@ tr:last-child td{border-bottom:none}
       <div class="card teal">
         <span class="tag">Federation</span>
         <h3>Quarantine-at-the-Door</h3>
-        <p>Unattributed inbound memories are structurally quarantined (<code>LifecycleState::Quarantined</code>) on federating shapes — excluded from recall and the signed ingestion Merkle root until audited and released via <code>ai-memory quarantine</code> or <code>/api/v1/admin/quarantine</code>.</p>
+        <p>Unattributed inbound memories are structurally quarantined (<code>LifecycleState::Quarantined</code>) on federating shapes — hidden from every read/recall lane, never pushed outbound, and immune to remote CRDT overwrite (<code>NODE_LOCAL_LIFECYCLE_STATES</code>) until audited and released via signed admin <code>ai-memory quarantine</code> or <code>/api/v1/admin/quarantine</code> (<code>memory.dequarantined</code>).</p>
       </div>
       <div class="card teal">
         <span class="tag">Runtime</span>
@@ -301,9 +303,9 @@ tr:last-child td{border-bottom:none}
         <p><code>ai-memory wake-hub</code> and <code>ai-memory wake-listen</code> deliver zero-payload wake notifications over a mode-0600 Unix domain socket, paired with <code>GET /api/v1/inbox/stream</code> SSE and sender idempotency keys (<code>notify_dedup</code>, v106).</p>
       </div>
       <div class="card vital">
-        <span class="tag">Cascade Defense</span>
-        <h3><code>memory_swarm_rewind</code> &amp; <code>Contaminated</code></h3>
-        <p>Atomically unwind a bad-idea cascade: invalidate the root memory, mark derived reflections <code>Contaminated</code>, freeze affected routines, track per-lineage budgets in <code>token_cost_counters</code> (v93), and coordinate fleet record-stops via <code>ai-memory stop</code>.</p>
+        <span class="tag">Boid Poisoning Defense &middot; #3922 &amp; #3266</span>
+        <h3><code>memory_swarm_rewind</code> &amp; Flocking-Loop Break</h3>
+        <p>Ships v1.0.0 GA defenses from the <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener">Boid Poisoning Problem Set</a> (<code>#3922</code>, <code>#3266</code>, <code>#3927</code>): (1) pure recall (<code>#1953</code>) + <code>ACCESS_SCORE_CAP = 10</code> (max <code>+1.0</code>) + zero recall tier escalation; (2) neutral <code>0.5</code> scoring for unassessed <code>confidence_source='default'</code> rows + companion <code>Quarantined</code> hold &amp; Ed25519 lineage DAG; (3) operator-triggered node-local <code>POST /api/v1/memory_swarm_rewind</code> (SQLite &amp; PG 19.0; MCP/CLI SQLite-only) marking root + bounded descendants <code>Contaminated</code>, <code>freeze_routines</code>, signed <code>swarm.rewind</code> (<code>dry_run</code>), local-taint-wins CRDT, PG <code>soft_loser_penalty</code>, and auditable <code>swarm.decontaminate</code>. <em>(Auto-sensors, corroboration gates &amp; cross-node rewind fan-out are v1.1.0+: <code>#6086</code>, <code>#6085</code>, <code>#3930</code>.)</em></p>
       </div>
     </div>
   </div>
