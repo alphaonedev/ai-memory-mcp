@@ -3535,6 +3535,25 @@ impl MemoryStore for SqliteStore {
         crate::federation::inbound_taint::inbound_taint_op_sqlite(&conn, op).map_err(box_err)
     }
 
+    async fn stamp_contaminated_descendants(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let authority = if ctx.bypass_visibility
+            || ctx.effective_principal() == crate::identity::sentinels::DAEMON_PRINCIPAL
+        {
+            crate::storage::StampAuthority::Admin
+        } else {
+            crate::storage::StampAuthority::Caller(ctx.effective_principal())
+        };
+        crate::storage::stamp_contaminated_descendants_as(&conn, root_id, max_depth, authority)
+            .map_err(box_err)
+    }
+
     async fn action_create(
         &self,
         _ctx: &CallerContext,

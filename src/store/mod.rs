@@ -2032,6 +2032,23 @@ pub trait MemoryStore: Send + Sync {
         Ok(None)
     }
 
+    /// G-09b (#10646) — stamp downstream descendants of `root_id` (up to
+    /// `max_depth`) as `Contaminated`, respecting `ctx` caller authority.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific; `UnsupportedCapability` by default.
+    async fn stamp_contaminated_descendants(
+        &self,
+        _ctx: &CallerContext,
+        _root_id: &str,
+        _max_depth: usize,
+    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "STAMP_CONTAMINATED_DESCENDANTS".to_string(),
+        })
+    }
+
     /// #1393 sub-unit 2 — reclassify a memory's `memory_kind` (the curator
     /// transcript-classify pass: a recovered `Observation` → an
     /// LLM-classified kind). This is a DEDICATED, audited path, NOT a field

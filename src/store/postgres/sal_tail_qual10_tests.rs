@@ -985,4 +985,88 @@ mod tests {
             .execute(&store.pool)
             .await;
     }
+
+    /// #2315 — AGE projection integrity across the manual archive round
+    /// trip. (a) `archive_by_ids` must UNPROJECT the archived memories
+    /// (pre-fix it was the only hard-delete path skipping
+    /// `unproject_memory_from_age`, leaving ghost `:Memory` nodes/edges
+    /// AGE-routed kg_query kept returning); (b) `archive_restore` must
+    /// RE-PROJECT the restored edges (pre-fix the relational rows returned
+    /// but the AGE current view permanently missed them). Requires an
+    /// AGE-enabled postgres (`AI_MEMORY_TEST_AGE_URL`); skips cleanly
+    /// otherwise, including when the target resolves to the CTE backend.
+    #[tokio::test]
+    async fn archive_round_trip_keeps_age_projection_consistent_2315() {
+        let Some(url) = std::env::var("AI_MEMORY_TEST_AGE_URL").ok() else {
+            eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set");
+            return;
+        };
+        let store = PostgresStore::connect(&url).await.expect("connect");
+        if !matches!(store.kg_backend, KgBackend::Age) {
+            eprintln!("skip: AI_MEMORY_TEST_AGE_URL target did not resolve KgBackend::Age");
+            return;
+        }
+        let ctx = CallerContext::for_agent("ai:sal-test");
+        let unique = uuid::Uuid::new_v4();
+        let ns = format!("age-2315-{unique}");
+        let a_id = format!("age2315-a-{unique}");
+        let b_id = format!("age2315-b-{unique}");
+        let a = sample_memory(&a_id, &ns, "age-a", "age projection endpoint a");
+        let b = sample_memory(&b_id, &ns, "age-b", "age projection endpoint b");
+        store.store(&ctx, &a).await.expect("store a");
+        store.store(&ctx, &b).await.expect("store b");
+        let link = crate::models::MemoryLink {
+            source_id: a_id.clone(),
+            target_id: b_id.clone(),
+            relation: crate::models::MemoryLinkRelation::RelatedTo,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store.link(&ctx, &link).await.expect("link a->b");
+        let before = store.kg_query(&a_id, 2).await.expect("kg_query before");
+        assert!(
+            before.iter().any(|r| r.target_id == b_id),
+            "sanity: the A->B edge is AGE-visible after link()"
+        );
+
+        // (a) archive both endpoints — the AGE view must go EMPTY (no
+        // ghost node/edge for a non-live memory).
+        let moved = store
+            .archive_by_ids(&ctx, &[a_id.clone(), b_id.clone()], Some("test-2315"))
+            .await
+            .expect("archive_by_ids");
+        assert_eq!(moved, 2);
+        let ghost = store.kg_query(&a_id, 2).await.expect("kg_query archived");
+        assert!(
+            ghost.is_empty(),
+            "archive_by_ids must unproject — no ghost AGE edges for archived rows"
+        );
+
+        // (b) restore both — the edge returns relationally AND in the AGE
+        // current view (re-projection).
+        assert!(store.archive_restore(&ctx, &a_id).await.expect("restore a"));
+        assert!(store.archive_restore(&ctx, &b_id).await.expect("restore b"));
+        let after = store.kg_query(&a_id, 2).await.expect("kg_query restored");
+        assert!(
+            after.iter().any(|r| r.target_id == b_id),
+            "archive_restore must re-project the restored A->B edge into AGE"
+        );
+
+        // Cleanup.
+        let _ = sqlx::query("DELETE FROM memories WHERE namespace = $1")
+            .bind(&ns)
+            .execute(&store.pool)
+            .await;
+        let _ =
+            sqlx::query("DELETE FROM archived_memory_links WHERE source_id = $1 OR target_id = $1")
+                .bind(&a_id)
+                .execute(&store.pool)
+                .await;
+    }
 }

@@ -37,6 +37,13 @@ pub struct KgInvalidateRequest {
     /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    /// G-09b (#10646) — when `true`, atomically stamp downstream memories
+    /// derived from the invalidated edge's endpoints as `Contaminated`
+    /// (bounded by `LINEAGE_MAX_DEPTH`, respecting caller authority). Default
+    /// `false` preserves exact-triple-only invalidation.
+    #[serde(default)]
+    pub cascade: Option<bool>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_kg_invalidate`.
@@ -56,8 +63,8 @@ impl McpTool for KgInvalidateTool {
          #3171: on a SIGNED link this PERMANENTLY clears the signing surface — `signature` is \
          set to NULL and `attest_level` to `unsigned`, with no archived copy of the original \
          attestation (a signed audit row records the prior signature). NOT idempotent when \
-         valid_until is omitted: each call re-stamps `now`. Exact-triple only — no cascade to \
-         dependent or transitively-derived links."
+         valid_until is omitted: each call re-stamps `now`. Exact-triple only by default; pass \
+         `cascade: true` to propagate `Contaminated` taint to dependent memories."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<KgInvalidateRequest>()
@@ -235,14 +242,61 @@ pub fn handle_kg_invalidate(
                 details,
             );
 
-            Ok(json!({
+            let cascade = params
+                .get("cascade")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut resp = json!({
                 "found": true,
                 "source_id": source_id,
                 "target_id": target_id,
                 "relation": relation,
                 (field_names::VALID_UNTIL): res.valid_until,
                 (field_names::PREVIOUS_VALID_UNTIL): res.previous_valid_until,
-            }))
+            });
+            if cascade {
+                let authority = actor.as_deref().map_or(
+                    crate::storage::StampAuthority::Admin,
+                    crate::storage::StampAuthority::Caller,
+                );
+                let mut stamped = crate::storage::stamp_contaminated_descendants_as(
+                    conn,
+                    source_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                )
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("cascade_contaminate", e))?
+                .stamped;
+                if target_id != source_id {
+                    let target_admitted = authority == crate::storage::StampAuthority::Admin
+                        || db::get(conn, target_id).ok().flatten().is_some_and(|t| {
+                            authority.admits(
+                                &t.metadata,
+                                &t.id,
+                                crate::identity::owner_stamp::MutationSite::sqlite(
+                                    crate::identity::owner_stamp::funnel::KG_INVALIDATE,
+                                ),
+                            )
+                        });
+                    if target_admitted {
+                        stamped += crate::storage::stamp_contaminated_descendants_as(
+                            conn,
+                            target_id,
+                            crate::db::LINEAGE_MAX_DEPTH,
+                            authority,
+                        )
+                        .map_err(|e| {
+                            crate::mcp::error_text::mcp_foreign_err("cascade_contaminate", e)
+                        })?
+                        .stamped;
+                    }
+                }
+                resp["cascade"] = json!(true);
+                resp[crate::storage::contamination_marker::CONTAMINATED_STAMPED_FIELD] =
+                    json!(stamped);
+            }
+
+            Ok(resp)
         }
         None => Ok(json!({
             "found": false,

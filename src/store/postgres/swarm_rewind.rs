@@ -287,6 +287,43 @@ impl PostgresStore {
         Ok(report)
     }
 
+    /// G-09b (#10646) — caller-scoped `stamp_contaminated_descendants` for
+    /// SAL callers (such as `POST /api/v1/kg/invalidate` with `cascade: true`).
+    /// A non-admin caller stamps only descendants it owns and only when it
+    /// also owns `root_id` (otherwise returns an empty report with
+    /// `skipped_unauthorized` logged).
+    pub(super) async fn stamp_contaminated_descendants_for_ctx_pg(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+        let authority = if ctx.bypass_visibility
+            || ctx.effective_principal() == crate::identity::sentinels::DAEMON_PRINCIPAL
+        {
+            StampAuthority::Admin
+        } else {
+            StampAuthority::Caller(ctx.effective_principal())
+        };
+        if authority != StampAuthority::Admin
+            && let Some(root) = self.get_any(root_id).await?
+            && !authority.admits(&root.metadata, &root.id, STAMP_SITE)
+        {
+            let skipped = self
+                .lineage_cte(root_id, max_depth, false)
+                .await
+                .map_or(0, |d| d.len());
+            crate::storage::contamination_marker::warn_skipped_unauthorized(root_id, skipped);
+            return Ok(crate::storage::ContaminationStampReport {
+                root_id: root_id.to_string(),
+                skipped_unauthorized: skipped,
+                ..crate::storage::ContaminationStampReport::default()
+            });
+        }
+        self.stamp_contaminated_descendants_pg_as(root_id, max_depth, authority)
+            .await
+    }
+
     /// Item 3 part 3 (R3, amendment A13) — the postgres twin of the sqlite
     /// #3324 auto-stamp TRIGGER (`mcp/tools/link.rs`), and exactly as narrow:
     /// fires only for a `supersedes` edge whose source AND target are both
@@ -306,7 +343,15 @@ impl PostgresStore {
         ctx: &CallerContext,
         link: &crate::models::MemoryLink,
     ) {
-        if link.relation != crate::models::MemoryLinkRelation::Supersedes {
+        if !matches!(
+            link.relation,
+            crate::models::MemoryLinkRelation::Supersedes
+                | crate::models::MemoryLinkRelation::Contradicts
+        ) {
+            return;
+        }
+        let policy = crate::storage::contamination_marker::AutoContaminatePolicy::from_env();
+        if policy == crate::storage::contamination_marker::AutoContaminatePolicy::Off {
             return;
         }
         let is_reflection = |m: Option<&crate::models::Memory>| {
@@ -327,7 +372,11 @@ impl PostgresStore {
                 return;
             }
         };
-        if !(is_reflection(src.as_ref()) && is_reflection(tgt.as_ref())) {
+        if !policy.should_stamp(
+            link.relation.as_str(),
+            is_reflection(src.as_ref()),
+            is_reflection(tgt.as_ref()),
+        ) {
             return;
         }
         let authority = if ctx.bypass_visibility {
