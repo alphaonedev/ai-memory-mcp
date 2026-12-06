@@ -634,9 +634,10 @@ fn fold_applies_ladders_exactly_once_and_is_idempotent() {
     let ttl = ttl();
     let scoring = scoring();
 
-    // 3 pure recalls via the MCP path → 3 unfolded rows per returned id.
-    for _ in 0..3 {
-        ai_memory::mcp::handle_recall(
+    // 3 pure recalls by 3 distinct attributed readers → 3 unfolded rows per returned id.
+    for k in 0..3 {
+        let reader = format!("ai:purity-reader-{k}");
+        ai_memory::mcp::handle_recall_caller(
             &conn,
             &json!({"context": "purityfox", "namespace": "purity-ns", "limit": 50}),
             None,
@@ -646,6 +647,7 @@ fn fold_applies_ladders_exactly_once_and_is_idempotent() {
             &ttl,
             &scoring,
             None,
+            Some(&reader),
         )
         .expect("mcp recall");
     }
@@ -707,9 +709,10 @@ fn fold_twin_db_equivalence_with_touch_many() {
     for _ in 0..3 {
         db::touch_many(&conn_a, &["twin-mid", "twin-short"], SHORT, MID).unwrap();
     }
-    // DB B — pure: 3 ledger observations per id, then one fold.
+    // DB B — pure: 3 distinct attributed ledger observations per id, then one fold.
     for k in 0..3 {
-        ai_memory::observations::record_recall(
+        let reader = format!("ai:twin-{k}");
+        ai_memory::observations::record_recall_with_identity(
             &conn_b,
             &format!("twin-r{k}"),
             &[
@@ -726,6 +729,8 @@ fn fold_twin_db_equivalence_with_touch_many() {
                     score: 0.8,
                 },
             ],
+            Some(&reader),
+            Some("twin"),
         )
         .unwrap();
     }
@@ -827,7 +832,8 @@ fn fold_access_cap_edges_without_escalation() {
     }
     for (id, _, _, _, n) in fixtures {
         for k in 0..*n {
-            ai_memory::observations::record_recall(
+            let reader = format!("ai:edge-{k}");
+            ai_memory::observations::record_recall_with_identity(
                 &conn,
                 &format!("edge-{id}-{k}"),
                 &[ai_memory::observations::Candidate {
@@ -836,6 +842,8 @@ fn fold_access_cap_edges_without_escalation() {
                     rank: 1,
                     score: 0.5,
                 }],
+                Some(&reader),
+                Some("edge"),
             )
             .unwrap();
         }
@@ -892,8 +900,8 @@ fn fold_chunk_boundary_beyond_chunk_limit() {
         let mut ostmt = conn
             .prepare(
                 "INSERT INTO recall_observations \
-                    (recall_id, memory_id, retriever, rank, score, observed_at) \
-                 VALUES (?1, ?2, 'fts5', 1, 0.5, ?3)",
+                    (recall_id, memory_id, retriever, rank, score, observed_at, agent_id) \
+                 VALUES (?1, ?2, 'fts5', 1, 0.5, ?3, 'ai:chunk')",
             )
             .unwrap();
         for i in 0..total {
@@ -941,7 +949,7 @@ fn fold_bumps_access_count_but_never_hides_an_inbox_message_3730() {
     let id = db::insert(&conn, &m).expect("insert inbox message");
     assert_eq!(access_count(&conn, &id), 0, "fresh message is unread");
 
-    ai_memory::observations::record_recall(
+    ai_memory::observations::record_recall_with_identity(
         &conn,
         "inbox-r1",
         &[ai_memory::observations::Candidate {
@@ -950,6 +958,8 @@ fn fold_bumps_access_count_but_never_hides_an_inbox_message_3730() {
             rank: 1,
             score: 0.5,
         }],
+        Some("ai:bob"),
+        Some("_inbox/ai:bob"),
     )
     .unwrap();
     assert_eq!(
@@ -1013,7 +1023,7 @@ fn fold_before_gc_retains_recalled_expiring_row() {
         )
         .unwrap();
     }
-    ai_memory::observations::record_recall(
+    ai_memory::observations::record_recall_with_identity(
         &conn,
         "race-r1",
         &[ai_memory::observations::Candidate {
@@ -1022,6 +1032,8 @@ fn fold_before_gc_retains_recalled_expiring_row() {
             rank: 1,
             score: 0.5,
         }],
+        Some("ai:race-1"),
+        Some("race"),
     )
     .unwrap();
     // Fold BEFORE gc (the load-bearing ordering).
@@ -1073,21 +1085,25 @@ fn gc_if_needed_folds_pending_extension_before_evicting_2308() {
         )
         .unwrap();
     }
-    // A PURE recall appended an unfolded (folded = 0) ledger row whose
-    // pending short-tier floor-extension (observed_at + 1h, i.e. ~now
-    // + 1h) pushes the row's REAL expiry past the lapsed base TTL.
-    ai_memory::observations::record_recall(
-        &conn,
-        "fbl04-r1",
-        &[ai_memory::observations::Candidate {
-            memory_id: "fbl04-recalled",
-            retriever: "fts5",
-            rank: 1,
-            score: 0.5,
-        }],
-    )
-    .unwrap();
-    assert_eq!(unfolded_count(&conn), 1, "extension is pending, unfolded");
+    // Pure recalls by 2 distinct attributed readers append unfolded ledger rows
+    // whose pending short-tier floor-extension (observed_at + 1h, capped at
+    // created_at + 24h under #10646 G-06) pushes the row's expiry past the lapsed base TTL.
+    for (rid, agent) in [("fbl04-r1", "ai:fbl04-a"), ("fbl04-r2", "ai:fbl04-b")] {
+        ai_memory::observations::record_recall_with_identity(
+            &conn,
+            rid,
+            &[ai_memory::observations::Candidate {
+                memory_id: "fbl04-recalled",
+                retriever: "fts5",
+                rank: 1,
+                score: 0.5,
+            }],
+            Some(agent),
+            Some("fbl04"),
+        )
+        .unwrap();
+    }
+    assert_eq!(unfolded_count(&conn), 2, "extensions are pending, unfolded");
 
     // The hot-path eviction entry: must fold-then-evict, never
     // evict-then-lose-the-extension.
@@ -1203,7 +1219,7 @@ async fn gc_loop_folds_first_even_when_dedicated_interval_disabled() {
     let db_path = dir.path().join("purity.db");
     let m = mem("gctickfox", "gctickfox content", Tier::Long, "gctick");
     let id = db::insert(&conn, &m).expect("insert");
-    ai_memory::observations::record_recall(
+    ai_memory::observations::record_recall_with_identity(
         &conn,
         "gctick-r1",
         &[ai_memory::observations::Candidate {
@@ -1212,6 +1228,8 @@ async fn gc_loop_folds_first_even_when_dedicated_interval_disabled() {
             rank: 1,
             score: 0.5,
         }],
+        Some("ai:gctick"),
+        Some("gctick"),
     )
     .unwrap();
     drop(conn);
