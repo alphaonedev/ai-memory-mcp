@@ -8,11 +8,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <title>ai-memory · Memory Tiers — Short / Mid / Long with auto-TTL</title>
 <meta name="description" content="ai-memory v1.0.0 tier system. Short (6h) / Mid (7d) / Long (no TTL). Mirrors human memory architecture. Promotion path with governance gates. The default that lets agents forget noise and keep what matters.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/memory-tiers.html">
 <style>
-:root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--gold:#ffd700;--short:#ffb86b;--mid:#c8a2ff;--long:#6ee7ff;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+:root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--short:#ffb86b;--mid:var(--teal);--long:var(--accent);--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
 body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
@@ -21,7 +22,7 @@ code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);pad
 .container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
 h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
 p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:rgba(0,0,0,0.85);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
 .topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
 .topnav .home-link{color:var(--text);font-weight:600}
@@ -110,6 +111,10 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
 </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
 </head>
 <body>
 
@@ -117,7 +122,7 @@ footer a{color:var(--text-muted)}
   <div class="inner">
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Memory Tiers</span></a>
     <div class="right">
-      <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
+      <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
       <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn">Audiences<span class="caret">▾</span></button>
@@ -328,8 +333,8 @@ footer a{color:var(--text-muted)}
         .lab{fill:#999;font-family:monospace;font-size:11px}
         .lab.big{fill:#fff;font-size:14px;font-weight:700}
         .short-line{stroke:#ffb86b;stroke-width:2.5;fill:none}
-        .mid-line{stroke:#c8a2ff;stroke-width:2.5;fill:none}
-        .long-line{stroke:#6ee7ff;stroke-width:2.5;fill:none}
+        .mid-line{stroke:var(--teal);stroke-width:2.5;fill:none}
+        .long-line{stroke:var(--accent);stroke-width:2.5;fill:none}
         .ann{fill:#999;font-family:monospace;font-size:10px}
       </style>
       <!-- Y axis: confidence/lifetime fraction -->
@@ -364,9 +369,9 @@ footer a{color:var(--text-muted)}
       <!-- Legends -->
       <circle cx="900" cy="120" r="6" fill="#ffb86b"/>
       <text class="lab big" x="915" y="125">Short — TTL 6h</text>
-      <circle cx="900" cy="150" r="6" fill="#c8a2ff"/>
+      <circle cx="900" cy="150" r="6" fill="var(--teal)"/>
       <text class="lab big" x="915" y="155">Mid — TTL 7d</text>
-      <circle cx="900" cy="180" r="6" fill="#6ee7ff"/>
+      <circle cx="900" cy="180" r="6" fill="var(--accent)"/>
       <text class="lab big" x="915" y="185">Long — no TTL</text>
       <!-- Annotations -->
       <text class="ann" x="305" y="270" text-anchor="middle">expires</text>
@@ -489,5 +494,62 @@ mid_extend_secs   = <span class="num">86400</span> <span class="cm"># access mai
   <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="at-a-glance.html">Atlas</a> · <a href="hierarchies.html">Hierarchies</a> · <a href="lifecycle.html">Lifecycle</a> · <a href="governance.html">Governance</a></p>
 </footer>
 
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
 </body>
 </html>
