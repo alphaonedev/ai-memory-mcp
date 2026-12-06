@@ -503,6 +503,10 @@ async fn recall_response(
     let has_citations = req.has_citations.unwrap_or(false);
     let source_uri_prefix = req.source_uri_prefix.as_deref();
     let session_id = req.session_id.as_deref();
+    let confidence_tier_filter: Option<crate::models::ConfidenceTier> = req
+        .confidence_tier
+        .as_deref()
+        .and_then(crate::models::ConfidenceTier::parse);
 
     let session_tracker = crate::reranker::global_session_recall_tracker();
     // `recall_scope_tier` is consumed only on the postgres SAL branch
@@ -660,6 +664,15 @@ async fn recall_response(
                         .filter(|(m, _)| allowed.contains(&m.memory_kind))
                         .collect(),
                 };
+                // #10646 G-03a — apply honest derived `confidence_tier` filter
+                // on the postgres HTTP recall path (parity with MCP recall).
+                let scored_pairs: Vec<_> = match confidence_tier_filter {
+                    None => scored_pairs,
+                    Some(target) => scored_pairs
+                        .into_iter()
+                        .filter(|(m, _)| m.confidence_tier() == target)
+                        .collect(),
+                };
                 // v0.7.0 (issue #518) — per-session recency boost +
                 // post-recall record. No-op when `session_id` is None
                 // or empty.
@@ -729,6 +742,16 @@ async fn recall_response(
                                             / crate::SCORE_DISPLAY_ROUND_FACTOR
                                     ),
                                 );
+                                if provenance_shape.is_verbose() {
+                                    // #10646 G-03a — verbose provenance parity on
+                                    // Postgres HTTP recall: surface the honest
+                                    // `confidence_tier` and raw `confidence_value`.
+                                    obj.insert(
+                                        "confidence_tier".to_string(),
+                                        json!(m.confidence_tier().as_str()),
+                                    );
+                                    obj.insert("confidence_value".to_string(), json!(m.confidence));
+                                }
                                 // PR-C — verbose provenance parity: attach the
                                 // strongest incident-edge attestation, matching
                                 // the sqlite `decorate_memory_many` wire field.
@@ -1154,6 +1177,15 @@ async fn recall_response(
                 Some(allowed) => r
                     .into_iter()
                     .filter(|(m, _)| allowed.contains(&m.memory_kind))
+                    .collect(),
+            };
+            // #10646 G-03a — apply honest derived `confidence_tier` filter
+            // on the sqlite HTTP recall path (parity with MCP recall).
+            let r: Vec<_> = match confidence_tier_filter {
+                None => r,
+                Some(target) => r
+                    .into_iter()
+                    .filter(|(m, _)| m.confidence_tier() == target)
                     .collect(),
             };
             // v0.7.0 (issue #518) — per-session recency boost +

@@ -944,21 +944,18 @@ fn apply_priority_feedback(
     mem: &Memory,
     dry_run: bool,
 ) -> Result<Option<RollbackEntry>> {
-    // Access-signal policy (v1.0.0 #2339 / FBL-34 — bounded, reachable):
-    //   access_count >= 10 AND last_accessed_at within 7d
-    //     → +1, capped at ACCESS_PRIORITY_CEILING (8-10 reserved for
-    //       explicit caller/operator intent — the access ratchet can no
-    //       longer pollute the operator band).
+    // Access-signal policy (v1.0.0 #2339 / FBL-34 + #10646 G-11):
+    //   Access-driven priority escalation (+1 when access_count >= 10) was
+    //   REMOVED in #10646 G-11 so single-agent recall can NEVER escalate
+    //   `priority` in Autonomous mode (closes the last surviving Boids
+    //   popularity-amplification up-arm on SQLite).
     //   STALE (last access older than PRIORITY_DECAY_STALE_DAYS, or never
     //   accessed and created at least that long ago) AND priority within
     //   the access band (<= ACCESS_PRIORITY_CEILING)
-    //     → -1 per cycle, floor 1. The previous condition
-    //       (`access_count == 0`) was structurally unreachable for any
-    //       row ever recalled — priority only ever went UP. Rows above
-    //       the ceiling never decay: operator-set 8-10 intent is
-    //       indistinguishable from legacy ratcheted rows, and silently
-    //       eroding operator signal is strictly worse than leaving a
-    //       legacy row inflated (fail-safe).
+    //     → -1 per cycle, floor 1. Rows above the ceiling never decay:
+    //       operator-set 8-10 intent is indistinguishable from legacy
+    //       ratcheted rows, and silently eroding operator signal is
+    //       strictly worse than leaving a legacy row inflated (fail-safe).
     //   else no change.
     let now = chrono::Utc::now();
     let before = mem.priority;
@@ -974,7 +971,6 @@ fn apply_priority_feedback(
         .ok()
         .map(chrono::DateTime::<chrono::Utc>::from);
 
-    let recent = last_accessed.is_some_and(|t| (now - t).num_days() <= 7);
     let cold_enough =
         created.is_some_and(|t| (now - t).num_days() >= crate::models::PRIORITY_DECAY_STALE_DAYS);
     let stale = last_accessed.map_or(cold_enough, |t| {
@@ -982,9 +978,7 @@ fn apply_priority_feedback(
     });
 
     let ceiling = i32::try_from(crate::models::ACCESS_PRIORITY_CEILING).unwrap_or(7);
-    if mem.access_count >= 10 && recent && after < ceiling {
-        after = after.saturating_add(1).min(ceiling);
-    } else if stale && after > 1 && after <= ceiling {
+    if stale && after > 1 && after <= ceiling {
         after = after.saturating_sub(1).max(1);
     }
 
@@ -2933,11 +2927,10 @@ mod tests {
     }
 
     #[test]
-    fn priority_feedback_adjusts_memory() {
-        // Verify priority feedback changes memory priority based on access.
-        // Policy at apply_priority_feedback: access_count >= 10 AND
-        // last_accessed_at within 7d → +1. Set both signals for the bump
-        // path, plus an explicit recent-access timestamp.
+    fn priority_feedback_never_escalates_on_high_access_g11() {
+        // #10646 G-11 — access-driven priority escalation is removed: even
+        // a recently-recalled row with high access_count below the ceiling
+        // must NOT have its priority bumped in Autonomous mode.
         let (_tmp, conn) = setup_conn();
         let mut mem = sample_mem("id", "ns", "Title", "content", Tier::Mid);
         mem.priority = 5;
@@ -2945,22 +2938,13 @@ mod tests {
         mem.last_accessed_at = Some(chrono::Utc::now().to_rfc3339());
         db::insert(&conn, &mem).unwrap();
 
-        let entry = apply_priority_feedback(&conn, &mem, false)
-            .unwrap()
-            .expect("priority feedback should produce entry");
-
-        match entry {
-            RollbackEntry::PriorityAdjust {
-                memory_id,
-                before,
-                after,
-            } => {
-                assert_eq!(memory_id, "id");
-                assert_eq!(before, 5);
-                assert!(after > before, "high access should increase priority");
-            }
-            _ => panic!("expected PriorityAdjust"),
-        }
+        let entry = apply_priority_feedback(&conn, &mem, false).unwrap();
+        assert!(
+            entry.is_none(),
+            "G-11: high access_count must never escalate priority"
+        );
+        let stored = db::get(&conn, "id").unwrap().expect("row exists");
+        assert_eq!(stored.priority, 5, "DB priority must remain unchanged");
     }
 
     /// v1.0.0 #2339 (FBL-34) — the decay arm is REACHABLE for accessed

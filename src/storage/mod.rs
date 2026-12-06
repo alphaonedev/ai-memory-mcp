@@ -7775,6 +7775,21 @@ pub fn search(
     )
 }
 
+/// #10646 G-03a — SQL expression for effective recall confidence on SQLite.
+/// Discounts `confidence_source = 'default'` (or NULL) to `0.5`, AND caps
+/// uncorroborated `memory_kind = 'claim'` rows (`caller_provided` with no
+/// positive `prior_corroboration_count`) at `0.5` so bare claims never receive
+/// confirmed-fact ranking weight.
+const EFFECTIVE_CONFIDENCE_SQL: &str = "CASE \
+    WHEN m.confidence_source = 'default' OR m.confidence_source IS NULL THEN 0.5 \
+    WHEN m.memory_kind = 'claim' \
+         AND m.confidence_source = 'caller_provided' \
+         AND NOT (json_valid(m.confidence_signals) \
+                  AND COALESCE(CAST(json_extract(m.confidence_signals, '$.prior_corroboration_count') AS INTEGER), 0) > 0) \
+    THEN MIN(m.confidence, 0.5) \
+    ELSE m.confidence \
+END";
+
 /// v0.7.0 Provenance Gap 6 (issue #889) — search with optional
 /// reciprocal `source_uri` filter. When `source_uri` is `Some(uri)`,
 /// the FTS search is post-filtered (in SQL) to memories whose
@@ -7840,7 +7855,7 @@ pub fn search_with_source_uri(
          ORDER BY ((fts.rank * -1)
            + (m.priority * 0.5)
            + (MIN(m.access_count, {cap}) * 0.1)
-           + (CASE WHEN m.confidence_source = 'default' OR m.confidence_source IS NULL THEN 0.5 ELSE m.confidence END * 2.0)
+           + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
            + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1)))
            -- v1.0.0 #2338 (FBL-33) — G7 soft-loser down-weight (see recall).
            * (CASE WHEN json_extract(m.metadata, '$.contradiction_soft_loser') = 1
@@ -8453,7 +8468,7 @@ pub fn recall(
                 ((fts.rank * -1)
                 + (m.priority * 0.5)
                 + (MIN(m.access_count, {cap}) * 0.1)
-                + (CASE WHEN m.confidence_source = 'default' OR m.confidence_source IS NULL THEN 0.5 ELSE m.confidence END * 2.0)
+                + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
                 + (CASE m.tier WHEN 'long' THEN 3.0 WHEN 'mid' THEN 1.0 ELSE 0.0 END)
                 + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1)))
                 -- v1.0.0 #2338 (FBL-33) — the promised G7 soft down-weight:
@@ -20887,7 +20902,7 @@ fn fts_keyword_phase(
     let fts_sql = format!(
         "SELECT {cols}, m.embedding, m.{emb_space_col},
                 (fts.rank * -1) + (m.priority * 0.5) + (MIN(m.access_count, {cap}) * 0.1)
-                + (CASE WHEN m.confidence_source = 'default' OR m.confidence_source IS NULL THEN 0.5 ELSE m.confidence END * 2.0)
+                + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
                 + (CASE m.tier WHEN 'long' THEN 3.0 WHEN 'mid' THEN 1.0 ELSE 0.0 END)
                 + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1))
                 AS fts_score
