@@ -465,7 +465,11 @@ pub const META_KEY_FAMILY: &str = "family";
 // 2026-12-03 (#10410) - bumped 105 -> 106: `POST /api/v1/links/raise-attest`
 // (`handlers::raise_link_attest_handler`), explicit link attestation raising;
 // one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 106;
+// 2026-12-06 (#3323, G-12) - bumped 106 -> 107: `GET /api/v1/cost`
+// (`handlers::get_cost`), live per-namespace / per-lineage cost observability
+// across SQLite and PostgreSQL; one new PATH, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 107;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -510,7 +514,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // 2026-10-31 (#8444) - bumped 89 -> 91: `/api/v1/a2a` and
 // `/.well-known/agent-card.json` (Agent2Agent standard binding).
 // 2026-12-03 (#10410) - bumped 91 -> 92: `/api/v1/links/raise-attest`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 92;
+// 2026-12-06 (#3323, G-12) - bumped 92 -> 93: `/api/v1/cost`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 93;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -570,8 +575,9 @@ pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 92;
 /// `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink,
 /// bumping 95 → 96; v1.0.0 #3709 item 2 added `Tls` for the `ai-memory tls
 /// init|import|status` listener-material verbs, bumping 96 → 97; #10410 added
-/// `Links` for `ai-memory links raise-attest`, bumping 97 → 98.)
-pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 98;
+/// `Links` for `ai-memory links raise-attest`, bumping 97 → 98; #3323 (G-12)
+/// added `Cost` for `ai-memory cost`, bumping 98 → 99.)
+pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 99;
 
 /// Variants in `pub enum Command` that COMPILE under `--features sal`
 /// (or `sal-postgres`, which implies sal in `Cargo.toml`). Equals the
@@ -601,8 +607,9 @@ pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 98;
 /// `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink),
 /// bumping 97 → 98; v1.0.0 #3709 item 2 added `Tls` (the `ai-memory tls
 /// init|import|status` listener-material verbs), bumping 98 → 99; #10410 added
-/// `Links` (`ai-memory links raise-attest`), bumping 99 → 100.
-pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 100;
+/// `Links` (`ai-memory links raise-attest`), bumping 99 → 100; #3323 (G-12)
+/// added `Cost` (`ai-memory cost`), bumping 100 → 101.
+pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 101;
 
 // ---------------------------------------------------------------------------
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification
@@ -1520,6 +1527,7 @@ pub fn build_router_with_timeout(
             post(handlers::release_quarantined),
         )
         .route(handlers::routes::STATS, get(handlers::get_stats))
+        .route(handlers::routes::COST, get(handlers::get_cost))
         .route(handlers::routes::GC, post(handlers::run_gc))
         .route(handlers::routes::EXPORT, get(handlers::export_memories))
         .route(handlers::routes::IMPORT, post(handlers::import_memories))

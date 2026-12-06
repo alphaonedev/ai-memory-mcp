@@ -664,6 +664,8 @@ mod session_start;
 // v0.7.0 #1095 — made `pub` so the HTTP `handlers::share::share_memory`
 // handler (the SR-4 three-surface parity closeout) can call
 // `share::handle_share` against the shared substrate primitive.
+#[path = "tools/cost.rs"]
+mod cost;
 #[path = "tools/share.rs"]
 pub mod share;
 #[path = "tools/store/mod.rs"]
@@ -839,6 +841,7 @@ pub(crate) use subscribe::{
 // pub(super)/pub(crate) so the new CLI subcommands under
 // `src/cli/commands/*.rs` can dispatch into the same substrate
 // primitives the MCP tools consume.
+pub use cost::handle_cost;
 pub use entity_get_by_alias::handle_entity_get_by_alias;
 pub use entity_register::handle_entity_register;
 pub use ingest_multistep::{IngestMultistepHandler, handle_ingest_multistep};
@@ -2472,6 +2475,11 @@ fn dispatch_memory_swarm_rewind(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
     handle_swarm_rewind(ctx.conn, ctx.arguments)
 }
 
+fn dispatch_memory_cost(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_cost(ctx.conn, ctx.arguments, ctx.authority.read_caller())
+        .map_err(cost::CostToolError::into_caller_message)
+}
+
 fn dispatch_memory_kg_query(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     handle_kg_query(ctx.conn, ctx.arguments)
 }
@@ -3200,6 +3208,7 @@ pub(crate) static TOOL_DISPATCH_TABLE: &[(&str, DispatchFn)] = {
             tool_names::MEMORY_SWARM_REWIND,
             dispatch_memory_swarm_rewind
         ),
+        register_mcp_tool!(tool_names::MEMORY_COST, dispatch_memory_cost),
         register_mcp_tool!(tool_names::MEMORY_KG_QUERY, dispatch_memory_kg_query),
         register_mcp_tool!(tool_names::MEMORY_FIND_PATHS, dispatch_memory_find_paths),
         register_mcp_tool!(tool_names::MEMORY_LINEAGE, dispatch_memory_lineage),

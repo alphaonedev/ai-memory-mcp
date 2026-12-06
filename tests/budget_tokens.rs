@@ -129,7 +129,14 @@ use serde_json::json;
 // Lesson: the CI gate runs this #[ignore]d test explicitly; every f2
 // merge-result gate for a tools/list-touching lane now runs
 // `cargo test --test budget_tokens -- --ignored` as well.
-const FULL_PROFILE_TOKEN_CEILING: usize = 8_110;
+// 2026-12-06 — raised 8110 -> 8230 (lockstep with .github/workflows/token-budget.yml):
+// #3323 (G-12 / #10646) added the `memory_cost` read-only tool (105th advertised
+// entry) with a 4-property inputSchema (`namespace`, `lineage_id`, `max_depth`,
+// `all_namespaces`). Measured 8148 cl100k_base on the trimmed full-profile
+// tools/list — purely structural (tool name/description + 4 property KEYS + type
+// shapes; trim strips per-property descriptions). 8230 = 8148 + 82 margin (~1%);
+// still 2770 below the 11000 structural backstop.
+const FULL_PROFILE_TOKEN_CEILING: usize = 8_230;
 
 fn mem_with_content(id: &str, content: &str) -> Memory {
     Memory {

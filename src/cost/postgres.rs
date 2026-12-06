@@ -7,9 +7,14 @@
 //! metering failure is logged and swallowed, never surfaced to the caller
 //! (advisory, disposable — North Star: degrade, never corrupt).
 
+use std::collections::BTreeMap;
+
 use sqlx::PgPool;
 
-use super::{CostRollup, SCOPE_LINEAGE, SCOPE_NAMESPACE};
+use super::{
+    AttributionAccumulator, CostMetricsSummary, CostQuery, CostReport, CostRollup, SCOPE_LINEAGE,
+    SCOPE_NAMESPACE, publish_metrics_into,
+};
 use crate::models::Memory;
 
 /// Embedded Postgres DDL doc twin, sourced by `migrate_v93`.
@@ -176,6 +181,108 @@ async fn derive_all_namespace_recall_pg(
     })
 }
 
+/// Best-effort: derive optional caller-reported LLM spend attribution for one
+/// namespace from PostgreSQL `memories.metadata` JSONB.
+async fn derive_namespace_attribution_pg(
+    pool: &PgPool,
+    namespace: &str,
+) -> (Option<String>, Option<u64>) {
+    async fn inner(
+        pool: &PgPool,
+        namespace: &str,
+    ) -> Result<(Option<String>, Option<u64>), sqlx::Error> {
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT metadata FROM memories \
+             WHERE namespace = $1 \
+               AND (metadata ? 'cost_attribution' OR metadata ? 'estimated_usd_micros')",
+        )
+        .bind(namespace)
+        .fetch_all(pool)
+        .await?;
+        let mut acc = AttributionAccumulator::default();
+        for (val,) in rows {
+            acc.fold_metadata(&val);
+        }
+        Ok(acc.finish())
+    }
+    inner(pool, namespace).await.unwrap_or_else(|e| {
+        tracing::debug!(
+            target: "cost",
+            "llm-spend-attribution derive (namespace, pg) skipped (non-fatal): {e}"
+        );
+        (None, None)
+    })
+}
+
+/// Best-effort: derive optional caller-reported LLM spend attribution per
+/// namespace across PostgreSQL `memories.metadata` JSONB.
+async fn derive_all_namespace_attribution_pg(
+    pool: &PgPool,
+) -> BTreeMap<String, (Option<String>, Option<u64>)> {
+    async fn inner(
+        pool: &PgPool,
+    ) -> Result<BTreeMap<String, (Option<String>, Option<u64>)>, sqlx::Error> {
+        let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT namespace, metadata FROM memories \
+             WHERE metadata ? 'cost_attribution' OR metadata ? 'estimated_usd_micros'",
+        )
+        .fetch_all(pool)
+        .await?;
+        let mut acc_by_ns: BTreeMap<String, AttributionAccumulator> = BTreeMap::new();
+        for (ns, val) in rows {
+            let entry = acc_by_ns.entry(ns).or_default();
+            entry.fold_metadata(&val);
+        }
+        Ok(acc_by_ns
+            .into_iter()
+            .filter(|(_, acc)| !acc.is_empty())
+            .map(|(ns, acc)| (ns, acc.finish()))
+            .collect())
+    }
+    inner(pool).await.unwrap_or_else(|e| {
+        tracing::debug!(
+            target: "cost",
+            "llm-spend-attribution derive (all-namespace, pg) skipped (non-fatal): {e}"
+        );
+        BTreeMap::new()
+    })
+}
+
+/// Best-effort: derive optional caller-reported LLM spend attribution across
+/// an explicit PostgreSQL memory-id closure.
+async fn derive_ids_attribution_pg(
+    pool: &PgPool,
+    node_ids: &[&str],
+) -> (Option<String>, Option<u64>) {
+    if node_ids.is_empty() {
+        return (None, None);
+    }
+    match sqlx::query_as::<_, (serde_json::Value,)>(
+        "SELECT metadata FROM memories \
+         WHERE id = ANY($1) \
+           AND (metadata ? 'cost_attribution' OR metadata ? 'estimated_usd_micros')",
+    )
+    .bind(node_ids)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => {
+            let mut acc = AttributionAccumulator::default();
+            for (val,) in rows {
+                acc.fold_metadata(&val);
+            }
+            acc.finish()
+        }
+        Err(e) => {
+            tracing::debug!(
+                target: "cost",
+                "llm-spend-attribution derive (lineage, pg) skipped (non-fatal): {e}"
+            );
+            (None, None)
+        }
+    }
+}
+
 /// The per-namespace rollup for one namespace, or `None` if never metered.
 ///
 /// # Errors
@@ -196,6 +303,7 @@ pub async fn namespace_rollup_pg(
     // #1953 recall-purity — fold the ledger-derived recall onto the stored
     // write counters (recall no longer writes the counter table).
     let (dr_tokens, dr_events) = derive_namespace_recall_pg(pool, namespace).await;
+    let (model, estimated_usd_micros) = derive_namespace_attribution_pg(pool, namespace).await;
     match row {
         Some((w, r, we, re)) => Ok(Some(CostRollup {
             scope_kind: SCOPE_NAMESPACE.to_string(),
@@ -204,8 +312,10 @@ pub async fn namespace_rollup_pg(
             tokens_recalled: r.saturating_add(dr_tokens),
             write_events: we,
             recall_events: re.saturating_add(dr_events),
+            model,
+            estimated_usd_micros,
         })),
-        None if dr_events == 0 => Ok(None),
+        None if dr_events == 0 && model.is_none() && estimated_usd_micros.is_none() => Ok(None),
         None => Ok(Some(CostRollup {
             scope_kind: SCOPE_NAMESPACE.to_string(),
             scope_key: namespace.to_string(),
@@ -213,6 +323,8 @@ pub async fn namespace_rollup_pg(
             tokens_recalled: dr_tokens,
             write_events: 0,
             recall_events: dr_events,
+            model,
+            estimated_usd_micros,
         })),
     }
 }
@@ -232,7 +344,7 @@ pub async fn all_namespace_rollups_pg(pool: &PgPool) -> Result<Vec<CostRollup>, 
     .await?;
     // #1953 recall-purity — merge stored write counters with ledger-derived
     // recall figures (including recall-only namespaces), rank in-process.
-    let mut by_ns: std::collections::BTreeMap<String, CostRollup> = rows
+    let mut by_ns: BTreeMap<String, CostRollup> = rows
         .into_iter()
         .map(|(key, w, r, we, re)| {
             (
@@ -244,6 +356,8 @@ pub async fn all_namespace_rollups_pg(pool: &PgPool) -> Result<Vec<CostRollup>, 
                     tokens_recalled: r,
                     write_events: we,
                     recall_events: re,
+                    model: None,
+                    estimated_usd_micros: None,
                 },
             )
         })
@@ -256,9 +370,25 @@ pub async fn all_namespace_rollups_pg(pool: &PgPool) -> Result<Vec<CostRollup>, 
             tokens_recalled: 0,
             write_events: 0,
             recall_events: 0,
+            model: None,
+            estimated_usd_micros: None,
         });
         entry.tokens_recalled = entry.tokens_recalled.saturating_add(dr_tokens);
         entry.recall_events = entry.recall_events.saturating_add(dr_events);
+    }
+    for (ns, (model, estimated_usd_micros)) in derive_all_namespace_attribution_pg(pool).await {
+        let entry = by_ns.entry(ns.clone()).or_insert_with(|| CostRollup {
+            scope_kind: SCOPE_NAMESPACE.to_string(),
+            scope_key: ns,
+            tokens_written: 0,
+            tokens_recalled: 0,
+            write_events: 0,
+            recall_events: 0,
+            model: None,
+            estimated_usd_micros: None,
+        });
+        entry.model = model;
+        entry.estimated_usd_micros = estimated_usd_micros;
     }
     let mut out: Vec<CostRollup> = by_ns.into_values().collect();
     out.sort_by(|a, b| {
@@ -269,20 +399,17 @@ pub async fn all_namespace_rollups_pg(pool: &PgPool) -> Result<Vec<CostRollup>, 
     Ok(out)
 }
 
-/// The per-lineage-ROOT rollup: `root_id` plus every memory reachable
-/// through the `derives_from` provenance DAG (up to `max_depth` hops),
-/// summed. Mirrors the SQLite `storage::lineage_descendants` DESCENDANTS
-/// semantics (edges `target -> source`, relation in the lineage subset)
-/// with a `path`-array cycle guard.
+/// Resolve the deduplicated lineage closure (`root_id` plus every provenance
+/// descendant up to `max_depth` hops) from PostgreSQL `memory_links`.
 ///
 /// # Errors
 ///
 /// Propagates any `sqlx` error.
-pub async fn lineage_rollup_pg(
+pub(crate) async fn lineage_descendant_ids_pg(
     pool: &PgPool,
     root_id: &str,
     max_depth: usize,
-) -> Result<CostRollup, sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error> {
     // Relation subset built from the typed SSOT (never a re-spelled literal
     // list); the values are compile-time enum strings with no injection
     // surface.
@@ -293,7 +420,6 @@ pub async fn lineage_rollup_pg(
         .join(", ");
     let max_depth_i64 = i64::try_from(max_depth).unwrap_or(i64::MAX);
 
-    // Capture the recursive node set once for both counters and recall.
     let cte = format!(
         "WITH RECURSIVE descendants(node_id, depth, path) AS ( \
             SELECT ml.source_id, 1, ARRAY[ml.target_id, ml.source_id] \
@@ -310,11 +436,28 @@ pub async fn lineage_rollup_pg(
         )"
     );
 
-    let node_ids: Vec<String> = sqlx::query_scalar(&format!("{cte} SELECT id FROM nodes"))
+    sqlx::query_scalar(&format!("{cte} SELECT id FROM nodes"))
         .bind(root_id)
         .bind(max_depth_i64)
         .fetch_all(pool)
-        .await?;
+        .await
+}
+
+/// The per-lineage-ROOT rollup: `root_id` plus every memory reachable
+/// through the `derives_from` provenance DAG (up to `max_depth` hops),
+/// summed. Mirrors the SQLite `storage::lineage_descendants` DESCENDANTS
+/// semantics (edges `target -> source`, relation in the lineage subset)
+/// with a `path`-array cycle guard.
+///
+/// # Errors
+///
+/// Propagates any `sqlx` error.
+pub async fn lineage_rollup_pg(
+    pool: &PgPool,
+    root_id: &str,
+    max_depth: usize,
+) -> Result<CostRollup, sqlx::Error> {
+    let node_ids = lineage_descendant_ids_pg(pool, root_id, max_depth).await?;
     let node_refs: Vec<&str> = node_ids.iter().map(String::as_str).collect();
     lineage_nodes_rollup_pg(pool, root_id, &node_refs).await
 }
@@ -365,6 +508,8 @@ pub(crate) async fn lineage_nodes_rollup_pg(
         }
     };
 
+    let (model, estimated_usd_micros) = derive_ids_attribution_pg(pool, node_ids).await;
+
     Ok(CostRollup {
         scope_kind: SCOPE_LINEAGE.to_string(),
         scope_key: root_id.to_string(),
@@ -372,7 +517,73 @@ pub(crate) async fn lineage_nodes_rollup_pg(
         tokens_recalled: r.saturating_add(dr_tokens),
         write_events: we,
         recall_events: re.saturating_add(dr_events),
+        model,
+        estimated_usd_micros,
     })
+}
+
+/// Execute a validated [`CostQuery`] against PostgreSQL and return the
+/// canonical [`CostReport`].
+///
+/// # Errors
+///
+/// Propagates any `sqlx` error.
+pub async fn execute_query_pg(pool: &PgPool, query: &CostQuery) -> Result<CostReport, sqlx::Error> {
+    match query {
+        CostQuery::Namespace { namespace } => {
+            let rollup = namespace_rollup_pg(pool, namespace).await?;
+            Ok(CostReport::from_namespace(namespace, rollup.as_ref()))
+        }
+        CostQuery::Lineage { root_id, max_depth } => {
+            let rollup = lineage_rollup_pg(pool, root_id, *max_depth).await?;
+            Ok(CostReport::from_lineage(root_id, *max_depth, &rollup))
+        }
+        CostQuery::AllNamespaces => {
+            let rollups = all_namespace_rollups_pg(pool).await?;
+            Ok(CostReport::from_all_namespaces(&rollups))
+        }
+    }
+}
+
+/// Compute scalar Prometheus cost gauge totals from PostgreSQL.
+///
+/// # Errors
+///
+/// Propagates any `sqlx` error.
+pub async fn summarize_pg(pool: &PgPool) -> Result<CostMetricsSummary, sqlx::Error> {
+    let rollups = all_namespace_rollups_pg(pool).await?;
+    let (rows_total,): (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM token_cost_counters")
+        .fetch_one(pool)
+        .await?;
+    Ok(CostMetricsSummary::from_rollups(&rollups, rows_total))
+}
+
+/// Best-effort refresh of the scalar Prometheus cost gauges from PostgreSQL
+/// onto an explicit metrics registry handle.
+pub async fn refresh_metrics_pg_into(
+    metrics: &crate::metrics::Metrics,
+    pool: &PgPool,
+    now_unix: i64,
+) -> Option<CostMetricsSummary> {
+    match summarize_pg(pool).await {
+        Ok(summary) => {
+            publish_metrics_into(metrics, &summary, now_unix);
+            Some(summary)
+        }
+        Err(e) => {
+            tracing::debug!(
+                target: "cost",
+                "cost metrics gauge refresh (pg) skipped (non-fatal): {e}"
+            );
+            None
+        }
+    }
+}
+
+/// Best-effort refresh of the scalar Prometheus cost gauges from PostgreSQL
+/// onto the process-global metrics registry.
+pub async fn refresh_metrics_pg(pool: &PgPool, now_unix: i64) -> Option<CostMetricsSummary> {
+    refresh_metrics_pg_into(crate::metrics::registry(), pool, now_unix).await
 }
 
 fn clamp_tokens(tokens: usize) -> i64 {

@@ -635,6 +635,31 @@ pub struct Metrics {
     /// relational edge exists but will never reach the AGE graph until the
     /// row is repaired/re-enqueued.
     pub age_projection_quarantined_total: IntCounter,
+
+    /// #3323 (G-12) — total tracked tokens (written + recalled) across all
+    /// metered namespaces. Scalar gauge (zero tenant/namespace labels) so
+    /// `/metrics` carries no high-cardinality or cross-tenant label leakage.
+    pub cost_tokens_total: IntGauge,
+
+    /// #3323 (G-12) — total rows present in `token_cost_counters`.
+    pub cost_rows_total: IntGauge,
+
+    /// #3323 (G-12) — total metered namespaces with non-empty cost rollups.
+    pub cost_namespaces_total: IntGauge,
+
+    /// #3323 (G-12) — total advisory cost in micro-USD (`$1e-6`) derived from
+    /// deterministic `cl100k_base` content-token metering.
+    pub cost_advisory_micro_usd_total: IntGauge,
+
+    /// #3323 (G-12) — total caller-reported LLM spend in micro-USD (`$1e-6`)
+    /// aggregated from optional `metadata.cost_attribution.estimated_usd_micros`
+    /// (`0` when only content-token metering is present).
+    pub cost_estimated_usd_micros_total: IntGauge,
+
+    /// #3323 (G-12) — UNIX seconds at which the cost gauges were last
+    /// refreshed (`0` = never). Pairs with the cost gauges so operators can
+    /// distinguish a fresh zero from a stalled refresher (#2444 / #2583).
+    pub cost_gauge_refreshed_at: IntGauge,
 }
 
 /// Lazily-built process-global metrics handle.
@@ -1659,6 +1684,53 @@ impl Metrics {
             &mut err,
         );
 
+        let cost_tokens_total = int_gauge(
+            &registry,
+            "ai_memory_cost_tokens_total",
+            "Total tracked tokens (written + recalled) across all metered \
+             namespaces (#3323). Scalar gauge with no tenant labels.",
+            &mut err,
+        );
+
+        let cost_rows_total = int_gauge(
+            &registry,
+            "ai_memory_cost_rows_total",
+            "Total counter rows present in token_cost_counters (#3323).",
+            &mut err,
+        );
+
+        let cost_namespaces_total = int_gauge(
+            &registry,
+            "ai_memory_cost_namespaces_total",
+            "Total metered namespaces with non-empty cost rollups (#3323).",
+            &mut err,
+        );
+
+        let cost_advisory_micro_usd_total = int_gauge(
+            &registry,
+            "ai_memory_cost_advisory_micro_usd_total",
+            "Total advisory cost in micro-USD ($1e-6) derived from \
+             deterministic cl100k_base content-token metering (#3323).",
+            &mut err,
+        );
+
+        let cost_estimated_usd_micros_total = int_gauge(
+            &registry,
+            "ai_memory_cost_estimated_usd_micros_total",
+            "Total caller-reported LLM spend in micro-USD ($1e-6) aggregated \
+             from optional memory metadata.cost_attribution (#3323; 0 when \
+             no caller-reported spend attribution is present).",
+            &mut err,
+        );
+
+        let cost_gauge_refreshed_at = int_gauge(
+            &registry,
+            "ai_memory_cost_refreshed_at_seconds",
+            "UNIX time at which the ai_memory_cost_* gauges were last \
+             recomputed (0 = never; #3323).",
+            &mut err,
+        );
+
         // #3917 follow-up — the ONE surface point: if any helper recorded a
         // failure, return it here (the single `?`-equivalent for the whole fn).
         if let Some(e) = err {
@@ -1753,6 +1825,12 @@ impl Metrics {
             age_projection_pending_depth,
             age_projection_failed_total,
             age_projection_quarantined_total,
+            cost_tokens_total,
+            cost_rows_total,
+            cost_namespaces_total,
+            cost_advisory_micro_usd_total,
+            cost_estimated_usd_micros_total,
+            cost_gauge_refreshed_at,
         })
     }
 }
@@ -2654,6 +2732,13 @@ mod tests {
             // #2502 — per-source auth-failure backoff surfaces.
             "ai_memory_auth_failures_total",
             "ai_memory_auth_backoff_episodes_total",
+            // #3323 (G-12) — live cost observability scalar gauges.
+            "ai_memory_cost_tokens_total",
+            "ai_memory_cost_rows_total",
+            "ai_memory_cost_namespaces_total",
+            "ai_memory_cost_advisory_micro_usd_total",
+            "ai_memory_cost_estimated_usd_micros_total",
+            "ai_memory_cost_refreshed_at_seconds",
         ] {
             assert!(text.contains(name), "/metrics missing {name}\n\n{text}");
         }

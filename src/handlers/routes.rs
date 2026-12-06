@@ -46,6 +46,9 @@ pub const CHECK_DUPLICATE: &str = "/api/v1/check_duplicate";
 pub const CHECKPOINTS_ID_RESOLVE: &str = "/api/v1/checkpoints/{id}/resolve";
 pub const CONSOLIDATE: &str = "/api/v1/consolidate";
 pub const CONTRADICTIONS: &str = "/api/v1/contradictions";
+/// v1.0.0 #3323 (G-12) — read-only live per-namespace / per-lineage token &
+/// optional LLM spend cost rollups (both SQLite and PostgreSQL).
+pub const COST: &str = "/api/v1/cost";
 pub const ENTITIES: &str = "/api/v1/entities";
 pub const ENTITIES_BY_ALIAS: &str = "/api/v1/entities/by_alias";
 pub const EXPAND_QUERY: &str = "/api/v1/expand_query";

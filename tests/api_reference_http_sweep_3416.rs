@@ -57,15 +57,15 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // 2026-10-31 (#8444) — 103/89 -> 105/91: `GET /.well-known/agent-card.json`
     // and `POST /api/v1/a2a`, documented in the same commit.
     assert_eq!(
-        routes, 106,
+        routes, 107,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 92,
+        paths, 93,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        tools, 104,
+        tools, 105,
         "SSOT moved; update this pin and the doc together"
     );
 
@@ -86,8 +86,8 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
         "API_REFERENCE must pin ROUTES const to {routes}"
     );
     assert!(
-        doc.contains("104 advertised entries at `--profile full`"),
-        "API_REFERENCE must cite the full-profile advertised-entry SSOT (104)"
+        doc.contains("105 advertised entries at `--profile full`"),
+        "API_REFERENCE must cite the full-profile advertised-entry SSOT (105)"
     );
 
     // Denied: the three stale counts the sweep found.

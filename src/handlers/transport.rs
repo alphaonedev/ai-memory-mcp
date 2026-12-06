@@ -1494,6 +1494,9 @@ pub async fn prometheus_metrics(State(app): State<AppState>) -> impl IntoRespons
     if crate::metrics::registry().memories_gauge_refreshed_at.get() == 0 {
         cold_prime_memories_gauge(&app).await;
     }
+    if crate::metrics::registry().cost_gauge_refreshed_at.get() == 0 {
+        cold_prime_cost_gauges(&app).await;
+    }
     let body = crate::metrics::render();
     (
         StatusCode::OK,
@@ -1504,6 +1507,35 @@ pub async fn prometheus_metrics(State(app): State<AppState>) -> impl IntoRespons
         body,
     )
         .into_response()
+}
+
+/// #3323 (G-12) — cold-prime the scalar cost gauges from the ACTIVE backend
+/// once per process (subsequent scrapes stay O(1) and constant-cost).
+async fn cold_prime_cost_gauges(app: &AppState) {
+    let now = chrono::Utc::now().timestamp();
+    #[cfg(feature = "sal-postgres")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        if let Some(pg) = app
+            .store
+            .as_any()
+            .downcast_ref::<crate::store::postgres::PostgresStore>()
+        {
+            let _ = crate::cost::postgres::refresh_metrics_pg(pg.pool(), now).await;
+        }
+        return;
+    }
+    let db = app.db.clone();
+    if let Err(e) = db_op(db, move |guard| {
+        let _ = crate::cost::refresh_metrics_sqlite(&guard.0, now);
+    })
+    .await
+    {
+        tracing::error!(
+            target: DB_OP_TRACE_TARGET,
+            error = %e,
+            "metrics: cold-prime of the cost gauges could not be dispatched"
+        );
+    }
 }
 
 /// v1.0.0 #2621 — cold-prime the corpus-size gauge from the ACTIVE backend.

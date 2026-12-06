@@ -244,6 +244,8 @@ impl Family {
             // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind
             // (operator-facing governance op, Family::Power).
             | tn::MEMORY_SWARM_REWIND
+            // v1.0.0 #3323 (G-12) — read-only live cost observability.
+            | tn::MEMORY_COST
             // v0.7.0 (issue #691) — substrate-level agent-action rules
             // engine. Both tools live in Family::Power (governance /
             // operator-facing, not data-plane). Mutation tools are
@@ -505,6 +507,8 @@ impl Family {
                 // invalidate root + contaminate the derived swarm + freeze
                 // affected routines + signed rewind event + lineage cost.
                 tn::MEMORY_SWARM_REWIND,
+                // v1.0.0 #3323 (G-12) — read-only live cost observability.
+                tn::MEMORY_COST,
                 // v0.7.0 (issue #691) — substrate-level agent-action
                 // rules engine. Read-side surface; mutation tools are
                 // NOT registered over MCP (operator uses CLI / HTTP).
@@ -704,7 +708,7 @@ impl Profile {
     /// `Profile::power().expected_tool_count()` — the SSOT, derived from
     /// `Family::Core.tool_names()` + `Family::Power.tool_names()` and
     /// pinned by `profile_power_loads_core_plus_power`. At v1.0.0 that
-    /// is **57** (core 7 + the 50-entry `Family::Power` slice); the
+    /// is **58** (core 7 + the 51-entry `Family::Power` slice); the
     /// figure is stated with its release anchor because the slice keeps
     /// growing (v0.7 K7 added the two subscription-reliability tools,
     /// v0.8.0 #1709 added the action / lease / signal / checkpoint /

@@ -44,6 +44,8 @@ pub const AGENT_TYPE: &str = crate::models::field_names::AGENT_TYPE;
 pub const ALIAS: &str = "alias";
 pub const ALIASES: &str = "aliases";
 pub const ALLOWED_AGENTS: &str = "allowed_agents";
+/// v1.0.0 #3323 (G-12) — `memory_cost` fleet-wide all-namespaces selector.
+pub const ALL_NAMESPACES: &str = "all_namespaces";
 pub const APPROVALS: &str = "approvals";
 pub const ARGUMENTS: &str = "arguments";
 // v1.0.0 #3171 — the cross-tenant escalation switch on `memory_archive_purge`
@@ -120,6 +122,8 @@ pub const KIND: &str = "kind";
 pub const KIND_INNER: &str = "kind_inner";
 pub const LIFECYCLE_STATE: &str = "lifecycle_state";
 pub const LIMIT: &str = "limit";
+/// v1.0.0 #3323 (G-12) — `memory_cost` lineage root memory id selector.
+pub const LINEAGE_ID: &str = "lineage_id";
 pub const LINK_ID: &str = "link_id";
 pub const MAX_ATOM_TOKENS: &str = "max_atom_tokens";
 pub const MAX_DEPTH: &str = "max_depth";
@@ -231,6 +235,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     AGENT_TYPE,
     ALIAS,
     ALIASES,
+    ALL_NAMESPACES,
     ALLOWED_AGENTS,
     APPROVALS,
     ARGUMENTS,
@@ -290,6 +295,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     KIND_INNER,
     LIFECYCLE_STATE,
     LIMIT,
+    LINEAGE_ID,
     LINK_ID,
     MAX_ATOM_TOKENS,
     MAX_DEPTH,
@@ -400,9 +406,11 @@ mod tests {
         //   likewise read as a bare literal).
         // v1.0.0 #3322 (2026-08-31) — 135 -> 136: FREEZE_ROUTINES (the
         //   memory_swarm_rewind operator-supplied routine-freeze set).
+        // v1.0.0 #3323 (2026-12-06, G-12) — 136 -> 138: ALL_NAMESPACES +
+        //   LINEAGE_ID for the memory_cost live cost observability tool.
         assert_eq!(
             ALL_PARAM_NAMES.len(),
-            136,
+            138,
             "MCP param-name SSOT census drifted from v0.7.0 baseline"
         );
     }

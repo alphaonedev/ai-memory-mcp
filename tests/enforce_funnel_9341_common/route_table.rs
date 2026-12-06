@@ -103,6 +103,7 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(ADMIN_QUARANTINE, "get", PrincipalRequired),
     row!(ADMIN_QUARANTINE_ID_RELEASE, "post", PrincipalRequired),
     row!(STATS, "get", PrincipalRequired),
+    row!(COST, "get", PrincipalRequired),
     row!(GC, "post", PrincipalRequired),
     row!(EXPORT, "get", PrincipalRequired),
     row!(IMPORT, "post", PrincipalRequired),
