@@ -5,7 +5,10 @@ layout: doc
 
 # Zero-Touch Cryptographic Key Lifecycle Management (v1.0.0)
 
-This guide is the operator reference for **data-at-rest** and **data-in-transit** cryptography in `ai-memory` v1.0.0 (schema `v109`). It covers initial zero-touch provisioning, key custody, recovery escrow, fail-closed refusal semantics, sealed-row backup/restore, certificate pinning, federation signing keys, and zero-downtime long-term rotation.
+> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`, PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`)**
+> Licensed under the [Apache License, Version 2.0](https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE) ([`NOTICE`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE)). Provided **"AS IS"** without warranty (Apache-2.0 §§7–8). Security and cryptographic controls operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator; posture checks and benchmarks are self-assessed engineering measurements, not third-party accreditation or legal advice.
+
+This guide is the operator reference for **data-at-rest** and **data-in-transit** cryptography in `ai-memory` v1.0.0 (schema `v109`). It covers initial zero-touch provisioning, key custody, recovery escrow, fail-closed refusal semantics, sealed-row backup/restore, the 3-leg TLS mandate, certificate pinning, federation signing keys, `TrustAnchor`, and zero-downtime long-term rotation.
 
 > **Scope & Honesty Boundary (OSS vs Commercial):**
 > `ai-memory` OSS stops at file-based Unix `0600`/`0700` key custody (`src/identity/keypair.rs`). Hardware-backed key storage (TPM 2.0, PKCS#11 HSM, Apple Secure Enclave, AWS/GCP/Azure KMS) is intentionally out of OSS scope and belongs to the commercial AgenticMem layer. Every command, file layout, env knob, and refusal described below is verified directly against `src/` at v1.0.0.
@@ -61,6 +64,7 @@ Every encrypted row stores a self-describing versioned BLOB in `encrypted_envelo
 
 | Leading Byte | Constant | Scheme | Crypto-Erasable? | Honest Semantics |
 |---|---|---|---|---|
+| `0x01` | *(historical MVP)* | Pre-H3 raw X25519 shared secret with empty AAD | **No** | Retired legacy format; `Envelope::from_bytes` refuses `0x01` fail-closed in v1.0.0. |
 | `0x02` | `ENVELOPE_VERSION` | Legacy per-agent X25519 ECDH -> HKDF-SHA256 -> ChaCha20-Poly1305 (AAD = `0x02 \|\| ephemeral_pub`) | **No** | Seals content directly to the shared per-agent X25519 key; no per-record DEK to destroy. Delete falls back to row-delete + tombstone. |
 | `0x03` | `RECORD_ENVELOPE_VERSION` | Per-record random 32-byte DEK wrapped via `0x02` under per-agent X25519 KEK; inner content sealed under DEK (`RECORD_INNER_AAD = [0x03]`) | **Yes** | Default for new per-node encrypted writes. Destroying the wrapped DEK (overwriting with `0x04`) renders ciphertext unrecoverable even to the KEK holder. |
 | `0x04` | `ERASED_ENVELOPE_VERSION` | Single-byte `[0x04]` tombstone marker | *(Already erased)* | Written when a `0x03` or `0x05` row is crypto-erased. Subsequent reads fail closed with an explicit "crypto-erased" error (distinct from `NULL` plaintext). |
@@ -198,6 +202,7 @@ Neither the convenience export format nor Portability v2 `ExportEnvelope` carrie
 - If even a single sealed row is present in scope, the export **fails closed** with `SEALED_EXPORT_REFUSED` (HTTP `409 Conflict` on the admin API), writes zero bytes (or aborts the walk), and names only the table, sealed row count, and first row ID — never content.
 - **There is no override flag.** Move or archive encrypted stores with **backup and restore**, never plaintext export.
 - **Read-path independence & import re-sealing:** On reads, `open_content` / `open_content_bound` triggers on `encrypted_envelope IS NOT NULL` (not on whether encryption is currently turned ON), so rows sealed earlier remain readable if `[encryption].at_rest` is later toggled off. Conversely, when importing an unsealed Portability-v2 archive onto a node with at-rest encryption enabled, `ai-memory import` re-seals live and archived rows via `seal_content_guarded` (`src/portability/import.rs`). Crypto-erased `[0x04]` tombstones remain erased and unrecoverable.
+- **Portability v1 fidelity boundary (`src/portability/`):** Even at fidelity level **L3** (which adds `governance_rules` and operator/witness/recorder/judge/stopper **public** trust anchors), **private keys are never exported**.
 
 ### Signed Backup & Verified Restore (SQLite)
 
@@ -264,9 +269,13 @@ A database backup containing `0x02`/`0x03`/`0x05` sealed rows is **cryptographic
 
 # Part B — Data-in-Transit Crypto & Long-Term Key Management
 
-## B.1 The Transit Encryption Floor (`#3705`)
+## B.1 The 3-Leg Transit Encryption Floor (`#3705`)
 
-In `ai-memory` v1.0.0, **"only encrypted data in transit"** is a **hard floor, not a configuration knob** (`src/transit_encryption.rs`). There is **no loopback exemption**: `127.0.0.1`, `::1`, and `localhost` are shared by every local process on a multi-agent host and carry TLS identically to remote interfaces.
+In `ai-memory` v1.0.0, **"only encrypted data in transit"** is a **hard floor, not a configuration knob** (`src/transit_encryption.rs`). There is **no loopback exemption**: `127.0.0.1`, `::1`, and `localhost` are shared by every local process on a multi-agent host and carry TLS identically to remote interfaces across all **three transit legs**:
+
+- **Leg 1 — Inbound Daemon Listener TLS / mTLS:** `ai-memory serve` (API, MCP-over-HTTP, `/metrics`) via `rustls` (TLS 1.3 preferred, TLS 1.2 floor).
+- **Leg 2 — Outbound Federation, Webhook & MCP Forwarder TLS:** `https://` only across quorum peers, sync-daemon, webhooks, and `mcp_federation_forward_url`.
+- **Leg 3 — PostgreSQL Store DSN TLS:** TCP + `sslmode=verify-full` + `sslrootcert` + ECDSA P-256 `SCRAM-SHA-256-PLUS` channel binding.
 
 | Transit Surface | Enforcement Gate | Minimum Floor |
 |---|---|---|
@@ -471,7 +480,11 @@ Instead of O(N²) per-peer `.pub` distribution across large meshes, configure a 
 Under `AI_MEMORY_SECURITY_PROFILE=asi-hard` (derived automatically by `production`, `federated`, and `hive` shapes), all eight federation signing and scope gates are pinned ON (`src/security_profile.rs`):
 - **Outer transport gates:** `AI_MEMORY_FED_REQUIRE_SIG=1`, `AI_MEMORY_FED_REQUIRE_NONCE=1`, `AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT=1`, `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE=1` (with `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS` pinned unset).
 - **Inner object gates:** `AI_MEMORY_FED_REQUIRE_WRITE_SIG=1`, `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG=1`, `AI_MEMORY_FED_REQUIRE_TRANSITION_SIG=1`, `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG=1`.
-- **Custody & role separation (`asi-hard`):** Separate Ed25519 keys for the daemon signer (`daemon.priv`), audit-head witness (`AI_MEMORY_WITNESS_KEY_DIR`/`audit-witness` + `AI_MEMORY_WITNESS_PUBKEY` + `AI_MEMORY_REQUIRE_WITNESS=1`), operator (`operator.key`/`.pub` + `AI_MEMORY_OPERATOR_PUBKEY`), and three-key governance role separation (`AI_MEMORY_REQUIRE_ROLE_SEPARATION=1`: `governance-recorder`, `governance-judge`, `governance-stopper`).
+- **Custody, TrustAnchor & Three-Key Role Separation (`asi-hard`):**
+  - **Three-key role separation (`AI_MEMORY_REQUIRE_ROLE_SEPARATION=1`, `src/governance/audit.rs`):** Separates signing authority across distinct Ed25519 keys: `governance-recorder` (audit `signed_events` chain + link attestations), `governance-judge` (checkpoint/governance resolution + `pending_actions` decision signatures, schema `v109` / `#8542`), and `governance-stopper` (signed `ai-memory stop` record-stop freeze actuator, `src/store/record_stop.rs`).
+  - **Audit-head witness:** `AI_MEMORY_WITNESS_KEY_DIR`/`audit-witness` + `AI_MEMORY_WITNESS_PUBKEY` + `AI_MEMORY_REQUIRE_WITNESS=1` (`WATERMARK_INTERVAL = 64`).
+  - **Out-of-DB `TrustAnchor` (`src/storage/row_attest/anchor.rs`, `#10111`):** Verifies per-row write seals (`row_attestations`, schema `v104` / `#10040`), accepting retired keys within their signed `created_at <= valid_to` bounds and reporting missing keys as typed `StoredSealCheck::Unanchored` rather than `Tampered`.
+  - **M-of-N guardian recovery (`ai-memory identity recover`, `#10112`):** Requires the replacement key `K_new.priv` to sign the recovery arm and atomically archives the retired `K_old` public key as `<agent>.pub.<unix_secs>`.
 
 ### Ed25519 Identity Rotation & Audit-Chain Impact (`#1679`)
 
@@ -565,6 +578,8 @@ Confirm live federation push/pull succeeds in both directions with zero TLS hand
 
 ## Related Documentation
 
+- [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
+- [Complete v1.0.0 GA Surface Reference](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/REFERENCE-V1.0.0-SURFACE.md)
 - [Crypto-erase, mandatory tombstones, and erasure attestation](./crypto-erase.md)
 - [Batman Mode Security Architecture & Operations](./batman-mode.md)
 - [Enterprise Audit Trail](./audit-trail.md) and [Audit Schema v1](./audit-schema.md)

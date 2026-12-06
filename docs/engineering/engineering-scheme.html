@@ -165,12 +165,12 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
   <div class="eyebrow">ai-memory + AgenticMem · one engineering &amp; development scheme · v1.0.0 GA · epic #3969 · AlphaOne LLC</div>
   <h1>ai-memory Engineering &amp; Development Scheme</h1>
   <p class="toplinks"><a href="https://www.agenticmem.co/">AgenticMem</a> · <a href="https://alphaonedev.github.io/ai-memory-mcp/">ai-memory on GitHub Pages</a> · <a href="https://github.com/alphaonedev/ai-memory-mcp">Source</a> · <a href="https://test.agenticmem.co/">Live acceptance campaign</a> · <a href="https://checklist.agenticmem.co/">GA burn-down</a></p>
-  <p>The open-source ai-memory project and AgenticMem, its commercial support vehicle, are built by one team under one engineering scheme. This page is that scheme. It covers the full spectrum of how ai-memory is engineered: planning, development, testing, code and security review, documentation and decision-making. The release is built, tested and landed across two nodes. f1 runs macOS and f2 runs Linux. Each runs a native enterprise-federation data tier (PostgreSQL 18.6 with Apache AGE and pgvector) for CI and acceptance testing. Agents coordinate over ai-memory's own wake plane, and TypeSafe Jev triages the deputy's inbox. Decisions are made by waves of independent AI agents that assess, attack and vote, and a script, not a model, counts the votes. The goal of all of it is to make the best engineering decisions. Every line below is data moving: hover over or tab to a box to trace its links.</p>
+  <p>The open-source ai-memory project and AgenticMem, its commercial support vehicle, are built by one team under one engineering scheme. This page is that scheme. It covers the full spectrum of how ai-memory is engineered: planning, development, testing, code and security review, documentation and decision-making. The release is built, tested and landed across two nodes. f1 runs macOS and f2 runs Linux. Each runs a native enterprise-federation data tier (PostgreSQL 19.0 with Apache AGE and pgvector) for CI and acceptance testing. Agents coordinate over ai-memory's own wake plane, and TypeSafe Jev triages the deputy's inbox. Decisions are made by waves of independent AI agents that assess, attack and vote, and a script, not a model, counts the votes. The goal of all of it is to make the best engineering decisions. Every line below is data moving: hover over or tab to a box to trace its links.</p>
   <div class="kpis">
     <div class="kpi"><b>2 nodes</b><span>f1 macOS · f2 Linux</span></div>
     <div class="kpi"><b>7 runners</b><span>self-hosted CI: 4 on f2, 3 on f1</span></div>
     <div class="kpi"><b>43</b><span>required checks on release/v1.0.0</span></div>
-    <div class="kpi"><b>PG 18.6</b><span>AGE 1.8.0 · pgvector 0.8.6 on both nodes</span></div>
+    <div class="kpi"><b>PG 19.0</b><span>AGE 1.7.0 · pgvector 0.8.7 on both nodes</span></div>
     <div class="kpi"><b>10</b><span>Codex workers (GPT-6 Astra @ high): 4 on f1, 6 on f2</span></div>
     <div class="kpi"><b>~200 ms</b><span>one Jev call triages a whole inbox batch</span></div>
     <div class="kpi"><b>≥4 of 7</b><span>votes needed to decide in a 3x7 (≥2 of 3 in a 3x3)</span></div>
@@ -342,14 +342,14 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
   <div class="canvas"><svg id="d10" role="img" aria-label="CI topology from trigger through GitHub-hosted, f2 and f1 runners to the 43 required checks"></svg></div>
   <ul class="notes">
     <li><b>Measured on Promotion 4</b> (PR #3931, head 32741bf12): 62 jobs in 10 workflows. 57 ran on GitHub-hosted runners, 3 on f2 and 2 on f1.</li>
-    <li><b>The long pole</b> is Check (linux-fed, enterprise-fed) on f2 at 104.9 minutes, the full suite against live PostgreSQL 18.6 + AGE + pgvector.</li>
+    <li><b>The long pole</b> is Check (linux-fed, enterprise-fed) on f2 at 104.9 minutes, the full suite against live PostgreSQL 19.0 + AGE + pgvector.</li>
     <li><b>Named watchdogs:</b> each leg has a per-invocation watchdog (8,100 s on the enterprise-fed legs) inside a larger job cap, so a hang is reported by name.</li>
     <li><b>Classify first:</b> docs-only changes skip the heavy legs, and concurrency groups coalesce duplicate push and PR runs.</li>
   </ul>
   <div class="canvas"><svg id="d11" role="img" aria-label="Measured CI timeline for Promotion 4, per workflow and per job"></svg></div>
   <div class="tbl"><table>
     <thead><tr><th>Required-check group</th><th class="n">Checks</th><th>Checks (exact names in branch protection)</th></tr></thead>
-    <tbody><tr><td><b>Correctness matrix (native tiers)</b></td><td class="n">4</td><td>Check (linux-fed,enterprise-fed) · Check (macos-fed,sqlite) · Check (macos-fed,enterprise-fed) · Check (ubuntu-latest,sqlite)</td></tr><tr><td><b>Native data-tier certification</b></td><td class="n">3</td><td>Enterprise-federation cert-expiry gate (cert §7 / F7) · Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6) · Postgres ignored tests (sal-postgres --ignored)</td></tr><tr><td><b>Build, lint &amp; feature gates</b></td><td class="n">9</td><td>Lint (fmt + clippy) · Postgres feature gate · SAL-only feature gate · vectorlite feature gate · Dockerfile build (no push) · Cross-compile (aarch64-apple-ios) · Cross-compile (aarch64-linux-android) · Build-script custom-build ledger gate (#2635) · MSRV (Rust 1.98)</td></tr><tr><td><b>Coverage</b></td><td class="n">2</td><td>Coverage classify (docs-only short-circuit) · Per-Module Coverage Thresholds</td></tr><tr><td><b>Docs &amp; claims truthfulness gates</b></td><td class="n">11</td><td>Hardcoded-literal duplication ratchet (pm-v3.1) · Docs vs SSOT drift gate · Cloud-init ASCII gate · Doc symbol/path anchor gate (#2629) · SDK-path vs routes.rs membership gate (#2629) · Named-CI-job existence + enforcement-truthfulness gate (#2629) · Doc surface completeness gate (#2839) · Capacity-claim ceiling gate (#2869) · Benchmark-claim canon gate (#2879) · Stale contract-assertion gate (#3688 / #3967) · Claude plugin manifest gate (#3967)</td></tr><tr><td><b>Security &amp; supply-chain gates</b></td><td class="n">5</td><td>actionlint (workflow-injection guard) · Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10) · Installer checksum fail-closed gate (#2449) · Git-dependency-source supply-chain gate (#2050/#2512) · URL-sink redaction gate (#3688 / #3967)</td></tr><tr><td><b>Architecture &amp; test-hygiene gates</b></td><td class="n">6</td><td>C8 caller-context allowlist check · L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853) · Test-reachable stdin-read gate (#1989) · Migration-ladder-uniqueness gate (guardrail-D) · Test-env $HOME-lock gate (#2146) · Non-Rust conformance-reader proof gate (#2452)</td></tr><tr><td><b>Process &amp; governance gates</b></td><td class="n">3</td><td>Classify changes · Required-context + classify-base soundness gate (#2494/#2496/#2508) · External-PR operator-approval gate (author outside team =&gt; @alphaonedev review)</td></tr><tr class="tot"><td><b>Total required on release/v1.0.0</b></td><td class="n">43</td><td>Branch protection: strict (up to date with base), enforce_admins on. Lifted only with operator approval, backed up and diffed after.</td></tr></tbody>
+    <tbody><tr><td><b>Correctness matrix (native tiers)</b></td><td class="n">4</td><td>Check (linux-fed,enterprise-fed) · Check (macos-fed,sqlite) · Check (macos-fed,enterprise-fed) · Check (ubuntu-latest,sqlite)</td></tr><tr><td><b>Native data-tier certification</b></td><td class="n">3</td><td>Enterprise-federation cert-expiry gate (cert §7 / F7) · Certified pg+AGE cells (live PG 19.0 + AGE 1.7.0 + pgvector 0.8.7) · Postgres ignored tests (sal-postgres --ignored)</td></tr><tr><td><b>Build, lint &amp; feature gates</b></td><td class="n">9</td><td>Lint (fmt + clippy) · Postgres feature gate · SAL-only feature gate · vectorlite feature gate · Dockerfile build (no push) · Cross-compile (aarch64-apple-ios) · Cross-compile (aarch64-linux-android) · Build-script custom-build ledger gate (#2635) · MSRV (Rust 1.98)</td></tr><tr><td><b>Coverage</b></td><td class="n">2</td><td>Coverage classify (docs-only short-circuit) · Per-Module Coverage Thresholds</td></tr><tr><td><b>Docs &amp; claims truthfulness gates</b></td><td class="n">11</td><td>Hardcoded-literal duplication ratchet (pm-v3.1) · Docs vs SSOT drift gate · Cloud-init ASCII gate · Doc symbol/path anchor gate (#2629) · SDK-path vs routes.rs membership gate (#2629) · Named-CI-job existence + enforcement-truthfulness gate (#2629) · Doc surface completeness gate (#2839) · Capacity-claim ceiling gate (#2869) · Benchmark-claim canon gate (#2879) · Stale contract-assertion gate (#3688 / #3967) · Claude plugin manifest gate (#3967)</td></tr><tr><td><b>Security &amp; supply-chain gates</b></td><td class="n">5</td><td>actionlint (workflow-injection guard) · Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10) · Installer checksum fail-closed gate (#2449) · Git-dependency-source supply-chain gate (#2050/#2512) · URL-sink redaction gate (#3688 / #3967)</td></tr><tr><td><b>Architecture &amp; test-hygiene gates</b></td><td class="n">6</td><td>C8 caller-context allowlist check · L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853) · Test-reachable stdin-read gate (#1989) · Migration-ladder-uniqueness gate (guardrail-D) · Test-env $HOME-lock gate (#2146) · Non-Rust conformance-reader proof gate (#2452)</td></tr><tr><td><b>Process &amp; governance gates</b></td><td class="n">3</td><td>Classify changes · Required-context + classify-base soundness gate (#2494/#2496/#2508) · External-PR operator-approval gate (author outside team =&gt; @alphaonedev review)</td></tr><tr class="tot"><td><b>Total required on release/v1.0.0</b></td><td class="n">43</td><td>Branch protection: strict (up to date with base), enforce_admins on. Lifted only with operator approval, backed up and diffed after.</td></tr></tbody>
   </table></div>
 </section>
 
@@ -387,7 +387,7 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
   <div class="dhead"><span class="num">15</span><h2>We eat our own dog food: AI NHI test everything</h2><p>AI non-human identities (NHI) test ai-memory the way customers will use it. They are wired into the full enterprise federation configuration with every security layer on, and into a singleton SQLite build over MCP. Every feature gets exercised. Every issue they find becomes its own GitHub issue, and the policy is to fix 100% of the issues found in GA release testing. The engineering fleet runs on ai-memory too.</p></div>
   <div class="canvas"><svg id="d15" role="img" aria-label="Dogfooding: AI NHI agents testing ai-memory in enterprise federation and singleton modes, with every issue filed 1:1 and fixed"></svg></div>
   <ul class="notes">
-    <li><b>Enterprise mode:</b> NHI agents connect with mTLS and an API key. Daemons federate over mTLS with a peer allowlist and attestation, and store into PostgreSQL 18.6 + AGE + pgvector with TLS verify-full. Stores are Ed25519-signed.</li>
+    <li><b>Enterprise mode:</b> NHI agents connect with mTLS and an API key. Daemons federate over mTLS with a peer allowlist and attestation, and store into PostgreSQL 19.0 + AGE + pgvector with TLS verify-full. Stores are Ed25519-signed.</li>
     <li><b>Singleton mode:</b> one NHI agent drives a single ai-memory process on SQLite over stdio MCP. This is the smallest real deployment, and the whole tool surface is exercised against it.</li>
     <li><b>NHI test, they don't build:</b> test agents execute tests only. They never write code or open PRs, so the tester can't grade its own work.</li>
     <li><b>1:1 and 100%:</b> 114 found-in-testing issues filed since 2026-09-27 (8 closed so far). Each gets a fix lane, review and an independent retest. Nothing is deferred silently. Deferring an issue takes an explicit scope ruling.</li>
@@ -499,7 +499,7 @@ render("d1",{w:1200,h:720,
   {id:"codex1",x:40,y:106,w:300,h:62,t:"Codex pool · f1",s:"GPT-6 Astra @ high · 4 workers\nqueue → running → done → out"},
   {id:"store1",x:40,y:188,w:300,h:62,t:"Wake-plane store",tone:"teal",s:"ai-memory serve · mTLS\nf1 agents post here"},
   {id:"ci1",x:40,y:270,w:300,h:62,t:"CI runners ×3",badge:"macos-fed",s:"self-hosted · legs: sqlite + enterprise-fed\nnice'd below CI priority"},
-  {id:"pg1",x:40,y:352,w:300,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 18.6 · Apache AGE · pgvector\nHomebrew build · loopback only\nper-job ephemeral DB per CI run"},
+  {id:"pg1",x:40,y:352,w:300,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 19.0 · Apache AGE · pgvector\nHomebrew build · loopback only\nper-job ephemeral DB per CI run"},
   {id:"sq1",x:40,y:450,w:300,h:62,t:"SQLite tier",tone:"data",s:"embedded · per-test file DBs\nmacos-fed,sqlite leg"},
   {id:"disk1",x:40,y:532,w:300,h:62,t:"Disks",s:"internal SSD + external volume\nfree-space floor checked before builds"},
   {id:"panes",x:410,y:106,w:420,h:80,t:"Claude panes (tmux)",tone:"gold",s:"GOD · Fable 5.1 · sole merger\nthe deputy · Opus 5.5 · f2r reviewer · f2h builder\nMuse · graded trial #4089"},
@@ -508,7 +508,7 @@ render("d1",{w:1200,h:720,
   {id:"cargo",x:410,y:364,w:200,h:62,t:"Cargo semaphore",s:"shared cargo semaphore\nearlyoom · disk floors"},
   {id:"jevd",x:630,y:364,w:200,h:62,t:"Jev triage",tone:"jev",s:"Jev triage deliverer\n→ deputy"},
   {id:"ci2",x:410,y:444,w:420,h:62,t:"CI runners ×4",badge:"linux-fed",s:"self-hosted · leg: enterprise-fed\n160-min cap · 8,100 s named watchdog"},
-  {id:"pg2",x:410,y:524,w:420,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 18.6 · Apache AGE 1.8.0 · pgvector 0.8.6\nalways up · no CI services: block\nper-job ephemeral DB per CI run"},
+  {id:"pg2",x:410,y:524,w:420,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 19.0 · Apache AGE 1.7.0 · pgvector 0.8.7\nalways up · no CI services: block\nper-job ephemeral DB per CI run"},
   {id:"lab",x:410,y:614,w:420,h:58,t:"Test daemons + harness",s:"pg-backed capture daemons"},
   {id:"gh",x:895,y:106,w:270,h:78,t:"GitHub · ai-memory-mcp",tone:"gold",s:"release/v1.0.0 · carrier rehearsal/audit-wip\n43 required checks · branch protection\nsigned commits only"},
   {id:"hosted",x:895,y:202,w:270,h:62,t:"GitHub-hosted runner",s:"ubuntu-latest · sqlite leg\n95-min job cap"},
@@ -545,9 +545,9 @@ render("d2",{w:1200,h:500,
   {id:"l3",x:340,y:282,w:310,h:62,t:"macos-fed · sqlite",badge:"f1",s:"self-hosted · 3 runner slots\n80-min cap · 40-min per-invocation cap"},
   {id:"l4",x:340,y:392,w:310,h:62,t:"macos-fed · enterprise-fed",badge:"f1",s:"self-hosted · 160-min cap\n8,100 s watchdog · compile outside it"},
   {id:"t1",x:740,y:40,w:430,h:62,t:"SQLite · embedded",tone:"data",s:"ephemeral file DB per test\ndiscarded with the hosted VM"},
-  {id:"t2",x:740,y:140,w:430,h:106,t:"Native enterprise-fed tier · f2",tone:"data",s:"PostgreSQL 18.6 · federation cluster\nApache AGE 1.8.0 (graph) · pgvector 0.8.6 (vectors)\nper-job DB ai_memory_test_ci_<run>_…_enterprise_fed\nalways up · created per job · dropped at cleanup"},
+  {id:"t2",x:740,y:140,w:430,h:106,t:"Native enterprise-fed tier · f2",tone:"data",s:"PostgreSQL 19.0 · federation cluster\nApache AGE 1.7.0 (graph) · pgvector 0.8.7 (vectors)\nper-job DB ai_memory_test_ci_<run>_…_enterprise_fed\nalways up · created per job · dropped at cleanup"},
   {id:"t3",x:740,y:282,w:430,h:62,t:"SQLite · embedded (f1)",tone:"data",s:"ephemeral file DB per test\nAPFS on the runner host"},
-  {id:"t4",x:740,y:374,w:430,h:92,t:"Native enterprise-fed tier · f1",tone:"data",s:"PostgreSQL 18.6 · AGE · pgvector (Homebrew)\nloopback only\nsame per-job ephemeral DB pattern"}],
+  {id:"t4",x:740,y:374,w:430,h:92,t:"Native enterprise-fed tier · f1",tone:"data",s:"PostgreSQL 19.0 · AGE · pgvector (Homebrew)\nloopback only\nsame per-job ephemeral DB pattern"}],
  edges:[
   {a:"gh",b:"l1",c:"ci",n:[2,1],as:"r:0.2",bs:"l"},
   {a:"gh",b:"l2",c:"ci",n:[2,1],as:"r:0.4",bs:"l"},
@@ -568,8 +568,8 @@ render("d3",{w:1200,h:540,
   {id:"d2",x:70,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"f2",s:"serve · mTLS listener\nEd25519-signed stores\nnon-blocking boot (#3329)"},
   {id:"d1",x:840,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"f1",s:"serve · mTLS listener\nEd25519-signed stores\nnon-blocking boot (#3329)"},
   {id:"fed",x:440,y:262,w:320,h:106,t:"Federation contract",tone:"teal",s:"L1 · mTLS fingerprint allowlist (transport)\nL2 · X-API-Key (application)\nL3 · peer attestation · PeerScope (identity)\nquorum writes · refuse boot on bad allowlist"},
-  {id:"p2",x:70,y:430,w:290,h:78,t:"PostgreSQL 18.6",tone:"data",badge:"f2",s:"Apache AGE 1.8.0 · pgvector 0.8.6\nfederation cluster\nTLS verify-full"},
-  {id:"p1",x:840,y:430,w:290,h:78,t:"PostgreSQL 18.6",tone:"data",badge:"f1",s:"Apache AGE · pgvector\nfederation cluster\nTLS verify-full"},
+  {id:"p2",x:70,y:430,w:290,h:78,t:"PostgreSQL 19.0",tone:"data",badge:"f2",s:"Apache AGE 1.7.0 · pgvector 0.8.7\nfederation cluster\nTLS verify-full"},
+  {id:"p1",x:840,y:430,w:290,h:78,t:"PostgreSQL 19.0",tone:"data",badge:"f1",s:"Apache AGE · pgvector\nfederation cluster\nTLS verify-full"},
   {id:"do",x:440,y:430,w:320,h:78,t:"DigitalOcean · Phase B",tone:"pend",s:"same tier at cloud scale · 4 droplets\noperator-authorized · $5 cap · TTL 4 h\nruns after Promotion 4 · not yet run"}],
  edges:[
   {a:"or",b:"a2",c:"api",n:[2,2],as:"l",bs:"t"},
@@ -769,8 +769,8 @@ render("d10",{w:1400,h:710,
   {id:"cls",x:205,y:262,w:170,h:92,t:"Classify changes",s:"docs-only short-circuit\nconcurrency groups\ncoalesce duplicates"},
   {id:"gha",x:400,y:232,w:180,h:132,t:"GitHub Actions",tone:"gold",s:"19 workflows\n62 jobs on Promotion 4\nper-leg runner\nplacement from\nthe matrix"},
   {id:"sq",x:400,y:92,w:180,h:76,t:"SQLite",tone:"data",s:"ephemeral per test\non hosted VMs"},
-  {id:"pg2",x:400,y:420,w:180,h:86,t:"PG 18.6 · f2",tone:"data",s:"federation cluster\nAGE 1.8.0 · pgvector 0.8.6\nper-job database"},
-  {id:"pg1",x:400,y:596,w:180,h:86,t:"PG 18.6 · f1",tone:"data",s:"federation cluster\nAGE · pgvector\nper-job database"},
+  {id:"pg2",x:400,y:420,w:180,h:86,t:"PG 19.0 · f2",tone:"data",s:"federation cluster\nAGE 1.7.0 · pgvector 0.8.7\nper-job database"},
+  {id:"pg1",x:400,y:596,w:180,h:86,t:"PG 19.0 · f1",tone:"data",s:"federation cluster\nAGE · pgvector\nper-job database"},
   {id:"g1",x:625,y:92,w:340,h:50,t:"33 static gates · c8-precheck",s:"docs truth · supply chain · architecture · 1.2 min"},
   {id:"g2",x:625,y:152,w:340,h:50,t:"Lint + feature gates",s:"fmt · clippy pedantic · pg · SAL · vectorlite · MSRV"},
   {id:"g3",x:625,y:212,w:340,h:50,t:"Cross-compile · Docker · CodeQL",s:"aarch64 iOS · aarch64 Android · image · 4 CodeQL jobs"},
@@ -877,7 +877,7 @@ render("d13",{w:1400,h:760,
   {id:"llm",x:1115,y:92,w:250,h:62,t:"LLM backend",tone:"api",s:"xAI Grok 4.2 reasoning\nper-node baseline attestation"},
   {id:"camp",x:1115,y:170,w:250,h:124,t:"Per-release A2A campaigns",tone:"data",s:"v0.6.3.1: 24 scenarios\nv0.7.0: PG + AGE, private VPC\n2 consecutive 100% green rounds\n12-edge mesh probe first"},
   {id:"b1",x:35,y:390,w:420,h:96,t:"B1 · native f1 + f2 ($0)",tone:"data",s:"recompiled Promotion 4 RC binary\ncert §5.4 re-attest: posture · PG/AGE/pgvector evidence\nreal 2-node cross-OS mTLS mesh: quorum fanout,\npartition + catch-up convergence, macOS/Linux parity"},
-  {id:"b2",x:475,y:390,w:430,h:96,t:"B2 · DigitalOcean clean room (paid)",tone:"pend",s:"4 × s-4vcpu-8gb nyc3 · 1 PG 18.6 node + 3 ai-memory peers\nzero-state install from the RC binary\nfirst >2-node cross-host mesh on the certified triple\nauthorized: TTL 4 h · $5 cap · one run · not yet run"},
+  {id:"b2",x:475,y:390,w:430,h:96,t:"B2 · DigitalOcean clean room (paid)",tone:"pend",s:"4 × s-4vcpu-8gb nyc3 · 1 PG 19.0 node + 3 ai-memory peers\nzero-state install from the RC binary\nfirst >2-node cross-host mesh on the certified triple\nauthorized: TTL 4 h · $5 cap · one run · not yet run"},
   {id:"b1x",x:35,y:504,w:420,h:56,t:"Optional · wake hub at 128 / 256 agents",s:"p50 / p99 latency on f1 and f2 (#3473)"},
   {id:"bg",x:475,y:504,w:430,h:56,t:"Feeds the GA tag and cert §6 wording",s:"cross-host N moves 2 → 3 only if B2 is green"},
   {id:"sw",x:955,y:390,w:200,h:92,t:"NHI swarm / hive",tone:"api",s:"GLM-5.3-Flash agents\nvia OpenRouter\nexecute tests only"},
@@ -933,7 +933,7 @@ render("d15",{w:1400,h:630,
   {id:"e1",x:270,y:100,w:290,h:48,t:"mTLS listener + X-API-Key",s:"agent → daemon · leg 1"},
   {id:"e2",x:270,y:156,w:290,h:48,t:"Peer allowlist · attestation · PeerScope",s:"node ↔ node · leg 3"},
   {id:"e3",x:270,y:212,w:290,h:48,t:"Ed25519-signed stores",s:"encrypted in transit · at-rest option"},
-  {id:"e4",x:270,y:268,w:290,h:48,t:"PostgreSQL 18.6 + AGE + pgvector",tone:"data",s:"TLS verify-full · leg 2"},
+  {id:"e4",x:270,y:268,w:290,h:48,t:"PostgreSQL 19.0 + AGE + pgvector",tone:"data",s:"TLS verify-full · leg 2"},
   {id:"e5",x:270,y:324,w:290,h:48,t:"f1 ⇄ f2 federation",tone:"data",s:"quorum writes · partition catch-up"},
   {id:"nhiS",x:620,y:104,w:170,h:92,t:"AI NHI agent",tone:"api",s:"one agent\nstdio MCP\nevery tool"},
   {id:"sq",x:810,y:104,w:170,h:92,t:"ai-memory · SQLite",tone:"gold",s:"single process\nno server needed\nembedded store"},
@@ -970,7 +970,7 @@ render("d15",{w:1400,h:630,
    {id:"mn",x:365,y:212,w:120,h:56,t:"ai-memory",tone:"gold",s:"shared memory"},
    {id:"hd",x:915,y:212,w:120,h:56,t:"rust-a2a hub",tone:"teal",s:"signals · wake"},
    {id:"md",x:1065,y:212,w:120,h:56,t:"ai-memory",tone:"gold",s:"shared memory"},
-   {id:"ni",x:35,y:418,w:630,h:78,t:"Native cluster · f1 + f2",tone:"data",s:"GLM-5.3-Flash agents ⇄ ai-memory over mTLS · PostgreSQL 18.6 + AGE + pgvector\nrust-a2a hub: signed join / depart · wake-on-frame · 128–256 agents per hub\nwake latency p50 / p99 at 128 and 256 agents (#3473)"},
+   {id:"ni",x:35,y:418,w:630,h:78,t:"Native cluster · f1 + f2",tone:"data",s:"GLM-5.3-Flash agents ⇄ ai-memory over mTLS · PostgreSQL 19.0 + AGE + pgvector\nrust-a2a hub: signed join / depart · wake-on-frame · 128–256 agents per hub\nwake latency p50 / p99 at 128 and 256 agents (#3473)"},
    {id:"di",x:735,y:418,w:630,h:78,t:"DigitalOcean cluster · clean room",tone:"pend",s:"same agents, same ai-memory + rust-a2a wiring as native\nzero-state installs · cross-host federation · private VPC\nhard TTL · spend cap · tag-scoped reapers · torn down after"},
    {id:"or",x:40,y:540,w:420,h:78,t:"OpenRouter · GLM-5.3-Flash",tone:"api",s:"one low-cost model for every agent\nagents execute tests only"},
    {id:"ev",x:490,y:540,w:420,h:78,t:"test.agenticmem.co",tone:"data",s:"every native and DigitalOcean run\npublished live"},

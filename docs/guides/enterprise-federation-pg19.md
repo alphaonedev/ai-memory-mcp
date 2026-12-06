@@ -4,9 +4,12 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # Enterprise Federation Full-Security Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)
 
-This is the complete, source-verified operator runbook for standing up a certified **Enterprise Federation** `ai-memory` v1.0.0 GA deployment (schema `v109`) on **PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** and achieving **25/25 `PASS`** on `ai-memory doctor --posture enterprise-federation`.
+> **Open Source · Apache License 2.0 · v1.0.0 GA** — Licensed under [Apache-2.0](../../LICENSE) ([NOTICE](../../NOTICE) · [SECURITY.md](../../SECURITY.md)). Security controls and posture assessments are self-assessed engineering baselines that operate only when properly provisioned, monitored, and maintained by the operator. See [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html).
+
+This is the complete, source-verified operator runbook for standing up a certified **Enterprise Federation** `ai-memory` v1.0.0 GA deployment (schema `v109`, `51` PostgreSQL tables + Apache AGE `1.7.0` + pgvector `0.8.7`, **`79` of `92` unique HTTP paths / `93` of `106` route registrations PG-supported**) and achieving **25/25 `PASS`** on `ai-memory doctor --posture enterprise-federation`.
 
 - Need every `config.toml` key, type, default, and env override? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
+- Need the complete per-route PostgreSQL parity matrix (all `79` PG-supported paths and `13` fail-closed HTTP `501` paths)? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
 - Setting up a single-workstation SQLite MCP deployment instead? See the [Singleton MCP SQLite Guide](singleton-mcp-sqlite.md).
 - For the formal certification specification and turnkey local reproducer kit, see [Enterprise Federation Certification](../compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md) and [`deploy/enterprise-federation-repro/README.md`](../../deploy/enterprise-federation-repro/README.md).
 
@@ -33,7 +36,8 @@ An Enterprise Federation node enforces defense-in-depth across every hop and tru
 
 | Layer | Certified v1.0.0 GA Component / Control |
 |---|---|
-| **Data tier** | **PostgreSQL 19.0** + **Apache AGE 1.7.0** (built from upstream PG19 branch commit `c6b043d` + fix `06ce678d`, `apache/age#2581`) + **pgvector 0.8.7** |
+| **Data tier** | **PostgreSQL 19.0** (`51` tables) + **Apache AGE 1.7.0** (built from upstream PG19 branch commit `c6b043d` + fix `06ce678d`, `apache/age#2581`) + **pgvector 0.8.7** |
+| **HTTP API parity** | **`79` of `92` unique paths (`93` of `106` route registrations) PG-supported via SAL**; exact `13` un-migrated paths (`14` method handlers: `POST /api/v1/share`, `memory_check_agent_action`, `memory_rule_list`, `memory_subscription_dlq_list`, `memory_subscription_replay`, and all `8` `/api/v1/skill/*` paths) fail closed with HTTP `501` |
 | **Store transport** | TLS 1.3 `hostssl`-only, `sslmode=verify-full` + `sslrootcert`, **ECDSA P-256** (or RSA-SHA256) certs for `SCRAM-SHA-256-PLUS` `tls-server-end-point` channel binding, plus client-cert mTLS |
 | **Store at-rest** | Encrypted PostgreSQL storage volume/tablespace (LUKS/dm-crypt, cloud KMS volume encryption, or TDE) attested via `AI_MEMORY_PG_AT_REST_ATTESTED=1` (compensating control #15), plus optional app-level ChaCha20-Poly1305 `[encryption].at_rest = true` |
 | **Daemon HTTP / Federation transport** | rustls HTTPS (`--tls-cert`/`--tls-key`; plaintext HTTP refused), client mTLS fingerprint allowlist (`--mtls-allowlist`), `AI_MEMORY_FED_CERT_PEER_BINDING=enforce`, outbound peer server-cert SHA-256 pinning (`AI_MEMORY_FED_PEER_FINGERPRINTS`) |
@@ -45,7 +49,7 @@ An Enterprise Federation node enforces defense-in-depth across every hop and tru
 
 ## 2. Building the Binary
 
-Build `ai-memory` (Rust `1.99.1`) with the Storage Abstraction Layer and PostgreSQL backend enabled:
+Build `ai-memory` (Rust `1.99.1` toolchain, `MSRV 1.98`) with the Storage Abstraction Layer and PostgreSQL backend enabled (note: the Cargo feature is `sal-postgres`; there is no `--features postgres` or `--features federation` flag):
 
 ```bash
 cargo build --release --locked --features sal,sal-postgres
@@ -59,10 +63,11 @@ cargo build --release --locked --features sal,sal-postgres,sqlcipher
 install -m 0755 target/release/ai-memory /usr/local/bin/ai-memory
 ```
 
-Confirm feature availability and CLI subcommand surface (`100` CLI subcommands under `--features sal`):
+Confirm compiled features and CLI subcommand surface (`100` CLI subcommands under `--features sal`, adding `migrate` and `schema-init` over the `98` default subcommands):
 
 ```bash
 ai-memory --version
+ai-memory features
 ai-memory schema-init --help
 ```
 

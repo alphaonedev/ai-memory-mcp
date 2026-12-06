@@ -4,10 +4,14 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # `config.toml` Complete Configuration Reference (v1.0.0 GA)
 
+> **Open Source · Apache License 2.0 · v1.0.0 GA** — Licensed under [Apache-2.0](../LICENSE) ([NOTICE](../NOTICE) · [SECURITY.md](../SECURITY.md)). Every key, type, default, and validation rule below is verified against the v1.0.0 GA Rust codebase (schema `v109`, Rust `1.99.1` toolchain / `MSRV 1.98`).
+
 This is the complete, source-verified reference for `ai-memory` `config.toml` at **v1.0.0 GA** (schema `v109`). Every section, key, Rust type, compiled default, environment-variable override, validation rule, security constraint, and `ai-memory config` management command below is anchored directly in `src/config.rs`, `src/config/shape.rs`, `src/config/unknown_keys.rs`, `src/config/deprecated_keys.rs`, `src/config/auto_tag_endpoint.rs`, `src/config/inference_endpoint_transit.rs`, `src/handlers/monitoring.rs`, and `src/cli/commands/config.rs`.
 
-For end-to-end deployment recipes built on this reference, see:
+For the complete v1.0.0 GA surface inventory and end-to-end deployment guides, see:
 
+- [Complete v1.0.0 GA Surface Reference](REFERENCE-V1.0.0-SURFACE.md) (all 104 MCP tools, 106 HTTP routes / 92 paths, 98/100 CLI subcommands, 30 `Memory` fields, 22 hooks, Schema `v109`)
+- [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
 - [Singleton MCP SQLite Deployment Guide](guides/singleton-mcp-sqlite.md)
 - [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)](guides/enterprise-federation-pg19.md)
 - [Admin Guide](ADMIN_GUIDE.md) and [CLI Reference](CLI_REFERENCE.md)
@@ -175,7 +179,7 @@ Notes:
 
 ### `[encryption]`
 
-Declared in `src/config.rs` (`EncryptionSection`). Controls **app-level ChaCha20-Poly1305 per-row content encryption** (distinct from whole-database SQLCipher, which separately requires compiling with `--features sqlcipher` and passing a passphrase via `--db-passphrase-file` or `AI_MEMORY_DB_PASSPHRASE`).
+Declared in `src/config.rs` (`EncryptionSection`). Controls **app-level ChaCha20-Poly1305 per-row content encryption** (envelope versions `0x02` per-agent HKDF+AAD, `0x03` per-record DEK crypto-erasable, `0x04` erased tombstone, and `0x05` E2E scope envelope crypto-erasable; both `0x03` and `0x05` support crypto-erase). Distinct from whole-database SQLCipher, which separately requires compiling with `--features sqlcipher` and passing a passphrase via `--db-passphrase-file` or `AI_MEMORY_DB_PASSPHRASE`.
 
 | Key | Rust Type | Default | Env Override | Valid Values & Notes |
 |---|---|---|---|---|
@@ -351,7 +355,7 @@ Declared in `src/config.rs` (`McpConfig`).
 
 | Key | Rust Type | Compiled Default | Env Override | Valid Values & Security Notes |
 |---|---|---|---|---|
-| `profile` | `Option<String>` | `"core"` | CLI `--profile` > `AI_MEMORY_PROFILE` | Lowercase profile name: `core` (7 family tools + `memory_capabilities`), `graph` (19 + bootstrap), `admin` (21 + bootstrap), `power` (57 + bootstrap), `full` (104 advertised entries = 103 callable tools + 1 `memory_capabilities`), or comma-separated lowercase family names (for example, `"core,graph,archive"`). Mixed case or unknown family names return `ProfileParseError`. |
+| `profile` | `Option<String>` | `"core"` | CLI `--profile` > `AI_MEMORY_PROFILE` | Lowercase profile name: `core` (7 family tools + `memory_capabilities` = 8 advertised), `graph` (19 + bootstrap), `admin` (21 + bootstrap), `power` (57 + bootstrap), `full` (104 advertised entries = 103 callable tools + 1 `memory_capabilities`; 53 read-only / 51 mutating), or comma-separated lowercase family names (for example, `"core,graph,archive"`). Mixed case or unknown family names return `ProfileParseError`. Note: `ai-memory mcp` (stdio) is structurally SQLite-only (`#1675`). |
 | `allowlist` | `Option<HashMap<String, Vec<String>>>` | `None` (gate disabled) | — | Sub-table `[mcp.allowlist]`. Maps exact `agent_id`, longest prefix, or `"*"` to allowed family names (or `["full"]`) for runtime expansion via `memory_capabilities --include-schema family=<name>`. Absent or empty disables the gate. |
 | `profile_hint_in_errors` | `bool` | `false` | — | Production-secure default `false` returns minimal `"unknown tool: <name>"` to prevent multi-tenant tool-surface probing. Set `true` only in single-tenant dev to include family-membership hints in error responses. |
 | `single_tenant_trust_all` | `bool` | `false` | — | Default `false` prevents an unresolved MCP caller (no stable `AI_MEMORY_AGENT_ID`) from reading another agent's private `memory_inbox`. Setting `true` restores legacy cross-agent access and emits a `WARN` on every use. |
@@ -517,7 +521,7 @@ Declared in `src/config.rs` (`HooksConfig`, `HooksSubscriptionConfig`).
 | Key | Rust Type | Compiled Default | Env Override | Valid Values & Security Notes |
 |---|---|---|---|---|
 | `enforce_mode` | `Option<HookEnforceMode>` | `"off"` | `AI_MEMORY_HOOKS_ENFORCE_MODE` | Lowercase: `off`, `advisory` (WARN + allow), `enforce` (returns `503` Deny if any event in `required_events` lacks an enabled hook, and forces required hooks to `FailMode::Closed`). |
-| `required_events` | `Option<Vec<HookEvent>>` | `[]` (no-op even under `enforce`) | — | `snake_case` `HookEvent` names. Only the 9 eligible `pre_*` events are accepted: `pre_store`, `pre_delete`, `pre_promote`, `pre_link`, `pre_consolidate`, `pre_governance_decision`, `pre_reflect`, `pre_signal_send`, `pre_compaction`. Ineligible events (such as `post_*` or `on_index_eviction`) are dropped with a stderr `WARN`. |
+| `required_events` | `Option<Vec<HookEvent>>` | `[]` (no-op even under `enforce`) | — | `snake_case` `HookEvent` names. Of the 22 `HookEvent` variants (10 wired in production, 12 unwired post/notify), only the 9 eligible `pre_*` events are accepted: `pre_store`, `pre_delete`, `pre_promote`, `pre_link`, `pre_consolidate`, `pre_governance_decision`, `pre_reflect`, `pre_signal_send`, `pre_compaction`. Ineligible events (such as `post_*` or `on_index_eviction`) are dropped with a stderr `WARN`. |
 | `subscription.hmac_secret` | `Option<String>` | `None` | — | Under `[hooks.subscription]`. Server-wide HMAC-SHA256 secret signing outbound webhooks with `X-AI-Memory-Signature: sha256=<hex>` over `<timestamp>.<body>`. A per-subscription secret wins if both exist. `skip_serializing`, redacted in `Debug`, zeroized on `Drop`. Protect `config.toml` with `chmod 0600`. |
 
 ---
