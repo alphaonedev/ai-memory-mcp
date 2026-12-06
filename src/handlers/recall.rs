@@ -224,10 +224,12 @@ pub async fn recall_memories_get(
     // bare (v0.6.x backwards compat); the header opts callers into
     // the verbose decoration that already ships by default on MCP.
     let provenance_shape = crate::handlers::accept_provenance::resolve_from_headers(&headers);
+    let ledger_reader = bound_ledger_reader(&app, &headers, &caller_principal);
     recall_response(
         &app,
         &req,
         Some(caller_principal.as_str()),
+        Some(ledger_reader),
         scope_tier.as_deref(),
         kinds.as_deref(),
         provenance_shape,
@@ -310,10 +312,12 @@ pub async fn recall_memories_post(
     }
     // v0.7.x #1155 — same Accept-Provenance gating as the GET path.
     let provenance_shape = crate::handlers::accept_provenance::resolve_from_headers(&headers);
+    let ledger_reader = bound_ledger_reader(&app, &headers, &caller_principal);
     recall_response(
         &app,
         &req,
         Some(caller_principal.as_str()),
+        Some(ledger_reader),
         scope_tier.as_deref(),
         kinds.as_deref(),
         provenance_shape,
@@ -437,10 +441,37 @@ fn merge_semantic_withheld_meta(
     }
 }
 
+/// #10646 G-06 (#3930) — bind `recall_observations.agent_id` to an
+/// authenticated principal on HTTP recall so unverified `X-Agent-Id` headers
+/// or anonymous/shared-key requests NEVER inflate per-distinct-reader trust.
+fn bound_ledger_reader<'a>(
+    app: &AppState,
+    headers: &IdentityHeaders,
+    caller_principal: &'a str,
+) -> &'a str {
+    bound_ledger_reader_with_keys(&app.enrolled_agent_keys, headers, caller_principal)
+}
+
+fn bound_ledger_reader_with_keys<'a>(
+    enrolled: &crate::handlers::identity_binding::EnrolledAgentKeys,
+    headers: &IdentityHeaders,
+    caller_principal: &'a str,
+) -> &'a str {
+    let auth_level =
+        crate::handlers::identity_binding::resolve_auth_level(enrolled, headers, caller_principal);
+    if auth_level.is_key_bound() {
+        caller_principal
+    } else {
+        "anonymous"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn recall_response(
     app: &AppState,
     req: &RecallRequest,
     caller_principal: Option<&str>,
+    ledger_reader: Option<&str>,
     recall_scope_tier: Option<&str>,
     kinds_filter: Option<&[crate::models::MemoryKind]>,
     // v0.7.x #1155 — operator opt-in gate for the Gap 7 derived
@@ -746,7 +777,7 @@ async fn recall_response(
                         .record_recall_observation(
                             &recall_id,
                             &candidates,
-                            caller_principal,
+                            ledger_reader,
                             namespace,
                         )
                         .await
@@ -1052,7 +1083,10 @@ async fn recall_response(
         // Owned ledger identity, re-derived from the still-in-scope
         // borrowed params (the phase-1 copies were moved into the pool
         // closure). The scope position never becomes the ledger actor.
-        let agent_for_ledger = caller_principal.map(str::to_string);
+        // #10646 G-06 (#3930) — record the cryptographically bound
+        // `ledger_reader` ("anonymous" for unauthenticated/shared-key HTTP
+        // requests) rather than self-asserted `X-Agent-Id`.
+        let agent_for_ledger = ledger_reader.map(str::to_string);
         let ns_for_ledger = namespace.map(str::to_string);
         if let Err(e) = super::db_op(app.db.clone(), move |guard| {
             // #1710 — record the recalled set into the ledger on the
@@ -1259,6 +1293,43 @@ mod issue_1691_rerank_tests {
             maybe_apply_rerank_on_blocking_pool(Some(r), "keyword", "ctx".to_string(), empty())
                 .await;
         assert_eq!(mode, "keyword", "keyword-only recall must not be reranked");
+    }
+
+    #[test]
+    fn g06_bound_ledger_reader_requires_key_or_cert_binding() {
+        use super::bound_ledger_reader_with_keys;
+        use crate::handlers::identity_binding::{
+            EnrolledAgentKeys, IdentityHeaders, api_key_sha256_hex,
+        };
+        use axum::http::{HeaderMap, HeaderValue};
+
+        // 1. Keyless / self-asserted X-Agent-Id -> anonymous.
+        let empty = EnrolledAgentKeys::empty();
+        let headers = IdentityHeaders::from(HeaderMap::new());
+        assert_eq!(
+            bound_ledger_reader_with_keys(&empty, &headers, "ai:spoof"),
+            "anonymous"
+        );
+
+        // 2. Enrolled per-agent API key matching caller -> bound principal.
+        let token = "tok-alice-g06-test";
+        let mut map = std::collections::HashMap::new();
+        map.insert(api_key_sha256_hex(token), "ai:alice".to_string());
+        let enrolled = EnrolledAgentKeys::from_map(map);
+
+        let mut hm = HeaderMap::new();
+        hm.insert(crate::HEADER_API_KEY, HeaderValue::from_static(token));
+        let bound_headers = IdentityHeaders::from(hm);
+        assert_eq!(
+            bound_ledger_reader_with_keys(&enrolled, &bound_headers, "ai:alice"),
+            "ai:alice"
+        );
+
+        // 3. Enrolled key with mismatched caller -> anonymous.
+        assert_eq!(
+            bound_ledger_reader_with_keys(&enrolled, &bound_headers, "ai:bob"),
+            "anonymous"
+        );
     }
 
     #[tokio::test]

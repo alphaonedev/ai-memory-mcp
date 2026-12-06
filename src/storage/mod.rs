@@ -919,6 +919,7 @@ pub use merge_inbound_authorized_4023::{
 // by-id lanes (deletions / archives / restores / links). Own child module for
 // the same qual_10 reason as `merge_inbound_authorized_4023`.
 mod federation_by_id_4447;
+mod fold_accesses; // #10646 G-06 (#3930) per-distinct-reader fold + TTL cap (qual_10 budget)
 // #9147 / #9149 / #9150 — the receiver lifecycle merge barrier + the
 // archive-purging federated deletion (qual_10 split).
 mod merge_barrier_9147;
@@ -3933,131 +3934,7 @@ pub fn fold_recall_accesses(
     // kill switch freezes it. Callers treat fold errors as WARN so
     // recall/reads stay live under stop (ERRORS-09).
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    // Hand-rolled fixtures that skip `storage::open` may lack the
-    // ledger table entirely — nothing to fold.
-    if !crate::observations::table_exists(conn) {
-        return Ok(0);
-    }
-    // Zero-work early return OUTSIDE any transaction: the common case
-    // (no recalls since the last fold) costs one indexed probe.
-    let has_unfolded = |conn: &Connection| -> Result<bool> {
-        use rusqlite::OptionalExtension;
-        Ok(conn
-            .query_row(
-                "SELECT 1 FROM recall_observations WHERE folded = 0 LIMIT 1",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some())
-    };
-    if !has_unfolded(conn)? {
-        return Ok(0);
-    }
-
-    let decay = crate::confidence::decay::decay_enabled();
-    let mut total = 0_usize;
-    loop {
-        let write_txn = connection::WriteTxn::begin(conn)?;
-        let chunk = (|| -> Result<usize> {
-            // ≤ FOLD_CHUNK_MEMORIES distinct memories per transaction.
-            let agg: Vec<(String, i64, String)> = conn
-                .prepare_cached(
-                    "SELECT memory_id, COUNT(*), MAX(observed_at)
-                       FROM recall_observations
-                      WHERE folded = 0
-                      GROUP BY memory_id
-                      ORDER BY memory_id
-                      LIMIT ?1",
-                )?
-                .query_map(params![FOLD_CHUNK_MEMORIES], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            if agg.is_empty() {
-                return Ok(0);
-            }
-            // APPEND-ONLY-SANCTIONED (#1823 G6 / #1869 P0-1) —
-            // forward-compat documentation for the append-only
-            // discipline: these UPDATEs are the explicit FOLD
-            // maintenance verb applying metadata-only access
-            // bookkeeping (the same sanction class as the legacy
-            // touch); they never rewrite memory content.
-            // v1.0.0 Boids item 1 (5-agent vote 4d3ea1c5) — the fold no
-            // longer ESCALATES: the mid→long promotion, its updated_at
-            // rewrite and the priority decade ladder are removed, so recall
-            // popularity cannot rewrite a row's tier, recency or priority
-            // (memory_promote is the sole tier-raising verb). The fold still
-            // applies access_count (cap 1M), last_accessed_at and the
-            // per-tier TTL floor-extend (#1596).
-            let mut bump_stmt = conn.prepare_cached(
-                "UPDATE memories SET
-                    access_count = MIN(access_count + ?1, 1000000),
-                    last_accessed_at = CASE
-                        WHEN last_accessed_at IS NULL OR last_accessed_at < ?2 THEN ?2
-                        ELSE last_accessed_at
-                    END,
-                    expires_at = CASE
-                        WHEN tier = 'long' THEN expires_at
-                        WHEN tier = 'short' AND expires_at IS NOT NULL THEN MAX(expires_at, ?3)
-                        WHEN tier = 'mid' AND expires_at IS NOT NULL THEN MAX(expires_at, ?4)
-                        ELSE expires_at
-                    END
-                 WHERE id = ?5",
-            )?;
-            let mut mark_stmt = conn.prepare_cached(
-                "UPDATE recall_observations SET folded = 1
-                 WHERE folded = 0 AND memory_id = ?1",
-            )?;
-            for (id, n, t_max_raw) in &agg {
-                // Normalize the ledger's `observed_at` stamp into a
-                // `DateTime<Utc>` so the SQL text comparisons against
-                // `expires_at` / `last_accessed_at` stay format-consistent.
-                let t_max = chrono::DateTime::parse_from_rfc3339(t_max_raw)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                let t_max_str = t_max.to_rfc3339();
-                // v1.0.0 #2418 — the fold's `MAX(expires_at, ?N)` floors are
-                // WRITES into `expires_at`; render the canonical fixed-UTC
-                // form so a fold never re-injects a `+00:00` / AutoSi-fraction
-                // rendering into the lexicographically-compared column.
-                let short_exp = crate::validate::render_canonical_utc(
-                    t_max + chrono::Duration::seconds(short_extend),
-                );
-                let mid_exp = crate::validate::render_canonical_utc(
-                    t_max + chrono::Duration::seconds(mid_extend),
-                );
-                bump_stmt.execute(params![n, t_max_str, short_exp, mid_exp, id])?;
-                if decay {
-                    // #1572 parity — the decay stamp moves off the
-                    // recall path onto the fold.
-                    if let Err(e) = crate::confidence::decay::apply_decay_touch(conn, id) {
-                        tracing::warn!("fold: confidence decay touch failed for {id}: {e}");
-                    }
-                }
-                mark_stmt.execute(params![id])?;
-            }
-            Ok(agg.len())
-        })();
-        match chunk {
-            Ok(0) => {
-                write_txn.commit()?;
-                break;
-            }
-            Ok(n) => {
-                write_txn.commit()?;
-                total += n;
-                if n < FOLD_CHUNK_MEMORIES {
-                    break; // drained
-                }
-            }
-            Err(e) => {
-                write_txn.rollback();
-                return Err(e);
-            }
-        }
-    }
-    Ok(total)
+    fold_accesses::fold_recall_accesses_inner(conn, short_extend, mid_extend)
 }
 
 /// #1869 — fold-transaction chunk bound: at most this many distinct

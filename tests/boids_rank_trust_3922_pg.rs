@@ -317,11 +317,12 @@ async fn pg_fold_no_longer_escalates_3922() {
     // 8 observations would land access_count at 11 — crossing the
     // historical promotion threshold (5) and a priority decade (10).
     for k in 0..8 {
+        let reader = format!("ai:reader-{k}");
         store
             .record_recall_observation(
                 &format!("r{k}"),
                 &[(id.clone(), "fts5".to_string(), 1, 0.9)],
-                None,
+                Some(&reader),
                 None,
             )
             .await
