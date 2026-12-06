@@ -36,6 +36,11 @@ authoritative for its topic; this page is just the map.
 
 ## Start here
 
+- **[What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)** — flagship v1.0.0 GA walk-through (Open Source · Apache License 2.0; schema `v109`, `104` MCP tools, `106` HTTP routes / `92` paths, `98`/`100` CLI subcommands, `31` `asi-hard` knobs, `25` enterprise-federation checks).
+- **[Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html)** — all 28 sections, 50 fields, defaults, env overrides, and `ai-memory config` commands.
+- **[Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html)** — zero-to-production local-first MCP setup, SQLCipher/at-rest sealing, backups, and `doctor`.
+- **[Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html)** — full-security PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, 3-leg TLS, mTLS/pins, and 25/25 `doctor --posture enterprise-federation`.
+- **[Crypto Key Lifecycle](https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html)** & **[Batman Mode](https://alphaonedev.github.io/ai-memory-mcp/batman-mode.html)** — zero-touch at-rest/in-transit key management and Forms 1–7 active defense.
 - **[Integrate any agent with A2A](a2a-integration.html)** — enrolment, wake-driven
   loops, SDK receivers, federation and production troubleshooting.
 

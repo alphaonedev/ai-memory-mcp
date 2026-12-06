@@ -705,14 +705,14 @@ The eight remaining sqlite-only surfaces land here.
 > on a postgres-backed daemon, with "no residual 501 envelope on
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
-> **RETRACTED**. The measured, gate-pinned inventory is **76
+> **RETRACTED**. The measured, gate-pinned inventory is **79
 > pg-supported unique paths, 13 fully-501 paths, 92 unique paths
-> total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 76` /
-> `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 89`,
+> total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 79` /
+> `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 92`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the
 > same gate freezes the allow-list membership so a silent match-arm
 > add or remove fails until the SSOT is updated in a reviewed edit. The
-> 501 envelope is therefore a LIVE, load-bearing refusal on 17 standard
+> 501 envelope is therefore a LIVE, load-bearing refusal on 13 standard
 > paths on a postgres-backed daemon — fail-closed, never a silent
 > wrong-answer. Closing the remainder is tracked by
 > [#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803).
@@ -1099,7 +1099,7 @@ endpoint availability:
   the trait. Postgres operators relying on multi-node consistency
   for these subcollections should poll peers or pin sqlite for v0.7.0.
 
-Schema parity at v89 means `ai-memory migrate` sqlite → postgres
+Schema parity at v109 means `ai-memory migrate` sqlite → postgres
 carries every row across cleanly.
 
 The recall **score breakdown** is the same 6-factor formula on both
@@ -1413,7 +1413,7 @@ bootstrap.
 
 If you're pointing at a v0.7-alpha postgres database (schema v15),
 run `ai-memory schema-init --store-url postgres://…` with a current
-binary — opening the store applies the upgrade ladder to v78
+binary — opening the store applies the upgrade ladder to v109
 idempotently. (See `migration-v0.7.0-postgres.md` for the full
 migration guide.)
 
