@@ -6,6 +6,9 @@
 
 use std::path::PathBuf;
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 /// Repository root of the crate under test.
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)
@@ -351,10 +354,23 @@ fn audit_trail_docs_do_not_claim_gapless_best_effort_logging_4000() {
     const ISSUE: &str = "#4000";
     // Premise anchor: SQLite link creation logs a warning and keeps the link
     // when its best-effort `signed_events` append fails.
-    assert_present(
-        "src/storage/mod.rs",
-        "failed to append memory_link.created audit row",
-        ISSUE,
+    let storage_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("storage");
+    let storage_files = pathpin::pin_files(&storage_root, pathpin::RS_GLOB, 1);
+    let link_audit_warn = flat_needle("failed to append memory_link.created audit row");
+    let has_anchor = storage_files.iter().any(|path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&link_audit_warn)
+    });
+    assert!(
+        has_anchor,
+        "{ISSUE}: storage sources under {} must contain {link_audit_warn:?}",
+        storage_root.display()
     );
     assert_absent(
         "docs/security/audit-trail-coverage.md",
