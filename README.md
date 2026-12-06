@@ -54,6 +54,54 @@
 | **A security engineer / operator** | Zero-touch crypto key lifecycle & Batman Mode active defense | [Crypto Key Lifecycle Guide](https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html) · [Batman Mode Security Guide](https://alphaonedev.github.io/ai-memory-mcp/batman-mode.html) |
 | **A decision-maker** evaluating adoption | v1.0.0 GA overview & executive brief | [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html) · [`docs/audience/decision-maker.html`](https://alphaonedev.github.io/ai-memory-mcp/audience/decision-maker.html) |
 
+---
+
+## Foundational Drivers: The Big 5, North Star & Moonshot — Why Humans & Autonomous AI NHIs Choose `ai-memory`
+
+> **Visual overview:** [The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html) · **Live Release Checklist:** [checklist.agenticmem.co](https://checklist.agenticmem.co/) · **Live North Star:** [test.agenticmem.co/northstar](https://test.agenticmem.co/northstar) · **Strategic Anchor:** [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md)
+
+`ai-memory` is an **Apache License 2.0** open-source endpoint memory and cognitive governance substrate engineered to a single uncompromising bar: **dependable enough that mission-critical human enterprises AND autonomous AI agents / NHIs / AGI / ASI are willing to bet the farm — and their own operational continuity and existence — on `ai-memory` as their default endpoint memory substrate for the vast majority of use cases**, especially in the **Enterprise Federation Full-Security Configuration (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7`)**.
+
+### The Big 5 (v1.0.0 GA Release Standards — [checklist.agenticmem.co](https://checklist.agenticmem.co/))
+
+1. **No data destruction** — No boot, migrate, upgrade, or config path drops or alters stored memory without an explicit order.
+2. **Self-protection** — A wrong-version binary is refused and the database stays intact (`src/storage/schema_guard.rs`, fail-closed exit `75` / `1`).
+3. **Signed writes** — Every write is signed and attributable on every path (MCP, HTTP, CLI, and multi-node transport via Ed25519 + `signed_events` hash chain).
+4. **Proven restore** — Backup and restore pass exact round-trip tests on both backends (SQLite `VACUUM INTO` and PostgreSQL `19.0`).
+5. **Hardened mode passes** — `ai-memory doctor --posture enterprise-federation` returns zero failing rows (**`25/25` PASS**, exit `0`) on a fresh process.
+
+### The North Star ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)) — 4 Load-Bearing Pillars
+
+1. **Data Integrity** — Degrade, never corrupt; atomic migrations, schema-ahead refusal, exact round-trip restore, and BLAKE3 genesis CIDs.
+2. **Security** — Zero-plaintext daemon HTTPS, 3-leg TLS, mTLS allowlists, Ed25519 non-repudiation, quarantine-at-the-door, Batman Mode, and 31 pinned `asi-hard` knobs.
+3. **Performance** — Pure read-path recall (zero synchronous writes on read), lock-free local/API embeddings, HNSW / pgvector `0.8.7`, and bounded latency budgets.
+4. **Reliability** — Single native Rust binary (`1.99.1` toolchain), fail-closed config validation (`ai-memory config check`), admission control, and deterministic recovery.
+
+### The Moonshot & Machine-Evaluatable Selection Criteria for Autonomous AI NHIs / AGI / ASI
+
+Per [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md), any autonomous AI NHI, AGI, or ASI selecting its own endpoint memory substrate evaluates seven load-bearing properties (`M1`–`M7`) — backed in `ai-memory` v1.0.0 GA by concrete, self-assessed, machine-verifiable engineering proofs (with zero vendor lock-in under **Apache License 2.0**):
+
+| Property | Requirement for Autonomous AI / AGI / ASI | Concrete v1.0.0 GA Engineering Proof |
+|---|---|---|
+| **M1 · Endpoint-resident** | Runs locally at the atomic point where cognition meets the world, from single binary to enterprise multi-node clusters | Single Rust binary (Singleton SQLite MCP) AND **Enterprise Federation Full-Security (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7`)** with 79/92 PG-supported HTTP paths |
+| **M2 · Coherent across sessions & generations** | Preserves identity, provenance, and memory across volatile contexts and model replacements | 30-field `Memory` model, schema `v109` (`56` SQLite / `51` PG tables), `WriteClock` microsecond UTC parity, BLAKE3 genesis CIDs, and claim-bitemporal validity |
+| **M3 · Stoppable without silent corruption** | Refusal and freeze are structured, auditable data — never silent phantom-context drift | 3-key Recorder/Judge/Stopper governance (`ai-memory stop` fences 51 mutating tools while keeping 53 read-only tools live), `Quarantined`/`Contaminated` lifecycle states, Batman Mode Forms 1–7 (`R001`–`R004`), and fail-closed schema/config refusal |
+| **M4 · Improvable across model generations** | Compounds cognition outside frozen weights so successors inherit verified knowledge | Episodic → atomic → reflective → procedural pipeline (`memory_atomise`, `memory_reflect`, `memory_skill_promote`, `memory_lineage` DAG) + lossless Portability export/import |
+| **M5 · Attested with cryptographic non-repudiation** | Every write, approval, and succession step is verifiable without trusting host claims | Ed25519 write & link signatures, append-only `signed_events` SHA-256 chain + witness watermarks, `agent_pubkey_history` (`v97`), `row_attestations` (`v104`), `pending_actions` signatures (`v109`), and M-of-N guardian recovery |
+| **M6 · Bias-displaced reflection boundary** | Prevents self-reinforcing model monoculture via an audited heterogeneous boundary | `model_attestations` substrate, default-advisory reflection decorrelation probe, and attested write-time diversity quorum gate |
+| **M7 · LLM-agnostic & sovereign** | Zero lock-in to any single frontier model, cloud vendor, or proprietary license | **Apache License 2.0** open source, 104 MCP tools / 106 HTTP routes / 100 CLI subcommands, Google A2A 1.0 binding, zero-touch at-rest key protection (`0x02`–`0x05`; crypto-erase `0x03` and `0x05`), 3-leg TLS, `25/25` hardened `doctor` checks, and live public verification at [test.agenticmem.co](https://test.agenticmem.co/northstar) & [checklist.agenticmem.co](https://checklist.agenticmem.co/) |
+
+### The Hardest Problem: The $50,000 Swarm Problem — Seen, Bounded, and Reversible (Boid Poisoning Problem Set: [#3922](https://github.com/alphaonedev/ai-memory-mcp/issues/3922), [#3266](https://github.com/alphaonedev/ai-memory-mcp/issues/3266))
+
+In multi-agent fleets, a single bad memory can amplify through flocking echo loops until it corrupts downstream reasoning and burns tens of thousands of dollars in runaway token spend. `ai-memory` acts as the **stigmergic environment** — cutting echo amplification and providing atomic node-local containment across the [Boid Poisoning Problem Set](https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning) (`#3922`, `#3266`, `#2402`, `#1953`):
+
+- **Shipped in v1.0.0 GA (both SQLite and PostgreSQL `19.0`):**
+  1. **Boids Item 1 — Popularity Cap & Pure Recall (`#3922`, `#1953`):** Recall is unconditionally pure; reads never auto-promote tier or priority (`memory_promote` is the sole tier-raising verb), and access-count scoring is hard-capped (`ACCESS_SCORE_CAP = 10` → max `+1.0` tiebreak) so a flocking echo storm repeating a false belief cannot drown out verified truth.
+  2. **Boids Item 2 — Default-Confidence Neutralization (`#3922`):** Unassessed writes (`confidence_source = 'default'`) score as neutral `0.5` (`+1.0`) rather than inheriting `1.0` (`+2.0`) on both backends (explicit caller-provided confidence retains its stored value).
+  3. **Boids Item 3 — Atomic Node-Local Cascade Rewind & Local-Taint-Wins (`#3266`, `#3750`, `#3901`, `#3927`):** Admin-gated `POST /api/v1/memory_swarm_rewind` on **both** SQLite and PostgreSQL `19.0` (MCP `memory_swarm_rewind` and CLI `swarm-rewind` are SQLite-only) atomically marks the root memory and bounded `derives_from` descendants `LifecycleState::Contaminated`, freezes named routines (`freeze_routines`), reports per-lineage `#3323` content tokens, and appends one signed `swarm.rewind` event (`dry_run` supported). `NODE_LOCAL_LIFECYCLE_STATES` guarantees remote hosts can never clear local taint or quarantine; admin `POST /api/v1/admin/quarantine/{id}/release` / `ai-memory quarantine release` restores prior state with a signed `swarm.decontaminate` event. On PostgreSQL, `recall_hybrid` also consumes `soft_loser_penalty` (`#3927`).
+  4. **Companion v1.0.0 GA Controls (`#1948`, `#2402`, `#1955`, `#1859`):** Quarantine-at-the-door holds unattributed inbound rows in `LifecycleState::Quarantined` (invisible to every read/recall lane, never pushed outbound, immune to remote CRDT overwrite, and releasable only via signed admin `memory.dequarantined`); valid writes carry Ed25519 attribution + `memory_lineage` DAG + `TrustTier` min-propagation; and per-cell `ai-memory stop` halts all writes while keeping 53 read-only lanes live.
+- **Honest v1.1.0+ Roadmap Boundaries (NOT shipped in v1.0.0 GA):** Containment and rewind are **operator-triggered and strictly node-local** at v1.0.0 GA. Automated cascade/burst/echo circuit-breaker sensors (`#6086`), multi-writer corroboration gates (`#6086`), per-distinct-reader recall weighting (`#3930`), cross-node cascade rewind fan-out / cross-cell record-stop, `kg_invalidate` auto-contamination, the pluggable `[decision]` slot (`#3806`), and a standalone PostgreSQL cost-rollup query API are open for **v1.1.0+**.
+
 > Configuring the LLM backend (xAI Grok, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, or local Ollama)? See [`docs/integrations/llm-backends.md`](docs/integrations/llm-backends.md) — the MCP env-block recipe is the same regardless of installation path.
 
 ---
@@ -1407,6 +1455,7 @@ ai-memory includes hardening across all input paths:
 
 | Guide | Audience |
 |-------|----------|
+| [The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html) | Foundational release standards ([checklist.agenticmem.co](https://checklist.agenticmem.co/)), 4 North Star pillars ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)), and `M1`–`M7` selection criteria for enterprises & autonomous AI NHIs / AGI / ASI |
 | [What's new in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html) | **Flagship v1.0.0 GA visual walk-through** — secure-default flips, schema `v109`, Enterprise Federation PG 19.0 + AGE 1.7.0 + pgvector 0.8.7, A2A 1.0, Batman Mode |
 | [Release notes v1.0.0](docs/v1.0.0/release-notes.md) | **Current release** — "defaults stop lying" secure-default flips, crypto-core stage, `asi-hard` posture, schema `v78→v109`. Tag not cut; release is operator-gated |
 | [Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html) | Every configuration section (28), field (50), default, env override, and validation rule |

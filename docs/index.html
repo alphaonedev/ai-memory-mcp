@@ -221,6 +221,7 @@ section.alt{background:var(--bg2)}
       <button type="button" aria-haspopup="true">Guides &#x25BE;</button>
       <div class="dropdown-menu">
         <a href="./whats-new-v10.html">What's New in v1.0.0 GA<span>Flagship release overview, v78 &rarr; v109 &amp; PG parity</span></a>
+        <a href="./north-star-moonshot.html">The Big 5, North Star &amp; Moonshot<span>Release standards, M1&ndash;M7 &amp; autonomous AI / NHI proofs</span></a>
         <a href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)<span>PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></a>
         <a href="./singleton-mcp-sqlite.html">Singleton Local-First MCP<span>Rust + SQLite single binary, 7 core / 104 full tools</span></a>
         <a href="./configuration.html">config.toml Reference<span>Complete v1.0.0 GA configuration &amp; env overrides</span></a>
@@ -278,6 +279,7 @@ section.alt{background:var(--bg2)}
   <div class="hero-quick">
     <span>Deep dives:</span>
     <a href="./whats-new-v10.html">What's New in v1.0.0 GA</a>
+    <a href="./north-star-moonshot.html">Big 5 &middot; North Star &middot; Moonshot</a>
     <a href="./configuration.html">config.toml Reference</a>
     <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle</a>
     <a href="./batman-mode.html">Batman Mode</a>
@@ -347,30 +349,31 @@ section.alt{background:var(--bg2)}
     <div class="feat"><div class="fn">&#x25C6; Data integrity &middot; &#x25B2; Performance</div><h3>8 &middot; Recall you can trust after a model change</h3><p>You swap or upgrade your AI embedding model and your agents start silently recalling the <i>wrong</i> memories — the scores still look confident, nothing errors, the results are just wrong, and the agents act on them as truth. <b>ai-memory guarantees</b> every memory carries a fingerprint of the exact model space it was built in, and it refuses to compare across incompatible spaces — at worst it falls back to keyword recall, <i>never confidently wrong</i>. <i style="opacity:.7">For engineers: embedding_space_fingerprint + semantic-withheld + recall_index_coverage + opt-in strict dim-match.</i></p></div>
     <div class="feat"><div class="fn">&#x25C6; Data integrity</div><h3>9 &middot; A migration can't silently erase you</h3><p>An upgrade or restore quietly rebuilds a table on <i>zero rows</i> and stamps the schema "up to date" — your whole corpus is wiped, with no error, and a basic health check still shows green. <b>ai-memory guarantees</b> it refuses to certify a migration that lost its data: an unexpected drop to zero rows on a core table fails the upgrade <i>closed</i> instead of blessing an empty database as healthy. <i style="opacity:.7">For engineers: zeroed-stamp assertion + core-table coverage + corpus row-count guard + fail-closed migration ladder (v109).</i></p></div>
     <div class="feat"><div class="fn">&#x25CF; Security</div><h3>10 &middot; Sealed means sealed</h3><p>You turn on encryption-at-rest and tell your auditors the corpus is sealed — but a mis-set passphrase quietly falls back to writing plaintext, and hot write paths were never sealing at all. <b>ai-memory guarantees</b> that with encryption on, content is actually sealed to the owning key on every write path — and a requested at-rest passphrase it can't honor <i>refuses</i>, rather than silently persisting plaintext. <i style="opacity:.7">For engineers: seal_content envelope (0x02) + per-record envelopes (0x03 &amp; 0x05) + refuse-on-missing-at-rest-passphrase.</i></p></div>
-    <div class="feat"><div class="fn">&#x25CF; Security &middot; &#x25C6; Data integrity</div><h3>11 &middot; A poisoned memory never reaches the fleet</h3><p>A compromised peer, an adversarial input, or a memory with <i>no valid provenance</i> gets written into the shared store — and every agent that reads it is contaminated. <b>ai-memory guarantees</b> any inbound memory that isn't validly signed is <i>quarantined at the door</i>: kept for audit but structurally invisible to recall and to the signed ledger, so it can never be recalled as fact or enter an attested batch — and an operator can inspect and auditably release it. On by default in the enterprise-federation security profile. <i style="opacity:.7">For engineers: maybe_quarantine_unattributed &rarr; LifecycleState::Quarantined + quarantine tier excluded from recall &amp; the signed ingestion Merkle root + audited /admin/quarantine inspect+release + FED_QUARANTINE_UNATTRIBUTED / CID_ENFORCE floors.</i></p></div>
+    <div class="feat"><div class="fn">&#x25CF; Security &middot; &#x25C6; Data integrity</div><h3>11 &middot; A poisoned memory never reaches the fleet</h3><p>A compromised peer, an adversarial input, or a memory with <i>no valid provenance</i> gets written into the shared store — and every agent that reads it is contaminated. <b>ai-memory guarantees</b> any inbound memory that isn't validly signed is <i>quarantined at the door</i>: kept for metadata-only audit, structurally invisible to every read and recall lane, never pushed outbound, and immune to remote CRDT overwrite — and an operator can inspect and auditably release it via signed <code>memory.dequarantined</code>. On by default in the enterprise-federation security profile. <i style="opacity:.7">For engineers: maybe_quarantine_unattributed &rarr; LifecycleState::Quarantined + NODE_LOCAL_LIFECYCLE_STATES + audited /api/v1/admin/quarantine inspect &amp; release + FED_QUARANTINE_UNATTRIBUTED / CID_ENFORCE floors.</i></p></div>
   </div>
   <p style="margin-top:18px;font-family:var(--mono);font-size:12.5px;color:var(--ink-soft)">Every one is backed by shipping code and tracked, fixed issues — proven from a single agent to a cluster, swarm, or hive. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a>, self-hostable, auditable from <code>git clone</code>.</p>
 </div></section>
 
-<!-- SPOTLIGHT: the $50,000 swarm problem -->
+<!-- SPOTLIGHT: the $50,000 swarm problem & Boid Poisoning Problem Set -->
 <section id="swarmcost"><div class="wrap">
   <div class="sec-h">
-    <div class="eyebrow">The hardest problem</div>
+    <div class="eyebrow">The hardest problem &middot; Boid Poisoning (#3922 &amp; #3266)</div>
     <h2>The $50,000 swarm problem &mdash; <span class="a">seen, bounded, and reversible.</span></h2>
-    <p>Run a fleet of 500 agents and a single wrong idea can convince all 500 &mdash; they burn hours and <b>tens of thousands in tokens</b> before a human notices. Because it spreads through <b>shared memory</b>, it is ai-memory's job to make it survivable. <i>(The internal-groupthink case &mdash; a legitimately-signed but wrong belief. External poison is quarantined outright: see #11.)</i></p>
+    <p>Run a fleet of 500 agents and a single wrong idea can convince all 500 &mdash; they burn hours and <b>tens of thousands in tokens</b> before a human notices. Because <b>ai-memory</b> is the shared stigmergic environment where cascades amplify, v1.0.0 GA cuts the popularity and default-confidence echo amplifier and ships atomic node-local containment &amp; rewind across the <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener"><b>Boid Poisoning Problem Set</b></a> (closed issues <code>#3922</code> &amp; <code>#3266</code>, <code>#3927</code>, <code>#2402</code>, <code>#1953</code>).</p>
   </div>
   <div class="two">
-    <div class="col"><div class="lbl">Today &middot; v1.0.0</div><h3>Attributable &middot; boundable &middot; reversible</h3><ul>
-      <li><b>Attributable</b> &mdash; "why do 500 agents believe X?" resolves to the <b>one signed row</b> that started it (Ed25519 + content CID + lineage DAG)</li>
-      <li><b>Boundable</b> &mdash; namespaces, quotas, enforce-mode &amp; peer-scope cap the blast radius; a claim is never recalled with the weight of a confirmed fact</li>
-      <li><b>Reversible</b> &mdash; a signed <b>fleet record-stop</b>, <b>invalidate-with-dependents</b>, and <b>point-in-time replay</b> unwind the cascade without losing data</li>
+    <div class="col"><div class="lbl">Shipped &middot; v1.0.0 GA &middot; CodeGraph-Verified (Items 1&ndash;3)</div><h3>Attributable &middot; boundable &middot; reversible</h3><ul>
+      <li><b>Boids Item 1 &mdash; Popularity cap &amp; zero recall escalation</b> (<code>#3922</code>, <code>#1869</code>/<code>#1953</code>): <code>ACCESS_SCORE_CAP = 10</code> caps popularity bonus at <code>+1.0</code> on both SQLite &amp; PostgreSQL 19.0; recall is pure and <code>fold_recall_accesses</code> never auto-promotes tiers (<code>memory_promote</code> is the sole tier-raising verb), bumps priority, or rewrites <code>updated_at</code>.</li>
+      <li><b>Boids Item 2 &mdash; Default-confidence neutralization + companion quarantine &amp; lineage</b> (<code>#3922</code>, <code>#2402</code>, <code>#1859</code>): both backends score unassessed <code>confidence_source = 'default'</code> rows as neutral <code>0.5</code> (<code>+1.0</code>) instead of <code>1.0</code> (<code>+2.0</code>). Companion Quarantine-at-the-Door holds unattributed inbound rows in <code>LifecycleState::Quarantined</code> (hidden from every read/recall lane, never pushed outbound, immune to remote CRDT overwrite), while Ed25519 signing + <code>memory_lineage</code> (<code>derives_from</code>/<code>derived_from</code>/<code>reflects_on</code>) + <code>TrustTier</code> min-propagation trace any belief to its originating row.</li>
+      <li><b>Boids Item 3 &mdash; Atomic node-local cascade rewind &amp; local-taint-wins</b> (<code>#3266</code>, <code>#3927</code>): admin-gated <code>POST /api/v1/memory_swarm_rewind</code> on both SQLite &amp; <b>PostgreSQL 19.0</b> (MCP/CLI twin SQLite-only) atomically marks root + bounded <code>derives_from</code> descendants <code>LifecycleState::Contaminated</code>, freezes routines (<code>freeze_routines</code>), reports per-lineage content tokens (<code>#3323</code>), logs signed <code>swarm.rewind</code> (with <code>dry_run</code>), enforces <code>NODE_LOCAL_LIFECYCLE_STATES</code> so remote peers never clear local taint, applies PG <code>soft_loser_penalty</code>, and auditably restores via <code>POST /api/v1/admin/quarantine/{id}/release</code> (<code>swarm.decontaminate</code>).</li>
     </ul></div>
-    <div class="col tealed"><div class="lbl">Roadmap &middot; v1.1</div><h3>Un-startable &middot; auto-detected</h3><ul>
-      <li><b>Corroboration before shared truth</b> &mdash; a claim waits for N <i>independent</i> writers (not same-model copies) before it is recalled as fact</li>
-      <li><b>Automatic cascade detection</b> &mdash; same-claim bursts &amp; lineage fan-out arm a record-stop on their own</li>
-      <li><b>One-command rewind</b> with the token cost on screen &mdash; the $50,000 cascade becomes a bounded number, not a surprise discovery</li>
+    <div class="col tealed"><div class="lbl">Deferred Honestly &middot; Roadmap v1.1.0+</div><h3>Un-startable &middot; auto-detected &middot; cross-node</h3><ul>
+      <li><b>Automatic cascade / burst sensor</b> (<code>#6086</code>) &mdash; v1.0.0 GA intercept is operator-triggered (<code>memory_swarm_rewind</code> / signed <code>ai-memory stop</code>); automated echo/contradiction-storm circuit breakers land in v1.1.0+.</li>
+      <li><b>Multi-writer corroboration &amp; distinct-reader weighting</b> (<code>#6086</code>, <code>#3930</code>) &mdash; distinct-writer / distinct-model corroboration gates and per-distinct-reader trust weighting are deferred to v1.1.0+.</li>
+      <li><b>Federated cross-node rewind fan-out &amp; pluggable <code>[decision]</code> slot</b> (<code>#6085</code>, <code>#3806</code>) &mdash; v1.0.0 GA containment is strictly node-local; cross-node <code>swarm.rewind</code> propagation and cross-cell record-stop are v1.1.0+.</li>
     </ul></div>
   </div>
+  <p class="install-note" style="margin-top:16px">Closed Boid Poisoning issues &rarr; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener">GitHub Boid Poisoning Problem Set (#3922 &amp; #3266)</a> &middot; <a href="./north-star-moonshot.html#nhi-matrix">Autonomous AI / NHI Selection Matrix</a></p>
 </div></section>
 
 <!-- PLATFORM -->
@@ -458,18 +461,29 @@ section.alt{background:var(--bg2)}
   <p class="install-note" style="margin-top:18px">Full methodology &rarr; <a href="./engineering/how-ai-memory-is-built.html">How ai-memory is built</a> &middot; <a href="./engineering/engineering-scheme.html">The engineering scheme</a> &middot; <a href="./testing/">Testing methodology &amp; outcomes</a></p>
 </div></section>
 
-<!-- NORTH STAR -->
-<section class="alt"><div class="wrap">
+<!-- THE BIG 5 · NORTH STAR · MOONSHOT -->
+<section id="northstar" class="alt"><div class="wrap">
   <div class="sec-h">
-    <div class="eyebrow">The standard</div>
-    <h2>One North Star: <span class="a">mission-critical.</span></h2>
-    <p>Every gate, issue, and test is measured against one bar — that a <b>Fortune 500 or a government could trust it with mission-critical work</b>.</p>
+    <div class="eyebrow">The Big 5 &middot; The North Star &middot; The Moonshot</div>
+    <h2>Built so enterprises &amp; autonomous AI NHIs can <span class="a">bet the farm on it.</span></h2>
+    <p>Every v1.0.0 GA gate is measured against the <b>Big 5</b> (<a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>), the <b>4 North Star pillars</b> (<a href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">test.agenticmem.co/northstar</a>), and the <b>Moonshot</b> (<a href="./north-star-moonshot.html">M1&ndash;M7</a>) — so mission-critical enterprises <i>and</i> autonomous AI NHIs / AGI / ASI can trust <b>ai-memory</b> with their operational continuity and existence, especially in the <b>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)</b>.</p>
   </div>
-  <div class="pillars">
-    <div class="pil"><div class="g">&#x25C6;</div><h4>Data integrity</h4><p>No silent loss; no partial or unsigned commit.</p></div>
-    <div class="pil"><div class="g">&#x25CF;</div><h4>Security</h4><p>Operator rules never bypassed; no fail-open.</p></div>
-    <div class="pil"><div class="g">&#x25B2;</div><h4>Performance</h4><p>Bounded, non-DoS-able, live under contention.</p></div>
-    <div class="pil"><div class="g">&#x25A0;</div><h4>Reliability</h4><p>Cross-backend parity, recoverability, no kill-switch.</p></div>
+  <div class="pillars" style="margin-bottom:18px">
+    <div class="pil"><div class="g">&#x25C6;</div><h4>Data integrity</h4><p>Big 5 #1 &amp; #2: zero silent data destruction, fail-closed self-protection, schema <code>v109</code>, crypto-erase (<code>0x03</code> &amp; <code>0x05</code>).</p></div>
+    <div class="pil"><div class="g">&#x25CF;</div><h4>Security</h4><p>Big 5 #3 &amp; #5: Ed25519 signed writes, 3-leg TLS, zero-touch at-rest sealing, quarantine, Batman Mode, 25/25 EF checks.</p></div>
+    <div class="pil"><div class="g">&#x25B2;</div><h4>Performance</h4><p>Bounded admission control (<code>503</code>), pure recall with <code>ACCESS_SCORE_CAP = 10</code>, live under fleet contention.</p></div>
+    <div class="pil"><div class="g">&#x25A0;</div><h4>Reliability</h4><p>Big 5 #4: proven round-trip restore on SQLite &amp; PostgreSQL 19.0, 92/106 (79/92) PG route parity, durable DLQ replay.</p></div>
+  </div>
+  <div class="explain" style="margin-top:0">
+    <h3>The Big 5 + Moonshot <span class="q">(M1&ndash;M7 for Autonomous AI NHIs / AGI / ASI)</span></h3>
+    <p><b>The Big 5 Release Standards:</b> (1) <b>No data destruction</b> across any boot/migrate/upgrade path; (2) <b>Self-protection</b> refusing wrong-version binaries cleanly; (3) <b>Signed writes</b> on every path; (4) <b>Proven restore</b> passing exact round-trip tests on SQLite &amp; PostgreSQL 19.0; (5) <b>Hardened mode passes</b> (<code>ai-memory doctor --posture enterprise-federation</code> = <b>25/25 PASS</b>).</p>
+    <p><b>Why Autonomous AI NHIs / AGI / ASI Choose ai-memory:</b> Seven permanent properties (<b>M1</b> endpoint-resident &middot; <b>M2</b> coherent across model generations &middot; <b>M3</b> stoppable &amp; rewindable without silent corruption &middot; <b>M4</b> improvable across models &middot; <b>M5</b> cryptographically attested &middot; <b>M6</b> bias-displaced via heterogeneous reflection boundary &middot; <b>M7</b> LLM-agnostic under <b>Apache License 2.0</b> with zero lock-in).</p>
+  </div>
+  <div class="hero-cta" style="margin-top:16px">
+    <a class="btn primary" href="./north-star-moonshot.html">Explore The Big 5, North Star &amp; Moonshot (M1&ndash;M7) &rarr;</a>
+    <a class="btn teal" href="./enterprise-federation-pg19.html">Enterprise Federation Full-Security (PG 19 + AGE + pgvector)</a>
+    <a class="btn ghost" href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">Live Big 5 Checklist</a>
+    <a class="btn ghost" href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">Live North Star</a>
   </div>
 </div></section>
 
