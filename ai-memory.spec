@@ -13,12 +13,13 @@ Source1:        https://github.com/alphaonedev/ai-memory-mcp/releases/download/v
 AutoReqProv:    no
 
 %description
-Persistent memory for any AI assistant. Zero token cost until recall. 17 MCP
-tools, 20 HTTP endpoints, 25 CLI commands. Hybrid recall with FTS5 keyword and
-semantic embedding search, TOON compact format (79%% smaller than JSON). 4
-feature tiers from keyword to autonomous with local LLMs via Ollama. Works with
-Claude, ChatGPT, Grok, Cursor, Windsurf, Continue.dev, OpenClaw, Llama, and
-any MCP client. 97.8%% recall accuracy on ICLR 2025 LongMemEval benchmark.
+Persistent, cryptographically attested memory engine for AI agents, MCP hosts,
+and federated agent fleets. 104 MCP tools (--profile full; 7 core), 106 HTTP
+API routes across 92 unique paths, and 100 CLI subcommands (SAL build with
+sal,sal-postgres). Schema v109 with SQLite (SQLCipher) and PostgreSQL 19.0 /
+Apache AGE 1.7.0 / pgvector 0.8.7 parity, hybrid FTS5 and semantic recall,
+TOON compact format, hardened asi-hard security posture (31 knobs, 25
+Enterprise-Federation doctor checks), and Ed25519 write attestation.
 
 %prep
 %ifarch x86_64
@@ -36,15 +37,16 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 %{_bindir}/ai-memory
 
 %changelog
-* Tue Jul 21 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.0-1
-- v1.0.0 GA release: schema v86 (claim-bitemporal valid-time
-  canonicalization), erasure-coded archive cold tier (#2064),
-  v1.0.0 secure-default flips (federation write/signal signature
-  requirements, HTTP attested-identity, checkpoint/policy-currency
-  gates), macaroon capability tokens default-on, asi-hard security
-  posture, inference-plane egress gating, three-key governance
-  role separation, identity-lineage succession chain, M-of-N
-  threshold key recovery
+* Sun Dec 06 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.0-1
+- v1.0.0 GA release: schema v109 (signed pending-action decisions at rest,
+  store-scoped federation nonce claims, pull-cursor sequencing, row
+  attestation funnel, session write-seal), SQLite + PostgreSQL 19.0 /
+  Apache AGE 1.7.0 / pgvector 0.8.7 parity, 104 MCP tools (--profile full),
+  106 HTTP API routes (92 paths), 100 CLI subcommands (sal,sal-postgres),
+  v1.0.0 secure-default flips, macaroon capability tokens default-on,
+  asi-hard security posture, inference-plane egress gating, three-key
+  governance role separation, identity-lineage succession chain, and
+  M-of-N threshold guardian key recovery
 - See CHANGELOG.md for the full consolidated v1.0.0 entry
 
 * Sun Apr 19 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 0.6.0-1
