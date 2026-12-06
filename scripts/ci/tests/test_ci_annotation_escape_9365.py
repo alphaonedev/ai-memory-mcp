@@ -1137,6 +1137,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/shared_cargo_target.py": (),
     "scripts/ci/tier_cred_preflight.py": ("scripts/ci/ensure-age-extension.py",),
     "scripts/ci/pg_isolate_split.py": ("scripts/ci/partition_test_binaries.py", "scripts/ci/pg_isolate_serial_residual.txt"),
+    "scripts/ci/prune_corrupt_profraw.py": (),
     "scripts/ci/prune_runner_artifacts.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
@@ -1424,9 +1425,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 32 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 33 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 32)
+        self.assertEqual(len(scripts), 33)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1611,6 +1612,7 @@ SIBLING_LOADER_EXIT_CODES = {
     # kinds gave rc 2 "partition_test_binaries: refused: shared module workflow_annotation.py next to the script cannot
     # be loaded (<cause>)" (another script's line); a missing attribute gave rc 0, no output, the split files WRITTEN
     "scripts/ci/pg_isolate_split.py": 3,
+    "scripts/ci/prune_corrupt_profraw.py": 3,
     # 0 ok, 2 usage. BASE; a missing attribute gave rc 1
     # "AttributeError: module 'workflow_annotation' has no attribute 'log_line'"
     "scripts/ci/prune_runner_artifacts.py": 3,
@@ -1683,6 +1685,7 @@ def sibling_work_argv(rel, fx):
         "scripts/ci/sccache_env.py": ["--home", str(home), "--github-env", out],
         "scripts/ci/pg_isolate_split.py": ["--build-json", str(fx / "build.json"), "--serial-file",
                                            str(fx / "serial.txt"), "--out-dir", str(fx / "split-out")],
+        "scripts/ci/prune_corrupt_profraw.py": ["--dir", str(fx / "missing-profraw")],
         "scripts/ci/prune_runner_artifacts.py": ["--work-root", str(work), "--workspace", str(work / "ws"),
                                                  "--protected-root", str(fx / "protected"), "--dry-run"],
         "scripts/test/pg_isolated_binary.py": ["setup", "--emit-env", "--db", "ai_memory_9365"],
@@ -1766,10 +1769,10 @@ class SiblingLoadFailsClosed(unittest.TestCase):
                         self.cell(rel, kind, flags)
 
     def test_failed_load_through_the_sibling_loader_fails_closed_9399(self):
-        """The 3 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
+        """The 4 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 3)
+        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 4)
         self.assertEqual(set(SIBLING_LOADER_REASONS), set(SIBLING_LOAD_BREAKS))
         for rel in SIBLING_LOADER_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
@@ -2477,7 +2480,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 48  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029)
+STREAM_SCRIPT_COUNT = 49  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

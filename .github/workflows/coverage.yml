@@ -731,6 +731,7 @@ jobs:
             --lib --tests \
             --workspace \
             -- --test-threads=1
+          python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
           # #3496 — the v96 embedding-dimension conversion proof is ignored in
           # normal suites because it mutates live Postgres DDL. Coverage owns a
           # provisioned, serial database, so aggregate this existing behavior
