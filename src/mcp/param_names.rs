@@ -66,6 +66,8 @@ pub const CLAIMED_BY: &str = "claimed_by";
 pub const CONDITION: &str = "condition";
 pub const CONDITION_TYPE: &str = "condition_type";
 pub const CONFIDENCE: &str = crate::models::field_names::CONFIDENCE;
+/// #10646 (G-07) — opt-in conservation on `memory_detect_contradiction` (default `false`).
+pub const CONSERVE: &str = "conserve";
 pub const CONSUMED: &str = "consumed";
 pub const CONTENT: &str = "content";
 // #1974 — opt-in content patch primitive on `memory_update`. A single

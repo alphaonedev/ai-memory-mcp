@@ -3553,6 +3553,12 @@ pub struct AppConfig {
     /// expansion, and contradiction detection — see [`LlmSection`].
     pub llm: Option<LlmSection>,
 
+    /// #3806 / #10646 (G-07) — `[decision]` calibrated decision-provider slot
+    /// (`heuristic` [default, offline] | `ollama` | `http`) with fail-closed
+    /// abstention threshold.
+    #[serde(default)]
+    pub decision: Option<crate::decision::DecisionSection>,
+
     /// v0.7.x (#1146) — `[embeddings]` sectioned embedding-model
     /// configuration. Consumed by the embedder bootstrap in
     /// `daemon_runtime` and the MCP embed-client fallback path.
@@ -3677,6 +3683,7 @@ impl std::fmt::Debug for AppConfig {
             .field("monitoring", &self.monitoring)
             .field("schema_version", &self.schema_version)
             .field("llm", &self.llm)
+            .field("decision", &self.decision)
             .field(config_keys::SECTION_EMBEDDINGS, &self.embeddings)
             .field("reranker", &self.reranker)
             .field("storage", &self.storage)
@@ -12606,6 +12613,7 @@ legacy_scoring = false
             // v0.7.x (#1146) — enterprise configuration sections.
             schema_version: Some(2),
             llm: Some(LlmSection::default()),
+            decision: Some(crate::decision::DecisionSection::default()),
             embeddings: Some(EmbeddingsSection::default()),
             reranker: Some(RerankerSection::default()),
             curator: Some(CuratorSection::default()),

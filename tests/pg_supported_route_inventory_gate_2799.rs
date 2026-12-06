@@ -105,6 +105,7 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::CHECKPOINTS_ID_RESOLVE,
         routes::CONSOLIDATE,
         routes::CONTRADICTIONS,
+        routes::DETECT_CONTRADICTION,
         routes::ENTITIES,
         routes::ENTITIES_BY_ALIAS,
         routes::EXPAND_QUERY,
@@ -392,9 +393,12 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // `GET/POST /api/v1/admin/record-stop`. Admin-gated (`require_admin`), dispatches
 // through `app.store.record_stop` / `record_stop_status`, never `app.db.lock()`.
 // Proof: `tests/boid_w2a_fleet_rewind_stop_10646.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 81;
+// 2026-12-06 (#10646 G-07 / #3806) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `POST /api/v1/memories/detect-contradiction`. Dispatches to `app.store.get` +
+// `PostgresStore::conserve_contradiction_pg` on Postgres (never `app.db.lock()`).
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 82;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 94;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 95;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -419,6 +423,7 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "CHECK_DUPLICATE",
     "CONSOLIDATE",
     "CONTRADICTIONS",
+    "DETECT_CONTRADICTION",
     "ENTITIES",
     "ENTITIES_BY_ALIAS",
     "EXPAND_QUERY",

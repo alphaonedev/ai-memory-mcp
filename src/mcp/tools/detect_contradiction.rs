@@ -28,6 +28,8 @@ const NOT_FOUND_A: &str = "memory A not found";
 /// v1.0.0 #3387 — existence-hiding refusal for `id_b`. See [`NOT_FOUND_A`].
 const NOT_FOUND_B: &str = "memory B not found";
 
+const OP_LABEL: &str = "detect_contradiction";
+
 /// `memory_detect_contradiction` — LLM-judge whether two memories conflict.
 ///
 /// # Caller scoping (v1.0.0 #3387)
@@ -51,15 +53,16 @@ pub(super) fn handle_detect_contradiction(
     params: &Value,
     caller: Option<&str>,
 ) -> Result<Value, String> {
-    let llm =
-        llm.ok_or("contradiction detection requires smart or autonomous tier (Ollama LLM)")?;
     let id_a = params["id_a"].as_str().ok_or("id_a is required")?;
     let id_b = params["id_b"].as_str().ok_or("id_b is required")?;
+    let conserve = params[crate::mcp::param_names::CONSERVE]
+        .as_bool()
+        .unwrap_or(false);
     validate::validate_id(id_a).map_err(|e| e.to_string())?;
     validate::validate_id(id_b).map_err(|e| e.to_string())?;
-    // #3387 — resolve BOTH ids through the caller-scoped read before any LLM
+    // #3387 — resolve BOTH ids through the caller-scoped read before any judge
     // call. Fails closed: an unreadable row refuses with the same message an
-    // absent row does, and the refusal happens above the `llm.` dispatch so a
+    // absent row does, and the refusal happens above the judge dispatch so a
     // denied caller causes ZERO egress of either body.
     let mem_a = mask_invisible(
         db::get(conn, id_a).map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?,
@@ -71,21 +74,70 @@ pub(super) fn handle_detect_contradiction(
         caller,
     )
     .ok_or(NOT_FOUND_B)?;
-    // COVERAGE: LLM response variability. The boolean below is derived
-    // from the model's free-form yes/no answer. Envelope is tested at
-    // ≥95% via wiremock-driven success / error / shape cases; real-LLM
-    // contradiction judgement is validated end-to-end via the
-    // LongMemEval benchmark (see `benchmarks/longmemeval/`).
-    let contradicts = llm
-        .detect_contradiction(&mem_a.content, &mem_b.content)
-        .map_err(|e| {
-            crate::mcp::error_text::mcp_foreign_err(
-                "detect_contradiction",
-                crate::mcp::error_text::llm(e),
+
+    let (contradicts, confidence, abstained, provider, rationale) = if let Some(llm) = llm {
+        let c = llm
+            .detect_contradiction(&mem_a.content, &mem_b.content)
+            .map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err(OP_LABEL, crate::mcp::error_text::llm(e))
+            })?;
+        (
+            c,
+            if c { 1.0_f64 } else { 0.0_f64 },
+            false,
+            "ollama".to_string(),
+            "ollama llm judgement".to_string(),
+        )
+    } else {
+        // #3806 / #10646 (G-07): offline calibrated `[decision]` provider slot.
+        let cfg = crate::decision::DecisionConfig::from_env();
+        let prov = crate::decision::build_provider(&cfg);
+        let outcome = prov
+            .judge_contradiction(&mem_a.content, &mem_b.content, cfg.abstain_threshold)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err(OP_LABEL, e))?;
+        (
+            outcome.is_contradiction(),
+            outcome.confidence,
+            outcome.abstained,
+            outcome.provider,
+            outcome.rationale,
+        )
+    };
+
+    let mut conserved = false;
+    let mut winner_id: Option<String> = None;
+    let mut loser_id: Option<String> = None;
+    if conserve && contradicts && !abstained {
+        crate::storage::record_stop::gate_storage_conn(conn).map_err(|e| e.to_string())?;
+        let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
+        if let Some(c) = caller
+            && !crate::visibility::caller_owns_for_mutation(
+                loser,
+                c,
+                false,
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::LINK,
+                ),
             )
-        })?;
+        {
+            return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
+        }
+        db::conserve_contradiction(conn, loser, &winner.id, None)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("conserve_contradiction", e))?;
+        conserved = true;
+        winner_id = Some(winner.id.clone());
+        loser_id = Some(loser.id.clone());
+    }
+
     Ok(json!({
         (crate::models::link::REL_CONTRADICTS): contradicts,
+        (crate::models::field_names::CONFIDENCE): confidence,
+        "abstained": abstained,
+        "provider": provider,
+        "rationale": rationale,
+        "conserved": conserved,
+        "winner_id": winner_id,
+        "loser_id": loser_id,
         "memory_a": {"id": id_a, "title": mem_a.title},
         "memory_b": {"id": id_b, "title": mem_b.title}
     }))
@@ -106,6 +158,11 @@ pub struct DetectContradictionRequest {
 
     /// Second memory ID.
     pub id_b: String,
+
+    /// When true, persist a `contradicts` edge and stamp `contradiction_soft_loser`
+    /// on the losing memory when a contradiction is detected (default: false).
+    #[serde(default)]
+    pub conserve: bool,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_detect_contradiction`.
@@ -292,17 +349,28 @@ mod tests {
             .await;
     }
 
-    /// Envelope (1/N): client absent → tier-gating error.
+    /// Envelope (1/N): client absent → offline calibrated `[decision]` provider
+    /// evaluates without requiring Ollama (#3806 / #10646 G-07).
     #[test]
-    fn rejects_when_llm_absent() {
+    fn uses_builtin_decision_provider_when_llm_absent() {
         let (conn, _tmp) = fresh_db();
-        let err =
-            handle_detect_contradiction(&conn, None, &json!({"id_a": "x", "id_b": "y"}), None)
-                .unwrap_err();
-        assert!(
-            err.contains("smart") || err.contains("autonomous") || err.contains("Ollama"),
-            "expected tier-gating error, got: {err}"
+        let id_a = seed(
+            &conn,
+            "tls-on",
+            "TLS encryption is enabled on the postgres cluster",
         );
+        let id_b = seed(
+            &conn,
+            "tls-off",
+            "TLS encryption is disabled on the postgres cluster",
+        );
+        let res =
+            handle_detect_contradiction(&conn, None, &json!({"id_a": id_a, "id_b": id_b}), None)
+                .expect("offline decision provider succeeds");
+        assert_eq!(res["contradicts"], true);
+        assert_eq!(res["abstained"], false);
+        assert_eq!(res["provider"], "heuristic");
+        assert_eq!(res["conserved"], false);
     }
 
     /// Envelope (2/N): id_a missing → typed error.
