@@ -53,6 +53,7 @@ const SQL_SET_TX_REPEATABLE_READ_ONLY: &str =
     "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 use crate::models::ConfidenceSource;
+use crate::models::memory::EFFECTIVE_CONFIDENCE_PG_SQL;
 mod coordination_create;
 // #4024 — federated transition identity recorded atomically with the CAS (own
 // module: postgres.rs is at its qual_10 budget).
@@ -10494,7 +10495,7 @@ impl PostgresStore {
                      END
                      + (priority * 0.5)
                      + (LEAST(access_count, {cap}) * 0.1)
-                     + (CASE WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 ELSE confidence END * 2.0)
+                     + ({EFFECTIVE_CONFIDENCE_PG_SQL} * 2.0)
                      + CASE tier
                            WHEN 'long' THEN 3.0
                            WHEN 'mid'  THEN 1.0
@@ -28213,7 +28214,7 @@ impl MemoryStore for PostgresStore {
                     ts_rank(tsv, to_tsquery('english', $1))
                     + (priority * 0.5)
                     + (LEAST(access_count, {cap}) * 0.1)
-                    + (CASE WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 ELSE confidence END * 2.0)
+                    + ({EFFECTIVE_CONFIDENCE_PG_SQL} * 2.0)
                     + CASE tier
                           WHEN 'long' THEN 3.0
                           WHEN 'mid'  THEN 1.0

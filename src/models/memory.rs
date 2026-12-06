@@ -1698,22 +1698,56 @@ impl ConfidenceTier {
 }
 
 impl Memory {
-    /// v0.7.0 Gap 4 (#887) — derived [`ConfidenceTier`] for this
-    /// memory's `confidence` value. Stable mapping; see
-    /// [`ConfidenceTier::from_confidence`] for the thresholds.
+    /// v0.7.0 Gap 4 (#887) + #3266 R3 / #10646 G-03a — derived
+    /// [`ConfidenceTier`] for this memory.
     ///
-    /// **v1.0.0 (#3548): this tier is NUMERIC-ONLY.** It thresholds the
-    /// stored `confidence` value and does NOT consult `confidence_source`,
-    /// so a caller-asserted `1.0` and an engine-measured `1.0` both map to
-    /// `Confirmed`. Recall surfaces the raw claim beside the tier
-    /// (`confidence_value` + `confidence_source`) so a consumer can tell an
-    /// asserted value from a measured one. Redefining `Confirmed` to require
-    /// engine/curator/calibrated/peer-signed provenance OR corroboration ≥ N
-    /// is DEFERRED to v1.0.1 with the crossroads vote (#3548 Part B) — a
-    /// threshold picked in the abstract would itself be an unbacked claim.
+    /// Thresholds the stored `confidence` via
+    /// [`ConfidenceTier::from_confidence`], then enforces Boids R3 epistemic
+    /// honesty so bare or uncorroborated assertions NEVER present or filter
+    /// as [`ConfidenceTier::Confirmed`]:
+    /// - Rows with `confidence_source == ConfidenceSource::Default` (caller
+    ///   omitted `confidence` and the store stamped `DEFAULT_CONFIDENCE = 1.0`)
+    ///   are capped at [`ConfidenceTier::Likely`].
+    /// - Uncorroborated [`MemoryKind::Claim`] rows (i.e. `Default` or
+    ///   `CallerProvided` without substrate-backed corroboration) are capped
+    ///   at [`ConfidenceTier::Likely`]; a `Claim` reaches `Confirmed` only
+    ///   when `confidence >= 0.95` AND [`Memory::is_corroborated_claim`] is
+    ///   `true`.
+    ///
+    /// Rows with `confidence < 0.95` keep their exact numeric tier (`Likely`
+    /// or `Ambiguous`). Non-default non-`Claim` rows with `confidence >= 0.95`
+    /// remain `Confirmed` for backward compatibility.
     #[must_use]
     pub fn confidence_tier(&self) -> ConfidenceTier {
-        ConfidenceTier::from_confidence(self.confidence)
+        let raw = ConfidenceTier::from_confidence(self.confidence);
+        if raw != ConfidenceTier::Confirmed {
+            return raw;
+        }
+        if self.confidence_source == ConfidenceSource::Default {
+            return ConfidenceTier::Likely;
+        }
+        if self.memory_kind == MemoryKind::Claim && !self.is_corroborated_claim() {
+            return ConfidenceTier::Likely;
+        }
+        ConfidenceTier::Confirmed
+    }
+
+    /// #10646 G-03a — whether a [`MemoryKind::Claim`] carries substrate-backed
+    /// corroboration sufficient to reach [`ConfidenceTier::Confirmed`].
+    #[must_use]
+    pub fn is_corroborated_claim(&self) -> bool {
+        let substrate_verified = matches!(
+            self.confidence_source,
+            ConfidenceSource::AutoDerived
+                | ConfidenceSource::Calibrated
+                | ConfidenceSource::CuratorDerived
+                | ConfidenceSource::Decayed
+        );
+        let has_corroboration = self
+            .confidence_signals
+            .as_ref()
+            .is_some_and(|s| s.prior_corroboration_count > 0);
+        substrate_verified || has_corroboration
     }
 }
 
@@ -1935,6 +1969,23 @@ pub fn normalize_priority(raw: i64) -> i32 {
     // Unreachable fallback: `clamped` is provably inside the i32 band above.
     i32::try_from(clamped).unwrap_or(DEFAULT_PRIORITY)
 }
+
+/// #10646 G-03a — SQL expression for effective recall confidence on Postgres.
+/// Discounts `confidence_source = 'default'` (or NULL) to `0.5`, AND caps
+/// uncorroborated `memory_kind = 'claim'` rows (`caller_provided` with no
+/// positive `prior_corroboration_count`) at `0.5` so bare claims never receive
+/// confirmed-fact ranking weight. Uses a regex check on `confidence_signals`
+/// (TEXT) to avoid JSON cast errors on corrupt/legacy text.
+#[cfg(feature = "sal-postgres")]
+pub(crate) const EFFECTIVE_CONFIDENCE_PG_SQL: &str = "CASE \
+    WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 \
+    WHEN memory_kind = 'claim' \
+         AND confidence_source = 'caller_provided' \
+         AND NOT (confidence_signals IS NOT NULL \
+                  AND confidence_signals ~ '\"prior_corroboration_count\"[[:space:]]*:[[:space:]]*[1-9]') \
+    THEN LEAST(confidence, 0.5) \
+    ELSE confidence \
+END";
 
 #[cfg(test)]
 mod priority_normalization_tests {
