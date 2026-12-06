@@ -11,13 +11,22 @@ use rusqlite::{Connection, params};
 
 use super::{FOLD_CHUNK_MEMORIES, connection};
 
-/// Run the chunked `recall_observations -> memories` fold on SQLite after the
-/// caller has already taken `record_stop::gate_storage_conn(conn)`.
-pub(super) fn fold_recall_accesses_inner(
+/// Run the chunked `recall_observations -> memories` fold on SQLite.
+///
+/// Wave-2 B10 — mid->long promote is a record-plane mutation; the
+/// kill switch freezes it via `record_stop::gate_storage_conn(conn)`.
+/// Callers treat fold errors as WARN so recall/reads stay live under stop.
+///
+/// # Errors
+///
+/// Returns the underlying `rusqlite` or record-stop error on failure; any
+/// in-flight chunk rolls back (no partial fold survives).
+pub fn fold_recall_accesses(
     conn: &Connection,
     short_extend: i64,
     mid_extend: i64,
 ) -> Result<usize> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
     if !crate::observations::table_exists(conn) {
         return Ok(0);
     }
