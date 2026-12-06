@@ -594,6 +594,12 @@
               "null"
             ]
           },
+          "cascade": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "relation": {
             "type": "string"
           },

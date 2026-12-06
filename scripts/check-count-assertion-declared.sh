@@ -418,6 +418,7 @@ def const_items(text):
     generic parameter (`<const N: usize>`, also with a default) is not an item: `<` or `,` stands before it."""
     out, n = [], len(text)
     for h in CONST_HEAD.finditer(text):
+        if h.group('name') == '_': continue               # anonymous `const _:` compile-time assertion is never a referable identifier
         k = h.start() - 1
         while k >= 0 and text[k].isspace(): k -= 1
         if k >= 0 and text[k] in '<,': continue
@@ -435,6 +436,8 @@ def const_items(text):
             elif ch == ';': j = n; break
             j += 1
         if j >= n: continue
+        ty = text[h.end():j].strip()
+        if ty.startswith('&[') or ty.startswith('['): continue  # slice/array data tables are not scalar count constants
         a, depth, j = j + 1, 0, j + 1
         while j < n:                                      # the value: up to the `;` at bracket depth 0
             ch = text[j]
@@ -1613,6 +1616,34 @@ def selftest():
         s.w('tests/k7.rs', K7_RS + 'fn k2() { assert_eq!(signed.len(), 1); }\n'); o = s.commit(msg('fix(#3941): snapshot the secret', 'Closes #3941'))
         s.touch(msg('docs: declare', late(o, 'signed (none) -> 1 (new pin)'))); return b + '..HEAD'
     case('carrier d478016b7 shape, declared late', c_carrier_late, False)
+
+    def c_anon_const_wildcard(s, b):                      # anonymous `const _:` must not collide with closure wildcard `(_, v)`
+        src_dir = 'src'
+        s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a"];\n')
+        s.w(f'{src_dir}/chk.rs', 'const _: () = { let _ = ALL; };\n')
+        s.w(f'{src_dir}/u.rs', 'fn t() { assert!(out.entries.iter().all(|(_, v)| v.len() == 3)); }\n')
+        b2 = s.commit('base: anon const and wildcard closure')
+        s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a", "b"];\n')
+        s.w(f'{src_dir}/u.rs', 'fn t() { assert!(out.entries.iter().all(|(_, v)| v.len() == 3)); }\nfn extra() {}\n')
+        s.commit('feat: add entry to ALL without touching wildcard assertion'); return b2 + '..HEAD'
+    case('anonymous `const _:` does not collide with closure wildcard `(_, v)`', c_anon_const_wildcard, False)
+
+    def c_slice_len_eq(s, b):                             # dynamic `.len() == CONST_SLICE.len()` is not a numeric pin
+        src_dir = 'src'
+        s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a"];\nfn t() { assert_eq!(unique.len(), ALL.len()); }\n')
+        s.w(f'{src_dir}/other.rs', 'fn r() { assert_eq!(rows.len(), Scenario::ALL.len()); }\n')
+        b2 = s.commit('base: slice len equality')
+        s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a", "b"];\nfn t() { assert_eq!(unique.len(), ALL.len()); }\n')
+        s.commit('feat: add item to ALL slice'); return b2 + '..HEAD'
+    case('dynamic `unique.len() == ALL.len()` and unrelated `Scenario::ALL.len()` do not false-positive', c_slice_len_eq, False)
+
+    def c_slice_numeric_pin(s, b):                        # real numeric pin `assert_eq!(ALL.len(), 104)` -> `105` stays RED
+        src_dir = 'src'
+        s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a"];\nfn t() { assert_eq!(ALL.len(), 104); }\n')
+        b2 = s.commit('base: numeric slice pin')
+        s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a", "b"];\nfn t() { assert_eq!(ALL.len(), 105); }\n')
+        s.commit('feat: bump numeric pin without Count trailer'); return b2 + '..HEAD'
+    case('real numeric pin `assert_eq!(ALL.len(), 104 -> 105)` stays RED unless declared', c_slice_numeric_pin, True, ['ALL.len()  104 -> 105'])
 
     shutil.rmtree(root, ignore_errors=True)
     return state['bad']

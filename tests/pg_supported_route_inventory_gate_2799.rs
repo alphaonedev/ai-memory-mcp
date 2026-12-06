@@ -105,6 +105,8 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::CHECKPOINTS_ID_RESOLVE,
         routes::CONSOLIDATE,
         routes::CONTRADICTIONS,
+        // v1.0.0 #3323 (G-12) — live cost observability (both SQLite & PG).
+        routes::COST,
         routes::DETECT_CONTRADICTION,
         routes::ENTITIES,
         routes::ENTITIES_BY_ALIAS,
@@ -396,9 +398,13 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // 2026-12-06 (#10646 G-07 / #3806) — +1 pg-supported / +1 total (501 count UNCHANGED):
 // `POST /api/v1/memories/detect-contradiction`. Dispatches to `app.store.get` +
 // `PostgresStore::conserve_contradiction_pg` on Postgres (never `app.db.lock()`).
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 82;
+// 2026-12-06 (#3323, G-12) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `GET /api/v1/cost`. Dispatches to `crate::cost::postgres` against
+// `PostgresStore::pool()` on postgres daemons, never `app.db.lock()`.
+// Proof: `tests/cost_surfaces_3323.rs`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 83;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 95;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 96;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -423,6 +429,8 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "CHECK_DUPLICATE",
     "CONSOLIDATE",
     "CONTRADICTIONS",
+    // v1.0.0 #3323 (G-12) — live cost observability (`GET /api/v1/cost`).
+    "COST",
     "DETECT_CONTRADICTION",
     "ENTITIES",
     "ENTITIES_BY_ALIAS",

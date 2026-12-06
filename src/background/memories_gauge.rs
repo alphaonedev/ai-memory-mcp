@@ -126,6 +126,9 @@ pub fn refresh_once_into(
     match read_total(conn) {
         Ok(total) => {
             publish_into(metrics, total, now_unix);
+            // #3323 (G-12) — piggyback best-effort cost gauge refresh on the
+            // same paced tick (no extra background task, zero scrape-path cost).
+            let _ = crate::cost::refresh_metrics_into(metrics, conn, now_unix);
             Some(total)
         }
         Err(e) => {
@@ -218,6 +221,10 @@ pub trait SalCountStore: Send + Sync {
     /// Propagates the substrate stats error; the caller logs and retains
     /// the previous gauge value (a stale-but-true number beats a zeroed one).
     async fn count_total(&self) -> anyhow::Result<i64>;
+
+    /// Best-effort refresh of the scalar `#3323` cost gauges on the active
+    /// store. Default no-op so minimal test doubles need not implement it.
+    async fn refresh_cost_metrics(&self, _metrics: &crate::metrics::Metrics, _now_unix: i64) {}
 }
 
 /// Bridge the daemon's `Arc<dyn MemoryStore>` to the narrowed
@@ -234,6 +241,19 @@ impl SalCountStore for dyn crate::store::MemoryStore {
         // order-preserving and never wraps to a negative gauge.
         Ok(i64::try_from(total).unwrap_or(i64::MAX))
     }
+
+    async fn refresh_cost_metrics(&self, metrics: &crate::metrics::Metrics, now_unix: i64) {
+        #[cfg(feature = "sal-postgres")]
+        if let Some(pg) = self
+            .as_any()
+            .downcast_ref::<crate::store::postgres::PostgresStore>()
+        {
+            let _ =
+                crate::cost::postgres::refresh_metrics_pg_into(metrics, pg.pool(), now_unix).await;
+        }
+        #[cfg(not(feature = "sal-postgres"))]
+        let _ = (metrics, now_unix);
+    }
 }
 
 /// Run one SAL refresh, publishing onto an EXPLICIT metrics handle (the
@@ -249,6 +269,7 @@ pub async fn refresh_once_sal_into<S: SalCountStore + ?Sized>(
     match store.count_total().await {
         Ok(total) => {
             publish_into(metrics, total, now_unix);
+            store.refresh_cost_metrics(metrics, now_unix).await;
             Some(total)
         }
         Err(e) => {
