@@ -4730,53 +4730,6 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     }
 }
 
-/// v0.9.0 G8 (#1825) — backfill the additive `cid` / `cid_genesis`
-/// columns for legacy GENESIS rows during the v74 migration. Runs INSIDE
-/// the migrate transaction (the v54 in-code-backfill precedent), so the
-/// unconditional `schema_version` stamp at the tail of [`migrate`] runs
-/// only AFTER the sweep and a crash mid-backfill rolls the whole v74 step
-/// back and re-runs cleanly.
-///
-/// Scope is DELIBERATELY narrow (do not overclaim breadth):
-///   * `cid IS NULL` — never re-stamp an already-addressed row.
-///   * `version <= 1` — a row re-stored / edited to `version >= 2` no
-///     longer holds its genesis content, so its live plaintext cannot
-///     recover the genesis cid; those stay NULL intentionally.
-///   * no `in_place_edit` archive snapshot — same reason (the live
-///     content diverged from genesis).
-///
-/// Each candidate is re-read through [`super::row_to_memory`] for the
-/// PLAINTEXT content (decrypting a sealed row); a row that fails to
-/// decrypt is SKIPPED (left NULL), never aborting the sweep. Returns the
-/// number of rows stamped.
-///
-/// # Errors
-///
-/// Propagates a SELECT / UPDATE error (a genuine SQL failure — NOT a
-/// per-row decrypt failure, which is swallowed as a skip).
-///
-/// `pub` so the v74 migration test can drive the sweep on a DB whose
-/// legacy rows were NULLed after the ladder already ran. Safe to call
-/// outside a transaction (each per-row UPDATE autocommits); inside the
-/// migrate tx it participates in that tx.
-/// v86 (#1834 pre-ship 3x7) — one-table VALID-time rendering normalizer
-/// behind the v86 migration arm. `select_sql` yields
-/// `(rowid, valid_from, valid_until)` for rows carrying at least one bound;
-/// `update_sql` writes `(valid_from, valid_until, rowid)`. A value that
-/// parses as RFC3339 is re-rendered canonically
-/// (`validate::canonicalize_valid_time`); an unparseable value keeps its
-/// exact bytes (fail-safe — the migration NEVER destroys a value, it only
-/// re-renders instants). Rows already canonical are skipped (idempotent —
-/// a re-run updates nothing). Column presence is probed via the SELECT
-/// prepare so a partial-schema fixture that stamped a version without the
-/// v79/v85 columns is a clean no-op (the v84/v85 probe precedent).
-/// v87 (#2332 FBL-02) — single-column sibling of
-/// [`normalize_valid_time_rows`] for the expiry columns: re-render every
-/// parseable RFC3339 value to the canonical fixed-UTC form
-/// (`validate::canonicalize_valid_time` shape). Instant-preserving,
-/// idempotent (canonical values are skipped), fail-safe (unparseable
-/// values keep their exact bytes — never destroy), and probe-tolerant
-/// (a missing column/table makes the SELECT prepare fail → no-op).
 /// Parse a legacy `created_at` column into UTC for the v54 tier-default-expiry
 /// backfill (#2462): accepts any RFC3339 string (with `Z` or numeric offset)
 /// and falls back to SQLite's naive `YYYY-MM-DD HH:MM:SS[.fff]` UTC form so
@@ -4842,6 +4795,53 @@ pub fn backfill_v54_tier_default_expiry(conn: &Connection) -> Result<usize> {
     Ok(updated)
 }
 
+/// v0.9.0 G8 (#1825) — backfill the additive `cid` / `cid_genesis`
+/// columns for legacy GENESIS rows during the v74 migration. Runs INSIDE
+/// the migrate transaction (the v54 in-code-backfill precedent), so the
+/// unconditional `schema_version` stamp at the tail of [`migrate`] runs
+/// only AFTER the sweep and a crash mid-backfill rolls the whole v74 step
+/// back and re-runs cleanly.
+///
+/// Scope is DELIBERATELY narrow (do not overclaim breadth):
+///   * `cid IS NULL` — never re-stamp an already-addressed row.
+///   * `version <= 1` — a row re-stored / edited to `version >= 2` no
+///     longer holds its genesis content, so its live plaintext cannot
+///     recover the genesis cid; those stay NULL intentionally.
+///   * no `in_place_edit` archive snapshot — same reason (the live
+///     content diverged from genesis).
+///
+/// Each candidate is re-read through [`super::row_to_memory`] for the
+/// PLAINTEXT content (decrypting a sealed row); a row that fails to
+/// decrypt is SKIPPED (left NULL), never aborting the sweep. Returns the
+/// number of rows stamped.
+///
+/// # Errors
+///
+/// Propagates a SELECT / UPDATE error (a genuine SQL failure — NOT a
+/// per-row decrypt failure, which is swallowed as a skip).
+///
+/// `pub` so the v74 migration test can drive the sweep on a DB whose
+/// legacy rows were NULLed after the ladder already ran. Safe to call
+/// outside a transaction (each per-row UPDATE autocommits); inside the
+/// migrate tx it participates in that tx.
+/// v86 (#1834 pre-ship 3x7) — one-table VALID-time rendering normalizer
+/// behind the v86 migration arm. `select_sql` yields
+/// `(rowid, valid_from, valid_until)` for rows carrying at least one bound;
+/// `update_sql` writes `(valid_from, valid_until, rowid)`. A value that
+/// parses as RFC3339 is re-rendered canonically
+/// (`validate::canonicalize_valid_time`); an unparseable value keeps its
+/// exact bytes (fail-safe — the migration NEVER destroys a value, it only
+/// re-renders instants). Rows already canonical are skipped (idempotent —
+/// a re-run updates nothing). Column presence is probed via the SELECT
+/// prepare so a partial-schema fixture that stamped a version without the
+/// v79/v85 columns is a clean no-op (the v84/v85 probe precedent).
+/// v87 (#2332 FBL-02) — single-column sibling of
+/// [`normalize_valid_time_rows`] for the expiry columns: re-render every
+/// parseable RFC3339 value to the canonical fixed-UTC form
+/// (`validate::canonicalize_valid_time` shape). Instant-preserving,
+/// idempotent (canonical values are skipped), fail-safe (unparseable
+/// values keep their exact bytes — never destroy), and probe-tolerant
+/// (a missing column/table makes the SELECT prepare fail → no-op).
 fn normalize_expiry_rows(conn: &Connection, select_sql: &str, update_sql: &str) -> Result<()> {
     let Ok(mut stmt) = conn.prepare(select_sql) else {
         return Ok(());

@@ -88,6 +88,7 @@ fn assert_v17_case_post_migration(backend: &str, name: &str, actual: &Value, exp
 
 #[test]
 fn sqlite_v17_governance_inherit_backfill_handles_explicit_null_and_is_idempotent_10398() {
+    let _env_guard = common::MultiEnvVarGuard::apply(&[]);
     let _ = key_dir_sandbox::pin();
     let root = std::env::current_dir()
         .expect("cwd")
@@ -175,6 +176,7 @@ fn sqlite_v54_tier_default_expiry_backfill_emits_canonical_z_independent_of_v87_
     use ai_memory::models::Tier;
     use ai_memory::storage::migrations::backfill_v54_tier_default_expiry;
 
+    let _env_guard = common::MultiEnvVarGuard::apply(&[]);
     let _ = key_dir_sandbox::pin();
     let root = std::env::current_dir()
         .expect("cwd")
@@ -339,106 +341,115 @@ mod pg {
         db
     }
 
-    #[tokio::test]
-    async fn pg_v17_governance_inherit_backfill_handles_explicit_null_and_is_idempotent_10398() {
+    #[test]
+    fn pg_v17_governance_inherit_backfill_handles_explicit_null_and_is_idempotent_10398() {
+        let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
         let Some(admin) = admin_url() else { return };
-        let db = create_scratch_db(&admin).await;
-        let url = db.url();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+            .block_on(async move {
+                let db = create_scratch_db(&admin).await;
+                let url = db.url();
 
-        // 1. Bootstrap schema and seed all 6 cases.
-        let store1 = PostgresStore::connect_with_dim(&url, EMBEDDING_DIM)
-            .await
-            .expect("initial pg connect");
-        let ctx = CallerContext::for_agent(TEST_AGENT_10398);
-        let cases = v17_cases();
-        let mut ids = Vec::with_capacity(cases.len());
-        for (name, input_meta, _) in &cases {
-            let mem = Memory {
-                id: uuid::Uuid::new_v4().to_string(),
-                tier: Tier::Long,
-                namespace: TEST_NS_10398.to_string(),
-                title: format!("pg-v17-{name}"),
-                content: "body".to_string(),
-                created_at: TEST_STAMP_10398.to_string(),
-                updated_at: TEST_STAMP_10398.to_string(),
-                metadata: input_meta.clone(),
-                ..Memory::default()
-            };
-            let id = store1.store(&ctx, &mem).await.expect("seed pg v17 row");
-            // Restore exact input metadata (bypassing store-time metadata overlays for non-object cases).
-            sqlx::query("UPDATE memories SET metadata = $1 WHERE id = $2")
-                .bind(input_meta)
-                .bind(&id)
-                .execute(store1.pool())
-                .await
-                .expect("pin raw input metadata");
-            ids.push(id);
-        }
+                // 1. Bootstrap schema and seed all 6 cases.
+                let store1 = PostgresStore::connect_with_dim(&url, EMBEDDING_DIM)
+                    .await
+                    .expect("initial pg connect");
+                let ctx = CallerContext::for_agent(TEST_AGENT_10398);
+                let cases = v17_cases();
+                let mut ids = Vec::with_capacity(cases.len());
+                for (name, input_meta, _) in &cases {
+                    let mem = Memory {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        tier: Tier::Long,
+                        namespace: TEST_NS_10398.to_string(),
+                        title: format!("pg-v17-{name}"),
+                        content: "body".to_string(),
+                        created_at: TEST_STAMP_10398.to_string(),
+                        updated_at: TEST_STAMP_10398.to_string(),
+                        metadata: input_meta.clone(),
+                        ..Memory::default()
+                    };
+                    let id = store1.store(&ctx, &mem).await.expect("seed pg v17 row");
+                    // Restore exact input metadata (bypassing store-time metadata overlays for non-object cases).
+                    sqlx::query("UPDATE memories SET metadata = $1 WHERE id = $2")
+                        .bind(input_meta)
+                        .bind(&id)
+                        .execute(store1.pool())
+                        .await
+                        .expect("pin raw input metadata");
+                    ids.push(id);
+                }
 
-        // Lower schema_version to 16 so the next connect executes `migrate_v17`.
-        sqlx::query("DELETE FROM schema_version")
-            .execute(store1.pool())
-            .await
-            .expect("clear schema_version");
-        sqlx::query("INSERT INTO schema_version (version) VALUES (16)")
-            .execute(store1.pool())
-            .await
-            .expect("stamp schema_version 16");
-        store1.pool().close().await;
-        drop(store1);
+                // Lower schema_version to 16 so the next connect executes `migrate_v17`.
+                sqlx::query("DELETE FROM schema_version")
+                    .execute(store1.pool())
+                    .await
+                    .expect("clear schema_version");
+                sqlx::query("INSERT INTO schema_version (version) VALUES (16)")
+                    .execute(store1.pool())
+                    .await
+                    .expect("stamp schema_version 16");
+                store1.pool().close().await;
+                drop(store1);
 
-        // 2. Reconnect: triggers migrate_locked() -> migrate_v17() (pass 1).
-        let store2 = PostgresStore::connect_with_dim(&url, EMBEDDING_DIM)
-            .await
-            .expect("reconnect to run migrate_v17 pass 1");
-        let mut pass1_metas = Vec::with_capacity(cases.len());
-        for id in &ids {
-            let meta: Value = sqlx::query_scalar("SELECT metadata FROM memories WHERE id = $1")
-                .bind(id)
-                .fetch_one(store2.pool())
-                .await
-                .expect("read pg pass 1 metadata");
-            pass1_metas.push(meta);
-        }
+                // 2. Reconnect: triggers migrate_locked() -> migrate_v17() (pass 1).
+                let store2 = PostgresStore::connect_with_dim(&url, EMBEDDING_DIM)
+                    .await
+                    .expect("reconnect to run migrate_v17 pass 1");
+                let mut pass1_metas = Vec::with_capacity(cases.len());
+                for id in &ids {
+                    let meta: Value =
+                        sqlx::query_scalar("SELECT metadata FROM memories WHERE id = $1")
+                            .bind(id)
+                            .fetch_one(store2.pool())
+                            .await
+                            .expect("read pg pass 1 metadata");
+                    pass1_metas.push(meta);
+                }
 
-        // 3. Lower to 16 again and reconnect: prove idempotent re-run (pass 2).
-        sqlx::query("DELETE FROM schema_version")
-            .execute(store2.pool())
-            .await
-            .expect("clear schema_version for pass 2");
-        sqlx::query("INSERT INTO schema_version (version) VALUES (16)")
-            .execute(store2.pool())
-            .await
-            .expect("stamp schema_version 16 for pass 2");
-        store2.pool().close().await;
-        drop(store2);
+                // 3. Lower to 16 again and reconnect: prove idempotent re-run (pass 2).
+                sqlx::query("DELETE FROM schema_version")
+                    .execute(store2.pool())
+                    .await
+                    .expect("clear schema_version for pass 2");
+                sqlx::query("INSERT INTO schema_version (version) VALUES (16)")
+                    .execute(store2.pool())
+                    .await
+                    .expect("stamp schema_version 16 for pass 2");
+                store2.pool().close().await;
+                drop(store2);
 
-        let store3 = PostgresStore::connect_with_dim(&url, EMBEDDING_DIM)
-            .await
-            .expect("reconnect to run migrate_v17 pass 2");
-        let mut pass2_metas = Vec::with_capacity(cases.len());
-        for id in &ids {
-            let pass2: Value = sqlx::query_scalar("SELECT metadata FROM memories WHERE id = $1")
-                .bind(id)
-                .fetch_one(store3.pool())
-                .await
-                .expect("read pg pass 2 metadata");
-            pass2_metas.push(pass2);
-        }
+                let store3 = PostgresStore::connect_with_dim(&url, EMBEDDING_DIM)
+                    .await
+                    .expect("reconnect to run migrate_v17 pass 2");
+                let mut pass2_metas = Vec::with_capacity(cases.len());
+                for id in &ids {
+                    let pass2: Value =
+                        sqlx::query_scalar("SELECT metadata FROM memories WHERE id = $1")
+                            .bind(id)
+                            .fetch_one(store3.pool())
+                            .await
+                            .expect("read pg pass 2 metadata");
+                    pass2_metas.push(pass2);
+                }
 
-        // Close pool and drop scratch DB BEFORE assertions so even a red-phase failure drops cleanly.
-        store3.pool().close().await;
-        drop(store3);
-        drop(db);
+                // Close pool and drop scratch DB BEFORE assertions so even a red-phase failure drops cleanly.
+                store3.pool().close().await;
+                drop(store3);
+                drop(db);
 
-        for ((name, _, expected), (pass1, pass2)) in
-            cases.iter().zip(pass1_metas.iter().zip(&pass2_metas))
-        {
-            assert_v17_case_post_migration("postgres-pass1", name, pass1, expected);
-            assert_eq!(
-                pass2, pass1,
-                "postgres #10398 migrate_v17 re-run must be idempotent for `{name}`"
-            );
-        }
+                for ((name, _, expected), (pass1, pass2)) in
+                    cases.iter().zip(pass1_metas.iter().zip(&pass2_metas))
+                {
+                    assert_v17_case_post_migration("postgres-pass1", name, pass1, expected);
+                    assert_eq!(
+                        pass2, pass1,
+                        "postgres #10398 migrate_v17 re-run must be idempotent for `{name}`"
+                    );
+                }
+            });
     }
 }
