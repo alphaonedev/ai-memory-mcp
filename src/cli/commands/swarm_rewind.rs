@@ -46,6 +46,11 @@ pub struct SwarmRewindArgs {
     #[arg(long = "dry-run")]
     pub dry_run: bool,
 
+    /// Also trace and contaminate indirect recall-mediated consumers via
+    /// `recall_observations` (#10646 G-08).
+    #[arg(long = "include-recall-consumers")]
+    pub include_recall_consumers: bool,
+
     /// Caller agent_id override (the recorded rewind issuer; rare).
     #[arg(long = "agent-id", value_name = "AGENT_ID")]
     pub agent_id: Option<String>,
@@ -79,6 +84,7 @@ pub fn cmd_swarm_rewind(
     let mut params = json!({
         param_names::TO: args.to,
         param_names::DRY_RUN: args.dry_run,
+        param_names::INCLUDE_RECALL_CONSUMERS: args.include_recall_consumers,
     });
     if let Some(d) = args.max_depth {
         params[param_names::MAX_DEPTH] = json!(d);

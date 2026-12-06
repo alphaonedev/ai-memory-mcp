@@ -111,6 +111,9 @@ pub const ID_B: &str = "id_b";
 pub const IDS: &str = "ids";
 pub const INCLUDE_ARCHIVED: &str = "include_archived";
 pub const INCLUDE_INVALIDATED: &str = "include_invalidated";
+/// #10646 (G-08) — `memory_swarm_rewind` opt-in tracing of indirect
+/// recall-mediated consumers via `recall_observations` (default `false`).
+pub const INCLUDE_RECALL_CONSUMERS: &str = "include_recall_consumers";
 pub const INHERIT: &str = "inherit";
 pub const INLINE_SKILL: &str = "inline_skill";
 pub const INTENT: &str = "intent";

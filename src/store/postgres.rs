@@ -20730,32 +20730,8 @@ fn age_edge_is_memory_link_relation(edge: &serde_json::Value) -> bool {
 /// projection sets to the identical SAL relation value — so a
 /// pre-#2377 edge that carries no property still reports its relation
 /// rather than an empty string.
-/// #2511 — is this decoded AGE edge one of the derivation-provenance
-/// relations `MemoryLinkRelation::LINEAGE` (`P`)?
-///
-/// The Rust-side twin of the relationship-type ALTERNATION
-/// (`-[r:derived_from|reflects_on|derives_from*1..N]->`) that Apache AGE's
-/// parser does not implement. Reads the same SSOT set `lineage_cte`'s
-/// `relation IN (...)` list is built from, so the two branches can never
-/// drift on which relations count as provenance.
-///
-/// Prefers the `relation` PROPERTY and falls back to the edge LABEL — the
-/// projection writes the identical SAL relation value to both.
-fn age_edge_is_lineage_relation(edge: &serde_json::Value) -> bool {
-    let name = edge
-        .get(field_names::PROPERTIES)
-        .and_then(|p| p.get("relation"))
-        .and_then(|r| r.as_str())
-        .or_else(|| edge.get("label").and_then(|l| l.as_str()));
-    let Some(name) = name else {
-        // Fail CLOSED: an edge whose relation cannot be read is NOT
-        // provably in P, so it must not widen a provenance walk.
-        return false;
-    };
-    crate::models::MemoryLinkRelation::LINEAGE
-        .iter()
-        .any(|r| r.as_str() == name)
-}
+#[cfg(test)]
+use lineage::age_edge_is_lineage_relation;
 
 fn age_last_edge_relation(edges: &[serde_json::Value]) -> String {
     edges
@@ -31377,8 +31353,6 @@ impl MemoryStore for PostgresStore {
         freeze_routine_ids: &[String],
         dry_run: bool,
     ) -> StoreResult<crate::storage::SwarmRewindReport> {
-        // Boids item 3 (#3266) — gate taken HERE and in the submodule, the
-        // `reown` shape (B8 parity scan reads this file, B7 the write site).
         if !dry_run {
             self.gate_record_stop().await?;
         }
@@ -31389,6 +31363,31 @@ impl MemoryStore for PostgresStore {
             target_kind,
             freeze_routine_ids,
             dry_run,
+        )
+        .await
+    }
+
+    async fn swarm_rewind_with_options(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+        options: &crate::storage::SwarmRewindOptions,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !dry_run {
+            self.gate_record_stop().await?;
+        }
+        self.swarm_rewind_pg_with_options(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+            options,
         )
         .await
     }

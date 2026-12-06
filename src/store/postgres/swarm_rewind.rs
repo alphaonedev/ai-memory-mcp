@@ -379,6 +379,32 @@ impl PostgresStore {
         freeze_routine_ids: &[String],
         dry_run: bool,
     ) -> StoreResult<SwarmRewindReport> {
+        self.swarm_rewind_pg_with_options(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+            &crate::storage::SwarmRewindOptions::default(),
+        )
+        .await
+    }
+
+    /// #10646 (G-08) — Postgres `swarm_rewind` with explicit
+    /// [`crate::storage::SwarmRewindOptions`] (deep lineage up to 256 hops +
+    /// optional `include_recall_consumers`).
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(super) async fn swarm_rewind_pg_with_options(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+        options: &crate::storage::SwarmRewindOptions,
+    ) -> StoreResult<SwarmRewindReport> {
         let root: Option<(String, Option<serde_json::Value>)> =
             sqlx::query_as("SELECT lifecycle_state, metadata FROM memories WHERE id = $1")
                 .bind(root_id)
@@ -393,9 +419,22 @@ impl PostgresStore {
         let root_state = LifecycleState::from_str(&root_state_str).unwrap_or_default();
         let already_rewound = is_rewound(root_state, &object_or_empty(root_meta));
 
-        // #3946: a safety decision reads the relational source of truth;
-        // healthy AGE may still be missing edges queued for projection.
-        let mut descendants = self.lineage_cte(root_id, max_depth, false).await?;
+        // #3946 / #10646 (G-08): read relational source of truth directly via
+        // deep BFS (up to 256 hops) + optional recall-mediated consumers.
+        let walk = self
+            .lineage_descendants_deep_pg(
+                root_id,
+                max_depth,
+                options.include_recall_consumers,
+                options.recall_window_secs,
+            )
+            .await?;
+        let recall_consumers_found = walk
+            .nodes
+            .iter()
+            .filter(|n| n.provenance_kind == crate::storage::PROVENANCE_RECALL_CONSUMER)
+            .count();
+        let mut descendants = walk.nodes;
         // CONCURRENCY-04: one global row-lock order (by id) across sweeps.
         descendants.sort_by(|a, b| a.id.cmp(&b.id));
         // Meter precisely the same closure (plus its root), including the
@@ -413,6 +452,10 @@ impl PostgresStore {
             descendants_total: descendants.len(),
             routines_requested: freeze_routine_ids.len(),
             cost: SwarmRewindCost::from_rollup(&rollup),
+            truncated: walk.truncated,
+            max_depth_reached: walk.max_depth_reached,
+            include_recall_consumers: options.include_recall_consumers,
+            recall_consumers_found,
             ..SwarmRewindReport::default()
         };
         if already_rewound {
@@ -506,8 +549,14 @@ impl PostgresStore {
         }
 
         // 1a. The downstream cascade.
-        let desc_extra = [("via", via.clone())];
         for node in &descendants {
+            let desc_extra = [
+                ("via", via.clone()),
+                (
+                    crate::storage::deep_lineage_10646::PROVENANCE_KIND_KEY,
+                    serde_json::json!(node.provenance_kind),
+                ),
+            ];
             match self
                 .contaminate_row_pg(
                     &mut tx,

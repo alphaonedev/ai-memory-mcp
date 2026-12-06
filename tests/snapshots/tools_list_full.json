@@ -1415,6 +1415,10 @@
               "null"
             ]
           },
+          "include_recall_consumers": {
+            "default": false,
+            "type": "boolean"
+          },
           "max_depth": {
             "format": "uint",
             "minimum": 0.0,
