@@ -42,7 +42,9 @@ use ai_memory::federation::rewind_intent::{
 use ai_memory::federation::{FederationConfig, PeerEndpoint};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::identity::keypair as kp_mod;
-use ai_memory::models::{LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
+use ai_memory::models::{LifecycleState, Memory, MemoryKind, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::models::{MemoryLink, MemoryLinkRelation};
 use ai_memory::replication::QuorumPolicy;
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, MemoryStore};

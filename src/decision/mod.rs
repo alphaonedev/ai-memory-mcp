@@ -775,7 +775,7 @@ fn read_bounded_body<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Resul
 pub struct OllamaDecisionProvider {
     endpoint: String,
     model: String,
-    timeout: Duration,
+    request_timeout: Duration,
 }
 
 impl OllamaDecisionProvider {
@@ -785,7 +785,9 @@ impl OllamaDecisionProvider {
         Self {
             endpoint: endpoint.trim_end_matches('/').to_string(),
             model,
-            timeout: Duration::from_millis(timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)),
+            request_timeout: Duration::from_millis(
+                timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            ),
         }
     }
 }
@@ -797,7 +799,7 @@ impl DecisionProvider for OllamaDecisionProvider {
 
     fn decide(&self, task: &DecisionTask, abstain_threshold: f64) -> Result<DecisionOutcome> {
         let url = format!("{}/api/chat", self.endpoint);
-        let client = build_gated_decision_client(&url, self.timeout)?;
+        let client = build_gated_decision_client(&url, self.request_timeout)?;
         let body = serde_json::json!({
             "model": self.model,
             "stream": false,
@@ -839,7 +841,7 @@ impl DecisionProvider for OllamaDecisionProvider {
 pub struct HttpDecisionProvider {
     endpoint: String,
     model: Option<String>,
-    timeout: Duration,
+    request_timeout: Duration,
 }
 
 impl HttpDecisionProvider {
@@ -849,7 +851,9 @@ impl HttpDecisionProvider {
         Self {
             endpoint,
             model,
-            timeout: Duration::from_millis(timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)),
+            request_timeout: Duration::from_millis(
+                timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            ),
         }
     }
 }
@@ -860,7 +864,7 @@ impl DecisionProvider for HttpDecisionProvider {
     }
 
     fn decide(&self, task: &DecisionTask, abstain_threshold: f64) -> Result<DecisionOutcome> {
-        let client = build_gated_decision_client(&self.endpoint, self.timeout)?;
+        let client = build_gated_decision_client(&self.endpoint, self.request_timeout)?;
         let body = serde_json::json!({
             "model": self.model,
             "prompt": build_task_prompt(task),

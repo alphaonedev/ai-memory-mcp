@@ -332,22 +332,36 @@ impl Sandbox {
         for sub in ["home", "xdg/ai-memory", "data", "state", "cache"] {
             std::fs::create_dir_all(dir.path().join(sub)).expect("mkdir sandbox root");
         }
-        Self { dir }
+        let sandbox = Self { dir };
+        std::fs::create_dir_all(sandbox.config_dir()).expect("mkdir sandbox config dir");
+        sandbox
     }
 
     fn root(&self) -> &Path {
         self.dir.path()
     }
 
+    fn config_dir(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            self.root()
+                .join("home")
+                .join("Library")
+                .join("Application Support")
+                .join("ai-memory")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.root().join("xdg").join("ai-memory")
+        }
+    }
+
     fn hooks_path(&self) -> PathBuf {
-        self.root().join("xdg").join("ai-memory").join("hooks.toml")
+        self.config_dir().join("hooks.toml")
     }
 
     fn config_path(&self) -> PathBuf {
-        self.root()
-            .join("xdg")
-            .join("ai-memory")
-            .join("config.toml")
+        self.config_dir().join("config.toml")
     }
 
     fn db_path(&self) -> PathBuf {

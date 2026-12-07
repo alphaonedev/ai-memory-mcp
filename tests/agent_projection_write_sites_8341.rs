@@ -34,7 +34,13 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("atomisation/mod.rs", "archive_source", 1),
     ("atomisation/mod.rs", "write_atom", 1),
     ("confidence/decay.rs", "apply_decay_touch", 1),
+    ("corroboration/mod.rs", "corroborate_sqlite", 1),
     ("curator/reports.rs", "stamp_backlog_chunk", 1),
+    (
+        "federation/inbound_taint.rs",
+        "stamp_inbound_contaminated_sqlite",
+        1,
+    ),
     (
         "handlers/consolidate_federation.rs",
         "sqlite_finalize_and_disposition",
@@ -44,12 +50,28 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
     ("portability/atom_columns.rs", "apply", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
+    (
+        "storage/decontaminate.rs",
+        "decontaminate_subtree_write_sqlite",
+        1,
+    ),
     ("storage/decontaminate.rs", "observe_and_release_sqlite", 1),
+    (
+        "storage/decontaminate.rs",
+        "operator_dequarantine_with_key_sqlite",
+        1,
+    ),
+    (
+        "storage/deep_lineage_10646.rs",
+        "swarm_rewind_with_options",
+        1,
+    ),
     (
         "storage/embed_cas.rs",
         "SQL_UPDATE_EMBEDDING_IF_DOCUMENT",
         1,
     ),
+    ("storage/fold_accesses.rs", "fold_recall_accesses", 1),
     ("storage/lifecycle_write.rs", "set_lifecycle_state", 1),
     ("storage/merge_barrier_9147.rs", "dequarantine", 1),
     (
@@ -71,9 +93,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/mod.rs", "adopt_legacy_embedding_space", 1),
     ("storage/mod.rs", "consolidate_with_expected_versions", 1),
     ("storage/mod.rs", "crypto_erase_record_envelope", 1),
-    ("storage/mod.rs", "fold_recall_accesses", 1),
     ("storage/mod.rs", "forget_scrub_cid_genesis", 1),
-    ("storage/mod.rs", "operator_dequarantine", 1),
     ("storage/mod.rs", "overwrite_full_row_by_id", 1),
     ("storage/mod.rs", "reconcile_envelope_owner", 1),
     ("storage/mod.rs", "reown", 1),
@@ -83,7 +103,6 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/mod.rs", "set_row_metadata", 1),
     ("storage/mod.rs", "stamp_contaminated_descendants_as", 1),
     ("storage/mod.rs", "stamp_embedding_space_attested", 2),
-    ("storage/mod.rs", "swarm_rewind", 1),
     ("storage/mod.rs", "touch", 1),
     ("storage/mod.rs", "touch_many", 1),
     ("storage/pubkey_history.rs", "bind_agent_pubkey_no_tx_at", 1),
@@ -113,7 +132,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
 /// drops a row is visible in review.
-const PINNED_WRITE_SITE_TOTAL_8341: usize = 52;
+const PINNED_WRITE_SITE_TOTAL_8341: usize = 55;
 /// Source size ceiling for the scanner time bound (bytes).
 const SCAN_BOUND_BYTES: usize = 200_000;
 /// Wall-clock ceiling for scanning [`SCAN_BOUND_BYTES`].
