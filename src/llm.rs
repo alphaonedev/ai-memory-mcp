@@ -323,6 +323,50 @@ where
 /// the codebase.
 pub const BACKEND_OLLAMA: &str = "ollama";
 
+/// Canonicalize a free-form model or vendor/model string into its
+/// coarse model-family identifier for cross-family corroboration
+/// diversity checks (#10646 G-03b).
+///
+/// Centralised in `src/llm.rs` alongside the other canonical vendor alias
+/// tables (`#1067` / pm-v3.1 heterogeneous-NHI vendor-literal discipline).
+#[must_use]
+pub fn canonical_model_family(trimmed: &str) -> String {
+    let lower = trimmed.to_ascii_lowercase();
+    let model = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let base = model
+        .split(['-', ':', '_', '.'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(model);
+
+    if base.starts_with("claude") || lower.starts_with("anthropic/") {
+        return "claude".to_string();
+    }
+    if base.starts_with("gpt") || matches!(base, "o1" | "o3" | "o4") || lower.starts_with("openai/")
+    {
+        return "gpt".to_string();
+    }
+    if base.starts_with("gemini") {
+        return "gemini".to_string();
+    }
+    if base.starts_with("grok") || lower.starts_with("xai/") {
+        return "grok".to_string();
+    }
+    if base.starts_with("llama") || lower.starts_with("meta-llama/") {
+        return "llama".to_string();
+    }
+    if base.starts_with("mistral") || base.starts_with("mixtral") || base.starts_with("codestral") {
+        return "mistral".to_string();
+    }
+    if base.starts_with("gemma") {
+        return "gemma".to_string();
+    }
+    if base.starts_with("command") || lower.starts_with("cohere/") {
+        return "cohere".to_string();
+    }
+    base.to_string()
+}
+
 /// Generic OpenAI-compatible escape hatch (`AI_MEMORY_LLM_BACKEND` /
 /// `[llm].backend`). Requires an explicit base URL; no vendor default.
 /// Centralised for the same heterogeneous-NHI vendor-literal discipline
