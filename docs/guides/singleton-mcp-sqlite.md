@@ -523,3 +523,5 @@ Before relying on your Singleton MCP SQLite deployment for daily work, confirm e
 4. At-rest encryption choice is active and keys/passphrase files (`0400`) are backed up offline separately from database backups.
 5. Agent Ed25519 identity is generated (`ai-memory identity generate`) and `ai-memory verify-audit-trail` passes.
 6. Automated `ai-memory backup` timer is enabled and a full restore drill into a separate file succeeded with `ai-memory doctor`.
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

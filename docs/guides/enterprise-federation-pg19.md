@@ -582,3 +582,5 @@ AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory cost --lineage <root
 ```
 
 Scrape `/metrics` or `/api/v1/metrics` for all six cost gauges (`ai_memory_cost_tokens_total`, `ai_memory_cost_rows_total`, `ai_memory_cost_namespaces_total`, `ai_memory_cost_advisory_micro_usd_total`, `ai_memory_cost_estimated_usd_micros_total`, `ai_memory_cost_refreshed_at_seconds`) alongside the two `[swarm_guard]` metrics (`ai_memory_swarm_guard_trips_total`, `ai_memory_swarm_guard_state`).
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).
