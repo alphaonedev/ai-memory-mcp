@@ -363,41 +363,7 @@ pub fn normalize_model_family(raw: &str) -> Option<String> {
 }
 
 fn normalize_model_family_token(trimmed: &str) -> String {
-    let lower = trimmed.to_ascii_lowercase();
-    // Strip optional vendor namespace prefix (e.g. `anthropic/claude-opus-4` -> `claude-opus-4`).
-    let model = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    let base = model
-        .split(['-', ':', '_', '.'])
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(model);
-
-    if base.starts_with("claude") || lower.starts_with("anthropic/") {
-        return "claude".to_string();
-    }
-    if base.starts_with("gpt") || matches!(base, "o1" | "o3" | "o4") || lower.starts_with("openai/")
-    {
-        return "gpt".to_string();
-    }
-    if base.starts_with("gemini") {
-        return "gemini".to_string();
-    }
-    if base.starts_with("grok") || lower.starts_with("xai/") {
-        return "grok".to_string();
-    }
-    if base.starts_with("llama") || lower.starts_with("meta-llama/") {
-        return "llama".to_string();
-    }
-    if base.starts_with("mistral") || base.starts_with("mixtral") || base.starts_with("codestral") {
-        return "mistral".to_string();
-    }
-    if base.starts_with("gemma") {
-        return "gemma".to_string();
-    }
-    if base.starts_with("command") || lower.starts_with("cohere/") {
-        return "cohere".to_string();
-    }
-    base.to_string()
+    crate::llm::canonical_model_family(trimmed)
 }
 
 /// Validate a [`CorroborateInput`] before acquiring any database transaction.

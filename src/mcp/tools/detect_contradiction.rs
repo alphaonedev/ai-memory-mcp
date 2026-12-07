@@ -85,8 +85,8 @@ pub(super) fn handle_detect_contradiction(
             c,
             if c { 1.0_f64 } else { 0.0_f64 },
             false,
-            "ollama".to_string(),
-            "ollama llm judgement".to_string(),
+            crate::llm::BACKEND_OLLAMA.to_string(),
+            "configured llm judgement".to_string(),
         )
     } else {
         // #3806 / #10646 (G-07): offline calibrated `[decision]` provider slot.
@@ -108,7 +108,8 @@ pub(super) fn handle_detect_contradiction(
     let mut winner_id: Option<String> = None;
     let mut loser_id: Option<String> = None;
     if conserve && contradicts && !abstained {
-        crate::storage::record_stop::gate_storage_conn(conn).map_err(|e| e.to_string())?;
+        crate::storage::record_stop::gate_storage_conn(conn)
+            .map_err(|e| crate::storage::record_stop::caller_message(&e))?;
         let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
         if let Some(c) = caller
             && !crate::visibility::caller_owns_for_mutation(

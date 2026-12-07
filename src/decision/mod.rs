@@ -93,7 +93,7 @@ impl DecisionProviderKind {
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "ollama" => Self::Ollama,
+            crate::llm::BACKEND_OLLAMA => Self::Ollama,
             "http" => Self::Http,
             _ => Self::Heuristic,
         }
@@ -104,7 +104,7 @@ impl DecisionProviderKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Heuristic => "heuristic",
-            Self::Ollama => "ollama",
+            Self::Ollama => crate::llm::BACKEND_OLLAMA,
             Self::Http => "http",
         }
     }
