@@ -413,6 +413,7 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
 <footer>
   <div>Sources: live probes of f1 and f2 (processes, listeners, <code>pg_lsclusters</code>, extensions), <code>.github/workflows/ci.yml</code> on release/v1.0.0 @ 4fff967ce, <code>docs/federation.md</code>, the campaign dashboard state, and the Jev usage ledger. Snapshot 2026-09-29.</div>
   <div>ai-memory™ · Apache-2.0 · © 2026 AlphaOne LLC. TypeSafe and Jev are the property of their owners.</div>
+  <p class="age-provenance" style="font-size:0.85em;opacity:0.8;margin-top:0.5rem;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
 </footer>
 </div>
 
@@ -802,7 +803,17 @@ render("d10",{w:1400,h:710,
 
 /* 11 · measured CI timeline (Promotion 4) */
 (function(){
- const ROWS=[{"n": "tool-count-drift", "j": 1, "k": "gh", "s": 0.0, "e": 0.13, "w": "gh=1"}, {"n": "c8-precheck (33 static gates)", "j": 33, "k": "gh", "s": 0.0, "e": 1.18, "w": "gh=33"}, {"n": "token-budget", "j": 1, "k": "gh", "s": 0.0, "e": 15.2, "w": "gh=1"}, {"n": "CodeQL", "j": 4, "k": "gh", "s": 0.0, "e": 18.73, "w": "gh=4"}, {"n": "Batman mode acceptance", "j": 3, "k": "gh", "s": 0.02, "e": 34.13, "w": "gh=3"}, {"n": "Per-module coverage thresholds", "j": 2, "k": "gh", "s": 0.02, "e": 67.7, "w": "gh=2"}, {"n": "CI (correctness matrix; incl. one re-run)", "j": 15, "k": "mix", "s": 0.17, "e": 160.32, "w": "f1=2,f2=1,gh=12"}, {"n": "Bench", "j": 1, "k": "gh", "s": 0.6, "e": 11.77, "w": "gh=1"}, {"n": "Postgres ignored tests", "j": 1, "k": "f2", "s": 11.83, "e": 45.03, "w": "f2=1"}, {"n": "Certified PG + AGE + pgvector tier", "j": 1, "k": "f2", "s": 67.37, "e": 78.22, "w": "f2=1"}], JOBS=[["Check (linux-fed, enterprise-fed)", "f2", 104.9], ["Check (ubuntu-latest, sqlite)", "gh", 76.6], ["Per-module coverage thresholds", "gh", 66.9], ["Check (macos-fed, enterprise-fed)", "f1", 52.9], ["Postgres ignored tests", "f2", 33.2], ["Check (macos-fed, sqlite)", "f1", 28.1], ["SAL-only feature gate", "gh", 26.2], ["Certified pg+AGE cells", "f2", 10.8], ["vectorlite feature gate", "gh", 4.1], ["Postgres feature gate", "gh", 4.0], ["Lint (fmt + clippy)", "gh", 4.0], ["MSRV (Rust 1.98)", "gh", 3.0], ["Cross-compile Android", "gh", 1.6], ["Cross-compile iOS", "gh", 1.4]];
+ const ROWS=[
+   {"n": "tool-count-drift", "j": 1, "k": "gh", "s": 0.0, "e": 0.13, "w": "gh=1"},
+   {"n": "c8-precheck (33 static gates)", "j": 33, "k": "gh", "s": 0.0, "e": 1.18, "w": "gh=33"},
+   {"n": "token-budget", "j": 1, "k": "gh", "s": 0.0, "e": 15.2, "w": "gh=1"},
+   {"n": "CodeQL", "j": 4, "k": "gh", "s": 0.0, "e": 18.73, "w": "gh=4"},
+   {"n": "Batman mode acceptance", "j": 3, "k": "gh", "s": 0.02, "e": 34.13, "w": "gh=3"},
+   {"n": "Per-module coverage thresholds", "j": 2, "k": "gh", "s": 0.02, "e": 67.7, "w": "gh=2"},
+   {"n": "CI (correctness matrix; incl. one re-run)", "j": 15, "k": "mix", "s": 0.17, "e": 160.32, "w": "f1=2,f2=1,gh=12"},
+   {"n": "Bench", "j": 1, "k": "gh", "s": 0.6, "e": 11.77, "w": "gh=1"},
+   {"n": "Postgres ignored tests", "j": 1, "k": "f2", "s": 11.83, "e": 45.03, "w": "f2=1"},
+   {"n": "Certified PG + AGE + pgvector tier", "j": 1, "k": "f2", "s": 67.37, "e": 78.22, "w": "f2=1"}], JOBS=[["Check (linux-fed, enterprise-fed)", "f2", 104.9], ["Check (ubuntu-latest, sqlite)", "gh", 76.6], ["Per-module coverage thresholds", "gh", 66.9], ["Check (macos-fed, enterprise-fed)", "f1", 52.9], ["Postgres ignored tests", "f2", 33.2], ["Check (macos-fed, sqlite)", "f1", 28.1], ["SAL-only feature gate", "gh", 26.2], ["Certified pg+AGE cells", "f2", 10.8], ["vectorlite feature gate", "gh", 4.1], ["Postgres feature gate", "gh", 4.0], ["Lint (fmt + clippy)", "gh", 4.0], ["MSRV (Rust 1.98)", "gh", 3.0], ["Cross-compile Android", "gh", 1.6], ["Cross-compile iOS", "gh", 1.4]];
  const svg=document.getElementById("d11"); const W=1200, L=330, R=1130, top=58, rh=34;
  const H=top+ROWS.length*rh+60+JOBS.length*24+40;
  svg.setAttribute("viewBox","0 0 "+W+" "+H); svg.style.minWidth="900px";

@@ -152,3 +152,5 @@ authoritative for its topic; this page is just the map.
    - The last 50 lines of the daemon log (`journalctl -u ai-memory`)
 4. For security vulnerabilities: **security@alphaone.dev**. Do not
    open public issues for those.
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

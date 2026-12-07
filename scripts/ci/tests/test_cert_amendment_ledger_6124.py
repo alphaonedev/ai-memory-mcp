@@ -1621,18 +1621,27 @@ class OptionBRegion(LedgerCase):
         doc_path.write_text(
             base_doc
             + f"\n### Amendment {today}\n\n"
+            + "- id: AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE\n"
             + "- id: AI_MEMORY_FED_PEER_FINGERPRINTS\n"
             + "- id: AI_MEMORY_FED_PEER_OUTBOUND_SCOPE\n"
+            + "- id: AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD\n"
+            + "- id: AI_MEMORY_FED_PEER_REPUTATION_WINDOW_SECS\n"
+            + "- id: AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED\n"
             + "- id: AI_MEMORY_FED_QUORUM_PEERS\n"
             + "- id: AI_MEMORY_FED_REQUIRE_\n"
             + "- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT\n"
             + "- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG\n"
+            + "- id: AI_MEMORY_FED_SKIP_PRIVATE_PUSH\n"
             + "- path: src/federation/capped_body.rs\n"
+            + "- path: src/federation/inbound_taint.rs\n"
             + "- path: src/federation/outbound_scope.rs\n"
             + "- path: src/federation/outbound_scope_serve.rs\n"
             + "- path: src/federation/outbound_scope_serve_tests.rs\n"
+            + "- path: src/federation/peer_reputation.rs\n"
             + "- path: src/federation/push_dlq_cap.rs\n"
+            + "- path: src/federation/push_lanes.rs\n"
             + "- path: src/federation/quorum.rs\n"
+            + "- path: src/federation/rewind_intent.rs\n"
             + "- path: src/federation/sync_daemon_push.rs\n",
             encoding="utf-8",
         )
