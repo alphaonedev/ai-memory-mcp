@@ -156,7 +156,7 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// verdict; its test-only entries (`daemon_runtime.rs` serve test,
 /// `test_support.rs`, `url_display.rs` test) are skipped by the scanner as
 /// `cfg(test)` code, so listing them would be a stale entry.
-const ALLOWLIST: [Allowed; 10] = [
+const ALLOWLIST: [Allowed; 11] = [
     Allowed {
         file: "src/llm/egress_policy.rs",
         func: "inference_client_builder",
@@ -246,6 +246,15 @@ const ALLOWLIST: [Allowed; 10] = [
         credential: "optional mTLS identity; the sync loop adds x-api-key + memory rows per request",
         redirect: Redirect::DefaultFollow,
         proxy: Proxy::HonoursEnv,
+    },
+    Allowed {
+        file: concat!("src", "/decision/mod.rs"),
+        func: "build_gated_decision_client",
+        count: 1,
+        reason: "policy-routed: calibrated [decision] provider client; enforces #1963 admit_inference_target, DNS-pinned resolve_to_addrs, Policy::none(), and no_proxy on restricted postures (#10646 G-07)",
+        credential: "prompts and claim content (no bearer token)",
+        redirect: Redirect::Refused,
+        proxy: Proxy::Disabled,
     },
 ];
 

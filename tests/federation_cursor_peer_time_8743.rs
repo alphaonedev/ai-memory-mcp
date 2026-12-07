@@ -862,6 +862,9 @@ impl PeerScopeGuard {
                 ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
                 PEER_SCOPE_JSON,
             );
+            // #10651 (G-04): explicitly disable inbound write-sig enforcement so
+            // synthetic unsigned peer rows exercise the cursor/skew invariants.
+            std::env::set_var("AI_MEMORY_FED_REQUIRE_WRITE_SIG", "0");
         }
         Self
     }
@@ -872,6 +875,7 @@ impl Drop for PeerScopeGuard {
         // SAFETY: dropped while `ENV_LOCK` is still held by `run_loop`.
         unsafe {
             std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
+            std::env::remove_var("AI_MEMORY_FED_REQUIRE_WRITE_SIG");
         }
     }
 }

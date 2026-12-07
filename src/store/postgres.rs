@@ -31252,6 +31252,9 @@ impl MemoryStore for PostgresStore {
     }
 
     async fn inbound_taint_op(&self, op: InboundTaintOp<'_>) -> StoreResult<Option<String>> {
+        if !matches!(op, InboundTaintOp::FindContaminatedAncestor { .. }) {
+            self.gate_record_stop().await?;
+        }
         self.inbound_taint_op_pg(op).await
     }
 
