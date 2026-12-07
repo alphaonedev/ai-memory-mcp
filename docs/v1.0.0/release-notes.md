@@ -41,6 +41,16 @@ distinct from the `release.yml` binary/crate channels.
 The act of releasing is a deliberate, named action — not a side effect
 of green tests.
 
+> **§7 Enterprise-Federation Live Re-Certification (`#10667`):**
+> **`STATUS=LIVE as of 2026-12-07`**, bound to post-Boid commit
+> `645b67a631ebe325654c6c90613477cfeedd5e1b`
+> ([`docs/compliance/evidence/cert-645b67a63/`](../compliance/evidence/cert-645b67a63/),
+> `MANIFEST.sha256` `12/12` verified): `25/25` posture `PASS` (exits
+> `2/2/1/0`), `196/196` acceptance + `65/65` `sal-postgres` `PASS`,
+> `15/15` removal proofs `PROVEN`, and live PostgreSQL `19.0` bootstrap
+> `PASS`. PG quarantine handlers also share canonical sanitized
+> `503 RECORD_STOPPED` parity with SQLite (`#10675`).
+
 > **Status: SHIP-RECOMMENDED — tag cut operator-gated.** The v1.0.0
 > Program (ROADMAP §27, [#1939](https://github.com/alphaonedev/ai-memory-mcp/issues/1939))
 > ran as gated work: Gate 0 (Sprint 0, [#1938](https://github.com/alphaonedev/ai-memory-mcp/issues/1938))

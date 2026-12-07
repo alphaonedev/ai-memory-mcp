@@ -11,6 +11,8 @@ For responsible disclosure: **security@alpha-one.mobi**. Please encrypt
 against the maintainer key listed in `SECURITY.md.sig` (if present)
 or via the fingerprint on our releases page.
 
+> **§7 Enterprise-Federation Live Re-Certification (`#10667`) & Boid Poisoning Hardening (`#10646`):** **`STATUS=LIVE as of 2026-12-07`** bound to `645b67a631ebe325654c6c90613477cfeedd5e1b` ([`docs/compliance/evidence/cert-645b67a63/`](compliance/evidence/cert-645b67a63/), `MANIFEST.sha256` `12/12` verified: `25/25` posture `PASS` exits `2/2/1/0`, `196/196` + `65/65` PG `PASS`, `15/15` removal proofs `PROVEN`, live PG `19.0` bootstrap `PASS`). All 17/17 `#10646` Boid Poisoning defenses (`[swarm_guard]`, `SignedRewindIntent` / `SignedFleetRecordStop`, `[corroboration]` + non-operator write caps, `[decision]` slot, `InboundTaintOp`, peer-reputation quarantine, `import --quarantine-unverified`, 256-hop rewind + subtree decontamination, `kg_invalidate --cascade`, per-DISTINCT-reader weighting, live cost surfaces, and `#10675` PG `503 RECORD_STOPPED` quarantine parity) ship in v1.0.0 GA.
+
 ## Threat model
 
 ai-memory is designed to be safe under the following attacker

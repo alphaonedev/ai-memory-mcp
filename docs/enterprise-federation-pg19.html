@@ -235,6 +235,7 @@ footer a{color:var(--ink-mid)}
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill hi">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
+      <span class="pill good">&sect;7 STATUS=LIVE (2026-12-07 &middot; 645b67a631eb)</span>
       <span class="pill good">25/25 Enterprise-Federation Doctor Checks</span>
       <span class="pill">31 asi-hard Pinned Knobs</span>
       <span class="pill">84 / 97 PG HTTP Paths (13 fail closed 501)</span>
@@ -433,6 +434,10 @@ set +a
 ai-memory config check --file /etc/ai-memory/config.toml
 ai-memory serve --check
 ai-memory doctor --posture enterprise-federation --json</code></pre>
+    <div class="callout">
+      <strong>&sect;7 Enterprise-Federation Live Re-Certification (<code>#10667</code>):</strong> <code>STATUS=LIVE as of 2026-12-07</code>, bound to commit <code>645b67a631ebe325654c6c90613477cfeedd5e1b</code> (<code>docs/compliance/evidence/cert-645b67a63/</code>, <code>MANIFEST.sha256</code> 12/12): <strong>25/25</strong> posture PASS (4 legs exits <code>2/2/1/0</code>), <strong>196/196</strong> acceptance + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, and live PostgreSQL 19.0 bootstrap gate PASS.<br>
+      <strong>Full 17/17 Boid Poisoning PG Parity (<code>#10646</code> + <code>#10675</code>):</strong> Native PostgreSQL support covers <code>[swarm_guard]</code>, <code>[corroboration]</code>, <code>[decision]</code>, <code>POST /api/v1/memories/detect-contradiction</code>, <code>POST /api/v1/memories/{id}/corroborate</code>, <code>GET</code>/<code>POST /api/v1/admin/record-stop</code> (exact SQLite/PG <code>503 RECORD_STOPPED</code> quarantine parity via <code>#10675</code>), <code>POST /api/v1/admin/quarantine/{id}/release-subtree</code>, <code>GET /api/v1/cost</code>, <code>ai-memory cost --store-url</code>, and <code>ai-memory swarm-rewind --store-url</code> (<strong>106</strong> MCP tools total across the v1.0.0 GA surface).
+    </div>
     <p>When all 25 checks report <code>PASS</code> (exit code <code>0</code>), start the systemd unit. For certificate &amp; key rotation without dropping quorum, continue to <a href="crypto-key-lifecycle.html">Zero-Touch Crypto Key Lifecycle &rarr;</a>, and for write-time operator-signed rules, see <a href="batman-mode.html">Batman Mode Security Guide &rarr;</a>.</p>
   </div>
 </section>

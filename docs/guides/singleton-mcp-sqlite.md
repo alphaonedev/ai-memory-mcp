@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 
 This guide takes you from zero to a hardened, production-ready **Singleton MCP SQLite** deployment of `ai-memory` at **v1.0.0 GA** (schema `v109`, `56` SQLite tables): one operator, one host, local SQLite storage, MCP stdio client integration, at-rest encryption, signed writes with audit-head witnessing, automated `VACUUM INTO` backups with crash-safe verified restore, and `ai-memory doctor` diagnostics.
 
-- Need every `config.toml` key, type, default, and env override? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
+- Need every `config.toml` key, type, default, and env override across all 31 sections (194 accepted leaf keys)? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
 - Need the complete catalog of all 106 MCP tools, 111 HTTP routes, and 99/101 CLI subcommands? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
 - Scaling to a multi-node fleet with PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and mTLS federation? See the [Enterprise Federation Deployment Guide](enterprise-federation-pg19.md).
 
@@ -476,10 +476,10 @@ rm -f "$HOME/.local/share/ai-memory/restore-drill.db"
 
 Even on a single workstation running multiple local coding agents against one SQLite store, v1.0.0 GA includes deterministic anti-poisoning, cost visibility, and incident-containment controls:
 
-- **Offline contradiction detection (`[decision]`):** Defaults to `provider = "heuristic"` (`abstain_threshold = 0.65`, `timeout_ms = 5000`) — no external LLM required — with opt-in `conserve: true` on `memory_detect_contradiction` to persist `contradicts` links and soft-loser penalties.
+- **Offline contradiction detection (`[decision]`):** Defaults to `provider = "heuristic"` (`abstain_threshold = 0.65`, `timeout_ms = 5000`) — no external LLM required — with opt-in `conserve: true` on `memory_detect_contradiction` / HTTP `POST /api/v1/memories/detect-contradiction` to persist `contradicts` links and soft-loser penalties.
 - **Swarm circuit breakers (`[swarm_guard]`) & multi-writer corroboration (`[corroboration]`):** Opt-in on `singleton` (enabled by default on enterprise shapes). Enable `[swarm_guard]` to cap runaway write velocity, token burn, recall fanout, and contradiction storms (`429 SWARM_GUARD_TRIPPED` / optional `auto_record_stop`); enable `[corroboration]` (`cap_non_operator_writes = true`, `require_corroboration = 2`) to clamp non-operator writes and require independent corroboration (`memory_corroborate`).
 - **Per-DISTINCT-reader recall weighting & honest confidence:** Default-source rows and uncorroborated bare `Claim` rows cap effective recall weight at neutral `0.5` (never `Confirmed`), and `fold_recall_accesses` counts only new distinct attributed readers (1 agent recalling a row 50x adds at most `+1`; anonymous reads add `0`).
-- **Safe imports, cascade invalidation, rewind & decontamination:** Quarantine unverified imported rows (`ai-memory import --quarantine-unverified`), cascade KG invalidation (`ai-memory kg-invalidate --cascade`, plus `AI_MEMORY_AUTO_CONTAMINATE_LINKS`), unwind cascades up to `256` hops (`ai-memory swarm-rewind --auto-freeze-routines`), atomically decontaminate verified subtrees with an operator signing key (`ai-memory quarantine release <id> --subtree --operator-key <path>`), and engage emergency write-or-read freezes (`ai-memory stop` / `ai-memory stop --freeze-reads`).
+- **Safe imports, cascade invalidation, rewind & decontamination:** Quarantine unverified imported rows (`ai-memory import --quarantine-unverified`), cascade KG invalidation (`ai-memory kg-invalidate --cascade`, plus `AI_MEMORY_AUTO_CONTAMINATE_LINKS`), unwind cascades up to `256` hops (`ai-memory swarm-rewind --auto-freeze-routines`), atomically decontaminate verified subtrees with an operator signing key (`ai-memory quarantine release <id> --subtree --operator-key <path>`), and engage emergency write-or-read freezes (`ai-memory stop` / `ai-memory stop --freeze-reads` / HTTP `POST /api/v1/admin/record-stop`, returning canonical sanitized `503 RECORD_STOPPED` when stopped).
 
 Query live token and advisory/attributed micro-USD cost by namespace or lineage (rate tunable via `AI_MEMORY_COST_MICRO_USD_PER_1K_TOKENS`, default `10000` = `$0.01` per 1,000 tokens; MCP `memory_cost` remains live under record-stop):
 

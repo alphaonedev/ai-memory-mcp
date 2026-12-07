@@ -72,6 +72,7 @@ With MCP configured, your AI client gains 106 memory tools at `--profile full` (
 - **memory_archive_restore** -- Restore an archived memory back to active status
 - **memory_archive_purge** -- Permanently delete all archived memories
 - **memory_archive_stats** -- View archive statistics (count, size, oldest/newest)
+- **Multi-agent safety & cost visibility (`#10646`):** **memory_corroborate** (multi-writer / distinct-model corroboration gate, `POST /api/v1/memories/{id}/corroborate`), **memory_cost** (read-only per-namespace / per-lineage token & spend rollups, `GET /api/v1/cost`, `ai-memory cost --store-url`), and **memory_swarm_rewind** (up to 256-hop atomic cascade containment). See [`docs/CONFIGURATION.md`](CONFIGURATION.html) for `[swarm_guard]`, `[corroboration]`, and `[decision]` settings.
 
 Your AI assistant uses these tools automatically during conversations. You can also ask directly: "Remember that we use PostgreSQL 15" or "What do you remember about our auth system?"
 
