@@ -112,7 +112,7 @@ fn resolve_authenticated_corroborator(
     }
 
     Err(refused_unauthenticated(
-        "corroboration refuses unauthenticated X-Agent-Id claims; configure api_key, per-agent keys, or mTLS",
+        "corroboration refuses unauthenticated caller-identity claims; configure api_key, per-agent keys, or mTLS",
     ))
 }
 

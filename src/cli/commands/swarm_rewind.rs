@@ -332,7 +332,7 @@ pub fn cmd_swarm_rewind(
 
     let envelope =
         crate::mcp::handle_swarm_rewind_with_auto_freeze(&conn, &params, args.auto_freeze_routines)
-            .map_err(rewind_err)?;
+            .map_err(|e| rewind_err(e.0))?;
 
     render_output(args, &envelope, out)
 }

@@ -47,7 +47,14 @@ fn permissive_attestation_for_tests() {
 }
 
 fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
+    sqlite_router_with_keys(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty())
+}
+
+fn sqlite_router_with_keys(
+    enrolled: ai_memory::handlers::identity_binding::EnrolledAgentKeys,
+) -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
     permissive_attestation_for_tests();
+    let enrolled = std::sync::Arc::new(enrolled);
     let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
@@ -93,17 +100,13 @@ fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
         )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
-        enrolled_agent_keys: std::sync::Arc::new(
-            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
-        ),
+        enrolled_agent_keys: enrolled.clone(),
         http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
-        enrolled_agent_keys: std::sync::Arc::new(
-            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
-        ),
+        enrolled_agent_keys: enrolled,
         identity_mode: ai_memory::config::HttpIdentityMode::default(),
         ..Default::default()
     };
@@ -407,7 +410,14 @@ async fn recall_get_verbose_provenance_header() {
 /// make progress); completion is itself the no-deadlock proof.
 #[tokio::test(flavor = "current_thread")]
 async fn recall_post_sqlite_populates_observations_ledger_1710() {
-    let (r, db_tmp) = sqlite_router();
+    let token = "cov3-bound-key-1710";
+    let enrolled = ai_memory::handlers::identity_binding::EnrolledAgentKeys::from_map(
+        std::collections::HashMap::from([(
+            ai_memory::handlers::identity_binding::api_key_sha256_hex(token),
+            "ai:cov3-tester".to_string(),
+        )]),
+    );
+    let (r, db_tmp) = sqlite_router_with_keys(enrolled);
 
     // (1) Store a memory the recall will return. The `post_json` helper
     // sends `x-agent-id: ai:cov3-tester` so the caller principal resolves.
@@ -434,14 +444,30 @@ async fn recall_post_sqlite_populates_observations_ledger_1710() {
         "store failed: {store_status} {store_body}"
     );
 
-    // (2) Recall it over the sqlite HTTP branch. If the ledger write
-    // re-acquired the lock this call would never return.
-    let (status, body) = post_json(
-        &r,
-        "/api/v1/recall",
-        json!({"context": "observations", "namespace": "ns-1710", "limit": 10}),
-    )
-    .await;
+    // (2) Recall it over the sqlite HTTP branch with the bound agent key
+    // (#10646 G-06: recall_observations stamps authenticated principals, not
+    // unauthenticated bare X-Agent-Id claims).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/recall")
+        .header("content-type", "application/json")
+        .header("x-agent-id", "ai:cov3-tester")
+        .header(ai_memory::HEADER_API_KEY, token)
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "context": "observations",
+                "namespace": "ns-1710",
+                "limit": 10
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp = r.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     assert_eq!(status, StatusCode::OK, "recall failed: {body}");
     assert!(
         body["count"].as_i64().unwrap_or(0) >= 1,

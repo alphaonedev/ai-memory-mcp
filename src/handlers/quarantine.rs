@@ -367,14 +367,6 @@ pub async fn release_quarantined_subtree(
             .await
         {
             Ok(report) => Json(report).into_response(),
-            Err(e @ crate::store::StoreError::Stopped { .. }) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "code": crate::errors::error_codes::RECORD_STOPPED,
-                    "error": e.to_string(),
-                })),
-            )
-                .into_response(),
             Err(e) => super::store_err_to_response(e),
         };
     }

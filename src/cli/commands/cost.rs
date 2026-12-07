@@ -379,10 +379,7 @@ mod tests {
             msg.contains("unrecognised --store-url"),
             "unexpected error: {msg}"
         );
-        assert!(
-            !msg.contains(canary),
-            "credential leaked into CLI error: {msg}"
-        );
+        assert!(!msg.contains(canary), "credential leaked into CLI error");
     }
 
     #[cfg(not(feature = "sal-postgres"))]
@@ -408,7 +405,7 @@ mod tests {
         );
         assert!(
             !msg.contains(canary),
-            "postgres credential leaked into error: {msg}"
+            "postgres credential leaked into error"
         );
     }
 }
