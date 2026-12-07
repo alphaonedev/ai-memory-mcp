@@ -33,17 +33,26 @@ fn handle_gc_2308_folds_pending_extension_before_dry_run_and_real_gc() {
         )
         .unwrap();
     }
-    crate::observations::record_recall(
-        &conn,
-        "fbl04-mcp-r1",
-        &[crate::observations::Candidate {
-            memory_id: "fbl04-recalled",
-            retriever: "fts5",
-            rank: 1,
-            score: 0.5,
-        }],
-    )
-    .unwrap();
+    // #10646 G-06 — cross-agent floor-extension requires >= 2 distinct
+    // attributed readers to extend past the single-agent `created_at + 1h` cap.
+    for (rid, reader) in [
+        ("fbl04-mcp-r1", "fbl04-reader-1"),
+        ("fbl04-mcp-r2", "fbl04-reader-2"),
+    ] {
+        crate::observations::record_recall_with_identity(
+            &conn,
+            rid,
+            &[crate::observations::Candidate {
+                memory_id: "fbl04-recalled",
+                retriever: "fts5",
+                rank: 1,
+                score: 0.5,
+            }],
+            Some(reader),
+            Some("fbl04"),
+        )
+        .unwrap();
+    }
 
     // Dry-run counts POST-fold reality: only the un-recalled
     // control row is reapable (pre-#2308 this counted 2).

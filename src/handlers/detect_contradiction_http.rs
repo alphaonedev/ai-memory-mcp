@@ -241,10 +241,14 @@ async fn detect_contradiction_pg(
         }
     };
 
+    #[cfg_attr(not(feature = "sal-postgres"), allow(unused_mut))]
     let mut conserved = false;
+    #[cfg_attr(not(feature = "sal-postgres"), allow(unused_mut))]
     let mut winner_id: Option<String> = None;
+    #[cfg_attr(not(feature = "sal-postgres"), allow(unused_mut))]
     let mut loser_id: Option<String> = None;
     if body.conserve && outcome.is_contradiction() {
+        #[cfg_attr(not(feature = "sal-postgres"), allow(unused_variables))]
         let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
         if !ctx.bypass_visibility
             && !crate::visibility::caller_owns_for_mutation(
