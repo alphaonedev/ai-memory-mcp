@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "release_sha": "6bac2500e1d1b0999e6146fd4e29b79869374236",
+  "signer_principal": "ai-nhi:alphaonedev",
+  "signed_at": "2026-12-07T19:58:03Z",
+  "standards": {
+    "std1_no_data_destruction": {
+      "status": "PASS",
+      "tests": [
+        "tests/backup_never_migrates_4207.rs",
+        "tests/boid_w3d_import_quarantine_lifecycle_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/47850005509"
+    },
+    "std2_self_protection": {
+      "status": "PASS",
+      "tests": [
+        "tests/cross_build_db_compat_8677.rs",
+        "tests/postgres_schema_downgrade_guard_2445.rs",
+        "tests/boid_w3a_swarm_circuit_breakers_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/47850005655"
+    },
+    "std3_signed_writes": {
+      "status": "PASS",
+      "tests": [
+        "tests/version_vector_parity_9949.rs",
+        "tests/boid_w2a_fleet_rewind_stop_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/47850005512"
+    },
+    "std4_proven_restore": {
+      "status": "PASS",
+      "tests": [
+        "tests/restore_fidelity_9944.rs",
+        "tests/restore_fidelity_9944_pg.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/47850005588"
+    },
+    "std5_hardened_mode": {
+      "status": "PASS",
+      "tests": [
+        "tests/doctor_posture_exit_code_3003.rs",
+        "tests/posture_pg_data_tier_9921.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/47850005596",
+      "doctor_output": "enterprise-federation: overall PASS (0 FAIL); 43/43 required checks GREEN; Per-Module Coverage Thresholds 179/179 PASS (global 92.49% >= 90.00%, run 47850005498); Batman Mode (run 47850005570), CodeQL (run 47850005450), token-budget (run 47850005644) GREEN"
+    }
+  }
+}
