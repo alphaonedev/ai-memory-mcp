@@ -367,6 +367,10 @@ pub async fn release_quarantined_subtree(
             .await
         {
             Ok(report) => Json(report).into_response(),
+            Err(crate::store::StoreError::Stopped { issued_by, scope }) => {
+                let err = crate::storage::StorageError::RecordStopped { issued_by, scope };
+                super::errors::record_stopped_response(&err)
+            }
             Err(e) => super::store_err_to_response(e),
         };
     }
