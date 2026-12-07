@@ -397,7 +397,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">106 MCP Tools (--profile full)</span>
     <h2>Every tool a host AI can call.</h2>
-    <p class="lede">Auto-discovered by Claude Code, Cursor, Codex, Continue, Gemini CLI, Windsurf, and any MCP-compliant client. Tool names follow <code>memory_&lt;verb&gt;</code> convention. <strong>106 advertised entries at <code>--profile full</code></strong> (105 callable memory tools + the always-on <code>memory_capabilities</code> bootstrap; 7 at <code>--profile core</code>). The cards below are a representative sample; v0.8.0 added the Pillar-1 coordination families (<code>memory_action_*</code> state machine, <code>memory_signal_*</code> signed messaging, <code>memory_checkpoint_*</code> attested gates, <code>memory_lease_*</code> lease/heartbeat, <code>memory_routine_*</code> scheduled coordination) and Pillar-2 typed-cognition links.</p>
+    <p class="lede">Auto-discovered by Claude Code, Cursor, Codex, Continue, Gemini CLI, Windsurf, and any MCP-compliant client. Tool names follow <code>memory_&lt;verb&gt;</code> convention. <strong>106 advertised entries at <code>--profile full</code></strong> (105 callable memory tools + the always-on <code>memory_capabilities</code> bootstrap; 7 at <code>--profile core</code>). v1.0.0 GA adds <code>memory_corroborate</code> and <code>memory_cost</code> (all 17/17 Boid Poisoning controls, <code>#10646</code>) on top of the Pillar-1 coordination families (<code>memory_action_*</code>, <code>memory_signal_*</code>, <code>memory_checkpoint_*</code>, <code>memory_lease_*</code>, <code>memory_routine_*</code>) and Pillar-2 typed-cognition links, with <strong>&sect;7 Enterprise-Federation Certification <code>STATUS=LIVE</code> as of <code>2026-12-07</code></strong> (<code>645b67a631eb</code>).</p>
 
     <div class="legend">
       <div class="legend-item"><span class="dot" style="background:var(--read)"></span> READ — recall, search, list</div>
@@ -734,6 +734,14 @@ footer a{color:var(--text-muted)}
           <tr><td><span class="method GET">GET</span></td><td>/api/v1/pending</td><td>List pending governance actions.</td></tr>
           <tr><td><span class="method POST">POST</span></td><td>/api/v1/pending/{id}/approve</td><td>Approve pending action.</td></tr>
           <tr><td><span class="method POST">POST</span></td><td>/api/v1/pending/{id}/reject</td><td>Reject pending action.</td></tr>
+
+          <tr><td colspan="3" style="background:var(--bg-raised);font-size:.75rem;letter-spacing:.1em;color:var(--text-muted);text-transform:uppercase;text-align:center;padding:.5rem">— Boid Poisoning &amp; Swarm Safety (#10646 · SQLite + PG 19.0 parity) —</td></tr>
+          <tr><td><span class="method POST">POST</span></td><td>/api/v1/memories/{id}/corroborate</td><td>Independent multi-writer corroboration promotion (<code>Asserted &rarr; Corroborated &rarr; Established</code>).</td></tr>
+          <tr><td><span class="method POST">POST</span></td><td>/api/v1/memories/detect-contradiction</td><td>Run calibrated <code>[decision]</code> contradiction check + PG contradiction conservation.</td></tr>
+          <tr><td><span class="method GET">GET</span></td><td>/api/v1/cost</td><td>Live token-burn &amp; advisory cost snapshot (paired with <code>ai-memory cost</code> &amp; 6 Prometheus gauges).</td></tr>
+          <tr><td><span class="method POST">POST</span></td><td>/api/v1/admin/record-stop</td><td>Engage/release signed fleet write &amp; read freeze (<code>GET</code> inspects state; callers get <code>503 RECORD_STOPPED</code>).</td></tr>
+          <tr><td><span class="method POST">POST</span></td><td>/api/v1/admin/quarantine/{id}/release-subtree</td><td>Atomic false-positive subtree decontamination with <code>OperatorDecontaminateKey</code>.</td></tr>
+          <tr><td><span class="method POST">POST</span></td><td>/api/v1/memory_swarm_rewind</td><td>256-hop lineage contamination rewind (<code>10,000</code>-node cap, opt-in <code>include_recall_consumers</code>, routine auto-freeze).</td></tr>
         </tbody>
       </table>
     </div>

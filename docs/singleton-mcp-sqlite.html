@@ -278,7 +278,7 @@ cargo build --release --features sqlcipher</code></pre>
   <div class="container">
     <span class="eyebrow">Step 2 &middot; Configuration</span>
     <h2>Write <code>~/.config/ai-memory/config.toml</code></h2>
-    <p class="lede"><code>ai-memory mcp</code>, CLI verbs, and <code>ai-memory doctor</code> all load the same v2 config file. Every unknown key or inline API secret fails closed with exit code <code>78</code> (<code>EX_CONFIG</code>). See the <a href="configuration.html">Complete config.toml Reference</a> for all 28 sections.</p>
+    <p class="lede"><code>ai-memory mcp</code>, CLI verbs, and <code>ai-memory doctor</code> all load the same v2 config file. Every unknown key or inline API secret fails closed with exit code <code>78</code> (<code>EX_CONFIG</code>). See the <a href="configuration.html">Complete config.toml Reference</a> for all 31 sections (194 accepted leaf keys).</p>
 
 <pre><code>mkdir -p ~/.config/ai-memory ~/.local/share/ai-memory
 chmod 700 ~/.config/ai-memory ~/.local/share/ai-memory</code></pre>
@@ -471,6 +471,9 @@ ai-memory doctor --hooks
 
 # Verify append-only signed_events chain integrity
 ai-memory verify-chain</code></pre>
+    <div class="callout">
+      <strong>v1.0.0 GA Boid Poisoning &amp; Safety Controls (<code>#10646</code>, SQLite + PostgreSQL parity):</strong> Local singleton deployments inherit all 17/17 Boid hardening controls — <code>[swarm_guard]</code> LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>), <code>memory_corroborate</code> &amp; <code>[corroboration]</code> multi-writer gate, <code>memory_cost</code> + <code>ai-memory cost</code> / <code>GET /api/v1/cost</code> live token-burn visibility, <code>ai-memory import --quarantine-unverified</code>, <code>kg_invalidate --cascade</code>, <code>POST /api/v1/memories/detect-contradiction</code>, and emergency write/read freeze via <code>POST /api/v1/admin/record-stop</code> (returning canonical <code>503 RECORD_STOPPED</code> on both SQLite and PostgreSQL).
+    </div>
     <p>Ready to scale from a single workstation to a multi-node PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 fleet? Continue to the <a href="enterprise-federation-pg19.html">Enterprise Federation Full-Security Guide &rarr;</a>, or lock down write-time governance with the <a href="batman-mode.html">Batman Mode Security Guide &rarr;</a>.</p>
   </div>
 </section>
