@@ -167,6 +167,7 @@ impl MemoryStore for RefusingStore {
                 stopped: true,
                 issued_by: "operator-3521".to_string(),
                 scope: "record_plane".to_string(),
+                freeze_reads: false,
             }),
             StopProbe::Unreadable => Err(StoreError::Backend(
                 ai_memory::store::BoxBackendError::new("record_stop registry unreadable"),

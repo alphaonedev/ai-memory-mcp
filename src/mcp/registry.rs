@@ -1902,6 +1902,9 @@ mod d1_6_987_tests {
         // #3323 (2026-12-06, G-12) — memory_cost: read-only per-namespace /
         // per-lineage token & optional LLM spend cost rollups.
         "memory_cost",
+        // #10646 (2026-12-06, G-03b) — memory_corroborate: independent
+        // multi-writer / cross-family corroboration gate.
+        "memory_corroborate",
     ];
 
     /// Per-tool `inputSchema.properties` REMOVALS allowed against the

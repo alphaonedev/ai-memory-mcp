@@ -712,7 +712,7 @@ impl Profile {
     /// `Profile::power().expected_tool_count()` — the SSOT, derived from
     /// `Family::Core.tool_names()` + `Family::Power.tool_names()` and
     /// pinned by `profile_power_loads_core_plus_power`. At v1.0.0 that
-    /// is **58** (core 7 + the 51-entry `Family::Power` slice); the
+    /// is **59** (core 7 + the 52-entry `Family::Power` slice); the
     /// figure is stated with its release anchor because the slice keeps
     /// growing (v0.7 K7 added the two subscription-reliability tools,
     /// v0.8.0 #1709 added the action / lease / signal / checkpoint /

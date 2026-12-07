@@ -219,7 +219,7 @@ mod tests {
             [],
         )
         .unwrap();
-        crate::observations::record_recall(
+        crate::observations::record_recall_with_identity(
             &conn,
             "r-af-1",
             &[crate::observations::Candidate {
@@ -228,6 +228,8 @@ mod tests {
                 rank: 1,
                 score: 0.9,
             }],
+            Some("af-reader-1"),
+            Some("test"),
         )
         .unwrap();
         let adapter = ConnAdapter(conn);

@@ -151,7 +151,7 @@ enum Class {
 
 /// One classification row per registered tool: `(tool, class, side tables
 /// the tool may change without a signature carrier, reason)`.
-const TOOL_CLASS: [(&str, Class, &[&str], &str); 104] = [
+const TOOL_CLASS: [(&str, Class, &[&str], &str); 106] = [
     ("memory_store", Class::Sealed, &[], "inserts memories rows"),
     (
         "memory_recall",
@@ -284,6 +284,18 @@ const TOOL_CLASS: [(&str, Class, &[&str], &str); 104] = [
         Class::ReadOnly,
         &[],
         "dry-run rewind",
+    ),
+    (
+        "memory_cost",
+        Class::ReadOnly,
+        &[],
+        "read-only token/cost rollup",
+    ),
+    (
+        "memory_corroborate",
+        Class::Sealed,
+        &[],
+        "corroboration metadata update + signed memory.corroborated event",
     ),
     (
         "memory_consolidate",
@@ -815,10 +827,9 @@ const STEPS: &[Step] = &[
         || json!({"id": "$A"}),
         "auto-tagging requires smart or autonomous tier",
     ),
-    refused(
+    step(
         "memory_detect_contradiction",
         || json!({"id_a": "$A", "id_b": "$B"}),
-        "contradiction detection requires smart or autonomous tier",
     ),
     refused(
         "memory_check_duplicate",
@@ -1077,6 +1088,12 @@ const STEPS: &[Step] = &[
     step(
         "memory_swarm_rewind",
         || json!({"to": "$A", "dry_run": true}),
+    ),
+    step("memory_cost", || json!({"namespace": SEAL_NS_10012})),
+    refused(
+        "memory_corroborate",
+        || json!({"id": "$A"}),
+        "self_corroboration_rejected: a writer cannot corroborate its own memory",
     ),
     step("memory_delete", || json!({"id": "$B"})),
     step(
