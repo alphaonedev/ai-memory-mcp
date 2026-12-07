@@ -109,6 +109,18 @@ impl ProbeStore {
 
 #[async_trait::async_trait]
 impl MemoryStore for ProbeStore {
+    async fn record_stop_status(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+    ) -> ai_memory::store::StoreResult<ai_memory::storage::record_stop::RecordStopStatus> {
+        Ok(ai_memory::storage::record_stop::RecordStopStatus {
+            stopped: false,
+            issued_by: String::new(),
+            scope: String::new(),
+            freeze_reads: false,
+        })
+    }
+
     async fn read_atom_columns(
         &self,
         _ctx: &ai_memory::store::CallerContext,

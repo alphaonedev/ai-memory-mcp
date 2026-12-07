@@ -1159,6 +1159,7 @@ mod tests {
         ("consolidate", false),
         ("gc", false),
         ("stats", false),
+        ("cost", false),
         ("namespaces", false),
         ("namespace", false),
         ("config", false),

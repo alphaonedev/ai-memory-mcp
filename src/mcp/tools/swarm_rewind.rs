@@ -197,8 +197,20 @@ pub(crate) fn checkpoint_root_memory_id(cp: &crate::models::Checkpoint) -> Optio
 /// * unresolvable `--to` target.
 /// * substrate errors from [`crate::storage::swarm_rewind`] (root not found,
 ///   root already contained, record plane stopped, ...).
+/// Typed error returned by [`handle_swarm_rewind_with_auto_freeze`].
+#[derive(Debug)]
+pub struct SwarmRewindError(pub String);
+
+impl std::fmt::Display for SwarmRewindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SwarmRewindError {}
+
 pub fn handle_swarm_rewind(conn: &rusqlite::Connection, params: &Value) -> Result<Value, String> {
-    handle_swarm_rewind_with_auto_freeze(conn, params, false)
+    handle_swarm_rewind_with_auto_freeze(conn, params, false).map_err(|e| e.0)
 }
 
 /// Epic #10646 (`G-17`) — [`handle_swarm_rewind`] with an explicit
@@ -212,12 +224,12 @@ pub fn handle_swarm_rewind_with_auto_freeze(
     conn: &rusqlite::Connection,
     params: &Value,
     auto_freeze_routines: bool,
-) -> Result<Value, String> {
+) -> Result<Value, SwarmRewindError> {
     let to = params[param_names::TO]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or("to is required")?;
+        .ok_or_else(|| SwarmRewindError("to is required".to_string()))?;
 
     // Depth: default to LINEAGE_MAX_DEPTH for backward compat, clamp to
     // LINEAGE_MAX_SUPPORTED_DEPTH (256) so deep cascades can be rewound (#10646 G-08).
@@ -245,7 +257,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
 
     // Resolve the cascade root up front so the governance gate can key on its
     // namespace (symmetric with `handle_kg_invalidate`).
-    let (root_id, target_kind) = resolve_rewind_target(conn, to)?;
+    let (root_id, target_kind) = resolve_rewind_target(conn, to).map_err(SwarmRewindError)?;
 
     // K9 permission gate — evaluate by the ROOT memory's namespace, bound to
     // the enforced-read caller (no caller-chosen subject on a cascade-hiding
@@ -253,14 +265,19 @@ pub fn handle_swarm_rewind_with_auto_freeze(
     {
         use crate::permissions::{Op, PermissionContext, Permissions};
         let link_ns = db::namespace_by_id(conn, &root_id)
-            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("namespace_by_id", e))?
+            .map_err(|e| {
+                SwarmRewindError(crate::mcp::error_text::mcp_foreign_err(
+                    "namespace_by_id",
+                    e,
+                ))
+            })?
             .unwrap_or_else(|| crate::DEFAULT_NAMESPACE.to_string());
         let agent_id = crate::identity::resolve_governance_subject(
             params[param_names::AGENT_ID].as_str(),
             None,
             "rewind a cascade",
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| SwarmRewindError(e.to_string()))?;
         let ctx = PermissionContext {
             op: Op::MemoryLink,
             namespace: link_ns,
@@ -274,11 +291,11 @@ pub fn handle_swarm_rewind_with_auto_freeze(
         match Permissions::evaluate(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
-                return Err(crate::governance::deny_message(
+                return Err(SwarmRewindError(crate::governance::deny_message(
                     crate::governance::action_labels::SWARM_REWIND,
                     crate::governance::DenyGate::PermissionRule,
                     &reason,
-                ));
+                )));
             }
             crate::permissions::Decision::Ask(prompt) => {
                 return Ok(json!({
@@ -298,7 +315,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
     // visibility-filtered `get`, so the idempotent re-run is not blocked here.
     if let Some(caller) = crate::identity::resolve_read_visibility_caller()
         && let Some(root) = db::get(conn, &root_id)
-            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?
+            .map_err(|e| SwarmRewindError(crate::mcp::error_text::mcp_foreign_err("get", e)))?
         && !crate::visibility::caller_owns_for_mutation(
             &root,
             &caller,
@@ -308,7 +325,9 @@ pub fn handle_swarm_rewind_with_auto_freeze(
             ),
         )
     {
-        return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
+        return Err(SwarmRewindError(
+            crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into(),
+        ));
     }
 
     // Actor recorded on the signed event: the ENFORCED read-visibility caller
@@ -319,7 +338,8 @@ pub fn handle_swarm_rewind_with_auto_freeze(
 
     // Belt-and-braces: validate the resolved root id is a well-formed id
     // (defence in depth against a malformed checkpoint reference).
-    validate::RequestValidator::validate_id(&root_id).map_err(|e| e.to_string())?;
+    validate::RequestValidator::validate_id(&root_id)
+        .map_err(|e| SwarmRewindError(e.to_string()))?;
 
     let options = db::SwarmRewindOptions {
         include_recall_consumers,
@@ -336,7 +356,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
         dry_run,
         &options,
     )
-    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("swarm_rewind", e))?;
+    .map_err(|e| SwarmRewindError(crate::mcp::error_text::mcp_foreign_err("swarm_rewind", e)))?;
 
     Ok(render_report(&report))
 }
