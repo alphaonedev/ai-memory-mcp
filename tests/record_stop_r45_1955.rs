@@ -1227,7 +1227,8 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
 #[test]
 fn b10_fold_recall_accesses_gates_source_pin() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let storage = std::fs::read_to_string(root.join("src/storage/mod.rs")).expect("storage/mod.rs");
+    let storage = std::fs::read_to_string(root.join("src/storage/fold_accesses.rs"))
+        .expect("storage/fold_accesses.rs");
     let idx = storage
         .find("pub fn fold_recall_accesses(")
         .expect("missing sqlite fold_recall_accesses");

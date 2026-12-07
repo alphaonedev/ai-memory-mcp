@@ -615,7 +615,11 @@ async fn pg_admin_import_bundle_parent_arriving_quarantined_counts_as_absent_104
     let (_db, dst) = scratch_store(&admin).await;
     enable_admin_header_trust();
     let mut bundle = body();
-    bundle["memories"][0]["lifecycle_state"] = json!("quarantined");
+    // #10646 (G-16): untrusted wire `lifecycle_state = "quarantined"` is stripped
+    // on HTTP import; setting `quarantine_unverified = true` lands the unverified
+    // parent as quarantined inside the same transaction so `apply_atom_columns`
+    // sees the quarantined parent and restores the child with `atom_of = NULL`.
+    bundle["quarantine_unverified"] = json!(true);
     let (status, resp) = import(&dst, &bundle).await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     assert_eq!(
