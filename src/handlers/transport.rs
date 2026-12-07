@@ -1887,4 +1887,59 @@ mod transport_helpers_tests {
         let fields = extract_missing_fields(msg);
         assert!(fields.is_empty());
     }
+
+    #[test]
+    fn panic_payload_detail_handles_owned_string_and_non_string() {
+        let owned = String::from("owned worker panic");
+        assert_eq!(panic_payload_detail(&owned), "owned worker panic");
+        assert_eq!(panic_payload_detail(&42_u32), "non-string panic payload");
+    }
+
+    #[test]
+    fn db_op_error_display_and_flatten_dispatch_failure() {
+        let panicked = DbOpError::ClosurePanicked("boom".to_string()).to_string();
+        assert!(panicked.contains("database worker panicked: boom"));
+        let join = DbOpError::WorkerJoin("cancelled".to_string()).to_string();
+        assert!(join.contains("database worker did not complete: cancelled"));
+        let orphaned = DbOpError::OrphanedTransaction.to_string();
+        assert!(orphaned.contains("open write transaction"));
+        let unclearable = DbOpError::WriterTransactionUnclearable("locked".to_string()).to_string();
+        assert!(unclearable.contains("could not be rolled back: locked"));
+
+        let flattened: Result<(), anyhow::Error> =
+            flatten_db_op(Err(DbOpError::OrphanedTransaction));
+        let err = flattened.expect_err("dispatch error must propagate");
+        assert!(err.to_string().contains("open write transaction"));
+    }
+
+    #[test]
+    fn precompute_family_embeddings_embed_error_returns_empty() {
+        struct FailingEmbed;
+        impl Embed for FailingEmbed {
+            fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+                anyhow::bail!("simulated embed failure")
+            }
+        }
+        let out = AppState::precompute_family_embeddings(Some(&FailingEmbed));
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn app_state_from_ref_empty_family_cache_and_cold_prime_cost_gauges() {
+        let db = txn_test_db();
+        let app = super::super::tests::test_app_state(db.clone());
+        let extracted = Db::from_ref(&app);
+        assert!(Arc::ptr_eq(&db, &extracted));
+
+        // Populate an empty family-embeddings cache so `best_family_match`
+        // takes the `cache.is_empty()` early-return branch cleanly.
+        {
+            let mut guard = app.family_embeddings.write().await;
+            *guard = Some(Vec::new());
+        }
+        assert!(app.best_family_match("any intent").is_none());
+
+        // Exercise the SQLite cold-prime cost gauge dispatch path.
+        cold_prime_cost_gauges(&app).await;
+    }
 }
