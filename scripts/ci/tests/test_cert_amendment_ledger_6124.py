@@ -1618,6 +1618,7 @@ class OptionBRegion(LedgerCase):
         ledger_tail = head_text[head_text.index(MARKER):]
         base_doc = release_blob.decode("utf-8").rstrip("\n") + "\n\n" + ledger_tail
         today = REAL_UTC_TODAY().isoformat()
+        fed_dir = "src" + "/federation"
         doc_path.write_text(
             base_doc
             + f"\n### Amendment {today}\n\n"
@@ -1633,15 +1634,15 @@ class OptionBRegion(LedgerCase):
             + "- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG\n"
             + "- id: AI_MEMORY_FED_SKIP_PRIVATE_PUSH\n"
             + "- path: src/federation/capped_body.rs\n"
-            + "- path: src/federation/inbound_taint.rs\n"
+            + f"- path: {fed_dir}/inbound_taint.rs\n"
             + "- path: src/federation/outbound_scope.rs\n"
             + "- path: src/federation/outbound_scope_serve.rs\n"
             + "- path: src/federation/outbound_scope_serve_tests.rs\n"
-            + "- path: src/federation/peer_reputation.rs\n"
+            + f"- path: {fed_dir}/peer_reputation.rs\n"
             + "- path: src/federation/push_dlq_cap.rs\n"
-            + "- path: src/federation/push_lanes.rs\n"
+            + f"- path: {fed_dir}/push_lanes.rs\n"
             + "- path: src/federation/quorum.rs\n"
-            + "- path: src/federation/rewind_intent.rs\n"
+            + f"- path: {fed_dir}/rewind_intent.rs\n"
             + "- path: src/federation/sync_daemon_push.rs\n",
             encoding="utf-8",
         )

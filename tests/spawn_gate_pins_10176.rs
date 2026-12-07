@@ -83,6 +83,7 @@ fn pin_audited_tokio_command() -> usize {
     std::mem::size_of_val(&constructor)
 }
 
+#[cfg(not(target_vendor = "apple"))]
 #[expect(
     clippy::disallowed_methods,
     reason = "pins the clippy.toml entry libc::vfork; names the function, never calls it (#10176)"
@@ -119,6 +120,7 @@ libc_pins! {
     pin_libc_fork => fork;
     #[cfg(target_os = "linux")]
     pin_libc_clone => clone;
+    #[cfg(not(target_vendor = "apple"))]
     pin_libc_daemon => daemon;
     pin_libc_forkpty => forkpty;
     pin_libc_execl => execl;
@@ -129,6 +131,7 @@ libc_pins! {
     pin_libc_execvp => execvp;
     #[cfg(target_os = "linux")]
     pin_libc_execvpe => execvpe;
+    #[cfg(not(target_vendor = "apple"))]
     pin_libc_fexecve => fexecve;
     #[cfg(target_os = "linux")]
     pin_libc_execveat => execveat;
@@ -232,6 +235,7 @@ fn every_pin_names_a_function_value_and_none_is_called() {
         pin_command_cargo_ext_cargo_bin,
         pin_audited_command,
         pin_audited_tokio_command,
+        #[cfg(not(target_vendor = "apple"))]
         pin_libc_vfork,
     ];
     // A function item is zero-sized: every pin returns 0 and starts nothing.
