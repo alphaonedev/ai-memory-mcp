@@ -739,7 +739,9 @@ mod http_and_pg_tests {
     use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring, ResolvedTtl};
     use ai_memory::handlers::identity_binding::EnrolledAgentKeys;
     use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
-    use ai_memory::store::{CallerContext, MemoryStore};
+    #[cfg(feature = "sal-postgres")]
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStore;
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;

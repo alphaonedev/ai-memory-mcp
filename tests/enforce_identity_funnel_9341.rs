@@ -1032,6 +1032,21 @@ async fn b3_anonymous_shared_key_reads_no_private_row_writes_nothing_named_9341(
             Some(probe_body_for(fresh_id)),
         )
         .await;
+        // #10646 (G-02): probing `POST /api/v1/admin/record-stop` as admin
+        // `ALICE` engages record-stop (default `engage = true`), which would
+        // refuse the next census seed with 503; lift it immediately after
+        // observing the probe response so subsequent routes still run.
+        if row.method == "post" && row.path == ai_memory::handlers::routes::ADMIN_RECORD_STOP {
+            let _ = send_simple(
+                &fx.router,
+                "post",
+                &concrete_path(ai_memory::handlers::routes::ADMIN_RECORD_STOP),
+                ALICE_KEY,
+                &[ALICE],
+                Some(serde_json::json!({"action": "lift"})),
+            )
+            .await;
+        }
         if !out.body.to_string().contains(fresh_id) {
             blind.push(format!(
                 "{} {} {}",
