@@ -6,10 +6,12 @@ SPDX-License-Identifier: Apache-2.0
 
 > **Open Source · Apache License 2.0 · v1.0.0 GA** — Licensed under [Apache-2.0](../../LICENSE) ([NOTICE](../../NOTICE) · [SECURITY.md](../../SECURITY.md)). Security controls and posture assessments are self-assessed engineering baselines that operate only when properly provisioned, monitored, and maintained by the operator. See [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html).
 
-This is the complete, source-verified operator runbook for standing up a certified **Enterprise Federation** `ai-memory` v1.0.0 GA deployment (schema `v109`, `51` PostgreSQL tables + Apache AGE `1.7.0` + pgvector `0.8.7`, **`79` of `92` unique HTTP paths / `93` of `106` route registrations PG-supported**) and achieving **25/25 `PASS`** on `ai-memory doctor --posture enterprise-federation`.
+This is the complete, source-verified operator runbook for standing up a certified **Enterprise Federation** `ai-memory` v1.0.0 GA deployment (schema `v109`, `51` PostgreSQL tables + Apache AGE `1.7.0` + pgvector `0.8.7`, **`106` full-profile MCP tools**, **`84` of `97` unique HTTP paths / `97` of `111` route registrations PG-supported**, including `POST /api/v1/memories/detect-contradiction`, `POST /api/v1/memories/{id}/corroborate`, `GET /api/v1/cost`, `GET`/`POST /api/v1/admin/record-stop`, and `POST /api/v1/admin/quarantine/{id}/release-subtree` with canonical sanitized `503 RECORD_STOPPED` PG quarantine parity per `#10675`) and achieving **25/25 `PASS`** on `ai-memory doctor --posture enterprise-federation`.
+
+> **§7 Enterprise-Federation Live Re-Certification (`#10667`):** **`STATUS=LIVE as of 2026-12-07`**, bound to post-Boid commit `645b67a631ebe325654c6c90613477cfeedd5e1b` ([`docs/compliance/evidence/cert-645b67a63/`](../compliance/evidence/cert-645b67a63/), `MANIFEST.sha256` `12/12` verified): `25/25` posture `PASS` (4 release-build legs exiting `2/2/1/0`), `196/196` acceptance battery + `65/65` `sal-postgres` coverage `PASS`, `15/15` removal proofs `PROVEN`, and live PostgreSQL `19.0` bootstrap gate `PASS`.
 
 - Need every `config.toml` key, type, default, and env override? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
-- Need the complete per-route PostgreSQL parity matrix (all `79` PG-supported paths and `13` fail-closed HTTP `501` paths)? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
+- Need the complete per-route PostgreSQL parity matrix (all `84` PG-supported paths and `13` fail-closed HTTP `501` paths)? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
 - Setting up a single-workstation SQLite MCP deployment instead? See the [Singleton MCP SQLite Guide](singleton-mcp-sqlite.md).
 - For the formal certification specification and turnkey local reproducer kit, see [Enterprise Federation Certification](../compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md) and [`deploy/enterprise-federation-repro/README.md`](../../deploy/enterprise-federation-repro/README.md).
 
@@ -27,6 +29,7 @@ This is the complete, source-verified operator runbook for standing up a certifi
 8. [Running `ai-memory serve` (Quorum) and `ai-memory sync-daemon`](#8-running-ai-memory-serve-quorum-and-ai-memory-sync-daemon)
 9. [Achieving 25/25 `ai-memory doctor --posture enterprise-federation` PASS](#9-achieving-2525-ai-memory-doctor---posture-enterprise-federation-pass)
 10. [Reference: All 31 `asi-hard` Pinned Knobs](#10-reference-all-31-asi-hard-pinned-knobs)
+11. [Fleet Anti-Poisoning, Cross-Node Incident Containment & Cost Telemetry](#11-fleet-anti-poisoning-cross-node-incident-containment--cost-telemetry)
 
 ---
 
@@ -37,13 +40,14 @@ An Enterprise Federation node enforces defense-in-depth across every hop and tru
 | Layer | Certified v1.0.0 GA Component / Control |
 |---|---|
 | **Data tier** | **PostgreSQL 19.0** (`51` tables) + **Apache AGE 1.7.0** (built from upstream PG19 branch commit `c6b043d` + fix `06ce678d`, `apache/age#2581`) + **pgvector 0.8.7** |
-| **HTTP API parity** | **`79` of `92` unique paths (`93` of `106` route registrations) PG-supported via SAL**; exact `13` un-migrated paths (`14` method handlers: `POST /api/v1/share`, `memory_check_agent_action`, `memory_rule_list`, `memory_subscription_dlq_list`, `memory_subscription_replay`, and all `8` `/api/v1/skill/*` paths) fail closed with HTTP `501` |
+| **HTTP API parity** | **`84` of `97` unique paths (`97` of `111` route registrations) PG-supported via SAL**; exact `13` un-migrated paths (`14` method handlers: `POST /api/v1/share`, `memory_check_agent_action`, `memory_rule_list`, `memory_subscription_dlq_list`, `memory_subscription_replay`, and all `8` `/api/v1/skill/*` paths) fail closed with HTTP `501` |
 | **Store transport** | TLS 1.3 `hostssl`-only, `sslmode=verify-full` + `sslrootcert`, **ECDSA P-256** (or RSA-SHA256) certs for `SCRAM-SHA-256-PLUS` `tls-server-end-point` channel binding, plus client-cert mTLS |
 | **Store at-rest** | Encrypted PostgreSQL storage volume/tablespace (LUKS/dm-crypt, cloud KMS volume encryption, or TDE) attested via `AI_MEMORY_PG_AT_REST_ATTESTED=1` (compensating control #15), plus optional app-level ChaCha20-Poly1305 `[encryption].at_rest = true` |
 | **Daemon HTTP / Federation transport** | rustls HTTPS (`--tls-cert`/`--tls-key`; plaintext HTTP refused), client mTLS fingerprint allowlist (`--mtls-allowlist`), `AI_MEMORY_FED_CERT_PEER_BINDING=enforce`, outbound peer server-cert SHA-256 pinning (`AI_MEMORY_FED_PEER_FINGERPRINTS`) |
 | **Federation application auth** | Zero-touch CA-signed Ed25519 peer credentials scoped to `AI_MEMORY_FED_TRUST_DOMAIN`, per-message Ed25519 signatures, anti-replay nonces, per-object write/signal/transition/checkpoint signatures, policy freshness |
 | **Namespace confinement** | Closed inbound `AI_MEMORY_FED_PEER_ATTESTATION` map + closed outbound `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` map (bare `"**"` forbidden on both) |
 | **Governance & audit** | `AI_MEMORY_SECURITY_PROFILE=asi-hard` (31 pinned knobs), `[permissions].mode = "enforce"`, append-only signed audit spine, separate witness & three-key role separation, boot-refusal gate (`AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`) |
+| **Swarm defense & telemetry** | `[swarm_guard]` 4 LLM-free circuit-breaker sensors, signed `SignedRewindIntent` / `SignedFleetRecordStop` (`--freeze-reads --fleet`), `[corroboration]` multi-writer distinct-model gate, `[decision]` + PG `conserve_contradiction_pg`, pull-sync quarantine + inbound ancestor taint guard + peer-reputation quarantine, per-DISTINCT-reader trust weighting, `256`-hop lineage + atomic subtree decontamination, live cost API/CLI + `8` Prometheus gauges |
 
 ---
 
@@ -63,7 +67,7 @@ cargo build --release --locked --features sal,sal-postgres,sqlcipher
 install -m 0755 target/release/ai-memory /usr/local/bin/ai-memory
 ```
 
-Confirm compiled features and CLI subcommand surface (`100` CLI subcommands under `--features sal`, adding `migrate` and `schema-init` over the `98` default subcommands):
+Confirm compiled features and CLI subcommand surface (`101` CLI subcommands under `--features sal`, adding `migrate` and `schema-init` over the `99` default subcommands):
 
 ```bash
 ai-memory --version
@@ -344,6 +348,29 @@ hash_chain                  = true
 append_only                 = true
 retention_days              = 730
 attestation_cadence_minutes = 0
+
+[swarm_guard]
+enabled                       = true
+window_secs                   = 60
+max_writes_per_window         = 500
+max_recalls_per_memory_window = 200
+max_distinct_readers_burst    = 100
+max_contradictions_per_window = 20
+max_tokens_per_window         = 500000
+cooldown_secs                 = 300
+auto_record_stop              = false
+
+[corroboration]
+require_corroboration       = 2
+cap_non_operator_writes     = true
+same_model_family_discount  = 0.5
+non_operator_max_confidence = 0.75
+non_operator_max_priority   = 7
+
+[decision]
+provider          = "heuristic"
+abstain_threshold = 0.65
+timeout_ms        = 5000
 ```
 
 Validate before starting:
@@ -510,3 +537,52 @@ Setting `AI_MEMORY_SECURITY_PROFILE=asi-hard` automatically pins all **31** knob
 | 29 | `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` | *(unset / non-truthy)* |
 | 30 | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset / non-truthy)* |
 | 31 | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` |
+
+---
+
+## 11. Fleet Anti-Poisoning, Cross-Node Incident Containment & Cost Telemetry
+
+Enterprise Federation nodes ship full PostgreSQL `19.0` parity for every swarm anti-poisoning, incident-containment, and cost-observability control (measured across 500–1,000 synthetic agents on live TLS PG `19.0` + AGE `1.7.0` + pgvector `0.8.7` in [swarm-bench-500-v1.0.0.md](../bench/swarm-bench-500-v1.0.0.md)):
+
+### 11.1 Automated Circuit Breakers (`[swarm_guard]`) & Federation Taint Hardening
+
+- **Four LLM-free sliding-window sensors (`[swarm_guard]`):** Enabled by default under `enterprise_defaults()`. Trips fail write ingress closed with HTTP `429 SWARM_GUARD_TRIPPED`, emit signed `swarm.circuit_breaker.tripped` events, optionally engage local `record-stop` (`auto_record_stop = true`), and export Prometheus metrics `ai_memory_swarm_guard_trips_total` and `ai_memory_swarm_guard_state`.
+- **Pull-sync quarantine & inbound ancestor taint parity:** Inbound catch-up pulls (`/api/v1/sync/since`) enforce the exact same unattributed quarantine gate as `/api/v1/sync/push`. Pre-apply ancestor checks and post-link propagation (`src/federation/inbound_taint.rs`) prevent re-infection across either arrival order without overwriting local `Quarantined`/`Tombstoned` state.
+- **Peer-reputation quarantine & WP-FED hardening:** Peers exceeding `AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD` (default `10`) violations within `AI_MEMORY_FED_PEER_REPUTATION_WINDOW_SECS` (default `3600`) have subsequent inbound rows quarantined (`metadata.quarantine_reason = "peer_reputation_degraded"`). Optional hardening toggles `AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE=1` and `AI_MEMORY_FED_SKIP_PRIVATE_PUSH=1` further lock down de-quarantine and private-row egress; `/sync/push` refuses non-object `pending_actions` payloads, validates lifecycle transitions (`can_federation_transition_to`), and binds quarantine release with constant-time content-hash verification.
+- **Corroboration, honest confidence & PG contradiction conservation:** `POST /api/v1/memories/{id}/corroborate` advances `Asserted -> Corroborated -> Established` (`>= 2` distinct model families or operator endorsement); `cap_non_operator_writes` clamps non-operator writes (`confidence <= 0.75`, `priority <= 7`, `long -> mid`); `fold_recall_accesses` applies per-DISTINCT-reader trust weighting and single-agent TTL floor caps; and `POST /api/v1/memories/detect-contradiction` (`conserve: true`) persists `contradicts` links and soft-loser metadata via `conserve_contradiction_pg` so PG `recall_hybrid` immediately applies its `0.5x` soft-loser penalty.
+
+### 11.2 Fleet Record-Stop, PG Cascade Rewind & Signed Subtree Decontamination
+
+Engage a fleet-wide Ed25519-signed `SignedFleetRecordStop` with optional caller read-freeze (HTTP `503 RECORD_STOPPED` on caller reads while `GET`/`POST /api/v1/admin/record-stop` and decontamination admin routes stay accessible):
+
+```bash
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory stop \
+  --freeze-reads \
+  --fleet \
+  --reason "incident-containment"
+```
+
+Run an atomic PostgreSQL cascade rewind (up to `256` hops / `10,000` nodes with explicit `truncated` reporting and automatic discovery of affected routines), inspect live lineage cost, and atomically decontaminate verified subtrees with an explicit operator signing key (`OperatorDecontaminateKey`) via CLI or `POST /api/v1/admin/quarantine/{id}/release-subtree`:
+
+```bash
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory swarm-rewind <root-memory-id> \
+  --auto-freeze-routines \
+  --reason "poisoned-lineage"
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory quarantine release <root-memory-id> \
+  --subtree \
+  --operator-key /etc/ai-memory-keys/operator.key \
+  --reason "verified-clean"
+```
+
+### 11.3 Live Cost Observability & Prometheus Metrics
+
+Query live PostgreSQL token and advisory/attributed micro-USD cost via CLI or `GET /api/v1/cost` (override advisory rate with `AI_MEMORY_COST_MICRO_USD_PER_1K_TOKENS`, default `10000` = `$0.01/1K`):
+
+```bash
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory cost --all-namespaces --json
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory cost --lineage <root-memory-id> --max-depth 5 --json
+```
+
+Scrape `/metrics` or `/api/v1/metrics` for all six cost gauges (`ai_memory_cost_tokens_total`, `ai_memory_cost_rows_total`, `ai_memory_cost_namespaces_total`, `ai_memory_cost_advisory_micro_usd_total`, `ai_memory_cost_estimated_usd_micros_total`, `ai_memory_cost_refreshed_at_seconds`) alongside the two `[swarm_guard]` metrics (`ai_memory_swarm_guard_trips_total`, `ai_memory_swarm_guard_state`).
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

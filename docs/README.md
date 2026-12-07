@@ -37,10 +37,11 @@ authoritative for its topic; this page is just the map.
 ## Start here
 
 - **[The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html)** — v1.0.0 GA release standards ([checklist.agenticmem.co](https://checklist.agenticmem.co/)), 4 North Star pillars ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)), [`moonshot-synthesis.md`](strategy/moonshot-synthesis.html), and why enterprises & autonomous AI NHIs / AGI / ASI choose `ai-memory` (especially Enterprise Federation Full-Security PG `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, Apache License 2.0).
-- **[What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)** — flagship v1.0.0 GA walk-through (Open Source · Apache License 2.0; schema `v109`, `104` MCP tools, `106` HTTP routes / `92` paths, `98`/`100` CLI subcommands, `31` `asi-hard` knobs, `25` enterprise-federation checks).
-- **[Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html)** — all 28 sections, 50 fields, defaults, env overrides, and `ai-memory config` commands.
+- **[What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)** — flagship v1.0.0 GA walk-through (Open Source · Apache License 2.0; schema `v109`, `106` MCP tools, `111` HTTP routes / `97` paths, `99`/`101` CLI subcommands, `31` `asi-hard` knobs, `25` enterprise-federation checks, and all 16/16 `#10646` Boid Poisoning defenses).
+- **[Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html)** — all 31 sections, 194 accepted config leaf keys (including `[swarm_guard]`, `[corroboration]`, `[decision]`), defaults, env overrides, and `ai-memory config` commands.
 - **[Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html)** — zero-to-production local-first MCP setup, SQLCipher/at-rest sealing, backups, and `doctor`.
-- **[Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html)** — full-security PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, 3-leg TLS, mTLS/pins, and 25/25 `doctor --posture enterprise-federation`.
+- **[Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html)** — full-security PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, 3-leg TLS, mTLS/pins, `25/25` `doctor --posture enterprise-federation`, and `#10667` §7 certification **`STATUS=LIVE as of 2026-12-07`** (`645b67a631eb`, [`docs/compliance/evidence/cert-645b67a63/`](compliance/evidence/cert-645b67a63/)).
+- **[Post-Epic `SWARM-BENCH` 500 & 1,000-Agent Proof](bench/swarm-bench-500-v1.0.0.md)** — `18/18` measured cells PASS across SQLite, 2-node HTTP federation, and live TLS PostgreSQL `19.0` at `645b67a631eb` (`0` post-rewind contaminated recall hits).
 - **[Crypto Key Lifecycle](https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html)** & **[Batman Mode](https://alphaonedev.github.io/ai-memory-mcp/batman-mode.html)** — zero-touch at-rest/in-transit key management and Forms 1–7 active defense.
 - **[Integrate any agent with A2A](a2a-integration.html)** — enrolment, wake-driven
   loops, SDK receivers, federation and production troubleshooting.
@@ -152,3 +153,5 @@ authoritative for its topic; this page is just the map.
    - The last 50 lines of the daemon log (`journalctl -u ai-memory`)
 4. For security vulnerabilities: **security@alphaone.dev**. Do not
    open public issues for those.
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

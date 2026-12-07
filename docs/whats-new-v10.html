@@ -3,8 +3,8 @@
   SPDX-License-Identifier: Apache-2.0
 
   What's New in v1.0.0 GA — Flagship release overview correlated against the
-  v1.0.0 GA codebase (schema v109, 104 full / 7 core MCP tools, 106 HTTP route
-  registrations / 92 unique paths with 79/92 PG-supported, 98 default / 100 sal
+  v1.0.0 GA codebase (schema v109, 106 full / 7 core MCP tools, 111 HTTP route
+  registrations / 97 unique paths with 84/97 PG-supported, 99 default / 101 sal
   CLI subcommands, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7, Rust 1.99.1).
 -->
 <!DOCTYPE html>
@@ -15,7 +15,7 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#0c0b08">
 <title>What's New in v1.0.0 GA &middot; ai-memory</title>
-<meta name="description" content="ai-memory v1.0.0 GA release overview: Gate 1' secure defaults, schema v78 to v109, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 with 92/106 (79/92) HTTP route parity, 104 MCP tools, 98/100 CLI subcommands, Google A2A 1.0, UDS wake plane, quarantine-at-the-door, Batman Mode, 31 ASI-Hard knobs, and 25 Enterprise Federation doctor checks. Open source under Apache License 2.0.">
+<meta name="description" content="ai-memory v1.0.0 GA release overview: Gate 1' secure defaults, schema v78 to v109, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 with 97/111 (84/97) HTTP route parity, 106 MCP tools, 99/101 CLI subcommands, all 17/17 Boid Poisoning defenses (#10646), Google A2A 1.0, UDS wake plane, quarantine-at-the-door, Batman Mode, 31 ASI-Hard knobs, and 25 Enterprise Federation doctor checks. Open source under Apache License 2.0.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -133,9 +133,10 @@ tr:last-child td{border-bottom:none}
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill hi">v1.0.0 GA &middot; Schema v109</span>
-      <span class="pill">104 Full / 7 Core MCP Tools</span>
-      <span class="pill">106 HTTP Routes / 92 Paths (79/92 PG)</span>
-      <span class="pill">98 Default / 100 sal CLI</span>
+      <span class="pill">106 Full / 7 Core MCP Tools</span>
+      <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
+      <span class="pill">99 Default / 101 sal CLI</span>
+      <span class="pill">31 Config Sections / 194 Leaves</span>
       <span class="pill">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
       <span class="pill">Rust 1.99.1 (MSRV 1.98)</span>
     </div>
@@ -166,10 +167,10 @@ tr:last-child td{border-bottom:none}
     </div>
     <div class="stats">
       <div class="stat"><span class="n">v109</span><span class="l">Schema (56 SQLite / 51 PG tables)</span></div>
-      <div class="stat"><span class="n">104 / 7</span><span class="l">MCP tools (53 RO / 51 mutating)</span></div>
-      <div class="stat"><span class="n">106 / 92</span><span class="l">HTTP routes / unique paths</span></div>
-      <div class="stat"><span class="n">79 / 92</span><span class="l">PG-supported paths (13 fail-closed 501)</span></div>
-      <div class="stat"><span class="n">98 / 100</span><span class="l">CLI subcommands (default / sal)</span></div>
+      <div class="stat"><span class="n">106 / 7</span><span class="l">MCP tools (54 RO / 52 mutating)</span></div>
+      <div class="stat"><span class="n">111 / 97</span><span class="l">HTTP routes / unique paths</span></div>
+      <div class="stat"><span class="n">84 / 97</span><span class="l">PG-supported paths (13 fail-closed 501)</span></div>
+      <div class="stat"><span class="n">99 / 101</span><span class="l">CLI subcommands (default / sal)</span></div>
       <div class="stat"><span class="n">30 / 9 / 5</span><span class="l">Memory fields / links / scopes</span></div>
       <div class="stat"><span class="n">31 / 25</span><span class="l">ASI-Hard knobs / EF doctor checks</span></div>
       <div class="stat"><span class="n">1.99.1</span><span class="l">Rust toolchain (1.98 MSRV)</span></div>
@@ -180,12 +181,14 @@ tr:last-child td{border-bottom:none}
         <tbody>
           <tr><td><strong>Schema Version</strong></td><td><code>v78</code></td><td><strong><code>v109</code></strong> (<code>56</code> SQLite / <code>51</code> PG tables + AGE + pgvector)</td><td><code>src/storage/migrations.rs</code></td></tr>
           <tr><td><strong>Certified PostgreSQL Stack</strong></td><td>PG 16–18</td><td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong></td><td><code>.github/workflows/cert-postgres-age.yml</code></td></tr>
-          <tr><td><strong>MCP Tools</strong></td><td><code>101</code> full / <code>7</code> core</td><td><strong><code>104</code> full / <code>7</code> core</strong> (+ always-on <code>memory_capabilities</code> = 8 advertised)</td><td><code>src/mcp/registry.rs</code>, <code>src/profile.rs</code></td></tr>
-          <tr><td><strong>HTTP Routes / Unique Paths</strong></td><td><code>92</code> / <code>78</code></td><td><strong><code>106</code> registrations / <code>92</code> unique paths</strong> (<code>92</code> regs / <code>79</code> paths PG-supported)</td><td><code>src/lib.rs</code>, <code>src/handlers/postgres_gate.rs</code></td></tr>
-          <tr><td><strong>CLI Subcommands</strong></td><td><code>87</code> default / <code>89</code> sal</td><td><strong><code>98</code> default / <code>100</code> sal</strong> (<code>+2</code>: <code>migrate</code>, <code>schema-init</code>)</td><td><code>src/daemon_runtime.rs</code></td></tr>
+          <tr><td><strong>MCP Tools</strong></td><td><code>101</code> full / <code>7</code> core</td><td><strong><code>106</code> full / <code>7</code> core</strong> (+ always-on <code>memory_capabilities</code> = 8 advertised; <code>54</code> RO / <code>52</code> mutating)</td><td><code>src/mcp/registry.rs</code>, <code>src/profile.rs</code></td></tr>
+          <tr><td><strong>HTTP Routes / Unique Paths</strong></td><td><code>92</code> / <code>78</code></td><td><strong><code>111</code> registrations / <code>97</code> unique paths</strong> (<code>97</code> regs / <code>84</code> paths PG-supported)</td><td><code>src/lib.rs</code>, <code>src/handlers/postgres_gate.rs</code></td></tr>
+          <tr><td><strong>CLI Subcommands</strong></td><td><code>87</code> default / <code>89</code> sal</td><td><strong><code>99</code> default / <code>101</code> sal</strong> (<code>+2</code>: <code>migrate</code>, <code>schema-init</code>; includes <code>ai-memory cost</code>)</td><td><code>src/daemon_runtime.rs</code></td></tr>
+          <tr><td><strong><code>config.toml</code> Surface</strong></td><td>Sectioned v2</td><td><strong><code>31</code> TOML sections / <code>194</code> accepted leaf keys</strong> (incl. <code>[swarm_guard]</code>, <code>[corroboration]</code>, <code>[decision]</code>)</td><td><code>src/config/unknown_keys.rs</code></td></tr>
           <tr><td><strong><code>Memory</code> Struct / Lifecycle</strong></td><td><code>28</code> fields / <code>6</code> states</td><td><strong><code>30</code> fields</strong> (<code>valid_from</code>, <code>valid_until</code>) / <strong><code>8</code> states</strong> (+ <code>Quarantined</code>, <code>Contaminated</code>)</td><td><code>src/models/memory.rs</code></td></tr>
           <tr><td><strong>Link Relations / Scopes / Hooks</strong></td><td><code>9</code> / <code>5</code> / <code>25</code></td><td><strong><code>9</code> relations / <code>5</code> scopes / <code>22</code> hooks</strong> (<code>PreRecall</code>/<code>PreSearch</code>/<code>PreArchive</code> removed; 10 wired, 9 eligible-required)</td><td><code>src/models/link.rs</code>, <code>src/hooks/events.rs</code></td></tr>
           <tr><td><strong>Hardening &amp; Doctor Checks</strong></td><td>Pre-GA posture</td><td><strong><code>31</code> <code>asi-hard</code> knobs</strong> &middot; <strong><code>25</code> <code>doctor --posture enterprise-federation</code> checks</strong></td><td><code>src/security_profile.rs</code>, <code>src/enterprise_federation_posture.rs</code></td></tr>
+          <tr><td><strong>&sect;7 Enterprise-Federation Cert</strong></td><td>Pre-Boid bind</td><td><strong><code>STATUS=LIVE</code> (<code>2026-12-07</code>, PR <code>#10667</code>)</strong> bound to <code>645b67a631eb</code>: <strong>25/25</strong> posture PASS (<code>2/2/1/0</code>), <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12</td><td><code>docs/compliance/evidence/cert-645b67a63/</code></td></tr>
           <tr><td><strong>SDKs &amp; Toolchain</strong></td><td><code>0.9.x</code> / Rust 1.88</td><td>Python <code>ai-memory-mcp 1.0.0</code>, TypeScript <code>@alphaone/ai-memory 1.0.0</code>, <strong>Rust 1.99.1</strong></td><td><code>rust-toolchain.toml</code>, <code>sdk/</code></td></tr>
         </tbody>
       </table>
@@ -215,9 +218,9 @@ tr:last-child td{border-bottom:none}
         <p>Misspelled or unknown keys in <code>config.toml</code> refuse boot with <code>EX_CONFIG (78)</code> instead of silently falling back to weaker defaults. Run <code>ai-memory config migrate</code> for legacy v1 configs.</p>
       </div>
       <div class="card teal">
-        <span class="tag">Federation &middot; /sync/push</span>
-        <h3>Quarantine-at-the-Door</h3>
-        <p>On federation <code>/sync/push</code> (default OFF on singleton/team, forced ON in Enterprise Federation / Hive; pull catch-up gap tracked in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a> G-04), unattributed inbound pushes are held in <code>LifecycleState::Quarantined</code> — hidden from every read/recall lane, never pushed outbound, and immune to remote CRDT overwrite (<code>NODE_LOCAL_LIFECYCLE_STATES</code>) until released via signed admin <code>ai-memory quarantine</code> or <code>/api/v1/admin/quarantine</code> (<code>memory.dequarantined</code>).</p>
+        <span class="tag">Federation &middot; Push, Pull &amp; Import</span>
+        <h3>Quarantine-at-the-Door &amp; Inbound Taint Guard</h3>
+        <p>Across federation <code>/sync/push</code>, pull catch-up (<code>/sync/since</code>), and opt-in <code>ai-memory import --quarantine-unverified</code> — paired with <code>InboundTaintOp</code> pre-apply ancestor &amp; post-link taint propagation and peer-reputation quarantine (<code>AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD=10</code>) — unattributed or tainted rows land in <code>LifecycleState::Quarantined</code> / <code>Contaminated</code>, hidden from every read/recall lane and immune to remote CRDT overwrite until released via signed admin <code>/api/v1/admin/quarantine</code> (or atomic subtree <code>/release-subtree</code>).</p>
       </div>
       <div class="card teal">
         <span class="tag">Runtime</span>
@@ -267,7 +270,7 @@ tr:last-child td{border-bottom:none}
   <div class="container">
     <span class="eyebrow teal">Enterprise Federation Data Tier</span>
     <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 &amp; Exact Route Parity</h2>
-    <p class="lede">v1.0.0 GA is validated against <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> with <code>sslmode=verify-full</code> and ECDSA P-256 SCRAM-SHA-256-PLUS channel binding. Out of <strong>106 HTTP route registrations (92 unique paths)</strong>, <strong>92 registrations (79 unique paths)</strong> run natively on PostgreSQL via SAL — including memories, search, recall, knowledge graph, archive, federation sync, A2A 1.0, quarantine, and swarm rewind.</p>
+    <p class="lede">v1.0.0 GA is validated against <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> with <code>sslmode=verify-full</code> and ECDSA P-256 SCRAM-SHA-256-PLUS channel binding. Out of <strong>111 HTTP route registrations (97 unique paths)</strong>, <strong>97 registrations (84 unique paths)</strong> run natively on PostgreSQL via SAL — including memories, search, recall, knowledge graph, archive, federation sync, A2A 1.0, quarantine &amp; subtree release, corroboration, contradiction conservation, live cost, admin record-stop, and swarm rewind.</p>
     <div class="callout teal">
       <span class="clabel">Exact 13 Fail-Closed HTTP 501 Paths on PostgreSQL (14 Registrations)</span>
       <p>The PostgreSQL route gate (<code>src/handlers/postgres_gate.rs</code>) returns structured fail-closed HTTP <code>501 Not Implemented</code> on exactly these 13 un-migrated paths so requests never silently fall through to a scratch SQLite file:</p>
@@ -280,7 +283,7 @@ tr:last-child td{border-bottom:none}
           <tr><td>Batman Rule Engine (2 paths)</td><td><code>POST /api/v1/memory/check-agent-action</code>, <code>POST /api/v1/memory/rules</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
           <tr><td>Subscription DLQ / Replay (2 paths)</td><td><code>POST /api/v1/memory/subscription/dlq</code>, <code>POST /api/v1/memory/subscription/replay</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
           <tr><td>Agent Skills (8 paths / 9 regs)</td><td><code>GET /api/v1/skill/list</code>, <code>POST /api/v1/skill/register</code>, <code>GET|DELETE /api/v1/skill/{id}</code>, <code>POST /api/v1/skill/{id}/{resource,export,retire,promote,compose}</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
-          <tr><td><strong>All Other 79 Unique Paths (92 regs)</strong></td><td><code>/api/v1/memories/*</code>, <code>/api/v1/search</code>, <code>/api/v1/recall</code>, <code>/api/v1/kg/*</code>, <code>/api/v1/archive/*</code>, <code>/api/v1/sync/*</code>, <code>/api/v1/a2a</code>, <code>/api/v1/admin/quarantine/*</code>, <code>/api/v1/memory_swarm_rewind</code>, etc.</td><td><span class="badge-ok">Supported (SAL)</span></td><td><span class="badge-ok">Supported</span></td></tr>
+          <tr><td><strong>All Other 84 Unique Paths (97 regs)</strong></td><td><code>/api/v1/memories/*</code>, <code>/api/v1/memories/{id}/corroborate</code>, <code>/api/v1/memories/detect-contradiction</code>, <code>/api/v1/cost</code>, <code>/api/v1/admin/record-stop</code>, <code>/api/v1/admin/quarantine/{id}/release-subtree</code>, <code>/api/v1/search</code>, <code>/api/v1/recall</code>, <code>/api/v1/kg/*</code>, <code>/api/v1/archive/*</code>, <code>/api/v1/sync/*</code>, <code>/api/v1/a2a</code>, <code>/api/v1/memory_swarm_rewind</code>, etc.</td><td><span class="badge-ok">Supported (SAL)</span></td><td><span class="badge-ok">Supported</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -303,9 +306,9 @@ tr:last-child td{border-bottom:none}
         <p><code>ai-memory wake-hub</code> and <code>ai-memory wake-listen</code> deliver zero-payload wake notifications over a mode-0600 Unix domain socket, paired with <code>GET /api/v1/inbox/stream</code> SSE and sender idempotency keys (<code>notify_dedup</code>, v106).</p>
       </div>
       <div class="card vital">
-        <span class="tag">Boid Poisoning Defense &middot; #3922, #3266 &amp; #10646</span>
-        <h3><code>memory_swarm_rewind</code> &amp; Flocking-Loop Break</h3>
-        <p>Ships v1.0.0 GA defenses from the <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener">Boid Poisoning Problem Set</a> (<code>#3922</code>, <code>#3266</code>, <code>#3927</code>; gap register <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>): (1) pure recall (<code>#1953</code>) + <code>ACCESS_SCORE_CAP = 10</code> (max <code>+1.0</code>) + zero recall tier escalation; (2) <code>confidence_source='default'</code> discounted to <code>0.5 * 2.0 = +1.0</code> in SQL rank (bare writes still stamp <code>confidence_tier="confirmed"</code> &amp; explicit <code>caller_provided</code> <code>1.0</code> keeps <code>+2.0</code>) + companion <code>/sync/push</code> quarantine &amp; Ed25519 lineage DAG; (3) operator-triggered node-local <code>POST /api/v1/memory_swarm_rewind</code> (SQLite &amp; PG 19.0; MCP/CLI SQLite-only; <code>kg_invalidate</code> stamps nothing on dependents) marking root + bounded descendants <code>Contaminated</code>, <code>freeze_routines</code>, signed <code>swarm.rewind</code> (<code>dry_run</code>), local-taint-wins CRDT, PG <code>soft_loser_penalty</code>, node/cell-local <code>ai-memory stop</code>, and auditable <code>swarm.decontaminate</code>. <em>(Auto-sensors, corroboration gates, pull-path quarantine &amp; cross-node rewind fan-out are v1.1.0+: <code>#6086</code>, <code>#6085</code>, <code>#3930</code>, <code>#10646</code>.)</em></p>
+        <span class="tag">Boid Poisoning Defense &middot; #3922, #3266 &amp; #10646 (17/17 Shipped)</span>
+        <h3>Complete Swarm Defense, 256-Hop Rewind &amp; <code>SWARM-BENCH</code></h3>
+        <p><strong>All 17/17 Boid Poisoning controls (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>) ship in v1.0.0 GA</strong> across SQLite &amp; PostgreSQL 19.0: <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>), <code>SignedRewindIntent</code> &amp; <code>SignedFleetRecordStop</code> (<code>--freeze-reads --fleet</code>, <code>GET</code>/<code>POST /api/v1/admin/record-stop</code>, exact SQLite/PG <code>503 RECORD_STOPPED</code> quarantine parity via <code>#10675</code>), non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator caps, push/pull/import quarantine + <code>InboundTaintOp</code> + peer reputation, per-DISTINCT-reader weighting (<code>#3930</code>), calibrated <code>[decision]</code> slot (<code>#3806</code>) + PG contradiction conservation (<code>POST /api/v1/memories/detect-contradiction</code>), 256-hop lineage + opt-in <code>include_recall_consumers</code>, <code>kg_invalidate --cascade</code> + <code>AI_MEMORY_AUTO_CONTAMINATE_LINKS</code>, live cost CLI/HTTP/MCP + 6 Prometheus gauges, and PG <code>swarm-rewind --store-url</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>. <strong>Post-epic <code>SWARM-BENCH</code> at <code>645b67a63</code> (18/18 PASS):</strong> 0 contaminated recall hits across 500 &amp; 1,000 agents; rewind 282.0 ms / 588.67 ms (SQLite), 659.66 ms / 1,083.30 ms (PG 19.0), 2.07 ms / 2.06 ms (2-node HTTP federation).</p>
       </div>
     </div>
   </div>
@@ -346,7 +349,7 @@ tr:last-child td{border-bottom:none}
         <tbody>
           <tr><td><code>sqlite-bundled</code></td><td>Yes (via <code>default</code>)</td><td>Compiles bundled SQLite directly into <code>ai-memory</code>.</td></tr>
           <tr><td><code>sqlcipher</code></td><td>No</td><td>Full-database SQLCipher encryption via vendored OpenSSL.</td></tr>
-          <tr><td><code>sal</code></td><td>No</td><td>Storage Abstraction Layer + <code>migrate</code> and <code>schema-init</code> CLI subcommands (98 &rarr; 100).</td></tr>
+          <tr><td><code>sal</code></td><td>No</td><td>Storage Abstraction Layer + <code>migrate</code> and <code>schema-init</code> CLI subcommands (99 &rarr; 101).</td></tr>
           <tr><td><code>sal-postgres</code></td><td>No (implies <code>sal</code>)</td><td>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 backend.</td></tr>
           <tr><td><code>syslog</code></td><td>No</td><td>Remote syslog sink (RFC 5424 TCP / RFC 5425 rustls TLS).</td></tr>
           <tr><td><code>fs-notify</code></td><td>No</td><td>Opt-in OS filesystem watcher for <code>ai-memory watch</code> (falls back to std poll loop).</td></tr>
@@ -376,7 +379,7 @@ tr:last-child td{border-bottom:none}
         <h3>Operational &amp; Hook Scope</h3>
         <ul>
           <li>Of the 22 <code>HookEvent</code> variants, <strong>10 are wired</strong> in production (9 fail-closable <code>ELIGIBLE_REQUIRED_EVENTS</code> pre-hooks + <code>PreRecallExpand</code>); 12 post/notify variants parse cleanly in <code>doctor --hooks</code> with 0 production fire sites in v1.0.0.</li>
-          <li>Erasure cold-tier storage is single-node and swarm cascade containment is node-local at v1.0.0.</li>
+          <li>Erasure cold-tier storage is single-node at v1.0.0; largest real-mesh-measured multi-node federation is 2 nodes (500–1,000-agent swarm cascades are verified via the synthetic <code>SWARM-BENCH</code> harness).</li>
           <li>Rollback evidence is estimable via witness/hash chains (not whole-host hardware TPM attestation); PostgreSQL at-rest volume encryption (<code>AI_MEMORY_PG_AT_REST_ATTESTED</code>) is an operator-vouched compensating control.</li>
         </ul>
       </div>
@@ -440,5 +443,6 @@ tr:last-child td{border-bottom:none}
   });
 })();
 </script>
+  <p class="age-provenance" style="font-size:0.85em;opacity:0.8;margin-top:0.5rem;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
 </body>
 </html>

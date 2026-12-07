@@ -19,13 +19,14 @@ Companion v1.0.0 GA documentation:
 
 1. [Canonical v1.0.0 GA SSOT Summary & Honest Scope Boundaries](#1-canonical-v100-ga-ssot-summary--honest-scope-boundaries)
 2. [Cargo Features, Build Profiles, Mobile C-ABI & SDKs](#2-cargo-features-build-profiles-mobile-c-abi--sdks)
-3. [All 104 MCP Tools](#3-all-104-mcp-tools)
-4. [All 106 HTTP Route Registrations / 92 Unique Paths (SQLite & PostgreSQL Parity)](#4-all-106-http-route-registrations--92-unique-paths-sqlite--postgresql-parity)
-5. [All 98 Default / 100 `sal` CLI Subcommands](#5-all-98-default--100-sal-cli-subcommands)
+3. [All 106 MCP Tools](#3-all-106-mcp-tools)
+4. [All 111 HTTP Route Registrations / 97 Unique Paths (SQLite & PostgreSQL Parity)](#4-all-111-http-route-registrations--97-unique-paths-sqlite--postgresql-parity)
+5. [All 99 Default / 101 `sal` CLI Subcommands](#5-all-99-default--101-sal-cli-subcommands)
 6. [Schema `v109` Complete Table Inventory & `v74 -> v109` Migration Ladder](#6-schema-v109-complete-table-inventory--v74---v109-migration-ladder)
 7. [Core Data Models: `Memory` (30 Fields), Enums, `WriteClock` & At-Rest Envelopes](#7-core-data-models-memory-30-fields-enums-writeclock--at-rest-envelopes)
 8. [All 22 `HookEvent` Variants (Wiring & Enforcement Status)](#8-all-22-hookevent-variants-wiring--enforcement-status)
 9. [Security, Governance, A2A, Wake Plane & Portability Primitives](#9-security-governance-a2a-wake-plane--portability-primitives)
+10. [Swarm Defense & Anti-Poisoning Surface](#10-swarm-defense--anti-poisoning-surface)
 
 ---
 
@@ -37,11 +38,12 @@ Companion v1.0.0 GA documentation:
 | Rust Toolchain / MSRV | **`1.99.1`** toolchain (`profile = "minimal"`) / **`1.98`** published crate MSRV | `rust-toolchain.toml`, `Cargo.toml` |
 | Certified PostgreSQL Stack | **PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`** | `deploy/docker-1461/provision/lib.sh` |
 | Schema Version | **`v109`** (`CURRENT_SCHEMA_VERSION = 109`; `56` SQLite tables / `51` PostgreSQL tables + AGE graph) | `src/storage/migrations.rs` |
-| MCP Tools (`--profile full`) | **`104`** advertised entries (`103` callable domain tools + `1` always-on `memory_capabilities`; `53` read-only / `51` mutating) | `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs` |
+| MCP Tools (`--profile full`) | **`106`** advertised entries (`105` callable domain tools + `1` always-on `memory_capabilities`; `54` read-only / `52` mutating; `FULL_PROFILE_TOKEN_CEILING = 8_310`) | `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`, `tests/budget_tokens.rs` |
 | MCP Tools (`--profile core`) | **`7`** Core family tools + `1` always-on `memory_capabilities` (`8` advertised) | `src/profile.rs` |
-| HTTP Production Routes | **`106`** `.route()` registrations / **`92`** unique URL paths | `src/lib.rs`, `src/handlers/routes.rs` |
-| HTTP PostgreSQL Parity | **`79` of `92` unique paths (`93` of `106` `.route()` registrations) PG-supported**; **`13` paths (`14` method handlers) fail-closed HTTP `501`** | `src/handlers/postgres_gate.rs`, `tests/pg_supported_route_inventory_gate_2799.rs` |
-| CLI Subcommands | **`98`** in default build / **`100`** under `--features sal` (`+2`: `migrate`, `schema-init`) | `src/lib.rs`, `src/daemon_runtime.rs` |
+| HTTP Production Routes | **`111`** `.route()` registrations / **`97`** unique URL paths | `src/lib.rs`, `src/handlers/routes.rs` |
+| HTTP PostgreSQL Parity | **`84` of `97` unique paths (`97` of `111` `.route()` registrations) PG-supported**; **`13` paths (`14` method handlers) fail-closed HTTP `501`** | `src/handlers/postgres_gate.rs`, `tests/pg_supported_route_inventory_gate_2799.rs` |
+| CLI Subcommands | **`99`** in default build / **`101`** under `--features sal` (`+2`: `migrate`, `schema-init`) | `src/lib.rs`, `src/daemon_runtime.rs` |
+| Accepted `config.toml` Leaf Keys | **`194`** accepted leaf paths across `31` sections (`unknown_keys::accepted_leaf_count()`) | `src/config/unknown_keys.rs` |
 | `Memory` Struct Fields | **`30`** fields (`Memory::FIELD_COUNT = 30`) | `src/models/memory.rs` |
 | `MemoryLinkRelation` Variants | **`9`** typed link relations (`3` in `LINEAGE` provenance subset) | `src/models/link.rs` |
 | `MemoryScope` Visibility Scopes | **`5`** scopes (`Private`, `Team`, `Unit`, `Org`, `Collective`) | `src/models/namespace.rs` |
@@ -50,6 +52,8 @@ Companion v1.0.0 GA documentation:
 | At-Rest Envelope Versions | `0x01` (legacy), `0x02` (per-agent HKDF+AAD), `0x03` (per-record DEK, crypto-erasable), `0x04` (erased tombstone), `0x05` (E2E scope envelope, crypto-erasable) | `src/encryption/mod.rs`, `src/encryption/scope.rs` |
 | `asi-hard` Pinned Security Knobs | **`31`** knobs (`KNOBS` array) | `src/security_profile.rs` |
 | `doctor --posture enterprise-federation` | **`25`** checks (`ENTERPRISE_FEDERATION_CHECK_COUNT = 25`; returns `0` iff all `25` pass, else `2`) | `src/enterprise_federation_posture.rs` |
+| §7 Enterprise-Federation Live Re-Certification (`#10667`) | **`STATUS=LIVE as of 2026-12-07`**, bound to `645b67a631ebe325654c6c90613477cfeedd5e1b` (`25/25` posture `2/2/1/0`, `196/196` + `65/65` PG `PASS`, `15/15` removal `PROVEN`, live PG `19.0` bootstrap `PASS`, `MANIFEST.sha256` `12/12`) | `docs/compliance/evidence/cert-645b67a63/` |
+| Record-Stop Quarantine Parity (`#10675`) | Canonical sanitized **`503 RECORD_STOPPED`** envelope on both SQLite and PostgreSQL quarantine handlers | `src/handlers/quarantine.rs` |
 | Language SDKs | Python `ai-memory-mcp` **`1.0.0`** / TypeScript `@alphaone/ai-memory` **`1.0.0`** | `sdk/python/ai_memory/_version.py`, `sdk/typescript/package.json` |
 
 ### Honest v1.0.0 GA Scope Boundaries
@@ -58,7 +62,7 @@ Companion v1.0.0 GA documentation:
 - **Mobile C-ABI (`cbindgen.toml`) ships `ai_memory_version()` only in v1.0.0** (`tests/ffi_version_arch_10.rs`). Full C-callable CRUD bindings are deferred to v1.x.
 - **Agent Skills (`/api/v1/skill/*`) and 4 legacy SQLite-backed HTTP routes** (`POST /api/v1/share`, `POST /api/v1/memory_check_agent_action`, `POST /api/v1/memory_rule_list`, `POST /api/v1/memory_subscription_dlq_list`, `POST /api/v1/memory_subscription_replay` — `13` unique paths total) fail closed with HTTP `501 Not Implemented` on PostgreSQL.
 - **12 post/notify `HookEvent` variants** parse and display in `ai-memory doctor --hooks` but have zero production fire sites in v1.0.0 (all `9` eligible `pre_*` mutation/governance gates and `PreRecallExpand` are wired).
-- **Crypto-erasure cold tier is single-node**, swarm cascade containment (`memory_swarm_rewind`) is **node-local**, and rollback evidence is **estimable** (not whole-host TPM proof).
+- **Crypto-erasure cold tier is single-node**, local taint/quarantine overlays are strictly **node-local** (`NODE_LOCAL_LIFECYCLE_STATES` — peers can receive Ed25519-signed `SignedRewindIntent` and `SignedFleetRecordStop` directives and apply them locally, while replication can never clear local taint), and rollback evidence is **estimable** (not whole-host TPM proof).
 
 ---
 
@@ -90,13 +94,13 @@ There is **no** `--features federation`, **no** `--features embed-*`, **no** `--
 
 ---
 
-## 3. All 104 MCP Tools
+## 3. All 106 MCP Tools
 
 Source: `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`.
 
 - **`--profile core` (default):** `7` Core tools + `1` always-on `memory_capabilities` (`Meta`) = `8` advertised entries.
-- **`--profile full`:** All **`104`** tools across `8` families: **Core (7)**, **Lifecycle (6)**, **Graph (12)**, **Governance (8)**, **Power (50)**, **Meta (6)**, **Archive (4)**, **Other (11)**.
-- **Record-Stop Fence (`ai-memory stop`):** **`53`** read-only tools remain live; **`51`** mutating tools (including `memory_skill_export`, which writes files to disk) are fenced closed.
+- **`--profile full`:** All **`106`** tools across `8` families: **Core (7)**, **Lifecycle (6)**, **Graph (12)**, **Governance (8)**, **Power (52)**, **Meta (6)**, **Archive (4)**, **Other (11)**.
+- **Record-Stop Fence (`ai-memory stop`):** **`54`** read-only tools remain live (unless `--freeze-reads` is active on HTTP); **`52`** mutating tools (including `memory_skill_export`, which writes files to disk) are fenced closed.
 
 | # | Tool Name | Family | Profile | Access | Verified Behavior |
 |---:|---|---|---|---|---|
@@ -118,10 +122,10 @@ Source: `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`.
 | 16 | `memory_find_paths` | Graph | `full` / `graph` | Read-only | Enumerate up to N paths through the KG between two memories (BFS, `max_depth <= 7`). |
 | 17 | `memory_get_links` | Graph | `full` / `graph` | Read-only | Get all links for a memory in both directions. |
 | 18 | `memory_get_taxonomy` | Graph | `full` / `graph` | Read-only | Return a hierarchical tree of namespaces with memory counts. |
-| 19 | `memory_kg_invalidate` | Graph | `full` / `graph` | Mutating | Mark a KG link as superseded by setting its `valid_until` column. |
+| 19 | `memory_kg_invalidate` | Graph | `full` / `graph` | Mutating | Mark a KG link as superseded by setting `valid_until`, with optional `cascade: bool` descendant contamination. |
 | 20 | `memory_kg_query` | Graph | `full` / `graph` | Read-only | Outbound KG traversal from a source memory (`<= 5` hops). |
 | 21 | `memory_kg_timeline` | Graph | `full` / `graph` | Read-only | Ordered fact timeline for an entity (outbound KG links ordered by `valid_from`). |
-| 22 | `memory_lineage` | Graph | `full` / `graph` | Read-only | Walk a memory's derivation lineage (ancestors or descendants) over provenance links. |
+| 22 | `memory_lineage` | Graph | `full` / `graph` | Read-only | Walk a memory's derivation lineage up to `256` hops (`10,000`-node ceiling, `truncated` flag, opt-in `include_recall_consumers`). |
 | 23 | `memory_link` | Graph | `full` / `graph` | Mutating | Create a typed link between two memories. |
 | 24 | `memory_replay` | Graph | `full` / `graph` | Read-only | Reconstruct the conversation transcript chain that produced a memory. |
 | 25 | `memory_verify` | Graph | `full` / `graph` | Read-only | Re-verify a stored `memory_links` row's Ed25519 signature on demand. |
@@ -151,65 +155,67 @@ Source: `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`.
 | 49 | `memory_checkpoint_resolve` | Power | `full` / `power` | Mutating | Resolve a checkpoint (`resolved`/`rejected`), Ed25519-attested when signing is armed. |
 | 50 | `memory_checkpoint_verify` | Power | `full` / `power` | Read-only | Fetch a checkpoint by ID and verify its attested resolution. |
 | 51 | `memory_consolidate` | Power | `full` / `power` | Mutating | Consolidate multiple memories into one long-term summary. |
-| 52 | `memory_dependents_of_invalidated` | Power | `full` / `power` | Read-only | List dependents flagged by the invalidation walker. |
-| 53 | `memory_deref` | Power | `full` / `power` | Read-only | Dereference a `memory_offload` `ref_id` with SHA-256 verification. |
-| 54 | `memory_detect_contradiction` | Power | `full` / `power` | Mutating | LLM-check whether two memories contradict each other (smart/autonomous tier). |
-| 55 | `memory_expand_query` | Power | `full` / `power` | Read-only | LLM-expand a search query into related terms (smart/autonomous tier). |
-| 56 | `memory_export_reflection` | Power | `full` / `power` | Read-only | Render a single reflection memory as Markdown or JSON (no filesystem write). |
-| 57 | `memory_inbox` | Power | `full` / `power` | Read-only | List messages sent to an agent via `memory_notify`. |
-| 58 | `memory_ingest_multistep` | Power | `full` / `power` | Mutating | Multi-step ingest combining deterministic helpers and LLM extraction stages. |
-| 59 | `memory_lease_acquire` | Power | `full` / `power` | Mutating | Acquire a single-holder lease on a coordination action. |
-| 60 | `memory_lease_get` | Power | `full` / `power` | Read-only | Read the active lease on a coordination action. |
-| 61 | `memory_lease_release` | Power | `full` / `power` | Mutating | Release an owned lease on a coordination action. |
-| 62 | `memory_lease_renew` | Power | `full` / `power` | Mutating | Heartbeat-renew an owned lease on a coordination action. |
-| 63 | `memory_offload` | Power | `full` / `power` | Mutating | Offload verbatim content into `offloaded_blobs`; returns `ref_id`. |
-| 64 | `memory_persona` | Power | `full` / `power` | Read-only | Fetch the latest Persona artifact for an entity. |
-| 65 | `memory_persona_generate` | Power | `full` / `power` | Mutating | Generate or regenerate a Persona artifact for an entity. |
-| 66 | `memory_quota_status` | Power | `full` / `power` | Read-only | Report per-agent and per-namespace quota usage. |
-| 67 | `memory_reflect` | Power | `full` / `power` | Mutating | Persist a reflection memory plus `reflects_on` provenance links to each source. |
-| 68 | `memory_reflection_origin` | Power | `full` / `power` | Read-only | Inspect cross-peer provenance of a reflection memory. |
-| 69 | `memory_routine_create` | Power | `full` / `power` | Mutating | Create a draft routine (parameterized action + edge template). |
-| 70 | `memory_routine_freeze` | Power | `full` / `power` | Mutating | Freeze a routine (`draft -> frozen`), Ed25519-attested when signing is armed. |
-| 71 | `memory_routine_list` | Power | `full` / `power` | Read-only | List a namespace's routines by state (newest-first). |
-| 72 | `memory_routine_run` | Power | `full` / `power` | Mutating | Materialize a frozen routine template into live coordination action rows. |
-| 73 | `memory_routine_status` | Power | `full` / `power` | Read-only | Fetch a routine run by ID with state and created action IDs. |
-| 74 | `memory_rule_list` | Power | `full` / `power` | Read-only | List substrate-level agent-action governance rules. |
-| 75 | `memory_share` | Power | `full` / `power` | Mutating | Share a memory with another agent (copy into `_shared/<from>→<to>/`). |
-| 76 | `memory_signal_ack` | Power | `full` / `power` | Mutating | Acknowledge an inter-agent signal by ID. |
-| 77 | `memory_signal_inbox` | Power | `full` / `power` | Read-only | List unacknowledged signals for a namespace/recipient (direct and broadcast). |
-| 78 | `memory_signal_read` | Power | `full` / `power` | Read-only | Read one signal by ID, mark it read, and report signature verification status. |
-| 79 | `memory_signal_send` | Power | `full` / `power` | Mutating | Send a typed, optionally Ed25519-signed inter-agent signal. |
-| 80 | `memory_signal_thread` | Power | `full` / `power` | Read-only | List a signal correlation thread (oldest-first). |
-| 81 | `memory_subscription_dlq_list` | Power | `full` / `power` | Read-only | List `subscription_dlq` rows whose retry ladder exhausted. |
-| 82 | `memory_subscription_replay` | Power | `full` / `power` | Mutating | Replay `subscription_events` since an RFC3339 timestamp. |
-| 83 | `memory_swarm_rewind` | Power | `full` / `power` | Mutating | Atomically unwind a memory cascade: invalidate root, mark derived swarm `Contaminated`, and freeze affected routines (node-local). |
-| 84 | `memory_agent_list` | Meta | `full` / `meta` | Read-only | List every registered agent. |
-| 85 | `memory_agent_register` | Meta | `full` / `meta` | Mutating | Register an agent in the reserved `_agents` namespace. |
-| 86 | `memory_capabilities` | Meta | Always-on (`core` + `full`) | Read-only | Discover runtime capabilities and expand family schemas (`family=<name>`). |
-| 87 | `memory_recall_observations` | Meta | `full` / `meta` | Read-only | List rows from the `recall_observations` consumption ledger. |
-| 88 | `memory_session_start` | Meta | `full` / `meta` | Mutating | Auto-recall recent memories on session start. |
-| 89 | `memory_stats` | Meta | `full` / `meta` | Read-only | Get memory store statistics (counts, tier breakdown, sizes). |
-| 90 | `memory_archive_list` | Archive | `full` / `archive` | Read-only | List archived (expired) memories. |
-| 91 | `memory_archive_purge` | Archive | `full` / `archive` | Mutating | Permanently delete archived memories. |
-| 92 | `memory_archive_restore` | Archive | `full` / `archive` | Mutating | Restore an archived memory back to the active store. |
-| 93 | `memory_archive_stats` | Archive | `full` / `archive` | Read-only | Show archive statistics (total count and per-namespace breakdown). |
-| 94 | `memory_list_subscriptions` | Other | `full` / `other` | Read-only | List active webhook subscriptions. |
-| 95 | `memory_notify` | Other | `full` / `other` | Mutating | Send a message from the caller to another agent's inbox. |
-| 96 | `memory_skill_compositional_context` | Other | `full` / `other` | Read-only | Return skill body plus `composes_with_reflections` bounded by `max_reflection_depth`. |
-| 97 | `memory_skill_delete` | Other | `full` / `other` | Mutating | Hard-purge an entire skill lineage (irreversible; retire-first gated). |
-| 98 | `memory_skill_export` | Other | `full` / `other` | Mutating | Export a skill to a folder (fenced under record-stop because it writes to disk). |
-| 99 | `memory_skill_get` | Other | `full` / `other` | Read-only | Get full skill activation payload (metadata and body). |
-| 100 | `memory_skill_list` | Other | `full` / `other` | Read-only | List current (non-superseded) skills without body text. |
-| 101 | `memory_skill_promote_from_reflection` | Other | `full` / `other` | Mutating | Promote a Reflection memory into a reusable Agent Skill. |
-| 102 | `memory_skill_register` | Other | `full` / `other` | Mutating | Register an `agentskills.io` `SKILL.md` from a folder or inline text. |
-| 103 | `memory_skill_resource` | Other | `full` / `other` | Read-only | Fetch and SHA-256 digest-verify a skill resource. |
-| 104 | `memory_skill_retire` | Other | `full` / `other` | Mutating | Retire (hide and block re-register) or unretire a skill lineage. |
+| 52 | `memory_corroborate` | Power | `full` / `power` | Mutating | Record an independent agent corroboration or operator endorsement (`Asserted -> Corroborated -> Established`). |
+| 53 | `memory_cost` | Power | `full` / `power` | Read-only | Query live token and advisory/attributed micro-USD cost by namespace or lineage (remains live under record-stop). |
+| 54 | `memory_dependents_of_invalidated` | Power | `full` / `power` | Read-only | List dependents flagged by the invalidation walker. |
+| 55 | `memory_deref` | Power | `full` / `power` | Read-only | Dereference a `memory_offload` `ref_id` with SHA-256 verification. |
+| 56 | `memory_detect_contradiction` | Power | `full` / `power` | Mutating | Evaluate contradiction via `[decision]` (`heuristic`/`ollama`/`http`) with fail-closed `abstain` and opt-in `conserve: bool`. |
+| 57 | `memory_expand_query` | Power | `full` / `power` | Read-only | LLM-expand a search query into related terms (smart/autonomous tier). |
+| 58 | `memory_export_reflection` | Power | `full` / `power` | Read-only | Render a single reflection memory as Markdown or JSON (no filesystem write). |
+| 59 | `memory_inbox` | Power | `full` / `power` | Read-only | List messages sent to an agent via `memory_notify`. |
+| 60 | `memory_ingest_multistep` | Power | `full` / `power` | Mutating | Multi-step ingest combining deterministic helpers and LLM extraction stages. |
+| 61 | `memory_lease_acquire` | Power | `full` / `power` | Mutating | Acquire a single-holder lease on a coordination action. |
+| 62 | `memory_lease_get` | Power | `full` / `power` | Read-only | Read the active lease on a coordination action. |
+| 63 | `memory_lease_release` | Power | `full` / `power` | Mutating | Release an owned lease on a coordination action. |
+| 64 | `memory_lease_renew` | Power | `full` / `power` | Mutating | Heartbeat-renew an owned lease on a coordination action. |
+| 65 | `memory_offload` | Power | `full` / `power` | Mutating | Offload verbatim content into `offloaded_blobs`; returns `ref_id`. |
+| 66 | `memory_persona` | Power | `full` / `power` | Read-only | Fetch the latest Persona artifact for an entity. |
+| 67 | `memory_persona_generate` | Power | `full` / `power` | Mutating | Generate or regenerate a Persona artifact for an entity. |
+| 68 | `memory_quota_status` | Power | `full` / `power` | Read-only | Report per-agent and per-namespace quota usage. |
+| 69 | `memory_reflect` | Power | `full` / `power` | Mutating | Persist a reflection memory plus `reflects_on` provenance links to each source. |
+| 70 | `memory_reflection_origin` | Power | `full` / `power` | Read-only | Inspect cross-peer provenance of a reflection memory. |
+| 71 | `memory_routine_create` | Power | `full` / `power` | Mutating | Create a draft routine (parameterized action + edge template). |
+| 72 | `memory_routine_freeze` | Power | `full` / `power` | Mutating | Freeze a routine (`draft -> frozen`), Ed25519-attested when signing is armed. |
+| 73 | `memory_routine_list` | Power | `full` / `power` | Read-only | List a namespace's routines by state (newest-first). |
+| 74 | `memory_routine_run` | Power | `full` / `power` | Mutating | Materialize a frozen routine template into live coordination action rows. |
+| 75 | `memory_routine_status` | Power | `full` / `power` | Read-only | Fetch a routine run by ID with state and created action IDs. |
+| 76 | `memory_rule_list` | Power | `full` / `power` | Read-only | List substrate-level agent-action governance rules. |
+| 77 | `memory_share` | Power | `full` / `power` | Mutating | Share a memory with another agent (copy into `_shared/<from>→<to>/`). |
+| 78 | `memory_signal_ack` | Power | `full` / `power` | Mutating | Acknowledge an inter-agent signal by ID. |
+| 79 | `memory_signal_inbox` | Power | `full` / `power` | Read-only | List unacknowledged signals for a namespace/recipient (direct and broadcast). |
+| 80 | `memory_signal_read` | Power | `full` / `power` | Read-only | Read one signal by ID, mark it read, and report signature verification status. |
+| 81 | `memory_signal_send` | Power | `full` / `power` | Mutating | Send a typed, optionally Ed25519-signed inter-agent signal. |
+| 82 | `memory_signal_thread` | Power | `full` / `power` | Read-only | List a signal correlation thread (oldest-first). |
+| 83 | `memory_subscription_dlq_list` | Power | `full` / `power` | Read-only | List `subscription_dlq` rows whose retry ladder exhausted. |
+| 84 | `memory_subscription_replay` | Power | `full` / `power` | Mutating | Replay `subscription_events` since an RFC3339 timestamp. |
+| 85 | `memory_swarm_rewind` | Power | `full` / `power` | Mutating | Atomically unwind a memory cascade up to `256` hops (`truncated` reporting, `auto_freeze: bool`, opt-in `include_recall_consumers`). |
+| 86 | `memory_agent_list` | Meta | `full` / `meta` | Read-only | List every registered agent. |
+| 87 | `memory_agent_register` | Meta | `full` / `meta` | Mutating | Register an agent in the reserved `_agents` namespace. |
+| 88 | `memory_capabilities` | Meta | Always-on (`core` + `full`) | Read-only | Discover runtime capabilities and expand family schemas (`family=<name>`). |
+| 89 | `memory_recall_observations` | Meta | `full` / `meta` | Read-only | List rows from the `recall_observations` consumption ledger. |
+| 90 | `memory_session_start` | Meta | `full` / `meta` | Mutating | Auto-recall recent memories on session start. |
+| 91 | `memory_stats` | Meta | `full` / `meta` | Read-only | Get memory store statistics (counts, tier breakdown, sizes). |
+| 92 | `memory_archive_list` | Archive | `full` / `archive` | Read-only | List archived (expired) memories. |
+| 93 | `memory_archive_purge` | Archive | `full` / `archive` | Mutating | Permanently delete archived memories. |
+| 94 | `memory_archive_restore` | Archive | `full` / `archive` | Mutating | Restore an archived memory back to the active store. |
+| 95 | `memory_archive_stats` | Archive | `full` / `archive` | Read-only | Show archive statistics (total count and per-namespace breakdown). |
+| 96 | `memory_list_subscriptions` | Other | `full` / `other` | Read-only | List active webhook subscriptions. |
+| 97 | `memory_notify` | Other | `full` / `other` | Mutating | Send a message from the caller to another agent's inbox. |
+| 98 | `memory_skill_compositional_context` | Other | `full` / `other` | Read-only | Return skill body plus `composes_with_reflections` bounded by `max_reflection_depth`. |
+| 99 | `memory_skill_delete` | Other | `full` / `other` | Mutating | Hard-purge an entire skill lineage (irreversible; retire-first gated). |
+| 100 | `memory_skill_export` | Other | `full` / `other` | Mutating | Export a skill to a folder (fenced under record-stop because it writes to disk). |
+| 101 | `memory_skill_get` | Other | `full` / `other` | Read-only | Get full skill activation payload (metadata and body). |
+| 102 | `memory_skill_list` | Other | `full` / `other` | Read-only | List current (non-superseded) skills without body text. |
+| 103 | `memory_skill_promote_from_reflection` | Other | `full` / `other` | Mutating | Promote a Reflection memory into a reusable Agent Skill. |
+| 104 | `memory_skill_register` | Other | `full` / `other` | Mutating | Register an `agentskills.io` `SKILL.md` from a folder or inline text. |
+| 105 | `memory_skill_resource` | Other | `full` / `other` | Read-only | Fetch and SHA-256 digest-verify a skill resource. |
+| 106 | `memory_skill_retire` | Other | `full` / `other` | Mutating | Retire (hide and block re-register) or unretire a skill lineage. |
 
 ---
 
-## 4. All 106 HTTP Route Registrations / 92 Unique Paths (SQLite & PostgreSQL Parity)
+## 4. All 111 HTTP Route Registrations / 97 Unique Paths (SQLite & PostgreSQL Parity)
 
-Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 106`, `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 92`), `src/handlers/routes.rs`, `src/handlers/postgres_gate.rs`, `tests/pg_supported_route_inventory_gate_2799.rs`.
+Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 111`, `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 97`), `src/handlers/routes.rs`, `src/handlers/postgres_gate.rs`, `tests/pg_supported_route_inventory_gate_2799.rs`.
 
 ### 4.1 Middleware Stack (Outermost -> Innermost)
 
@@ -220,11 +226,11 @@ Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 106`, `EXPECTED_PRODUC
 5. **Body Limit & Redacted Diagnostic Span:** Excludes query strings from DEBUG tracing spans.
 6. **PostgreSQL Route Gate (`src/handlers/postgres_gate.rs`):** Pass-through on SQLite; returns structured fail-closed HTTP `501 Not Implemented` on PostgreSQL for the exact `13` un-migrated paths (`14` method handlers, since `/api/v1/skill/{id}` registers `GET` and `DELETE` on one `.route()` call).
 7. **API Key Auth + mTLS Agent Binding:** Binds verified mTLS client cert to mapped agent first; exempts `/api/v1/health`, `/api/v1/monitoring/*`, and mTLS `/api/v1/sync/*` (signature-gated via `X-Memory-Sig`).
-8. **Caller-Authority Chokepoint:** Resolves `Authority` once per request. Exempt: `HEALTH`, `MONITORING_STATUS`, `MONITORING_METRICS`, `METRICS_BARE`, `METRICS`, and prefix `/api/v1/sync/`. Under `HttpIdentityMode::Enforce`, any named `X-Agent-Id` without cryptographic proof (enrolled per-agent API key or mapped mTLS cert) receives `403 attested_identity_required`.
+8. **Caller-Authority Chokepoint & Swarm/Record-Stop Gates:** Resolves `Authority` once per request. Exempt: `HEALTH`, `MONITORING_STATUS`, `MONITORING_METRICS`, `METRICS_BARE`, `METRICS`, and prefix `/api/v1/sync/`. Under `HttpIdentityMode::Enforce`, any named `X-Agent-Id` without cryptographic proof (enrolled per-agent API key or mapped mTLS cert) receives `403 attested_identity_required`. Tripped `[swarm_guard]` breakers fail write ingress closed with HTTP `429 SWARM_GUARD_TRIPPED`; active `record-stop` with `freeze_reads = true` fails caller read handlers closed with HTTP `503 RECORD_STOPPED` while keeping admin inspection/lift routes live.
 
 ### 4.2 Exact PostgreSQL Parity Breakdown
 
-- **PG-Supported via SAL:** **`79` of `92` unique URL paths (`93` of `106` `.route()` registrations)** — zero partial-method splits.
+- **PG-Supported via SAL:** **`84` of `97` unique URL paths (`97` of `111` `.route()` registrations)** — zero partial-method splits.
 - **Fail-Closed HTTP `501` on PostgreSQL (`13` unique paths / `13` `.route()` registrations / `14` HTTP method handlers):**
   1. `POST /api/v1/share` (`SHARE`)
   2. `POST /api/v1/memory_check_agent_action` (`MEMORY_CHECK_AGENT_ACTION`)
@@ -233,7 +239,7 @@ Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 106`, `EXPECTED_PRODUC
   5. `POST /api/v1/memory_subscription_replay` (`MEMORY_SUBSCRIPTION_REPLAY`)
   6–13. All `8` Agent Skills paths (`9` method handlers): `POST /api/v1/skill/register`, `GET /api/v1/skill/list`, `GET`+`DELETE /api/v1/skill/{id}`, `GET /api/v1/skill/{id}/resource`, `POST /api/v1/skill/{id}/export`, `POST /api/v1/skill/{id}/promote`, `POST /api/v1/skill/{id}/compose`, `POST /api/v1/skill/{id}/retire`.
 
-### 4.3 Complete 106-Registration Route Table
+### 4.3 Complete 111-Registration Route Table
 
 | # | Method | URL Path | Route Const | Handler | Auth / Authority Layer | SQLite | PostgreSQL |
 |---:|---|---|---|---|---|---|---|
@@ -343,12 +349,17 @@ Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 106`, `EXPECTED_PRODUC
 | 104 | `POST` | `/api/v1/memory_subscription_dlq_list` | `MEMORY_SUBSCRIPTION_DLQ_LIST` | `handlers::route_1111::handle_subscription_dlq_list_http` | API key / mTLS + Authority | Supported | **501 Not Implemented** |
 | 105 | `POST` | `/api/v1/memory_rule_list` | `MEMORY_RULE_LIST` | `handlers::route_1111::handle_rule_list_http` | API key / mTLS + Authority | Supported | **501 Not Implemented** |
 | 106 | `POST` | `/api/v1/memory_check_agent_action` | `MEMORY_CHECK_AGENT_ACTION` | `handlers::route_1111::handle_check_agent_action_http` | API key / mTLS + Authority | Supported | **501 Not Implemented** |
+| 107 | `GET` | `/api/v1/cost` | `COST` | `handlers::get_cost` | API key / mTLS + Authority | Supported | Supported (SAL) |
+| 108 | `POST` | `/api/v1/memories/detect-contradiction` | `DETECT_CONTRADICTION` | `handlers::detect_contradiction_http::detect_contradiction_http` | API key / mTLS + Authority | Supported | Supported (SAL) |
+| 109 | `POST` | `/api/v1/memories/{id}/corroborate` | `MEMORIES_ID_CORROBORATE` | `handlers::corroborate_memory` | API key / mTLS + Authority | Supported | Supported (SAL) |
+| 110 | `POST` | `/api/v1/admin/quarantine/{id}/release-subtree` | `ADMIN_QUARANTINE_SUBTREE` | `handlers::release_quarantined_subtree` | API key / mTLS + Admin + Authority | Supported | Supported (SAL) |
+| 111 | `POST`, `GET` | `/api/v1/admin/record-stop` | `ADMIN_RECORD_STOP` | `handlers::record_stop_http::{handle_record_stop_http, handle_record_stop_status_http}` | API key / mTLS + Admin + Authority | Supported | Supported (SAL) |
 
 ---
 
-## 5. All 98 Default / 100 `sal` CLI Subcommands
+## 5. All 99 Default / 101 `sal` CLI Subcommands
 
-Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT = 98`, `EXPECTED_CLI_SUBCOMMANDS_SAL = 100`). The `2` `--features sal` additions are `#47 migrate` and `#48 schema-init`.
+Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT = 99`, `EXPECTED_CLI_SUBCOMMANDS_SAL = 101`). The `2` `--features sal` additions are `#47 migrate` and `#48 schema-init`.
 
 | # | CLI Subcommand | Rust Variant | Feature Gate | Role |
 |---:|---|---|---|---|
@@ -371,7 +382,7 @@ Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT
 | 17 | `ai-memory namespace` | `Namespace` | Default | Manage per-namespace standard/policy memory pointers. |
 | 18 | `ai-memory config` | `Config` | Default | Validate (`check`), migrate (`migrate`), or inspect (`show`) `config.toml`. |
 | 19 | `ai-memory export` | `Export` | Default | Export memories and links as JSON (convenience view; use `backup` for DR). |
-| 20 | `ai-memory import` | `Import` | Default | Import memories from JSON stdin. |
+| 20 | `ai-memory import` | `Import` | Default | Import memories from JSON stdin (`--quarantine-unverified` holds unattested rows in `Quarantined`). |
 | 21 | `ai-memory resolve` | `Resolve` | Default | Resolve a contradiction by marking one memory as superseding another. |
 | 22 | `ai-memory shell` | `Shell` | Default | Launch interactive memory REPL shell. |
 | 23 | `ai-memory sync` | `Sync` | Default | Sync memories between two local database files. |
@@ -391,7 +402,7 @@ Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT
 | 37 | `ai-memory deref` | `Deref` | Default | Dereference an offloaded `ref_id` with SHA-256 tamper verification. |
 | 38 | `ai-memory rules` | `Rules` | Default | Manage operator-signed `governance_rules` (`keygen`, `sign-seed`, `enable --sign`, CRUD). |
 | 39 | `ai-memory model-attest` | `ModelAttest` | Default | Enroll and inspect model-family attestations (`model_attestations`). |
-| 40 | `ai-memory quarantine` | `Quarantine` | Default | Inspect and release `Quarantined` memories. |
+| 40 | `ai-memory quarantine` | `Quarantine` | Default | Inspect and release `Quarantined`/`Contaminated` memories (`release --subtree`, `--operator-key`, `--store-url`). |
 | 41 | `ai-memory epoch-apply` | `EpochApply` | Default | Verify and apply signed epoch-freeze manifests. |
 | 42 | `ai-memory pending` | `Pending` | Default | List, approve, or reject governance-pending actions. |
 | 43 | `ai-memory backup` | `Backup` | Default | Snapshot SQLite via `VACUUM INTO` (or native PostgreSQL under `sal-postgres`) with signed manifest. |
@@ -431,7 +442,7 @@ Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT
 | 77 | `ai-memory reembed` | `Reembed` | Default | Full-corpus vector-space migration re-embedding live memories. |
 | 78 | `ai-memory undo-edit` | `UndoEdit` | Default | Non-destructively undo the immediately prior in-place memory edit. |
 | 79 | `ai-memory reown` | `Reown` | Default | Rewrite `metadata.agent_id` ownership stamp on memories. |
-| 80 | `ai-memory stop` | `Stop` | Default | Signed substrate record-stop actuator (`--resume`, `--status`) freezing mutating operations. |
+| 80 | `ai-memory stop` | `Stop` | Default | Signed substrate record-stop actuator (`--freeze-reads`, `--fleet`, `--fleet-peers`, `--store-url`, `--resume`, `--status`). |
 | 81 | `ai-memory replay` | `Replay` | Default | Reconstruct the conversation transcript chain that produced a memory. |
 | 82 | `ai-memory reflect` | `Reflect` | Default | CLI parity for `memory_reflect`. |
 | 83 | `ai-memory subscribe` | `Subscribe` | Default | CLI parity for `memory_subscribe`. |
@@ -443,15 +454,16 @@ Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT
 | 89 | `ai-memory capture-turn` | `CaptureTurn` | Default | CLI twin of `memory_capture_turn` and sink for host capture hooks. |
 | 90 | `ai-memory inbox` | `Inbox` | Default | CLI parity for `memory_inbox`. |
 | 91 | `ai-memory ingest-multistep` | `IngestMultistep` | Default | CLI parity for `memory_ingest_multistep`. |
-| 92 | `ai-memory kg-invalidate` | `KgInvalidate` | Default | CLI parity for `memory_kg_invalidate`. |
+| 92 | `ai-memory kg-invalidate` | `KgInvalidate` | Default | CLI parity for `memory_kg_invalidate` (supports `--cascade` descendant contamination). |
 | 93 | `ai-memory kg-timeline` | `KgTimeline` | Default | CLI parity for `memory_kg_timeline`. |
 | 94 | `ai-memory entity-register` | `EntityRegister` | Default | CLI parity for `memory_entity_register`. |
 | 95 | `ai-memory entity-get-by-alias` | `EntityGetByAlias` | Default | CLI parity for `memory_entity_get_by_alias`. |
 | 96 | `ai-memory dependents-of-invalidated` | `DependentsOfInvalidated` | Default | CLI parity for `memory_dependents_of_invalidated`. |
-| 97 | `ai-memory swarm-rewind` | `SwarmRewind` | Default | Atomic, resumable node-local cascade rewind (`memory_swarm_rewind` parity). |
+| 97 | `ai-memory swarm-rewind` | `SwarmRewind` | Default | Atomic, resumable cascade rewind (`--store-url` PG parity, `--auto-freeze-routines`, 256-hop ceiling). |
 | 98 | `ai-memory reflection-origin` | `ReflectionOrigin` | Default | CLI parity for `memory_reflection_origin`. |
 | 99 | `ai-memory quota-status` | `QuotaStatus` | Default | CLI parity for `memory_quota_status`. |
 | 100 | `ai-memory features` | `Features` | Default | Report Cargo feature flags compiled into this binary. |
+| 101 | `ai-memory cost` | `Cost` | Default | Query live per-namespace or per-lineage token and advisory/attributed micro-USD cost (`--store-url` PG parity). |
 
 ---
 
@@ -526,9 +538,9 @@ Source: `src/storage/migrations.rs`, `migrations/`, `src/store/postgres/`.
 | 5 | `content` | `String` | Body text, or sealed ciphertext envelope when at-rest encryption is active. |
 | 6 | `tags` | `Vec<String>` | Indexed tags (included in PostgreSQL `tsv` since `v89`). |
 | 7 | `priority` | `i32` | Ranking and retention priority. |
-| 8 | `confidence` | `f64` | Epistemic confidence score in `[0.0, 1.0]`. |
+| 8 | `confidence` | `f64` | Epistemic confidence score in `[0.0, 1.0]`. `ConfidenceTier`: `Confirmed` (`>= 0.95`), `Likely` (`>= 0.70`), `Ambiguous` (`< 0.70`); `'default'` and uncorroborated bare `Claim` rows cap effective recall weight at neutral `0.5` (never `Confirmed`). |
 | 9 | `source` | `String` | Origin identifier. |
-| 10 | `access_count` | `i64` | Asynchronously folded recall access count (`access_fold` worker). |
+| 10 | `access_count` | `i64` | Asynchronously folded distinct-reader recall access count (`fold_recall_accesses`: 1 agent recalling N times contributes at most `+1`; anonymous reads contribute `0`). |
 | 11 | `created_at` | `String` | Canonical UTC RFC3339 timestamp (`WriteClock`). |
 | 12 | `updated_at` | `String` | Canonical UTC RFC3339 timestamp (`WriteClock`). |
 | 13 | `last_accessed_at` | `Option<String>` | Last folded recall access timestamp. |
@@ -553,7 +565,7 @@ Source: `src/storage/migrations.rs`, `migrations/`, `src/store/postgres/`.
 ### 7.2 Core Enums, `WriteClock` & At-Rest Envelope Versions
 
 - **`MemoryLinkRelation` (`9` variants, `src/models/link.rs`):**
-  `RelatedTo` (`related_to`), `Supersedes` (`supersedes`, triggers node-local `Contaminated` auto-stamp between reflections), `Contradicts` (`contradicts`), `DerivedFrom` (`derived_from`, **LINEAGE**), `ReflectsOn` (`reflects_on`, **LINEAGE**), `DerivesFrom` (`derives_from`, **LINEAGE**), `DecomposesInto` (`decomposes_into`), `DependsOn` (`depends_on`), `Advances` (`advances`).
+  `RelatedTo` (`related_to`), `Supersedes` (`supersedes`, triggers `Contaminated` auto-stamp per `AI_MEMORY_AUTO_CONTAMINATE_LINKS` — default `reflections`, or `supersedes`/`all`/`off`), `Contradicts` (`contradicts`), `DerivedFrom` (`derived_from`, **LINEAGE**), `ReflectsOn` (`reflects_on`, **LINEAGE**), `DerivesFrom` (`derives_from`, **LINEAGE**), `DecomposesInto` (`decomposes_into`), `DependsOn` (`depends_on`), `Advances` (`advances`).
 - **`MemoryScope` (`5` visibility scopes, `src/models/namespace.rs`):**
   `Private`, `Team`, `Unit`, `Org`, `Collective`.
 - **`LifecycleState` (`8` states, `src/models/memory.rs`):**
@@ -610,3 +622,19 @@ Source: `src/hooks/events.rs`, `src/hooks/enforce.rs`. `PreRecall`, `PreSearch`,
 - **Google A2A 1.0 & Content-Free Wake Plane:** `POST /api/v1/a2a` + `GET /.well-known/agent-card.json` backed by durable `a2a_tasks` on both SQLite and PostgreSQL; same-host content-free UDS wake plane (`ai-memory wake-hub` + `ai-memory wake-listen`, max 256-byte `WakeMeta` hint, zero message bodies) plus SSE `GET /api/v1/inbox/stream`.
 - **Portability v1 (L1 / L2 / L3):** Export fidelity is computed via in-export re-verification (never hardcoded): **L1** data round-trip, **L2** byte-preserved signature verification without re-signing, and **L3** adding `governance_rules` + public trust anchors (private keys are never exported).
 - **Hardened Posture & Enterprise Federation Controls:** For all **31** `asi-hard` pinned knobs and all **25** `ai-memory doctor --posture enterprise-federation` checks, see the [Enterprise Federation Deployment Guide](guides/enterprise-federation-pg19.md).
+
+---
+
+## 10. Swarm Defense & Anti-Poisoning Surface
+
+All multi-agent anti-poisoning defenses ship on **both SQLite and PostgreSQL 19.0** in v1.0.0 GA (measured at 500–1,000 synthetic agents in [swarm-bench-500-v1.0.0.md](bench/swarm-bench-500-v1.0.0.md)):
+
+- **Automated Circuit Breakers (`[swarm_guard]`, `src/swarm_guard/mod.rs`):** Four deterministic, LLM-free sliding-window sensors (write velocity, token burn, recall-fanout/distinct-reader monoculture convergence, and contradiction storms) transition `Closed -> Tripped (HTTP 429 SWARM_GUARD_TRIPPED) -> HalfOpen -> Closed`, emit signed `swarm.circuit_breaker.tripped` events, optionally engage local `record-stop` (`auto_record_stop`), and export Prometheus metrics `ai_memory_swarm_guard_trips_total` and `ai_memory_swarm_guard_state`.
+- **Signed Cross-Node Rewind & Fleet Record-Stop (`src/federation/rewind_intent.rs`, `src/handlers/record_stop_http.rs`, `src/cli/stop.rs`):** Ed25519-signed `SignedRewindIntent` and `SignedFleetRecordStop` envelopes verified against enrolled trusted peer/operator keys; `GET`/`POST /api/v1/admin/record-stop` and `ai-memory stop --freeze-reads --fleet --store-url` optionally fail closed caller reads (`HTTP 503 RECORD_STOPPED`) while admin inspection and lift routes stay accessible.
+- **Honest Confidence, Corroboration Gate & Write Caps (`[corroboration]`, `src/corroboration/`, `src/models/memory.rs`):** Default-source rows and uncorroborated bare `Claim` rows cap at neutral `0.5` (never `Confirmed`); autonomous curator priority up-arming is removed; `POST /api/v1/memories/{id}/corroborate` and `memory_corroborate` advance `Asserted -> Corroborated -> Established` (`>= 2` distinct model families or operator endorsement, discounting same-model echoes by `same_model_family_discount = 0.5`); opt-in `cap_non_operator_writes` clamps non-operator confidence (`<= 0.75`), priority (`<= 7`), and downgrades direct `long` writes to `mid`.
+- **Federation & Import Quarantine Hardening (`src/federation/inbound_taint.rs`, `src/federation/peer_reputation.rs`, `src/portability/import.rs`):** Full quarantine parity across `/sync/push` and pull catch-up (`/sync/since`); pre-apply ancestor taint check + post-link taint propagation across both arrival orders; per-peer sliding-window reputation quarantine (`AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD = 10`, window `3600s` -> `peer_reputation_degraded`); `#4445` non-object pending guard; `AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE`, `AI_MEMORY_FED_SKIP_PRIVATE_PUSH`, constant-time content-hash binding on quarantine release; `ai-memory import --quarantine-unverified` (and HTTP `quarantine_unverified: true`); and `LifecycleState::can_federation_transition_to` validation.
+- **Per-DISTINCT-Reader Recall Weighting & TTL Caps (`src/storage/fold_accesses.rs`, `src/store/postgres/fold_accesses.rs`):** `fold_recall_accesses` counts only new distinct attributed readers (`1` agent recalling `50x` adds at most `+1`; anonymous reads add `0`), enforces single-agent TTL floor caps, and respects active `record-stop`.
+- **Calibrated `[decision]` Slot & PG Contradiction Conservation (`src/decision/mod.rs`, `src/store/postgres/contradiction_10646.rs`):** Offline `"heuristic"` default plus `"ollama"` / `"http"` judges with fail-closed `"abstain"` below `abstain_threshold = 0.65`, atomic PG `conserve_contradiction_pg` activating `0.5x` soft-loser down-weighting in `recall_hybrid`, and opt-in `conserve: bool` on `POST /api/v1/memories/detect-contradiction` and `memory_detect_contradiction`.
+- **256-Hop Deep Lineage, `kg_invalidate --cascade`, Subtree Decontamination & Cost Telemetry:** Lineage and rewind traverse up to `256` hops (`10,000`-node cap) with explicit `truncated` / `max_depth_reached` reporting and opt-in `include_recall_consumers: bool` (`3600s` window); `kg_invalidate --cascade` and `AI_MEMORY_AUTO_CONTAMINATE_LINKS` govern contamination stamping; `ai-memory swarm-rewind --store-url` brings PG CLI parity + `--auto-freeze-routines`; `ai-memory quarantine release <id> --subtree --operator-key <path>` / `POST /api/v1/admin/quarantine/{id}/release-subtree` atomically decontaminates subtrees with `OperatorDecontaminateKey`; and `ai-memory cost` / `GET /api/v1/cost` / `memory_cost` / `metadata.cost_attribution` + 6 Prometheus gauges (`ai_memory_cost_tokens_total`, `ai_memory_cost_rows_total`, `ai_memory_cost_namespaces_total`, `ai_memory_cost_advisory_micro_usd_total`, `ai_memory_cost_estimated_usd_micros_total`, `ai_memory_cost_refreshed_at_seconds`) expose live spend telemetry.
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

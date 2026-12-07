@@ -11,7 +11,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>ai-memory &middot; Complete config.toml Reference (v1.0.0 GA)</title>
-<meta name="description" content="Complete v1.0.0 GA TOML configuration reference for ai-memory: every AppConfig top-level field, all 28 config.toml sections, 10 deprecated v1 flat keys, exact Rust types, defaults, env overrides, fail-closed boot validation, and ai-memory config CLI subcommands.">
+<meta name="description" content="Complete v1.0.0 GA TOML configuration reference for ai-memory: every AppConfig top-level field, all 31 config.toml sections (194 accepted leaf keys including [swarm_guard], [corroboration], and [decision]), 10 deprecated v1 flat keys, exact Rust types, defaults, env overrides, fail-closed boot validation, and ai-memory config CLI subcommands.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/configuration.html">
 <meta name="color-scheme" content="light dark">
@@ -237,12 +237,11 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">v1.0.0 GA &middot; Single Source of Truth</span>
     <h1>Complete <code>config.toml</code> Reference</h1>
-    <p class="tagline">Every field of <code>AppConfig</code> (<code>src/config.rs</code>), every one of the <strong>28 TOML sections</strong>, all <strong>10 deprecated v1 flat keys</strong>, exact Rust types, compiled defaults, environment-variable overrides, fail-closed boot validation rules, and the <code>ai-memory config</code> CLI subcommands.</p>
+    <p class="tagline">Every field of <code>AppConfig</code> (<code>src/config.rs</code>), every one of the <strong>31 TOML sections</strong> (<strong>194 accepted leaf keys</strong> including <code>[swarm_guard]</code>, <code>[corroboration]</code>, and <code>[decision]</code>), all <strong>10 deprecated v1 flat keys</strong>, exact Rust types, compiled defaults, environment-variable overrides, fail-closed boot validation rules, and the <code>ai-memory config</code> CLI subcommands.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill hi">v1.0.0 GA &middot; Config Format v2</span>
-      <span class="pill">50 AppConfig fields</span>
-      <span class="pill">28 TOML sections</span>
+      <span class="pill">31 TOML sections &middot; 194 accepted leaves</span>
       <span class="pill">Fail-closed unknown keys (EX_CONFIG 78)</span>
       <span class="pill">Zero inline secrets</span>
     </div>
@@ -533,7 +532,7 @@ footer a{color:var(--ink-mid)}
           <tr><td><code>identity.anonymize_default</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>AI_MEMORY_ANONYMIZE</code></td><td>When <code>true</code>, synthesizes <code>anonymous:pid-&lt;pid&gt;-&lt;uuid8&gt;</code> instead of <code>host:&lt;hostname&gt;:pid-&lt;pid&gt;-&lt;uuid8&gt;</code> when no explicit <code>agent_id</code> is supplied.</td></tr>
           <tr><td><code>boot.enabled</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>true</code></td><td><code>AI_MEMORY_BOOT_ENABLED</code></td><td><code>false</code> silences <code>ai-memory boot</code> (empty stdout &amp; stderr, exit 0).</td></tr>
           <tr><td><code>boot.redact_titles</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td>&mdash;</td><td>Replaces memory titles with <code>&lt;redacted&gt;</code> in <code>ai-memory boot</code> output.</td></tr>
-          <tr><td><code>mcp.profile</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"core"</code></td><td>CLI <code>--profile</code> &gt; <code>AI_MEMORY_PROFILE</code></td><td><code>core</code> (7), <code>graph</code> (19), <code>admin</code> (21), <code>power</code> (57), <code>full</code> (104), or lowercase comma-separated families (e.g. <code>"core,graph,archive"</code>). Case-sensitive; unknown family returns <code>ProfileParseError</code>.</td></tr>
+          <tr><td><code>mcp.profile</code></td><td><code>Option&lt;String&gt;</code></td><td><code>"core"</code></td><td>CLI <code>--profile</code> &gt; <code>AI_MEMORY_PROFILE</code></td><td><code>core</code> (7), <code>graph</code> (19), <code>admin</code> (21), <code>power</code> (59), <code>full</code> (106), or lowercase comma-separated families (e.g. <code>"core,graph,archive"</code>). Case-sensitive; unknown family returns <code>ProfileParseError</code>.</td></tr>
           <tr><td><code>mcp.allowlist</code></td><td><code>Option&lt;HashMap&lt;String, Vec&lt;String&gt;&gt;&gt;</code></td><td><code>None</code> (disabled)</td><td>&mdash;</td><td>Maps exact <code>agent_id</code>, longest prefix, or <code>"*"</code> to allowed family names (or <code>["full"]</code>) for <code>memory_capabilities --include-schema</code>.</td></tr>
           <tr><td><code>mcp.profile_hint_in_errors</code></td><td><code>bool</code></td><td><code>false</code></td><td>&mdash;</td><td>Default <code>false</code> returns minimal <code>"unknown tool: &lt;name&gt;"</code> (prevents surface probing); <code>true</code> restores family hint.</td></tr>
           <tr><td><code>mcp.single_tenant_trust_all</code></td><td><code>bool</code></td><td><code>false</code></td><td>&mdash;</td><td>Explicitly restores legacy cross-agent <code>memory_inbox</code> access when <code>AI_MEMORY_AGENT_ID</code> is unset; emits WARN on every call.</td></tr>
@@ -698,6 +697,41 @@ footer a{color:var(--ink-mid)}
           <tr><td><code>AI_MEMORY_REFLECT_DECORRELATION_DOMINANCE_THRESHOLD</code></td><td><code>0.8</code></td><td><code>f64</code> in <code>(0.0, 1.0]</code>.</td></tr>
           <tr><td><code>AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY</code></td><td><code>"advisory"</code></td><td><code>off</code> / <code>advisory</code> / <code>enforce</code> &mdash; binds per-agent API key principal against <code>X-Agent-Id</code> and gates IDOR-sensitive/admin routes.</td></tr>
           <tr><td><code>AI_MEMORY_RERANK_POOL_SIZE</code></td><td>CPU count</td><td><code>1..=20</code>. Cross-encoder batcher worker threads.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SWARM DEFENSE SECTIONS 29-31 ============ -->
+<section id="swarm-defense-config">
+  <div class="container">
+    <span class="eyebrow">Sections 29 &ndash; 31 &middot; Boid Poisoning Defense (#10646)</span>
+    <h2><code>[swarm_guard]</code>, <code>[corroboration]</code>, and <code>[decision]</code></h2>
+    <p class="lede">Added in v1.0.0 GA (total <strong>31 TOML sections / 194 accepted leaf keys</strong> in <code>src/config/unknown_keys.rs</code>). Env overrides always beat TOML values and compiled defaults.</p>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Section.Key</th><th>Rust Type</th><th>Default</th><th>Env Override</th><th>Behavior &amp; Bounds</th></tr></thead>
+        <tbody>
+          <tr><td><code>swarm_guard.enabled</code></td><td><code>bool</code></td><td><code>false</code> (<code>true</code> enterprise)</td><td><code>AI_MEMORY_SWARM_GUARD_ENABLED</code></td><td>Arms the 4 LLM-free sliding-window circuit breakers (HTTP <code>429 SWARM_GUARD_TRIPPED</code>).</td></tr>
+          <tr><td><code>swarm_guard.window_secs</code></td><td><code>u64</code></td><td><code>60</code></td><td><code>AI_MEMORY_SWARM_GUARD_WINDOW_SECS</code></td><td>Sliding window length in seconds.</td></tr>
+          <tr><td><code>swarm_guard.max_writes_per_window</code></td><td><code>usize</code></td><td><code>500</code></td><td><code>AI_MEMORY_SWARM_GUARD_MAX_WRITES</code></td><td>Write-velocity burst ceiling per namespace per window.</td></tr>
+          <tr><td><code>swarm_guard.max_recalls_per_memory_window</code></td><td><code>usize</code></td><td><code>200</code></td><td><code>AI_MEMORY_SWARM_GUARD_MAX_RECALLS_PER_MEMORY</code></td><td>Single-memory recall fan-out ceiling per window.</td></tr>
+          <tr><td><code>swarm_guard.max_distinct_readers_burst</code></td><td><code>usize</code></td><td><code>100</code></td><td><code>AI_MEMORY_SWARM_GUARD_MAX_DISTINCT_READERS</code></td><td>Monoculture convergence distinct-reader burst ceiling per window.</td></tr>
+          <tr><td><code>swarm_guard.max_contradictions_per_window</code></td><td><code>usize</code></td><td><code>20</code></td><td><code>AI_MEMORY_SWARM_GUARD_MAX_CONTRADICTIONS</code></td><td>Contradiction-storm ceiling per namespace/root per window.</td></tr>
+          <tr><td><code>swarm_guard.max_tokens_per_window</code></td><td><code>u64</code></td><td><code>500_000</code></td><td><code>AI_MEMORY_SWARM_GUARD_MAX_TOKENS</code></td><td>Cumulative write + recall token-burn ceiling per window.</td></tr>
+          <tr><td><code>swarm_guard.cooldown_secs</code></td><td><code>u64</code></td><td><code>300</code></td><td><code>AI_MEMORY_SWARM_GUARD_COOLDOWN_SECS</code></td><td>Cooldown before <code>Tripped &rarr; HalfOpen</code> single-probe recovery.</td></tr>
+          <tr><td><code>swarm_guard.auto_record_stop</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>AI_MEMORY_SWARM_GUARD_AUTO_RECORD_STOP</code></td><td>Optionally engages record-stop automatically when tripped.</td></tr>
+          <tr><td><code>corroboration.require_corroboration</code></td><td><code>usize</code></td><td><code>0</code></td><td><code>AI_MEMORY_REQUIRE_CORROBORATION</code></td><td><code>0</code> (disabled) or <code>2..=64</code> distinct writers required for <code>Corroborated</code> / <code>Established</code>.</td></tr>
+          <tr><td><code>corroboration.cap_non_operator_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>AI_MEMORY_CAP_NON_OPERATOR_WRITES</code></td><td>Clamps non-operator confidence/priority and downgrades direct <code>long &rarr; mid</code>.</td></tr>
+          <tr><td><code>corroboration.same_model_family_discount</code></td><td><code>f64</code></td><td><code>0.5</code></td><td><code>AI_MEMORY_CORROBORATION_SAME_MODEL_DISCOUNT</code></td><td><code>[0.0, 1.0]</code> weight applied to same-model-family corroborators.</td></tr>
+          <tr><td><code>corroboration.non_operator_max_confidence</code></td><td><code>f64</code></td><td><code>0.75</code></td><td><code>AI_MEMORY_NON_OPERATOR_MAX_CONFIDENCE</code></td><td><code>[0.0, 1.0]</code> cap on non-operator <code>CallerProvided</code> confidence.</td></tr>
+          <tr><td><code>corroboration.non_operator_max_priority</code></td><td><code>i32</code></td><td><code>7</code></td><td><code>AI_MEMORY_NON_OPERATOR_MAX_PRIORITY</code></td><td><code>1..=10</code> cap on non-operator priority.</td></tr>
+          <tr><td><code>decision.provider</code></td><td><code>DecisionProviderKind</code></td><td><code>"heuristic"</code></td><td><code>AI_MEMORY_DECISION_PROVIDER</code></td><td><code>"heuristic"</code> (offline deterministic), <code>"ollama"</code>, or <code>"http"</code>.</td></tr>
+          <tr><td><code>decision.abstain_threshold</code></td><td><code>f64</code></td><td><code>0.65</code></td><td><code>AI_MEMORY_DECISION_ABSTAIN_THRESHOLD</code></td><td><code>[0.0, 1.0]</code>; below threshold fails closed to <code>"abstain"</code>.</td></tr>
+          <tr><td><code>decision.timeout_ms</code></td><td><code>u64</code></td><td><code>5_000</code></td><td><code>AI_MEMORY_DECISION_TIMEOUT_MS</code></td><td><code>100..=120_000</code> ms decision call timeout.</td></tr>
+          <tr><td><code>decision.endpoint</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td><code>AI_MEMORY_DECISION_ENDPOINT</code></td><td>Endpoint URL for <code>ollama</code> or <code>http</code> decision providers.</td></tr>
+          <tr><td><code>decision.model</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td><code>AI_MEMORY_DECISION_MODEL</code></td><td>Model identifier for <code>ollama</code> or <code>http</code> decision providers.</td></tr>
         </tbody>
       </table>
     </div>

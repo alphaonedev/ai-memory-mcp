@@ -1271,19 +1271,24 @@ For the swarm topology:
   symmetrically on both peers' substrate. This is the A2A-6 pattern:
   cross-agent contradictions are first-class graph edges, not
   individual-side rejections.
-- **Containment is node-local (#3266 item 3, R2.6).** A swarm rewind
-  (`memory_swarm_rewind`) and the `Contaminated` taint are applied to
-  THIS node's copy only: **a peer does not inherit a rewind — each node
-  rewinds its own copy** (run the rewind on every node that holds the
-  cascade). Replication cannot undo or spread it: the lifecycle merge
-  keeps a LOCAL `contaminated` / `quarantined` state against any newer
-  peer write, and a wire `contaminated` / `quarantined` lifecycle (plus
-  any wire `metadata.contamination` marker) is normalised to `open` at
-  every receive funnel, on both backends. A lifecycle `tombstoned`, by
-  contrast, is a replicated deletion and still converges. The route
-  OUT is the audited operator release (`ai-memory quarantine release`),
-  which decontaminates to the recorded prior visible state and appends a
-  signed `swarm.decontaminate` event.
+- **Swarm containment, local-taint-wins & signed fleet propagation (#3266, #10646).**
+  A local swarm rewind (`POST /api/v1/memory_swarm_rewind`, `ai-memory swarm-rewind --store-url`,
+  or MCP `memory_swarm_rewind`) walks up to **256 hops** (`LINEAGE_MAX_NODES = 10_000`,
+  `truncated: bool`, opt-in `include_recall_consumers: bool`, `--auto-freeze-routines`)
+  and local-taint-wins prevents ordinary CRDT replication from clearing local
+  `contaminated` / `quarantined` state or forging unauthenticated taint from the wire
+  (while `InboundTaintOp` blocks re-infection from locally contaminated provenance
+  ancestors in both arrival orders and `LifecycleState::can_federation_transition_to`
+  validates non-overlay transitions). For authenticated cross-node containment,
+  v1.0.0 GA (`#10646` `G-02`) ships Ed25519-signed **`SignedRewindIntent`** and
+  **`SignedFleetRecordStop`** (`GET`/`POST /api/v1/admin/record-stop`,
+  `ai-memory stop --freeze-reads --fleet`), verified against enrolled peer/operator keys
+  and deduplicated by `intent_id`/`stop_id`. A lifecycle `tombstoned`, by contrast, is a
+  replicated deletion and still converges. The route OUT is the audited operator release —
+  single-row (`ai-memory quarantine release <id>`) or atomic subtree
+  (`ai-memory quarantine release <id> --subtree [--operator-key <PATH>]` /
+  `POST /api/v1/admin/quarantine/{id}/release-subtree`) — which decontaminates to the
+  recorded prior visible state and appends a signed `swarm.decontaminate` event.
 
 ### 8.4 Trust bootstrap (TOFU allowlist)
 

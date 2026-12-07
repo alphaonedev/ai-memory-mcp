@@ -9,7 +9,7 @@ layout: doc
 
 **Key features for admins (v1.0.0 GA):** no memory content in context until recall (replaces built-in auto-memory; the MCP tool schemas still cost a fixed per-request budget), TOON compact default response format (79% smaller than JSON), MCP prompts for proactive AI behavior (`recall-first`, `memory-workflow`), 4 feature tiers (keyword → autonomous, with any LLM backend post-#1067 — local Ollama, xAI Grok, OpenAI, Anthropic, Gemini, etc.), Ed25519 write & link attestation, a **22-event hook pipeline** (10 wired in production; 12 post/notify variants unwired at v1.0.0 — see [`hook-pipeline.md`](hook-pipeline.html)), sidechain transcripts, certified **PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** backend, capabilities v3, enforcing permissions + A2A 1.0 approvals, **31 pinned `asi-hard` knobs**, and **25 `ai-memory doctor --posture enterprise-federation` checks**. Coverage is held above the ≥92% project bar; historical baselines live on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and in `CHANGELOG.md`.
 
-> **Maturity framing (v1.0.0 GA).** **Singleton local-first MCP SQLite** (T1/T2 in the [architectures matrix](https://alphaonedev.github.io/ai-memory-mcp/architectures.html)) and **Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** are **v1.0.0 GA** (certified in-PR via `cert-postgres-age.yml` and 25 machine-verified posture checks; 79 of 92 HTTP paths PG-supported and 13 fail-closed `501`, while `ai-memory mcp` stdio remains SQLite-only). Secure defaults are ON at v1.0.0 GA: daemon listeners serve HTTPS/TLS only (zero-plaintext), `permissions.mode` defaults to `enforce`, HTTP direct-write agent attestation defaults ON, and federation envelope/write/signal signatures, nonces, and peer enrollment default ON. See [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html) and the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) for exact scope boundaries.
+> **Maturity framing (v1.0.0 GA).** **Singleton local-first MCP SQLite** (T1/T2 in the [architectures matrix](https://alphaonedev.github.io/ai-memory-mcp/architectures.html)) and **Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** are **v1.0.0 GA** (certified in-PR via `cert-postgres-age.yml` and 25 machine-verified posture checks; 84 of 97 HTTP paths PG-supported and 13 fail-closed `501`, while `ai-memory mcp` stdio remains SQLite-only). Secure defaults are ON at v1.0.0 GA: daemon listeners serve HTTPS/TLS only (zero-plaintext), `permissions.mode` defaults to `enforce`, HTTP direct-write agent attestation defaults ON, and federation envelope/write/signal signatures, nonces, and peer enrollment default ON. See [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html) and the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) for exact scope boundaries.
 
 ## Deployment Options
 
@@ -48,7 +48,7 @@ Run the HTTP daemon directly in the foreground:
 ai-memory --db /path/to/ai-memory.db serve
 ```
 
-The daemon listens on `127.0.0.1:9077` by default and exposes 106 HTTP route registrations (92 unique URL paths) (canonical count on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)).
+The daemon listens on `127.0.0.1:9077` by default and exposes 111 HTTP route registrations (97 unique URL paths) (canonical count on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)).
 
 ### Systemd (Production HTTP Daemon)
 
@@ -143,7 +143,7 @@ The `--tier` flag controls which features are enabled. Each tier builds on the p
 | `keyword` | keyword subset | No | No | Minimal |
 | `semantic` (default) | semantic subset | Yes (HuggingFace) | No | ~256 MB |
 | `smart` | smart subset (LLM tools enabled) | Yes | Yes — any provider (#1067): Ollama, xAI, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp | ~1 GB (local Ollama) / ~256 MB (remote endpoint) |
-| `autonomous` | full 104-entry surface (v1.0.0; 103 callable memory tools + the always-on `memory_capabilities` bootstrap) | Yes | Yes — same as smart (#1067) | ~4 GB (local Ollama) / ~3 GB (remote LLM, local cross-encoder) |
+| `autonomous` | full 106-entry surface (v1.0.0; 105 callable memory tools + the always-on `memory_capabilities` bootstrap) | Yes | Yes — same as smart (#1067) | ~4 GB (local Ollama) / ~3 GB (remote LLM, local cross-encoder) |
 
 Set the tier when starting the MCP server or running per-invocation
 subcommands (`mcp`, `store`, `recall`, etc.):
@@ -661,7 +661,7 @@ profile is active.
 | `graph` | core + Graph family | Agents that walk `memory_link` / `memory_get_links` / `memory_kg_query` / `memory_find_paths` / `memory_verify` / `memory_replay` / the entity + taxonomy tools. |
 | `admin` | core + Lifecycle + Governance families | Operator sessions doing `memory_pending_*`, `memory_check_agent_action`, `memory_rule_list`, agent registration, lifecycle ops. |
 | `power` | core + Power family | Smart/autonomous tier deployments that want `memory_consolidate`, `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, `memory_check_duplicate`, `memory_inbox`, the subscription-reliability tools, etc. always available. |
-| `full` | every family — **104 advertised entries** (103 callable memory tools + the always-on `memory_capabilities` bootstrap; both numbers are intentional, see issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862)) | Pre-v0.6.4 behavior 1:1, plus v0.7/v0.8/v0.9 additions. Canonical count asserted by `Profile::full().expected_tool_count()` in `src/profile.rs`. |
+| `full` | every family — **106 advertised entries** (105 callable memory tools + the always-on `memory_capabilities` bootstrap; both numbers are intentional, see issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862)) | Pre-v0.6.4 behavior 1:1, plus v0.7/v0.8/v0.9/v1.0 additions. Canonical count asserted by `Profile::full().expected_tool_count()` in `src/profile.rs`. |
 
 **v0.7 core additions:** `memory_load_family(family)` and `memory_smart_load(intent)` live in the Core family, so every named profile (all of which include core) advertises them. **They load MEMORIES tagged with a family — they do NOT register tools.** `memory_load_family` returns the top-k recent + high-priority memories whose `metadata.family` matches, and `memory_smart_load` picks the best-matching family from a free-text intent and forwards to it; neither mutates the tool registry or the resolved `Profile`, so neither makes an unloaded tool callable ([#2781](https://github.com/alphaonedev/ai-memory-mcp/issues/2781); the pre-#2781 sentence here claimed they "register additional families at runtime"). Restarting under a wider `--profile` is the only way to widen the callable tool surface. The pinned phrasings the agent sees live in [`v0.7/canonical-phrasings.md`](v0.7/canonical-phrasings.html).
 
@@ -1829,7 +1829,7 @@ Both are cleaned up on graceful shutdown (the daemon runs `PRAGMA wal_checkpoint
 
 Maximum request body size: **2 MiB** (`HTTP_BODY_LIMIT_BYTES` in `src/lib.rs`).
 
-The HTTP daemon exposes **106 production `.route(...)` registrations / 92 unique URL paths** (canonical count via codegraph `codegraph_search kind=route limit=106` filtered to `src/lib.rs` excluding the `#[cfg(test)]`-gated test-only routes; multi-line-aware path extraction via `awk '/\.route\(/{in=1}in&&/"\/[^"]*"/{match($0,/"\/[^"]*"/);print substr($0,RSTART,RLENGTH);in=0}' src/lib.rs | sort -u`. The table below lists the high-traffic surfaces — see [`docs/API_REFERENCE.md`](API_REFERENCE.html) for the complete enumeration):
+The HTTP daemon exposes **111 production `.route(...)` registrations / 97 unique URL paths** (84 of 97 paths / 97 of 111 registrations PG-supported; canonical count via codegraph `codegraph_search kind=route limit=111` filtered to `src/lib.rs` excluding the `#[cfg(test)]`-gated test-only routes; multi-line-aware path extraction via `awk '/\.route\(/{in=1}in&&/"\/[^"]*"/{match($0,/"\/[^"]*"/);print substr($0,RSTART,RLENGTH);in=0}' src/lib.rs | sort -u`. Includes all 5 `#10646` Boid Poisoning PG-supported routes: `GET /api/v1/cost`, `POST /api/v1/memories/detect-contradiction`, `POST /api/v1/memories/{id}/corroborate`, `POST /api/v1/admin/quarantine/{id}/release-subtree`, and `GET`/`POST /api/v1/admin/record-stop`, plus 8 Prometheus gauges `ai_memory_swarm_guard_{trips_total,state}` and `ai_memory_cost_{tokens_total,rows_total,namespaces_total,advisory_micro_usd_total,estimated_usd_micros_total,refreshed_at_seconds}`. The table below lists the high-traffic surfaces — see [`docs/API_REFERENCE.md`](API_REFERENCE.html) for the complete enumeration):
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -2520,3 +2520,5 @@ child commands. Cargo's self dev-dependency enables the `test-support` feature
 across the integration-test library boundary, including CLI children. Test builds
 use this shared temporary fallback even when a child clears its environment;
 ordinary production builds do not enable it. The test resolver panics on a key path under HOME, including aliases.
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

@@ -237,7 +237,7 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
     <li><b>Leg 1:</b> agent to daemon over mTLS.</li>
     <li><b>Leg 2:</b> daemon to PostgreSQL with TLS verify-full.</li>
     <li><b>Leg 3:</b> daemon to daemon over mTLS, gated by the peer allowlist, X-API-Key and peer attestation.</li>
-    <li><b>Test agents</b> (GLM-5.3-Flash through OpenRouter) execute tests only. They never write code or open PRs.</li>
+    <li><b>Test agents</b> (lightweight OpenRouter test models) execute tests only. They never write code or open PRs.</li>
   </ul>
 </section>
 
@@ -283,7 +283,7 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
     <thead><tr><th>Scheme</th><th>Waves and agents</th><th>Decision rule</th><th>Used for</th><th>Runs published on release/v1.0.0</th></tr></thead>
     <tbody>
       <tr><td><b>1x3</b></td><td>3 independent assessors</td><td>≥2 of 3</td><td>A quick adopt or reject on one narrow question</td><td>BAML and PAW assessments (2026-09-19)</td></tr>
-      <tr><td><b>3x3</b></td><td>3 assess → 3 attack → 3 vote → synthesis · 10 agent runs</td><td>≥2 of 3, counted by script</td><td>Focused audits with a clear scope</td><td>OpenViking code-level comparison, US agent-memory market audit (2026-09-27); code-reduction plan #4130; #3949 adversarial audit</td></tr>
+      <tr><td><b>3x3</b></td><td>3 assess → 3 attack → 3 vote → synthesis · 10 agent runs</td><td>≥2 of 3, counted by script</td><td>Focused audits with a clear scope</td><td>External memory-project code-level comparison, US agent-memory market audit (2026-09-27); code-reduction plan #4130; #3949 adversarial audit</td></tr>
       <tr><td><b>3x7</b></td><td>12 evidence dossiers → 7 assess → merge → 7 attack → 7 vote → synthesis → publish · 36 agent runs</td><td>≥4 of 7, counted by script</td><td>High-stakes, many-sided decisions</td><td>Competitor assessment #4055 (2026-09-27), boids emergence (2026-09-23), 3x7 adjudication, Grok dogfood full-spectrum</td></tr>
       <tr><td><b>11- and 21-agent votes</b></td><td>One wide panel of 11 or 21 independent agents</td><td>Majority of the panel</td><td>Direction-setting questions that need many independent viewpoints</td><td>Red Queen 11- and 21-agent votes, corpus completeness (21 agents)</td></tr>
       <tr><td><b>Documentation 3x7</b></td><td>7 doc lenses → 7 critics → 7 voters → drift register · 22 agent runs</td><td>≥4 of 7 per drift item</td><td>Keeping every doc and the GitHub Pages site true to the code</td><td>First full run in progress (started 2026-09-29), see section 09</td></tr>
@@ -397,7 +397,7 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
 
 
 <section class="dia" id="a2atest">
-  <div class="dhead"><span class="num">16</span><h2>Exhaustive A2A testing: low-cost AI agent clusters</h2><p>We spin up clusters of AI agents on a low-cost model, GLM-5.3-Flash through OpenRouter. They run natively on f1 and f2, and on DigitalOcean droplets created per campaign. Every agent is wired into ai-memory for shared memory and into rust-a2a for agent-to-agent signals. The same wiring runs in both places, so a result on our own nodes can be repeated in a clean room.</p></div>
+  <div class="dhead"><span class="num">16</span><h2>Exhaustive A2A testing: low-cost AI agent clusters</h2><p>We spin up clusters of AI agents on a low-cost OpenRouter test model. They run natively on f1 and f2, and on DigitalOcean droplets created per campaign. Every agent is wired into ai-memory for shared memory and into rust-a2a for agent-to-agent signals. The same wiring runs in both places, so a result on our own nodes can be repeated in a clean room.</p></div>
   <div class="canvas"><svg id="d16" role="img" aria-label="Two AI agent clusters, native and DigitalOcean, each wired into a rust-a2a hub and ai-memory"></svg></div>
   <ul class="notes">
     <li><b>Why a low-cost model:</b> A2A defects show up with numbers of agents, not with one clever agent. A cheap model lets us run many agents for many rounds.</li>
@@ -413,6 +413,7 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
 <footer>
   <div>Sources: live probes of f1 and f2 (processes, listeners, <code>pg_lsclusters</code>, extensions), <code>.github/workflows/ci.yml</code> on release/v1.0.0 @ 4fff967ce, <code>docs/federation.md</code>, the campaign dashboard state, and the Jev usage ledger. Snapshot 2026-09-29.</div>
   <div>ai-memory™ · Apache-2.0 · © 2026 AlphaOne LLC. TypeSafe and Jev are the property of their owners.</div>
+  <p class="age-provenance" style="font-size:0.85em;opacity:0.8;margin-top:0.5rem;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
 </footer>
 </div>
 
@@ -513,7 +514,7 @@ render("d1",{w:1200,h:720,
   {id:"gh",x:895,y:106,w:270,h:78,t:"GitHub · ai-memory-mcp",tone:"gold",s:"release/v1.0.0 · carrier rehearsal/audit-wip\n43 required checks · branch protection\nsigned commits only"},
   {id:"hosted",x:895,y:202,w:270,h:62,t:"GitHub-hosted runner",s:"ubuntu-latest · sqlite leg\n95-min job cap"},
   {id:"jev",x:895,y:282,w:270,h:78,t:"TypeSafe Jev",tone:"jev",badge:"API",s:"api.typesafe.ai/v1/systemone\njev-latest · batched questions\n~200 ms per call"},
-  {id:"or",x:895,y:378,w:270,h:78,t:"OpenRouter",tone:"api",s:"GLM-5.3-Flash acceptance swarm\nremote embeddings\nno Ollama on any node"},
+  {id:"or",x:895,y:378,w:270,h:78,t:"OpenRouter",tone:"api",s:"Lightweight acceptance swarm\nremote embeddings\nno Ollama on any node"},
   {id:"cf",x:895,y:474,w:270,h:62,t:"Cloudflare Pages",s:"test.agenticmem.co · checklist.\nstate pushed every 15 min"},
   {id:"do",x:895,y:554,w:270,h:78,t:"DigitalOcean · Phase B",tone:"pend",s:"4 × s-4vcpu-8gb · nyc3 · TTL 4 h\noperator-authorized · $5 cap\nnot yet run"}],
  edges:[
@@ -562,7 +563,7 @@ render("d2",{w:1200,h:500,
 /* 3 · Federation fabric */
 render("d3",{w:1200,h:540,
  nodes:[
-  {id:"or",x:430,y:24,w:340,h:78,t:"OpenRouter · GLM-5.3-Flash",tone:"api",s:"NHI acceptance swarm + remote embeddings\nexecutes tests only\nnever writes code or opens PRs"},
+  {id:"or",x:430,y:24,w:340,h:78,t:"OpenRouter · Test Swarm",tone:"api",s:"NHI acceptance swarm + remote embeddings\nexecutes tests only\nnever writes code or opens PRs"},
   {id:"a2",x:70,y:150,w:290,h:62,t:"NHI test agents",badge:"f2",s:"drive the full MCP tool surface\nper-campaign runs"},
   {id:"a1",x:840,y:150,w:290,h:62,t:"NHI test agents",badge:"f1",s:"drive the full MCP tool surface\nper-campaign runs"},
   {id:"d2",x:70,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"f2",s:"serve · mTLS listener\nEd25519-signed stores\nnon-blocking boot (#3329)"},
@@ -708,7 +709,7 @@ render("d8",{w:1200,h:400,
          {x:15,y:206,w:1170,h:180,label:"Retest waves · MCP lane",sub:"independent red → green until nothing is left"}],
  nodes:[
   {id:"p1",x:35,y:80,w:200,h:78,t:"3x7 competitor assessment",tone:"gold",s:"9 competitors · 7 lenses\n36 agent runs"},
-  {id:"p2",x:265,y:80,w:200,h:78,t:"3x3 OpenViking",s:"code-level comparison\nof both codebases"},
+  {id:"p2",x:265,y:80,w:200,h:78,t:"3x3 Peer Audit",s:"code-level comparison\nof both codebases"},
   {id:"p3",x:495,y:80,w:200,h:78,t:"3x3 US market",s:"exhaustive US search\nParts I–III"},
   {id:"p4",x:725,y:80,w:200,h:78,t:"Advantage register",s:"every facet, with\nits evidence"},
   {id:"p5",x:955,y:80,w:210,h:78,t:"ROADMAP-v1.1.0-ADDENDUM",tone:"data",s:"merged to release/v1.0.0\nthe end-state product"},
@@ -802,7 +803,17 @@ render("d10",{w:1400,h:710,
 
 /* 11 · measured CI timeline (Promotion 4) */
 (function(){
- const ROWS=[{"n": "tool-count-drift", "j": 1, "k": "gh", "s": 0.0, "e": 0.13, "w": "gh=1"}, {"n": "c8-precheck (33 static gates)", "j": 33, "k": "gh", "s": 0.0, "e": 1.18, "w": "gh=33"}, {"n": "token-budget", "j": 1, "k": "gh", "s": 0.0, "e": 15.2, "w": "gh=1"}, {"n": "CodeQL", "j": 4, "k": "gh", "s": 0.0, "e": 18.73, "w": "gh=4"}, {"n": "Batman mode acceptance", "j": 3, "k": "gh", "s": 0.02, "e": 34.13, "w": "gh=3"}, {"n": "Per-module coverage thresholds", "j": 2, "k": "gh", "s": 0.02, "e": 67.7, "w": "gh=2"}, {"n": "CI (correctness matrix; incl. one re-run)", "j": 15, "k": "mix", "s": 0.17, "e": 160.32, "w": "f1=2,f2=1,gh=12"}, {"n": "Bench", "j": 1, "k": "gh", "s": 0.6, "e": 11.77, "w": "gh=1"}, {"n": "Postgres ignored tests", "j": 1, "k": "f2", "s": 11.83, "e": 45.03, "w": "f2=1"}, {"n": "Certified PG + AGE + pgvector tier", "j": 1, "k": "f2", "s": 67.37, "e": 78.22, "w": "f2=1"}], JOBS=[["Check (linux-fed, enterprise-fed)", "f2", 104.9], ["Check (ubuntu-latest, sqlite)", "gh", 76.6], ["Per-module coverage thresholds", "gh", 66.9], ["Check (macos-fed, enterprise-fed)", "f1", 52.9], ["Postgres ignored tests", "f2", 33.2], ["Check (macos-fed, sqlite)", "f1", 28.1], ["SAL-only feature gate", "gh", 26.2], ["Certified pg+AGE cells", "f2", 10.8], ["vectorlite feature gate", "gh", 4.1], ["Postgres feature gate", "gh", 4.0], ["Lint (fmt + clippy)", "gh", 4.0], ["MSRV (Rust 1.98)", "gh", 3.0], ["Cross-compile Android", "gh", 1.6], ["Cross-compile iOS", "gh", 1.4]];
+ const ROWS=[
+   {"n": "tool-count-drift", "j": 1, "k": "gh", "s": 0.0, "e": 0.13, "w": "gh=1"},
+   {"n": "c8-precheck (33 static gates)", "j": 33, "k": "gh", "s": 0.0, "e": 1.18, "w": "gh=33"},
+   {"n": "token-budget", "j": 1, "k": "gh", "s": 0.0, "e": 15.2, "w": "gh=1"},
+   {"n": "CodeQL", "j": 4, "k": "gh", "s": 0.0, "e": 18.73, "w": "gh=4"},
+   {"n": "Batman mode acceptance", "j": 3, "k": "gh", "s": 0.02, "e": 34.13, "w": "gh=3"},
+   {"n": "Per-module coverage thresholds", "j": 2, "k": "gh", "s": 0.02, "e": 67.7, "w": "gh=2"},
+   {"n": "CI (correctness matrix; incl. one re-run)", "j": 15, "k": "mix", "s": 0.17, "e": 160.32, "w": "f1=2,f2=1,gh=12"},
+   {"n": "Bench", "j": 1, "k": "gh", "s": 0.6, "e": 11.77, "w": "gh=1"},
+   {"n": "Postgres ignored tests", "j": 1, "k": "f2", "s": 11.83, "e": 45.03, "w": "f2=1"},
+   {"n": "Certified PG + AGE + pgvector tier", "j": 1, "k": "f2", "s": 67.37, "e": 78.22, "w": "f2=1"}], JOBS=[["Check (linux-fed, enterprise-fed)", "f2", 104.9], ["Check (ubuntu-latest, sqlite)", "gh", 76.6], ["Per-module coverage thresholds", "gh", 66.9], ["Check (macos-fed, enterprise-fed)", "f1", 52.9], ["Postgres ignored tests", "f2", 33.2], ["Check (macos-fed, sqlite)", "f1", 28.1], ["SAL-only feature gate", "gh", 26.2], ["Certified pg+AGE cells", "f2", 10.8], ["vectorlite feature gate", "gh", 4.1], ["Postgres feature gate", "gh", 4.0], ["Lint (fmt + clippy)", "gh", 4.0], ["MSRV (Rust 1.98)", "gh", 3.0], ["Cross-compile Android", "gh", 1.6], ["Cross-compile iOS", "gh", 1.4]];
  const svg=document.getElementById("d11"); const W=1200, L=330, R=1130, top=58, rh=34;
  const H=top+ROWS.length*rh+60+JOBS.length*24+40;
  svg.setAttribute("viewBox","0 0 "+W+" "+H); svg.style.minWidth="900px";
@@ -880,7 +891,7 @@ render("d13",{w:1400,h:760,
   {id:"b2",x:475,y:390,w:430,h:96,t:"B2 · DigitalOcean clean room (paid)",tone:"pend",s:"4 × s-4vcpu-8gb nyc3 · 1 PG 19.0 node + 3 ai-memory peers\nzero-state install from the RC binary\nfirst >2-node cross-host mesh on the certified triple\nauthorized: TTL 4 h · $5 cap · one run · not yet run"},
   {id:"b1x",x:35,y:504,w:420,h:56,t:"Optional · wake hub at 128 / 256 agents",s:"p50 / p99 latency on f1 and f2 (#3473)"},
   {id:"bg",x:475,y:504,w:430,h:56,t:"Feeds the GA tag and cert §6 wording",s:"cross-host N moves 2 → 3 only if B2 is green"},
-  {id:"sw",x:955,y:390,w:200,h:92,t:"NHI swarm / hive",tone:"api",s:"GLM-5.3-Flash agents\nvia OpenRouter\nexecute tests only"},
+  {id:"sw",x:955,y:390,w:200,h:92,t:"NHI swarm / hive",tone:"api",s:"Lightweight test agents\nvia OpenRouter\nexecute tests only"},
   {id:"am",x:1165,y:390,w:200,h:92,t:"ai-memory",tone:"gold",s:"shared memory\nfederated · quorum writes\nsigned stores"},
   {id:"ra",x:955,y:500,w:200,h:96,t:"rust-a2a hub",tone:"teal",s:"separate project\nnot part of ai-memory\nsigned join / depart\nwake-on-frame · 128–256"},
   {id:"tst",x:1165,y:500,w:200,h:96,t:"What swarms test",tone:"data",s:"memory-poisoning defense\nhard stop / start continuity\nmodule scaling · capacity knee\nswarm/hive tool V&V 22/22"},
@@ -929,7 +940,7 @@ render("d15",{w:1400,h:630,
          {x:1020,y:40,w:360,h:370,label:"Everything gets tested",sub:"last measured values on test.agenticmem.co"},
          {x:20,y:440,w:1360,h:170,label:"Issues: 1:1 and 100% fixed",sub:"policy: fix ALL issues that come out of GA release testing"}],
  nodes:[
-  {id:"nhiE",x:40,y:104,w:200,h:92,t:"AI NHI agents",tone:"api",s:"GLM-5.3-Flash via OpenRouter\nearlier campaigns: Grok\nexecute tests only"},
+  {id:"nhiE",x:40,y:104,w:200,h:92,t:"AI NHI agents",tone:"api",s:"Lightweight agents via OpenRouter\nearlier campaigns: Grok\nexecute tests only"},
   {id:"e1",x:270,y:100,w:290,h:48,t:"mTLS listener + X-API-Key",s:"agent → daemon · leg 1"},
   {id:"e2",x:270,y:156,w:290,h:48,t:"Peer allowlist · attestation · PeerScope",s:"node ↔ node · leg 3"},
   {id:"e3",x:270,y:212,w:290,h:48,t:"Ed25519-signed stores",s:"encrypted in transit · at-rest option"},
@@ -970,9 +981,9 @@ render("d15",{w:1400,h:630,
    {id:"mn",x:365,y:212,w:120,h:56,t:"ai-memory",tone:"gold",s:"shared memory"},
    {id:"hd",x:915,y:212,w:120,h:56,t:"rust-a2a hub",tone:"teal",s:"signals · wake"},
    {id:"md",x:1065,y:212,w:120,h:56,t:"ai-memory",tone:"gold",s:"shared memory"},
-   {id:"ni",x:35,y:418,w:630,h:78,t:"Native cluster · f1 + f2",tone:"data",s:"GLM-5.3-Flash agents ⇄ ai-memory over mTLS · PostgreSQL 19.0 + AGE + pgvector\nrust-a2a hub: signed join / depart · wake-on-frame · 128–256 agents per hub\nwake latency p50 / p99 at 128 and 256 agents (#3473)"},
+   {id:"ni",x:35,y:418,w:630,h:78,t:"Native cluster · f1 + f2",tone:"data",s:"Test swarm agents ⇄ ai-memory over mTLS · PostgreSQL 19.0 + AGE + pgvector\nrust-a2a hub: signed join / depart · wake-on-frame · 128–256 agents per hub\nwake latency p50 / p99 at 128 and 256 agents (#3473)"},
    {id:"di",x:735,y:418,w:630,h:78,t:"DigitalOcean cluster · clean room",tone:"pend",s:"same agents, same ai-memory + rust-a2a wiring as native\nzero-state installs · cross-host federation · private VPC\nhard TTL · spend cap · tag-scoped reapers · torn down after"},
-   {id:"or",x:40,y:540,w:420,h:78,t:"OpenRouter · GLM-5.3-Flash",tone:"api",s:"one low-cost model for every agent\nagents execute tests only"},
+   {id:"or",x:40,y:540,w:420,h:78,t:"OpenRouter · Test Model",tone:"api",s:"one low-cost model for every agent\nagents execute tests only"},
    {id:"ev",x:490,y:540,w:420,h:78,t:"test.agenticmem.co",tone:"data",s:"every native and DigitalOcean run\npublished live"},
    {id:"is",x:940,y:540,w:440,h:78,t:"GitHub issues 1:1 · 100% fixed",tone:"gold",s:"every A2A defect filed as its own issue\nand fixed under the GA testing policy"}],
   edges:[
@@ -996,7 +1007,7 @@ render("d15",{w:1400,h:630,
    });
    const dot=E("circle",{cx:x.toFixed(1),cy:y.toFixed(1),r:8,class:"agent"},layer);
    E("animate",{attributeName:"r",values:"7;9.5;7",dur:"2.4s",begin:(i*0.2).toFixed(2)+"s",repeatCount:"indefinite"},dot);
-   const tt=E("title",{},dot); tt.textContent="GLM-5.3-Flash agent "+(i+1);
+   const tt=E("title",{},dot); tt.textContent="Test swarm agent "+(i+1);
   }
  }
  ring(350,235,[275,240],[425,240],14,172,0.1);

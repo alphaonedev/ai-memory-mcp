@@ -49,7 +49,7 @@ Below is an example for **Claude Code** (user scope: merge `mcpServers` into `~/
 
 ### How It Works
 
-With MCP configured, your AI client gains 104 memory tools at `--profile full` (103 callable tools + the always-on `memory_capabilities` bootstrap) (highlights below; see [API_REFERENCE.md](API_REFERENCE.html) for the full reference):
+With MCP configured, your AI client gains 106 memory tools at `--profile full` (105 callable tools + the always-on `memory_capabilities` bootstrap) (highlights below; see [API_REFERENCE.md](API_REFERENCE.html) for the full reference):
 
 - **memory_store** -- Store new knowledge (auto-deduplicates by title+namespace, reports contradictions)
 - **memory_recall** -- Recall relevant memories for the current context (supports `until` date filter)
@@ -72,12 +72,13 @@ With MCP configured, your AI client gains 104 memory tools at `--profile full` (
 - **memory_archive_restore** -- Restore an archived memory back to active status
 - **memory_archive_purge** -- Permanently delete all archived memories
 - **memory_archive_stats** -- View archive statistics (count, size, oldest/newest)
+- **Multi-agent safety & cost visibility (`#10646`):** **memory_corroborate** (multi-writer / distinct-model corroboration gate, `POST /api/v1/memories/{id}/corroborate`), **memory_cost** (read-only per-namespace / per-lineage token & spend rollups, `GET /api/v1/cost`, `ai-memory cost --store-url`), and **memory_swarm_rewind** (up to 256-hop atomic cascade containment). See [`docs/CONFIGURATION.md`](CONFIGURATION.html) for `[swarm_guard]`, `[corroboration]`, and `[decision]` settings.
 
 Your AI assistant uses these tools automatically during conversations. You can also ask directly: "Remember that we use PostgreSQL 15" or "What do you remember about our auth system?"
 
 ## MCP Tool Reference
 
-This section presents selected MCP tools, selected parameters, and example response formats. For complete declared input schemas, call `memory_capabilities` with `{"family":"core","include_schema":true,"verbose":true}`; select the relevant family for other tools. Declared schemas do not by themselves enumerate undocumented dynamic handler behavior. **The surface advertises 104 entries at `--profile full`** (103 callable "memory tools" + the always-on `memory_capabilities` bootstrap — both numbers are intentional; see issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862) for the disambiguation). Default `--profile core` exposes 7 (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities`. Canonical counts on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and asserted by `Profile::full().expected_tool_count()` in `src/profile.rs`. All tools are invoked via JSON-RPC 2.0 using method `tools/call` with the tool name in `params.name` and tool parameters in `params.arguments`.
+This section presents selected MCP tools, selected parameters, and example response formats. For complete declared input schemas, call `memory_capabilities` with `{"family":"core","include_schema":true,"verbose":true}`; select the relevant family for other tools. Declared schemas do not by themselves enumerate undocumented dynamic handler behavior. **The surface advertises 106 entries at `--profile full`** (105 callable "memory tools" + the always-on `memory_capabilities` bootstrap — both numbers are intentional; see issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862) for the disambiguation). Default `--profile core` exposes 7 (the original 5 + `memory_load_family` + `memory_smart_load`) plus the always-on `memory_capabilities`. Canonical counts on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and asserted by `Profile::full().expected_tool_count()` in `src/profile.rs`. All tools are invoked via JSON-RPC 2.0 using method `tools/call` with the tool name in `params.name` and tool parameters in `params.arguments`.
 
 `tools/list` descriptions are a compacted gist (32-byte preferred cut, extend to 80 on a dangling last token). Verbose per-tool docs and full schemas live in `memory_capabilities { verbose: true }` — optionally with `family` and `include_schema` to drill one family. The compact `memory_capabilities` label on the wire is `Discover runtime capabilities; full per-tool docs: verbose=true`.
 

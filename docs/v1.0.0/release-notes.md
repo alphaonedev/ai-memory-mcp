@@ -41,6 +41,16 @@ distinct from the `release.yml` binary/crate channels.
 The act of releasing is a deliberate, named action — not a side effect
 of green tests.
 
+> **§7 Enterprise-Federation Live Re-Certification (`#10667`):**
+> **`STATUS=LIVE as of 2026-12-07`**, bound to post-Boid commit
+> `645b67a631ebe325654c6c90613477cfeedd5e1b`
+> ([`docs/compliance/evidence/cert-645b67a63/`](../compliance/evidence/cert-645b67a63/),
+> `MANIFEST.sha256` `12/12` verified): `25/25` posture `PASS` (exits
+> `2/2/1/0`), `196/196` acceptance + `65/65` `sal-postgres` `PASS`,
+> `15/15` removal proofs `PROVEN`, and live PostgreSQL `19.0` bootstrap
+> `PASS`. PG quarantine handlers also share canonical sanitized
+> `503 RECORD_STOPPED` parity with SQLite (`#10675`).
+
 > **Status: SHIP-RECOMMENDED — tag cut operator-gated.** The v1.0.0
 > Program (ROADMAP §27, [#1939](https://github.com/alphaonedev/ai-memory-mcp/issues/1939))
 > ran as gated work: Gate 0 (Sprint 0, [#1938](https://github.com/alphaonedev/ai-memory-mcp/issues/1938))
@@ -65,10 +75,15 @@ AGE + pgvector storage backend.
 
 > **Certified-backend scope — read this before choosing Postgres.** The
 > two backends are **not one identical API**: **Postgres supports at least
-> one registered method on 79 of the 92 unique production HTTP paths; 13
-> paths are wholly unsupported on Postgres and fail closed with a uniform
-> `501 NOT IMPLEMENTED`** (the eight Agent Skills paths, `/api/v1/share`,
-> and four `memory_*` MCP-parity routes with no pg SAL trait method yet).
+> one registered method on 84 of the 97 unique production HTTP paths (97
+> of 111 route registrations); 13 paths are wholly unsupported on Postgres
+> and fail closed with a uniform `501 NOT IMPLEMENTED`** (the eight Agent
+> Skills paths, `/api/v1/share`, and four `memory_*` MCP-parity routes with
+> no pg SAL trait method yet). All 5 new `#10646` Boid Poisoning routes
+> (`GET /api/v1/cost`, `POST /api/v1/memories/detect-contradiction`,
+> `POST /api/v1/memories/{id}/corroborate`,
+> `POST /api/v1/admin/quarantine/{id}/release-subtree`, and
+> `GET`/`POST /api/v1/admin/record-stop`) are **PG-supported**.
 > The legacy `POST /api/v1/find_paths` alias is supported. See the
 > method-level PostgreSQL gate (`src/handlers/postgres_gate.rs`) and
 > `tests/pg_supported_route_inventory_gate_2799.rs` for the supported and
@@ -114,10 +129,10 @@ CLI subcommands):
 
 | Surface | v1.0.0 |
 |---|---|
-| MCP tools (`--profile full`) | **104 advertised** (103 callable + the always-on `memory_capabilities` bootstrap) |
+| MCP tools (`--profile full`) | **106 advertised** (105 callable + the always-on `memory_capabilities` bootstrap; 54 read-only / 52 mutating) |
 | MCP tools (`--profile core`) | **7** (original 5 + `memory_load_family` + `memory_smart_load`) + the `memory_capabilities` bootstrap |
-| HTTP routes | **106 production `.route(...)` registrations** / 92 unique URL paths |
-| CLI subcommands | **98 default build** / **100 under `--features sal`** (the `capability init` sub-verb rides the existing `Capability` command, so the top-level count is unchanged) |
+| HTTP routes | **111 production `.route(...)` registrations** / 97 unique URL paths |
+| CLI subcommands | **99 default build** / **101 under `--features sal`** (the `capability init` sub-verb rides the existing `Capability` command, so the top-level count is unchanged) |
 | `MemoryKind` variants | **16** (adds v1.0.0 epistemic typing `Told` / `Instruction` / `Intervention`, [#1945](https://github.com/alphaonedev/ai-memory-mcp/issues/1945)) |
 | Schema | **v109** (`CURRENT_SCHEMA_VERSION`, both adapters). Not uniformly additive: v79–v85 are additive, **v86 and v87 rewrite stored rows**, v88 is index-only, v89 redefines the postgres FTS `tsv` generated column (derived data, no stored-row rewrite), v90–v97 add tables/columns, except that **v97 also rewrites existing `_agents` registration rows in `memories`** (removes `metadata.write_signature`, sets `attest_level=claimed`; sqlite `0081_v97_agent_pubkey_history.sql:118-140`, postgres `0054_v97_agent_pubkey_history.sql:118-132` — take a backup first) and v92 rebuilds SQLite's `schema_version` table (create + copy + drop + rename) to add its `version <= 100000` bound (postgres: `ADD CONSTRAINT`) — a version-table rebuild, not a `memories` rewrite; v98 adds legacy inbox namespace aliases; v99 (#3655) adds the per-peer contact stamp; v100 (#3690) makes the `(title, namespace)` unique index PARTIAL (`WHERE lifecycle_state <> 'tombstoned'`) so a consolidation tombstone gives its slot up — index-only, no stored-row rewrite; v101 (#8444) adds the `a2a_tasks` table; v109 (#8341) replaces the SQLite v97 `_agents` projection triggers with RAISE(ABORT) guards and **reconciles drifted `_agents` registration rows** to the open `agent_pubkey_history` row, then rebuilds `memories_fts` (postgres: version stamp only). Per-rung detail + the true bound of the migration evidence: §"Schema ladder v78 → v109" |
 
@@ -847,15 +862,16 @@ or overclaim).
   tier (the fold/touch maintenance verbs stopped auto-promoting and
   stopped the priority decade ladder on both backends); unassessed rows
   (caller omitted confidence ⇒ `confidence_source='default'`, or a
-  genuinely-unattested NULL provenance) score as neutral confidence.
-  Per-reader trust weighting (distinct readers) is NOT in GA — it needs
-  bound reader identity in the recall ledger (v1.1, with items 4-6). The
-  residual, stated plainly: **priority, tier and an explicit confidence
-  remain caller-asserted and unattested and now dominate the score** — a
-  writer declaring priority 10 / tier long / confidence 1.0 earns ~+10.0
-  of self-asserted rank with zero reads; the controls for
-  declaration-gaming — corroboration and Sybil-correct independent
-  writers (plan items 5-6) — are behind the benchmark gate, not in GA.
+  genuinely-unattested NULL provenance) and bare uncorroborated
+  `MemoryKind::Claim` rows (`G-03a`) are capped to `0.5` (never
+  `Confirmed`). Per-DISTINCT-reader trust weighting (`#3930` / `#10646`
+  `G-06`, with single-agent TTL floor cap), autonomous priority up-arm
+  removal (`G-11`), and opt-in `[corroboration]` multi-writer /
+  distinct-model gating + non-operator write caps (`G-03b`:
+  `confidence <= 0.75`, `priority <= 7`, `tier = "long" -> "mid"`) all
+  shipped in v1.0.0 GA (`645b67a631eb`). When `[corroboration]` is left
+  at its default off posture, non-`Claim` priority/tier/explicit
+  confidence remain caller-asserted.
   A quantified residual on the confidence term: the schema-v39 SQLite
   migration added `confidence_source` as `TEXT NOT NULL DEFAULT
   'caller_provided'`, so every row predating v39 was backfilled to
@@ -903,19 +919,30 @@ or overclaim).
   rollbacks until upgraded (one-release conservatism: old readers never
   mint a FALSE verdict, and the new reader still counts legacy id-less
   lines toward Evidence).
-- **Swarm-cascade containment on Postgres: rewind and auto-stamp,
-  node-local only (#3926, #3266 item 3).** `memory_swarm_rewind`
-  (#3322) runs on BOTH backends through the admin-only
-  `POST /api/v1/memory_swarm_rewind`; the MCP tool stays stdio/SQLite-only
-  and the `swarm-rewind` CLI refuses a Postgres store (#3924), so on
-  Postgres the route is the rewind. Its report carries the lineage's
-  #3323 token/cost rollup on both backends; no other surface reads the PG
-  rollup yet. The automatic `Contaminated` stamp (#3324) fires only on a
-  `supersedes` link between two reflections: sqlite stamps on the MCP
-  link tool; Postgres on HTTP `POST /links`, its only link surface.
-  Neither backend stamps on `kg_invalidate`. Containment is
-  node-local: a rewind does not propagate to federated peers. The cascade
-  sensor and corroboration gate are v1.1 scope (#3266).
+- **Boid Poisoning swarm containment & observability across SQLite and
+  PostgreSQL 19.0 (#3266, #3922, #10646).** All 16/16 `#10646` Boid
+  Poisoning code gaps (`G-01`–`G-14`, `G-16`, `G-17`) and the `G-10`
+  500- and 1,000-agent `SWARM-BENCH` harness (`docs/bench/swarm-bench-500-v1.0.0.md`,
+  `18/18` cells PASS at `645b67a631eb`: `0` post-rewind contaminated
+  recall hits; `1,000`/`2,000` writes blocked under stop; `282.0 ms` /
+  `588.672 ms` SQLite rewind, `659.655 ms` / `1,083.296 ms` PG 19.0
+  rewind, and `2.07 ms` / `2.059 ms` 2-node HTTP federation rewind) ship
+  in v1.0.0 GA on BOTH backends: `memory_swarm_rewind` (`POST /api/v1/memory_swarm_rewind`
+  and `ai-memory swarm-rewind --store-url`, up to 256 hops with
+  `truncated: bool`, opt-in `include_recall_consumers: bool`, and
+  `--auto-freeze-routines`; MCP stays stdio/SQLite-only), atomic subtree
+  decontamination (`POST /api/v1/admin/quarantine/{id}/release-subtree` /
+  `ai-memory quarantine release --subtree --operator-key`), `[swarm_guard]`
+  4 LLM-free circuit breakers (`429 SWARM_GUARD_TRIPPED`, 2 Prometheus
+  gauges), signed cross-node `SignedRewindIntent` & `SignedFleetRecordStop`
+  (`GET`/`POST /api/v1/admin/record-stop`, `ai-memory stop --freeze-reads --fleet`),
+  `[corroboration]` multi-writer/distinct-model gating + non-operator
+  caps, calibrated `[decision]` provider slot (`#3806`, PG
+  `conserve_contradiction_pg`), `kg_invalidate --cascade` +
+  `AI_MEMORY_AUTO_CONTAMINATE_LINKS` (symmetric SQLite MCP/HTTP/CLI + PG
+  HTTP), pull/ancestor/reputation/import quarantine hardening, and live
+  cost observability (`ai-memory cost --store-url`, `GET /api/v1/cost`,
+  `memory_cost`, 6 `ai_memory_cost_*` Prometheus gauges, `#3323`).
 - **Claimed-vs-attested identity and diversity.** `metadata.agent_id`
   and the reflection-decorrelation probe's model-family signal are
   CLAIMED (self-asserted by the caller) unless independently attested

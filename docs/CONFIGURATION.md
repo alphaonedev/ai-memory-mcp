@@ -6,11 +6,11 @@ SPDX-License-Identifier: Apache-2.0
 
 > **Open Source · Apache License 2.0 · v1.0.0 GA** — Licensed under [Apache-2.0](../LICENSE) ([NOTICE](../NOTICE) · [SECURITY.md](../SECURITY.md)). Every key, type, default, and validation rule below is verified against the v1.0.0 GA Rust codebase (schema `v109`, Rust `1.99.1` toolchain / `MSRV 1.98`).
 
-This is the complete, source-verified reference for `ai-memory` `config.toml` at **v1.0.0 GA** (schema `v109`). Every section, key, Rust type, compiled default, environment-variable override, validation rule, security constraint, and `ai-memory config` management command below is anchored directly in `src/config.rs`, `src/config/shape.rs`, `src/config/unknown_keys.rs`, `src/config/deprecated_keys.rs`, `src/config/auto_tag_endpoint.rs`, `src/config/inference_endpoint_transit.rs`, `src/handlers/monitoring.rs`, and `src/cli/commands/config.rs`.
+This is the complete, source-verified reference for `ai-memory` `config.toml` at **v1.0.0 GA** (schema `v109`). Every section, key, Rust type, compiled default, environment-variable override, validation rule, security constraint, and `ai-memory config` management command below is anchored directly in `src/config.rs`, `src/config/shape.rs`, `src/config/unknown_keys.rs`, `src/config/deprecated_keys.rs`, `src/config/auto_tag_endpoint.rs`, `src/config/inference_endpoint_transit.rs`, `src/swarm_guard/mod.rs`, `src/corroboration/config.rs`, `src/decision/mod.rs`, `src/handlers/monitoring.rs`, and `src/cli/commands/config.rs`.
 
 For the complete v1.0.0 GA surface inventory and end-to-end deployment guides, see:
 
-- [Complete v1.0.0 GA Surface Reference](REFERENCE-V1.0.0-SURFACE.md) (all 104 MCP tools, 106 HTTP routes / 92 paths, 98/100 CLI subcommands, 30 `Memory` fields, 22 hooks, Schema `v109`)
+- [Complete v1.0.0 GA Surface Reference](REFERENCE-V1.0.0-SURFACE.md) (all 106 MCP tools, 111 HTTP routes / 97 paths, 99/101 CLI subcommands, 30 `Memory` fields, 22 hooks, Schema `v109`)
 - [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
 - [Singleton MCP SQLite Deployment Guide](guides/singleton-mcp-sqlite.md)
 - [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)](guides/enterprise-federation-pg19.md)
@@ -23,7 +23,7 @@ For the complete v1.0.0 GA surface inventory and end-to-end deployment guides, s
 1. [File Location, Precedence, and Boot Validation](#1-file-location-precedence-and-boot-validation)
 2. [Top-Level Scalar Keys](#2-top-level-scalar-keys)
 3. [Deprecated v1 Flat Keys](#3-deprecated-v1-flat-keys)
-4. [Sectioned Configuration Reference (All 28 Sections)](#4-sectioned-configuration-reference-all-28-sections)
+4. [Sectioned Configuration Reference (All 31 Sections)](#4-sectioned-configuration-reference-all-31-sections)
    - [`[deployment]`](#deployment)
    - [`[encryption]`](#encryption)
    - [`[llm]` & `[llm.auto_tag]`](#llm--llmauto_tag)
@@ -52,7 +52,10 @@ For the complete v1.0.0 GA surface inventory and end-to-end deployment guides, s
    - [`[confidence]`](#confidence)
    - [`[curator]` & Sub-Tables](#curator--sub-tables)
    - [`[wake_hub]`](#wake_hub)
-5. [Env-Only Configuration Knobs Declared in `src/config.rs`](#5-env-only-configuration-knobs-declared-in-srcconfigrs)
+   - [`[swarm_guard]`](#swarm_guard)
+   - [`[corroboration]`](#corroboration)
+   - [`[decision]`](#decision)
+5. [Env-Only Configuration Knobs](#5-env-only-configuration-knobs)
 6. [Annotated Copy-Pasteable `config.toml` Examples](#6-annotated-copy-pasteable-configtoml-examples)
 7. [Managing Configuration with `ai-memory config`](#7-managing-configuration-with-ai-memory-config)
 
@@ -87,7 +90,7 @@ CLI flag  >  AI_MEMORY_* environment variable  >  v2 [section] in config.toml
 `serve`, `mcp`, and mutating CLI commands load through the fail-closed boot funnel (`AppConfig::load_for_boot`), exiting with **`EX_CONFIG` (`78`)** on any of the following:
 
 1. **Unreadable existing file** (`EACCES`, `EIO`, `EISDIR`). A missing default file (`ENOENT`) boots cleanly on compiled defaults.
-2. **Unknown keys at any nesting level (`src/config/unknown_keys.rs`):** Accepted keys are derived mechanically from `schemars::schema_for!(AppConfig)`. Any typo or invented key refuses boot, printing the dotted path, nearest sibling by Levenshtein distance, any same-name key elsewhere, and the repair command (`ai-memory config check --file <path>`). Map catch-alls (`[mcp.allowlist]`, `[transcripts.namespaces]`, `[curator.reflection_namespaces]`, `[curator.confidence_decay_half_life_days]`, `[capabilities.issuers]`) admit arbitrary map keys while still validating the value schema beneath them.
+2. **Unknown keys at any nesting level (`src/config/unknown_keys.rs`):** Accepted keys (`194` leaf paths across `AppConfig`) are derived mechanically from `schemars::schema_for!(AppConfig)`. Any typo or invented key refuses boot, printing the dotted path, nearest sibling by Levenshtein distance, any same-name key elsewhere, and the repair command (`ai-memory config check --file <path>`). Map catch-alls (`[mcp.allowlist]`, `[transcripts.namespaces]`, `[curator.reflection_namespaces]`, `[curator.confidence_decay_half_life_days]`, `[capabilities.issuers]`) admit arbitrary map keys while still validating the value schema beneath them.
 3. **Removed deprecated keys (`src/config/deprecated_keys.rs`):** Refused by name with the exact replacement. In v1.0.0, all 10 legacy v1 flat keys have `removed_in = None` (warn-only; still accepted).
 4. **Malformed TOML:** Diagnostics report `path:line` only and never echo source lines so secrets such as `api_key` cannot leak into logs.
 5. **Secret-handling & inference-transit refusals (`src/config.rs`, `src/config/inference_endpoint_transit.rs`):**
@@ -144,7 +147,7 @@ All 10 flat fields below were deprecated in `0.7.0` (`src/config/deprecated_keys
 
 ---
 
-## 4. Sectioned Configuration Reference (All 28 Sections)
+## 4. Sectioned Configuration Reference (All 31 Sections)
 
 ### `[deployment]`
 
@@ -355,7 +358,7 @@ Declared in `src/config.rs` (`McpConfig`).
 
 | Key | Rust Type | Compiled Default | Env Override | Valid Values & Security Notes |
 |---|---|---|---|---|
-| `profile` | `Option<String>` | `"core"` | CLI `--profile` > `AI_MEMORY_PROFILE` | Lowercase profile name: `core` (7 family tools + `memory_capabilities` = 8 advertised), `graph` (19 + bootstrap), `admin` (21 + bootstrap), `power` (57 + bootstrap), `full` (104 advertised entries = 103 callable tools + 1 `memory_capabilities`; 53 read-only / 51 mutating), or comma-separated lowercase family names (for example, `"core,graph,archive"`). Mixed case or unknown family names return `ProfileParseError`. Note: `ai-memory mcp` (stdio) is structurally SQLite-only (`#1675`). |
+| `profile` | `Option<String>` | `"core"` | CLI `--profile` > `AI_MEMORY_PROFILE` | Lowercase profile name: `core` (7 family tools + `memory_capabilities` = 8 advertised), `graph` (19 + bootstrap), `admin` (21 + bootstrap), `power` (59 + bootstrap), `full` (106 advertised entries = 105 callable tools + 1 `memory_capabilities`; 54 read-only / 52 mutating), or comma-separated lowercase family names (for example, `"core,graph,archive"`). Mixed case or unknown family names return `ProfileParseError`. Note: `ai-memory mcp` (stdio) is structurally SQLite-only (`#1675`). |
 | `allowlist` | `Option<HashMap<String, Vec<String>>>` | `None` (gate disabled) | — | Sub-table `[mcp.allowlist]`. Maps exact `agent_id`, longest prefix, or `"*"` to allowed family names (or `["full"]`) for runtime expansion via `memory_capabilities --include-schema family=<name>`. Absent or empty disables the gate. |
 | `profile_hint_in_errors` | `bool` | `false` | — | Production-secure default `false` returns minimal `"unknown tool: <name>"` to prevent multi-tenant tool-surface probing. Set `true` only in single-tenant dev to include family-membership hints in error responses. |
 | `single_tenant_trust_all` | `bool` | `false` | — | Default `false` prevents an unresolved MCP caller (no stable `AI_MEMORY_AGENT_ID`) from reading another agent's private `memory_inbox`. Setting `true` restores legacy cross-agent access and emits a `WARN` on every use. |
@@ -605,7 +608,60 @@ Declared in `src/config.rs` (`WakeHubConfig`, `#[serde(deny_unknown_fields)]`) a
 
 ---
 
-## 5. Env-Only Configuration Knobs Declared in `src/config.rs`
+### `[swarm_guard]`
+
+Declared in `src/swarm_guard/mod.rs` (`SwarmGuardConfig`, field `swarm_guard` on `AppConfig`). Configures the four deterministic, LLM-free sliding-window swarm circuit-breaker sensors that detect runaway write velocity, token burn, recall-fanout monoculture convergence, and contradiction storms.
+
+- **State machine:** `Closed -> Tripped { reason, triggered_at, namespace, root_id, cooldown_until } -> HalfOpen -> Closed`.
+- **Fail-closed refusal:** When `Tripped`, write ingress fails closed with HTTP `429 Too Many Requests` (`SWARM_GUARD_TRIPPED`) and typed MCP refusal until `cooldown_until` elapses (`HalfOpen` single-probe recovery) or operator reset.
+- **Audit & telemetry:** Trips append a signed `swarm.circuit_breaker.tripped` event (`action: "swarm_circuit_breaker_tripped"`) on both SQLite and PostgreSQL, emit structured tracing under target `swarm.guard`, and export Prometheus metrics `ai_memory_swarm_guard_trips_total` (`IntCounter`) and `ai_memory_swarm_guard_state` (`IntGauge`).
+
+| Key | Rust Type | Compiled Default (`singleton/dev`) | Enterprise Default (`enterprise_defaults()`) | Env Override | Valid Values & Security Notes |
+|---|---|---|---|---|---|
+| `enabled` | `bool` | `false` | **`true`** | `AI_MEMORY_SWARM_GUARD_ENABLED` | Enables the four sliding-window circuit-breaker sensors. |
+| `window_secs` | `u64` | `60` | `60` | `AI_MEMORY_SWARM_GUARD_WINDOW_SECS` | Sliding-window length in seconds for all four sensors. |
+| `max_writes_per_window` | `usize` | `500` | `500` | `AI_MEMORY_SWARM_GUARD_MAX_WRITES` | Cross-agent write-velocity ceiling per namespace within `window_secs`. |
+| `max_recalls_per_memory_window` | `usize` | `200` | `200` | `AI_MEMORY_SWARM_GUARD_MAX_RECALLS_PER_MEMORY` | Single-memory recall-fanout burst ceiling within `window_secs`. |
+| `max_distinct_readers_burst` | `usize` | `100` | `100` | `AI_MEMORY_SWARM_GUARD_MAX_DISTINCT_READERS` | Distinct-reader monoculture convergence ceiling per memory within `window_secs`. |
+| `max_contradictions_per_window` | `usize` | `20` | `20` | `AI_MEMORY_SWARM_GUARD_MAX_CONTRADICTIONS` | Rapid belief-oscillation contradiction-storm ceiling per namespace/lineage root within `window_secs`. |
+| `max_tokens_per_window` | `u64` | `500000` | `500000` | `AI_MEMORY_SWARM_GUARD_MAX_TOKENS` | Cumulative write + recall token-burn velocity ceiling per namespace within `window_secs`. |
+| `cooldown_secs` | `u64` | `300` | `300` | `AI_MEMORY_SWARM_GUARD_COOLDOWN_SECS` | Seconds before a `Tripped` breaker enters `HalfOpen` single-probe recovery. |
+| `auto_record_stop` | `bool` | `false` | `false` | `AI_MEMORY_SWARM_GUARD_AUTO_RECORD_STOP` | When `true`, tripping the circuit breaker automatically engages local `record-stop` in addition to returning `429 SWARM_GUARD_TRIPPED`. |
+
+---
+
+### `[corroboration]`
+
+Declared in `src/corroboration/config.rs` (`CorroborationConfig`, field `corroboration` on `AppConfig`). Controls the multi-writer / distinct-model-family corroboration gate (`POST /api/v1/memories/{id}/corroborate` and MCP `memory_corroborate`, both SQLite and PostgreSQL) and opt-in non-operator write caps.
+
+- **Precedence:** Environment variable > `[corroboration]` in `config.toml` > compiled default.
+- **State machine (`metadata.corroboration`):** `Asserted` (single writer) -> `Corroborated` (reached `require_corroboration` distinct writers) -> `Established` (reached effective weight with **`>= 2` distinct model families**, or explicitly endorsed by an authenticated operator). Distinct model families (or operator endorsements) contribute weight `1.0`; corroborators sharing an already-represented model family contribute `same_model_family_discount` (default `0.5`). Self-corroboration, duplicate corroboration, and corroboration of `quarantined`/`contaminated`/`tombstoned` rows are rejected fail-closed.
+
+| Key | Rust Type | Compiled Default | Env Override | Valid Values & Security Notes |
+|---|---|---|---|---|
+| `require_corroboration` | `usize` | `0` (disabled) | `AI_MEMORY_REQUIRE_CORROBORATION` | `0` disables the gate; `2..=64` enables multi-writer corroboration (`1` is treated as disabled). |
+| `cap_non_operator_writes` | `bool` | `false` (opt-in) | `AI_MEMORY_CAP_NON_OPERATOR_WRITES` | When `true`, clamps non-operator `CallerProvided` confidence to `<= non_operator_max_confidence`, priority to `<= non_operator_max_priority`, and downgrades direct `tier = "long"` writes to `"mid"` until corroborated or explicitly promoted. |
+| `same_model_family_discount` | `f64` | `0.5` | `AI_MEMORY_CORROBORATION_SAME_MODEL_DISCOUNT` | Weight in `[0.0, 1.0]` applied when a corroborating agent uses an already-represented model family, preventing single-model monoculture echo from reaching `Established`. |
+| `non_operator_max_confidence` | `f64` | `0.75` | `AI_MEMORY_NON_OPERATOR_MAX_CONFIDENCE` | Maximum confidence in `[0.0, 1.0]` permitted for non-operator writes when `cap_non_operator_writes = true`. |
+| `non_operator_max_priority` | `i32` | `7` | `AI_MEMORY_NON_OPERATOR_MAX_PRIORITY` | Maximum priority in `1..=10` permitted for non-operator writes when `cap_non_operator_writes = true`. |
+
+---
+
+### `[decision]`
+
+Declared in `src/decision/mod.rs` (`DecisionSection`, `DecisionConfig`, field `decision` on `AppConfig`). Configures the pluggable calibrated contradiction-verdict slot backing `POST /api/v1/memories/detect-contradiction` and MCP `memory_detect_contradiction` (with opt-in `conserve: bool` on both SQLite and PostgreSQL). Verdicts are `"contradicts"`, `"consistent"`, or fail-closed `"abstain"` whenever confidence falls below `abstain_threshold` or an external judge errors/times out. External responses are capped at `256 KiB`.
+
+| Key | Rust Type | Compiled Default | Env Override | Valid Values & Security Notes |
+|---|---|---|---|---|
+| `provider` | `DecisionProviderKind` | `"heuristic"` | `AI_MEMORY_DECISION_PROVIDER` | `"heuristic"` (deterministic offline default), `"ollama"` (`/api/chat` JSON judge), or `"http"` (generic HTTP JSON judge). |
+| `abstain_threshold` | `f64` | `0.65` | `AI_MEMORY_DECISION_ABSTAIN_THRESHOLD` | Finite `f64` in `[0.0, 1.0]`. Scores below this threshold degrade fail-closed to `"abstain"`. |
+| `timeout_ms` | `u64` | `5000` | `AI_MEMORY_DECISION_TIMEOUT_MS` | Valid range `100..=120000` ms per decision evaluation. |
+| `endpoint` | `Option<String>` | `None` | `AI_MEMORY_DECISION_ENDPOINT` | Judge endpoint URL used by `"ollama"` and `"http"` providers. |
+| `model` | `Option<String>` | `None` | `AI_MEMORY_DECISION_MODEL` | Model identifier used by `"ollama"` and `"http"` providers. |
+
+---
+
+## 5. Env-Only Configuration Knobs
 
 These settings are read directly from process environment variables and have no corresponding TOML field (putting them in `config.toml` is refused as an unknown key):
 
@@ -620,7 +676,13 @@ These settings are read directly from process environment variables and have no 
 | `AI_MEMORY_REFLECT_DECORRELATION_QUORUM_N` | *(compiled quorum default)* | Minimum distinct producers required when decorrelation quorum applies. |
 | `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` | `"advisory"` | `off`, `advisory`, or `enforce` — binds per-agent API key principal against `X-Agent-Id` on IDOR-sensitive and admin HTTP routes. |
 | `AI_MEMORY_RERANK_POOL_SIZE` | CPU parallelism | Integer clamped `1..=20` for cross-encoder batcher worker threads. |
-| `AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS` | `60` | Periodic interval in seconds for folding buffered memory access counts. |
+| `AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS` | `60` | Periodic interval in seconds for folding buffered memory access counts (per-DISTINCT-reader trust weighting). |
+| `AI_MEMORY_AUTO_CONTAMINATE_LINKS` | `"reflections"` | Case-insensitive auto-contamination policy on link creation: `"reflections"` (default: `reflection --supersedes--> reflection`), `"supersedes"` (any `supersedes` edge), `"all"` (any `supersedes` or `contradicts` edge), or `"off"` / `"none"`. |
+| `AI_MEMORY_COST_MICRO_USD_PER_1K_TOKENS` | `10000` | Advisory micro-USD rate per 1,000 tokens (`10000` = `$0.01/1K tokens`) applied at report time by `ai-memory cost`, `GET /api/v1/cost`, MCP `memory_cost`, and Prometheus cost gauges. |
+| `AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD` | `10` | Per-peer sliding-window federation violation threshold; peers exceeding this threshold have subsequent inbound rows quarantined with `metadata.quarantine_reason = "peer_reputation_degraded"`. |
+| `AI_MEMORY_FED_PEER_REPUTATION_WINDOW_SECS` | `3600` | Sliding window in seconds for per-peer federation violation accounting. |
+| `AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE` | `false` | Truthy disables automatic de-quarantine paths on federated rows, requiring explicit operator release. |
+| `AI_MEMORY_FED_SKIP_PRIVATE_PUSH` | `false` | Truthy skips pushing `private`-scope rows over outbound federation sync. |
 
 For security-posture and federation environment variables (all 31 `asi-hard` pinned knobs, store URL file channels, and the 25 `enterprise-federation` controls), see the [Enterprise Federation Guide](guides/enterprise-federation-pg19.md) and [CLI Reference](CLI_REFERENCE.md).
 
@@ -832,6 +894,29 @@ namespaces = ["org/shared"]
 since      = "7d"
 tier       = "long"
 limit      = 25
+
+[swarm_guard]
+enabled                       = true
+window_secs                   = 60
+max_writes_per_window         = 500
+max_recalls_per_memory_window = 200
+max_distinct_readers_burst    = 100
+max_contradictions_per_window = 20
+max_tokens_per_window         = 500000
+cooldown_secs                 = 300
+auto_record_stop              = false
+
+[corroboration]
+require_corroboration       = 2
+cap_non_operator_writes     = true
+same_model_family_discount  = 0.5
+non_operator_max_confidence = 0.75
+non_operator_max_priority   = 7
+
+[decision]
+provider          = "heuristic"
+abstain_threshold = 0.65
+timeout_ms        = 5000
 ```
 
 ---
@@ -898,3 +983,5 @@ ai-memory config show --effective
 ai-memory config show --effective --provenance
 ai-memory config show --file /etc/ai-memory/config.toml --effective --provenance
 ```
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

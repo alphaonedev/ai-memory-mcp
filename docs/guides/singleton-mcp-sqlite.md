@@ -8,8 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 
 This guide takes you from zero to a hardened, production-ready **Singleton MCP SQLite** deployment of `ai-memory` at **v1.0.0 GA** (schema `v109`, `56` SQLite tables): one operator, one host, local SQLite storage, MCP stdio client integration, at-rest encryption, signed writes with audit-head witnessing, automated `VACUUM INTO` backups with crash-safe verified restore, and `ai-memory doctor` diagnostics.
 
-- Need every `config.toml` key, type, default, and env override? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
-- Need the complete catalog of all 104 MCP tools, 106 HTTP routes, and 98/100 CLI subcommands? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
+- Need every `config.toml` key, type, default, and env override across all 31 sections (194 accepted leaf keys)? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
+- Need the complete catalog of all 106 MCP tools, 111 HTTP routes, and 99/101 CLI subcommands? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
 - Scaling to a multi-node fleet with PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and mTLS federation? See the [Enterprise Federation Deployment Guide](enterprise-federation-pg19.md).
 
 ---
@@ -24,14 +24,15 @@ This guide takes you from zero to a hardened, production-ready **Singleton MCP S
 6. [At-Rest Encryption: SQLCipher vs App-Level Envelope Encryption](#6-at-rest-encryption-sqlcipher-vs-app-level-envelope-encryption)
 7. [Signed Writes & Audit-Head Witnessing](#7-signed-writes--audit-head-witnessing)
 8. [Automated `VACUUM INTO` Backup & Verified Restore](#8-automated-vacuum-into-backup--verified-restore)
-9. [Diagnostics with `ai-memory doctor`](#9-diagnostics-with-ai-memory-doctor)
-10. [Production Go-Live Checklist](#10-production-go-live-checklist)
+9. [Anti-Poisoning, Cost Telemetry & Incident Recovery](#9-anti-poisoning-cost-telemetry--incident-recovery)
+10. [Diagnostics with `ai-memory doctor`](#10-diagnostics-with-ai-memory-doctor)
+11. [Production Go-Live Checklist](#11-production-go-live-checklist)
 
 ---
 
 ## 1. Architecture & When to Choose Singleton SQLite
 
-In the **`singleton`** deployment shape (`[deployment] shape = "singleton"`), `ai-memory` runs locally over **MCP stdio** (`ai-memory mcp`, which is structurally SQLite-only per `#1675`) backed by a single embedded SQLite database file (schema `v109`, `56` tables including `memories_fts` FTS5, WAL mode, 256 MiB default `PRAGMA mmap_size`). Across all `104` MCP tools (`53` read-only / `51` mutating), `ai-memory stop` can freeze all `51` mutating tools (including `memory_skill_export`) while keeping all `53` read-only tools live.
+In the **`singleton`** deployment shape (`[deployment] shape = "singleton"`), `ai-memory` runs locally over **MCP stdio** (`ai-memory mcp`, which is structurally SQLite-only per `#1675`) backed by a single embedded SQLite database file (schema `v109`, `56` tables including `memories_fts` FTS5, WAL mode, 256 MiB default `PRAGMA mmap_size`). Across all `106` MCP tools (`54` read-only / `52` mutating), `ai-memory stop` can freeze all `52` mutating tools (including `memory_skill_export`) while keeping all `54` read-only tools live.
 
 Choose Singleton SQLite when:
 
@@ -238,8 +239,8 @@ CLI --profile  >  AI_MEMORY_PROFILE env  >  [mcp].profile in config.toml  >  "co
 | **`core`** *(default)* | **7** family tools + **1** `memory_capabilities` bootstrap | `core` (`memory_store`, `memory_recall`, `memory_list`, `memory_get`, `memory_search`, `memory_load_family`, `memory_smart_load`) + `memory_capabilities` | Everyday interactive coding sessions where minimizing system-prompt token overhead matters. Agents can expand additional families on demand via `memory_capabilities --include-schema family=<name>`. |
 | **`graph`** | **19** tools + `memory_capabilities` | `core` (7) + `graph` (12) | Knowledge-graph linking, traversal, and temporal queries. |
 | **`admin`** | **21** tools + `memory_capabilities` | `core` (7) + `lifecycle` (6) + `governance` (8) | Operator maintenance, TTL/promotion lifecycle, and governance inspections. |
-| **`power`** | **57** tools + `memory_capabilities` | `core` (7) + `power` (50) | Autonomous consolidation, reflection, contradictions, and deep synthesis. |
-| **`full`** | **104** advertised entries (**103** callable tools + **1** `memory_capabilities`) | All 8 families: `core` (7), `lifecycle` (6), `graph` (12), `governance` (8), `power` (50), `meta` (6, includes `memory_capabilities`), `archive` (4), `other` (11) | Power users, automation agents, or workflows that need every tool immediately visible without dynamic expansion. |
+| **`power`** | **59** tools + `memory_capabilities` | `core` (7) + `power` (52) | Autonomous consolidation, reflection, corroboration (`memory_corroborate`), live cost queries (`memory_cost`), contradictions, and deep synthesis. |
+| **`full`** | **106** advertised entries (**105** callable tools + **1** `memory_capabilities`) | All 8 families: `core` (7), `lifecycle` (6), `graph` (12), `governance` (8), `power` (52), `meta` (6, includes `memory_capabilities`), `archive` (4), `other` (11) | Power users, automation agents, or workflows that need every tool immediately visible without dynamic expansion. |
 | **Custom** | Variable (`core` always included) | Comma-separated lowercase family names, e.g. `--profile core,graph,archive` | Tailored workflows (case-sensitive lowercase; unknown names fail closed). |
 
 ### 5.2 Measuring Exact Token Cost
@@ -471,7 +472,26 @@ rm -f "$HOME/.local/share/ai-memory/restore-drill.db"
 
 ---
 
-## 9. Diagnostics with `ai-memory doctor`
+## 9. Anti-Poisoning, Cost Telemetry & Incident Recovery
+
+Even on a single workstation running multiple local coding agents against one SQLite store, v1.0.0 GA includes deterministic anti-poisoning, cost visibility, and incident-containment controls:
+
+- **Offline contradiction detection (`[decision]`):** Defaults to `provider = "heuristic"` (`abstain_threshold = 0.65`, `timeout_ms = 5000`) — no external LLM required — with opt-in `conserve: true` on `memory_detect_contradiction` / HTTP `POST /api/v1/memories/detect-contradiction` to persist `contradicts` links and soft-loser penalties.
+- **Swarm circuit breakers (`[swarm_guard]`) & multi-writer corroboration (`[corroboration]`):** Opt-in on `singleton` (enabled by default on enterprise shapes). Enable `[swarm_guard]` to cap runaway write velocity, token burn, recall fanout, and contradiction storms (`429 SWARM_GUARD_TRIPPED` / optional `auto_record_stop`); enable `[corroboration]` (`cap_non_operator_writes = true`, `require_corroboration = 2`) to clamp non-operator writes and require independent corroboration (`memory_corroborate`).
+- **Per-DISTINCT-reader recall weighting & honest confidence:** Default-source rows and uncorroborated bare `Claim` rows cap effective recall weight at neutral `0.5` (never `Confirmed`), and `fold_recall_accesses` counts only new distinct attributed readers (1 agent recalling a row 50x adds at most `+1`; anonymous reads add `0`).
+- **Safe imports, cascade invalidation, rewind & decontamination:** Quarantine unverified imported rows (`ai-memory import --quarantine-unverified`), cascade KG invalidation (`ai-memory kg-invalidate --cascade`, plus `AI_MEMORY_AUTO_CONTAMINATE_LINKS`), unwind cascades up to `256` hops (`ai-memory swarm-rewind --auto-freeze-routines`), atomically decontaminate verified subtrees with an operator signing key (`ai-memory quarantine release <id> --subtree --operator-key <path>`), and engage emergency write-or-read freezes (`ai-memory stop` / `ai-memory stop --freeze-reads` / HTTP `POST /api/v1/admin/record-stop`, returning canonical sanitized `503 RECORD_STOPPED` when stopped).
+
+Query live token and advisory/attributed micro-USD cost by namespace or lineage (rate tunable via `AI_MEMORY_COST_MICRO_USD_PER_1K_TOKENS`, default `10000` = `$0.01` per 1,000 tokens; MCP `memory_cost` remains live under record-stop):
+
+```bash
+ai-memory cost --all-namespaces --json
+ai-memory cost --namespace global
+ai-memory import --quarantine-unverified < export.json
+```
+
+---
+
+## 10. Diagnostics with `ai-memory doctor`
 
 `ai-memory doctor` inspects configuration resolution, SQLite integrity and schema version (`v109`), embedding/LLM reachability, permissions posture, hooks, and token budgets.
 
@@ -493,7 +513,7 @@ If an older binary or external tool ever stamped a fabricated future schema vers
 
 ---
 
-## 10. Production Go-Live Checklist
+## 11. Production Go-Live Checklist
 
 Before relying on your Singleton MCP SQLite deployment for daily work, confirm every item passes:
 
@@ -503,3 +523,5 @@ Before relying on your Singleton MCP SQLite deployment for daily work, confirm e
 4. At-rest encryption choice is active and keys/passphrase files (`0400`) are backed up offline separately from database backups.
 5. Agent Ed25519 identity is generated (`ai-memory identity generate`) and `ai-memory verify-audit-trail` passes.
 6. Automated `ai-memory backup` timer is enabled and a full restore drill into a separate file succeeded with `ai-memory doctor`.
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

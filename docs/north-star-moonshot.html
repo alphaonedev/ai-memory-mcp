@@ -197,7 +197,7 @@ tr:last-child td{border-bottom:none}
       <div class="card accent">
         <span class="num">&#x25A0; Pillar 4</span>
         <h3>Reliability</h3>
-        <p>Honest cross-backend parity (<strong>92/106</strong> HTTP route registrations / <strong>79/92</strong> unique paths PG-supported; <strong>13</strong> explicitly fail-closed <code>501</code>), durable federation DLQ replay, exact round-trip restore, and zero silent kill-switches.</p>
+        <p>Honest cross-backend parity (<strong>97/111</strong> HTTP route registrations / <strong>84/97</strong> unique paths PG-supported; <strong>13</strong> explicitly fail-closed <code>501</code>), durable federation DLQ replay, exact round-trip restore, and zero silent kill-switches.</p>
       </div>
     </div>
   </div>
@@ -244,13 +244,13 @@ tr:last-child td{border-bottom:none}
       </div>
       <div class="card teal">
         <span class="num">M3 &middot; Stoppable Without Corruption</span>
-        <h3>Clean Halt &amp; Boid Poisoning Rewind</h3>
-        <p>Ships v1.0.0 GA defenses from the <a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener">Boid Poisoning Problem Set</a> (<code>#3922</code>, <code>#3266</code>; honest gap register <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>): (1) pure recall + <code>ACCESS_SCORE_CAP = 10</code> (max <code>+1.0</code>) + no auto-promotion; (2) <code>confidence_source='default'</code> discounted to <code>0.5 * 2.0 = +1.0</code> in SQL rank (bare writes still stamp <code>confidence_tier="confirmed"</code> &amp; explicit <code>caller_provided</code> <code>1.0</code> keeps <code>+2.0</code>); (3) node/cell-local signed <code>Stopper</code> key (<code>ai-memory stop</code>, halting writes while <strong>53</strong> RO tools stay live) + operator-triggered node-local <code>POST /api/v1/memory_swarm_rewind</code> (SQLite &amp; PG 19.0; <code>kg_invalidate</code> stamps nothing on dependents) marking root + bounded <code>derives_from</code> descendants <code>Contaminated</code> with local-taint-wins CRDT and signed <code>swarm.decontaminate</code>. <em>(Auto-sensors, corroboration gates, pull-path quarantine &amp; cross-node rewind fan-out are v1.1.0+: <code>#6086</code>, <code>#6085</code>, <code>#3930</code>, <code>#10646</code>.)</em></p>
+        <h3>Clean Halt &amp; Complete Boid Poisoning Defense (17/17 Shipped)</h3>
+        <p><strong>All 17/17 <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a> Boid Poisoning controls ship in v1.0.0 GA</strong>: <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>); cross-node <code>SignedFleetRecordStop</code> (<code>--freeze-reads --fleet</code>, <code>GET/POST /api/v1/admin/record-stop</code>; fences <strong>52</strong> mutating tools while keeping <strong>54</strong> RO tools or admin lift routes live); non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator caps; per-DISTINCT-reader weighting (<code>#3930</code>); 256-hop <code>POST /api/v1/memory_swarm_rewind</code> + PG CLI <code>swarm-rewind --store-url</code> + <code>kg_invalidate --cascade</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>.</p>
       </div>
       <div class="card teal">
         <span class="num">M4 &middot; Improvable Across Models</span>
         <h3>Model-Neutral Continuity</h3>
-        <p>Stable MCP (104/7 tools), HTTP (106/92 routes), CLI (98/100 commands), Google A2A 1.0, <code>model_attestations</code> (<code>v78</code>), pure recall shadow-feedback (<code>v77</code>), and Portability v1 export/import.</p>
+        <p>Stable MCP (106/7 tools), HTTP (111/97 routes), CLI (99/101 commands), Google A2A 1.0, <code>model_attestations</code> (<code>v78</code>), calibrated <code>[decision]</code> slot, pure recall shadow-feedback (<code>v77</code>), and Portability v1 export/import.</p>
       </div>
       <div class="card vital">
         <span class="num">M5 &middot; Cryptographic Non-Repudiation</span>
@@ -300,10 +300,10 @@ tr:last-child td{border-bottom:none}
             <td><span class="badge-ok">Verified</span></td>
           </tr>
           <tr>
-            <td><strong>3. Boid Poisoning &amp; Cascade Containment</strong></td>
+            <td><strong>3. Boid Poisoning &amp; Cascade Containment (17/17 Shipped)</strong></td>
             <td>Flocking echo loops, compromised peers, or $50,000 swarm groupthink corrupting fleet cognition</td>
-            <td>Shipped in v1.0.0 GA (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues?q=is%3Aissue+state%3Aclosed+Boid+Poisoning" target="_blank" rel="noopener">Boid Poisoning #3922 &amp; #3266</a>; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener">#10646</a>): (1) pure recall (<code>#1953</code>) + <code>ACCESS_SCORE_CAP = 10</code> (max <code>+1.0</code>) + no recall tier escalation; (2) <code>confidence_source='default'</code> discounted to <code>0.5 * 2.0 = +1.0</code> in SQL rank (bare writes still stamp <code>confidence_tier="confirmed"</code>; explicit <code>caller_provided</code> <code>1.0</code> keeps <code>+2.0</code>) + companion federation <code>/sync/push</code> quarantine (forced ON in Enterprise Federation / Hive; default OFF on singleton/team; pull catch-up gap in <code>#10646</code> G-04) + Ed25519 lineage DAG; (3) node-local <code>POST /api/v1/memory_swarm_rewind</code> (SQLite &amp; PG 19.0; MCP/CLI SQLite-only; <code>kg_invalidate</code> stamps nothing on dependents) marking root + descendants <code>Contaminated</code>, <code>freeze_routines</code>, signed <code>swarm.rewind</code>, PG <code>soft_loser_penalty</code>, auditable <code>swarm.decontaminate</code>, and node/cell-local <code>ai-memory stop</code>. <em>(Deferred to v1.1.0+: auto-cascade sensor <code>#6086</code>, corroboration gates, distinct-reader weighting <code>#3930</code>, cross-node rewind fan-out <code>#6085</code>, pull-path quarantine <code>#10646</code> G-04.)</em></td>
-            <td><span class="badge-ok">Verified (v1.0.0 GA scope)</span></td>
+            <td><strong>All 17/17 controls shipped in v1.0.0 GA</strong> (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>, <code>#3922</code>, <code>#3266</code>): <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429</code>); cross-node <code>SignedFleetRecordStop</code> &amp; <code>SignedRewindIntent</code> (<code>--freeze-reads --fleet</code>, SQLite/PG <code>503 RECORD_STOPPED</code> parity via <code>#10675</code>); non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator write caps; push + pull + <code>import --quarantine-unverified</code> quarantine + <code>InboundTaintOp</code> + peer reputation; per-DISTINCT-reader weighting (<code>#3930</code>); calibrated <code>[decision]</code> slot (<code>#3806</code>) + PG contradiction conservation (<code>POST /api/v1/memories/detect-contradiction</code>); 256-hop rewind + opt-in <code>include_recall_consumers</code> + <code>kg_invalidate --cascade</code>; live cost CLI/HTTP/MCP/6 Prometheus gauges; PG <code>swarm-rewind --store-url</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>. <strong>Post-epic <code>SWARM-BENCH</code> at <code>645b67a63</code> (18/18 PASS):</strong> 0 contaminated hits across 500 &amp; 1,000 agents; 282.0/588.67 ms (SQLite), 659.66/1,083.30 ms (PG 19.0), 2.07/2.06 ms (2-node HTTP fed) rewind.</td>
+            <td><span class="badge-ok">Verified (17/17 Shipped)</span></td>
           </tr>
           <tr>
             <td><strong>4. End-to-End Confidentiality &amp; Erasure</strong></td>
@@ -314,7 +314,7 @@ tr:last-child td{border-bottom:none}
           <tr>
             <td><strong>5. Hardened Enterprise Federation Tier</strong></td>
             <td>Single-node bottlenecks, unverified security posture, split-brain drift</td>
-            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>, <strong>92/106</strong> HTTP routes (<strong>79/92</strong> unique paths) PG-supported (13 explicitly fail-closed <code>501</code>), <strong>31</strong> <code>asi-hard</code> knobs, <strong>25/25</strong> <code>doctor --posture enterprise-federation</code> checks, W-of-N quorum + durable DLQ.</td>
+            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>, <strong>97/111</strong> HTTP routes (<strong>84/97</strong> unique paths) PG-supported (13 explicitly fail-closed <code>501</code>), <strong>31</strong> <code>asi-hard</code> knobs, <strong>&sect;7 Certified <code>STATUS=LIVE</code> as of <code>2026-12-07</code></strong> (PR <code>#10667</code>, bound to <code>645b67a631eb</code>, <code>docs/compliance/evidence/cert-645b67a63/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12), W-of-N quorum + durable DLQ.</td>
             <td><span class="badge-ok">Verified</span></td>
           </tr>
           <tr>
@@ -397,5 +397,6 @@ tr:last-child td{border-bottom:none}
   });
 })();
 </script>
+  <p class="age-provenance" style="font-size:0.85em;opacity:0.8;margin-top:0.5rem;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
 </body>
 </html>

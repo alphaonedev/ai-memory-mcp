@@ -379,7 +379,7 @@ ai-memory serve
       <div class="mod">
         <div class="count">13</div>
         <div class="lbl">src/cli/</div>
-        <p>CLI subcommand handlers (98 top-level subcommands in the default build; 99 under <code>--features sal</code>). Logs config-migration outcomes, schema-init progress, doctor reachability probes.</p>
+        <p>CLI subcommand handlers (99 top-level subcommands in the default build; 99 under <code>--features sal</code>). Logs config-migration outcomes, schema-init progress, doctor reachability probes.</p>
       </div>
       <div class="mod">
         <div class="count">6</div>
@@ -526,6 +526,28 @@ grep "pulled successfully" daemon.log</span>
       <span class="grep">grep 'webhook POST to' daemon.log</span>
       <span class="meaning">Format: <code>webhook POST to {url} failed: {error}</code>. Subscription-side; not retried at the daemon (the recipient is responsible for its own retry policy).</span>
     </div>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">v1.0.0 GA &middot; Boid Poisoning Observability (#10646)</span>
+    <h2 style="font-family:var(--font-sans);font-size:1.75rem">8 Prometheus metrics &amp; swarm tracing targets.</h2>
+    <p class="lede">Alongside <code>tracing</code> spans, v1.0.0 GA exposes <strong>8 dedicated Boid Poisoning Prometheus metrics</strong> on <code>GET /metrics</code> (2 swarm-guard breaker metrics + 6 live token-cost gauges from <code>G-01</code> &amp; <code>G-12</code>) and 3 structured tracing targets for circuit-breaker trips, corroboration promotions, and inbound federation taint propagation.</p>
+    <div class="snip"><span class="cm"># Prometheus metrics on GET /metrics (low-cardinality, no PII/keys/namespaces)</span>
+<span class="key">ai_memory_swarm_guard_trips_total</span>         <span class="cm"># counter: cumulative [swarm_guard] circuit-breaker trips (429 SWARM_GUARD_TRIPPED)</span>
+<span class="key">ai_memory_swarm_guard_state</span>               <span class="cm"># gauge: current [swarm_guard] breaker state (0=closed, 1=open/tripped)</span>
+<span class="key">ai_memory_cost_tokens_total</span>               <span class="cm"># gauge: live tracked token volume across stored/recalled memories</span>
+<span class="key">ai_memory_cost_rows_total</span>                 <span class="cm"># gauge: live row count accounted in token_cost_counters</span>
+<span class="key">ai_memory_cost_namespaces_total</span>           <span class="cm"># gauge: active namespaces included in the cost rollup</span>
+<span class="key">ai_memory_cost_advisory_micro_usd_total</span>   <span class="cm"># gauge: advisory spend estimate in micro-USD (AI_MEMORY_COST_MICRO_USD_PER_1K_TOKENS)</span>
+<span class="key">ai_memory_cost_estimated_usd_micros_total</span> <span class="cm"># gauge: estimated spend in micro-USD across tracked operations</span>
+<span class="key">ai_memory_cost_refreshed_at_seconds</span>       <span class="cm"># gauge: Unix timestamp of the last cost-gauge refresh</span>
+
+<span class="cm"># Structured tracing targets (filterable via RUST_LOG)</span>
+<span class="ok">swarm.guard</span>                 <span class="cm"># 4 LLM-free sliding-window sensors &amp; signed swarm.circuit_breaker.tripped events</span>
+<span class="ok">ai_memory::corroboration</span>    <span class="cm"># [corroboration] Asserted -&gt; Corroborated -&gt; Established promotions &amp; model-family discounts</span>
+<span class="ok">federation.inbound_taint</span>    <span class="cm"># InboundTaintOp pre-apply ancestor checks, post-link taint propagation &amp; peer reputation</span></div>
   </div>
 </section>
 

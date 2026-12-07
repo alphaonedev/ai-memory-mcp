@@ -178,7 +178,7 @@ max_page_size        = 1000              # list/bulk/sync page-size cap (OOM gua
     <dt>stdio MCP</dt>
     <dd><code>ai-memory mcp</code> &mdash; long-lived stdio subprocess, launched by the AI client. Best for single-developer local use.</dd>
     <dt>HTTP daemon</dt>
-    <dd><code>ai-memory serve</code> &mdash; Axum REST on port 9077, 106 route registrations / 92 unique URL paths. Best for shared org deployments with mTLS or API-key gating.</dd>
+    <dd><code>ai-memory serve</code> &mdash; Axum REST on port 9077, 111 route registrations / 97 unique URL paths. Best for shared org deployments with mTLS or API-key gating.</dd>
     <dt>autonomous curator</dt>
     <dd><code>ai-memory curator</code> &mdash; long-running consolidation + reflection loop. Provider-agnostic (#1067): backs onto Ollama (local) or any OpenAI-compatible vendor via <code>AI_MEMORY_LLM_BACKEND</code> &mdash; xAI Grok, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp-server. Best as a sidecar to the HTTP daemon.</dd>
     <dt>quorum sync</dt>
@@ -269,7 +269,7 @@ docker run -d \
 <section class="wrap-mid">
   <div class="eyebrow-h2">Test results</div>
   <h2>Evidence behind the SHIP verdict.</h2>
-  <p>Every release ships with a public test campaign directory under <code>docs/v0.7.0/test-campaign-YYYY-MM-DD/</code>. The latest release-gate-final campaign (2026-05-22) verifies the operator-facing surfaces &mdash; install, configure, deploy, observe, harden, upgrade &mdash; against tip <code>fd172f2cf</code> post-22-issue fix batch (#1120-#1141, no v0.8.0 deferrals).</p>
+  <p>Every release ships with verifiable test evidence. At v1.0.0 GA, the <strong>&sect;7 Enterprise-Federation Live Re-Certification</strong> is <strong><code>STATUS=LIVE</code> as of <code>2026-12-07</code></strong> (PR <code>#10667</code>, bound to <code>645b67a631eb</code>, bundle <code>docs/compliance/evidence/cert-645b67a63/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> acceptance + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12). Operators also get live spend visibility (<code>ai-memory cost</code> / <code>GET /api/v1/cost</code> + 6 Prometheus gauges) and cross-node emergency freeze (<code>POST /api/v1/admin/record-stop</code>, <code>503 RECORD_STOPPED</code>). Historical baseline: the v0.7.0 release-gate-final campaign (2026-05-22) remains archived below.</p>
   <div class="next">
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Latest campaign index</strong><span class="desc">2026-05-22 &middot; SHIP-RECOMMENDED &middot; 7,321 PASS / 0 FAIL</span></a>
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/audience-non-technical.html"><strong>For non-technical readers</strong><span class="desc">Plain-English verdict + what it means for you</span></a>
@@ -282,8 +282,8 @@ docker run -d \
   <div class="eyebrow-h2">Next</div>
   <h2>Where to go from here.</h2>
   <div class="next">
-    <a href="../configuration.html"><strong>config.toml reference</strong><span class="desc">All 28 sections, defaults, env overrides &amp; CLI</span></a>
-    <a href="../enterprise-federation-pg19.html"><strong>Enterprise Federation PG 19 guide</strong><span class="desc">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 &middot; 25/25 doctor PASS</span></a>
+    <a href="../configuration.html"><strong>config.toml reference</strong><span class="desc">All 31 sections (194 leaf keys), defaults, env overrides &amp; CLI</span></a>
+    <a href="../enterprise-federation-pg19.html"><strong>Enterprise Federation PG 19 guide</strong><span class="desc">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 &middot; &sect;7 STATUS=LIVE (2026-12-07, 645b67a631eb)</span></a>
     <a href="../crypto-key-lifecycle.html"><strong>Zero-touch crypto key lifecycle</strong><span class="desc">Data-at-rest &amp; data-in-transit key rotation runbooks</span></a>
     <a href="../batman-mode.html"><strong>Batman Mode security &amp; ops</strong><span class="desc">Signed rules, Form-7 invariants, fail-closed ops</span></a>
     <a href="../ADMIN_GUIDE.html"><strong>Admin guide</strong><span class="desc">Full operator reference</span></a>
