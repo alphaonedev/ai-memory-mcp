@@ -1530,6 +1530,8 @@ const ROWS: &[(&str, &str, Fed)] = &[
     ("put", "MEMORIES_ID", Fed::Fanout),
     ("delete", "MEMORIES_ID", Fed::Fanout),
     ("post", "MEMORIES_ID_PROMOTE", Fed::Fanout),
+    ("post", "MEMORIES_ID_CORROBORATE", Fed::Pending(10646)),
+    ("post", "DETECT_CONTRADICTION", Fed::Pending(10646)),
     ("post", "CAPTURE_TURN", Fed::Fanout),
     ("post", "RECALL", Fed::ReadOnly),
     ("post", "FORGET", Fed::Fanout),
@@ -1554,6 +1556,9 @@ const ROWS: &[(&str, &str, Fed)] = &[
     ("post", "QUOTA_STATUS", Fed::ReadOnly),
     ("post", "ADMIN_QUARANTINE_ID_RELEASE", Fed::Pending(9154)),
     ("post", "ADMIN_QUARANTINE_SUBTREE", Fed::Pending(10646)),
+    // #10646 (G-02): fleet: true fans out SignedFleetRecordStop via fed_fanout::fanout_into;
+    // pinned end-to-end by boid_w2a_fleet_rewind_stop_10646.
+    ("post", "ADMIN_RECORD_STOP", Fed::Fanout),
     ("post", "GC", Fed::Pending(9154)),
     ("post", "IMPORT", Fed::Fanout),
     ("post", "ARCHIVE", Fed::Fanout),
