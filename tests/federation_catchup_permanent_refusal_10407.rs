@@ -319,10 +319,16 @@ fn ts_ago(secs: i64) -> String {
 
 async fn run_permanent_refusal_multipage(lp: Loop) {
     let _sandbox = key_dir_sandbox::pin();
-    let _scope = common::EnvVarGuard::set(
-        ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
-        PEER_SCOPE_JSON.to_string(),
-    );
+    // #10651 (G-04): opt out of write-sig enforcement alongside peer-scope in a
+    // single batch guard so synthetic unsigned peer fixtures isolate permanent-apply
+    // vs transient deferral without self-deadlocking `ENV_LOCK`.
+    let _env = common::MultiEnvVarGuard::apply(&[
+        (
+            ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
+            Some(PEER_SCOPE_JSON),
+        ),
+        ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
+    ]);
     let Some(rx) = receiver(lp).await else {
         return;
     };
@@ -434,10 +440,16 @@ async fn run_permanent_refusal_multipage(lp: Loop) {
 #[cfg(feature = "sal")]
 async fn run_transient_error_still_holds_cursor(lp: Loop) {
     let _sandbox = key_dir_sandbox::pin();
-    let _scope = common::EnvVarGuard::set(
-        ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
-        PEER_SCOPE_JSON.to_string(),
-    );
+    // #10651 (G-04): opt out of write-sig enforcement alongside peer-scope in a
+    // single batch guard so synthetic unsigned peer fixtures isolate permanent-apply
+    // vs transient deferral without self-deadlocking `ENV_LOCK`.
+    let _env = common::MultiEnvVarGuard::apply(&[
+        (
+            ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
+            Some(PEER_SCOPE_JSON),
+        ),
+        ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
+    ]);
     let Some(rx) = receiver(lp).await else {
         return;
     };
