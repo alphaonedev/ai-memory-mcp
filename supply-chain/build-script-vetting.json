@@ -415,11 +415,11 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.149",
+      "version": "1.0.157",
       "source": "registry",
-      "checksum": "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86",
+      "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
       "disposition": "inventoried",
-      "first_seen": "2026-08-01"
+      "first_seen": "2026-12-07"
     },
     {
       "name": "system-configuration-sys",
