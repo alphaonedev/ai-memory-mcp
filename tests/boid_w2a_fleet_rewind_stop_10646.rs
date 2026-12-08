@@ -734,6 +734,153 @@ async fn sqlite_two_node_fleet_record_stop_with_read_freeze_and_lift() {
     );
 }
 
+/// #10681 — engaging `POST /api/v1/admin/record-stop {"engage": true}` must
+/// cause `POST /api/v1/memories`, `PUT /api/v1/memories/{id}`, and
+/// `DELETE /api/v1/memories/{id}` to return `503 Service Unavailable` with
+/// `code == "RECORD_STOPPED"` (never `500` or `404`), and lifting record-stop
+/// must restore `201 Created`.
+#[tokio::test]
+async fn sqlite_http_mutations_return_503_record_stopped_when_engaged_10681() {
+    let _lock = TEST_LOCK.lock().await;
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("record-stop-503.db");
+    let conn = ai_memory::db::open(&db_path).expect("open sqlite");
+
+    // Register & bind ADMIN_ID's Ed25519 keypair so POST /api/v1/memories runs
+    // through the real v1.0.0 GA default-strict attested-write path.
+    let admin_kp = enroll_and_load_admin_keypair();
+    ai_memory::storage::register_agent(&conn, ADMIN_ID, "nhi", &[]).expect("register admin");
+    ai_memory::storage::bind_agent_pubkey_with_keypair(&conn, ADMIN_ID, &admin_kp)
+        .expect("bind admin pubkey");
+
+    let sign_post = |title: &str, content: &str, created_at: &str| -> String {
+        use base64::Engine as _;
+        let content_hash = ai_memory::identity::attest::content_sha256(content);
+        let write = ai_memory::identity::sign::SignableWrite {
+            agent_id: ADMIN_ID,
+            namespace: TEST_NS,
+            title,
+            kind: MemoryKind::Observation.as_str(),
+            created_at,
+            content_sha256: &content_hash,
+        };
+        let sig = ai_memory::identity::sign::sign_write(&admin_kp, &write).expect("sign write");
+        base64::engine::general_purpose::STANDARD.encode(sig)
+    };
+
+    // Seed one memory owned by ADMIN_ID so PUT and DELETE reach the storage gate.
+    let seeded_id = format!("rs503-seed-{}", uuid::Uuid::new_v4());
+    let mut seeded = make_memory(&seeded_id, "seeded memory before record-stop");
+    seeded.metadata = json!({"agent_id": ADMIN_ID});
+    ai_memory::db::insert(&conn, &seeded).expect("seed memory");
+
+    let store: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db_path).expect("store"));
+    let app = build_app_state(conn, db_path.clone(), StorageBackend::Sqlite, store, None);
+    let url = spawn_http_server(app).await;
+    let client = test_client();
+
+    // 1. Engage record-stop via admin HTTP surface.
+    let engage = client
+        .post(format!("{url}/api/v1/admin/record-stop"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({"engage": true}))
+        .send()
+        .await
+        .expect("POST engage");
+    assert_eq!(engage.status(), StatusCode::OK);
+
+    // 2. POST /api/v1/memories -> 503 RECORD_STOPPED (never 500).
+    let ts1 = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false);
+    let blocked_title = "blocked-by-record-stop";
+    let blocked_content = "must fail closed with 503 RECORD_STOPPED";
+    let post_resp = client
+        .post(format!("{url}/api/v1/memories"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({
+            "title": blocked_title,
+            "content": blocked_content,
+            "namespace": TEST_NS,
+            "tier": "short",
+            "created_at": ts1,
+            "signature": sign_post(blocked_title, blocked_content, &ts1)
+        }))
+        .send()
+        .await
+        .expect("POST /api/v1/memories while stopped");
+    let post_status = post_resp.status();
+    let post_body: Value = post_resp.json().await.expect("POST json");
+    assert_eq!(
+        post_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "POST /api/v1/memories body: {post_body}"
+    );
+    assert_eq!(
+        post_body["code"],
+        json!(ai_memory::errors::error_codes::RECORD_STOPPED),
+        "POST /api/v1/memories must return RECORD_STOPPED: {post_body}"
+    );
+
+    // 3. PUT /api/v1/memories/{id} -> 503 RECORD_STOPPED (never 500).
+    let put_resp = client
+        .put(format!("{url}/api/v1/memories/{seeded_id}"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({"content": "attempted update while stopped"}))
+        .send()
+        .await
+        .expect("PUT /api/v1/memories/{id} while stopped");
+    assert_eq!(put_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let put_body: Value = put_resp.json().await.expect("PUT json");
+    assert_eq!(
+        put_body["code"],
+        json!(ai_memory::errors::error_codes::RECORD_STOPPED),
+        "PUT /api/v1/memories/{{id}} must return RECORD_STOPPED: {put_body}"
+    );
+
+    // 4. DELETE /api/v1/memories/{id} -> 503 RECORD_STOPPED (never 404 or 500).
+    let del_resp = client
+        .delete(format!("{url}/api/v1/memories/{seeded_id}"))
+        .header("x-agent-id", ADMIN_ID)
+        .send()
+        .await
+        .expect("DELETE /api/v1/memories/{id} while stopped");
+    assert_eq!(del_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let del_body: Value = del_resp.json().await.expect("DELETE json");
+    assert_eq!(
+        del_body["code"],
+        json!(ai_memory::errors::error_codes::RECORD_STOPPED),
+        "DELETE /api/v1/memories/{{id}} must return RECORD_STOPPED: {del_body}"
+    );
+
+    // 5. Lift record-stop -> POST /api/v1/memories returns 201 Created.
+    let lift = client
+        .post(format!("{url}/api/v1/admin/record-stop"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({"engage": false}))
+        .send()
+        .await
+        .expect("POST lift");
+    assert_eq!(lift.status(), StatusCode::OK);
+
+    let ts2 = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false);
+    let allowed_title = "allowed-after-lift";
+    let allowed_content = "must succeed after record-stop lift";
+    let post_after = client
+        .post(format!("{url}/api/v1/memories"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({
+            "title": allowed_title,
+            "content": allowed_content,
+            "namespace": TEST_NS,
+            "tier": "short",
+            "created_at": ts2,
+            "signature": sign_post(allowed_title, allowed_content, &ts2)
+        }))
+        .send()
+        .await
+        .expect("POST /api/v1/memories after lift");
+    assert_eq!(post_after.status(), StatusCode::CREATED);
+}
+
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn pg_two_node_signed_rewind_intent_and_fleet_record_stop_with_read_freeze() {

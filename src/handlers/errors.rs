@@ -341,6 +341,28 @@ pub(crate) fn handler_error_500(e: &dyn std::fmt::Display) -> axum::response::Re
         .into_response()
 }
 
+/// #10681 — downcast an `anyhow::Error` from a SQLite mutation handler for
+/// typed record-stop / audit-trail 503 refusals before falling back to
+/// [`handler_error_500`].
+///
+/// SQLite mutation helpers (`db::insert_as`, `db::update_*`, `db::delete*`,
+/// `db::promote_memory`) propagate `StorageError::{RecordStopped,
+/// RecordStopIndeterminate, AuditTrailUnavailable}` wrapped in `anyhow::Error`.
+/// Routing those `Err` arms through this helper guarantees `503` +
+/// `{"code": "RECORD_STOPPED" | "RECORD_STOP_INDETERMINATE" | "AUDIT_TRAIL_UNAVAILABLE", "error": ...}`
+/// instead of leaking a generic `500 Internal Server Error`.
+pub(crate) fn anyhow_error_response(e: &anyhow::Error) -> axum::response::Response {
+    if let Some(
+        se @ (crate::storage::StorageError::RecordStopped { .. }
+        | crate::storage::StorageError::RecordStopIndeterminate { .. }
+        | crate::storage::StorageError::AuditTrailUnavailable { .. }),
+    ) = e.downcast_ref::<crate::storage::StorageError>()
+    {
+        return record_stopped_response(se);
+    }
+    handler_error_500(e)
+}
+
 /// #3014 — map a no-signature memory-creating surface refusal
 /// (`entity_register` / `reflect` / `consolidate` under global-strict
 /// attestation) to the SAME `403 ATTESTATION_FAILED` envelope the store path
@@ -441,8 +463,9 @@ mod tests {
     //! error string).
 
     use super::{
-        VALIDATION_FAILED_LABEL, bad_request_opaque, governance_error_500, handler_error_500,
-        internal_error_response, record_stopped_response, sanitize_bulk_row_error, to_value_or_500,
+        VALIDATION_FAILED_LABEL, anyhow_error_response, bad_request_opaque, governance_error_500,
+        handler_error_500, internal_error_response, record_stopped_response,
+        sanitize_bulk_row_error, to_value_or_500,
     };
     use axum::http::StatusCode;
 
@@ -579,6 +602,51 @@ mod tests {
         let (status, body) = body_string(resp).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!body.contains("/secret/path"));
+    }
+
+    /// #10681 — `anyhow_error_response` downcasts wrapped `StorageError`
+    /// record-stop / audit-trail variants to `503` with their canonical
+    /// `{code, error}` envelope while keeping generic errors sanitized `500`.
+    #[tokio::test]
+    async fn anyhow_error_response_maps_record_stop_to_503_and_other_to_500_10681() {
+        use crate::storage::StorageError as SE;
+
+        let stopped = anyhow::Error::new(SE::RecordStopped {
+            issued_by: "ai:operator".into(),
+            scope: "record-plane".into(),
+        });
+        let (status, body) = body_string(anyhow_error_response(&stopped)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], crate::errors::error_codes::RECORD_STOPPED);
+
+        let indet = anyhow::Error::new(SE::RecordStopIndeterminate {
+            reason: "/secret/db.sqlite: disk error".into(),
+        });
+        let (status, body) = body_string(anyhow_error_response(&indet)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!body.contains("/secret/db.sqlite"));
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["code"],
+            crate::errors::error_codes::RECORD_STOP_INDETERMINATE
+        );
+
+        let audit = anyhow::Error::new(SE::AuditTrailUnavailable {
+            reason: "internal detail".into(),
+        });
+        let (status, body) = body_string(anyhow_error_response(&audit)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["code"],
+            crate::errors::error_codes::AUDIT_TRAIL_UNAVAILABLE
+        );
+
+        let generic = anyhow::anyhow!("rusqlite: locked at /secret/internal.db");
+        let (status, body) = body_string(anyhow_error_response(&generic)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!body.contains("/secret/internal.db"));
     }
 
     #[tokio::test]
