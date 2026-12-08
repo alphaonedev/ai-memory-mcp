@@ -227,3 +227,5 @@ All 15 DigitalOcean droplets, 3 regional VPCs, and the `do-v100-fw` firewall wer
 - **Raw Sanitized JSON Reports:** [`deploy/do-v100/results/`](../../deploy/do-v100/results/)
 - **GitHub Global Tracking Issue:** [`#10687`](https://github.com/alphaonedev/ai-memory-mcp/issues/10687)
 - **GitHub Pages Live Testing & Evidence Hubs:** [Testing Hub](https://alphaonedev.github.io/ai-memory-mcp/testing/) · [Evidence Hub](https://alphaonedev.github.io/ai-memory-mcp/evidence/)
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

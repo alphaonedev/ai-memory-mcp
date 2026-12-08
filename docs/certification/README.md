@@ -76,3 +76,5 @@ Per release governance, the `v1.0.0` GA tag cut remains **operator-gated** pendi
   `python3 -I scripts/ci/check_ga_signoff.py --enforce --sha <release-sha>`
 - **PR CI visibility (`.github/workflows/ga-signoff-report.yml`)**:
   `python3 -I scripts/ci/check_ga_signoff.py --report --sha <head-sha>`
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).
