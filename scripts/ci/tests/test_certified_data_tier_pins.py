@@ -251,7 +251,6 @@ HISTORY_REGION_FILES = {
     "docs/kg-find-paths-engine.md": "dated benchmark note",
     "docs/reference-architecture/index.html": "dated hive run records",
     "docs/reproducible-baselines.html": "dated baseline run",
-    "docs/testing/index.html": "dated test-run record",
     "docs/v1.0.0/release-notes.md": "dated release-history notes",
     "tests/kg_age_orphan_graph_3883.rs": "dated reproduction note of #3883",
 }

@@ -120,3 +120,5 @@ DIGITALOCEAN_ACCESS_TOKEN="$DIGITALOCEAN_TOKEN" doctl compute firewall list
 | [`results/atlas_corpus_v100.json`](results/atlas_corpus_v100.json) | Official Atlas Memory Corpus (`7,912` rows / `7,855` distinct, `sha256 b0b61fa5...`) ingest, 768d recall + FTS + AGE link + live Boid `#10646` `peer_reputation_degraded` proof |
 | [`results/p3_hive_10m_soak_curve.json`](results/p3_hive_10m_soak_curve.json) | Phase 3 `50 → 1,000` NHI ramp (`216.27 ops/s` at 1,000 NHIs, `9/9` convergence) + 10-minute 16-cycle continuous soak (`5,097` ok ops, `9/9` alive, flat RSS `270.4 → 306.4 MB`, FDs `67 → 74`) + post-soak `25/25` posture & audit |
 | [`results/p3_hive_scale_and_soak.json`](results/p3_hive_scale_and_soak.json) | Phase 3 post-harness-fix verification (`50` NHIs **`138/138` `0.00%` err**, `1,000` NHIs `2,261` ops `9/9` convergence, `9/9` live zero-touch CA rotation, 3-min soak + post-soak `25/25` posture & audit) |
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

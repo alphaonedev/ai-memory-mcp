@@ -24,8 +24,12 @@
 
 > **On the NSA CSI badge.** ai-memory is **self-assessed** against the NSA
 > Cybersecurity Information document on MCP security (U/OO/6030316-26 |
-> PP-26-1834, May 2026 v1.0): **9 of 10** concerns structurally addressed
-> (concern (a), access control, is posture-conditional — see H1), 7/7
+> PP-26-1834, May 2026 v1.0): **9 of 10** concerns structurally addressed in the
+> stock `advisory` default — and **all 10 of 10 concerns and 7 of 7
+> recommendations are structurally addressed** once
+> `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` is enabled with enrolled
+> per-agent API keys or mapped mTLS certificates (concern (a), HTTP identity
+> binding, is shipped and tested via `#2044`/`#8590`/`#9341` — see H1), 7/7
 > recommendations — **not independently audited**. Full mapping:
 > [`docs/compliance/nsa-csi-mcp-security-mapping.md`](docs/compliance/nsa-csi-mcp-security-mapping.md).
 >

@@ -120,7 +120,7 @@ a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 python3 -I scripts/check_cert_expiry.py                    # STATUS=LIVE (246fec10efa9)</pre>
 <h3>Boid Poisoning <code>SWARM-BENCH</code> (500 &amp; 1,000 agents)</h3>
 <pre>cargo test --locked --test swarm_bench_500_10646
-python3 benchmarks/swarm_bench/run_swarm_bench.py --agents 500 --pg-url "$PG_URL"</pre>
+AI_MEMORY_TEST_POSTGRES_URL="$PG_URL" python3 benchmarks/swarm_bench/run_swarm_bench.py --agents 500</pre>
 <h3>Phase 2 &amp; Phase 3 3-Continent DigitalOcean Cloud Peer-Review Kit (<a href="https://github.com/alphaonedev/ai-memory-mcp/tree/release/v1.0.0/deploy/do-v100"><code>deploy/do-v100/</code></a>)</h3>
 <pre>cd deploy/do-v100/terraform &amp;&amp; terraform init &amp;&amp; TF_VAR_do_token="$DIGITALOCEAN_TOKEN" terraform apply -auto-approve
 python3 ../provision/provision_v100_fleet.py                          # 15 droplets -> 9/9 doctor 25/25 PASS
