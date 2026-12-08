@@ -915,7 +915,7 @@ fn insert_create_with_quota(
                 )
                     .into_response());
             }
-            Err(crate::handlers::errors::handler_error_500(&e))
+            Err(crate::handlers::errors::anyhow_error_response(&e))
         }
     }
 }
@@ -1286,6 +1286,23 @@ async fn create_memory_postgres(
                         .into_response();
                 }
             };
+            // #10681 — gate record-stop BEFORE consulting the attested-write
+            // replay ledger so a stopped node refuses signed writes with
+            // `503 RECORD_STOPPED` instead of misreporting the stopped ledger
+            // write as `ATTESTED_WRITE_LEDGER_UNAVAILABLE`.
+            {
+                let rs_ctx =
+                    crate::store::CallerContext::for_agent(crate::identity::sentinels::AI_OPERATOR);
+                if let Ok(st) = app.store.record_stop_status(&rs_ctx).await
+                    && st.stopped
+                {
+                    let err = crate::storage::StorageError::RecordStopped {
+                        issued_by: st.issued_by,
+                        scope: st.scope,
+                    };
+                    return crate::handlers::errors::record_stopped_response(&err);
+                }
+            }
             // #3419 + #9510 — admit to the replay ledger and persist
             // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
             // A `claimed` outcome scrubs any caller-supplied signature and
@@ -1938,6 +1955,13 @@ async fn create_memory_write_admitted(
                         .into_response();
                 }
             };
+            // #10681 — gate record-stop BEFORE consulting the attested-write
+            // replay ledger so a stopped node refuses signed writes with
+            // `503 RECORD_STOPPED` instead of misreporting the stopped ledger
+            // write as `ATTESTED_WRITE_LEDGER_UNAVAILABLE`.
+            if let Err(e) = crate::storage::record_stop::gate_storage_conn(&lock.0) {
+                return crate::handlers::errors::record_stopped_response(&e);
+            }
             // #3419 + #9510 — sqlite twin of the async branch above.
             if let Some(resp) = crate::handlers::errors::attested_write_admission_response(
                 &crate::identity::attest::finalize_signed_write_sync(

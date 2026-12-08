@@ -1023,7 +1023,7 @@ async fn update_memory_write(
             if msg.contains("already exists in namespace") {
                 return (StatusCode::CONFLICT, Json(json!({"error": msg}))).into_response();
             }
-            crate::handlers::errors::handler_error_500(&e)
+            crate::handlers::errors::anyhow_error_response(&e)
         }
     }
 }
@@ -1675,7 +1675,8 @@ pub async fn delete_memory(
             }
             Json(receipt).into_response()
         }
-        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
+        Err(e) => crate::handlers::errors::anyhow_error_response(&e),
     }
 }
 
@@ -2159,6 +2160,6 @@ pub async fn promote_memory(
         Ok((false, _)) => {
             (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
         }
-        Err(e) => crate::handlers::errors::handler_error_500(&e),
+        Err(e) => crate::handlers::errors::anyhow_error_response(&e),
     }
 }

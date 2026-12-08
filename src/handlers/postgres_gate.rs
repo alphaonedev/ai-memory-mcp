@@ -958,6 +958,17 @@ pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
         )
             .into_response();
     }
+    // #10681 — byte-parity with the SQLite chokepoint's `record_stopped_response`
+    // (`503` + `{"code": "RECORD_STOPPED", "error": ...}`), so Postgres and
+    // SQLite HTTP write handlers return the identical 503 envelope when
+    // record-stop is engaged.
+    if let StoreError::Stopped { issued_by, scope } = &e {
+        let err = crate::storage::StorageError::RecordStopped {
+            issued_by: issued_by.clone(),
+            scope: scope.clone(),
+        };
+        return crate::handlers::errors::record_stopped_response(&err);
+    }
     // #1795 — over-quota tenant write → 429 with the full QUOTA_EXCEEDED
     // envelope (code/limit/current/max/agent_id), byte-parity with the
     // sqlite handler path's quota breach (src/handlers/create.rs).
@@ -2193,5 +2204,29 @@ mod transport_postgres_gate_tests {
             "raw",
         )));
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// #10681 — `StoreError::Stopped` must map to `503` with
+    /// `code: "RECORD_STOPPED"` for byte-parity with SQLite's
+    /// `record_stopped_response`.
+    #[tokio::test]
+    async fn store_err_to_response_stopped_returns_503_with_record_stopped_code_10681() {
+        use crate::store::StoreError;
+        let resp = store_err_to_response(StoreError::Stopped {
+            issued_by: "ai:operator".to_string(),
+            scope: "record-plane".to_string(),
+        });
+        assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .expect("collect body");
+        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert_eq!(v["code"], crate::errors::error_codes::RECORD_STOPPED);
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("substrate record plane stopped by ai:operator")
+        );
     }
 }
