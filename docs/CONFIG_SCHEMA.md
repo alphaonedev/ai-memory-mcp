@@ -1,3 +1,6 @@
+---
+layout: doc
+---
 # `ai-memory` configuration schema reference
 
 This is the canonical reference for the v0.7.x schema-versioned
@@ -645,7 +648,7 @@ export AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS=1
 ```
 
 This is the same escape hatch [#1055](https://github.com/alphaonedev/ai-memory-mcp/issues/1055)
-introduced for `AI_MEMORY_DB_PASSPHRASE_FILE`.
+introduced for `--db-passphrase-file` (CLI flag; env var for the passphrase value itself is `AI_MEMORY_DB_PASSPHRASE`).
 
 ## Migration from v0.6.x (legacy flat fields)
 

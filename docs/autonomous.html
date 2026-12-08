@@ -534,7 +534,7 @@ model   = <span class="val">"ms-marco-MiniLM-L-6-v2"</span>     <span class="cm"
 EOF
 
 <span class="ok">$</span> export OPENROUTER_API_KEY=<span class="val">"sk-or-…"</span>     <span class="cm"># secret via env, never written to config</span>
-<span class="ok">$</span> ai-memory serve --profile full
+<span class="ok">$</span> AI_MEMORY_PROFILE=full ai-memory serve
 <span class="ok">$</span> ai-memory doctor                       <span class="cm"># LLM Reachability (#1146) — confirms which layer won</span>
 <span class="ok">→ "tier": "autonomous"</span></div>
 
@@ -562,7 +562,7 @@ enabled = <span class="ok">true</span>
 model   = <span class="val">"ms-marco-MiniLM-L-6-v2"</span>
 EOF
 
-<span class="ok">$</span> ai-memory serve --profile full</div>
+<span class="ok">$</span> AI_MEMORY_PROFILE=full ai-memory serve</div>
     <p class="lede" style="margin-top:1rem"><strong>Secrets discipline:</strong> the key is referenced by env-var name (<code>api_key_env</code>) or by a mode-0400 file (<code>api_key_file</code>) — an inline <code>api_key = "…"</code> literal is rejected at parse time. <strong>Canonical schema + per-vendor recipes:</strong> <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/CONFIG_SCHEMA.md">CONFIG_SCHEMA.md</a> · <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/integrations/llm-backends.md">integrations/llm-backends.md</a>.</p>
   </div>
 </section>

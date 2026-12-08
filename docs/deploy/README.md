@@ -71,9 +71,11 @@ floor (the "no-disable" contract). SSOT: `src/security_profile.rs::KNOBS`.
   `asi-hard` the schema-downgrade hatch may not be set at all, and
   setting it REFUSES boot rather than being honoured. Reaching for it
   mid-incident on a hardened node yields a boot refusal.
-- `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS` **must be non-truthy** (#2477) —
+- `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS` **must be non-truthy** (#2477 / #3705) —
   the second permissive-shaped pin and the second network access-control
-  pin; a `http://` non-loopback federation peer is refused.
+  pin; `http://` federation peers (including loopback) are refused
+  unconditionally at v1.0.0, and setting this removed downgrade hatch
+  refuses boot.
 - `AI_MEMORY_PERMISSIONS_MODE=enforce` (#3168 — K3/K9 governance gate
   ON; `off`/`advisory` refuse boot. Certified deployments already
   required this; plain `asi-hard` was the hole)
@@ -92,6 +94,14 @@ floor (the "no-disable" contract). SSOT: `src/security_profile.rs::KNOBS`.
   of an UNSTAMPED, legacy-unowned row is refused on every funnel of both
   backends; `warn` refuses boot. The documented `standard` default stays
   `warn`)
+- `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` **must be non-truthy** (#3813 /
+  #1927 — store-url secret file must stay mode 0600/0400; setting the lax-perms
+  hatch refuses boot)
+- `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` **must be non-truthy**
+  (#3813 / #3781 — per-agent API-key token file must stay mode 0600/0400;
+  setting the lax-perms hatch refuses boot)
+- `AI_MEMORY_REQUIRE_FORENSIC_SINK=1` (off-host forensic audit sink required
+  on hardened deployments; disabling refuses boot)
 - plus `[governance].require_operator_pubkey=true` (bridged at the
   governance boot check).
 

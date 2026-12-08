@@ -461,6 +461,7 @@ on every address. The default-on API key is #2046.
 | `--catchup-interval-secs` | u64 | `30` | Cadence for federation catch-up and push-DLQ replay. `0` disables both workers in this release; queued failed pushes and erasure-outbox rows will not be replayed by them until replay is enabled. |
 | `--federation-identity` | string | — | Identity this node presents to peers (also `AI_MEMORY_FED_IDENTITY`). |
 | `--store-url` | URL | — | SAL backend selector (`postgres://…` under `--features sal-postgres`). **Mutually exclusive with `--db`** — passing both is rejected at startup with a clear error. A userinfo password should be supplied via `AI_MEMORY_STORE_URL` (owner-only environment) or `AI_MEMORY_STORE_URL_FILE` (a `0600` file) rather than on argv, which is exposed via `/proc/<pid>/cmdline` and `ps auxww` to any local UID (#1927). |
+| `--check` | flag | `false` | Offline pre-flight validator: validates `config.toml`, TLS cert/key material, deployment shape, and security posture gates without binding a socket or starting background workers. |
 
 ```bash
 # singleton, zero-config: first boot generates <key_dir>/tls/{local-ca.pem,local-ca.key,server.pem,server.key}
@@ -1387,7 +1388,7 @@ transport-auth knobs, so on the certified posture (TLS + mandatory mTLS +
 top-level `api_key`) it could not complete a request and a certified
 Postgres deployment had no working first-party `doctor` path at all. The
 five flags above close that gap, reusing the sibling fleet verbs' flag names
-and TLS builders (`sync --ca-cert`, `sync-daemon --client-cert` /
+and TLS builders (`sync-daemon --ca-cert`, `sync-daemon --client-cert` /
 `--client-key`). With none of them passed the client is byte-for-byte the
 pre-v1.0.0 one — nothing is loosened. `doctor` still fails LOUD on an
 unreachable daemon (a `critical` section naming the URL it queried); it never

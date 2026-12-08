@@ -2071,13 +2071,18 @@ attestation / audit-chain / durability / network-access-control floor —
 / `…_CAUSE_BINDING` / `…_ROLE_SEPARATION` / `…_IDENTITY_LINEAGE`,
 `AI_MEMORY_FED_REQUIRE_SERVER_VERIFY` (the first network access-control
 pin, #2448 — `--insecure-skip-server-verify` is refused), and
-`AI_MEMORY_DB_SYNCHRONOUS=FULL` (power-loss durability). **Two of the
-17 are permissive-shaped pins whose hard floor is the INVERSE:**
-`AI_MEMORY_ALLOW_SCHEMA_AHEAD` must be **unset** (the #2445
-schema-downgrade hatch — an older binary may not open/write a newer DB)
-and `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS` must be **non-truthy** (the
-#2477 plaintext-peer hatch — an `http://` peer on a non-loopback host is
-refused). asi-hard does NOT force inference-egress posture — that stays
+`AI_MEMORY_DB_SYNCHRONOUS=FULL` (power-loss durability), plus the
+remaining `asi-hard` pins in `src/security_profile.rs::KNOBS` (**31**
+knobs total, including `#3033` outer transport gates, `#3113`
+schema-integrity pin, `#3124`/`#3168`/`#3201`/`#3813` enforcement/lax-perms
+pins, and `AI_MEMORY_REQUIRE_FORENSIC_SINK=1`). **Permissive-shaped pins
+whose hard floor is the INVERSE (must be unset / non-truthy)** include
+`AI_MEMORY_ALLOW_SCHEMA_AHEAD` (the #2445 schema-downgrade hatch — an older
+binary may not open/write a newer DB) and
+`AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS` (under #3705, `http://` federation
+peers — including loopback — are refused unconditionally everywhere, and
+setting `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS=1` refuses boot in every
+posture). asi-hard does NOT force inference-egress posture — that stays
 a deployment choice (`AI_MEMORY_INFERENCE_EGRESS=loopback-only` in the
 template).
 
@@ -2085,9 +2090,9 @@ template).
 
 **`ai-memory doctor --posture enterprise-federation` — the machine-checked
 certified gate.** The certified enterprise-federation configuration is
-verified by **18** posture checks (SSOT
+verified by **25** posture checks (SSOT
 `src/enterprise_federation_posture.rs`, `ENTERPRISE_FEDERATION_CHECK_COUNT`):
-asi-hard engaged + all 17 pins at floor, peer enrollment required, `X-Memory-Sig`
+asi-hard engaged + all 31 pins at floor, peer enrollment required, `X-Memory-Sig`
 + nonce enforced, inbound-write namespace confinement, governance
 `permissions=enforce` + fail-closed, a scoped trust domain, peer
 cert-fingerprint pinning, per-peer attestation with **no `**` allow-all

@@ -15,6 +15,10 @@ kramdown:
   syntax_highlighter: rouge
   hard_wrap: false
 
+# Include underscore-prefixed published compliance inventory directory.
+include:
+  - "_inventory"
+
 # Exclude repo/dev scaffolding from the build output.
 exclude:
   - "*.bak"

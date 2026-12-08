@@ -440,7 +440,7 @@ run from the same directory in each terminal under the same OS user. Replace
 the example agent/type identifiers with your choices. For an existing service,
 use its actual store and key directory; do not generate replacement daemon keys.
 For PostgreSQL, provision registration and proof-of-possession binding through
-the daemon's admin HTTP/SDK surfaces (see the <a href="API_REFERENCE.md">API reference</a>).
+the daemon's admin HTTP/SDK surfaces (see the <a href="API_REFERENCE.html">API reference</a>).
 The local <code>agents register</code> and <code>agents bind-key</code> commands below operate on
 SQLite. <code>identity hub-cache</code> and <code>identity delegate</code> support the configured
 PostgreSQL store URL channels in a <code>sal-postgres</code> build; never enrol in a
@@ -668,7 +668,7 @@ receiving-host inbox wake. The remaining federation-to-local-wake integration is
 tracked in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/3631">#3631</a>.
 Until that path is complete, the receiving agent's bounded inbox poll discovers
 the replicated row. Cross-host delivery is not a measured millisecond promise.
-See the <a href="federation.md">federation guide</a> for peer configuration.</p>
+See the <a href="federation.html">federation guide</a> for peer configuration.</p>
 <p>Enrol both the transport certificate pin and the peer's Ed25519 signing key.
 A public-only import uses the peer ID configured by the receiving daemon:</p>
 <pre><code class="language-bash">ai-memory identity import --agent-id &quot;$PEER_ID&quot; --pub &quot;$PEER_PUBLIC_KEY_FILE&quot;
@@ -696,7 +696,7 @@ body</strong>. Under the metadata size ceiling, optional sender, namespace and d
 fields may be shed; row ID and sequence watermark are retained or the hint is
 refused. The hub's certification stance is transport-only / NOT-COVERED;
 removal must affect latency only, never durable correctness. Read the
-<a href="wake-hub.md">wake-plane reference</a> for the detailed boundary and removal proof.</p>
+<a href="wake-hub.html">wake-plane reference</a> for the detailed boundary and removal proof.</p>
 <h2 id="8-degraded-modes">8. Degraded modes</h2>
 <p>Correctness here means a committed row remains available through normal
 storage and retention rules. Delivery still requires an authorized receiver
@@ -808,7 +808,7 @@ selected as <code>OPENSSL3</code> (then issue the certificate through your norma
 <pre><code class="language-bash">&quot;$OPENSSL3&quot; genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
   -pkeyopt ec_param_enc:named_curve -out &quot;$NEW_TLS_KEY&quot;
 </code></pre>
-<p>Continue with the <a href="CLI_REFERENCE.md">CLI reference</a>,
+<p>Continue with the <a href="CLI_REFERENCE.html">CLI reference</a>,
 <a href="a2a-messaging.html">messaging atlas</a>, and
 <a href="https://alphaonedev.github.io/rust-a2a/">protocol home</a>.</p>
 </main>
