@@ -1,0 +1,66 @@
+{
+  "manifest": {
+    "corpus": "atlas-clean-memories.jsonl",
+    "sha256": "b0b61fa5fcda0f4760a13573ebbde350cade2c1ca3ed4670b2cff57b93042143",
+    "rows": 7912,
+    "distinct_title_namespace": 7855,
+    "namespace": "atlas-corpus",
+    "scrub_report_sha256": "c70a6f4a0ecc19a5db9be59690bdd596d012abf7b74f65e9ffd80d4cb0ca9fe6",
+    "provenance": "copyright-clean derived-facts-only (LLM paraphrase + provenance metadata); verbatim quotes/transcripts dropped+scrubbed; leak_guard_residual_verbatim=0",
+    "kinds": {
+      "claim": 4212,
+      "concept": 3700
+    },
+    "source": "knowledge-atlas video cards (1014 files, 7971 entries -> 7912 emitted)",
+    "note": "Pinned for peer-review reproducibility (#1535). The corpus file is gitignored (7.3MB); this manifest commits its identity. Loaded into the max-secure hive via an ATTESTED bulk loader (atlas/ingest), since the hive enforces AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1."
+  },
+  "summary": {
+    "rows_submitted": 7912,
+    "duration_s": 287.2,
+    "rate_rec_s": 27.55,
+    "http_2xx": 7904,
+    "quorum_soft_503": 0,
+    "http_hard_err": 8,
+    "transport_fail": 0,
+    "sample_ids": [
+      "c5255f6e-9555-414f-8460-1d81c63ab093",
+      "e586cab4-8df1-4f78-acdb-094d21152674",
+      "1afcda51-4ebf-435f-87fe-40824af35a8d",
+      "ac772840-283a-4e53-8105-5b95f2dc661e",
+      "7a19faff-6c8f-4448-8743-8e5c5f347674"
+    ],
+    "age_link_ok": true,
+    "recall_probes": {
+      "stocks": {
+        "recall_st": 200,
+        "recall_count": 10,
+        "fts_st": 200,
+        "fts_count": 5
+      },
+      "inflation": {
+        "recall_st": 200,
+        "recall_count": 10,
+        "fts_st": 200,
+        "fts_count": 5
+      },
+      "psychology": {
+        "recall_st": 200,
+        "recall_count": 10,
+        "fts_st": 200,
+        "fts_count": 5
+      }
+    },
+    "convergence_3continent": {
+      "ams3": false,
+      "sgp1": false
+    }
+  },
+  "pg_check": {
+    "pg_distinct_title_ns": 7847,
+    "pg_total_rows": 7847,
+    "pg_unattested_rows": 0,
+    "pg_embedded_rows": 7847,
+    "age_memory_graph_vertices": -1
+  },
+  "pass": false
+}

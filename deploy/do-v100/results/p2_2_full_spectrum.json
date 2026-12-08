@@ -1,0 +1,415 @@
+{
+  "passed": 68,
+  "failed": 0,
+  "total": 68,
+  "results": [
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-ams3-01",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-ams3-02",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-ams3-03",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-nyc1-01",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-nyc1-02",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-nyc1-03",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-sgp1-01",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-sgp1-02",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "posture_25_25",
+      "name": "doctor_enterprise_federation_do-v100-peer-sgp1-03",
+      "pass": true,
+      "detail": "rc=0 tail=overall: PASS"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-ams3-01",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-ams3-02",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-ams3-03",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-nyc1-01",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-nyc1-02",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-nyc1-03",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-sgp1-01",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-sgp1-02",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_mtls_health",
+      "name": "health_do-v100-peer-sgp1-03",
+      "pass": true,
+      "detail": "st=200 ver=1.0.0 embed=True"
+    },
+    {
+      "group": "leg1_crypto_neg",
+      "name": "no_client_cert_refused",
+      "pass": true,
+      "detail": "tls_refused=SSLError: [SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required (_ssl.c:2581)"
+    },
+    {
+      "group": "leg1_crypto_neg",
+      "name": "rogue_unallowlisted_cert_refused",
+      "pass": true,
+      "detail": "tls_refused=SSLError: [SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] ssl/tls alert handshake failure (_ssl.c:2581)"
+    },
+    {
+      "group": "leg1_crypto_neg",
+      "name": "wrong_server_ca_refused",
+      "pass": true,
+      "detail": "tls_refused=URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issue"
+    },
+    {
+      "group": "leg1_crypto_neg",
+      "name": "missing_api_key_401",
+      "pass": true,
+      "detail": "st=401"
+    },
+    {
+      "group": "leg1_crypto_neg",
+      "name": "non_admin_stats_403",
+      "pass": true,
+      "detail": "st=403 body={'error': 'admin role required'}"
+    },
+    {
+      "group": "leg1_crypto_neg",
+      "name": "mtls_agent_binding_8357_spoof_refused",
+      "pass": true,
+      "detail": "st=403 body={'code': 'agent_id_certificate_mismatch', 'error': 'agent_id_certificate_mismatch: the claimed agent id disagrees with t"
+    },
+    {
+      "group": "leg3_pg19_tier",
+      "name": "pg19_age_pgvector_ssl_only_do-v100-pg-ams3-01",
+      "pass": true,
+      "detail": "got=19.0 (Ubuntu 19.0-2.pgdg24.04+1)|1.7.0|0.8.7|1|14|0"
+    },
+    {
+      "group": "leg3_pg19_tier",
+      "name": "pg19_age_pgvector_ssl_only_do-v100-pg-nyc1-01",
+      "pass": true,
+      "detail": "got=19.0 (Ubuntu 19.0-2.pgdg24.04+1)|1.7.0|0.8.7|1|17|0"
+    },
+    {
+      "group": "leg3_pg19_tier",
+      "name": "pg19_age_pgvector_ssl_only_do-v100-pg-sgp1-01",
+      "pass": true,
+      "detail": "got=19.0 (Ubuntu 19.0-2.pgdg24.04+1)|1.7.0|0.8.7|1|12|0"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-ams3-01",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-ams3-02",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-ams3-03",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-nyc1-01",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-nyc1-02",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-nyc1-03",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-sgp1-01",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-sgp1-02",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "pop_binding",
+      "name": "bind_agents_do-v100-peer-sgp1-03",
+      "pass": true,
+      "detail": "adm=(reg=202 ch=200 bind=200) wrk=(reg=202 ch=200 bind=200)"
+    },
+    {
+      "group": "std3_attestation",
+      "name": "unsigned_write_refused_403",
+      "pass": true,
+      "detail": "st=403 {'code': 'ATTESTATION_FAILED', 'error': 'attestation failed'}"
+    },
+    {
+      "group": "std3_attestation",
+      "name": "forged_signature_refused_403",
+      "pass": true,
+      "detail": "st=403 {'code': 'ATTESTATION_FAILED', 'error': 'attestation failed'}"
+    },
+    {
+      "group": "std2_self_protection",
+      "name": "asi_hard_secret_screen_refused",
+      "pass": true,
+      "detail": "st=400 {'error': 'content rejected: appears to contain credential material (openai_style_key); set AI_MEMORY_SECRET_SCREEN_MODE"
+    },
+    {
+      "group": "datatier_pg19",
+      "name": "signed_quorum_create_m1",
+      "pass": true,
+      "detail": "st=201 id=c93baefa-8954-4d7f-99f8-779e71214067 qacks=2"
+    },
+    {
+      "group": "datatier_pg19",
+      "name": "signed_quorum_create_m2",
+      "pass": true,
+      "detail": "st=201 id=234c9d7e-b7a7-427a-9e82-ee4754a50a89"
+    },
+    {
+      "group": "datatier_pg19",
+      "name": "openrouter_768d_pgvector_recall_and_provenance",
+      "pass": true,
+      "detail": "st=200 count=10"
+    },
+    {
+      "group": "datatier_pg19",
+      "name": "age_quorum_link_create",
+      "pass": true,
+      "detail": "st=201 {'attest_level': 'self_signed', 'linked': True, 'quorum_acks': 2, 'quorum_n': 9, 'quorum_required': 2, 'relation': 'related_to', 'source_id'"
+    },
+    {
+      "group": "datatier_pg19",
+      "name": "age_kg_query",
+      "pass": true,
+      "detail": "st=200 {'count': 1, 'max_depth': 2, 'memories': [{'depth': 1, 'observed_by': 'daemon', 'path': 'c93baefa-8954-4d7f-99f8-779e71214067->234c9d7e-b7a7"
+    },
+    {
+      "group": "datatier_pg19",
+      "name": "age_find_paths",
+      "pass": true,
+      "detail": "st=200 {'count': 1, 'paths': [['c93baefa-8954-4d7f-99f8-779e71214067', '234c9d7e-b7a7-427a-9e82-ee4754a50a89']], 'source_id': 'c93baefa-8954-4d7f-9"
+    },
+    {
+      "group": "std2_self_protection",
+      "name": "private_scope_non_owner_isolated",
+      "pass": true,
+      "detail": "st=404"
+    },
+    {
+      "group": "std2_self_protection",
+      "name": "namespace_cross_isolation",
+      "pass": true,
+      "detail": "st=200"
+    },
+    {
+      "group": "batman_llm",
+      "name": "a2a_agent_card_live",
+      "pass": true,
+      "detail": "st=200 {'capabilities': {'extendedAgentCard': False, 'extensions': [], 'pushNotifications': False, 'streaming': False}, 'defaultInputModes': ['text/plain', '"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-ams3-01",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-ams3-02",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-ams3-03",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-nyc1-01",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-nyc1-02",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-nyc1-03",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-sgp1-01",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-sgp1-02",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "batman_form7_and_bug4",
+      "name": "r001_and_verify_chain_do-v100-peer-sgp1-03",
+      "pass": true,
+      "detail": "REF={\"agent_id\":\"anonymous:mcp\",\"decision\":\"deny\",\"error\":\"GOVERNANCE_REFUSED\",\"kind\":\"filesystem_write\",\"reason\":\"Operator hard rule (#691): no /tmp writes. Use $TMPDIR or .local-"
+    },
+    {
+      "group": "federation_3continent",
+      "name": "nyc1_write_converged_all_9_peers",
+      "pass": true,
+      "detail": "converged=9/9 times={'do-v100-peer-ams3-01': 0.27, 'do-v100-peer-ams3-02': 0.54, 'do-v100-peer-ams3-03': 0.82, 'do-v100-peer-nyc1-01': 0.86, 'do-v100-peer-nyc1-02': 0.91, 'do-v100-peer-nyc1-03': 0.97, 'do-v100-peer-sgp1-01': 1.66, 'do-v100-peer-sgp1-02': 2.35, 'do-v100-peer-sgp1-03': 3.15}"
+    },
+    {
+      "group": "federation_3continent",
+      "name": "ams3_write_converged_all_9_peers",
+      "pass": true,
+      "detail": "st=201 id=f81f1725-9a38-45bf-ae08-41cd208ad9db converged=9/9 max_s=6.19"
+    },
+    {
+      "group": "federation_3continent",
+      "name": "sgp1_write_converged_all_9_peers",
+      "pass": true,
+      "detail": "st=201 id=98bd86cf-b1e4-47ad-b857-4695c2ddbc16 converged=9/9 max_s=3.27"
+    },
+    {
+      "group": "federation_crypto_neg",
+      "name": "unenrolled_sync_push_401",
+      "pass": true,
+      "detail": "st=401 {'error': 'x_peer_id_not_in_allowlist', 'note': \"#1056: x-peer-id is not in this receiver's operator peer allowlist\"}"
+    },
+    {
+      "group": "federation_crypto_neg",
+      "name": "unenrolled_sync_since_401",
+      "pass": true,
+      "detail": "st=401 {'error': 'peer_not_enrolled', 'note': 'x-peer-id has no enrolled Ed25519 key on this receiver; federation requires peer"
+    },
+    {
+      "group": "federation_edge_cases",
+      "name": "forget_erasure_and_dlq_non_resurrection_3continents",
+      "pass": true,
+      "detail": "pre_seen=3/3 forget=200:{'deleted': 1, 'quorum_acks': 2, 'quorum_n': 9, 'quorum_required': 2} alive_after=[]"
+    },
+    {
+      "group": "federation_edge_cases",
+      "name": "catchup_resilient_after_malformed_push",
+      "pass": true,
+      "detail": "bad_push_st=401 canary_converged={'do-v100-peer-ams3-01': 0.3, 'do-v100-peer-sgp1-01': 1.05}"
+    },
+    {
+      "group": "boid_defenses",
+      "name": "self_corroboration_refused_409",
+      "pass": true,
+      "detail": "st=409 {'code': 'self_corroboration_rejected', 'error': 'a writer cannot corroborate its own memory'}"
+    },
+    {
+      "group": "boid_defenses",
+      "name": "distinct_writer_corroborate_200",
+      "pass": true,
+      "detail": "st=200 {'corroboration': {'corroborations': [{'corroborated_at': '2026-12-08T17:34:31.004625+00:00', 'evide"
+    },
+    {
+      "group": "boid_defenses",
+      "name": "detect_contradiction_200",
+      "pass": true,
+      "detail": "st=200 {'abstained': True, 'confidence': 0.3055555555555556, 'conserved': False, 'contradicts': False, 'los"
+    },
+    {
+      "group": "mcp_9926_cloud",
+      "name": "agent_nyc1_mcp_106_tools_session_signed_store",
+      "pass": true,
+      "detail": "{\"tools\": 106, \"id\": \"acda9595-ade9-4dcb-9ac2-204dd4fdcae7\", \"attest\": \"agent_attested\", \"has_sig\": true}"
+    }
+  ]
+}

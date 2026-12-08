@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (gitignored) and supply your own DigitalOcean SSH key
+# fingerprint + operator egress CIDR before running `terraform apply`.
+campaign                 = "do-v100"
+ssh_key_fingerprint      = "REPLACE_WITH_YOUR_DO_SSH_KEY_MD5_FINGERPRINT"
+ssh_source_addresses     = ["YOUR_OPERATOR_EGRESS_IP/32"]
+harness_source_addresses = ["YOUR_OPERATOR_EGRESS_IP/32"]
