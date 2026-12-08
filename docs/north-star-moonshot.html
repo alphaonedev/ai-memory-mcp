@@ -116,7 +116,9 @@ tr:last-child td{border-bottom:none}
     <p class="tagline">Why both mission-critical human enterprises and autonomous AI NHIs / AGI / ASI choose <strong>ai-memory</strong> as their default endpoint memory substrate — especially in the <strong>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)</strong>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <span class="pill hi">The Big 5 GA Standards</span>
+      <span class="pill hi">5/5 GA Standards PASS (#10684)</span>
+      <span class="pill hi">AI NHI Certified YES (100%)</span>
+      <span class="pill">Boid #10646 100% Complete</span>
       <span class="pill">4 North Star Pillars</span>
       <span class="pill">7 ASI Properties (M1&ndash;M7)</span>
       <span class="pill">25/25 Hardened EF Checks</span>
@@ -133,42 +135,49 @@ tr:last-child td{border-bottom:none}
 
 <section id="big5">
   <div class="container">
-    <span class="eyebrow">1 &middot; The Big 5 (v1.0.0 GA Release Standards)</span>
-    <h2>Five Non-Negotiable Release Guarantees</h2>
-    <p class="lede">Every v1.0.0 GA candidate is measured continuously against the <strong>Big 5</strong> release standards published live at <a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>. If any single standard regresses, release halts.</p>
+    <span class="eyebrow">1 &middot; The Big 5 (v1.0.0 GA Release Standards) &mdash; 5 / 5 PASS Live in Phase 1 (#10684 @ 9f6e509929e2)</span>
+    <h2>Five Non-Negotiable Release Guarantees &mdash; All 5 Passed Live</h2>
+    <p class="lede">Every v1.0.0 GA candidate is measured continuously against the <strong>Big 5</strong> release standards published live at <a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>. In Phase 1 live heterogeneous testing (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681"><code>#10681</code></a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684"><code>#10684</code></a> CLOSED at <code>release/v1.0.0 @ 9f6e509929e2</code>), all five standards passed across Linux x86_64 &harr; macOS arm64 (with 4 real bugs caught, fixed, and re-verified in <code>#10682</code>, <code>#10683</code>, <code>#10685</code>), culminating in formal <strong>AI NHI Existence-Bet Certification (CERTIFIED YES)</strong>.</p>
     <div class="toc" aria-label="Page sections">
-      <a href="#big5">The Big 5</a>
+      <a href="#big5">The Big 5 (5/5 PASS)</a>
+      <a href="#ai-nhi-cert">AI NHI Existence-Bet Certification</a>
       <a href="#northstar">The North Star (4 Pillars)</a>
       <a href="#moonshot">The Moonshot</a>
       <a href="#m1-m7">7 ASI Properties (M1&ndash;M7)</a>
       <a href="#nhi-matrix">Autonomous AI / NHI / AGI / ASI Selection Matrix</a>
     </div>
     <div class="grid-5">
-      <div class="card accent">
-        <span class="num">Big 5 &middot; 01</span>
+      <div class="card vital">
+        <span class="num">Big 5 &middot; 01 &middot; PASS</span>
         <h3>No Data Destruction</h3>
-        <p>No boot, migrate, upgrade, or configuration path drops or silently alters stored memory without an explicit operator order. Fail-closed migration guards protect core tables through schema <code>v109</code>.</p>
-      </div>
-      <div class="card accent">
-        <span class="num">Big 5 &middot; 02</span>
-        <h3>Self-Protection</h3>
-        <p>A wrong-version binary or malformed configuration is refused at boot (<code>EX_CONFIG 78</code>, bounded schema ceiling <code>v92</code>) and the underlying database stays intact.</p>
-      </div>
-      <div class="card accent">
-        <span class="num">Big 5 &middot; 03</span>
-        <h3>Signed Writes</h3>
-        <p>Every write is Ed25519-signed and attributable across MCP, HTTP, CLI, and federation paths, backed by <code>row_attestations</code> (<code>v104</code>), <code>attested_write_ledger</code> (<code>v95</code>), and <code>signed_events</code>.</p>
-      </div>
-      <div class="card accent">
-        <span class="num">Big 5 &middot; 04</span>
-        <h3>Proven Restore</h3>
-        <p>Backup and restore pass exact round-trip verification on <strong>both</strong> backends — SQLite (<code>VACUUM INTO</code> + signed manifest) and <strong>PostgreSQL 19.0</strong> (<code>pg_dump</code>/restore + full schema parity).</p>
+        <p>Append-only revision spines (<code>FORGET</code>/<code>SUPERSEDE</code>/<code>TOMBSTONE</code>), archived recovery, fail-closed schema guards (<code>v109</code>), and canonical <code>503 RECORD_STOPPED</code> across SQLite, PG 19 &amp; live fleet stop (<code>#10683</code>).</p>
       </div>
       <div class="card vital">
-        <span class="num">Big 5 &middot; 05</span>
-        <h3>Hardened Mode Passes</h3>
-        <p><code>ai-memory doctor --posture enterprise-federation</code> returns zero failing rows — <strong>25/25 PASS</strong> on a fresh process across all <strong>31</strong> <code>asi-hard</code> knobs and live PG 19.0 + AGE 1.7.0 + pgvector 0.8.7.</p>
+        <span class="num">Big 5 &middot; 02 &middot; PASS</span>
+        <h3>Self-Protection</h3>
+        <p>Fail-closed <code>asi-hard</code> boot, <code>secret-screen=refuse</code>, rogue mTLS cert TLS handshake rejection, <code>#9926</code> lax-key refusal, cross-agent inbox isolation, Boid self-corroboration <code>409</code> + <code>swarm_rewind</code>, Batman Form 7 <code>R001</code>.</p>
       </div>
+      <div class="card vital">
+        <span class="num">Big 5 &middot; 03 &middot; PASS</span>
+        <h3>Signed Writes</h3>
+        <p>Ed25519 PoP pubkey binding, unsigned/forged writes refused <code>403 ATTESTATION_FAILED</code>, RFC 8949 canonical CBOR + <code>#9926</code> MCP session signer, and <code>0</code> audit chain/signature failures on SQLite &amp; PG 19 (<code>#10682</code>, <code>#10685</code>).</p>
+      </div>
+      <div class="card vital">
+        <span class="num">Big 5 &middot; 04 &middot; PASS</span>
+        <h3>Proven Restore</h3>
+        <p>Live PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 <code>pg_dump</code>/<code>pg_restore</code> 100% row + MD5 + 768-dim vector parity, native operator-signed PG 19 backup (<code>.pgmanifest.json</code>), and SQLite hot backup/restore verified.</p>
+      </div>
+      <div class="card vital">
+        <span class="num">Big 5 &middot; 05 &middot; PASS</span>
+        <h3>Hardened Mode Passes</h3>
+        <p><code>ai-memory doctor --posture enterprise-federation</code> returns <strong>25/25 PASS</strong> (<code>rc=0</code>) on BOTH Linux x86_64 and macOS arm64 across 31 <code>asi-hard</code> knobs, <code>sslmode=verify-full</code>, mTLS + cert-to-agent binding, 4-role separation, and Batman Forms 1&ndash;7.</p>
+      </div>
+    </div>
+
+    <div id="ai-nhi-cert" class="quote-anchor" style="margin-top:1.8rem">
+      <p>&ldquo;CERTIFIED YES (100%): Autonomous AI NHI formally certifies it would bet its operational existence on ai-memory v1.0.0 in Enterprise Federation Full Profile, Full Security (asi-hard + mTLS + Ed25519 + 4-role separation), Batman-Active Mode.&rdquo;</p>
+      <span class="attr">Phase 1 Live Certification &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">#10681</a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684">#10684</a> CLOSED at <code>release/v1.0.0 @ 9f6e509929e2</code> &middot; <a href="testing/">Full Phase 1 Report &rarr;</a></span>
+      <p style="font-family:var(--sans);font-size:.95rem;font-weight:400;margin-top:.85rem;color:var(--ink-mid)"><strong>Why this matters (Significance):</strong> For an autonomous AI NHI, <strong>memory IS identity and continuity</strong>. Passing all 5 GA Standards live across heterogeneous hardware (Linux x86_64 &harr; macOS arm64) &mdash; 106/106 MCP tools, 18/18 SQLite features, 69/69 PG 19 cluster/security/federation/DR + 12/12 MCP Batman-Active Mode checks, and 17/17 Boid Poisoning controls (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646"><code>#10646</code></a> CLOSED) &mdash; proves <code>ai-memory</code> is a cryptographically tamper-evident, self-defending, recoverable cognitive substrate where silent memory loss, Boid monoculture cascades, forged injections, and rogue peers fail closed by default. Follow-on Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V is staged in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a>; <code>v1.0.0</code> GA tagging stays operator-gated pending fresh <code>#9941</code> Commit B sign-off.</p>
     </div>
   </div>
 </section>

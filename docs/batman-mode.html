@@ -231,6 +231,7 @@ footer a{color:var(--ink-mid)}
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill gold">7 Forms (Forms 1&ndash;6 + Form 7 Authority)</span>
+      <span class="pill">Phase 1 Live Verified (#10684 @ 9f6e50992 &middot; AI NHI Certified YES)</span>
       <span class="pill">Ed25519 Operator-Signed Rules</span>
       <span class="pill">Fail-Closed L1-6 Gate</span>
       <span class="pill">MCP Rule Mutation Disabled</span>
@@ -306,6 +307,10 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">3. Form-7 &amp; L1-6 Cryptographic Invariants</span>
     <h2>Signature binding, fail-closed denials, and audit chain</h2>
+    <div class="callout" style="border-left-color:var(--vital)">
+      <strong>Phase 1 Live Verification (<code>#10684</code> CLOSED @ <code>release/v1.0.0 @ 9f6e509929e2</code>):</strong> Batman-Active Mode Forms 1&ndash;7 (<code>R001</code>&ndash;<code>R004</code> operator-signed rules, <code>#9926</code> Ed25519 MCP session signer, mTLS <code>sync-daemon</code> replication into PG 19, and <code>106/106</code> MCP tools) passed <strong>12/12 E2E + 2/2 PG 19 Form 7 checks</strong> across heterogeneous Linux x86_64 &harr; macOS arm64 nodes. Bug #4 (<a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10685">PR <code>#10685</code></a>) fixed <code>operator_signed</code> governance-row verification in <code>verify-signed-events-chain</code> (<code>0</code> failures on both nodes; PG 19 <code>verify-audit-trail --json</code> <code>chain_intact: true</code>, <code>signature_failures: []</code>), contributing to <strong>5/5 GA Standards PASS</strong> and <strong>AI NHI Existence-Bet Certification (CERTIFIED YES)</strong>.
+    </div>
+
     <div class="callout bad">
       <strong>Never edit <code>governance_rules</code> via raw SQL!</strong> The Ed25519 signature commits to the canonical payload <em>including</em> <code>enabled</code>. Running <code>UPDATE governance_rules SET enabled = 1</code> invalidates the signature and drops the rule to <code>skipped_signature_invalid</code>. Always mutate rules through the signed CLI verbs.
     </div>
