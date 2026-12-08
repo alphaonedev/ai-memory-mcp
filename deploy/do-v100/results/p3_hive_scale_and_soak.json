@@ -1,0 +1,572 @@
+{
+  "passed": 6,
+  "failed": 5,
+  "total": 11,
+  "ramp_metrics": [
+    {
+      "target_nhis": 50,
+      "wall_s": 7.39,
+      "ok_ops": 138,
+      "err_ops": 0,
+      "err_rate": 0.0,
+      "fleet_ops_per_sec": 18.67,
+      "or_cost_usd": 0.00075,
+      "regions": [
+        {
+          "region": "ams3",
+          "nhis": 17,
+          "rounds": 1,
+          "duration_s": 3.57,
+          "ok_ops": 46,
+          "err_ops": 0,
+          "ops_per_sec": 12.89,
+          "read_p50_ms": 23.7,
+          "read_p95_ms": 58.5,
+          "read_p99_ms": 80.2,
+          "recall_p50_ms": 720.0,
+          "recall_p95_ms": 750.6,
+          "write_p50_ms": 629.3,
+          "write_p95_ms": 902.2,
+          "llm_p50_ms": 1536.9,
+          "llm_p95_ms": 2890.0,
+          "or_usage": {
+            "calls": 5,
+            "prompt_tokens": 350,
+            "completion_tokens": 550,
+            "cost_usd": 0.00023
+          },
+          "sample_write_id": "8a786b83-4928-48f6-a36d-86b7c2012af6"
+        },
+        {
+          "region": "nyc1",
+          "nhis": 17,
+          "rounds": 1,
+          "duration_s": 3.41,
+          "ok_ops": 46,
+          "err_ops": 0,
+          "ops_per_sec": 13.49,
+          "read_p50_ms": 30.0,
+          "read_p95_ms": 76.0,
+          "read_p99_ms": 86.3,
+          "recall_p50_ms": 361.9,
+          "recall_p95_ms": 602.4,
+          "write_p50_ms": 460.7,
+          "write_p95_ms": 487.9,
+          "llm_p50_ms": 2105.2,
+          "llm_p95_ms": 2733.6,
+          "or_usage": {
+            "calls": 5,
+            "prompt_tokens": 351,
+            "completion_tokens": 549,
+            "cost_usd": 0.00021
+          },
+          "sample_write_id": "6b039313-3224-4dce-9b12-77a486db7b1a"
+        },
+        {
+          "region": "sgp1",
+          "nhis": 17,
+          "rounds": 1,
+          "duration_s": 3.78,
+          "ok_ops": 46,
+          "err_ops": 0,
+          "ops_per_sec": 12.17,
+          "read_p50_ms": 21.5,
+          "read_p95_ms": 54.2,
+          "read_p99_ms": 62.9,
+          "recall_p50_ms": 907.7,
+          "recall_p95_ms": 930.1,
+          "write_p50_ms": 764.0,
+          "write_p95_ms": 1063.6,
+          "llm_p50_ms": 2046.2,
+          "llm_p95_ms": 3006.3,
+          "or_usage": {
+            "calls": 5,
+            "prompt_tokens": 350,
+            "completion_tokens": 541,
+            "cost_usd": 0.00031
+          },
+          "sample_write_id": "ce92ab17-a613-4011-bb88-adf70770c7ff"
+        }
+      ]
+    },
+    {
+      "target_nhis": 150,
+      "wall_s": 7.82,
+      "ok_ops": 358,
+      "err_ops": 8,
+      "err_rate": 0.0219,
+      "fleet_ops_per_sec": 45.78,
+      "or_cost_usd": 0.00132,
+      "regions": [
+        {
+          "region": "ams3",
+          "nhis": 50,
+          "rounds": 1,
+          "duration_s": 2.82,
+          "ok_ops": 120,
+          "err_ops": 2,
+          "ops_per_sec": 42.55,
+          "read_p50_ms": 58.9,
+          "read_p95_ms": 127.9,
+          "read_p99_ms": 162.3,
+          "recall_p50_ms": 813.2,
+          "recall_p95_ms": 1687.9,
+          "write_p50_ms": 579.7,
+          "write_p95_ms": 725.6,
+          "llm_p50_ms": 1883.5,
+          "llm_p95_ms": 2707.6,
+          "or_usage": {
+            "calls": 8,
+            "prompt_tokens": 560,
+            "completion_tokens": 916,
+            "cost_usd": 0.00036
+          },
+          "sample_write_id": "da6c1a10-9702-4de9-8219-756ac864eeb2"
+        },
+        {
+          "region": "nyc1",
+          "nhis": 50,
+          "rounds": 1,
+          "duration_s": 2.92,
+          "ok_ops": 118,
+          "err_ops": 4,
+          "ops_per_sec": 40.41,
+          "read_p50_ms": 55.1,
+          "read_p95_ms": 137.1,
+          "read_p99_ms": 161.7,
+          "recall_p50_ms": 556.0,
+          "recall_p95_ms": 992.3,
+          "write_p50_ms": 450.8,
+          "write_p95_ms": 538.0,
+          "llm_p50_ms": 1870.3,
+          "llm_p95_ms": 2470.6,
+          "or_usage": {
+            "calls": 8,
+            "prompt_tokens": 562,
+            "completion_tokens": 960,
+            "cost_usd": 0.00054
+          },
+          "sample_write_id": "7066ac77-cee0-4047-820f-2e78ee4495c9"
+        },
+        {
+          "region": "sgp1",
+          "nhis": 50,
+          "rounds": 1,
+          "duration_s": 4.25,
+          "ok_ops": 120,
+          "err_ops": 2,
+          "ops_per_sec": 28.24,
+          "read_p50_ms": 44.6,
+          "read_p95_ms": 84.0,
+          "read_p99_ms": 96.5,
+          "recall_p50_ms": 919.6,
+          "recall_p95_ms": 1598.8,
+          "write_p50_ms": 737.8,
+          "write_p95_ms": 828.0,
+          "llm_p50_ms": 1769.2,
+          "llm_p95_ms": 3379.0,
+          "or_usage": {
+            "calls": 8,
+            "prompt_tokens": 560,
+            "completion_tokens": 810,
+            "cost_usd": 0.00042
+          },
+          "sample_write_id": "3e11d6d2-c548-49d1-9991-80d45ed1d764"
+        }
+      ]
+    },
+    {
+      "target_nhis": 300,
+      "wall_s": 8.31,
+      "ok_ops": 693,
+      "err_ops": 15,
+      "err_rate": 0.0212,
+      "fleet_ops_per_sec": 83.39,
+      "or_cost_usd": 0.00165,
+      "regions": [
+        {
+          "region": "ams3",
+          "nhis": 100,
+          "rounds": 1,
+          "duration_s": 3.99,
+          "ok_ops": 232,
+          "err_ops": 4,
+          "ops_per_sec": 58.15,
+          "read_p50_ms": 69.7,
+          "read_p95_ms": 138.2,
+          "read_p99_ms": 182.8,
+          "recall_p50_ms": 1428.9,
+          "recall_p95_ms": 1902.4,
+          "write_p50_ms": 664.8,
+          "write_p95_ms": 732.6,
+          "llm_p50_ms": 1713.6,
+          "llm_p95_ms": 3389.2,
+          "or_usage": {
+            "calls": 10,
+            "prompt_tokens": 701,
+            "completion_tokens": 1047,
+            "cost_usd": 0.00052
+          },
+          "sample_write_id": "4e7443b7-f925-425f-a887-08692c1d5762"
+        },
+        {
+          "region": "nyc1",
+          "nhis": 100,
+          "rounds": 1,
+          "duration_s": 4.86,
+          "ok_ops": 230,
+          "err_ops": 6,
+          "ops_per_sec": 47.33,
+          "read_p50_ms": 77.9,
+          "read_p95_ms": 135.4,
+          "read_p99_ms": 175.5,
+          "recall_p50_ms": 993.3,
+          "recall_p95_ms": 1758.1,
+          "write_p50_ms": 488.5,
+          "write_p95_ms": 589.2,
+          "llm_p50_ms": 2108.0,
+          "llm_p95_ms": 3690.5,
+          "or_usage": {
+            "calls": 10,
+            "prompt_tokens": 700,
+            "completion_tokens": 1144,
+            "cost_usd": 0.00048
+          },
+          "sample_write_id": "4d7313a5-ffc8-4f78-a673-e6b6b1e3c4f6"
+        },
+        {
+          "region": "sgp1",
+          "nhis": 100,
+          "rounds": 1,
+          "duration_s": 4.56,
+          "ok_ops": 231,
+          "err_ops": 5,
+          "ops_per_sec": 50.66,
+          "read_p50_ms": 44.3,
+          "read_p95_ms": 88.0,
+          "read_p99_ms": 127.2,
+          "recall_p50_ms": 1161.5,
+          "recall_p95_ms": 1614.5,
+          "write_p50_ms": 777.8,
+          "write_p95_ms": 1199.9,
+          "llm_p50_ms": 1774.0,
+          "llm_p95_ms": 3397.7,
+          "or_usage": {
+            "calls": 10,
+            "prompt_tokens": 700,
+            "completion_tokens": 1144,
+            "cost_usd": 0.00065
+          },
+          "sample_write_id": "61c0e858-d6bd-46ce-ac9c-f29a4d20d526"
+        }
+      ]
+    },
+    {
+      "target_nhis": 500,
+      "wall_s": 11.69,
+      "ok_ops": 1139,
+      "err_ops": 25,
+      "err_rate": 0.0215,
+      "fleet_ops_per_sec": 97.43,
+      "or_cost_usd": 0.00195,
+      "regions": [
+        {
+          "region": "ams3",
+          "nhis": 167,
+          "rounds": 1,
+          "duration_s": 4.26,
+          "ok_ops": 379,
+          "err_ops": 9,
+          "ops_per_sec": 88.97,
+          "read_p50_ms": 94.4,
+          "read_p95_ms": 192.6,
+          "read_p99_ms": 237.3,
+          "recall_p50_ms": 1388.0,
+          "recall_p95_ms": 2472.3,
+          "write_p50_ms": 723.5,
+          "write_p95_ms": 1000.3,
+          "llm_p50_ms": 2649.2,
+          "llm_p95_ms": 2905.1,
+          "or_usage": {
+            "calls": 12,
+            "prompt_tokens": 841,
+            "completion_tokens": 1386,
+            "cost_usd": 0.00058
+          },
+          "sample_write_id": "9086cec4-83f6-4e74-88b7-ff818ffc506d"
+        },
+        {
+          "region": "nyc1",
+          "nhis": 167,
+          "rounds": 1,
+          "duration_s": 4.25,
+          "ok_ops": 379,
+          "err_ops": 9,
+          "ops_per_sec": 89.18,
+          "read_p50_ms": 86.9,
+          "read_p95_ms": 153.2,
+          "read_p99_ms": 207.2,
+          "recall_p50_ms": 1241.4,
+          "recall_p95_ms": 2682.3,
+          "write_p50_ms": 601.2,
+          "write_p95_ms": 708.4,
+          "llm_p50_ms": 1993.2,
+          "llm_p95_ms": 2182.8,
+          "or_usage": {
+            "calls": 12,
+            "prompt_tokens": 840,
+            "completion_tokens": 1365,
+            "cost_usd": 0.00072
+          },
+          "sample_write_id": "02f99c55-8efa-425c-b44e-962c7a3d11f4"
+        },
+        {
+          "region": "sgp1",
+          "nhis": 167,
+          "rounds": 1,
+          "duration_s": 8.07,
+          "ok_ops": 381,
+          "err_ops": 7,
+          "ops_per_sec": 47.21,
+          "read_p50_ms": 59.9,
+          "read_p95_ms": 118.2,
+          "read_p99_ms": 208.8,
+          "recall_p50_ms": 1497.2,
+          "recall_p95_ms": 2565.9,
+          "write_p50_ms": 887.4,
+          "write_p95_ms": 1120.4,
+          "llm_p50_ms": 2397.8,
+          "llm_p95_ms": 3117.9,
+          "or_usage": {
+            "calls": 12,
+            "prompt_tokens": 840,
+            "completion_tokens": 1365,
+            "cost_usd": 0.00065
+          },
+          "sample_write_id": "3b98b057-3fc5-4b91-9a8b-a0a4d18e445b"
+        }
+      ]
+    },
+    {
+      "target_nhis": 1000,
+      "wall_s": 13.41,
+      "ok_ops": 2261,
+      "err_ops": 28,
+      "err_rate": 0.0122,
+      "fleet_ops_per_sec": 168.61,
+      "or_cost_usd": 0.00243,
+      "regions": [
+        {
+          "region": "ams3",
+          "nhis": 334,
+          "rounds": 1,
+          "duration_s": 10.72,
+          "ok_ops": 751,
+          "err_ops": 12,
+          "ops_per_sec": 70.06,
+          "read_p50_ms": 135.6,
+          "read_p95_ms": 246.1,
+          "read_p99_ms": 419.0,
+          "recall_p50_ms": 2788.0,
+          "recall_p95_ms": 5621.8,
+          "write_p50_ms": 1732.0,
+          "write_p95_ms": 2275.2,
+          "llm_p50_ms": 2482.9,
+          "llm_p95_ms": 4067.7,
+          "or_usage": {
+            "calls": 15,
+            "prompt_tokens": 1065,
+            "completion_tokens": 1800,
+            "cost_usd": 0.0008
+          },
+          "sample_write_id": "0800f06e-d023-4992-86c9-ad4c4a5f2621"
+        },
+        {
+          "region": "nyc1",
+          "nhis": 334,
+          "rounds": 1,
+          "duration_s": 11.44,
+          "ok_ops": 756,
+          "err_ops": 7,
+          "ops_per_sec": 66.08,
+          "read_p50_ms": 127.4,
+          "read_p95_ms": 250.5,
+          "read_p99_ms": 304.7,
+          "recall_p50_ms": 1721.1,
+          "recall_p95_ms": 2960.9,
+          "write_p50_ms": 753.0,
+          "write_p95_ms": 910.1,
+          "llm_p50_ms": 1983.3,
+          "llm_p95_ms": 3853.3,
+          "or_usage": {
+            "calls": 15,
+            "prompt_tokens": 1065,
+            "completion_tokens": 1640,
+            "cost_usd": 0.00076
+          },
+          "sample_write_id": "c30100f2-844f-4b2e-8d09-b92b20139c27"
+        },
+        {
+          "region": "sgp1",
+          "nhis": 334,
+          "rounds": 1,
+          "duration_s": 9.52,
+          "ok_ops": 754,
+          "err_ops": 9,
+          "ops_per_sec": 79.2,
+          "read_p50_ms": 39.5,
+          "read_p95_ms": 122.2,
+          "read_p99_ms": 266.2,
+          "recall_p50_ms": 2060.7,
+          "recall_p95_ms": 5016.4,
+          "write_p50_ms": 876.8,
+          "write_p95_ms": 1117.0,
+          "llm_p50_ms": 2173.0,
+          "llm_p95_ms": 3603.3,
+          "or_usage": {
+            "calls": 15,
+            "prompt_tokens": 1065,
+            "completion_tokens": 1690,
+            "cost_usd": 0.00087
+          },
+          "sample_write_id": "a6068c48-f39e-4e62-b061-063f99e48f8e"
+        }
+      ]
+    }
+  ],
+  "soak_samples": [
+    {
+      "cycle": 1,
+      "ops": 341,
+      "err": 16,
+      "ops_s": 23.18,
+      "health": {
+        "ts": "2026-12-08T17:53:26Z",
+        "peers_alive": 9,
+        "avg_rss_mb": 244.5,
+        "max_rss_mb": 279.1,
+        "max_fds": 73
+      }
+    },
+    {
+      "cycle": 2,
+      "ops": 344,
+      "err": 13,
+      "ops_s": 43.43,
+      "health": {
+        "ts": "2026-12-08T17:54:08Z",
+        "peers_alive": 9,
+        "avg_rss_mb": 274.4,
+        "max_rss_mb": 304.0,
+        "max_fds": 74
+      }
+    },
+    {
+      "cycle": 3,
+      "ops": 343,
+      "err": 14,
+      "ops_s": 45.98,
+      "health": {
+        "ts": "2026-12-08T17:54:44Z",
+        "peers_alive": 9,
+        "avg_rss_mb": 293.4,
+        "max_rss_mb": 312.1,
+        "max_fds": 74
+      }
+    },
+    {
+      "cycle": 4,
+      "ops": 341,
+      "err": 16,
+      "ops_s": 29.89,
+      "health": {
+        "ts": "2026-12-08T17:55:29Z",
+        "peers_alive": 9,
+        "avg_rss_mb": 290.5,
+        "max_rss_mb": 316.2,
+        "max_fds": 75
+      }
+    },
+    {
+      "cycle": 5,
+      "ops": 341,
+      "err": 16,
+      "ops_s": 27.02,
+      "health": {
+        "ts": "2026-12-08T17:56:10Z",
+        "peers_alive": 9,
+        "avg_rss_mb": 301.4,
+        "max_rss_mb": 324.8,
+        "max_fds": 75
+      }
+    }
+  ],
+  "results": [
+    {
+      "group": "p3_1_capacity_ramp",
+      "name": "hive_ramp_50_nhis",
+      "pass": true,
+      "detail": "ops=138 err=0 (0.00%) wall=7.39s fleet_ops/s=18.67 cost=$0.00075"
+    },
+    {
+      "group": "p3_1_capacity_ramp",
+      "name": "hive_ramp_150_nhis",
+      "pass": false,
+      "detail": "ops=358 err=8 (2.19%) wall=7.82s fleet_ops/s=45.78 cost=$0.00132"
+    },
+    {
+      "group": "p3_1_capacity_ramp",
+      "name": "hive_ramp_300_nhis",
+      "pass": false,
+      "detail": "ops=693 err=15 (2.12%) wall=8.31s fleet_ops/s=83.39 cost=$0.00165"
+    },
+    {
+      "group": "p3_1_capacity_ramp",
+      "name": "hive_ramp_500_nhis",
+      "pass": false,
+      "detail": "ops=1139 err=25 (2.15%) wall=11.69s fleet_ops/s=97.43 cost=$0.00195"
+    },
+    {
+      "group": "p3_1_capacity_ramp",
+      "name": "hive_ramp_1000_nhis",
+      "pass": true,
+      "detail": "ops=2261 err=28 (1.22%) wall=13.41s fleet_ops/s=168.61 cost=$0.00243"
+    },
+    {
+      "group": "p3_1_capacity_ramp",
+      "name": "hive_1000_nhi_write_converged_all_9_peers",
+      "pass": true,
+      "detail": "id=0800f06e-d023-4992-86c9-ad4c4a5f2621 seen=9/9"
+    },
+    {
+      "group": "p3_2_soak_rotation",
+      "name": "live_zero_touch_ca_cred_rotation_9_peers_zero_partition",
+      "pass": false,
+      "detail": "rotated=9/9 post_rot_ops=135 err=9"
+    },
+    {
+      "group": "p3_2_soak_rotation",
+      "name": "continuous_hive_soak_3m_stability",
+      "pass": false,
+      "detail": "cycles=5 ok=1710 err=75 (4.20%) rss_mb=279.1->324.8 alive=9/9"
+    },
+    {
+      "group": "p3_3_final_cert",
+      "name": "post_soak_25_25_posture_and_audit_nyc1",
+      "pass": true,
+      "detail": "   },   \"rollback\": {     \"status\": \"not_applicable\"   },   \"head_hash\": {     \"status\": \"unknown\"   },   \"signature_check\": {     \"status\": \"unenforced\",     \"checked\": 49,     \"unverified\": 17   } }"
+    },
+    {
+      "group": "p3_3_final_cert",
+      "name": "post_soak_25_25_posture_and_audit_ams3",
+      "pass": true,
+      "detail": "\"   },   \"rollback\": {     \"status\": \"not_applicable\"   },   \"head_hash\": {     \"status\": \"unknown\"   },   \"signature_check\": {     \"status\": \"unenforced\",     \"checked\": 11,     \"unverified\": 0   } }"
+    },
+    {
+      "group": "p3_3_final_cert",
+      "name": "post_soak_25_25_posture_and_audit_sgp1",
+      "pass": true,
+      "detail": "\"   },   \"rollback\": {     \"status\": \"not_applicable\"   },   \"head_hash\": {     \"status\": \"unknown\"   },   \"signature_check\": {     \"status\": \"unenforced\",     \"checked\": 17,     \"unverified\": 0   } }"
+    }
+  ]
+}
