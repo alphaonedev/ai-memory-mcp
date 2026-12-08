@@ -110,8 +110,8 @@ The one-line HTML heading element is the only HTML heading form read (round 14, 
 another element, or followed by more markup) is refused with its file:line.
 
 CHANGELOG.md is gated from the top down to the line that starts with STOP_HEADING (the
-## [0.10.0] release heading); only [Unreleased] and [1.0.0] headings may come before it, and none
-of them may carry a release date. The released sections below it are frozen history and exempt.
+## [0.10.0] release heading); only [Unreleased] and the current [1.0.0] GA heading
+(GATED_RELEASE_HEADING) may come before it. The released sections below it are frozen history and exempt.
 
 Accepted residual (refinement 7, verbatim): a claim with no subject token outside any pinned unit
 passes, and a PR can pin in a bad sentence. Mitigation: the broad vocabulary above, and the review
@@ -193,7 +193,7 @@ SINGLE_SOURCE_FILES = [CERT_REL, "docs/federation.md", "SECURITY.md",
                        "docs/reference/ARCHITECTURE_REFERENCE.md"]
 # The CHANGELOG gate stops at the first line that starts with this heading (U+2014 em dash).
 STOP_HEADING = "## [0.10.0] — 2026-07-12"
-GATED_RELEASE_PREFIX = "## [1.0.0]"
+GATED_RELEASE_HEADING = "## [1.0.0] — 2026-12-08"
 # Measured refused characters that are legitimate: {path: {code point: count}}. U+FE0F is the
 # emoji presentation selector, U+03BC the NFKC form of the micro sign, U+03A3 a summation sign.
 # Round 12 measured zero Zs (other than U+0020), Zl, Zp and Cc (other than tab and line feed)
@@ -593,7 +593,6 @@ _OPAQUE_INTERRUPT_RE = re.compile(
 _HTML_CUT_RE = re.compile(r"(?![`~]|<!(?-i:[a-z])|</?search(?:[ \t>]|/>|$))(?:%s)"
                           % _OPAQUE_INTERRUPT_RE.pattern, re.IGNORECASE)
 _RELEASE_HEADING_RE = re.compile(r"^## \[\d+\.\d+\.\d+\]")
-_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _COMMENT_OPEN = "<!--"
 _COMMENT_CLOSE = "-->"
 _EMPTY_COMMENTS = ("<!-->", "<!--->")
@@ -2040,9 +2039,9 @@ class CertificationScope8262(unittest.TestCase):
         self.assertIn("## [Unreleased]", before)
         self.assertIn("### Docs (#8262", scoped)
         released = [ln for ln in before if _RELEASE_HEADING_RE.match(ln)]
-        bad = [ln for ln in released if not ln.startswith(GATED_RELEASE_PREFIX) or _DATE_RE.search(ln)]
-        self.assertEqual(bad, [], "a released-version heading sits inside the gated CHANGELOG section")
-        self.assertTrue(released, "the [1.0.0] heading is missing from the gated section")
+        bad = [ln for ln in released if ln != GATED_RELEASE_HEADING]
+        self.assertEqual(bad, [], "an unexpected released-version heading sits inside the gated CHANGELOG section")
+        self.assertEqual(released, [GATED_RELEASE_HEADING], "the [1.0.0] GA heading must appear exactly once in the gated section")
 
     def test_round12_block_rules_on_synthetic_text(self):
         def texts(raw, implied=False):
