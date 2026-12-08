@@ -415,7 +415,7 @@ fn s1_same_form_substitution_in_prefix_voids_cutoff_10074() {
     substitute_identity_row_2(&conn);
     relink(&conn);
     assert_eq!(
-        classify_row_signature(&row_at(&conn, 2), Some(&vk), None, &before),
+        classify_row_signature(&row_at(&conn, 2), Some(&vk), None, None, &before),
         RowSignatureVerdict::Verified,
         "precondition: on its own the substitute is a valid legacy prefix row"
     );
@@ -729,7 +729,7 @@ fn s6_legacy_rows_above_cutoff_fail_exactly_10074() {
     let identity = insert_legacy(&conn, Legacy::Identity);
     let payload_only = insert_legacy(&conn, Legacy::PayloadOnly);
 
-    let verdict = |seq| classify_row_signature(&row_at(&conn, seq), Some(&vk), None, &cutoff);
+    let verdict = |seq| classify_row_signature(&row_at(&conn, seq), Some(&vk), None, None, &cutoff);
     assert_eq!(
         verdict(payload_only),
         RowSignatureVerdict::Failed(SignatureFailure::LegacyPayloadOnlyAfterCutoff)
@@ -1108,7 +1108,7 @@ fn c2_sink_signature_is_never_a_legacy_form_10101() {
     let vk = sink();
     let row = row_at(&conn, sink_seq);
     assert_eq!(
-        classify_row_signature(&row, Some(&vk), None, &LegacyCutoff::none()),
+        classify_row_signature(&row, Some(&vk), None, None, &LegacyCutoff::none()),
         RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature),
         "the sink form is no daemon form"
     );
@@ -1312,7 +1312,7 @@ fn c3_cutoff_and_event_row_domain_bytes_are_pinned_10106() {
             .to_vec()
     });
     assert_eq!(
-        classify_row_signature(&row_at(&conn, pinned_row), Some(&vk), None, &resolved),
+        classify_row_signature(&row_at(&conn, pinned_row), Some(&vk), None, None, &resolved),
         RowSignatureVerdict::Verified,
         "a row signed over the pinned event-row bytes verifies"
     );
@@ -1454,7 +1454,7 @@ fn agent_signed_row_verdict_table_10105() {
             let ev = agent_event(attest, sig, 1);
             for verifier in [Some(&vk), None] {
                 assert_eq!(
-                    classify_row_signature(&ev, verifier, None, &none),
+                    classify_row_signature(&ev, verifier, None, None, &none),
                     want,
                     "{attest} {sig:?} verifier={}",
                     verifier.is_some()
@@ -1465,7 +1465,7 @@ fn agent_signed_row_verdict_table_10105() {
     for attest in ["daemon_signed", "Self_Signed"] {
         let ev = agent_event(attest, AgentSig::Valid, 1);
         assert_eq!(
-            classify_row_signature(&ev, Some(&vk), None, &none),
+            classify_row_signature(&ev, Some(&vk), None, None, &none),
             RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature),
             "{attest}: an agent signature under a daemon label fails closed"
         );
@@ -1977,7 +1977,7 @@ fn memory_link_invalidated_with_prior_sig_passes_verify_chain_10681() {
         ..SignedEvent::default()
     };
     assert_eq!(
-        classify_row_signature(&bad_inv, Some(&vk), None, &LegacyCutoff::none()),
+        classify_row_signature(&bad_inv, Some(&vk), None, None, &LegacyCutoff::none()),
         RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed),
         "malformed length on memory_link.invalidated must fail closed"
     );
@@ -1987,7 +1987,7 @@ fn memory_link_invalidated_with_prior_sig_passes_verify_chain_10681() {
     bad_inv.event_type = "memory.created".to_string();
     bad_inv.signature = Some(vec![0xBB; 64]);
     assert_eq!(
-        classify_row_signature(&bad_inv, Some(&vk), None, &LegacyCutoff::none()),
+        classify_row_signature(&bad_inv, Some(&vk), None, None, &LegacyCutoff::none()),
         RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature),
         "unexpected signature bytes on non-invalidated unsigned row must fail closed"
     );
@@ -2034,7 +2034,7 @@ fn memory_capture_turn_unsigned_host_passes_verify_chain_10681() {
         ..SignedEvent::default()
     };
     assert_eq!(
-        classify_row_signature(&missing_peer_sig, Some(&vk), None, &none),
+        classify_row_signature(&missing_peer_sig, Some(&vk), None, None, &none),
         RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMissing)
     );
     // 2. self_signed memory_capture_turn with malformed sig -> AgentSignatureMalformed
@@ -2044,7 +2044,7 @@ fn memory_capture_turn_unsigned_host_passes_verify_chain_10681() {
         ..missing_peer_sig.clone()
     };
     assert_eq!(
-        classify_row_signature(&malformed_self_sig, Some(&vk), None, &none),
+        classify_row_signature(&malformed_self_sig, Some(&vk), None, None, &none),
         RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed)
     );
     // 3. Any other event_type with self_signed and missing sig -> AgentSignatureMissing
@@ -2054,7 +2054,7 @@ fn memory_capture_turn_unsigned_host_passes_verify_chain_10681() {
         ..missing_peer_sig
     };
     assert_eq!(
-        classify_row_signature(&other_missing_self_sig, Some(&vk), None, &none),
+        classify_row_signature(&other_missing_self_sig, Some(&vk), None, None, &none),
         RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMissing)
     );
 }
@@ -2165,4 +2165,206 @@ async fn pg_link_invalidate_and_capture_turn_pass_verify_audit_trail_10681() {
         report.signature_failures.is_empty(),
         "#10681: pg memory_link.invalidated + memory_capture_turn must not fail verify_audit_trail: {report:?}"
     );
+}
+
+// ===========================================================================
+// #10684 — Phase 1 Stage 2: `operator_signed` verification in `signed_events`
+// (`verify_chain` / `classify_row_signature` / PG `verify_audit_trail`).
+// ===========================================================================
+
+#[test]
+fn operator_signed_row_verdict_table_10684() {
+    let daemon_vk = sink();
+    let operator_signing_key = SigningKey::from_bytes(&[0x71; 32]);
+    let operator_pubkey = operator_signing_key.verifying_key();
+    let wrong_op_vk = SigningKey::from_bytes(&[0x72; 32]).verifying_key();
+    let none = LegacyCutoff::none();
+
+    assert_eq!(
+        SignerIdentity::of(ai_memory::governance::rules_store::OPERATOR_SIGNED_ATTEST_LEVEL),
+        SignerIdentity::Operator
+    );
+    assert_eq!(
+        SignatureFailure::OperatorVerification.reason(),
+        "operator_signature_invalid"
+    );
+
+    let ph = payload_hash(b"rule-payload-10684");
+    let valid_sig = operator_signing_key.sign(&ph).to_bytes().to_vec();
+    let base_ev = SignedEvent {
+        id: "op-ev-10684".to_string(),
+        agent_id: "operator:10684".to_string(),
+        event_type: ai_memory::signed_events::event_types::GOVERNANCE_RULE_ENABLED.to_string(),
+        payload_hash: ph,
+        signature: Some(valid_sig),
+        attest_level: ai_memory::governance::rules_store::OPERATOR_SIGNED_ATTEST_LEVEL.to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        sequence: 1,
+        ..SignedEvent::default()
+    };
+
+    // 1. Valid signature + enrolled matching operator pubkey -> Verified.
+    let v_ok = classify_row_signature(
+        &base_ev,
+        Some(&daemon_vk),
+        None,
+        Some(&operator_pubkey),
+        &none,
+    );
+    assert_eq!(v_ok, RowSignatureVerdict::Verified);
+    assert!(v_ok.is_verified());
+    assert!(!v_ok.signature_failure());
+
+    // 2. Valid signature + wrong operator pubkey -> Failed(OperatorVerification).
+    let v_wrong =
+        classify_row_signature(&base_ev, Some(&daemon_vk), None, Some(&wrong_op_vk), &none);
+    assert_eq!(
+        v_wrong,
+        RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification)
+    );
+    assert!(v_wrong.signature_failure());
+
+    // 3. Tampered payload_hash + matching operator pubkey -> Failed(OperatorVerification).
+    let mut tampered = base_ev.clone();
+    tampered.payload_hash = payload_hash(b"tampered-rule-payload-10684");
+    assert_eq!(
+        classify_row_signature(
+            &tampered,
+            Some(&daemon_vk),
+            None,
+            Some(&operator_pubkey),
+            &none,
+        ),
+        RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification)
+    );
+
+    // 4. Valid 64-byte signature + unenrolled operator pubkey -> Skipped(OperatorUnenrolled).
+    let v_unenrolled = classify_row_signature(&base_ev, Some(&daemon_vk), None, None, &none);
+    assert_eq!(
+        v_unenrolled,
+        RowSignatureVerdict::Skipped(SkipReason::OperatorUnenrolled)
+    );
+    assert!(!v_unenrolled.signature_failure());
+
+    // 5. Missing or malformed signature -> fail-closed EVEN when unenrolled.
+    for bad_sig in [None, Some(Vec::new()), Some(vec![0xAB; 31])] {
+        let mut bad_ev = base_ev.clone();
+        bad_ev.signature = bad_sig;
+        for op_opt in [Some(&operator_pubkey), None] {
+            assert_eq!(
+                classify_row_signature(&bad_ev, Some(&daemon_vk), None, op_opt, &none),
+                RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification),
+                "missing/malformed operator signature must fail closed regardless of enrollment"
+            );
+        }
+    }
+}
+
+#[test]
+fn rules_store_set_enabled_signed_verifies_in_verify_chain_10684() {
+    use base64::Engine;
+
+    struct OpPubkeyEnvGuard(Option<String>);
+    impl OpPubkeyEnvGuard {
+        fn set(val: Option<&str>) -> Self {
+            let prev = std::env::var("AI_MEMORY_OPERATOR_PUBKEY").ok();
+            // SAFETY: test binary runs with `--test-threads=1` and restores on drop.
+            unsafe {
+                match val {
+                    Some(v) => std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", v),
+                    None => std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY"),
+                }
+            }
+            Self(prev)
+        }
+    }
+    impl Drop for OpPubkeyEnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: restores the prior process env value.
+            unsafe {
+                match self.0.as_deref() {
+                    Some(v) => std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", v),
+                    None => std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY"),
+                }
+            }
+        }
+    }
+
+    let (_d, _p, conn) = open_db();
+    let daemon_vk = sink();
+    let operator_signing_key = SigningKey::from_bytes(&[0x83; 32]);
+    let operator_pubkey = operator_signing_key.verifying_key();
+    let wrong_vk = SigningKey::from_bytes(&[0x84; 32]).verifying_key();
+
+    let rule = ai_memory::governance::rules_store::Rule {
+        id: "R-10684".to_string(),
+        kind: "bash".to_string(),
+        matcher: r#"{"pattern":"rm -rf"}"#.to_string(),
+        severity: "refuse".to_string(),
+        reason: "stage2 dogfood rule #10684".to_string(),
+        namespace: "_global".to_string(),
+        created_by: "operator:10684".to_string(),
+        created_at: 1_700_000_000,
+        enabled: false,
+        signature: None,
+        attest_level: "unsigned".to_string(),
+    };
+    ai_memory::governance::rules_store::insert(&conn, &rule).expect("insert rule");
+    let updated = ai_memory::governance::rules_store::set_enabled_signed(
+        &conn,
+        "R-10684",
+        true,
+        &operator_signing_key,
+        "operator:10684",
+    )
+    .expect("set_enabled_signed");
+    assert!(updated, "rule must be enabled");
+
+    // 1. Enrolled matching operator pubkey -> 0 signature failures, >= 2 rows positively verified
+    //    (`governance.rule_enabled` + `governance.policy_version_advanced`).
+    let op_b64 = base64::engine::general_purpose::STANDARD.encode(operator_pubkey.to_bytes());
+    {
+        let _guard = OpPubkeyEnvGuard::set(Some(&op_b64));
+        let report = verify_chain(&conn, None, Some(&daemon_vk)).expect("verify_chain matching");
+        assert_eq!(report.chain_break, None, "chain must remain intact");
+        assert_eq!(
+            report.signature_failures,
+            Vec::<i64>::new(),
+            "#10684: operator_signed rows must verify against enrolled operator pubkey: {report:?}"
+        );
+        assert!(
+            report.rows_positively_verified >= 2,
+            "expected >= 2 positively verified operator_signed rows, got {}",
+            report.rows_positively_verified
+        );
+    }
+
+    // 2. Wrong enrolled operator pubkey -> both operator_signed rows fail closed.
+    let wrong_b64 = base64::engine::general_purpose::STANDARD.encode(wrong_vk.to_bytes());
+    {
+        let _guard = OpPubkeyEnvGuard::set(Some(&wrong_b64));
+        let report = verify_chain(&conn, None, Some(&daemon_vk)).expect("verify_chain wrong key");
+        assert!(
+            report.signature_failures.len() >= 2,
+            "wrong operator pubkey must fail operator_signed rows: {report:?}"
+        );
+    }
+
+    // 3. Tampered signature in signed_events -> fails closed even with matching key.
+    conn.execute(
+        "UPDATE signed_events SET signature = ?1 WHERE event_type = ?2",
+        params![
+            vec![0xFFu8; 64],
+            ai_memory::signed_events::event_types::GOVERNANCE_RULE_ENABLED
+        ],
+    )
+    .expect("tamper signature");
+    {
+        let _guard = OpPubkeyEnvGuard::set(Some(&op_b64));
+        let report = verify_chain(&conn, None, Some(&daemon_vk)).expect("verify_chain tampered");
+        assert!(
+            !report.signature_failures.is_empty(),
+            "tampered operator_signed row must fail closed: {report:?}"
+        );
+    }
 }

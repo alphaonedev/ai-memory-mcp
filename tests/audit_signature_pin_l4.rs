@@ -389,7 +389,7 @@ async fn pg_daemon_row_signed_over_truncated_timestamp_verifies_l4() {
         );
 
     // Secondary: the shared per-row classifier also lands `Verified` under the pin.
-    let verdict = classify_row_signature(&ev, Some(&pin), None, &LegacyCutoff::none());
+    let verdict = classify_row_signature(&ev, Some(&pin), None, None, &LegacyCutoff::none());
     assert_eq!(
         verdict,
         RowSignatureVerdict::Verified,
