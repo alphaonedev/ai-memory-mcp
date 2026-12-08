@@ -6,6 +6,8 @@
       "sdk/python/swarm/",
       "sdk/python/pyproject.toml",
       "infra/do-hive/",
+      "deploy/do-v100/",
+      "docs/v1.0.0/phase2-phase3-do-cloud-peer-review.md",
       "docs/testing/",
       "docs/reviews/gpt6-astra-20260905-evidence/",
       "docs/reviews/branch-hygiene-3x7-2026-09-18"
