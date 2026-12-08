@@ -17386,6 +17386,8 @@ impl PostgresStore {
         let recorder_verifier = crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
+        // #10684 — operator pubkey authority, matching SQLite verify_chain.
+        let operator_verifier = crate::governance::rules_store::resolve_operator_pubkey();
         let mut signature_failures: Vec<i64> = Vec::new();
         let mut role_separation_failures: Vec<i64> = Vec::new();
         let mut rows_positively_verified: u64 = 0;
@@ -17420,6 +17422,7 @@ impl PostgresStore {
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
+                operator_verifier.as_ref(),
                 &cutoff,
             );
             if rv.is_verified() {

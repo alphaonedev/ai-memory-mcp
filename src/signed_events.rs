@@ -1198,6 +1198,10 @@ pub enum SkipReason {
     /// v0.9.0 G9 (#1826) — a `recorder_signed` row but NO recorder pubkey is
     /// enrolled (C6): withheld rather than false-failed against the daemon key.
     RecorderUnenrolled,
+    /// #10684 — an `operator_signed` row with a well-formed 64-byte signature
+    /// when NO operator pubkey is enrolled: withheld rather than false-failed
+    /// against the daemon key.
+    OperatorUnenrolled,
     /// No daemon/audit verifier is installed (an unsigned daemon with no
     /// out-of-band audit pin): there is no key to verify against.
     NoVerifier,
@@ -1234,6 +1238,8 @@ pub enum SignerIdentity {
     Daemon,
     /// `recorder_signed`: the separately held recorder key (G9).
     Recorder,
+    /// `operator_signed`: the separately held operator key (#10684).
+    Operator,
     /// `lineage_signed`: an identity-lineage witness row (G13).
     LineageWitness,
     /// An agent-signed domain object, never verified against the daemon key.
@@ -1249,6 +1255,9 @@ impl SignerIdentity {
     /// Map a stored `attest_level` to its signer form.
     #[must_use]
     pub fn of(attest_level: &str) -> Self {
+        if attest_level == crate::governance::rules_store::OPERATOR_SIGNED_ATTEST_LEVEL {
+            return Self::Operator;
+        }
         use crate::models::AttestLevel;
         match AttestLevel::from_str(attest_level) {
             Some(AttestLevel::DaemonSigned) => Self::Daemon,
@@ -1286,6 +1295,9 @@ pub enum SignatureFailure {
     /// #10105 — an agent-signed row whose signature is not exactly
     /// [`ed25519_dalek::SIGNATURE_LENGTH`] bytes (an empty blob included).
     AgentSignatureMalformed,
+    /// #10684 — an `operator_signed` row with a missing/malformed signature or
+    /// one that failed Ed25519 verification against the enrolled operator key.
+    OperatorVerification,
 }
 
 impl SignatureFailure {
@@ -1299,6 +1311,7 @@ impl SignatureFailure {
             Self::LegacyPayloadOnlyAfterCutoff => "legacy_payload_only_after_cutoff",
             Self::AgentSignatureMissing => "agent_signature_missing",
             Self::AgentSignatureMalformed => "agent_signature_malformed",
+            Self::OperatorVerification => "operator_signature_invalid",
         }
     }
 }
@@ -1346,6 +1359,7 @@ impl RowSignatureVerdict {
                     | SignatureFailure::LegacyPayloadOnlyAfterCutoff
                     | SignatureFailure::AgentSignatureMissing
                     | SignatureFailure::AgentSignatureMalformed
+                    | SignatureFailure::OperatorVerification
             )
         )
     }
@@ -1412,6 +1426,7 @@ pub fn classify_row_signature(
     event: &SignedEvent,
     daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
     recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
     cutoff: &LegacyCutoff,
 ) -> RowSignatureVerdict {
     match SignerIdentity::of(&event.attest_level) {
@@ -1432,6 +1447,7 @@ pub fn classify_row_signature(
         // [`SignatureCheck`].
         SignerIdentity::LineageWitness => RowSignatureVerdict::Skipped(SkipReason::LineageWitness),
         SignerIdentity::Recorder => classify_recorder_row(event, recorder_verifier),
+        SignerIdentity::Operator => classify_operator_row(event, operator_verifier),
         // #10105 (option C, the lineage precedent) — an agent-signed domain
         // object is signed by the agent's (or peer's) own key over that
         // domain's bytes, so the daemon verifier would ALWAYS false-fail it.
@@ -1521,6 +1537,40 @@ fn classify_recorder_row(
         RowSignatureVerdict::Verified
     } else {
         RowSignatureVerdict::Failed(SignatureFailure::RecorderVerification)
+    }
+}
+
+/// #10684 — an `operator_signed` row (`rules_store`, `policy_version`,
+/// `epoch_apply`). Signs `event.payload_hash` (32 bytes) directly with the
+/// operator Ed25519 key.
+///
+/// - Missing or malformed (`len != 64`) signature fails closed with
+///   `OperatorVerification` even when no operator pubkey is enrolled.
+/// - Enrolled `operator_verifier`: `verify_strict(&event.payload_hash, &sig)`
+///   -> `Verified` if valid, `Failed(OperatorVerification)` otherwise.
+/// - Unenrolled (`None`): `Skipped(OperatorUnenrolled)` (never false-fails
+///   against the daemon key).
+fn classify_operator_row(
+    event: &SignedEvent,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
+) -> RowSignatureVerdict {
+    let sig_arr: [u8; 64] = match event.signature.as_deref() {
+        Some(sig_bytes) => match <[u8; 64]>::try_from(sig_bytes) {
+            Ok(arr) => arr,
+            Err(_) => {
+                return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
+            }
+        },
+        None => return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification),
+    };
+    let Some(ok) = operator_verifier else {
+        return RowSignatureVerdict::Skipped(SkipReason::OperatorUnenrolled);
+    };
+    let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
+    if ok.verify_strict(&event.payload_hash, &sig).is_ok() {
+        RowSignatureVerdict::Verified
+    } else {
+        RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification)
     }
 }
 
@@ -1626,6 +1676,12 @@ pub fn verify_chain(
         crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
+    // #10684 — operator pubkey authority (`AI_MEMORY_OPERATOR_PUBKEY` or
+    // `operator.key.pub` in the key dir). Resolved once per walk so
+    // `operator_signed` rows verify against the operator key instead of
+    // false-failing against the daemon key.
+    let operator_verifier: Option<ed25519_dalek::VerifyingKey> =
+        crate::governance::rules_store::resolve_operator_pubkey();
     // #10074 (S-2) — the cutoff is resolved over the WHOLE table, whatever
     // `since_sequence` is, so a windowed walk that starts above the cutoff
     // still refuses every legacy form when the cutoff is missing or invalid.
@@ -1722,7 +1778,13 @@ pub fn verify_chain(
         // the postgres verify twin (C7) surface IDENTICAL signature_failures +
         // role_separation_failures (K3 parity). A signature failure is disjoint
         // from a chain break by design (per-row forgery vs substrate tamper).
-        let rv = classify_row_signature(&event, verifier, recorder_verifier.as_ref(), &cutoff);
+        let rv = classify_row_signature(
+            &event,
+            verifier,
+            recorder_verifier.as_ref(),
+            operator_verifier.as_ref(),
+            &cutoff,
+        );
         if rv.is_verified() {
             rows_positively_verified += 1;
         }
@@ -4633,14 +4695,15 @@ mod tests {
         let input = daemon_row_signing_preimage(&ev);
         ev.signature = Some(sk.sign(&input).to_bytes().to_vec());
         assert!(
-            !classify_row_signature(&ev, Some(&vk), None, &LegacyCutoff::none())
+            !classify_row_signature(&ev, Some(&vk), None, None, &LegacyCutoff::none())
                 .signature_failure(),
             "a genuine identity-bound row must verify"
         );
         // ADVERSARIAL tamper.
         ev.agent_id = "attacker".into();
         assert!(
-            classify_row_signature(&ev, Some(&vk), None, &LegacyCutoff::none()).signature_failure(),
+            classify_row_signature(&ev, Some(&vk), None, None, &LegacyCutoff::none())
+                .signature_failure(),
             "identity tamper must invalidate the per-row signature (#1925)"
         );
     }
@@ -4672,7 +4735,7 @@ mod tests {
         };
         let pay = signing_input_bytes(&ev.payload_hash, None);
         ev.signature = Some(sk.sign(&pay).to_bytes().to_vec());
-        let verdict = classify_row_signature(&ev, Some(&vk), None, &LegacyCutoff::none());
+        let verdict = classify_row_signature(&ev, Some(&vk), None, None, &LegacyCutoff::none());
         assert_eq!(
             verdict,
             RowSignatureVerdict::Failed(SignatureFailure::LegacyPayloadOnlyAfterCutoff),
