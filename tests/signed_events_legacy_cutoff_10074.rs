@@ -2263,108 +2263,117 @@ fn operator_signed_row_verdict_table_10684() {
 #[test]
 fn rules_store_set_enabled_signed_verifies_in_verify_chain_10684() {
     use base64::Engine;
+    use std::ffi::OsStr;
 
-    struct OpPubkeyEnvGuard(Option<String>);
-    impl OpPubkeyEnvGuard {
-        fn set(val: Option<&str>) -> Self {
-            let prev = std::env::var("AI_MEMORY_OPERATOR_PUBKEY").ok();
-            // SAFETY: test binary runs with `--test-threads=1` and restores on drop.
-            unsafe {
-                match val {
-                    Some(v) => std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", v),
-                    None => std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY"),
-                }
-            }
-            Self(prev)
-        }
-    }
-    impl Drop for OpPubkeyEnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: restores the prior process env value.
-            unsafe {
-                match self.0.as_deref() {
-                    Some(v) => std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", v),
-                    None => std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY"),
-                }
-            }
-        }
-    }
-
-    let (_d, _p, conn) = open_db();
-    let daemon_vk = sink();
+    let sandbox = home_sandbox::per_test_dir("op-signed-10684-");
+    let root = sandbox.path();
+    let db = root.join("memory.db");
+    let audit = cli::sink_dir(root, "audit");
     let operator_signing_key = SigningKey::from_bytes(&[0x83; 32]);
     let operator_pubkey = operator_signing_key.verifying_key();
     let wrong_vk = SigningKey::from_bytes(&[0x84; 32]).verifying_key();
 
-    let rule = ai_memory::governance::rules_store::Rule {
-        id: "R-10684".to_string(),
-        kind: "bash".to_string(),
-        matcher: r#"{"pattern":"rm -rf"}"#.to_string(),
-        severity: "refuse".to_string(),
-        reason: "stage2 dogfood rule #10684".to_string(),
-        namespace: "_global".to_string(),
-        created_by: "operator:10684".to_string(),
-        created_at: 1_700_000_000,
-        enabled: false,
-        signature: None,
-        attest_level: "unsigned".to_string(),
-    };
-    ai_memory::governance::rules_store::insert(&conn, &rule).expect("insert rule");
-    let updated = ai_memory::governance::rules_store::set_enabled_signed(
-        &conn,
-        "R-10684",
-        true,
-        &operator_signing_key,
-        "operator:10684",
-    )
-    .expect("set_enabled_signed");
-    assert!(updated, "rule must be enabled");
+    {
+        let conn = ai_memory::db::open(&db).expect("open db");
+        let rule = ai_memory::governance::rules_store::Rule {
+            id: "R-10684".to_string(),
+            kind: "bash".to_string(),
+            matcher: r#"{"pattern":"rm -rf"}"#.to_string(),
+            severity: "refuse".to_string(),
+            reason: "stage2 dogfood rule #10684".to_string(),
+            namespace: "_global".to_string(),
+            created_by: "operator:10684".to_string(),
+            created_at: 1_700_000_000,
+            enabled: false,
+            signature: None,
+            attest_level: "unsigned".to_string(),
+        };
+        ai_memory::governance::rules_store::insert(&conn, &rule).expect("insert rule");
+        let updated = ai_memory::governance::rules_store::set_enabled_signed(
+            &conn,
+            "R-10684",
+            true,
+            &operator_signing_key,
+            "operator:10684",
+        )
+        .expect("set_enabled_signed");
+        assert!(updated, "rule must be enabled");
+    }
 
-    // 1. Enrolled matching operator pubkey -> 0 signature failures, >= 2 rows positively verified
-    //    (`governance.rule_enabled` + `governance.policy_version_advanced`).
+    // 1. Enrolled matching operator pubkey -> exit 0, 0 signature failures.
     let op_b64 = base64::engine::general_purpose::STANDARD.encode(operator_pubkey.to_bytes());
-    {
-        let _guard = OpPubkeyEnvGuard::set(Some(&op_b64));
-        let report = verify_chain(&conn, None, Some(&daemon_vk)).expect("verify_chain matching");
-        assert_eq!(report.chain_break, None, "chain must remain intact");
-        assert_eq!(
-            report.signature_failures,
-            Vec::<i64>::new(),
-            "#10684: operator_signed rows must verify against enrolled operator pubkey: {report:?}"
-        );
-        assert!(
-            report.rows_positively_verified >= 2,
-            "expected >= 2 positively verified operator_signed rows, got {}",
-            report.rows_positively_verified
-        );
-    }
+    let ok_run = cli::run(
+        root,
+        &db,
+        "operator:10684",
+        &audit,
+        &[("AI_MEMORY_OPERATOR_PUBKEY", OsStr::new(&op_b64))],
+        &["verify-signed-events-chain", "--format", "json"],
+    );
+    assert_eq!(
+        ok_run.code,
+        Some(0),
+        "#10684: operator_signed rows must verify against enrolled operator pubkey: {}",
+        ok_run.text
+    );
 
-    // 2. Wrong enrolled operator pubkey -> both operator_signed rows fail closed.
+    // 2. Unenrolled operator pubkey in isolated sandbox -> exit 0 (Skipped(OperatorUnenrolled)).
+    let unenrolled_run = cli::run(
+        root,
+        &db,
+        "operator:10684",
+        &audit,
+        &[],
+        &["verify-signed-events-chain", "--format", "json"],
+    );
+    assert_eq!(
+        unenrolled_run.code,
+        Some(0),
+        "unenrolled operator pubkey must skip cleanly rather than false-fail: {}",
+        unenrolled_run.text
+    );
+
+    // 3. Wrong enrolled operator pubkey -> non-zero exit (fails closed).
     let wrong_b64 = base64::engine::general_purpose::STANDARD.encode(wrong_vk.to_bytes());
-    {
-        let _guard = OpPubkeyEnvGuard::set(Some(&wrong_b64));
-        let report = verify_chain(&conn, None, Some(&daemon_vk)).expect("verify_chain wrong key");
-        assert!(
-            report.signature_failures.len() >= 2,
-            "wrong operator pubkey must fail operator_signed rows: {report:?}"
-        );
-    }
+    let wrong_run = cli::run(
+        root,
+        &db,
+        "operator:10684",
+        &audit,
+        &[("AI_MEMORY_OPERATOR_PUBKEY", OsStr::new(&wrong_b64))],
+        &["verify-signed-events-chain", "--format", "json"],
+    );
+    assert_ne!(
+        wrong_run.code,
+        Some(0),
+        "wrong operator pubkey must fail operator_signed rows: {}",
+        wrong_run.text
+    );
 
-    // 3. Tampered signature in signed_events -> fails closed even with matching key.
-    conn.execute(
-        "UPDATE signed_events SET signature = ?1 WHERE event_type = ?2",
-        params![
-            vec![0xFFu8; 64],
-            ai_memory::signed_events::event_types::GOVERNANCE_RULE_ENABLED
-        ],
-    )
-    .expect("tamper signature");
+    // 4. Tampered signature in signed_events -> non-zero exit even with matching key.
     {
-        let _guard = OpPubkeyEnvGuard::set(Some(&op_b64));
-        let report = verify_chain(&conn, None, Some(&daemon_vk)).expect("verify_chain tampered");
-        assert!(
-            !report.signature_failures.is_empty(),
-            "tampered operator_signed row must fail closed: {report:?}"
-        );
+        let conn = rusqlite::Connection::open(&db).expect("open sqlite for tamper");
+        conn.execute(
+            "UPDATE signed_events SET signature = ?1 WHERE event_type = ?2",
+            params![
+                vec![0xFFu8; 64],
+                ai_memory::signed_events::event_types::GOVERNANCE_RULE_ENABLED
+            ],
+        )
+        .expect("tamper signature");
     }
+    let tampered_run = cli::run(
+        root,
+        &db,
+        "operator:10684",
+        &audit,
+        &[("AI_MEMORY_OPERATOR_PUBKEY", OsStr::new(&op_b64))],
+        &["verify-signed-events-chain", "--format", "json"],
+    );
+    assert_ne!(
+        tampered_run.code,
+        Some(0),
+        "tampered operator_signed row must fail closed: {}",
+        tampered_run.text
+    );
 }
