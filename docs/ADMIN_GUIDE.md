@@ -732,13 +732,13 @@ The transcript sidechain (Track I) stores raw conversation/reasoning trails in z
 Transcripts are **default off**. Opt in per namespace in `config.toml`:
 
 ```toml
-[transcripts."team/*"]
-enabled = true
-ttl_days = 30
-archive_after_days = 7
+[transcripts.namespaces."team/*"]
+default_ttl_secs = 2592000     # 30 days
+archive_grace_secs = 604800    # 7 days
+auto_extract = false
 ```
 
-Schema migration v21 → v22 adds `memory_transcripts` and `memory_transcript_links`. A background sweeper archives transcripts whose linked memories are all expired, then prunes after the grace period — keep `archive_after_days` ≤ `ttl_days` or you'll grow the BLOB store unboundedly.
+Schema migration v21 → v22 adds `memory_transcripts` and `memory_transcript_links`. A background sweeper archives transcripts whose linked memories are all expired, then prunes after `archive_grace_secs` — keep `archive_grace_secs` ≤ `default_ttl_secs` or you'll grow the BLOB store unboundedly.
 
 The `memory_replay(memory_id)` tool walks `memory_transcript_links` and returns the decompressed text plus per-span metadata. Useful when you need to audit how an agent arrived at a stored claim, or when a contradiction surfaces and you want to inspect the originating turn. See [MIGRATION § Sidechain transcripts](MIGRATION_v0.7.html#sidechain-transcripts-opt-in-per-namespace).
 
@@ -1352,7 +1352,7 @@ The HTTP server uses `CorsLayer::new()` (deny-by-default) since v0.5.4-patch.6. 
 
 ### Authentication
 
-The HTTP daemon takes an optional shared API key — the top-level `api_key = "…"` field in `config.toml` (there is no `--api-key` serve flag, and **`AI_MEMORY_API_KEY` is not read by `src/`**). Container deployments inject it via `AI_MEMORY_API_KEY`, consumed by `entrypoint.plan-c.sh` which renders `api_key = "${AI_MEMORY_API_KEY}"` into the generated `config.toml` (that **is** the HTTP shared key; see also [#3197](https://github.com/alphaonedev/ai-memory-mcp/issues/3197) — the Plan-C entrypoint interpolates the same variable unescaped). The `${AI_MEMORY_API_KEY:-${OPENROUTER_API_KEY}}` fallback reuses one secret for two roles; it does not make the variable "the LLM-vendor key". When configured, every endpoint except `/api/v1/health` requires it. **The supported credential channel is the `x-api-key` request header**; the `?api_key=` query-parameter form is **deprecated** ([#1574](https://github.com/alphaonedev/ai-memory-mcp/issues/1574)) — URL-embedded credentials leak into access logs, `Referer` headers, and proxy logs. The query form is still accepted at v0.7.0 for back-compat (once-per-process WARN on first use) and is slated for rejection at v0.8 behind a temporary escape hatch. `AI_MEMORY_REQUIRE_API_KEY=1` hard-refuses keyless daemon start on any bind host ([#1458](https://github.com/alphaonedev/ai-memory-mcp/issues/1458)).
+The HTTP daemon takes an optional shared API key — the top-level `api_key = "…"` field in `config.toml` (there is no `--api-key` serve flag, and **`AI_MEMORY_API_KEY` is not read by `src/`**). Container deployments inject it via `AI_MEMORY_API_KEY`, consumed by `entrypoint.plan-c.sh` which renders `api_key = "${AI_MEMORY_API_KEY}"` into the generated `config.toml` (that **is** the HTTP shared key; see also [#3197](https://github.com/alphaonedev/ai-memory-mcp/issues/3197) — the Plan-C entrypoint interpolates the same variable unescaped). The `${AI_MEMORY_API_KEY:-${OPENROUTER_API_KEY}}` fallback reuses one secret for two roles; it does not make the variable "the LLM-vendor key". When configured, every endpoint except `/api/v1/health` requires it. **The supported credential channel is the `x-api-key` request header**; the `?api_key=` query-parameter form is **deprecated** ([#1574](https://github.com/alphaonedev/ai-memory-mcp/issues/1574)) — URL-embedded credentials leak into access logs, `Referer` headers, and proxy logs (rejected by default unless explicitly opted in for legacy back-compat). `AI_MEMORY_REQUIRE_API_KEY=1` hard-refuses keyless daemon start on any bind host ([#1458](https://github.com/alphaonedev/ai-memory-mcp/issues/1458)).
 
 With no `api_key` configured the standard HTTP surface is unauthenticated — acceptable only for the default localhost-bound, single-user posture. The MCP (stdio) and CLI surfaces have no key mechanism by design; they are local-process interfaces.
 

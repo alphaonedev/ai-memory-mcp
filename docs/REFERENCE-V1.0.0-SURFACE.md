@@ -52,7 +52,7 @@ Companion v1.0.0 GA documentation:
 | At-Rest Envelope Versions | `0x01` (legacy), `0x02` (per-agent HKDF+AAD), `0x03` (per-record DEK, crypto-erasable), `0x04` (erased tombstone), `0x05` (E2E scope envelope, crypto-erasable) | `src/encryption/mod.rs`, `src/encryption/scope.rs` |
 | `asi-hard` Pinned Security Knobs | **`31`** knobs (`KNOBS` array) | `src/security_profile.rs` |
 | `doctor --posture enterprise-federation` | **`25`** checks (`ENTERPRISE_FEDERATION_CHECK_COUNT = 25`; returns `0` iff all `25` pass, else `2`) | `src/enterprise_federation_posture.rs` |
-| §7 Enterprise-Federation Live Re-Certification (`#10667`) | **`STATUS=LIVE as of 2026-12-07`**, bound to `645b67a631ebe325654c6c90613477cfeedd5e1b` (`25/25` posture `2/2/1/0`, `196/196` + `65/65` PG `PASS`, `15/15` removal `PROVEN`, live PG `19.0` bootstrap `PASS`, `MANIFEST.sha256` `12/12`) | `docs/compliance/evidence/cert-645b67a63/` |
+| §7 Enterprise-Federation Live Re-Certification (`#10698`) | **`STATUS=LIVE as of 2026-12-08`**, bound to `246fec10efa98ecbf7564f24898e310aedb015bc` (`25/25` posture `2/2/1/0`, `196/196` + `65/65` PG `PASS`, `15/15` removal `PROVEN`, live PG `19.0` bootstrap `PASS`, `MANIFEST.sha256` `12/12`) | `docs/compliance/evidence/cert-246fec10e/` |
 | Record-Stop Quarantine Parity (`#10675`) | Canonical sanitized **`503 RECORD_STOPPED`** envelope on both SQLite and PostgreSQL quarantine handlers | `src/handlers/quarantine.rs` |
 | Language SDKs | Python `ai-memory-mcp` **`1.0.0`** / TypeScript `@alphaone/ai-memory` **`1.0.0`** | `sdk/python/ai_memory/_version.py`, `sdk/typescript/package.json` |
 

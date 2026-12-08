@@ -99,7 +99,7 @@ footer a{color:var(--text-muted)}
       <a class="active" href="index.html">Compliance</a>
     </div>
     <div class="right">
-      <a href="ENTERPRISE-FEDERATION-CERTIFICATION.md">Certification</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">Certification</a>
       <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
     </div>
   </div>
@@ -220,8 +220,8 @@ ai-memory migrate --from "sqlite:///…/seed.db" --to-url-file /etc/ai-memory/st
 <section id="config">
   <div class="container">
     <span class="section-eyebrow">4 · The certified posture</span>
-    <h2>19 machine-checked controls; a boot the daemon refuses if any fails</h2>
-    <p class="lede">The posture is not a prose checklist — it is the checked-in profile <code>docs/deploy/enterprise-federation.env</code>, validated by <code>src/enterprise_federation_posture.rs</code> (the single source of truth both the boot gate and <code>ai-memory doctor --posture enterprise-federation</code> share). <code>repro.sh</code> renders the effective posture by EXTENDING that template (its <code>KEY=VALUE</code> lines) with the per-deployment values, then arms the boot-refusing gate — the daemon boots ONLY when every one of the 19 controls passes (#2954 added check #19, the append-only-audit-spine-armed pairing).</p>
+    <h2>25 machine-checked controls; a boot the daemon refuses if any fails</h2>
+    <p class="lede">The posture is not a prose checklist — it is the checked-in profile <code>docs/deploy/enterprise-federation.env</code>, validated by <code>src/enterprise_federation_posture.rs</code> (the single source of truth both the boot gate and <code>ai-memory doctor --posture enterprise-federation</code> share). <code>repro.sh</code> renders the effective posture by EXTENDING that template (its <code>KEY=VALUE</code> lines) with the per-deployment values, then arms the boot-refusing gate — the daemon boots ONLY when every one of the 25 controls passes (<code>ENTERPRISE_FEDERATION_CHECK_COUNT = 25</code>).</p>
     <div class="scroll-x"><table>
       <thead><tr><th>Control group</th><th>What the posture pins</th></tr></thead>
       <tbody>
@@ -243,7 +243,7 @@ ai-memory serve \
 <span class="cm"># the daemon signs as AI_MEMORY_AGENT_ID=ai:cert-fed-proxy and reads the</span>
 <span class="cm"># postgres DSN from AI_MEMORY_STORE_URL_FILE (0600, non-argv secure channel).</span></pre>
     <div class="warn-box"><strong>doctor --posture is NOT verify-audit-trail — an honest distinction</strong>
-      <code>doctor --posture</code> machine-checks the 18 boot-time controls. It does NOT check the four audit-custody require-modes (witness / role-separation / cause-binding / rollback), which are consumed by the SEPARATE <code>ai-memory verify-audit-trail</code>. A node can boot clean and pass <code>doctor --posture</code> while <code>verify-audit-trail</code> still reports a lane needing key enrollment. This kit runs BOTH.</div>
+      <code>doctor --posture</code> machine-checks the 25 boot-time controls. It does NOT check the four audit-custody require-modes (witness / role-separation / cause-binding / rollback), which are consumed by the SEPARATE <code>ai-memory verify-audit-trail</code>. A node can boot clean and pass <code>doctor --posture</code> while <code>verify-audit-trail</code> still reports a lane needing key enrollment. This kit runs BOTH.</div>
   </div>
 </section>
 
@@ -343,7 +343,7 @@ curl --cacert "$RUN/tls/ca.crt" --cert "$RUN/tls/client-good.crt" --key "$RUN/tl
 <footer>
   <div class="container">
     <p style="margin-bottom:.5rem"><strong>ai-memory v1.0.0</strong> &middot; Enterprise-Federation Audit Reproduction &middot; public-facing &middot; maintained by AlphaOne LLC under Apache 2.0.</p>
-    <p>Kit: <code>deploy/enterprise-federation-repro/</code> &middot; Companions: <a href="ENTERPRISE-FEDERATION-CERTIFICATION.md">enterprise-federation certification</a> &middot; <a href="../reproducible-baselines.html">reproducible baselines</a> &middot; <a href="../reference-architecture/">reference architecture</a> &middot; <a href="index.html">compliance &amp; procurement</a>. Part of the audit remediation epic (#3076; issue #3078).</p>
+    <p>Kit: <code>deploy/enterprise-federation-repro/</code> &middot; Companions: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">enterprise-federation certification</a> &middot; <a href="../reproducible-baselines.html">reproducible baselines</a> &middot; <a href="../reference-architecture/">reference architecture</a> &middot; <a href="index.html">compliance &amp; procurement</a>. Part of the audit remediation epic (#3076; issue #3078).</p>
   </div>
 </footer>
 
