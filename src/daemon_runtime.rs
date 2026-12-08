@@ -8949,6 +8949,41 @@ pub async fn sync_cycle_once_reporting(
             .header(crate::federation::signing::SIGNATURE_HEADER, sig)
             .header(crate::federation::signing::NONCE_HEADER, nonce);
     }
+    // #10687 — attach this node's CA-issued credential (and intermediate chain
+    // when present) so zero-touch CA receivers can verify our /sync/since GET
+    // signature against their trust bundle without static peer `.pub` files
+    // (mirroring outbound /sync/push in `federation::sync`).
+    if let Some(cred) = crate::federation::identity::outbound::current() {
+        match cred.to_header_value() {
+            Ok(value) => {
+                req = req.header(
+                    crate::federation::identity::credential::CREDENTIAL_HEADER,
+                    value,
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: crate::federation::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "sync-daemon: failed to encode outbound federation credential header; omitting"
+                );
+            }
+        }
+        let intermediates = crate::federation::identity::outbound::current_intermediates();
+        match crate::federation::identity::chain::intermediates_to_header_value(&intermediates) {
+            Ok(Some(value)) => {
+                req = req.header(crate::federation::identity::chain::CHAIN_HEADER, value);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    target: crate::federation::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "sync-daemon: failed to encode outbound federation chain header; omitting"
+                );
+            }
+        }
+    }
     // #3710 — a `reqwest::Error` names the full request URL in its
     // Display; it is classified at the origin and never rendered.
     let resp = req.send().await.map_err(|e| {
