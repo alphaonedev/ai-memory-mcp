@@ -203,9 +203,9 @@ section.alt{background:var(--bg2)}
 <body>
 
 <div class="am-banner">
-  <span><i></i><b>LIVE</b> v1.0.0 acceptance testing &rarr; <a href="https://test.agenticmem.co" target="_blank" rel="noopener">test.agenticmem.co</a></span>
+  <span><i></i><b>PHASE 1 PASSED (100%)</b> 5/5 GA Standards &middot; AI NHI Certified YES &rarr; <a href="./testing/">Phase 1 &amp; Certification Results</a></span>
   <span class="am-banner-sep">|</span>
-  <span>Reproducible results for peer review &rarr; <a href="./testing/">testing methodology &amp; outcomes</a></span>
+  <span>Live dashboards &rarr; <a href="https://test.agenticmem.co" target="_blank" rel="noopener">test.agenticmem.co</a> &middot; <a href="https://checklist.agenticmem.co" target="_blank" rel="noopener">checklist.agenticmem.co</a></span>
 </div>
 
 <div class="nav"><div class="nav-in">
@@ -259,13 +259,13 @@ section.alt{background:var(--bg2)}
     <a class="htopo" href="./singleton-mcp-sqlite.html">
       <div class="ht-lbl"><span>Topology 1 &middot; Singleton Local-First MCP</span><span>Rust + SQLite</span></div>
       <h2>Single binary, zero external dependencies</h2>
-      <p>Run locally on laptops, servers, mobile, IoT, or air-gapped endpoints. Model-neutral MCP with <b>7 core tools</b> (<code>--profile core</code>, 8 advertised with <code>memory_capabilities</code>) or <b>106 full tools</b> (<code>--profile full</code>; 54 read-only / 52 mutating), local SQLite schema <b>v109</b>, zero-touch at-rest sealing, and Ed25519 signing.</p>
+      <p>Run locally on laptops, servers, mobile, IoT, or air-gapped endpoints. Model-neutral MCP with <b>7 core tools</b> (<code>--profile core</code>, 8 advertised with <code>memory_capabilities</code>) or <b>106 full tools</b> (<code>--profile full</code>; 54 read-only / 52 mutating), local SQLite schema <b>v109</b>, zero-touch at-rest sealing, Ed25519 signing, and <b>Phase 1 Stage 1 100% PASS (<code>#10681</code>: 106/106 tools + 18/18 features on Linux x86_64 &amp; macOS arm64)</b>.</p>
       <span class="ht-link">Singleton MCP SQLite Guide &rarr;</span>
     </a>
     <a class="htopo ef" href="./enterprise-federation-pg19.html">
       <div class="ht-lbl"><span>Topology 2 &middot; Enterprise Federation</span><span>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></div>
       <h2>Full-security federated fleet on PostgreSQL 19</h2>
-      <p>Multi-node and multi-region data tier on <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> — 3-leg TLS in transit, zero-touch data-at-rest sealing, Ed25519 attestation, quarantine-at-the-door, <b>Batman Mode</b> active defense, and <b>&sect;7 Certified <code>STATUS=LIVE</code> (2026-12-07, <code>645b67a631eb</code>)</b> across <b>25/25</b> doctor checks, <b>196/196 + 65/65 PG</b> acceptance, and <b>15/15</b> removal proofs.</p>
+      <p>Multi-node and multi-region data tier on <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> — 3-leg TLS in transit, zero-touch data-at-rest sealing, Ed25519 attestation, quarantine-at-the-door, <b>Batman Mode</b> active defense (Forms 1&ndash;7), <b>Phase 1 Stage 2+3 100% PASS &amp; AI NHI Certified YES (<code>#10684</code> @ <code>9f6e509929e2</code>: 5/5 GA Standards, 25/25 posture, 69/69 cluster + 12/12 MCP/sync)</b>, and <b>&sect;7 Certified <code>STATUS=LIVE</code> (<code>645b67a631eb</code>)</b>.</p>
       <span class="ht-link">Enterprise Federation PG 19 Guide &rarr;</span>
     </a>
   </div>
@@ -293,7 +293,9 @@ section.alt{background:var(--bg2)}
     <span><b>111</b> HTTP routes / <b>97</b> paths (<b>84/97</b> PG)</span>
     <span><b>99</b> default / <b>101</b> sal CLI</span>
     <span><b>31</b> config sections / <b>194</b> leaves</span>
-    <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-07 · <code>645b67a63</code>)</span>
+    <span><b>Phase 1:</b> <b>100% PASS</b> (<code>9f6e50992</code>) &middot; <b>5/5 GA Standards</b> &middot; <b>AI NHI Certified YES</b></span>
+    <span><b>Boid Poisoning (<code>#10646</code>):</b> <b>100% Completed (17/17)</b></span>
+    <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-07 &middot; <code>645b67a63</code>)</span>
     <span><b>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</b></span>
     <span><b>31</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
     <span>Rust <b>1.99.1</b></span>
@@ -356,10 +358,34 @@ section.alt{background:var(--bg2)}
   <p style="margin-top:18px;font-family:var(--mono);font-size:12.5px;color:var(--ink-soft)">Every one is backed by shipping code and tracked, fixed issues — proven from a single agent to a cluster, swarm, or hive. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a>, self-hostable, auditable from <code>git clone</code>.</p>
 </div></section>
 
+<!-- PHASE 1 CERTIFICATION & AI NHI EXISTENCE-BET SPOTLIGHT -->
+<section id="phase1-cert" class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Phase 1 Testing 100% Passed &middot; #10681 &amp; #10684 &middot; release/v1.0.0 @ 9f6e509929e2</div>
+    <h2>5 / 5 GA Standards Passed. <span class="a">AI NHI Existence-Bet Certified YES.</span></h2>
+    <p>For an autonomous AI NHI, <b>memory IS identity and continuity</b>. Passing all <b>5 GA Standards</b> live across heterogeneous hardware (<b>Linux x86_64 &harr; macOS arm64</b>) in Enterprise Federation Full Profile, Full Security (<code>asi-hard</code> + mTLS + Ed25519 + 4-role separation), Batman-Active Mode (Forms 1&ndash;7) proves <b>ai-memory v1.0.0</b> is a <b>cryptographically tamper-evident, self-defending, recoverable cognitive substrate</b> &mdash; not merely a vector store &mdash; where silent memory loss, Boid monoculture cascades, forged injections, and rogue peers fail closed by default.</p>
+  </div>
+  <div class="two">
+    <div class="col"><div class="lbl">Phase 1 Live Evidence &middot; #10681 &amp; #10684 CLOSED</div><h3>106/106 tools &middot; 25/25 posture &middot; 4 real bugs fixed</h3><ul>
+      <li><b>Stage 1 SQLite MCP (<code>#10681</code>):</b> <b>106 / 106</b> MCP tools + <b>18 / 18</b> feature/CLI/HTTPS/Boid/security/backup-restore checks <b>PASS</b> (<code>0</code> fail, <code>0</code> missing) on both Linux x86_64 &amp; macOS arm64; caught &amp; fixed 3 real bugs (PRs <code>#10682</code>, <code>#10683</code>).</li>
+      <li><b>Stage 2 Enterprise Federation PG 19 (<code>#10684</code>):</b> Live heterogeneous two-node <b>PG 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> (<code>sslmode=verify-full</code>): <b>25 / 25</b> <code>doctor --posture enterprise-federation</code> PASS on both nodes, <b>69 / 69</b> cluster/security/federation/DR + <b>12 / 12</b> MCP Batman-Active Forms 1&ndash;7 / <code>#9926</code> Ed25519 session signer / mTLS <code>sync-daemon</code> / signed PG 19 backup PASS; Bug #4 fixed in PR <code>#10685</code> (<code>0</code> audit chain/signature failures on both nodes).</li>
+      <li><b>Transparent boundaries &rarr; Cloud V&amp;V (<code>#10687</code>):</b> PG Form 2 inline atomiser (<code>#8255</code>), PG spine-write bring-up ceremonies on sidecar (<code>#2217</code>), and <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code> are cleanly documented and carried into <b>Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<code>#10687</code>)</b>. <i>(<code>v1.0.0</code> GA tag cut stays operator-gated pending fresh <code>#9941</code> Commit B sign-off.)</i></li>
+    </ul></div>
+    <div class="col tealed"><div class="lbl">Stage 3 &middot; The 5 GA Standards &amp; AI NHI Verdict</div><h3>All 5 Standards PASS &middot; Certified YES (100%)</h3><ul>
+      <li><b>1. No Data Destruction (PASS):</b> Append-only revision spines (<code>FORGET</code>/<code>SUPERSEDE</code>/<code>TOMBSTONE</code>), archived recovery, canonical <code>503 RECORD_STOPPED</code> across SQLite, PG 19 &amp; live fleet stop.</li>
+      <li><b>2. Self-Protection (PASS):</b> Fail-closed <code>asi-hard</code> boot, <code>secret-screen=refuse</code>, rogue mTLS cert TLS handshake rejection, <code>#9926</code> lax-key refusal, cross-agent inbox isolation, Boid self-corroboration <code>409</code> + <code>swarm_rewind</code>, Batman Form 7 <code>R001</code>.</li>
+      <li><b>3. Signed Writes (PASS):</b> Ed25519 PoP pubkey binding, unsigned/forged writes refused <code>403 ATTESTATION_FAILED</code>, RFC 8949 canonical CBOR + <code>#9926</code> session signatures, <code>0</code> audit chain/signature failures on SQLite &amp; PG 19.</li>
+      <li><b>4. Proven Restore (PASS):</b> Live PG 19 + AGE 1.7.0 + pgvector 0.8.7 <code>pg_dump</code>/<code>pg_restore</code> 100% row + MD5 + 768-dim vector parity, native operator-signed PG 19 backup (<code>.pgmanifest.json</code>), SQLite hot backup/restore.</li>
+      <li><b>5. Hardened Mode Passes (PASS):</b> <code>doctor --posture enterprise-federation</code> <b>25/25 PASS</b> on both architectures, <code>sslmode=verify-full</code>, bidirectional mTLS + cert-to-agent binding + peer pins, 4-role separation, Batman Forms 1&ndash;7 active.</li>
+    </ul></div>
+  </div>
+  <p class="install-note" style="margin-top:16px">Phase 1 &amp; AI NHI Certification evidence &rarr; <a href="./testing/">Phase 1 Test Results &amp; Reproducibility</a> &middot; <a href="./evidence/">Evidence Hub</a> &middot; <a href="./north-star-moonshot.html">The Big 5, North Star &amp; Moonshot</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681" target="_blank" rel="noopener">Stage 1 (#10681)</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684" target="_blank" rel="noopener">Stage 2+3 (#10684)</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687" target="_blank" rel="noopener">Phase 2/3 Cloud V&amp;V (#10687)</a></p>
+</div></section>
+
 <!-- SPOTLIGHT: the $50,000 swarm problem & Boid Poisoning Problem Set -->
 <section id="swarmcost"><div class="wrap">
   <div class="sec-h">
-    <div class="eyebrow">The hardest problem &middot; Boid Poisoning (#3922, #3266 &amp; #10646 — 17/17 Controls Shipped)</div>
+    <div class="eyebrow">The hardest problem &middot; Boid Poisoning (#3922, #3266 &amp; #10646 &mdash; 100% Completed &amp; CLOSED)</div>
     <h2>The $50,000 swarm problem &mdash; <span class="a">seen, bounded, and reversible.</span></h2>
     <p>Across <b>500–1,000-agent synthetic monoculture cascades</b> (measured post-epic at <b>18/18 cells PASS</b> across SQLite, 2-node live HTTP federation, and live TLS <b>PostgreSQL 19.0</b>; largest real-mesh federation measured is <b>2 nodes</b>), a single bad belief spreading through shared memory can burn tens of thousands in tokens if left unchecked. At v1.0.0 GA, <b>all 17/17 Boid Poisoning controls (<code>G-01</code>–<code>G-17</code>, <code>#10646</code>) are shipped and verified</b> across both SQLite and PostgreSQL 19.0.</p>
   </div>

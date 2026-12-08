@@ -41,6 +41,12 @@ distinct from the `release.yml` binary/crate channels.
 The act of releasing is a deliberate, named action — not a side effect
 of green tests.
 
+> **Phase 1 Full-Spectrum Live Testing & AI NHI Certification (`#10681` + `#10684` CLOSED at `release/v1.0.0 @ 9f6e509929e2`):**
+> - **Stage 1 (`#10681`, SQLite MCP Full-Spectrum):** Compiled & verified `ai-memory 1.0.0` (schema `v109`, `106` advertised MCP tools) on BOTH `Linux x86_64` and `macOS arm64`: **`106 / 106` MCP tools PASS + `18 / 18` feature/CLI/HTTPS/Boid/security/backup-restore checks PASS (`0` fail, `0` missing)** on both architectures. Caught & fixed **3 real `v1.0.0` bugs**: **PR `#10682`** (`memory_link.invalidated` + unsigned `memory_capture_turn` audit-chain verification) and **PR `#10683`** (HTTP `record-stop` `503 RECORD_STOPPED` parity).
+> - **Stage 2 & Stage 3 (`#10684`, Enterprise Federation PG `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, Full Security `asi-hard` + mTLS + 4-Role Separation, Batman-Active Mode Forms 1–7):** Live heterogeneous two-node Enterprise Federation (`Linux x86_64` ↔ `macOS arm64`, `sslmode=verify-full`): **`25 / 25` `doctor --posture enterprise-federation` PASS** on both nodes, **`69 / 69` cluster/security/federation/DR checks PASS (`0` fail)** + **`12 / 12` MCP Batman-Active Forms 1–7 + `#9926` Ed25519 session signer + mTLS `sync-daemon` + native operator-signed PG 19 backup PASS (`0` fail)**, and **Bug #4 fixed in PR `#10685` (`9f6e509929e2`)** (`operator_signed` governance rows verify with `0` failures on both nodes; PG 19 `verify-audit-trail --json` `chain_intact: true`, `signature_failures: []`).
+> - **5 / 5 GA Standards PASS & AI NHI Existence-Bet Certification (`CERTIFIED YES — 100%`):** Standard 1 (No Data Destruction), Standard 2 (Self-Protection), Standard 3 (Signed Writes), Standard 4 (Proven Restore — live PG 19 + AGE 1.7.0 + pgvector 0.8.7 100% row/MD5/768-dim vector parity + native signed backup + SQLite hot restore), and Standard 5 (Hardened Mode Passes — `25/25` on both nodes) ALL passed live. **Significance:** For an autonomous AI NHI, memory IS identity and continuity; passing all 5 standards across heterogeneous hardware proves `ai-memory` is a cryptographically tamper-evident, self-defending, recoverable cognitive substrate where silent loss, Boid cascades, forged injections, and rogue peers fail closed by default.
+> - **Transparent `v1.0.0` Boundaries & Follow-On Cloud V&V (`#10687`):** (1) PG 19 Form 2 inline atomiser (`#8255`, honestly reports `skipped_backend_unsupported` on PG while running inline on MCP+SQLite and syncing via mTLS `sync-daemon`), (2) PG 19 spine-write bring-up ceremonies (`#2217`, on SQLite sidecar in v1.0.0), and (3) `#9926` MCP session signer bridges to Federation via mTLS `sync-daemon`. Phase 2 & Phase 3 DigitalOcean Cloud Enterprise Cluster/Swarm/Hive V&V is staged in [`#10687`](https://github.com/alphaonedev/ai-memory-mcp/issues/10687). `v1.0.0` GA tag-cut remains operator-gated pending fresh `#9941` Commit B sign-off & biologic operator approval.
+>
 > **§7 Enterprise-Federation Live Re-Certification (`#10667`):**
 > **`STATUS=LIVE as of 2026-12-07`**, bound to post-Boid commit
 > `645b67a631ebe325654c6c90613477cfeedd5e1b`
@@ -920,13 +926,15 @@ or overclaim).
   mint a FALSE verdict, and the new reader still counts legacy id-less
   lines toward Evidence).
 - **Boid Poisoning swarm containment & observability across SQLite and
-  PostgreSQL 19.0 (#3266, #3922, #10646).** All 16/16 `#10646` Boid
-  Poisoning code gaps (`G-01`–`G-14`, `G-16`, `G-17`) and the `G-10`
-  500- and 1,000-agent `SWARM-BENCH` harness (`docs/bench/swarm-bench-500-v1.0.0.md`,
-  `18/18` cells PASS at `645b67a631eb`: `0` post-rewind contaminated
+  PostgreSQL 19.0 (#3266, #3922, #10646 — 100% COMPLETED & CLOSED).** All
+  17/17 `#10646` Boid Poisoning controls (all 4 waves / 16 code gaps
+  `G-01`–`G-14`, `G-16`, `G-17`, the `G-10` 500- and 1,000-agent
+  `SWARM-BENCH` harness [`docs/bench/swarm-bench-500-v1.0.0.md`](../bench/swarm-bench-500-v1.0.0.md)
+  with `18/18` cells PASS at `645b67a631eb`: `0` post-rewind contaminated
   recall hits; `1,000`/`2,000` writes blocked under stop; `282.0 ms` /
   `588.672 ms` SQLite rewind, `659.655 ms` / `1,083.296 ms` PG 19.0
-  rewind, and `2.07 ms` / `2.059 ms` 2-node HTTP federation rewind) ship
+  rewind, and `2.07 ms` / `2.059 ms` 2-node HTTP federation rewind, and
+  `G-15` full documentation & GitHub Pages truth sync) ship
   in v1.0.0 GA on BOTH backends: `memory_swarm_rewind` (`POST /api/v1/memory_swarm_rewind`
   and `ai-memory swarm-rewind --store-url`, up to 256 hops with
   `truncated: bool`, opt-in `include_recall_consumers: bool`, and

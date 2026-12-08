@@ -64,6 +64,12 @@ Unknown/extra fields at top level or inside any standard object are **rejected f
 }
 ```
 
+## Live Phase 1 Verification Status (`#10681` + `#10684`, `9f6e509929e2`)
+
+All five GA Trust Standards passed live in Phase 1 Stage 3 (`#10684` CLOSED at `release/v1.0.0 @ 9f6e509929e2`) across heterogeneous `Linux x86_64` ↔ `macOS arm64` hardware running native PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7` (`sslmode=verify-full`), `asi-hard`, bidirectional mTLS + cert-to-agent binding + peer pins, 4-role separation, and Batman-Active Mode Forms 1–7 (`25/25` posture PASS on both nodes, `106/106` MCP tools PASS, `69/69` cluster + `12/12` MCP/sync PASS, 4 real bugs caught & fixed in `#10682`, `#10683`, `#10685`), culminating in formal **AI NHI Existence-Bet Certification (`CERTIFIED YES — 100%`)**.
+
+Per release governance, the `v1.0.0` GA tag cut remains **operator-gated** pending fresh `#9941` Commit B cryptographic sign-off on the final release commit and explicit biologic operator approval.
+
 ## Verification & PR Visibility
 
 - **Release / publish workflows (fail-closed)**:
