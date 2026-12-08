@@ -356,16 +356,52 @@ fn catchup_memory_namespace_authorized(
 /// `url` is parsed exactly as `reqwest` will send it, so the signed
 /// path+query match the receiver's `OriginalUri` byte-for-byte.
 fn sign_catchup_get(
-    req: reqwest::RequestBuilder,
+    mut req: reqwest::RequestBuilder,
     signing_key: Option<&ed25519_dalek::SigningKey>,
     url: &str,
 ) -> reqwest::RequestBuilder {
-    match crate::federation::signing::sign_get_url(signing_key, url) {
-        Some((sig, nonce)) => req
+    if let Some((sig, nonce)) = crate::federation::signing::sign_get_url(signing_key, url) {
+        req = req
             .header(crate::federation::signing::SIGNATURE_HEADER, sig)
-            .header(crate::federation::signing::NONCE_HEADER, nonce),
-        None => req,
+            .header(crate::federation::signing::NONCE_HEADER, nonce);
     }
+    // #10691 — attach this node's CA-issued credential (and intermediate chain
+    // when present) so zero-touch CA receivers can verify our embedded
+    // `serve --catchup-interval-secs` /sync/since GET signature against their
+    // trust bundle without static per-peer `.pub` files (mirroring outbound
+    // /sync/push in `federation::sync` and standalone sync-daemon in #10687).
+    if let Some(cred) = crate::federation::identity::outbound::current() {
+        match cred.to_header_value() {
+            Ok(value) => {
+                req = req.header(
+                    crate::federation::identity::credential::CREDENTIAL_HEADER,
+                    value,
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: super::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "catchup: failed to encode outbound federation credential header; omitting"
+                );
+            }
+        }
+        let intermediates = crate::federation::identity::outbound::current_intermediates();
+        match crate::federation::identity::chain::intermediates_to_header_value(&intermediates) {
+            Ok(Some(value)) => {
+                req = req.header(crate::federation::identity::chain::CHAIN_HEADER, value);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    target: super::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "catchup: failed to encode outbound federation chain header; omitting"
+                );
+            }
+        }
+    }
+    req
 }
 
 /// #1928 (CWE-770) — hard ceiling on a federation catchup/sync response body.
