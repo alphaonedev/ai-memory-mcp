@@ -125,7 +125,7 @@ def pop_bind(peer_url: str, ctx: ssl.SSLContext, headers: dict, agent_id: str, s
     return st_b in (200, 201)
 
 
-def glm_call(region: str, idx: int, run_id: str):
+def flash_llm_call(region: str, idx: int, run_id: str):
     t0 = time.perf_counter()
     payload = {
         "model": LLM_MODEL,
@@ -213,7 +213,7 @@ def main():
             title = f"Hive-{args.region}-{task_idx}-{args.run_id}"
             content = f"Enterprise Hive probe #{task_idx} in {args.region} on {ph} run={args.run_id}"
             if task_idx < args.llm_nhis:
-                parsed, usage, msl = glm_call(args.region, task_idx, args.run_id)
+                parsed, usage, msl = flash_llm_call(args.region, task_idx, args.run_id)
                 ll.append(msl)
                 lu["calls"] += 1
                 lu["p"] += int(usage.get("prompt_tokens", 0))

@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Verified & Fixed (#10681, #10682, #10683, #10684, #10685, #10686, #10646 — Phase 1 Testing 100% PASS, 5/5 GA Standards, AI NHI Existence-Bet Certification & Boid Poisoning 100% Complete)
+## [1.0.0] — 2026-12-08
 
+### Verified & Fixed (#10681, #10684, #10687, #10646, #10690, #10695, #10698, #10699 — Phase 1, 2 & 3 100% PASS, 5/5 GA Standards, AI NHI Certified YES, 6/6 Bugs Fixed & §7 `STATUS=LIVE` at `246fec10e`)
+
+- **Phase 2 & Phase 3 3-Continent DigitalOcean Cloud V&V (`#10687` CLOSED, Reproducible in `deploy/do-v100/`):** Verified live across 15 native Ubuntu 24.04 DigitalOcean droplets in 3 continents (`nyc1` / `ams3` / `sgp1`) on native PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`: **`68/68` PASS** (9/9 `doctor --posture enterprise-federation` `25/25`, 9/9 cross-continent convergence `<3.3s`), **`7,855/7,855` (`100%`)** official Atlas memory corpus stored, attested, 768-dim embedded, and replicated with live Boid `#10646` quarantine-at-the-door, 3-continent fleet `record-stop 503`, bit-identical PG 19 DR parity (`8,425/8,425` rows, MD5 `cf26463faac53b48b701d29d1a4be0f1`), **`1,000` concurrent NHIs (`216 ops/s`, `9/9` convergence)**, **9/9 live zero-touch CA rotation**, and **10m + 3m continuous soak (`0` daemon `ERROR` logs)**. Peer-review kit & report: `deploy/do-v100/`, `docs/v1.0.0/phase2-phase3-do-cloud-peer-review.md`.
+- **Cloud Bugs Caught & Fixed (3/3 Cloud · 6/6 Total — 0 Open):**
+  - **PR `#10690` (Bug #5 Part A):** Attached `X-Memory-Cred` and `X-Memory-Cred-Chain` zero-touch CA headers on standalone `sync-daemon` `/api/v1/sync/since` pull requests.
+  - **PR `#10695` / `#10692` CLOSED (Bug #6):** Updated `src/store/postgres/native_backup.rs` to resolve `current_schema()` with strict non-`public` cross-schema isolation (`18/18` live PG 19.0 tests PASS).
+  - **PR `#10698` / `#10691` CLOSED (Bug #5 Part B + §7 `STATUS=LIVE` Re-Cert):** Attached `X-Memory-Cred` and `X-Memory-Cred-Chain` in `src/federation/receive.rs::sign_catchup_get` across all 3 embedded catch-up pullers (`tests/catchup_sync_since_zero_touch_cred_10691.rs`), accompanied by a full §5.4(2)–(5) Enterprise-Federation live re-certification bound to `246fec10efa98ecbf7564f24898e310aedb015bc` (`docs/compliance/evidence/cert-246fec10e/`, `MANIFEST.sha256` `12/12 OK`: `25/25` posture, `196/196 + 65/65 PG`, `15/15` removal PROVEN, live PG 19.0 bootstrap PASS).
+- **Final Config, CLI & GitHub Pages Drift Remediation (PR `#10699` / `#10700`):** Fixed boot-refusing `tier = "autonomous"` placement under `[deployment]` in `docs/deploy/config.asi-hard.toml`, broken CLI/TOML snippets, `#3705` plaintext-peer prose, broken Jekyll `_inventory` / `.md` links, A2A Agent Card path (`/.well-known/agent-card.json`), security email (`security@alpha-one.mobi`), and synced all live `cert-246fec10e` & `6/6` bug-fix references across docs and GitHub Pages.
 - **Phase 1 Stage 1 (`#10681` CLOSED — SQLite MCP Full-Spectrum):** Verified `release/v1.0.0` (`ai-memory 1.0.0`, schema `v109`) on both `Linux x86_64` and `macOS arm64`: **`106/106` MCP tools PASS + `18/18` feature/CLI/HTTPS/Boid/security/backup-restore checks PASS (`0` fail, `0` missing)** on both architectures. Caught and fixed **3 real `v1.0.0` bugs**:
   - **PR `#10682`:** Classified `memory_link.invalidated` prior signatures and unsigned `memory_capture_turn` rows accurately in `ai-memory verify-signed-events-chain` across SQLite & PostgreSQL (`0` failures).
   - **PR `#10683`:** Returned canonical `503 RECORD_STOPPED` (replacing `500`/`404`) on HTTP mutations (`POST /api/v1/memories`, `DELETE`) when `record-stop` is engaged across both SQLite and PostgreSQL.
@@ -9797,19 +9805,9 @@ Doc-only; no behavior change. Corrections to the claims an enterprise would use 
   - **Wire change.** `errors[]` elements move from bare strings to objects, and a partial batch now answers `207` instead of `200`. Both are pre-GA corrections to a contract that was reporting outcomes it had not achieved; `docs/API_REFERENCE.md` carries the full envelope and `sdk/python`'s `BulkCreateResponse` — which already declared `errors: list[dict]` and a phantom `ids` field the daemon has never emitted — is corrected to match the real wire.
   - Pinned by `tests/bulk_write_truthfulness_2551.rs` (12 cells, all failing at the parent commit with the exact values the issues report, plus two CONTROL cells proving the new refusals do not pass trivially; counter assertions are ALWAYS paired with an out-of-band `SELECT`, because a counter-only assertion is precisely how #2551 hid) and by live-Postgres cross-backend assertions in `tests/g6_postgres_quota_enforcement_1795.rs`.
 
-## [1.0.0] — UNRELEASED (tag cut is operator-gated)
+### [1.0.0] Consolidated Foundation (Prior Release-Engineering Freeze)
 
-> **Why this heading carries no date.** No `v1.0.0` tag exists — `git tag
-> -l 'v1.0.0*'` is empty and the newest tag on the repository is
-> `v0.10.0`. `docs/v1.0.0/release-notes.md` states the same thing
-> ("tag cut operator-gated"). This block was consolidated during the
-> release-engineering pass (#2283) and previously carried the date
-> `2026-07-21`, which read as a shipped release in a *Keep a Changelog*
-> file; that date is withdrawn until the tag is actually cut.
->
-> **Relationship to `[Unreleased]` above.** Both blocks are pre-tag. This
-> block is the frozen consolidated v1.0.0 narrative; `[Unreleased]` holds
-> the work that landed on `release/v1.0.0` after that consolidation. They
+> **Consolidated baseline:** This block preserves the consolidated v1.0.0 foundation narrative from `#2283`; the entries above under `## [1.0.0] — 2026-12-08` hold all subsequent v1.0.0 GA security, Boid Poisoning (`#10646`), Phase 1–3 verification (`#10681`/`#10684`/`#10687`), bug fixes (`#10682`–`#10698`), and §7 live re-certification (`cert-246fec10e`) work.
 > merge into one dated `[1.0.0]` heading at tag-cut. Entries inside this
 > block that describe themselves as "v1.0.0 pre-ship" are consistent with
 > that reading. No entry has been moved, edited, or removed.

@@ -86,7 +86,7 @@ def pop_bind(peer_url: str, ctx: ssl.SSLContext, headers: dict, agent_id: str, s
     return ok
 
 
-def glm_decide(prompt: str, max_tokens=220) -> tuple[dict, dict, float]:
+def flash_llm_decide(prompt: str, max_tokens=220) -> tuple[dict, dict, float]:
     """Call live OpenRouter z-ai/glm-5.3-flash with structured tool_calls (1 retry on transient empty tool_calls)."""
     last_err = None
     for _attempt in range(2):
@@ -130,7 +130,7 @@ def glm_decide(prompt: str, max_tokens=220) -> tuple[dict, dict, float]:
             if tcs:
                 args = json.loads(tcs[0].get("function", {}).get("arguments", "{}"))
             else:
-                args = {"title": "NHI Finding", "content": (msg.get("content") or "Verified")[:300], "tags": ["glm53"]}
+                args = {"title": "NHI Finding", "content": (msg.get("content") or "Verified")[:300], "tags": ["flash-llm"]}
             return args, res.get("usage", {}), ms
         except Exception as e:
             last_err = e
@@ -229,7 +229,7 @@ def main():
             try:
                 topic = topics[idx % len(topics)]
                 if idx < llm_count:
-                    args_llm, usage, ms_l = glm_decide(
+                    args_llm, usage, ms_l = flash_llm_decide(
                         f"You are NHI #{idx} in region {pi['region']} on peer {ph}. Produce a 1-sentence operational finding about '{topic}' for swarm run {run_id}."
                     )
                     l_llm.append(ms_l)
@@ -325,7 +325,7 @@ def main():
                 seen_w1 += 1
         st_cor, b_cor, _ = http_req("POST", f"{url_of(p_sgp[1])}/api/v1/memories/{sample_id}/corroborate",
                                     ctx_god, hdr_god, {"evidence": "Cross-continent corroboration from sgp1"})
-        rec("p2_3_swarm", "glm53_memory_converged_9_peers_and_cross_continent_corroborated",
+        rec("p2_3_swarm", "flash_llm_memory_converged_9_peers_and_cross_continent_corroborated",
             seen_w1 == 9 and st_cor == 200, f"seen={seen_w1}/9 cor_st={st_cor}")
 
     # Full A2A choreography on live cloud mesh (Agent Card + Notify + Inbox + Cross-Continent Corroboration)
