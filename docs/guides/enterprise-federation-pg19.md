@@ -417,7 +417,8 @@ Load `/etc/ai-memory/enterprise-fed.env` via `systemd` `EnvironmentFile=` (mode 
 
 ```bash
 ai-memory serve \
-  --bind 0.0.0.0:9077 \
+  --host 0.0.0.0 \
+  --port 9077 \
   --tls-cert /etc/ai-memory/tls/daemon-server.crt \
   --tls-key /etc/ai-memory/tls/daemon-server.key \
   --mtls-allowlist /etc/ai-memory/tls/mtls-allow.txt \

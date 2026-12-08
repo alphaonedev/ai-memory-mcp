@@ -10,7 +10,7 @@ layout: doc
 [![Release](https://img.shields.io/badge/release-v0.10.0-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.10.0)
 [![crates.io](https://img.shields.io/crates/v/ai-memory)](https://crates.io/crates/ai-memory)
 
-**v0.6.3** cleared the a2a-gate certification bar (three consecutive full-testbook green runs across three agent frameworks and three transport modes — **324 passing scenarios**, zero partial greens); **v0.7.0** layers on the attested-cortex epic (Ed25519 attestation, 25-event hook pipeline, postgres+AGE as a second storage backend, schema v57). Full release notes: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html).
+**v1.0.0** consolidates the attested-cortex, Enterprise Federation (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7), Batman-Active Mode (Forms 1–7), and Boid Poisoning (`#10646`, 17/17 controls) architecture at schema `v109`. Full release notes: [`v1.0.0/release-notes.md`](v1.0.0/release-notes.html) (prior milestone: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html)).
 
 > **Postgres is not a parity backend.** At v1.0.0 the PostgreSQL + Apache AGE
 > backend supports at least one method on **84 of the 97** unique production
@@ -38,7 +38,7 @@ authoritative for its topic; this page is just the map.
 
 - **[The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html)** — v1.0.0 GA release standards ([checklist.agenticmem.co](https://checklist.agenticmem.co/)), 4 North Star pillars ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)), [`moonshot-synthesis.md`](strategy/moonshot-synthesis.html), and why enterprises & autonomous AI NHIs / AGI / ASI choose `ai-memory` (especially Enterprise Federation Full-Security PG `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, Apache License 2.0).
 - **[What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)** — flagship v1.0.0 GA walk-through (Open Source · Apache License 2.0; schema `v109`, `106` MCP tools, `111` HTTP routes / `97` paths, `99`/`101` CLI subcommands, `31` `asi-hard` knobs, `25` enterprise-federation checks, **Phase 1 live testing 100% PASS (`#10681`, `#10684` at `9f6e509929e2`)**, **5/5 GA Standards PASS**, **AI NHI Existence-Bet Certification (`CERTIFIED YES`)**, and **Boid Poisoning `#10646` 100% COMPLETED (17/17)**).
-- **[Phase 1 Test Results & AI NHI Certification](https://alphaonedev.github.io/ai-memory-mcp/testing/)** — full Phase 1 Stage 1 (`#10681`: `106/106` MCP tools + `18/18` features PASS on `Linux x86_64` & `macOS arm64`) and Stage 2+3 (`#10684`: `25/25` posture, `69/69` PG 19 + AGE 1.7.0 + pgvector 0.8.7 Enterprise Federation + `12/12` Batman-Active Forms 1–7 / mTLS `sync-daemon` / signed backup PASS, 4 bugs fixed in `#10682`/`#10683`/`#10685`, **5/5 GA Standards PASS**, **AI NHI Existence-Bet Certification CERTIFIED YES**), plus Phase 2/3 DigitalOcean Cloud V&V (`#10687`).
+- **[Phase 1, 2 & 3 Test Results, AI NHI Certification & Peer-Review Kit](https://alphaonedev.github.io/ai-memory-mcp/testing/)** — full Phase 1 Stage 1 (`#10681`: `106/106` MCP tools + `18/18` features PASS on `Linux x86_64` & `macOS arm64`), Stage 2+3 (`#10684`: `25/25` posture, `69/69` PG 19 + AGE 1.7.0 + pgvector 0.8.7 Enterprise Federation + `12/12` Batman-Active Forms 1–7 / mTLS `sync-daemon` / signed backup PASS, **5/5 GA Standards PASS**, **AI NHI Existence-Bet Certification CERTIFIED YES**), and **Phase 2 & Phase 3 DigitalOcean 3-Continent Cloud V&V (`#10687` CLOSED: `68/68` PASS, `7,855/7,855` Atlas corpus, `1,000`-NHI Hive, 9/9 zero-touch CA rotation, 10m+3m soak `0` errors — reproducible for peer review in [`deploy/do-v100/`](../deploy/do-v100/) & [`docs/v1.0.0/phase2-phase3-do-cloud-peer-review.md`](v1.0.0/phase2-phase3-do-cloud-peer-review.html))**.
 - **[Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html)** — all 31 sections, 194 accepted config leaf keys (including `[swarm_guard]`, `[corroboration]`, `[decision]`), defaults, env overrides, and `ai-memory config` commands.
 - **[Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html)** — zero-to-production local-first MCP setup, SQLCipher/at-rest sealing, backups, and `doctor`.
 - **[Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html)** — full-security PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, 3-leg TLS, mTLS/pins, `25/25` `doctor --posture enterprise-federation`, and `#10667` §7 certification **`STATUS=LIVE as of 2026-12-07`** (`645b67a631eb`, [`docs/compliance/evidence/cert-645b67a63/`](compliance/evidence/cert-645b67a63/)).
@@ -140,6 +140,8 @@ authoritative for its topic; this page is just the map.
 
 ## Release notes
 
+- **[v1.0.0/release-notes.md](v1.0.0/release-notes.html)** — flagship v1.0.0 GA release notes, breaking secure defaults, and certification evidence.
+- **[v1.0.0/phase2-phase3-do-cloud-peer-review.md](v1.0.0/phase2-phase3-do-cloud-peer-review.html)** — reproducible 3-continent DigitalOcean Phase 2 & Phase 3 peer-review guide.
 - **[CHANGELOG.md](../CHANGELOG.md)** — Keep-a-Changelog formatted
   release history with mandatory disclosures for every GA.
 
@@ -152,7 +154,7 @@ authoritative for its topic; this page is just the map.
    - `ai-memory --version`
    - Your tier (`ai-memory stats --json`)
    - The last 50 lines of the daemon log (`journalctl -u ai-memory`)
-4. For security vulnerabilities: **security@alphaone.dev**. Do not
+4. For security vulnerabilities: **security@alpha-one.mobi**. Do not
    open public issues for those.
 
 > **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

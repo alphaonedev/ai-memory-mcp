@@ -928,7 +928,7 @@ footer.site-foot a { color: var(--text-muted); }
   <div class="container" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1.5rem;">
     <div class="stat-item"><span class="stat-num">106</span><span class="stat-label">MCP tools (--profile full)</span></div>
     <div class="stat-item"><span class="stat-num">111</span><span class="stat-label">HTTP routes (97 unique paths)</span></div>
-    <div class="stat-item"><span class="stat-num">90</span><span class="stat-label">CLI commands</span></div>
+    <div class="stat-item"><span class="stat-num">99 / 101</span><span class="stat-label">CLI commands (default / sal)</span></div>
     <div class="stat-item"><span class="stat-num">5</span><span class="stat-label">Platforms (macOS·Linux·Windows·iOS·Android)</span></div>
     <div class="stat-item"><span class="stat-num">15+</span><span class="stat-label">LLM vendors (Ollama + cloud)</span></div>
     <div class="stat-item"><span class="stat-num">v109</span><span class="stat-label">Schema version (v1.0.0)</span></div>
@@ -1682,7 +1682,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="roadmap-content">
           <div class="rmt-theme">Phase 1 100% PASS &middot; 5/5 GA Standards &middot; AI NHI Certified YES &middot; Boid #10646 100% Complete &middot; <span style="color:var(--good)">CURRENT &middot; &sect;7 STATUS=LIVE</span></div>
           <div class="rmt-eta">v1.0.0 GA &middot; Phase 1 Certified 2026-12-08 (<code>9f6e509929e2</code>) &middot; &sect;7 Re-Certified 2026-12-07 (<code>645b67a631eb</code>)</div>
-          <div class="rmt-desc"><strong>Phase 1 live heterogeneous testing (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681"><code>#10681</code></a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684"><code>#10684</code></a> CLOSED @ <code>9f6e509929e2</code>) passed 100%</strong> across Linux x86_64 &harr; macOS arm64: <strong>106/106</strong> MCP tools + <strong>18/18</strong> SQLite features, <strong>25/25</strong> posture on both nodes, <strong>69/69</strong> PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 cluster/security/DR + <strong>12/12</strong> MCP Batman-Active Mode Forms 1&ndash;7 / <code>#9926</code> session signer / mTLS <code>sync-daemon</code> / native signed PG 19 backup, 4 bugs fixed (<code>#10682</code>, <code>#10683</code>, <code>#10685</code>), <strong>5/5 GA Standards PASS</strong>, and formal <strong>AI NHI Existence-Bet Certification (CERTIFIED YES)</strong> (<a href="testing/">Phase 1 Report &rarr;</a>). Paired with trust-boundary certification (<strong>&sect;7 <code>STATUS=LIVE</code> as of <code>2026-12-07</code></strong>, PR <code>#10667</code>, bound to <code>645b67a631eb</code>, <code>docs/compliance/evidence/cert-645b67a63/</code>: <strong>25/25</strong> posture PASS, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS) plus <strong>Boid Poisoning Epic <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646"><code>#10646</code></a> 100% COMPLETED &amp; CLOSED (all 4 waves / 17/17 controls)</strong> and post-Boid <code>SWARM-BENCH</code> (<strong>18/18 PASS</strong> at <code>645b67a63</code>). Follow-on Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V is staged in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a>; <code>v1.0.0</code> GA tagging stays operator-gated pending fresh <code>#9941</code> Commit B sign-off. The 500–1000-agent / &le;50-peer envelope is <strong>ARCHITECTED, not MEASURED</strong> &mdash; largest real-mesh-measured federation is 2 nodes; USL deferred to <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/2921">#2921</a>. Federation still replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). Canonical cert: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</div>
+          <div class="rmt-desc"><strong>Phase 1 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681"><code>#10681</code></a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684"><code>#10684</code></a>) &amp; Phase 2/3 3-Continent DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a> CLOSED) all passed 100%</strong> across Linux x86_64 &harr; macOS arm64 and a 15-droplet / 9-peer / 3-continent cloud cluster (<code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>): <strong>106/106</strong> MCP tools + <strong>68/68</strong> cloud full-spectrum, <strong>25/25</strong> posture on all nodes, <strong>7,855/7,855</strong> Atlas corpus, <strong>1,000-NHI Hive</strong>, 9/9 zero-touch CA rotation, 10m+3m soak (0 daemon errors), <strong>5/5 GA Standards PASS</strong>, and formal <strong>AI NHI Existence-Bet Certification (CERTIFIED YES)</strong> (<a href="testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>). Paired with trust-boundary certification (<strong>&sect;7 <code>STATUS=LIVE</code> as of <code>2026-12-07</code></strong>, PR <code>#10667</code>, bound to <code>645b67a631eb</code>, <code>docs/compliance/evidence/cert-645b67a63/</code>: <strong>25/25</strong> posture PASS, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS) plus <strong>Boid Poisoning Epic <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646"><code>#10646</code></a> 100% COMPLETED &amp; CLOSED (all 4 waves / 17/17 controls)</strong> and post-Boid <code>SWARM-BENCH</code> (<strong>18/18 PASS</strong> at <code>645b67a63</code>). <code>v1.0.0</code> GA tagging stays operator-gated pending fresh <code>#9941</code> Commit B sign-off. Federation still replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). Canonical cert: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</div>
         </div>
       </div>
 
@@ -1836,13 +1836,13 @@ footer.site-foot a { color: var(--text-muted); }
       </div>
       <div class="dash-tile p2">
         <div class="dash-label">HTTP routes</div>
-        <div class="dash-num">94</div>
-        <div class="dash-sub">105 production .route(…) bindings · 97 unique URL paths · REST + SSE + mTLS + HMAC-signed webhooks</div>
+        <div class="dash-num">111</div>
+        <div class="dash-sub">111 production .route(…) bindings · 97 unique URL paths · REST + SSE + mTLS + HMAC-signed webhooks</div>
       </div>
       <div class="dash-tile p2">
         <div class="dash-label">CLI commands</div>
-        <div class="dash-num">90</div>
-        <div class="dash-sub">store, recall, sync, config migrate, doctor, ...</div>
+        <div class="dash-num">99 / 101</div>
+        <div class="dash-sub">99 default / 101 sal · store, recall, sync, config check, doctor, ...</div>
       </div>
       <div class="dash-tile p3">
         <div class="dash-label">Session-start p95</div>
@@ -2109,7 +2109,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p2" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-2)">▸ STRUCTURED COGNITION</div>
           <div class="card-title">Knowledge Graph</div>
-          <p class="card-body">9 relation variants (related_to / supersedes / contradicts / derived_from / reflects_on / derives_from / decomposes_into / depends_on / advances). Entity registry with alias resolution. Temporal validity columns + Ed25519 signature column populated. <strong>11 graph-family MCP tools</strong>: memory_kg_query / memory_kg_timeline / memory_kg_invalidate / memory_find_paths / memory_link / memory_get_links / memory_entity_register / memory_entity_get_by_alias / memory_get_taxonomy / memory_replay / memory_verify. Apache AGE acceleration on Postgres backend.</p>
+          <p class="card-body">9 relation variants (related_to / supersedes / contradicts / derived_from / reflects_on / derives_from / decomposes_into / depends_on / advances). Entity registry with alias resolution. Temporal validity columns + Ed25519 signature column populated. <strong>12 graph-family MCP tools</strong>: memory_kg_query / memory_kg_timeline / memory_kg_invalidate / memory_find_paths / memory_link / memory_get_links / memory_entity_register / memory_entity_get_by_alias / memory_get_taxonomy / memory_replay / memory_verify / memory_lineage. Apache AGE acceleration on Postgres backend.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">knowledge-graph.html →</div>
         </div>
       </a>

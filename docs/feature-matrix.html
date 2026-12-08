@@ -779,7 +779,7 @@ footer a{color:var(--text-muted)}
       <!-- Admin -->
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">gc</span><div class="desc">Manual GC sweep.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">archive</span> <span style="color:var(--text-dim)">[list | restore &lt;id&gt; | purge --older-than-days 90]</span><div class="desc">Manage archived memories.</div></div>
-      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">backup</span> <span style="color:var(--text-dim)">[--out path/]</span><div class="desc">SQLite VACUUM INTO + manifest.json.</div></div>
+      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">backup</span> <span style="color:var(--text-dim)">[--to path/] [--keep 48]</span><div class="desc">SQLite VACUUM INTO / PG native dump + signed manifest.json.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">restore</span> <span style="color:var(--text-dim)">--from path/file.db [--skip-verify]</span><div class="desc">Restore from backup with sha256 verify.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">export</span><div class="desc">JSON dump to stdout (memories + links).</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-a">import</span> <span style="color:var(--text-dim)">[--trust-source]</span><div class="desc">JSON import from stdin.</div></div>
@@ -789,8 +789,8 @@ footer a{color:var(--text-muted)}
       <!-- Daemon modes -->
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">mcp</span> <span style="color:var(--text-dim)">--tier semantic</span><div class="desc">Start MCP stdio server.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">serve</span> <span style="color:var(--text-dim)">--port 9077 [--tls-cert ... --quorum-writes 2]</span><div class="desc">Start HTTP daemon.</div></div>
-      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">sync</span> <span style="color:var(--text-dim)">--peers https://... [--dry-run]</span><div class="desc">One-shot sync against peers.</div></div>
-      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">sync-daemon</span> <span style="color:var(--text-dim)">--peers https://... --interval-secs 60</span><div class="desc">Continuous sync loop.</div></div>
+      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">sync</span> <span style="color:var(--text-dim)">&lt;remote.db&gt; [--direction merge] [--dry-run]</span><div class="desc">One-shot local SQLite file sync.</div></div>
+      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">sync-daemon</span> <span style="color:var(--text-dim)">--peers https://... --interval 60</span><div class="desc">Continuous HTTPS/mTLS federation sync loop.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-f">curator</span> <span style="color:var(--text-dim)">[--once | --daemon] [--dry-run]</span><div class="desc">Curator pass: tag/contradict/consolidate.</div></div>
 
       <!-- Governance -->
