@@ -1,0 +1,165 @@
+{
+  "passed": 15,
+  "failed": 1,
+  "total": 16,
+  "telemetry": {
+    "llm_model": "z-ai/glm-5.3-flash",
+    "waves": [
+      {
+        "wave": "wave1_cluster_15",
+        "nhis": 15,
+        "llm_calls": 15,
+        "duration_s": 13.74,
+        "ok_ops": 45,
+        "err_ops": 0,
+        "ops_per_sec": 3.28,
+        "store_p50_ms": 745.2,
+        "store_p95_ms": 1466.9,
+        "recall_p50_ms": 1130.8,
+        "recall_p95_ms": 1893.8,
+        "search_p50_ms": 263.7,
+        "search_p95_ms": 700.4,
+        "llm_p50_ms": 2225.0,
+        "llm_p95_ms": 3062.4
+      },
+      {
+        "wave": "wave2_swarm_50",
+        "nhis": 50,
+        "llm_calls": 20,
+        "duration_s": 9.48,
+        "ok_ops": 127,
+        "err_ops": 1,
+        "ops_per_sec": 13.4,
+        "store_p50_ms": 846.0,
+        "store_p95_ms": 2720.6,
+        "recall_p50_ms": 1788.3,
+        "recall_p95_ms": 2414.6,
+        "search_p50_ms": 271.9,
+        "search_p95_ms": 706.6,
+        "llm_p50_ms": 2403.7,
+        "llm_p95_ms": 3061.9
+      },
+      {
+        "wave": "wave3_swarm_150",
+        "nhis": 150,
+        "llm_calls": 25,
+        "duration_s": 13.82,
+        "ok_ops": 360,
+        "err_ops": 2,
+        "ops_per_sec": 26.05,
+        "store_p50_ms": 1006.7,
+        "store_p95_ms": 1875.4,
+        "recall_p50_ms": 1866.8,
+        "recall_p95_ms": 3291.1,
+        "search_p50_ms": 271.7,
+        "search_p95_ms": 700.8,
+        "llm_p50_ms": 2429.7,
+        "llm_p95_ms": 3068.1
+      }
+    ],
+    "openrouter_usage": {
+      "calls": 57,
+      "prompt_tokens": 15336,
+      "completion_tokens": 12351,
+      "cost_usd": 0.00596
+    }
+  },
+  "results": [
+    {
+      "group": "p2_3_setup",
+      "name": "pop_bind_3_identities_all_9_peers",
+      "pass": true,
+      "detail": "bound=9/9"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "wave1_cluster_15_execution",
+      "pass": true,
+      "detail": "{\"wave\": \"wave1_cluster_15\", \"nhis\": 15, \"llm_calls\": 15, \"duration_s\": 13.74, \"ok_ops\": 45, \"err_ops\": 0, \"ops_per_sec\": 3.28, \"store_p50_ms\": 745.2, \"store_p95_ms\": 1466.9, \"recall_p50_ms\": 1130.8, \"recall_p95_ms\": 1893.8, \"search_p50_ms\": 263.7, \"search_p95_ms\": 700.4, \"llm_p50_ms\": 2225.0, \"llm_p95_ms\": 3062.4}"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "wave2_swarm_50_execution",
+      "pass": true,
+      "detail": "{\"wave\": \"wave2_swarm_50\", \"nhis\": 50, \"llm_calls\": 20, \"duration_s\": 9.48, \"ok_ops\": 127, \"err_ops\": 1, \"ops_per_sec\": 13.4, \"store_p50_ms\": 846.0, \"store_p95_ms\": 2720.6, \"recall_p50_ms\": 1788.3, \"recall_p95_ms\": 2414.6, \"search_p50_ms\": 271.9, \"search_p95_ms\": 706.6, \"llm_p50_ms\": 2403.7, \"llm_p95_ms\": 3061.9}"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "wave3_swarm_150_execution",
+      "pass": true,
+      "detail": "{\"wave\": \"wave3_swarm_150\", \"nhis\": 150, \"llm_calls\": 25, \"duration_s\": 13.82, \"ok_ops\": 360, \"err_ops\": 2, \"ops_per_sec\": 26.05, \"store_p50_ms\": 1006.7, \"store_p95_ms\": 1875.4, \"recall_p50_ms\": 1866.8, \"recall_p95_ms\": 3291.1, \"search_p50_ms\": 271.7, \"search_p95_ms\": 700.8, \"llm_p50_ms\": 2429.7, \"llm_p95_ms\": 3068.1}"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "glm53_memory_converged_9_peers_and_cross_continent_corroborated",
+      "pass": true,
+      "detail": "seen=9/9 cor_st=200"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "a2a_choreography_probes",
+      "pass": true,
+      "detail": "{\"agent_card\": 200, \"notify\": 202, \"inbox\": 200, \"monitoring_status\": 200}"
+    },
+    {
+      "group": "p2_4_boid_redteam",
+      "name": "redteam_self_corroboration_blocked_409",
+      "pass": true,
+      "detail": "st=409"
+    },
+    {
+      "group": "p2_4_boid_redteam",
+      "name": "cascade_swarm_rewind_zero_recall_leak_and_decontaminate",
+      "pass": true,
+      "detail": "rw=200 qi=200 post_recall_leaked=False decon=200"
+    },
+    {
+      "group": "p2_4_boid_redteam",
+      "name": "fleet_record_stop_3continents_503_readonly_live_and_resume",
+      "pass": true,
+      "detail": "engage=200 blk={'nyc1': (503, True), 'ams3': (503, True), 'sgp1': (503, True)} reads={'nyc1': 200, 'ams3': 200, 'sgp1': 200} lift=200 after_sgp1=201"
+    },
+    {
+      "group": "p2_5_chaos",
+      "name": "hard_sigkill_ams3_02_systemd_recovery_and_continuity",
+      "pass": true,
+      "detail": "peer=do-v100-peer-ams3-02 write=201 recovered_and_converged=True"
+    },
+    {
+      "group": "p2_5_chaos",
+      "name": "continent_partition_sgp1_heal_and_convergence",
+      "pass": true,
+      "detail": "write_during_part=201 id=3efd9b56-7790-46ec-a788-f87c79bb4a6b healed_on_sgp1=True"
+    },
+    {
+      "group": "p2_5_dr_std4",
+      "name": "native_operator_signed_cloud_pg19_backup",
+      "pass": false,
+      "detail": ""
+    },
+    {
+      "group": "p2_5_dr_std4",
+      "name": "cloud_pg19_age_pgvector_dump_restore_hash_parity",
+      "pass": true,
+      "detail": "DR_PARITY;src=8425|cf26463faac53b48b701d29d1a4be0f1|8414;dst=8425|cf26463faac53b48b701d29d1a4be0f1|8414;graph=1"
+    },
+    {
+      "group": "p2_5_audit_std3",
+      "name": "audit_chain_pg19_and_sidecar_nyc1",
+      "pass": true,
+      "detail": "sidecar_ok=True pg=(events=49 intact=True sig_fail=0)"
+    },
+    {
+      "group": "p2_5_audit_std3",
+      "name": "audit_chain_pg19_and_sidecar_ams3",
+      "pass": true,
+      "detail": "sidecar_ok=True pg=(events=11 intact=True sig_fail=0)"
+    },
+    {
+      "group": "p2_5_audit_std3",
+      "name": "audit_chain_pg19_and_sidecar_sgp1",
+      "pass": true,
+      "detail": "sidecar_ok=True pg=(events=17 intact=True sig_fail=0)"
+    }
+  ]
+}
