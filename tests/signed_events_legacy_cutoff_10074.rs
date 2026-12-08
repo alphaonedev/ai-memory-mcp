@@ -1904,3 +1904,265 @@ fn std1_mint_verify_repair_alter_no_stored_memory_10074() {
     );
     assert_eq!(memories(&db), MEMORIES, "no memory lost");
 }
+
+// ===========================================================================
+// #10681 — Phase 1 live dogfood: `memory_link.invalidated` and unsigned
+// `memory_capture_turn` rows must pass `verify_chain` / `verify_audit_trail`
+// on BOTH SQLite and PostgreSQL without weakening fail-closed invariants.
+// ===========================================================================
+
+#[test]
+fn memory_link_invalidated_with_prior_sig_passes_verify_chain_10681() {
+    let (_d, _p, conn) = open_db();
+    let vk = sink();
+    let now = chrono::Utc::now().to_rfc3339();
+    for id in ["m-10681-a", "m-10681-b"] {
+        ai_memory::db::insert(
+            &conn,
+            &ai_memory::models::Memory {
+                id: id.to_string(),
+                namespace: "ns-10681".to_string(),
+                title: format!("title-{id}"),
+                content: format!("content-{id}"),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                ..ai_memory::models::Memory::default()
+            },
+        )
+        .expect("insert memory");
+    }
+
+    // Create a signed link using an Ed25519 keypair, then invalidate it.
+    let link_kp = ai_memory::identity::keypair::generate("ai:signer-10681").expect("keypair");
+    let attest = ai_memory::db::create_link_signed(
+        &conn,
+        "m-10681-a",
+        "m-10681-b",
+        "related_to",
+        Some(&link_kp),
+    )
+    .expect("create signed link");
+    assert_eq!(attest, "self_signed");
+
+    let invalidated = ai_memory::db::invalidate_link(
+        &conn,
+        "m-10681-a",
+        "m-10681-b",
+        "related_to",
+        None,
+        Some("ai:actor-10681"),
+    )
+    .expect("invalidate_link");
+    assert!(invalidated.is_some(), "link must be invalidated");
+
+    let chain = verify_chain(&conn, None, Some(&vk)).expect("verify_chain");
+    assert_eq!(chain.chain_break, None, "chain must remain intact");
+    assert!(
+        chain.signature_failures.is_empty(),
+        "#10681: memory_link.invalidated with prior 64-byte sig must not fail verify_chain: {chain:?}"
+    );
+    assert_eq!(chain.agent_signature_defects, Vec::new());
+
+    // Fail-closed: malformed non-empty signature length on memory_link.invalidated
+    // MUST still fail with AgentSignatureMalformed.
+    let mut bad_inv = SignedEvent {
+        id: "bad-inv-10681".to_string(),
+        agent_id: "ai:actor-10681".to_string(),
+        event_type: ai_memory::signed_events::event_types::MEMORY_LINK_INVALIDATED.to_string(),
+        payload_hash: vec![0x11; 32],
+        signature: Some(vec![0xAA; 17]),
+        attest_level: "unsigned".to_string(),
+        timestamp: now.clone(),
+        sequence: 1,
+        ..SignedEvent::default()
+    };
+    assert_eq!(
+        classify_row_signature(&bad_inv, Some(&vk), None, &LegacyCutoff::none()),
+        RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed),
+        "malformed length on memory_link.invalidated must fail closed"
+    );
+
+    // Fail-closed: any OTHER unsigned event type carrying unexpected 64-byte
+    // signature bytes MUST still fail DaemonSignature.
+    bad_inv.event_type = "memory.created".to_string();
+    bad_inv.signature = Some(vec![0xBB; 64]);
+    assert_eq!(
+        classify_row_signature(&bad_inv, Some(&vk), None, &LegacyCutoff::none()),
+        RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature),
+        "unexpected signature bytes on non-invalidated unsigned row must fail closed"
+    );
+}
+
+#[test]
+fn memory_capture_turn_unsigned_host_passes_verify_chain_10681() {
+    let (_d, _p, conn) = open_db();
+    let vk = sink();
+    let resp = ai_memory::mcp::handle_capture_turn(
+        &conn,
+        &serde_json::json!({
+            "host_session_id": "sess-10681",
+            "host_turn_index": 0,
+            "role": "user",
+            "content": "dogfood capture turn #10681 without host signature"
+        }),
+        Some("ai:dogfood-10681"),
+    )
+    .expect("handle_capture_turn");
+    assert_eq!(resp["attest_level"].as_str(), Some("self_signed"));
+
+    let chain = verify_chain(&conn, None, Some(&vk)).expect("verify_chain");
+    assert_eq!(chain.chain_break, None, "chain must remain intact");
+    assert!(
+        chain.signature_failures.is_empty(),
+        "#10681: unsigned L4 memory_capture_turn must not fail verify_chain: {chain:?}"
+    );
+    assert_eq!(chain.agent_signature_defects, Vec::new());
+
+    // Fail-closed invariants still hold:
+    let none = LegacyCutoff::none();
+    let now = chrono::Utc::now().to_rfc3339();
+    // 1. signed_by_peer memory_capture_turn with missing sig -> AgentSignatureMissing
+    let missing_peer_sig = SignedEvent {
+        id: "cap-peer-missing".to_string(),
+        agent_id: "ai:dogfood-10681".to_string(),
+        event_type: ai_memory::signed_events::event_types::MEMORY_CAPTURE_TURN.to_string(),
+        payload_hash: vec![0x22; 32],
+        signature: None,
+        attest_level: "signed_by_peer".to_string(),
+        timestamp: now.clone(),
+        sequence: 1,
+        ..SignedEvent::default()
+    };
+    assert_eq!(
+        classify_row_signature(&missing_peer_sig, Some(&vk), None, &none),
+        RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMissing)
+    );
+    // 2. self_signed memory_capture_turn with malformed sig -> AgentSignatureMalformed
+    let malformed_self_sig = SignedEvent {
+        signature: Some(vec![0xCC; 12]),
+        attest_level: "self_signed".to_string(),
+        ..missing_peer_sig.clone()
+    };
+    assert_eq!(
+        classify_row_signature(&malformed_self_sig, Some(&vk), None, &none),
+        RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed)
+    );
+    // 3. Any other event_type with self_signed and missing sig -> AgentSignatureMissing
+    let other_missing_self_sig = SignedEvent {
+        event_type: "memory.created".to_string(),
+        attest_level: "self_signed".to_string(),
+        ..missing_peer_sig
+    };
+    assert_eq!(
+        classify_row_signature(&other_missing_self_sig, Some(&vk), None, &none),
+        RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMissing)
+    );
+}
+
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn pg_link_invalidate_and_capture_turn_pass_verify_audit_trail_10681() {
+    use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{CallerContext, MemoryStore};
+    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+        eprintln!("skip pg_10681: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let vk = sink();
+    let store = PostgresStore::connect(&url).await.expect("connect pg");
+
+    let tag = uuid::Uuid::new_v4().to_string();
+    let mut ctx = CallerContext::for_agent(format!("ai:pg-10681-{tag}"));
+    ctx.bypass_visibility = true;
+    let now = chrono::Utc::now().to_rfc3339();
+    let id_a = format!("m-pg-10681-a-{tag}");
+    let id_b = format!("m-pg-10681-b-{tag}");
+    for id in [&id_a, &id_b] {
+        store
+            .store(
+                &ctx,
+                &ai_memory::models::Memory {
+                    id: id.clone(),
+                    namespace: format!("ns-pg-10681-{tag}"),
+                    title: format!("title-{id}"),
+                    content: format!("content-{id}"),
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                    ..ai_memory::models::Memory::default()
+                },
+            )
+            .await
+            .expect("pg store");
+    }
+
+    // 1. Signed link + invalidation -> appends memory_link.invalidated with prior 64-byte sig.
+    let link_kp = ai_memory::identity::keypair::generate("ai:pg-signer-10681").expect("keypair");
+    let link = ai_memory::models::MemoryLink {
+        source_id: id_a.clone(),
+        target_id: id_b.clone(),
+        relation: ai_memory::models::MemoryLinkRelation::RelatedTo,
+        created_at: now.clone(),
+        signature: None,
+        observed_by: None,
+        valid_from: None,
+        valid_until: None,
+        attest_level: None,
+        source_cid: None,
+        target_cid: None,
+    };
+    let attest = store
+        .link_signed(&ctx, &link, Some(&link_kp))
+        .await
+        .expect("pg link_signed");
+    assert_eq!(attest, "self_signed");
+
+    let inv = store
+        .invalidate_link(&id_a, &id_b, "related_to", None, Some("ai:pg-actor-10681"))
+        .await
+        .expect("pg invalidate_link");
+    assert!(!inv.valid_until.is_empty(), "pg link must be invalidated");
+
+    // 2. Unsigned L4 capture_turn -> appends memory_capture_turn with self_signed + None sig.
+    let cap_id = format!("m-pg-cap-10681-{tag}");
+    let cap_write = ai_memory::models::CaptureTurnWrite {
+        memory: ai_memory::models::Memory {
+            id: cap_id,
+            namespace: format!("ns-pg-10681-{tag}"),
+            title: format!("L4 pg capture {tag}"),
+            content: "pg dogfood capture turn #10681".to_string(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            ..ai_memory::models::Memory::default()
+        },
+        sha256: vec![0x33; 32],
+        host_kind: "claude-code".to_string(),
+        host_session_id: format!("sess-pg-10681-{tag}"),
+        host_turn_index: 0,
+        recovered_at_ms: chrono::Utc::now().timestamp_millis(),
+        signed_event: SignedEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id: ctx.effective_principal().to_string(),
+            event_type: ai_memory::signed_events::event_types::MEMORY_CAPTURE_TURN.to_string(),
+            payload_hash: vec![0x33; 32],
+            signature: None,
+            attest_level: "self_signed".to_string(),
+            timestamp: now,
+            ..SignedEvent::default()
+        },
+    };
+    let cap_res = store
+        .capture_turn_idempotent(&ctx, &cap_write)
+        .await
+        .expect("pg capture_turn_idempotent");
+    assert!(!cap_res.dedup_hit);
+
+    let report = store
+        .verify_audit_trail(None, Some(&vk))
+        .await
+        .expect("pg verify_audit_trail");
+    assert!(report.chain_intact, "pg chain must remain intact");
+    assert!(
+        report.signature_failures.is_empty(),
+        "#10681: pg memory_link.invalidated + memory_capture_turn must not fail verify_audit_trail: {report:?}"
+    );
+}

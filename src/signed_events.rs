@@ -1437,13 +1437,46 @@ pub fn classify_row_signature(
         // domain's bytes, so the daemon verifier would ALWAYS false-fail it.
         // The walk checks its chain linkage (in the caller) and that a
         // signature of the right length is present; it never verifies it.
-        SignerIdentity::Agent(_) => match event.signature.as_deref() {
+        //
+        // #10681 (#1414 / #1415 / #3548) — L4 `memory_capture_turn` without a
+        // host signature intentionally records `attest_level = "self_signed"`
+        // ("host-volunteered, no cryptographic host signature") with
+        // `signature = None`, whereas a host-signed capture records
+        // `attest_level = "signed_by_peer"` with a verified 64-byte Ed25519
+        // signature. Classify that exact by-design shape as `UnsignedByDesign`
+        // while keeping `AgentSignatureMissing` fail-closed for every other
+        // event type and for `signed_by_peer` / `peer_attested`.
+        SignerIdentity::Agent(agent_attest) => match event.signature.as_deref() {
+            None if agent_attest == AgentAttestation::SelfSigned
+                && event.event_type == event_types::MEMORY_CAPTURE_TURN =>
+            {
+                RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign)
+            }
             None => RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMissing),
             Some(sig) if sig.len() == ed25519_dalek::SIGNATURE_LENGTH => {
                 RowSignatureVerdict::Skipped(SkipReason::AgentSignedDomainObject)
             }
             Some(_) => RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed),
         },
+        SignerIdentity::Unsigned if event.event_type == event_types::MEMORY_LINK_INVALIDATED => {
+            // #3203 / #10681 — `memory_link.invalidated` preserves the
+            // superseded link's 64-byte prior Ed25519 signature in `signature`
+            // (for forensic join back to `memory_link.created`) under
+            // `attest_level = "unsigned"`. It is NOT a daemon signature over
+            // the invalidation's `payload_hash`. Fail closed on any malformed
+            // non-empty length; skip cleanly as `AgentSignedDomainObject` when
+            // a 64-byte prior signature is present, or `UnsignedByDesign` when
+            // absent/empty.
+            match event.signature.as_deref() {
+                Some(sig) if sig.len() == ed25519_dalek::SIGNATURE_LENGTH => {
+                    RowSignatureVerdict::Skipped(SkipReason::AgentSignedDomainObject)
+                }
+                Some(sig) if !sig.is_empty() => {
+                    RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed)
+                }
+                _ => RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign),
+            }
+        }
         SignerIdentity::Daemon
             if recorder_verifier.is_some()
                 && event.event_type
