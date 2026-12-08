@@ -69,22 +69,29 @@ pub(crate) const REASON_SYNC_SEQ_COUNTER: &str =
 /// Exclusion reason: a generated column.
 pub(crate) const REASON_GENERATED: &str = "generated; recomputed";
 
+/// Default store schema when `search_path` resolves to `public` (or is unset).
+const DEFAULT_STORE_SCHEMA: &str = "public";
 /// The migration ledger, never dumped (restore requires equal versions).
-const LEDGER_SCHEMA: &str = "public";
 const LEDGER_TABLE: &str = "schema_version";
 /// Node-local `sync_seq` counter/epoch singleton (#9082), pre-populated by v107
 /// migration and never dumped; restore advances `head` and re-mints `epoch`.
 const SYNC_SEQ_COUNTER_TABLE: &str = "sync_seq_counter";
 /// Table whose `sync_seq` watermark drives `sync_seq_counter.head` after restore.
-const MEMORIES_TABLE: (&str, &str) = ("public", "memories");
+const MEMORIES_TABLE_NAME: &str = "memories";
 /// The AGE extension's own catalog schema.
 const AGE_CATALOG_SCHEMA: &str = "ag_catalog";
 /// The table whose rows AGE projects.
-const LINKS_TABLE: (&str, &str) = ("public", "memory_links");
+const LINKS_TABLE_NAME: &str = "memory_links";
 /// The table whose unexpired leases a restore clamps.
-const LEASES_TABLE: (&str, &str) = ("public", "leases");
+const LEASES_TABLE_NAME: &str = "leases";
 
 /// Every relation of the catalog, as the dump and the restore see it.
+///
+/// #10692: when `current_schema()` is a non-`public` isolated peer schema
+/// (`?options=-c search_path=ic_peer_1,public`), scope strictly to that schema
+/// so sibling peer schemas are never leaked into a single peer's backup.
+/// When `current_schema()` is `public` (default single-tenant DB), preserve the
+/// full-database scan unchanged (#10021).
 const SQL_RELATIONS: &str = "SELECT n.nspname::text, c.relname::text, c.relkind::text, \
        c.relispartition, \
        EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
@@ -93,6 +100,7 @@ const SQL_RELATIONS: &str = "SELECT n.nspname::text, c.relname::text, c.relkind:
      WHERE c.relkind IN ('r','p','S','v','m','f') \
        AND n.nspname NOT IN ('pg_catalog','information_schema') \
        AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+       AND ($1::text = 'public' OR n.nspname = $1) \
      ORDER BY 1, 2";
 
 /// Every column of every ordinary table, in `attnum` order.
@@ -103,6 +111,7 @@ const SQL_COLUMNS: &str = "SELECT n.nspname::text, c.relname::text, a.attname::t
      WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped \
        AND n.nspname NOT IN ('pg_catalog','information_schema') \
        AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+       AND ($1::text = 'public' OR n.nspname = $1) \
      ORDER BY n.nspname, c.relname, a.attnum";
 
 /// Every foreign key (child, parent).
@@ -121,8 +130,8 @@ const SQL_AGE_GRAPH_SCHEMAS: &str = "SELECT n.nspname::text FROM ag_catalog.ag_g
 /// Whether the AGE catalog exists on this database.
 const SQL_AGE_PRESENT: &str = "SELECT to_regclass('ag_catalog.ag_graph') IS NOT NULL";
 
-/// The store's schema version.
-const SQL_SCHEMA_VERSION: &str = "SELECT MAX(version)::int8 FROM public.schema_version";
+/// Active store schema resolved from the connection's `search_path` (#10692).
+const SQL_ACTIVE_SCHEMA: &str = "SELECT current_schema()::text";
 
 /// The name of the AGE graph a restore re-projects into.
 const AGE_GRAPH_NAME: &str = "memory_graph";
@@ -165,14 +174,17 @@ type LinkRow = (
     Option<chrono::DateTime<chrono::Utc>>,
 );
 
-const SQL_LINKS_FIRST_PAGE: &str = "SELECT source_id, target_id, relation, valid_from, \
-       valid_until FROM public.memory_links \
-     ORDER BY source_id, target_id, relation LIMIT $1";
-
-const SQL_LINKS_NEXT_PAGE: &str = "SELECT source_id, target_id, relation, valid_from, \
-       valid_until FROM public.memory_links \
-     WHERE (source_id, target_id, relation) > ($1, $2, $3) \
-     ORDER BY source_id, target_id, relation LIMIT $4";
+/// Resolve the store's active schema from the connection's `search_path`
+/// (#10692), falling back to `public` only if `current_schema()` is empty.
+async fn active_store_schema(tx: &mut Transaction<'_, Postgres>) -> StoreResult<String> {
+    let schema: Option<String> = sqlx::query_scalar(SQL_ACTIVE_SCHEMA)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| to_store_err("native backup: resolve active schema", e))?;
+    Ok(schema
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_STORE_SCHEMA.to_string()))
+}
 
 /// `"schema"."name"` with every `"` doubled, safe for any catalog name.
 fn quote_qualified(schema: &str, name: &str) -> String {
@@ -234,7 +246,10 @@ struct Catalog {
 
 /// Walk the catalog: classify every relation, refuse a relation kind or a
 /// column type with no handler, order the tables by their foreign keys.
-async fn read_catalog(tx: &mut Transaction<'_, Postgres>) -> StoreResult<Catalog> {
+async fn read_catalog(
+    tx: &mut Transaction<'_, Postgres>,
+    store_schema: &str,
+) -> StoreResult<Catalog> {
     let age_present: bool = sqlx::query_scalar(SQL_AGE_PRESENT)
         .fetch_one(&mut **tx)
         .await
@@ -250,6 +265,7 @@ async fn read_catalog(tx: &mut Transaction<'_, Postgres>) -> StoreResult<Catalog
         BTreeSet::new()
     };
     let rels: Vec<(String, String, String, bool, bool)> = sqlx::query_as(SQL_RELATIONS)
+        .bind(store_schema)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| to_store_err("native backup: list relations", e))?;
@@ -263,9 +279,9 @@ async fn read_catalog(tx: &mut Transaction<'_, Postgres>) -> StoreResult<Catalog
             Some(REASON_EXTENSION)
         } else if age_schemas.contains(&schema) {
             Some(REASON_AGE)
-        } else if schema == LEDGER_SCHEMA && name == LEDGER_TABLE {
+        } else if schema == store_schema && name == LEDGER_TABLE {
             Some(REASON_LEDGER)
-        } else if schema == LEDGER_SCHEMA && name == SYNC_SEQ_COUNTER_TABLE {
+        } else if schema == store_schema && name == SYNC_SEQ_COUNTER_TABLE {
             Some(REASON_SYNC_SEQ_COUNTER)
         } else if kind == "v" || kind == "m" {
             Some(REASON_VIEW)
@@ -292,6 +308,7 @@ async fn read_catalog(tx: &mut Transaction<'_, Postgres>) -> StoreResult<Catalog
 
     let dumped: BTreeSet<(String, String)> = table_names.iter().cloned().collect();
     let cols: Vec<(String, String, String, String, String)> = sqlx::query_as(SQL_COLUMNS)
+        .bind(store_schema)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| to_store_err("native backup: list columns", e))?;
@@ -409,12 +426,19 @@ fn fk_order(
     Ok(out)
 }
 
-async fn schema_version(tx: &mut Transaction<'_, Postgres>) -> StoreResult<i64> {
-    let v: Option<i64> = sqlx::query_scalar(SQL_SCHEMA_VERSION)
+async fn schema_version(
+    tx: &mut Transaction<'_, Postgres>,
+    store_schema: &str,
+) -> StoreResult<i64> {
+    let sql = format!(
+        "SELECT MAX(version)::int8 FROM {}",
+        quote_qualified(store_schema, LEDGER_TABLE)
+    );
+    let v: Option<i64> = sqlx::query_scalar(&sql)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| to_store_err("native backup: read schema version", e))?;
-    v.ok_or_else(|| catalog_err("public.schema_version holds no rows".to_string()))
+    v.ok_or_else(|| catalog_err(format!("{store_schema}.{LEDGER_TABLE} holds no rows")))
 }
 
 fn column_list(columns: &[ColumnSpec]) -> String {
@@ -446,8 +470,9 @@ pub(super) async fn native_backup_pg(
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("native backup: snapshot", e))?;
-    let version = schema_version(&mut tx).await?;
-    let catalog = read_catalog(&mut tx).await?;
+    let store_schema = active_store_schema(&mut tx).await?;
+    let version = schema_version(&mut tx, &store_schema).await?;
+    let catalog = read_catalog(&mut tx, &store_schema).await?;
 
     let mut whole = Sha256::new();
     let mut offset = 0_u64;
@@ -727,19 +752,34 @@ async fn check_no_active_triggers_or_rules(
 /// [`LINK_PAGE_ROWS`] (#10046), the stamps rendered by the live writers'
 /// SSOT (#10049). Fails closed: a link that cannot be projected refuses the
 /// restore rather than leaving the graph behind the relational rows.
-async fn reproject_links(tx: &mut Transaction<'_, Postgres>) -> StoreResult<u64> {
+async fn reproject_links(
+    tx: &mut Transaction<'_, Postgres>,
+    store_schema: &str,
+) -> StoreResult<u64> {
+    let links_target = quote_qualified(store_schema, LINKS_TABLE_NAME);
+    let first_page_sql = format!(
+        "SELECT source_id, target_id, relation, valid_from, valid_until \
+         FROM {links_target} \
+         ORDER BY source_id, target_id, relation LIMIT $1"
+    );
+    let next_page_sql = format!(
+        "SELECT source_id, target_id, relation, valid_from, valid_until \
+         FROM {links_target} \
+         WHERE (source_id, target_id, relation) > ($1, $2, $3) \
+         ORDER BY source_id, target_id, relation LIMIT $4"
+    );
     let mut projected = 0_u64;
     let mut after: Option<(String, String, String)> = None;
     loop {
         let page: Vec<LinkRow> = match &after {
             None => {
-                sqlx::query_as(SQL_LINKS_FIRST_PAGE)
+                sqlx::query_as(&first_page_sql)
                     .bind(LINK_PAGE_ROWS)
                     .fetch_all(&mut **tx)
                     .await
             }
             Some((s, t, r)) => {
-                sqlx::query_as(SQL_LINKS_NEXT_PAGE)
+                sqlx::query_as(&next_page_sql)
                     .bind(s)
                     .bind(t)
                     .bind(r)
@@ -774,7 +814,8 @@ pub(super) async fn native_restore_pg(
         .await
         .map_err(|e| to_store_err("native restore: begin", e))?;
 
-    let target_version = schema_version(&mut tx).await?;
+    let store_schema = active_store_schema(&mut tx).await?;
+    let target_version = schema_version(&mut tx, &store_schema).await?;
     if target_version != body.schema_version {
         return Err(NativeBackupError::SchemaMismatch {
             artifact: body.schema_version,
@@ -782,7 +823,7 @@ pub(super) async fn native_restore_pg(
         }
         .into());
     }
-    check_catalog(&body, &read_catalog(&mut tx).await?)?;
+    check_catalog(&body, &read_catalog(&mut tx, &store_schema).await?)?;
 
     if !body.tables.is_empty() {
         let list: Vec<String> = body
@@ -799,7 +840,7 @@ pub(super) async fn native_restore_pg(
         .map_err(|e| to_store_err("native restore: lock tables", e))?;
     }
     // Re-read under the locks: no DDL can have slipped in between.
-    check_catalog(&body, &read_catalog(&mut tx).await?)?;
+    check_catalog(&body, &read_catalog(&mut tx, &store_schema).await?)?;
 
     for seg in &body.tables {
         let any: bool = sqlx::query_scalar(&format!(
@@ -874,12 +915,17 @@ pub(super) async fn native_restore_pg(
     }
 
     let has = |t: (&str, &str)| body.tables.iter().any(|s| s.schema == t.0 && s.name == t.1);
-    let leases_clamped = if has(LEASES_TABLE) {
-        sqlx::query(
-            "UPDATE public.leases \
+    let leases_table = (store_schema.as_str(), LEASES_TABLE_NAME);
+    let memories_table = (store_schema.as_str(), MEMORIES_TABLE_NAME);
+    let links_table = (store_schema.as_str(), LINKS_TABLE_NAME);
+
+    let leases_clamped = if has(leases_table) {
+        let leases_target = quote_qualified(&store_schema, LEASES_TABLE_NAME);
+        sqlx::query(&format!(
+            "UPDATE {leases_target} \
              SET expires_at = extract(epoch FROM clock_timestamp())::bigint \
-             WHERE expires_at > extract(epoch FROM clock_timestamp())::bigint",
-        )
+             WHERE expires_at > extract(epoch FROM clock_timestamp())::bigint"
+        ))
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("native restore: clamp leases", e))?
@@ -893,27 +939,29 @@ pub(super) async fn native_restore_pg(
         .await
         .map_err(|e| to_store_err("native restore: triggers on", e))?;
 
-    if has(MEMORIES_TABLE) {
-        let has_counter: bool =
-            sqlx::query_scalar("SELECT to_regclass('public.sync_seq_counter') IS NOT NULL")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("native restore: probe sync_seq_counter", e))?;
+    if has(memories_table) {
+        let counter_target = quote_qualified(&store_schema, SYNC_SEQ_COUNTER_TABLE);
+        let has_counter: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(&counter_target)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: probe sync_seq_counter", e))?;
         if has_counter {
-            sqlx::query(
-                "UPDATE public.sync_seq_counter \
-                 SET head = GREATEST(head, COALESCE((SELECT MAX(sync_seq) FROM public.memories), 0)), \
+            let memories_target = quote_qualified(&store_schema, MEMORIES_TABLE_NAME);
+            sqlx::query(&format!(
+                "UPDATE {counter_target} \
+                 SET head = GREATEST(head, COALESCE((SELECT MAX(sync_seq) FROM {memories_target}), 0)), \
                      epoch = replace(gen_random_uuid()::text, '-', '') \
-                 WHERE id = 1",
-            )
+                 WHERE id = 1"
+            ))
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("native restore: reset sync_seq_counter", e))?;
         }
     }
 
-    let age_edges_projected = if age_present && has(LINKS_TABLE) {
-        reproject_links(&mut tx).await?
+    let age_edges_projected = if age_present && has(links_table) {
+        reproject_links(&mut tx, &store_schema).await?
     } else {
         0
     };

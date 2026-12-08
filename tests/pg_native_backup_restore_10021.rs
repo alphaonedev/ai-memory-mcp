@@ -1768,3 +1768,176 @@ async fn restored_age_edges_equal_the_source_10049() {
         "#10049 restored AGE edges must equal the source's"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// #10692: non-`public` search_path schema isolation (multi-tenant PG federation)
+// ---------------------------------------------------------------------------------------
+
+fn with_search_path(url: &str, schema: &str) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}options=-c%20search_path%3D{schema}%2Cpublic")
+}
+
+async fn fresh_in_schema(prefix: &str, schema: &str, sibling_schema: Option<&str>) -> Db {
+    let scratch = pg_barrier::ScratchDb::create(&admin_url(), prefix)
+        .await
+        .expect("scratch db");
+    {
+        let p0 = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&scratch.url())
+            .await
+            .expect("p0");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS age")
+            .execute(&p0)
+            .await
+            .expect("age");
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&p0)
+            .await
+            .expect("create peer schema");
+        if let Some(sib) = sibling_schema {
+            sqlx::query(&format!("CREATE SCHEMA {sib}"))
+                .execute(&p0)
+                .await
+                .expect("create sibling schema");
+            sqlx::query(&format!(
+                "CREATE TABLE {sib}.sibling_only (id INT PRIMARY KEY, secret TEXT NOT NULL)"
+            ))
+            .execute(&p0)
+            .await
+            .expect("create sibling table");
+            sqlx::query(&format!(
+                "INSERT INTO {sib}.sibling_only (id, secret) VALUES (1, 'must-not-leak-10692')"
+            ))
+            .execute(&p0)
+            .await
+            .expect("seed sibling row");
+        }
+        p0.close().await;
+    }
+    let scoped_url = with_search_path(&scratch.url(), schema);
+    let store = PostgresStore::connect(&scoped_url)
+        .await
+        .expect("connect + migrate in isolated schema");
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET TIME ZONE 'UTC'")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&scoped_url)
+        .await
+        .expect("raw scoped pool");
+    Db {
+        pool,
+        store,
+        scratch,
+    }
+}
+
+/// #10692: native PG backup + restore MUST honor the connection's active `search_path`
+/// (`current_schema()`) when a peer runs in a non-`public` isolated schema
+/// (`?options=-c search_path=ic_peer_1,public`) with no `public.schema_version`, AND must
+/// not dump or leak tables from sibling peer schemas in the same database.
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_search_path_schema_isolated_round_trip_10692() {
+    let src = fresh_in_schema("pgnb10692src", "ic_peer_1", Some("ic_peer_2")).await;
+
+    // Confirm public.schema_version does NOT exist (the exact #10692 failure precondition).
+    let public_ledger: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.schema_version') IS NOT NULL")
+            .fetch_one(&src.pool)
+            .await
+            .expect("probe public.schema_version");
+    assert!(
+        !public_ledger,
+        "#10692 precondition: public.schema_version must not exist"
+    );
+
+    // Seed one memory row directly in ic_peer_1.memories (triggers off so sync_seq = 7 sticks)
+    // and advance sync_seq_counter to match.
+    {
+        let mut tx = src.pool.begin().await.expect("seed tx");
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .expect("replica mode for seed");
+        sqlx::query(
+            "INSERT INTO ic_peer_1.memories \
+             (id, tier, namespace, title, content, tags, priority, confidence, source, \
+              access_count, created_at, updated_at, metadata, sync_seq) \
+             VALUES ('m-10692', 'mid', 'phase2/isolation', 'Schema-Isolated Backup 10692', \
+                     'Preserved across ic_peer_1 native backup and restore', '[]'::jsonb, \
+                     5, 0.9, 'api', 0, '2026-12-08T18:00:00Z', '2026-12-08T18:00:00Z', \
+                     '{\"scope\":\"collective\",\"agent_id\":\"ai:pgnb\"}'::jsonb, 7)",
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("seed ic_peer_1.memories");
+        sqlx::query("UPDATE ic_peer_1.sync_seq_counter SET head = 7 WHERE id = 1")
+            .execute(&mut *tx)
+            .await
+            .expect("advance ic_peer_1.sync_seq_counter");
+        tx.commit().await.expect("commit seed");
+    }
+
+    // 1. Native backup succeeds on ic_peer_1 and excludes sibling ic_peer_2 completely.
+    let art = dump(&src, "sp10692").await;
+    assert_eq!(
+        art.body.tables.len(),
+        50,
+        "#10692 backup must dump all 50 tables of ic_peer_1"
+    );
+    assert!(
+        art.body.tables.iter().all(|t| t.schema == "ic_peer_1"),
+        "#10692 backup must scope strictly to ic_peer_1 (no sibling schema leakage)"
+    );
+    let dumped_bytes = std::fs::read(&art.data).expect("read dump data");
+    assert!(
+        !dumped_bytes
+            .windows(b"must-not-leak-10692".len())
+            .any(|w| w == b"must-not-leak-10692"),
+        "#10692 sibling schema row bytes must never appear in ic_peer_1 backup"
+    );
+    assert!(
+        art.body
+            .exclusions
+            .iter()
+            .any(|e| e.relation == "ic_peer_1.schema_version"),
+        "#10692 ic_peer_1.schema_version must be recorded as excluded ledger"
+    );
+    assert!(
+        art.body
+            .exclusions
+            .iter()
+            .any(|e| e.relation == "ic_peer_1.sync_seq_counter"),
+        "#10692 ic_peer_1.sync_seq_counter must be recorded as excluded singleton"
+    );
+
+    // 2. Restore into a fresh database whose active schema is also ic_peer_1.
+    let tgt = fresh_in_schema("pgnb10692tgt", "ic_peer_1", None).await;
+    let report = restore(&tgt, &art.manifest, &art.data)
+        .await
+        .expect("#10692 restore into isolated ic_peer_1 schema must succeed");
+    assert_eq!(report.tables, 50, "#10692 restored table count");
+    let restored_title: String =
+        sqlx::query_scalar("SELECT title FROM ic_peer_1.memories WHERE id = 'm-10692'")
+            .fetch_one(&tgt.pool)
+            .await
+            .expect("query restored ic_peer_1.memories");
+    assert_eq!(restored_title, "Schema-Isolated Backup 10692");
+    let restored_head: i64 =
+        sqlx::query_scalar("SELECT head FROM ic_peer_1.sync_seq_counter WHERE id = 1")
+            .fetch_one(&tgt.pool)
+            .await
+            .expect("query restored ic_peer_1.sync_seq_counter");
+    assert_eq!(
+        restored_head, 7,
+        "#10692 sync_seq_counter.head must advance to MAX(sync_seq) in ic_peer_1"
+    );
+}
