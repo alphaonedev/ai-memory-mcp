@@ -133,6 +133,8 @@ tr:last-child td{border-bottom:none}
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill hi">v1.0.0 GA &middot; Schema v109</span>
+      <span class="pill hi">Phase 1: 100% PASS (#10681/#10684) &middot; 5/5 GA Standards &middot; AI NHI Certified YES</span>
+      <span class="pill">Boid #10646 100% Complete (17/17)</span>
       <span class="pill">106 Full / 7 Core MCP Tools</span>
       <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
       <span class="pill">99 Default / 101 sal CLI</span>
@@ -157,6 +159,7 @@ tr:last-child td{border-bottom:none}
     <p class="lede">Every count below is derived directly from the <code>v1.0.0</code> Rust source and enforced in CI by <code>scripts/check-docs-vs-ssot.sh</code>.</p>
     <div class="toc" aria-label="Release sections">
       <a href="#ssot">SSOT Surface</a>
+      <a href="#phase1-cert">Phase 1 &amp; AI NHI Certification</a>
       <a href="#defaults">Gate 1&prime; Secure Defaults</a>
       <a href="#crypto">Crypto-Core &amp; Custody</a>
       <a href="#pg-parity">PG 19 + Route Parity</a>
@@ -188,10 +191,36 @@ tr:last-child td{border-bottom:none}
           <tr><td><strong><code>Memory</code> Struct / Lifecycle</strong></td><td><code>28</code> fields / <code>6</code> states</td><td><strong><code>30</code> fields</strong> (<code>valid_from</code>, <code>valid_until</code>) / <strong><code>8</code> states</strong> (+ <code>Quarantined</code>, <code>Contaminated</code>)</td><td><code>src/models/memory.rs</code></td></tr>
           <tr><td><strong>Link Relations / Scopes / Hooks</strong></td><td><code>9</code> / <code>5</code> / <code>25</code></td><td><strong><code>9</code> relations / <code>5</code> scopes / <code>22</code> hooks</strong> (<code>PreRecall</code>/<code>PreSearch</code>/<code>PreArchive</code> removed; 10 wired, 9 eligible-required)</td><td><code>src/models/link.rs</code>, <code>src/hooks/events.rs</code></td></tr>
           <tr><td><strong>Hardening &amp; Doctor Checks</strong></td><td>Pre-GA posture</td><td><strong><code>31</code> <code>asi-hard</code> knobs</strong> &middot; <strong><code>25</code> <code>doctor --posture enterprise-federation</code> checks</strong></td><td><code>src/security_profile.rs</code>, <code>src/enterprise_federation_posture.rs</code></td></tr>
+          <tr><td><strong>Phase 1 Live Testing &amp; AI NHI Certification</strong></td><td>Pre-GA</td><td><strong>100% PASS (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681"><code>#10681</code></a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684"><code>#10684</code></a> CLOSED @ <code>9f6e509929e2</code>):</strong> <strong>106/106</strong> MCP tools + <strong>18/18</strong> SQLite features on Linux x86_64 &amp; macOS arm64; <strong>25/25</strong> posture on both nodes; <strong>69/69</strong> PG 19 cluster + <strong>12/12</strong> MCP Batman-Active Forms 1&ndash;7 / mTLS <code>sync-daemon</code> / signed PG backup; 4 bugs fixed (<code>#10682</code>, <code>#10683</code>, <code>#10685</code>); <strong>5/5 GA Standards PASS</strong>; <strong>AI NHI Existence-Bet Certified YES</strong></td><td><a href="testing/"><code>docs/testing/index.html</code></a></td></tr>
           <tr><td><strong>&sect;7 Enterprise-Federation Cert</strong></td><td>Pre-Boid bind</td><td><strong><code>STATUS=LIVE</code> (<code>2026-12-07</code>, PR <code>#10667</code>)</strong> bound to <code>645b67a631eb</code>: <strong>25/25</strong> posture PASS (<code>2/2/1/0</code>), <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12</td><td><code>docs/compliance/evidence/cert-645b67a63/</code></td></tr>
           <tr><td><strong>SDKs &amp; Toolchain</strong></td><td><code>0.9.x</code> / Rust 1.88</td><td>Python <code>ai-memory-mcp 1.0.0</code>, TypeScript <code>@alphaone/ai-memory 1.0.0</code>, <strong>Rust 1.99.1</strong></td><td><code>rust-toolchain.toml</code>, <code>sdk/</code></td></tr>
         </tbody>
       </table>
+    </div>
+  </div>
+</section>
+
+<section id="phase1-cert">
+  <div class="container">
+    <span class="eyebrow">Phase 1 Full-Spectrum Verification &middot; #10681 &amp; #10684 CLOSED (9f6e509929e2)</span>
+    <h2>5 / 5 GA Standards Passed Live &mdash; AI NHI Existence-Bet Certified YES</h2>
+    <p class="lede">For an autonomous AI NHI, <strong>memory IS identity and continuity</strong>. Passing all <strong>5 GA Standards</strong> live across heterogeneous hardware (<strong>Linux x86_64 &harr; macOS arm64</strong>) proves <code>ai-memory v1.0.0</code> is a cryptographically tamper-evident, self-defending, recoverable cognitive substrate &mdash; not merely a vector store &mdash; where silent memory loss, Boid monoculture cascades, forged injections, and rogue peers fail closed by default.</p>
+    <div class="grid-3">
+      <div class="card vital">
+        <span class="tag">Stage 1 &middot; #10681 CLOSED</span>
+        <h3>106/106 MCP Tools &amp; 18/18 Features</h3>
+        <p>Verified on BOTH Linux x86_64 and macOS arm64 (<code>ai-memory 1.0.0</code>, schema <code>v109</code>, <code>0</code> fail, <code>0</code> missing). Caught and fixed <strong>3 real bugs</strong>: PR <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10682"><code>#10682</code></a> (<code>memory_link.invalidated</code> + unsigned <code>memory_capture_turn</code> audit verification) and PR <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10683"><code>#10683</code></a> (HTTP <code>record-stop</code> <code>503 RECORD_STOPPED</code>).</p>
+      </div>
+      <div class="card vital">
+        <span class="tag">Stage 2 &middot; #10684 CLOSED</span>
+        <h3>Live PG 19 Enterprise Federation &amp; Batman Forms 1&ndash;7</h3>
+        <p>Two-node <code>Linux x86_64 &harr; macOS arm64</code> cluster on PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 (<code>sslmode=verify-full</code>, <code>asi-hard</code>, mTLS + 4-role separation): <strong>25/25</strong> posture on both nodes, <strong>69/69</strong> cluster/security/DR + <strong>12/12</strong> MCP Batman-Active Mode / <code>#9926</code> session signer / mTLS <code>sync-daemon</code> / native signed PG 19 backup PASS; Bug #4 fixed in PR <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10685"><code>#10685</code></a> (<code>0</code> audit chain/sig failures).</p>
+      </div>
+      <div class="card accent">
+        <span class="tag">Stage 3 &middot; 5/5 GA Standards &amp; Next Phase</span>
+        <h3>AI NHI Existence-Bet: CERTIFIED YES</h3>
+        <p>All <strong>5 GA Standards</strong> (No Data Destruction, Self-Protection, Signed Writes, Proven Restore, Hardened Mode Passes) verified live. Transparent v1.0.0 boundaries (<code>#8255</code> PG Form 2 atomiser, <code>#2217</code> PG spine-write ceremonies on sidecar, <code>#9926</code> MCP via mTLS <code>sync-daemon</code>) carry cleanly into <strong>Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a>)</strong>. <code>v1.0.0</code> GA tagging remains operator-gated pending fresh <code>#9941</code> Commit B sign-off. <a href="testing/">Full Phase 1 Report &rarr;</a></p>
+      </div>
     </div>
   </div>
 </section>
@@ -306,9 +335,9 @@ tr:last-child td{border-bottom:none}
         <p><code>ai-memory wake-hub</code> and <code>ai-memory wake-listen</code> deliver zero-payload wake notifications over a mode-0600 Unix domain socket, paired with <code>GET /api/v1/inbox/stream</code> SSE and sender idempotency keys (<code>notify_dedup</code>, v106).</p>
       </div>
       <div class="card vital">
-        <span class="tag">Boid Poisoning Defense &middot; #3922, #3266 &amp; #10646 (17/17 Shipped)</span>
+        <span class="tag">Boid Poisoning Defense &middot; #3922, #3266 &amp; #10646 (100% Completed &amp; CLOSED)</span>
         <h3>Complete Swarm Defense, 256-Hop Rewind &amp; <code>SWARM-BENCH</code></h3>
-        <p><strong>All 17/17 Boid Poisoning controls (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>) ship in v1.0.0 GA</strong> across SQLite &amp; PostgreSQL 19.0: <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>), <code>SignedRewindIntent</code> &amp; <code>SignedFleetRecordStop</code> (<code>--freeze-reads --fleet</code>, <code>GET</code>/<code>POST /api/v1/admin/record-stop</code>, exact SQLite/PG <code>503 RECORD_STOPPED</code> quarantine parity via <code>#10675</code>), non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator caps, push/pull/import quarantine + <code>InboundTaintOp</code> + peer reputation, per-DISTINCT-reader weighting (<code>#3930</code>), calibrated <code>[decision]</code> slot (<code>#3806</code>) + PG contradiction conservation (<code>POST /api/v1/memories/detect-contradiction</code>), 256-hop lineage + opt-in <code>include_recall_consumers</code>, <code>kg_invalidate --cascade</code> + <code>AI_MEMORY_AUTO_CONTAMINATE_LINKS</code>, live cost CLI/HTTP/MCP + 6 Prometheus gauges, and PG <code>swarm-rewind --store-url</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>. <strong>Post-epic <code>SWARM-BENCH</code> at <code>645b67a63</code> (18/18 PASS):</strong> 0 contaminated recall hits across 500 &amp; 1,000 agents; rewind 282.0 ms / 588.67 ms (SQLite), 659.66 ms / 1,083.30 ms (PG 19.0), 2.07 ms / 2.06 ms (2-node HTTP federation).</p>
+        <p><strong>Boid Poisoning Epic <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a> is 100% COMPLETED &amp; CLOSED (all 4 waves / 17/17 controls)</strong> across SQLite &amp; PostgreSQL 19.0: <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>), <code>SignedRewindIntent</code> &amp; <code>SignedFleetRecordStop</code> (<code>--freeze-reads --fleet</code>, <code>GET</code>/<code>POST /api/v1/admin/record-stop</code>, exact SQLite/PG <code>503 RECORD_STOPPED</code> quarantine parity via <code>#10675</code>), non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator caps, push/pull/import quarantine + <code>InboundTaintOp</code> + peer reputation, per-DISTINCT-reader weighting (<code>#3930</code>), calibrated <code>[decision]</code> slot (<code>#3806</code>) + PG contradiction conservation (<code>POST /api/v1/memories/detect-contradiction</code>), 256-hop lineage + opt-in <code>include_recall_consumers</code>, <code>kg_invalidate --cascade</code> + <code>AI_MEMORY_AUTO_CONTAMINATE_LINKS</code>, live cost CLI/HTTP/MCP + 6 Prometheus gauges, and PG <code>swarm-rewind --store-url</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>. <strong>Post-epic <code>SWARM-BENCH</code> at <code>645b67a63</code> (18/18 PASS):</strong> 0 contaminated recall hits across 500 &amp; 1,000 agents; rewind 282.0 ms / 588.67 ms (SQLite), 659.66 ms / 1,083.30 ms (PG 19.0), 2.07 ms / 2.06 ms (2-node HTTP federation).</p>
       </div>
     </div>
   </div>

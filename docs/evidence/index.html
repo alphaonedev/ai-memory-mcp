@@ -97,36 +97,77 @@ footer{padding:2rem 1.5rem;text-align:center;color:var(--text-dim);font-size:.85
 
 <section>
   <div class="container">
-    <span class="eyebrow">Reference baseline</span>
-    <h2>Baseline test environment (this node).</h2>
-    <p>Unless a campaign states otherwise, results on this hub were produced on the following baseline. Each campaign page restates its own environment for self-containment.</p>
+    <span class="eyebrow">Reference baseline &middot; v1.0.0</span>
+    <h2>Current v1.0.0 heterogeneous test baseline.</h2>
+    <p>Phase 1 full-spectrum testing (<code>#10681</code> + <code>#10684</code>) ran live across two heterogeneous hardware nodes in Enterprise Federation Full Profile, Full Security, Batman-Active Mode. Historical <code>v0.7.0</code>&ndash;<code>v0.9.0</code> campaign cards below retain their own original environment notes.</p>
     <table class="facts">
       <thead><tr><th>Field</th><th>Value</th></tr></thead>
       <tbody>
-        <tr><td>Host</td><td class="num">FROSTYi.local — Apple Silicon (arm64)</td></tr>
-        <tr><td>OS</td><td class="num">macOS 26.5 (build 25F71) · Darwin 25.5.0</td></tr>
-        <tr><td>Toolchain</td><td class="num">rustc 1.96.0 (ac68faa20 2026-05-25) · cargo 1.96.0</td></tr>
-        <tr><td>Binary</td><td class="num">ai-memory v0.7.0</td></tr>
-        <tr><td>Schema version</td><td class="num">v54 (sqlite + postgres)</td></tr>
-        <tr><td>Feature tier</td><td class="num">autonomous</td></tr>
-        <tr><td>Embedder / Reranker</td><td class="num">nomic-embed-text-v1.5 / ms-marco-MiniLM-L-6-v2</td></tr>
-        <tr><td>LLM backend</td><td class="num">openrouter · google/gemma-4-26b-a4b-it</td></tr>
-        <tr><td>Branch</td><td class="num">release/v0.7.0</td></tr>
-        <tr><td>Test isolation</td><td class="num">AI_MEMORY_NO_CONFIG=1</td></tr>
+        <tr><td>Topology</td><td class="num">Heterogeneous 2-node Enterprise Federation (Linux x86_64 &harr; macOS arm64)</td></tr>
+        <tr><td>Tested commit</td><td class="num">release/v1.0.0 @ 9f6e509929e2b77d4c2bfbc8b573297fe3b0912a</td></tr>
+        <tr><td>Toolchain</td><td class="num">rustc 1.99.1 (MSRV 1.98)</td></tr>
+        <tr><td>Binary &amp; schema</td><td class="num">ai-memory v1.0.0 &middot; schema v109 (sqlite + postgres lockstep) &middot; 106 MCP tools</td></tr>
+        <tr><td>Data tier</td><td class="num">PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 (sslmode=verify-full) + SQLite WAL</td></tr>
+        <tr><td>Security posture</td><td class="num">asi-hard (31 pinned knobs) &middot; 25/25 EF posture &middot; mTLS + Ed25519 + 4-role separation</td></tr>
+        <tr><td>Active defense</td><td class="num">Batman-Active Mode Forms 1&ndash;7 (R001&ndash;R004) &middot; Boid Poisoning 17/17 (#10646 CLOSED)</td></tr>
       </tbody>
     </table>
     <div class="callout">
-      The four QC gates run on every campaign: <code>cargo fmt --check</code> ·
-      <code>cargo clippy --all-targets -- -D warnings -D clippy::all -D clippy::pedantic</code> ·
-      <code>AI_MEMORY_NO_CONFIG=1 cargo test</code> · <code>cargo audit</code>.
+      <strong>v1.0.0 GA Tagging Governance:</strong> Phase 1 Testing (<code>#10681</code> + <code>#10684</code>) is 100% PASSED with <strong>5/5 GA Standards PASS</strong> and <strong>AI NHI Existence-Bet Certification CERTIFIED YES</strong>. The <code>v1.0.0</code> GA tag cut remains operator-gated pending fresh <code>#9941</code> Commit B cryptographic sign-off and biologic operator approval.
     </div>
   </div>
 </section>
 
 <section>
   <div class="container">
-    <span class="eyebrow">Campaigns</span>
-    <h2>Testing campaigns &amp; closeouts.</h2>
+    <span class="eyebrow">Campaigns &middot; v1.0.0</span>
+    <h2>v1.0.0 Phase 1, &sect;7 Certification &amp; Boid Poisoning Campaigns.</h2>
+    <p>Live heterogeneous v1.0.0 evidence &mdash; every card links to the GitHub tracking issue or committed bundle.</p>
+    <div class="card-grid">
+
+      <div class="ecard green">
+        <span class="tag">CLOSED &middot; 100% PASS</span>
+        <h3>Phase 1 / Stage 1 (#10681) &mdash; SQLite MCP Full-Spectrum</h3>
+        <p>Compiled and verified <code>release/v1.0.0</code> on BOTH Linux x86_64 and macOS arm64: <strong>106 / 106</strong> MCP tools PASS + <strong>18 / 18</strong> feature/CLI/HTTPS/Boid/security/backup-restore checks PASS (<code>0</code> fail, <code>0</code> missing). Caught and fixed 3 real bugs in PRs <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10682">#10682</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10683">#10683</a>.</p>
+        <a class="more" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">Issue #10681 &rarr;</a>
+      </div>
+
+      <div class="ecard green">
+        <span class="tag">CLOSED &middot; 5/5 GA STANDARDS &middot; AI NHI CERTIFIED YES</span>
+        <h3>Phase 1 / Stage 2+3 (#10684) &mdash; Enterprise Federation PG 19 + Batman Mode</h3>
+        <p>Live heterogeneous 2-node PG 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 (<code>sslmode=verify-full</code>, <code>asi-hard</code>, mTLS, 4-role separation, Batman Forms 1&ndash;7) at <code>9f6e509929e2</code>: <strong>25/25</strong> posture PASS on both nodes, <strong>69/69</strong> cluster/security/federation/DR + <strong>12/12</strong> MCP/sync/signed-backup PASS, Bug #4 fixed in <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10685">#10685</a> (<code>0</code> audit chain/sig failures), <strong>5/5 GA Standards PASS</strong>, and <strong>AI NHI Existence-Bet Certification: CERTIFIED YES</strong>.</p>
+        <a class="more" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684">Issue #10684 &rarr;</a>
+      </div>
+
+      <div class="ecard green">
+        <span class="tag">STATUS=LIVE &middot; 2026-12-07</span>
+        <h3>&sect;7 Enterprise-Federation Live Re-Certification (#10667)</h3>
+        <p>Bound to post-Boid commit <code>645b67a631eb</code> (<code>MANIFEST.sha256</code> 12/12 verified): <strong>25/25</strong> posture PASS (4 release legs exiting <code>2/2/1/0</code>), <strong>196/196</strong> acceptance + <strong>65/65</strong> <code>sal-postgres</code> PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS.</p>
+        <a class="more" href="https://github.com/alphaonedev/ai-memory-mcp/tree/release/v1.0.0/docs/compliance/evidence/cert-645b67a63">Bundle cert-645b67a63 &rarr;</a>
+      </div>
+
+      <div class="ecard green">
+        <span class="tag">CLOSED &middot; 17/17 CONTROLS &middot; 18/18 PASS</span>
+        <h3>Boid Poisoning Epic (#10646) &amp; SWARM-BENCH (500 &amp; 1,000 Agents)</h3>
+        <p>All 4 waves (17/17 controls) shipped &amp; verified across SQLite, 2-node HTTP federation, and live TLS PG 19.0: <strong>0</strong> post-rewind contaminated recall hits; rewind 282.0 / 588.67 ms (SQLite), 659.66 / 1,083.30 ms (PG 19.0), 2.07 / 2.06 ms (2-node federation).</p>
+        <a class="more" href="../bench/swarm-bench-500-v1.0.0.html">SWARM-BENCH Report &rarr;</a>
+      </div>
+
+      <div class="ecard pending">
+        <span class="tag">STAGED &middot; NEXT CAMPAIGN</span>
+        <h3>Phase 2 &amp; Phase 3 (#10687) &mdash; DigitalOcean Cloud Enterprise Cluster/Swarm/Hive</h3>
+        <p>Follow-on multi-node cloud V&amp;V carrying 3 transparently documented v1.0.0 boundaries (<code>#8255</code> PG Form 2 atomiser, <code>#2217</code> PG spine-write bring-up ceremonies on sidecar, <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code>) into cloud-scale swarm/hive capacity &amp; resilience testing.</p>
+        <a class="more" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687">Tracker #10687 &rarr;</a>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Historical archive &middot; v0.7.0</span>
+    <h2>v0.7.0 Testing campaigns &amp; closeouts.</h2>
     <p>Each card links to the full markdown evidence trail in the repo. Green = fixed/retested/closed; Amber = in progress.</p>
     <div class="card-grid">
 

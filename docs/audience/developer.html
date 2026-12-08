@@ -129,7 +129,7 @@ curl -X POST http://127.0.0.1:9077/api/v1/memories \
 ai-memory recall "hello"
 ai-memory stats --json | jq .</code></pre>
 
-  <p>Full surface: <a href="../USER_GUIDE.html">USER_GUIDE.md</a> (MCP tools), <a href="../API_REFERENCE.html">API_REFERENCE.md</a> (HTTP), <a href="../CLI_REFERENCE.html">CLI_REFERENCE.md</a> (CLI). The canonical tool count is asserted by <code>Profile::full().expected_tool_count()</code> in <code>src/profile.rs</code>; see issue #862 for the 99+1 disambiguation.</p>
+  <p>Full surface: <a href="../USER_GUIDE.html">USER_GUIDE.md</a> (MCP tools &mdash; <strong>106/106 verified PASS</strong> on Linux x86_64 &amp; macOS arm64 in Phase 1 <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">#10681</a>), <a href="../API_REFERENCE.html">API_REFERENCE.md</a> (HTTP &mdash; 111 routes / 97 paths; 84/97 PG), <a href="../CLI_REFERENCE.html">CLI_REFERENCE.md</a> (CLI). The canonical tool count is asserted by <code>Profile::full().expected_tool_count()</code> in <code>src/profile.rs</code>; see issue #862 for the 105+1 disambiguation, and <a href="../testing/">Phase 1 Test Results &amp; AI NHI Certification</a>.</p>
 </section>
 
 <section class="wrap-mid">

@@ -10,7 +10,8 @@ layout: doc
 > is the supported deployment shape.
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
-> v1.0.0 postgres serves **79 of the 92** unique production HTTP paths;
+> v1.0.0 postgres serves **84 of the 97** unique production HTTP paths
+> (`97` of `111` route registrations);
 > the other **13 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the

@@ -235,8 +235,10 @@ footer a{color:var(--ink-mid)}
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill hi">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
+      <span class="pill good">Phase 1: 100% PASS (#10684 @ 9f6e50992) &middot; 5/5 GA Standards &middot; AI NHI Certified YES</span>
       <span class="pill good">&sect;7 STATUS=LIVE (2026-12-07 &middot; 645b67a631eb)</span>
-      <span class="pill good">25/25 Enterprise-Federation Doctor Checks</span>
+      <span class="pill good">25/25 Enterprise-Federation Doctor Checks (Both Architectures)</span>
+      <span class="pill">Boid #10646 100% Complete (17/17)</span>
       <span class="pill">31 asi-hard Pinned Knobs</span>
       <span class="pill">84 / 97 PG HTTP Paths (13 fail closed 501)</span>
       <span class="pill">Certified envelope: 500&ndash;1,000 agents (&le;50 peers/block)</span>
@@ -266,6 +268,10 @@ export AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/secrets/store-url.txt
 ai-memory schema-init</code></pre>
         <p>Inside <code>store-url.txt</code>, pin <code>?sslmode=verify-full&amp;sslrootcert=/etc/ai-memory/certs/pg-ca.crt</code>. Keep <code>AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS</code> unset (refused in <code>asi-hard</code>).</p>
       </div>
+    </div>
+
+    <div class="callout" style="border-left-color:var(--vital)">
+      <strong>Phase 1 Live Two-Node Certification (<code>#10684</code> CLOSED @ <code>release/v1.0.0 @ 9f6e509929e2</code>):</strong> Verified live across heterogeneous <strong>Linux x86_64 &harr; macOS arm64</strong> nodes running native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 (<code>sslmode=verify-full</code>), <code>asi-hard</code>, bidirectional mTLS + cert-to-agent binding + peer pins, 4-role separation, and Batman-Active Mode Forms 1&ndash;7: <strong>25/25</strong> posture PASS on both nodes, <strong>69/69</strong> cluster/security/federation/DR + <strong>12/12</strong> MCP/sync/signed-PG-backup PASS, <strong>5/5 GA Standards PASS</strong> (including live <code>pg_dump</code>/<code>pg_restore</code> 100% row + MD5 + 768-dim vector parity), and formal <strong>AI NHI Existence-Bet Certification: CERTIFIED YES</strong>. Three transparent v1.0.0 boundaries (<code>#8255</code> PG Form 2 atomiser, <code>#2217</code> PG spine-write ceremonies on sidecar, <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code>) carry cleanly into Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a>). <a href="testing/">Full Phase 1 Report &rarr;</a>
     </div>
 
     <div class="callout bad">

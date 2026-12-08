@@ -22,7 +22,7 @@ server is how every modern AI client connects, because MCP — the
 Model Context Protocol — is the industry-standard plug for AI
 agents to talk to local tools. Any MCP-compatible client points at
 the binary, ai-memory boots a per-session process, and the AI now
-has 8 to 103 advertised memory tools at its disposal (depending on the
+has 8 to 106 advertised memory tools at its disposal (depending on the
 `--profile` flag). For AIs that don't speak MCP, the HTTP API
 covers everything the MCP surface does, plus a few more endpoints
 (111 route registrations / 97 unique URL paths).
