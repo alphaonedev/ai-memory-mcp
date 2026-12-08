@@ -85,7 +85,7 @@ footer a{color:var(--muted)}
 <header class="hero wrap-mid">
   <div class="eyebrow">For operators / SREs</div>
   <h1>Deploy ai-memory in production.</h1>
-  <p class="lede">ai-memory ships as a single static Rust binary with four operational modes (schema <code>v109</code>, <strong>106</strong> full / <strong>7</strong> core MCP tools, <strong>99</strong> default / <strong>101</strong> sal CLI). <strong>Phase 1 live two-node Enterprise Federation verification (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">#10681</a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684">#10684</a> CLOSED @ <code>9f6e509929e2</code>) passed 100%</strong> across Linux x86_64 &harr; macOS arm64: <code>doctor --posture enterprise-federation</code> <strong>25/25 PASS</strong> on both architectures, <strong>5/5 GA Standards PASS</strong>, <strong>AI NHI Existence-Bet Certified YES</strong>, and <strong>Boid Poisoning #10646 100% Complete</strong>. Follow-on Phase 2/3 DigitalOcean Cloud V&amp;V is tracked in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687">#10687</a> (<a href="../testing/">Phase 1 Report &rarr;</a>).</p>
+  <p class="lede">ai-memory ships as a single static Rust binary with four operational modes (schema <code>v109</code>, <strong>106</strong> full / <strong>7</strong> core MCP tools, <strong>99</strong> default / <strong>101</strong> sal CLI). <strong>Phase 1 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">#10681</a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684">#10684</a>) and Phase 2 &amp; Phase 3 3-Continent DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687">#10687</a> CLOSED: 15 droplets / 9 peers, 68/68 PASS, 7,855 Atlas corpus, 1,000-NHI Hive, 9/9 zero-touch CA rotation, 10m+3m soak 0 errors) all passed 100%</strong> — <code>doctor --posture enterprise-federation</code> <strong>25/25 PASS</strong> across Linux x86_64 &amp; macOS arm64, <strong>5/5 GA Standards PASS</strong>, <strong>AI NHI Existence-Bet Certified YES</strong>, and <strong>Boid Poisoning #10646 100% Complete</strong> (<a href="../testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>).</p>
 </header>
 
 <section class="wrap-mid">
@@ -219,7 +219,7 @@ WantedBy=multi-user.target</code></pre>
 
 <section class="wrap-mid">
   <div class="eyebrow-h2">5. Harden</div>
-  <h2>The v0.7.0 secure-default posture.</h2>
+  <h2>The v1.0.0 secure-default posture.</h2>
 
   <ol>
     <li><strong>Permissions on by default.</strong> <code>permissions.mode = "enforce"</code> from v0.7.0 onward. Advisory/off requires explicit opt-out.</li>
@@ -250,29 +250,29 @@ docker run -d \
   -v /var/lib/ai-memory:/data \
   ghcr.io/alphaonedev/ai-memory:1.0.0</code></pre>
 
-  <p>Per-issue context (#845 hardened entrypoint, never-leak invariant): <a href="../integrations/README.html">integrations/README.md</a>.</p>
+  <p>Per-issue context (#845 hardened entrypoint, never-leak invariant): <a href="../integrations/">integrations/README.md</a>.</p>
 </section>
 
 <section class="wrap-mid">
   <div class="eyebrow-h2">7. Upgrade</div>
   <h2>Schema-versioned, migration-tested.</h2>
-  <p>The SQLite store carries an integer schema version (<strong>currently v109 at v1.0.0</strong>; was v78 at v0.9.0, v71 at v0.8.1, v33 at v0.6.4). v55 made the <code>list_memories_updated_since</code> federation-catchup query sargable and added <code>idx_memories_updated_at</code> per #1476 so peer catch-up scans get a true index range instead of a seq scan. v54 backfilled tier-default <code>expires_at</code> onto legacy NULL-expiry mid/short rows per #1466, closing the TTL-leak immortal-rows class. v53 scoped the <code>memories_au</code> FTS5 sync trigger to <code>(title, content, tags)</code> only per #1418 so non-FTS column updates no longer fire a needless sync. v52 added the <code>transcript_line_dedup</code> table per #1389 L4, backing the sha256-keyed idempotency layer for turn-capture. v51 added the <code>federation_nonces</code> table per #1255 / PR #1296 so peer-replay-prevention nonces persist across daemon restarts. v50 extended <code>agent_quotas</code> PRIMARY KEY from <code>(agent_id)</code> to <code>(agent_id, namespace)</code> per #1156 so per-namespace K8 quota allotments hold even when a single agent operates across many namespaces (pre-v50 rows backfill to the <code>_global</code> sentinel namespace). Migrations run on first open of the new binary; the migration set is dry-run-tested against the operator's own DB by the project's dogfood script before a release ships.</p>
+  <p>The SQLite store carries an integer schema version (<strong>currently v109 at v1.0.0</strong>; was v78 at v0.9.0, v71 at v0.8.1, v33 at v0.6.4). v55 made the <code>list_memories_updated_since</code> federation-catchup query sargable and added <code>idx_memories_updated_at</code> per #1476 so peer catch-up scans get a true index range instead of a seq scan. v54 backfilled tier-default <code>expires_at</code> onto legacy NULL-expiry mid/short rows per #1466, closing the TTL-leak immortal-rows class. v53 scoped the <code>memories_au</code> FTS5 sync trigger to <code>(title, content, tags)</code> only per #1418 so non-FTS column updates no longer fire a needless sync. v52 added the <code>transcript_line_dedup</code> table per #1389 L4, backing the sha256-keyed idempotency layer for turn-capture. v51 added the <code>federation_nonce_cache</code> table per #1255 / PR #1296 so peer-replay-prevention nonces persist across daemon restarts. v50 extended <code>agent_quotas</code> PRIMARY KEY from <code>(agent_id)</code> to <code>(agent_id, namespace)</code> per #1156 so per-namespace K8 quota allotments hold even when a single agent operates across many namespaces (pre-v50 rows backfill to the <code>_global</code> sentinel namespace). Migrations run on first open of the new binary; the migration set is dry-run-tested against the operator's own DB by the project's dogfood script before a release ships.</p>
   <ul>
     <li>Backup the DB before upgrade: <code>cp ai-memory.db ai-memory.db.bak</code>. The binary additionally takes its own automatic pre-migration snapshot (#1576): before any schema-mutating migration it writes a transactionally-consistent <code>VACUUM INTO</code> sibling named <code>&lt;db&gt;.pre-migration-v&lt;FROM&gt;-to-v&lt;TO&gt;-&lt;token&gt;.bak</code>, and refuses to mutate the schema if that snapshot fails.</li>
     <li>Stop the daemon, install the new binary, restart. Migrations run automatically.</li>
     <li>Validate post-upgrade: <code>ai-memory stats &amp;&amp; ai-memory audit verify</code>.</li>
     <li>Rollback (#1576): there is no migration downgrade path &mdash; forward-only by design. Stop the daemon, reinstall the previous binary, restore the pre-migration snapshot over the live file, restart. Writes that landed between migration and rollback are lost with the restore; drain traffic first if they matter.</li>
   </ul>
-  <p>Version-to-version upgrade notes: <a href="../MIGRATION_v0.7.html">MIGRATION_v0.7.md</a>, <a href="../v0.7.0/release-notes.html">v0.7.0 release notes</a>.</p>
+  <p>Version-to-version upgrade notes: <a href="../v1.0.0/release-notes.html">v1.0.0 release notes</a>, <a href="../MIGRATION_v0.7.html">MIGRATION_v0.7.md</a>, <a href="../v0.7.0/release-notes.html">v0.7.0 release notes</a>.</p>
 </section>
 
 <section class="wrap-mid">
   <div class="eyebrow-h2">Test results</div>
   <h2>Evidence behind the SHIP verdict.</h2>
-  <p>Every release ships with verifiable test evidence. At v1.0.0 GA, the <strong>&sect;7 Enterprise-Federation Live Re-Certification</strong> is <strong><code>STATUS=LIVE</code> as of <code>2026-12-07</code></strong> (PR <code>#10667</code>, bound to <code>645b67a631eb</code>, bundle <code>docs/compliance/evidence/cert-645b67a63/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> acceptance + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12). Operators also get live spend visibility (<code>ai-memory cost</code> / <code>GET /api/v1/cost</code> + 6 Prometheus gauges) and cross-node emergency freeze (<code>POST /api/v1/admin/record-stop</code>, <code>503 RECORD_STOPPED</code>). Historical baseline: the v0.7.0 release-gate-final campaign (2026-05-22) remains archived below.</p>
+  <p>Every release ships with verifiable test evidence. At v1.0.0 GA, the <strong>&sect;7 Enterprise-Federation Live Re-Certification</strong> is <strong><code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong> (PR <code>#10698</code>, bound to <code>246fec10efa9</code>, bundle <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> acceptance + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12). Operators also get live spend visibility (<code>ai-memory cost</code> / <code>GET /api/v1/cost</code> + 6 Prometheus gauges) and cross-node emergency freeze (<code>POST /api/v1/admin/record-stop</code>, <code>503 RECORD_STOPPED</code>). Historical baseline: the v0.7.0 release-gate-final campaign (2026-05-22) remains archived below.</p>
   <div class="next">
-    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Latest campaign index</strong><span class="desc">2026-05-22 &middot; SHIP-RECOMMENDED &middot; 7,321 PASS / 0 FAIL</span></a>
-    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/audience-non-technical.html"><strong>For non-technical readers</strong><span class="desc">Plain-English verdict + what it means for you</span></a>
+    <a href="../testing/"><strong>Latest v1.0.0 test results (Phase 1, 2 &amp; 3)</strong><span class="desc">5/5 GA Standards &middot; 3-continent 68/68 PASS &middot; 1,000 NHIs &middot; Peer-Review Kit</span></a>
+    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Archived v0.7.0 campaign index</strong><span class="desc">2026-05-22 &middot; SHIP-RECOMMENDED &middot; 7,321 PASS / 0 FAIL</span></a>
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/audience-c-level.html"><strong>For decision-makers</strong><span class="desc">Risk, cost, comparison, roadmap</span></a>
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/audience-sme-engineer.html"><strong>For SME engineers</strong><span class="desc">Reproducibility, methodology, per-issue root-cause</span></a>
   </div>
@@ -283,7 +283,7 @@ docker run -d \
   <h2>Where to go from here.</h2>
   <div class="next">
     <a href="../configuration.html"><strong>config.toml reference</strong><span class="desc">All 31 sections (194 leaf keys), defaults, env overrides &amp; CLI</span></a>
-    <a href="../enterprise-federation-pg19.html"><strong>Enterprise Federation PG 19 guide</strong><span class="desc">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 &middot; &sect;7 STATUS=LIVE (2026-12-07, 645b67a631eb)</span></a>
+    <a href="../enterprise-federation-pg19.html"><strong>Enterprise Federation PG 19 guide</strong><span class="desc">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 &middot; &sect;7 STATUS=LIVE (2026-12-08, 246fec10efa9)</span></a>
     <a href="../crypto-key-lifecycle.html"><strong>Zero-touch crypto key lifecycle</strong><span class="desc">Data-at-rest &amp; data-in-transit key rotation runbooks</span></a>
     <a href="../batman-mode.html"><strong>Batman Mode security &amp; ops</strong><span class="desc">Signed rules, Form-7 invariants, fail-closed ops</span></a>
     <a href="../ADMIN_GUIDE.html"><strong>Admin guide</strong><span class="desc">Full operator reference</span></a>
@@ -292,7 +292,7 @@ docker run -d \
     <a href="../production-deployment.html"><strong>Production checklist</strong><span class="desc">Pre-flight before go-live</span></a>
     <a href="../telemetry.html"><strong>Telemetry</strong><span class="desc">Metrics + tracing surface</span></a>
     <a href="../signed-events-v4.html"><strong>Signed events</strong><span class="desc">Audit chain spec</span></a>
-    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Latest test campaign</strong><span class="desc">2026-05-22 SHIP-RECOMMENDED evidence</span></a>
+    <a href="../testing/"><strong>Latest v1.0.0 test campaign</strong><span class="desc">Phase 1, 2 &amp; 3 verified evidence &amp; reproducible kit</span></a>
     <a href="../federation.html"><strong>Federation</strong><span class="desc">Multi-node sync</span></a>
     <a href="../reference-architecture/"><strong>Grand Slam reference architecture</strong><span class="desc">15-node, 3-region hive &middot; proven live (do-1461)</span></a>
     <a href="../reference-architecture/enterprise-cpu-memory.html"><strong>Enterprise &mdash; CPU+Memory nodes</strong><span class="desc">API embeddings (#1598) &middot; cloud or airgapped TEI/vLLM &middot; no Ollama</span></a>

@@ -1,3 +1,6 @@
+---
+layout: doc
+---
 # The wake plane: `ai-memory wake-hub` and the wake sink
 
 > Issues [#3466](https://github.com/alphaonedev/ai-memory-mcp/issues/3466)

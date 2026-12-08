@@ -34,6 +34,15 @@
 
 schema_version = 2
 
+# Hardened deployments run at least the semantic tier; autonomous adds the
+# cross-encoder reranker. Keep inference LOCAL (see asi-hard.env
+# AI_MEMORY_INFERENCE_EGRESS=loopback-only) so memory content never leaves
+# the host for an external vendor. Top-level key (must precede [deployment]
+# so TOML does not parse it as deployment.tier).
+tier = "autonomous"
+
+# db = "/var/lib/ai-memory/ai-memory.db"
+
 # #3714 — the deployment shape is the PRIMARY input. `production` derives
 # the asi-hard posture as a FLOOR (asi-hard.env's AI_MEMORY_SECURITY_PROFILE
 # stays compliant; an unset env is pinned to it; `standard` refuses boot)
@@ -43,14 +52,6 @@ schema_version = 2
 # prints every derived row with its FLOOR / default marker.
 [deployment]
 shape = "production"
-
-# Hardened deployments run at least the semantic tier; autonomous adds the
-# cross-encoder reranker. Keep inference LOCAL (see asi-hard.env
-# AI_MEMORY_INFERENCE_EGRESS=loopback-only) so memory content never leaves
-# the host for an external vendor.
-tier = "autonomous"
-
-# db = "/var/lib/ai-memory/ai-memory.db"
 
 [mcp]
 profile = "full"

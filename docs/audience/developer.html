@@ -118,10 +118,10 @@ cargo audit</code></pre>
   <div class="if-tabs"><span class="if-tab http">111 route registrations (97 unique paths) at /api/v1/ (+ /metrics)</span></div>
   <pre><code>ai-memory serve --host 127.0.0.1 --port 9077 &amp;
 
-curl -X POST http://127.0.0.1:9077/api/v1/memories \
-  -H 'Content-Type: application/json' \
-  -H 'X-Agent-Id: ai:my-app@host01' \
-  -d '{"title":"hello","content":"first HTTP memory","tier":"mid"}'</code></pre>
+# v1.0.0 serve is HTTPS-only (#3705; singleton auto-generates local-ca.pem) and
+# requires signed writes on HTTP by default (#1985); health check over HTTPS:
+curl --cacert ~/.config/ai-memory/keys/tls/local-ca.pem \
+  https://127.0.0.1:9077/api/v1/health</code></pre>
 
   <h3>CLI &mdash; clap subcommands</h3>
   <div class="if-tabs"><span class="if-tab cli">99 subcommands in default build (101 with --features sal or --features sal-postgres), all support --json</span></div>
@@ -254,12 +254,12 @@ ai-memory serve</code></pre>
 <section class="wrap-mid">
   <div class="eyebrow-h2">Test results</div>
   <h2>What the NHI playbook verified.</h2>
-  <p>At v1.0.0 GA, all developer surfaces (106 MCP tools, 111 HTTP routes / 97 paths with 84/97 PG-supported, 99/101 CLI subcommands, 31 TOML sections / 194 leaf keys, and all 17/17 Boid Poisoning controls including <code>memory_corroborate</code>, <code>memory_cost</code>, <code>POST /api/v1/memories/detect-contradiction</code>, and SQLite/PG <code>503 RECORD_STOPPED</code> parity) are verified by <strong>&sect;7 Enterprise-Federation Certification (<code>STATUS=LIVE</code>, 2026-12-07, <code>645b67a631eb</code>)</strong> (25/25 posture, 196/196 + 65/65 PG, 15/15 removal proofs) and post-Boid <strong><code>SWARM-BENCH</code> (18/18 PASS at <code>645b67a63</code>)</strong>. The Track A NHI test playbook &amp; archived v0.7.0 release-gate campaign (7,321 PASS / 0 FAIL) remain linked below.</p>
+  <p>At v1.0.0 GA, all developer surfaces (106 MCP tools, 111 HTTP routes / 97 paths with 84/97 PG-supported, 99/101 CLI subcommands, 31 TOML sections / 194 leaf keys, and all 17/17 Boid Poisoning controls including <code>memory_corroborate</code>, <code>memory_cost</code>, <code>POST /api/v1/memories/detect-contradiction</code>, and SQLite/PG <code>503 RECORD_STOPPED</code> parity) are verified by <strong>&sect;7 Enterprise-Federation Certification (<code>STATUS=LIVE</code>, 2026-12-08, <code>246fec10efa9</code>)</strong> (25/25 posture, 196/196 + 65/65 PG, 15/15 removal proofs) and post-Boid <strong><code>SWARM-BENCH</code> (18/18 PASS at <code>645b67a63</code>)</strong>. The Track A NHI test playbook &amp; archived v0.7.0 release-gate campaign (7,321 PASS / 0 FAIL) remain linked below.</p>
   <div class="next">
-    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Latest campaign index</strong><span class="desc">2026-05-22 &middot; SHIP-RECOMMENDED &middot; tip <code>fd172f2cf</code></span></a>
+    <a href="../testing/"><strong>Latest v1.0.0 test results (Phase 1, 2 &amp; 3)</strong><span class="desc">Phase 1 (106/106 tools, 5/5 GA Standards) + Phase 2/3 3-continent cloud (68/68, 1,000 NHIs)</span></a>
+    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Archived v0.7.0 campaign index</strong><span class="desc">2026-05-22 &middot; SHIP-RECOMMENDED &middot; tip <code>fd172f2cf</code></span></a>
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/track-a-build-install-results.html"><strong>Engineering writeup</strong><span class="desc">Track A build + install verification</span></a>
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/audience-sme-engineer.html"><strong>For SME engineers</strong><span class="desc">Reproducibility, methodology, schema ladder v15&rarr;v49, per-issue root cause, future-bug prevention</span></a>
-    <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/audience-c-level.html"><strong>For decision-makers</strong><span class="desc">Verdict, risk, cost, roadmap</span></a>
   </div>
 </section>
 
@@ -278,7 +278,7 @@ ai-memory serve</code></pre>
     <a href="../hook-pipeline.html"><strong>Hook pipeline</strong><span class="desc">22 events</span></a>
     <a href="../knowledge-graph.html"><strong>Knowledge graph</strong><span class="desc">Typed links + temporal validity</span></a>
     <a href="../RECURSIVE_LEARNING.html"><strong>Recursive learning</strong><span class="desc">reflect / atomise / consolidate, depth-capped</span></a>
-    <a href="../integrations/README.html"><strong>Integrations</strong><span class="desc">Claude Code, Cursor, etc</span></a>
+    <a href="../integrations/"><strong>Integrations</strong><span class="desc">Claude Code, Cursor, etc</span></a>
     <a href="../engineering-discipline.html"><strong>Engineering discipline</strong><span class="desc">The #1558 literal burn-down: 497&rarr;28 baseline entries, CI ratchet, committed census</span></a>
   </div>
 </section>

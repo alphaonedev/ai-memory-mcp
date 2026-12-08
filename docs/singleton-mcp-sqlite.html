@@ -471,7 +471,7 @@ ai-memory doctor --tokens --profile full
 ai-memory doctor --hooks
 
 # Verify append-only signed_events chain integrity
-ai-memory verify-chain</code></pre>
+ai-memory verify-signed-events-chain</code></pre>
     <div class="callout">
       <strong>v1.0.0 GA Boid Poisoning &amp; Safety Controls (<code>#10646</code>, SQLite + PostgreSQL parity):</strong> Local singleton deployments inherit all 17/17 Boid hardening controls — <code>[swarm_guard]</code> LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>), <code>memory_corroborate</code> &amp; <code>[corroboration]</code> multi-writer gate, <code>memory_cost</code> + <code>ai-memory cost</code> / <code>GET /api/v1/cost</code> live token-burn visibility, <code>ai-memory import --quarantine-unverified</code>, <code>kg_invalidate --cascade</code>, <code>POST /api/v1/memories/detect-contradiction</code>, and emergency write/read freeze via <code>POST /api/v1/admin/record-stop</code> (returning canonical <code>503 RECORD_STOPPED</code> on both SQLite and PostgreSQL).
     </div>
