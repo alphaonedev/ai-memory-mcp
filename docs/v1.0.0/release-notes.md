@@ -50,7 +50,7 @@ of green tests.
 > **§7 Enterprise-Federation Live Re-Certification (`#10667`):**
 > **`STATUS=LIVE as of 2026-12-07`**, bound to post-Boid commit
 > `645b67a631ebe325654c6c90613477cfeedd5e1b`
-> ([`docs/compliance/evidence/cert-645b67a63/`](../compliance/evidence/cert-645b67a63/),
+> ([`docs/compliance/evidence/cert-246fec10e/`](../compliance/evidence/cert-246fec10e/),
 > `MANIFEST.sha256` `12/12` verified): `25/25` posture `PASS` (exits
 > `2/2/1/0`), `196/196` acceptance + `65/65` `sal-postgres` `PASS`,
 > `15/15` removal proofs `PROVEN`, and live PostgreSQL `19.0` bootstrap
