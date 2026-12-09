@@ -210,6 +210,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prune stale runner TMPDIR (#8634)
+        if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/prune-runner-tmp
+
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
+
       - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
         run: |
           if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
@@ -355,6 +363,11 @@ jobs:
 
       - name: Install cargo-llvm-cov
         if: steps.rust-cache.outputs.cache-hit != 'true'
+        env:
+          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable;
+          # a non-existent CARGO_HOME routes taiki-e/install-action to
+          # ~/.install-action/bin and adds it to GITHUB_PATH cleanly.
+          CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
         with:
           tool: cargo-llvm-cov@0.9.1
@@ -372,6 +385,10 @@ jobs:
             --lib --tests \
             --workspace \
             -- --test-threads=1 --exact __rust_cache_warm_no_such_test__
+
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
   # #9732: the android entry of ci.yml `mobile-cross-compile` (the `once` leg). Its cargo lines
   # are the three whose output rust-cache keeps: the target check, the pinned cargo-audit

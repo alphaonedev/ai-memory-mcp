@@ -236,10 +236,12 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
-        "per-module-thresholds": ("Private HF home (#9509)",
+        "per-module-thresholds": ("Purge runner TMPDIR leftovers (#7748)",
+                                  "Private HF home (#9509)",
                                   "Stage HF model cache (#9509)",
                                   "PostgreSQL package repair + preflight (#9235)",
-                                  "Generate coverage JSON", "Red cause summary (#9709)"),
+                                  "Generate coverage JSON", "Red cause summary (#9709)",
+                                  "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "batman-mode-acceptance.yml": {
         "rust-integration": ("Build release binary", "Compose stack boot smoke (#3838)",
@@ -982,7 +984,7 @@ class RustCacheSaveScope9681(unittest.TestCase):
         concurrency = _mapping(wf.top("concurrency"), 2)
         self.assertEqual(concurrency.get("group"), "rust-cache-warm-${{ github.ref_name }}")
         self.assertEqual(concurrency.get("cancel-in-progress"), "false")
-        self.assertNotIn("pull_request", "\n".join(wf.lines))
+        self.assertNotIn("pull_request", "\n".join(wf.top("on")))
         # wf.jobs() walk kept (#9745 r1 L3): the warm workflow is push-only and its jobs are
         # checked by their own ids; a job-level `uses:` there would fail `runs-on` below.
         for job_id, job in wf.jobs().items():
@@ -1357,6 +1359,8 @@ class ChainCacheSoleWriter9681(unittest.TestCase):
         self.assertTrue(uses, f"{WARM}: no uses: line parsed")
         for n, ref in uses:
             with self.subTest(line=n):
+                if ref.startswith("./.github/actions/"):
+                    continue
                 self.assertRegex(ref, PINNED_USES_RE,
                                  f"{WARM}:{n}: uses {ref} is not pinned to a 40-hex commit sha (V-5)")
 
@@ -3739,6 +3743,8 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
     ("coverage.yml", "per-module-thresholds"): PairTable(
         rows=(
             Row("actions/checkout", "actions/checkout"),
+            Row("Prune stale runner TMPDIR (#8634)", "Prune stale runner TMPDIR (#8634)"),
+            Row("Purge runner TMPDIR leftovers (#7748)", "Purge runner TMPDIR leftovers (#7748)"),
             Row("Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
                 "Free disk + add swap (#1148 belt-and-suspenders, aggressive)"),
             Row("Install Rust 1.99.1", "Install Rust 1.99.1"),
@@ -3755,6 +3761,8 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
                 "Build the instrumented coverage targets (no test runs)", {
                     "name": (ANY, ANY), "run": (ANY, ANY), "if": (None, WARM_IF_CACHE_MISS),
                     "env": (None, None), "id": ("sweep", None)}),
+            Row("Purge runner TMPDIR leftovers (#7748) (post-job)",
+                "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         ),
         pr_only=(
             "Install jq + postgresql-client (bounded+retry",

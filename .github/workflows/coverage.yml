@@ -389,6 +389,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prune stale runner TMPDIR (#8634)
+        if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/prune-runner-tmp
+
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
+
       - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
         run: |
           if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
@@ -555,6 +563,11 @@ jobs:
           key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
 
       - name: Install cargo-llvm-cov
+        env:
+          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable;
+          # a non-existent CARGO_HOME routes taiki-e/install-action to
+          # ~/.install-action/bin and adds it to GITHUB_PATH cleanly.
+          CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
         with:
           tool: cargo-llvm-cov@0.9.1
@@ -901,3 +914,7 @@ jobs:
               ;;
           esac
           exit 0
+
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
