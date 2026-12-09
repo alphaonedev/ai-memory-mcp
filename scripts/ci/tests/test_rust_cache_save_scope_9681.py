@@ -1550,15 +1550,15 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
      ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
      "--test-threads=1")): (
-        ("cargo llvm-cov --locked --no-report --features sal,sal-postgres --lib --tests --workspace -- "
-        "--test-threads=1"),
+        ("cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml --features "
+        "sal,sal-postgres --lib --tests --workspace --no-tests=pass"),
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
 }
 # Test-runner arguments (after `--`) a warm command may append: they reach the test binary, not
 # the compiler, so the build is the PR command's build.
 WARM_RUNNER_SUFFIX: dict[str, tuple[str, str]] = {
-    "coverage": ("--exact __rust_cache_warm_no_such_test__",
+    "coverage": ("-- __rust_cache_warm_no_such_test__",
                  "matches no test, so the instrumented binaries start and exit without Postgres"),
 }
 

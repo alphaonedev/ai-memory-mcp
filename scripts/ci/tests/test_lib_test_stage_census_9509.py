@@ -81,7 +81,7 @@ SELECTORS = ("--test", "--bin", "--bins", "--example", "--examples", "--doc", "-
 VALUE_FLAGS = frozenset({
     "--features", "-F", "--target", "--test-threads", "--skip", "--format", "-p", "--package",
     "--message-format", "--output-path", "--log-dir", "-j", "--jobs", "--color", "--exclude",
-    "--profile",
+    "--profile", "--config-file",
 })
 OPS = frozenset({"||", "&&", ";", "|", "&", "(", ")", "|&", ";;"})
 
@@ -185,7 +185,7 @@ def can_run_b3(toks: list[str]) -> bool:
         return False
     filters: list[str] = []
     skip_next = False
-    sub = 3 if len(pre) > 2 and pre[2] == "run" else 2
+    sub = 3 if len(pre) > 2 and pre[2] in ("run", "nextest") else 2
     for tok in pre[sub:] + post:
         if skip_next:
             skip_next = False

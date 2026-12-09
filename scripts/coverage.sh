@@ -73,12 +73,13 @@ fi
 # v0.8.0 #1709 SHIP-HARDEN — `-- --test-threads=1` is REQUIRED, not optional:
 # see the header comment above and the identical rationale in
 # .github/workflows/coverage.yml.
-cargo llvm-cov --locked \
+cargo llvm-cov nextest --locked \
     --no-report \
+    --config-file coverage/nextest-cov.toml \
     --features sal,sal-postgres \
     --lib --tests \
     --workspace \
-    -- --test-threads=1
+    --no-tests=pass
 
 # #3496 — the v96 conversion proof is intentionally ignored by ordinary test
 # sweeps because it mutates Postgres DDL. This coverage wrapper owns a serial,

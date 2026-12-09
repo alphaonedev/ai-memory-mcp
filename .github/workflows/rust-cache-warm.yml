@@ -378,13 +378,15 @@ jobs:
       - name: Build the instrumented coverage targets (no test runs)
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |
-          cargo llvm-cov \
+          cargo llvm-cov nextest \
             --locked \
             --no-report \
+            --config-file coverage/nextest-cov.toml \
             --features sal,sal-postgres \
             --lib --tests \
             --workspace \
-            -- --test-threads=1 --exact __rust_cache_warm_no_such_test__
+            --no-tests=pass \
+            -- __rust_cache_warm_no_such_test__
 
       - name: Purge runner TMPDIR leftovers (#7748) (post-job)
         if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

@@ -756,12 +756,13 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           touch "${RUNNER_TEMP}/red-cause/coverage-json.started" || true
           mkdir -p coverage
-          cargo llvm-cov --locked \
+          cargo llvm-cov nextest --locked \
             --no-report \
+            --config-file coverage/nextest-cov.toml \
             --features sal,sal-postgres \
             --lib --tests \
             --workspace \
-            -- --test-threads=1
+            --no-tests=pass
           python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
           # #3496 — the v96 embedding-dimension conversion proof is ignored in
           # normal suites because it mutates live Postgres DDL. Coverage owns a
