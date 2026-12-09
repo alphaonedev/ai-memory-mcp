@@ -35,6 +35,9 @@ use sha2::{Digest, Sha256};
 mod cli;
 #[path = "common/home_sandbox.rs"]
 mod home_sandbox;
+#[cfg(feature = "sal-postgres")]
+#[path = "common/postgres_env.rs"]
+mod postgres_env;
 
 /// Deterministic seed for the one daemon key this test binary installs.
 const TEST_DAEMON_SEED: [u8; 32] = [0x3c; 32];
@@ -2064,12 +2067,12 @@ fn memory_capture_turn_unsigned_host_passes_verify_chain_10681() {
 async fn pg_link_invalidate_and_capture_turn_pass_verify_audit_trail_10681() {
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{CallerContext, MemoryStore};
-    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+    let Some(env) = postgres_env::PostgresTestEnv::new("pg_10681").await else {
         eprintln!("skip pg_10681: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
     let vk = sink();
-    let store = PostgresStore::connect(&url).await.expect("connect pg");
+    let store = PostgresStore::connect(env.url()).await.expect("connect pg");
 
     let tag = uuid::Uuid::new_v4().to_string();
     let mut ctx = CallerContext::for_agent(format!("ai:pg-10681-{tag}"));
