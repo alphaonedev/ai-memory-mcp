@@ -37,8 +37,8 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 # Kind violation: the 13 rows before PR 9508 less the lifetime-tests R2 row (stage 1 of #9455), 4 class
 # (iii) rows of #9553 and the 18 release.yml rows of #9570 (two of them the docker job, reached by the full
 # analysis of 9566 item 3): 12 + 4 + 18 = 34.
-ALLOW_PIN_EXPECTED = 38
-ALLOW_ROW_COUNT = 15
+ALLOW_PIN_EXPECTED = 40
+ALLOW_ROW_COUNT = 17
 NEW_VIOLATION_ROW_COUNT = 5
 RELEASE_ROW_COUNT = 18
 OPEN_PIN_EXPECTED = 31
@@ -666,6 +666,8 @@ R2_ROWS = (
     ("ci.yml", "check"),
     ("cert-postgres-age.yml", "cert-postgres-age"),
     ("postgres-ignored.yml", "postgres-ignored"),
+    ("coverage.yml", "per-module-thresholds"),
+    ("rust-cache-warm.yml", "coverage"),
 )
 # Stage 1 of #9455: this job left the persistent runner; its R2 row is gone.
 HOSTED_SESSION_BOOT = ("session-boot-lifetime.yml", "lifetime-tests")
@@ -1557,6 +1559,7 @@ class RealWorkflows(unittest.TestCase):
             ("c8-precheck.yml", "required-contexts-gate"): "i",
             ("cert-postgres-age.yml", "cert-postgres-age"): "i,iv",
             ("postgres-ignored.yml", "postgres-ignored"): "i,iv",
+            ("rust-cache-warm.yml", "coverage"): "iv",
         } | REAL_RELEASE_VERDICTS | {key: "unclassifiable" for key in REAL_UNCLASSIFIABLE_JOBS})
 
     def test_9452_real_unclassifiable_forms_are_exactly_the_listed_findings(self) -> None:

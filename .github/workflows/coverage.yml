@@ -325,7 +325,7 @@ jobs:
 
   per-module-thresholds:
     name: Per-Module Coverage Thresholds
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, fed]
     needs: classify
     if: needs.classify.outputs.cargo_skip != 'true'
     # #1487 — bound the job so a wedged test (e.g. a stalled HF-Hub model
@@ -382,6 +382,7 @@ jobs:
       # per-file line% the threshold checker reads. mold already cut
       # link RSS; this cuts on-disk size.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -390,6 +391,12 @@ jobs:
 
       - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
         run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            echo "self-hosted runner: skipping hosted-VM disk/swap cleanup"
+            free -h
+            df -h /
+            exit 0
+          fi
           # Aggressive cleanup — the sal+sal-postgres instrumented
           # coverage build's target/llvm-cov-target/ can exceed 20 GB
           # under heavy integration-test instrumentation. Free
@@ -449,6 +456,9 @@ jobs:
           # apt mirror from the happy path; apt is the bounded fallback only. No
           # external Action is added (repo no-external-code-injection rule).
           # ------------------------------------------------------------------
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v mold >/dev/null 2>&1; then
+            echo "self-hosted mold already present: $(mold --version)"; exit 0
+          fi
           if command -v mold >/dev/null 2>&1 && mold --version | grep -q "${MOLD_VERSION}"; then
             echo "mold ${MOLD_VERSION} already present: $(mold --version)"; exit 0
           fi
@@ -487,6 +497,7 @@ jobs:
           mold --version
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           # CI-speed (#3089) — save the cache only on trunk `push` events;
           # PR + merge_group runs restore-only. See ci.yml's `check` job for
@@ -552,6 +563,12 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v jq >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
+            echo "self-hosted jq + psql already present"
+            jq --version
+            psql --version
+            exit 0
+          fi
           # #3090/#2960 — bounded, retried, fail-LOUD apt install, mirroring the
           # postgresql-client hardening #3091 landed in cert-postgres-age.yml.
           # The old bare `apt-get update && apt-get install` had NO step timeout,
@@ -600,6 +617,7 @@ jobs:
           openssl x509 -req -in "$TLS_DIR/server.csr" -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
             -CAcreateserial -days 1 -extfile "$TLS_DIR/server.ext" -out "$TLS_DIR/server.crt"
           chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/server.crt" "$TLS_DIR/server.key"
+          docker rm -f pg-age 2>/dev/null || true
           docker run -d --name pg-age -p 5432:5432 \
             -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD=ai_memory_test -e POSTGRES_DB=postgres \
             -v "$TLS_DIR:/certs-src:ro" \
@@ -763,6 +781,7 @@ jobs:
         if: always()
         run: |
           echo "COV_SWEEP_END=$(date +%s)" >> "$GITHUB_ENV"
+          docker rm -f pg-age 2>/dev/null || true
 
       # #9709: the llvm-cov command shape above is pinned (Section E of
       # scripts/test/test-ci-workflow-invariants.sh), so no tee capture is added

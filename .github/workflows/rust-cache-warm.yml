@@ -196,13 +196,14 @@ jobs:
 
   coverage:
     name: Rust cache warm (Per-Module Coverage deps)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, fed]
     timeout-minutes: 330
     env:
       # The key env of coverage.yml `per-module-thresholds` (workflow env plus job env).
       AI_MEMORY_NO_CONFIG: "1"
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -211,6 +212,12 @@ jobs:
 
       - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
         run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            echo "self-hosted runner: skipping hosted-VM disk/swap cleanup"
+            free -h
+            df -h /
+            exit 0
+          fi
           # Aggressive cleanup — the sal+sal-postgres instrumented
           # coverage build's target/llvm-cov-target/ can exceed 20 GB
           # under heavy integration-test instrumentation. Free
@@ -270,6 +277,9 @@ jobs:
           # apt mirror from the happy path; apt is the bounded fallback only. No
           # external Action is added (repo no-external-code-injection rule).
           # ------------------------------------------------------------------
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v mold >/dev/null 2>&1; then
+            echo "self-hosted mold already present: $(mold --version)"; exit 0
+          fi
           if command -v mold >/dev/null 2>&1 && mold --version | grep -q "${MOLD_VERSION}"; then
             echo "mold ${MOLD_VERSION} already present: $(mold --version)"; exit 0
           fi
@@ -310,6 +320,7 @@ jobs:
       - name: Rust cache (write the key the PR job restores)
         id: rust-cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           # The chain cache generation (header); equal at all six paired steps.
           prefix-key: chain-cache-g1
