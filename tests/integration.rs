@@ -11112,10 +11112,11 @@ fn http_list_memories_cap_raised_to_max_bulk_size() {
             })
         })
         .collect();
-    // Seed in 100-row chunks so each bulk POST stays well under curl's 30 s
-    // request timeout on contended hosted CI runners while still testing the
-    // GET /memories?limit=500 and ?limit=2000 caps over all 300 rows.
-    for chunk in bodies.chunks(100) {
+    // Seed in 20-row chunks so each bulk POST stays well under curl's 30 s
+    // request timeout even under instrumented `cargo-llvm-cov` with staged
+    // offline BGE embeddings, while still testing the GET /memories?limit=500
+    // and ?limit=2000 caps over all 300 rows.
+    for chunk in bodies.chunks(20) {
         let (code, resp) = curl_post(
             d.port,
             "/api/v1/memories/bulk",

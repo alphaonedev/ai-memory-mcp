@@ -795,6 +795,7 @@ jobs:
         run: |
           echo "COV_SWEEP_END=$(date +%s)" >> "$GITHUB_ENV"
           docker rm -f pg-age 2>/dev/null || true
+          rm -rf target/llvm-cov-target .local-runs 2>/dev/null || true
 
       # #9709: the llvm-cov command shape above is pinned (Section E of
       # scripts/test/test-ci-workflow-invariants.sh), so no tee capture is added
