@@ -756,6 +756,10 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           touch "${RUNNER_TEMP}/red-cause/coverage-json.started" || true
           mkdir -p coverage
+          # Pool .profraw output into 8 files per binary signature (no %p PID
+          # suffix) so nextest's ~25k test processes write ~1-2 GB total instead
+          # of ~100 GB of per-PID .profraw files.
+          export LLVM_PROFILE_FILE_NAME="ai-memory-%8m.profraw"
           cargo llvm-cov nextest --locked \
             --no-report \
             --config-file coverage/nextest-cov.toml \

@@ -60,6 +60,7 @@ if ! command -v cargo-llvm-cov >/dev/null 2>&1 && ! cargo llvm-cov --version >/d
 fi
 
 mkdir -p coverage
+export LLVM_PROFILE_FILE_NAME="${LLVM_PROFILE_FILE_NAME:-ai-memory-%8m.profraw}"
 
 echo "scripts/coverage.sh: running cargo llvm-cov --features sal,sal-postgres --lib --tests --workspace -- --test-threads=1"
 if [[ -z "${AI_MEMORY_TEST_POSTGRES_URL:-}" ]]; then
