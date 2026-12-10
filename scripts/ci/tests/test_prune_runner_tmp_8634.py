@@ -75,7 +75,9 @@ ACTION_USES = "uses: ./.github/actions/prune-runner-tmp"
 SELF_HOSTED_JOBS = {
     ("ci.yml", "check"),
     ("cert-postgres-age.yml", "cert-postgres-age"),
+    ("coverage.yml", "per-module-thresholds"),
     ("postgres-ignored.yml", "postgres-ignored"),
+    ("rust-cache-warm.yml", "coverage"),
 }
 DROPPED_ROOT = "/mnt/t9/tmp"
 CONFIRMED_ROOT_CONSTANTS = ("F2_RUNNER_ROOT",)

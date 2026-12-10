@@ -74,7 +74,7 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("ci.yml", "mobile-cross-compile", "aarch64-linux-android"): (_H, _LTO, _LTO),
     ("ci.yml", "sal-feature", ""): (_H, _LTO, _LTO),
     ("ci.yml", "vectorlite-feature", ""): (_H, _LTO, _LTO),
-    ("coverage.yml", "per-module-thresholds", ""): (_H, "0", ""),
+    ("coverage.yml", "per-module-thresholds", ""): (_S, "0", "0"),
     ("fuzz.yml", "fuzz", ""): (_H, "", ""),
     ("mobile-runtime.yml", "ios-simulator", ""): (_H, "", ""),
     ("mobile-runtime.yml", "android-emulator", ""): (_H, "", ""),
@@ -90,7 +90,7 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("release.yml", "mobile-android", ""): (_H, "", ""),
     ("release.yml", "crates-io", ""): (_H, "", ""),
     ("rust-cache-warm.yml", "check-hosted-sqlite", ""): (_H, "0", "0"),
-    ("rust-cache-warm.yml", "coverage", ""): (_H, "0", ""),
+    ("rust-cache-warm.yml", "coverage", ""): (_S, "0", "0"),
     ("rust-cache-warm.yml", "mobile-android-audit-release", ""): (_H, _LTO, _LTO),
     ("session-boot-lifetime.yml", "lifetime-tests", "ubuntu-latest"): (_H, "", ""),
     ("session-boot-lifetime.yml", "lifetime-tests", "macos-fed"): (_H, "", ""),
@@ -117,6 +117,7 @@ ALLOWED_SETTING_SITES = (
     ("ci.yml", "check", 12, 'echo "RUSTFLAGS=-C debuginfo=0"'),
     ("coverage.yml", "per-module-thresholds", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
     ("coverage.yml", "per-module-thresholds", 6, _DD + ': "0"'),
+    ("coverage.yml", "per-module-thresholds", 6, _DT + ': "0"'),
     ("postgres-ignored.yml", "", 2, _DD + ': "0"'),
     ("postgres-ignored.yml", "", 2, _DT + ': "0"'),
     ("rust-cache-warm.yml", "check-hosted-sqlite", 6, _DD + ": line-tables-only"),
@@ -129,6 +130,7 @@ ALLOWED_SETTING_SITES = (
     ("rust-cache-warm.yml", "mobile-android-audit-release", 6, _DT + ": line-tables-only"),
     ("rust-cache-warm.yml", "coverage", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
     ("rust-cache-warm.yml", "coverage", 6, _DD + ': "0"'),
+    ("rust-cache-warm.yml", "coverage", 6, _DT + ': "0"'),
 )
 # The writes to GITHUB_ENV that are not a literal `echo "NAME=value"`: (workflow, job, text). Each
 # one writes names the test cannot read from the line (a loop variable, a helper script's output);

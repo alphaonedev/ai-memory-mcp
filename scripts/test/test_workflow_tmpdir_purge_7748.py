@@ -42,7 +42,9 @@ JOBS = (
     ("ci.yml", "check", CI_PREFIX + GUARD + TIER_SUFFIX, "always() && " + CI_PREFIX + GUARD + TIER_SUFFIX,
      "Prune stale runner TMPDIR (#8634)"),
     ("cert-postgres-age.yml", "cert-postgres-age", GUARD + DOCS_SUFFIX, "always() && " + GUARD, "Docs-only short-circuit (#9683)"),
+    ("coverage.yml", "per-module-thresholds", GUARD, "always() && " + GUARD, "Prune stale runner TMPDIR (#8634)"),
     ("postgres-ignored.yml", "postgres-ignored", GUARD + DOCS_SUFFIX, "always() && " + GUARD, "Docs-only short-circuit (#9683)"),
+    ("rust-cache-warm.yml", "coverage", GUARD, "always() && " + GUARD, "Prune stale runner TMPDIR (#8634)"),
     ("session-boot-lifetime.yml", "lifetime-tests", GUARD, "always() && " + GUARD, "actions/checkout"),
 )
 SELF_HOSTED_RE = re.compile(r"^\s*(?:runs-on:.*|runner:.*)(self-hosted|linux-fed|macos-fed)")

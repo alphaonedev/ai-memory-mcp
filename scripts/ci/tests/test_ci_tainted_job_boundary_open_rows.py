@@ -74,11 +74,11 @@ NOT_ANALYSED_PIN = 3
 # 33 after the pre-scan of #9566, 32 after stage 1 of #9455 removed the lifetime-tests R2 row, 34 for
 # the two docker rows of #9570 (9566 item 3), then 38 after #8236 (cert-postgres-age.yml tier_credential.py
 # --url-file, #9455) and #8174 (ci.yml/classify Decide the Check tiers, #9553).
-VIOLATION_PIN = 38
+VIOLATION_PIN = 40
 PIN_CEILINGS = {KIND_UNCLASSIFIABLE: OPEN_PIN, KIND_VIOLATION: VIOLATION_PIN, KIND_NOT_ANALYSED: NOT_ANALYSED_PIN}
 # The name each kind's table carries in a pin line.
 TABLE_NAMES = {KIND_UNCLASSIFIABLE: "unclassifiable", KIND_VIOLATION: "allow", KIND_NOT_ANALYSED: "not-analysed"}
-PINS_LINE = "unclassifiable 31; not-analysed 3; violation 38"
+PINS_LINE = "unclassifiable 31; not-analysed 3; violation 40"
 
 # The fixed issue set of each kind; a row naming any other value is a finding.
 # 9561: the issue of a form the merge of the chain tip brought (baseline of the landing tree); the pre-scan

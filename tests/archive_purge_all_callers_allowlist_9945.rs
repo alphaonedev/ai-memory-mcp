@@ -617,6 +617,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "SWARM-BENCH harness: drops the ephemeral per-run scratch database it minted (#10646 G-10)",
     ),
     (
+        "deploy/do-v100/tests/test_p2_3_to_5_swarm_boid_chaos.py",
+        NO_SYMBOL,
+        2,
+        "Phase 2 DO cloud DR parity harness: drops its own ephemeral ai_memory_dr_verify scratch database (#10687)",
+    ),
+    (
         "infra/lan-parity-test/run-parity-tests.py",
         NO_SYMBOL,
         4,

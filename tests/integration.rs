@@ -11094,7 +11094,13 @@ fn http_list_memories_cap_raised_to_max_bulk_size() {
     // `GET /memories?limit=1000` — the old cap made that impossible.
     // This test pins the ceiling at `MAX_BULK_SIZE` (1000) and verifies
     // that a mid-range request (300) returns the full set.
-    let d = DaemonGuard::spawn();
+    // Point the spawned daemon's `HF_HOME` at an empty scratch directory
+    // alongside `cmd()`'s `AI_MEMORY_EMBED_OFFLINE=1` so this HTTP list-cap
+    // test exercises the keyword path instead of running 300 unoptimized
+    // instrumented neural embedding forward passes under `cargo-llvm-cov`.
+    let empty_hf = integration_scratch_root().join(format!("hf-empty-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&empty_hf).unwrap();
+    let d = DaemonGuard::spawn_with_env(&[("HF_HOME", empty_hf.to_str().unwrap())]);
 
     let n = 300usize;
     let bodies: Vec<serde_json::Value> = (0..n)
@@ -11113,8 +11119,8 @@ fn http_list_memories_cap_raised_to_max_bulk_size() {
         })
         .collect();
     // Seed in 100-row chunks so each bulk POST stays well under curl's 30 s
-    // request timeout on contended hosted CI runners while still testing the
-    // GET /memories?limit=500 and ?limit=2000 caps over all 300 rows.
+    // request timeout while testing GET /memories?limit=500 and ?limit=2000
+    // caps over all 300 rows.
     for chunk in bodies.chunks(100) {
         let (code, resp) = curl_post(
             d.port,

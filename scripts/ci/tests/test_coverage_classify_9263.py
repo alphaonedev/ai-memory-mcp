@@ -1313,12 +1313,13 @@ class CoverageJobWiring(unittest.TestCase):
 
     def test_the_final_step_is_last_and_runs_on_cancel_or_failure(self):
         steps = steps_of("per-module-thresholds")
-        last = steps[-1]
+        # [-1] is the #7748 post-job TMPDIR purge on self-hosted runners; [-2] is the #9263 sweep-end reporter.
+        last = steps[-2]
         self.assertEqual(step_first(last), "- name: Name the coverage sweep end (#9263)")
         self.assertEqual(step_if(last), "cancelled() || failure()")
 
     def final_step_run(self, env):
-        body = run_body(steps_of("per-module-thresholds")[-1])
+        body = run_body(steps_of("per-module-thresholds")[-2])
         res = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
                              capture_output=True, text=True, timeout=TIMEOUT_S, env=base_env(env))
         return res.returncode, res.stdout, res.stderr
@@ -1412,7 +1413,7 @@ class CoverageJobWiring(unittest.TestCase):
                          "a default value for the job limit")
         values = re.findall(r'COV_JOB_LIMIT_MIN:\s*"?(\d+)"?', text)
         self.assertEqual(values, [limit])
-        self.assertEqual(re.findall(r"\b%s\b" % limit, run_body(steps_of("per-module-thresholds")[-1])), [])
+        self.assertEqual(re.findall(r"\b%s\b" % limit, run_body(steps_of("per-module-thresholds")[-2])), [])
         header = '::error title=Coverage sweep ended::step "Generate coverage JSON" outcome=failure elapsed=1 min (job limit %s min)'
         env = {"COV_SWEEP_START": "1000000", "COV_SWEEP_END": "1000060",
                "SWEEP_OUTCOME": "failure", "GATE_OUTCOME": "skipped"}
@@ -1428,7 +1429,7 @@ class CoverageJobWiring(unittest.TestCase):
         self.assertIn('echo "COV_SWEEP_END=$(date +%s)" >> "$GITHUB_ENV"', run_body(record))
 
     def test_the_end_step_reads_the_gate_outcome_and_the_sweep_outcome(self):
-        last = steps_of("per-module-thresholds")[-1]
+        last = steps_of("per-module-thresholds")[-2]
         text = "\n".join(last)
         self.assertIn("SWEEP_OUTCOME: ${{ steps.sweep.outcome }}", text)
         self.assertIn("GATE_OUTCOME: ${{ steps.thresholds.outcome }}", text)

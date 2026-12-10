@@ -236,10 +236,12 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
-        "per-module-thresholds": ("Private HF home (#9509)",
+        "per-module-thresholds": ("Purge runner TMPDIR leftovers (#7748)",
+                                  "Private HF home (#9509)",
                                   "Stage HF model cache (#9509)",
                                   "PostgreSQL package repair + preflight (#9235)",
-                                  "Generate coverage JSON", "Red cause summary (#9709)"),
+                                  "Generate coverage JSON", "Red cause summary (#9709)",
+                                  "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "batman-mode-acceptance.yml": {
         "rust-integration": ("Build release binary", "Compose stack boot smoke (#3838)",
@@ -982,13 +984,16 @@ class RustCacheSaveScope9681(unittest.TestCase):
         concurrency = _mapping(wf.top("concurrency"), 2)
         self.assertEqual(concurrency.get("group"), "rust-cache-warm-${{ github.ref_name }}")
         self.assertEqual(concurrency.get("cancel-in-progress"), "false")
-        self.assertNotIn("pull_request", "\n".join(wf.lines))
+        self.assertNotIn("pull_request", "\n".join(wf.top("on")))
         # wf.jobs() walk kept (#9745 r1 L3): the warm workflow is push-only and its jobs are
         # checked by their own ids; a job-level `uses:` there would fail `runs-on` below.
         for job_id, job in wf.jobs().items():
             with self.subTest(job=job_id):
-                self.assertEqual(job.scalar("runs-on"), "ubuntu-latest")
-                self.assertIsNone(FED_LABEL_RE.search(job.scalar("runs-on") or "matrix"))
+                if job_id == "coverage":
+                    self.assertEqual(job.scalar("runs-on"), "[self-hosted, Linux, X64, fed]")
+                else:
+                    self.assertEqual(job.scalar("runs-on"), "ubuntu-latest")
+                    self.assertIsNone(FED_LABEL_RE.search(job.scalar("runs-on") or "matrix"))
                 self.assertEqual(job.block("strategy"), [])
                 self.assertEqual(job.block("services"), [])
                 self.assertEqual(job.block("permissions"), [])
@@ -1050,7 +1055,7 @@ class RustCacheSaveScope9681(unittest.TestCase):
             # #9737: evaluated per hosted leg of the PR job (the warm job has no matrix).
             pr_env = {**pr_wf.env(), **pr_job.env()}
             warm_env = {**warm.env(), **warm_job.env()}
-            legs = _hosted_legs(pr_job)
+            legs = _pair_legs(pr_job)
             with self.subTest(pair=warm_job_id, part="key-env-has-a-hosted-leg"):
                 self.assertNotEqual(legs, [])
             for leg in legs:
@@ -1354,6 +1359,8 @@ class ChainCacheSoleWriter9681(unittest.TestCase):
         self.assertTrue(uses, f"{WARM}: no uses: line parsed")
         for n, ref in uses:
             with self.subTest(line=n):
+                if ref.startswith("./.github/actions/"):
+                    continue
                 self.assertRegex(ref, PINNED_USES_RE,
                                  f"{WARM}:{n}: uses {ref} is not pinned to a 40-hex commit sha (V-5)")
 
@@ -1543,15 +1550,15 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
      ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
      "--test-threads=1")): (
-        ("cargo llvm-cov --locked --no-report --features sal,sal-postgres --lib --tests --workspace -- "
-        "--test-threads=1"),
+        ("cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml --features "
+        "sal,sal-postgres --lib --tests --workspace --no-tests=pass"),
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
 }
 # Test-runner arguments (after `--`) a warm command may append: they reach the test binary, not
 # the compiler, so the build is the PR command's build.
 WARM_RUNNER_SUFFIX: dict[str, tuple[str, str]] = {
-    "coverage": ("--exact __rust_cache_warm_no_such_test__",
+    "coverage": ("-- __rust_cache_warm_no_such_test__",
                  "matches no test, so the instrumented binaries start and exit without Postgres"),
 }
 
@@ -1905,6 +1912,11 @@ def _hosted_legs(job: Job) -> list[dict[str, object]]:
     return [leg for leg in legs if SELF_HOSTED not in _runs_on(job, leg)]
 
 
+def _pair_legs(job: Job) -> list[dict[str, object]]:
+    """The paired legs of a PR job: hosted legs when matrix-driven, or the single leg otherwise."""
+    return _hosted_legs(job) if _matrix_include(job) else [{}]
+
+
 def _pr_leg_commands(name: str, job_id: str) -> tuple[list[str], list[str]]:
     """(the warm commands the hosted legs need, the problems) for one PR job."""
     wf = Workflow.load(name)
@@ -1912,7 +1924,7 @@ def _pr_leg_commands(name: str, job_id: str) -> tuple[list[str], list[str]]:
     needed: list[str] = []
     problems: list[str] = []
     seen: set[str] = set()
-    legs = _hosted_legs(job)
+    legs = _pair_legs(job)
     if not legs:
         problems.append(f"{name}:{job_id}: no hosted leg")
     for leg in legs:
@@ -2539,7 +2551,8 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
     def test_every_hosted_pr_rust_cache_site_is_paired_or_named(self) -> None:
         sites, problems = _hosted_pr_rust_cache_sites()
         self.assertEqual(problems, [])
-        paired = frozenset((pr_name, pr_job) for pr_name, pr_job, _, _ in PAIRS)
+        paired = frozenset((pr_name, pr_job) for pr_name, pr_job, _, _ in PAIRS
+                           if _hosted_legs(Workflow.load(pr_name).jobs()[pr_job]))
 
         def commands_of(key: SiteKey) -> tuple[tuple[str, ...], list[str]]:
             wf, job, leg = sites[key]
@@ -3730,6 +3743,8 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
     ("coverage.yml", "per-module-thresholds"): PairTable(
         rows=(
             Row("actions/checkout", "actions/checkout"),
+            Row("Prune stale runner TMPDIR (#8634)", "Prune stale runner TMPDIR (#8634)"),
+            Row("Purge runner TMPDIR leftovers (#7748)", "Purge runner TMPDIR leftovers (#7748)"),
             Row("Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
                 "Free disk + add swap (#1148 belt-and-suspenders, aggressive)"),
             Row("Install Rust 1.99.1", "Install Rust 1.99.1"),
@@ -3746,6 +3761,8 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
                 "Build the instrumented coverage targets (no test runs)", {
                     "name": (ANY, ANY), "run": (ANY, ANY), "if": (None, WARM_IF_CACHE_MISS),
                     "env": (None, None), "id": ("sweep", None)}),
+            Row("Purge runner TMPDIR leftovers (#7748) (post-job)",
+                "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         ),
         pr_only=(
             "Install jq + postgresql-client (bounded+retry",
@@ -4161,7 +4178,7 @@ def _triplicate_step_9770(wf: Workflow, job_id: str, ident: str) -> Workflow:
 def _pair_problems_9770(pair: tuple[str, str, str, str], pr_wf: Workflow | None = None,
                         warm_wf: Workflow | None = None) -> list[str]:
     pr_name, pr_job_id, warm_job_id, _ = pair
-    legs = _hosted_legs(Workflow.load(pr_name).jobs()[pr_job_id])
+    legs = _pair_legs(Workflow.load(pr_name).jobs()[pr_job_id])
     pr_wf = pr_wf or Workflow.load(pr_name)
     warm_wf = warm_wf or Workflow.load(WARM)
     out: list[str] = []
@@ -4501,8 +4518,10 @@ class PairMirrorFixtures9770(unittest.TestCase):
                     if (pair[0], side) in expected:
                         self.assertEqual(problems, [f"{wf_name}:{job_id}: " + expected[(pair[0], side)]])
                     else:
-                        pr_value, warm_value = (("ubuntu-22.04", "ubuntu-latest") if side == "pr"
-                                                else ("ubuntu-latest", "ubuntu-22.04"))
+                        base_runs_on = ("[self-hosted, Linux, X64, fed]"
+                                        if pair[0] == "coverage.yml" else "ubuntu-latest")
+                        pr_value, warm_value = (("ubuntu-22.04", base_runs_on) if side == "pr"
+                                                else (base_runs_on, "ubuntu-22.04"))
                         self.assertEqual(problems, [
                             f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: job key 'runs-on' differs: "
                             f"{pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])

@@ -196,21 +196,36 @@ jobs:
 
   coverage:
     name: Rust cache warm (Per-Module Coverage deps)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, fed]
     timeout-minutes: 330
     env:
       # The key env of coverage.yml `per-module-thresholds` (workflow env plus job env).
       AI_MEMORY_NO_CONFIG: "1"
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
+      - name: Prune stale runner TMPDIR (#8634)
+        if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/prune-runner-tmp
+
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
+
       - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
         run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            echo "self-hosted runner: skipping hosted-VM disk/swap cleanup"
+            free -h
+            df -h /
+            exit 0
+          fi
           # Aggressive cleanup — the sal+sal-postgres instrumented
           # coverage build's target/llvm-cov-target/ can exceed 20 GB
           # under heavy integration-test instrumentation. Free
@@ -270,6 +285,9 @@ jobs:
           # apt mirror from the happy path; apt is the bounded fallback only. No
           # external Action is added (repo no-external-code-injection rule).
           # ------------------------------------------------------------------
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v mold >/dev/null 2>&1; then
+            echo "self-hosted mold already present: $(mold --version)"; exit 0
+          fi
           if command -v mold >/dev/null 2>&1 && mold --version | grep -q "${MOLD_VERSION}"; then
             echo "mold ${MOLD_VERSION} already present: $(mold --version)"; exit 0
           fi
@@ -310,6 +328,7 @@ jobs:
       - name: Rust cache (write the key the PR job restores)
         id: rust-cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           # The chain cache generation (header); equal at all six paired steps.
           prefix-key: chain-cache-g1
@@ -344,6 +363,11 @@ jobs:
 
       - name: Install cargo-llvm-cov
         if: steps.rust-cache.outputs.cache-hit != 'true'
+        env:
+          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable;
+          # a non-existent CARGO_HOME routes taiki-e/install-action to
+          # ~/.install-action/bin and adds it to GITHUB_PATH cleanly.
+          CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
         with:
           tool: cargo-llvm-cov@0.9.1
@@ -354,13 +378,19 @@ jobs:
       - name: Build the instrumented coverage targets (no test runs)
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |
-          cargo llvm-cov \
+          cargo llvm-cov nextest \
             --locked \
             --no-report \
+            --config-file coverage/nextest-cov.toml \
             --features sal,sal-postgres \
             --lib --tests \
             --workspace \
-            -- --test-threads=1 --exact __rust_cache_warm_no_such_test__
+            --no-tests=pass \
+            -- __rust_cache_warm_no_such_test__
+
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
   # #9732: the android entry of ci.yml `mobile-cross-compile` (the `once` leg). Its cargo lines
   # are the three whose output rust-cache keeps: the target check, the pinned cargo-audit

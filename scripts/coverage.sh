@@ -60,6 +60,7 @@ if ! command -v cargo-llvm-cov >/dev/null 2>&1 && ! cargo llvm-cov --version >/d
 fi
 
 mkdir -p coverage
+export LLVM_PROFILE_FILE_NAME="${LLVM_PROFILE_FILE_NAME:-ai-memory-%8m.profraw}"
 
 echo "scripts/coverage.sh: running cargo llvm-cov --features sal,sal-postgres --lib --tests --workspace -- --test-threads=1"
 if [[ -z "${AI_MEMORY_TEST_POSTGRES_URL:-}" ]]; then
@@ -73,12 +74,13 @@ fi
 # v0.8.0 #1709 SHIP-HARDEN — `-- --test-threads=1` is REQUIRED, not optional:
 # see the header comment above and the identical rationale in
 # .github/workflows/coverage.yml.
-cargo llvm-cov --locked \
+cargo llvm-cov nextest --locked \
     --no-report \
+    --config-file coverage/nextest-cov.toml \
     --features sal,sal-postgres \
     --lib --tests \
     --workspace \
-    -- --test-threads=1
+    --no-tests=pass
 
 # #3496 — the v96 conversion proof is intentionally ignored by ordinary test
 # sweeps because it mutates Postgres DDL. This coverage wrapper owns a serial,

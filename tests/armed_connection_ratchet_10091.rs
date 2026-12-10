@@ -589,8 +589,8 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     (
         "tests/signed_events_legacy_cutoff_10074.rs",
-        9,
-        9,
+        10,
+        10,
         WHY_TEST_FIXTURE,
     ),
     (
