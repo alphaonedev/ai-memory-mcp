@@ -1151,6 +1151,19 @@ fn apply_all_classes(
         // counted in `links_conflict_kept` (V-1); a link the write refuses
         // (no `created_at`) or a constraint suppressed fails the import
         // closed, before its transaction commits.
+        // #10417 — refuse malformed, over-64B, or out-of-range `created_at`
+        // clocks via the shared `WriteClock` parser while keeping valid legacy
+        // bytes verbatim (empty `created_at` falls through to `restore_live_link`
+        // so #10414's `LINK_NO_CREATED_AT` refusal stays unchanged).
+        if !link.created_at.is_empty() {
+            verify_import_clock(crate::models::field_names::CREATED_AT, &link.created_at)
+                .with_context(|| {
+                    format!(
+                        "link {}->{} ({}) refused",
+                        link.source_id, link.target_id, link.relation
+                    )
+                })?;
+        }
         let outcome = crate::portability::link_restore::restore_live_link(
             conn,
             link,
@@ -1298,6 +1311,11 @@ fn apply_all_classes(
         }
         let row = row;
         let mem = &row.memory;
+        // #10417 — enforce the shared `WriteClock` ceiling/range/parser on all
+        // archived-row timestamps before raw INSERT while keeping valid legacy
+        // bytes verbatim (byte-exact restore + suppressed-insert identity probe).
+        verify_archived_memory_clocks(&row)
+            .with_context(|| format!("import archived_memory {}", mem.id))?;
         let agent_id = crate::storage::memory_agent_id(mem);
         let sealed = crate::storage::seal_content_guarded(conn, &mem.content, agent_id)?;
         let content_to_store: &str = sealed.as_ref().map_or(mem.content.as_str(), |(_, ph)| ph);
@@ -1486,6 +1504,10 @@ fn apply_all_classes(
     );
     for dto in &env.namespace_meta {
         let row: crate::portability::read::NamespaceMetaRow = dto.clone().into();
+        // #10417 — refuse malformed, over-64B, or out-of-range `updated_at`
+        // via `WriteClock` before raw INSERT while keeping valid bytes verbatim.
+        verify_import_clock(crate::models::field_names::UPDATED_AT, &row.updated_at)
+            .with_context(|| format!("import namespace_meta {}", row.namespace))?;
         let n = conn
             .execute(
                 &namespace_meta_insert_sql,
@@ -1563,6 +1585,26 @@ fn apply_all_classes(
         // row is an idempotent re-import, a differing one is KEPT unchanged
         // and counted in both `links_conflict_kept` and the #3151
         // `archived_memory_links_skipped_divergent`, with one warning.
+        // #10417 — refuse malformed, over-64B, or out-of-range clocks via
+        // `WriteClock` before raw INSERT while keeping valid bytes verbatim
+        // (empty `created_at` falls through to `restore_link_row` for #10414's
+        // `LINK_NO_CREATED_AT` refusal).
+        if !link.created_at.is_empty() {
+            verify_import_clock(crate::models::field_names::CREATED_AT, &link.created_at)
+                .with_context(|| {
+                    format!(
+                        "archived memory link {}->{} ({}) refused",
+                        link.source_id, link.target_id, link.relation
+                    )
+                })?;
+        }
+        verify_import_clock(crate::models::field_names::ARCHIVED_AT, &link.archived_at)
+            .with_context(|| {
+                format!(
+                    "archived memory link {}->{} ({}) refused",
+                    link.source_id, link.target_id, link.relation
+                )
+            })?;
         let outcome = crate::portability::link_restore::restore_link_row(
             conn,
             table,
@@ -2062,6 +2104,38 @@ fn restamp_inbound_identity(
 /// # Errors
 ///
 /// Surfaces underlying query failures.
+/// #10417 — verify a timestamp column on a raw SQLite full-envelope lane with
+/// [`crate::models::write_clock::WriteClock::from_caller`] while leaving the
+/// stored bytes untouched for byte-exact restore and identity probes.
+fn verify_import_clock(field: &'static str, text: &str) -> Result<()> {
+    crate::models::write_clock::WriteClock::from_caller(field, text)
+        .map(|_| ())
+        .map_err(anyhow::Error::new)
+}
+
+/// #10417 — verify every write-clock timestamp bound into `archived_memories`
+/// before raw `INSERT OR IGNORE`, keeping valid legacy bytes verbatim.
+fn verify_archived_memory_clocks(row: &crate::portability::read::ArchivedMemoryRow) -> Result<()> {
+    use crate::models::field_names as fn_;
+    let mem = &row.memory;
+    verify_import_clock(fn_::CREATED_AT, &mem.created_at)?;
+    verify_import_clock(fn_::UPDATED_AT, &mem.updated_at)?;
+    if let Some(ts) = mem.last_accessed_at.as_deref() {
+        verify_import_clock(fn_::LAST_ACCESSED_AT, ts)?;
+    }
+    if let Some(ts) = mem.confidence_decayed_at.as_deref() {
+        verify_import_clock(fn_::CONFIDENCE_DECAYED_AT, ts)?;
+    }
+    if let Some(ts) = mem.expires_at.as_deref() {
+        verify_import_clock(fn_::EXPIRES_AT, ts)?;
+    }
+    verify_import_clock(fn_::ARCHIVED_AT, &row.archived_at)?;
+    if let Some(ts) = row.original_expires_at.as_deref() {
+        verify_import_clock("original_expires_at", ts)?;
+    }
+    Ok(())
+}
+
 fn memory_row_exists(conn: &Connection, id: &str) -> Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM memories WHERE id = ?1)",
