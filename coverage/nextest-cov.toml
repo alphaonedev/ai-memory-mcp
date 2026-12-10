@@ -22,7 +22,7 @@ filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_31
 test-group = 'pg-serial'
 
 [[profile.default.overrides]]
-filter = 'binary(handlers_concurrent_http_no_block)'
+filter = 'binary(handlers_concurrent_http_no_block) | (binary(integration) & test(=http_list_memories_cap_raised_to_max_bulk_size)) | (binary(row_attestations_10040) & test(=operational_tables_supersede_and_stay_in_budget_10040))'
 threads-required = 'num-cpus'
 
 [[profile.default.overrides]]
