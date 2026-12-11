@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "release_sha": "a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7",
+  "signer_principal": "ai-nhi:alphaonedev",
+  "signed_at": "2026-12-10T17:18:30Z",
+  "standards": {
+    "std1_no_data_destruction": {
+      "status": "PASS",
+      "tests": [
+        "tests/backup_never_migrates_4207.rs",
+        "tests/boid_w3d_import_quarantine_lifecycle_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/48564300162"
+    },
+    "std2_self_protection": {
+      "status": "PASS",
+      "tests": [
+        "tests/cross_build_db_compat_8677.rs",
+        "tests/postgres_schema_downgrade_guard_2445.rs",
+        "tests/boid_w3a_swarm_circuit_breakers_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/48564300003"
+    },
+    "std3_signed_writes": {
+      "status": "PASS",
+      "tests": [
+        "tests/version_vector_parity_9949.rs",
+        "tests/boid_w2a_fleet_rewind_stop_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/48564300208"
+    },
+    "std4_proven_restore": {
+      "status": "PASS",
+      "tests": [
+        "tests/restore_fidelity_9944.rs",
+        "tests/restore_fidelity_9944_pg.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/48564299951"
+    },
+    "std5_hardened_mode": {
+      "status": "PASS",
+      "tests": [
+        "tests/doctor_posture_exit_code_3003.rs",
+        "tests/posture_pg_data_tier_9921.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/48564299998",
+      "doctor_output": "enterprise-federation: overall PASS (0 FAIL); 43/43 required checks GREEN; Per-Module Coverage Thresholds 179/179 PASS (global 92.47% >= 90.00%, run 48564300162); Certified PG+AGE (run 48564300003), Postgres ignored (run 48564299951), Release-shaped TLS proof (run 48564299998), Batman Mode (run 48564300472), CodeQL (run 48564300601), token-budget (run 48564300279) GREEN"
+    }
+  }
+}
