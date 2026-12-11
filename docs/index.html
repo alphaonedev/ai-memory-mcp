@@ -86,7 +86,19 @@ h1.hero-h .a{color:var(--accent)}
 .hero-sub{font-size:clamp(16px,2vw,20px);color:var(--ink-mid);max-width:68ch;margin:22px 0 0;line-height:1.54}
 .hero-sub b{color:var(--ink);font-weight:600}
 .hero-sub a{color:var(--accent-ink);text-decoration:underline;text-underline-offset:3px;font-weight:600}
-.hero-topos{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:26px}
+.rigor-strip{margin-top:22px;background:linear-gradient(160deg,color-mix(in srgb,var(--accent-soft) 50%,var(--panel)),var(--panel));border:1px solid color-mix(in srgb,var(--accent) 36%,var(--line));border-radius:16px;padding:16px 18px}
+.rigor-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.rigor-kicker{font-family:var(--mono);font-size:11px;letter-spacing:.09em;text-transform:uppercase;font-weight:700;color:var(--accent-ink)}
+.rigor-note{font-family:var(--mono);font-size:11px;color:var(--ink-soft)}
+.rigor-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+@media(max-width:920px){.rigor-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){.rigor-grid{grid-template-columns:1fr}}
+.rcard{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:11px 13px}
+.rcard .rv{font-family:var(--disp);font-size:22px;font-weight:800;letter-spacing:-.025em;color:var(--ink);line-height:1.1}
+.rcard .rv.vital{color:var(--vital)}
+.rcard .rl{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--ink-mid);margin-top:4px}
+.rcard .rs{font-family:var(--mono);font-size:10.5px;color:var(--ink-soft);margin-top:2px;line-height:1.35}
+.hero-topos{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:22px}
 @media(max-width:780px){.hero-topos{grid-template-columns:1fr}}
 .htopo{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 22px;display:flex;flex-direction:column;gap:8px;transition:.18s}
 .htopo:hover{border-color:var(--accent);box-shadow:0 12px 30px -20px var(--accent)}
@@ -250,10 +262,24 @@ section.alt{background:var(--bg2)}
 
 <div class="hero"><div class="wrap hero-in">
   <div class="pill-row">
-    <a class="pill-top" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="d"></span> Open Source &middot; Apache License 2.0 &middot; v1.0.0 GA</a>
+    <a class="pill-top" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><span class="d"></span> Open Source &middot; Apache License 2.0 &middot; v1.0.0 GA PUBLISHED</a>
   </div>
   <h1 class="hero-h">AI agents are genius amnesiacs.<br><span class="a">We built their memory.</span></h1>
   <p class="hero-sub"><b>ai-memory</b> is a dependable, model-neutral <b>endpoint memory substrate</b> for AI agents — <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">licensed under Apache 2.0</a> — spanning a <b>singleton local-first Rust + SQLite MCP binary</b> on laptops, servers, mobile, IoT, and air-gapped endpoints up to a <b>full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> with encryption, cryptographic attestation, quarantine-at-the-door, Batman Mode active defense, and a forensic audit trail.</p>
+
+  <div class="rigor-strip" aria-label="Verified v1.0.0 GA Engineering Rigor">
+    <div class="rigor-head">
+      <span class="rigor-kicker">Verified v1.0.0 GA Engineering Rigor &middot; High-Assurance Infrastructure Grade</span>
+      <span class="rigor-note">Self-assessed &middot; Reproducible in CI &middot; Signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><code>v1.0.0</code></a> (<code>a1d2e418b</code>)</span>
+    </div>
+    <div class="rigor-grid">
+      <div class="rcard"><div class="rv vital">92.47%</div><div class="rl">Global Line Coverage</div><div class="rs">179/179 per-module floors PASS (ratchet &ge;90%)</div></div>
+      <div class="rcard"><div class="rv">22,578</div><div class="rl">Passing Tests</div><div class="rs">1.50M lines of Rust (1.99.1) &middot; 0 skipped gates</div></div>
+      <div class="rcard"><div class="rv">43 / 43</div><div class="rl">Fail-Closed CI Gates</div><div class="rs">Supply-chain, crypto, PG 19 &amp; security checks</div></div>
+      <div class="rcard"><div class="rv vital">5 / 5</div><div class="rl">GA Trust Standards</div><div class="rs">AI NHI Existence-Bet Certified YES (<code>#10684</code>)</div></div>
+      <div class="rcard"><div class="rv">1,000 NHIs</div><div class="rl">3-Continent Cloud V&amp;V</div><div class="rs"><code>#10687</code> reproducible kit &middot; 17/17 Boid (<code>#10646</code>)</div></div>
+    </div>
+  </div>
 
   <div class="hero-topos">
     <a class="htopo" href="./singleton-mcp-sqlite.html">
@@ -295,7 +321,8 @@ section.alt{background:var(--bg2)}
     <span><b>31</b> config sections / <b>194</b> leaves</span>
     <span><b>Phase 1:</b> <b>100% PASS</b> (<code>9f6e50992</code>) &middot; <b>5/5 GA Standards</b> &middot; <b>AI NHI Certified YES</b></span>
     <span><b>Boid Poisoning (<code>#10646</code>):</b> <b>100% Completed (17/17)</b></span>
-    <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-08 &middot; <code>645b67a63</code>)</span>
+    <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-08 &middot; <code>246fec10e</code>)</span>
+    <span><b>v1.0.0 GA:</b> <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><b>PUBLISHED</b></a> (<code>a1d2e418b</code> &middot; <b>92.47%</b> cov)</span>
     <span><b>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</b></span>
     <span><b>31</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
     <span>Rust <b>1.99.1</b></span>
@@ -369,7 +396,7 @@ section.alt{background:var(--bg2)}
     <div class="col"><div class="lbl">Phase 1 Live Evidence &middot; #10681 &amp; #10684 CLOSED</div><h3>106/106 tools &middot; 25/25 posture &middot; 4 real bugs fixed</h3><ul>
       <li><b>Stage 1 SQLite MCP (<code>#10681</code>):</b> <b>106 / 106</b> MCP tools + <b>18 / 18</b> feature/CLI/HTTPS/Boid/security/backup-restore checks <b>PASS</b> (<code>0</code> fail, <code>0</code> missing) on both Linux x86_64 &amp; macOS arm64; caught &amp; fixed 3 real bugs (PRs <code>#10682</code>, <code>#10683</code>).</li>
       <li><b>Stage 2 Enterprise Federation PG 19 (<code>#10684</code>):</b> Live heterogeneous two-node <b>PG 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> (<code>sslmode=verify-full</code>): <b>25 / 25</b> <code>doctor --posture enterprise-federation</code> PASS on both nodes, <b>69 / 69</b> cluster/security/federation/DR + <b>12 / 12</b> MCP Batman-Active Forms 1&ndash;7 / <code>#9926</code> Ed25519 session signer / mTLS <code>sync-daemon</code> / signed PG 19 backup PASS; Bug #4 fixed in PR <code>#10685</code> (<code>0</code> audit chain/signature failures on both nodes).</li>
-      <li><b>Transparent boundaries &amp; 3-Continent Cloud V&amp;V (<code>#10687</code> CLOSED):</b> PG Form 2 inline atomiser (<code>#8255</code>), PG spine-write bring-up ceremonies on sidecar (<code>#2217</code>), and <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code> are transparently documented; Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<code>#10687</code> CLOSED) subsequently passed <b>68/68</b> full-spectrum, <b>7,855/7,855</b> Atlas corpus, <b>1,000</b> concurrent NHIs, 9/9 zero-touch CA rotation, and 10m+3m soak with 0 daemon errors. <i>(<code>v1.0.0</code> GA tag cut stays operator-gated pending fresh <code>#9941</code> Commit B sign-off.)</i></li>
+      <li><b>Transparent boundaries &amp; 3-Continent Cloud V&amp;V (<code>#10687</code> CLOSED):</b> PG Form 2 inline atomiser (<code>#8255</code>), PG spine-write bring-up ceremonies on sidecar (<code>#2217</code>), and <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code> are transparently documented; Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<code>#10687</code> CLOSED) subsequently passed <b>68/68</b> full-spectrum, <b>7,855/7,855</b> Atlas corpus, <b>1,000</b> concurrent NHIs, 9/9 zero-touch CA rotation, and 10m+3m soak with 0 daemon errors. <i>(<b><code>v1.0.0</code> GA PUBLISHED:</b> SSH-signed annotated tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><code>v1.0.0</code></a> at Commit A <code>a1d2e418b</code>, <code>#9941</code> Commit B cryptographic sign-off <code>1f189a3ca</code>, 43/43 CI GREEN, 92.47% line coverage.)</i></li>
     </ul></div>
     <div class="col tealed"><div class="lbl">Stage 3 &middot; The 5 GA Standards &amp; AI NHI Verdict</div><h3>All 5 Standards PASS &middot; Certified YES (100%)</h3><ul>
       <li><b>1. No Data Destruction (PASS):</b> Append-only revision spines (<code>FORGET</code>/<code>SUPERSEDE</code>/<code>TOMBSTONE</code>), archived recovery, canonical <code>503 RECORD_STOPPED</code> across SQLite, PG 19 &amp; live fleet stop.</li>
@@ -538,8 +565,8 @@ section.alt{background:var(--bg2)}
       <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided on an "AS IS" and "AS AVAILABLE" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation any implied warranties of merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement — to the fullest extent permitted by applicable law. Governing terms are the <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a> files in the repository.</p>
     </div>
     <div class="am-legal-col">
-      <h5>2. Limitation of Liability &amp; Assumption of Risk (Apache-2.0 &sect;8)</h5>
-      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of or relating to the use, inability to use, or reliance on the software or documentation, even if advised of the possibility of such damages. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
+      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> — arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and — to the fullest extent permitted by applicable law — you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
     </div>
     <div class="am-legal-col">
       <h5>3. Security, Cryptography, Self-Assessment &amp; Operator Compliance</h5>
