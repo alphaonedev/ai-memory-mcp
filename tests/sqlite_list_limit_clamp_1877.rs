@@ -11,6 +11,8 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc, clippy::field_reassign_with_default)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::models::Memory;
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, Filter, MemoryStore};
@@ -18,12 +20,14 @@ use ai_memory::store::{CallerContext, Filter, MemoryStore};
 #[tokio::test]
 async fn sqlite_list_clamps_limit_to_list_max_limit_1877() {
     let max = ai_memory::storage::LIST_MAX_LIMIT;
-    let f = tempfile::NamedTempFile::new().expect("tempfile");
+    let f = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(f.path()).expect("db::open");
 
     // Seed LIST_MAX_LIMIT + 25 rows in one namespace via the low-level insert.
     for i in 0..(max + 25) {
         let mut m = Memory::default();
+        m.created_at = chrono::Utc::now().to_rfc3339();
+        m.updated_at = chrono::Utc::now().to_rfc3339();
         m.id = format!("clamp-{i:05}");
         m.namespace = "clamp_ns_1877".to_string();
         m.title = format!("row {i}");
@@ -34,14 +38,22 @@ async fn sqlite_list_clamps_limit_to_list_max_limit_1877() {
 
     let store = SqliteStore::open(f.path()).expect("open SqliteStore");
     let ctx = CallerContext::for_admin("test-1877"); // bypass_visibility
-    let filter = Filter {
-        namespace: Some("clamp_ns_1877".to_string()),
-        tier: None,
-        tags_any: Vec::new(),
-        agent_id: None,
-        since: None,
-        until: None,
-        limit: 5000, // > LIST_MAX_LIMIT
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some("clamp_ns_1877".to_string());
+        __f.tier = None;
+        __f.tags_any = Vec::new();
+        __f.agent_id = None;
+        __f.since = None;
+        __f.until = None;
+        __f.valid_at = None;
+        __f.limit = 5000;
+        __f.offset = 0;
+        __f.active_embedding_space = None;
+        __f.metadata_eq = None;
+        __f.source_uri = None;
+        __f.skip_access_ledger = false;
+        __f
     };
 
     let rows = store.list(&ctx, &filter).await.expect("list");

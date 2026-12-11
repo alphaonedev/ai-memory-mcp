@@ -20,12 +20,18 @@
 //! production files are included deliberately (cheap, and a new
 //! callsite anywhere still deserves review).
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
 fn census(pattern: &str, defs: &[&str]) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = pathpin::pin_rs_root(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        pathpin::SRC_RS_MIN,
+    );
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read_dir src") {
@@ -73,6 +79,12 @@ fn touch_many_call_sites_are_pinned() {
         // apply_recall_post_ops), which were gated on the
         // now-deleted recall_touch_sync_enabled().
         ("src/store/sqlite.rs".to_string(), 1),
+        // governance/read_snapshot_guard_5235_tests.rs — cfg(test) module
+        // testing the read-snapshot guard, not a recall path.
+        (
+            "src/governance/read_snapshot_guard_5235_tests.rs".to_string(),
+            1,
+        ),
     ]
     .into();
     assert_eq!(

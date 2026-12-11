@@ -45,7 +45,17 @@
 //! 5. Inbox-target row + peer caller==target_agent_id → INCLUDED.
 //! 6. Scope=shared row → INCLUDED (post-#948 canonical shareable shape).
 //! 7. `excluded_for_scope_private` counter reflects the new gate.
+//!
+//! #9996 / #10037 — the pull serves only an authenticated peer its
+//! outbound scope names, so every pull here is signed with an enrolled
+//! key under the all-namespaces outbound scope for that peer: the
+//! visibility gate these rows pin is the layer that decides.
 
+#[path = "common/signed_pull.rs"]
+mod signed_pull;
+
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::models::ConfidenceSource;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -66,9 +76,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     )));
     #[cfg(feature = "sal")]
     let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         std::sync::Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"),
         )
@@ -87,7 +97,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -96,17 +106,30 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, db)
@@ -167,17 +190,24 @@ fn reset_env() {
 }
 
 async fn sync_since_body(router: axum::Router, peer_id: &str) -> Value {
-    let req = Request::builder()
+    // #9996 — the peer signs its pull and its outbound scope names it.
+    signed_pull::set_outbound_scope_all(&[peer_id]);
+    let pullers = signed_pull::EnrolledPullers::enrol(&[peer_id]);
+    let builder = Request::builder()
         .method("GET")
-        .uri("/api/v1/sync/since")
+        .uri(signed_pull::SYNC_SINCE_PATH)
         .header("content-type", "application/json")
         .header(
             ai_memory::federation::peer_attestation::PEER_ID_HEADER,
             peer_id,
-        )
+        );
+    let req = pullers
+        .sign_get(builder, peer_id, signed_pull::SYNC_SINCE_PATH, "")
         .body(Body::empty())
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
+    signed_pull::clear();
+    drop(pullers);
     assert_eq!(resp.status(), StatusCode::OK, "sync_since must always 200");
     let bytes = axum::body::to_bytes(resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
         .await
@@ -200,7 +230,7 @@ fn set_peer1_allowlist(ns_glob: &str) {
 ///    issue closes.
 #[tokio::test]
 async fn legacy_unauthored_row_excluded_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("legacy/*");
     let (router, db) = build_router_with_db();
@@ -215,7 +245,6 @@ async fn legacy_unauthored_row_excluded_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -235,7 +264,7 @@ async fn legacy_unauthored_row_excluded_978() {
 ///    Operator-explicit consent overrides the default-deny.
 #[tokio::test]
 async fn federation_share_opt_in_projects_legacy_row_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("legacy/*");
     let (router, db) = build_router_with_db();
@@ -251,7 +280,6 @@ async fn federation_share_opt_in_projects_legacy_row_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -266,7 +294,7 @@ async fn federation_share_opt_in_projects_legacy_row_978() {
 ///    via a templating layer that emits stringified booleans.
 #[tokio::test]
 async fn federation_share_is_strict_bool_only_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("legacy/*");
     let (router, db) = build_router_with_db();
@@ -292,7 +320,6 @@ async fn federation_share_is_strict_bool_only_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -306,7 +333,7 @@ async fn federation_share_is_strict_bool_only_978() {
 ///    canonical owner-match path.
 #[tokio::test]
 async fn owner_signed_private_row_projects_to_owner_peer_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("ops/*");
     let (router, db) = build_router_with_db();
@@ -319,7 +346,6 @@ async fn owner_signed_private_row_projects_to_owner_peer_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -335,7 +361,7 @@ async fn owner_signed_private_row_projects_to_owner_peer_978() {
 ///    post-#978.
 #[tokio::test]
 async fn inbox_target_row_projects_to_target_peer_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("_inbox/*");
     let (router, db) = build_router_with_db();
@@ -349,7 +375,6 @@ async fn inbox_target_row_projects_to_target_peer_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -363,7 +388,7 @@ async fn inbox_target_row_projects_to_target_peer_978() {
 ///    scope continues to satisfy the visibility predicate.
 #[tokio::test]
 async fn shared_scope_row_projects_to_any_peer_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("shared/*");
     let (router, db) = build_router_with_db();
@@ -373,7 +398,6 @@ async fn shared_scope_row_projects_to_any_peer_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -387,7 +411,7 @@ async fn shared_scope_row_projects_to_any_peer_978() {
 ///    Pin the canonical cross-tenant deny.
 #[tokio::test]
 async fn private_row_owned_by_other_does_not_project_978() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     set_peer1_allowlist("alice/*");
     let (router, db) = build_router_with_db();
@@ -400,7 +424,6 @@ async fn private_row_owned_by_other_does_not_project_978() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -437,7 +460,7 @@ async fn private_row_owned_by_other_does_not_project_978() {
 ///    `federation_share=true`. Every row MUST be excluded.
 #[tokio::test]
 async fn audit_1028_mtls_peer_cannot_enumerate_other_agents_private_rows() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     // peer-1 is mTLS-attested into the `tenants/*` namespace — the
     // exact posture the audit warned about (valid wire identity,
@@ -473,7 +496,6 @@ async fn audit_1028_mtls_peer_cannot_enumerate_other_agents_private_rows() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
 
     let mems = body["memories"].as_array().unwrap();
     // The audit-pass invariant: exactly one row visible (the shared

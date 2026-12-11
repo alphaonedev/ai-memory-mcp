@@ -33,6 +33,8 @@
 //! every test through a small mutex to avoid the env-var race when
 //! `cargo test` parallelises across the file.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -57,9 +59,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     )));
     #[cfg(feature = "sal")]
     let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         std::sync::Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"),
         )
@@ -78,7 +80,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -87,17 +89,30 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, db)
@@ -145,6 +160,12 @@ async fn count_memories_in_ns(db: &ai_memory::handlers::Db, ns: &str) -> i64 {
 /// from a clean slate. Held inside the `ENV_LOCK` by every caller.
 fn reset_env() {
     unsafe {
+        // #3582: explicit Standard namespace opt-out lets this downstream
+        // control run; the required-scope refusal is pinned in its own suite.
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
         std::env::remove_var(ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV);
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
         // #1789 — these tests pin the #238 SENDER-ATTESTATION layer (which
@@ -160,7 +181,7 @@ fn reset_env() {
 
 #[tokio::test]
 async fn case_1_header_matches_body_accepts() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     let body = push_body("peer-1");
@@ -185,7 +206,6 @@ async fn case_1_header_matches_body_accepts() {
         StatusCode::OK,
         "matching x-peer-id and body sender_agent_id must accept; body={env_body}"
     );
-    drop(env_guard);
     assert_eq!(
         count_memories_in_ns(&db, "issue-238").await,
         1,
@@ -195,7 +215,7 @@ async fn case_1_header_matches_body_accepts() {
 
 #[tokio::test]
 async fn case_2_header_mismatch_no_allowlist_refuses_403() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     let body = push_body("alice"); // body claims alice
@@ -222,7 +242,6 @@ async fn case_2_header_mismatch_no_allowlist_refuses_403() {
     assert_eq!(env["error"], "sender_agent_id_mismatch");
     assert_eq!(env["claimed"], "alice");
     assert_eq!(env["peer_header"], "peer-1");
-    drop(env_guard);
     assert_eq!(
         count_memories_in_ns(&db, "issue-238").await,
         0,
@@ -238,7 +257,7 @@ async fn case_3_header_absent_body_present_refuses_unless_bypass() {
     // exercise the explicit-header-missing case where the body still
     // carries a claim — that's the substantive #238 threat surface
     // and must 403 (header absent = peer cannot be attested).
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, _db) = build_router_with_db();
     let body = push_body("alice");
@@ -260,12 +279,11 @@ async fn case_3_header_absent_body_present_refuses_unless_bypass() {
         .unwrap();
     let env: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(env["error"], "peer_id_header_missing");
-    drop(env_guard);
 }
 
 #[tokio::test]
 async fn case_4_env_bypass_allows_mismatch() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     // Operator-explicit opt-out for legacy peers.
     unsafe {
@@ -295,7 +313,6 @@ async fn case_4_env_bypass_allows_mismatch() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV);
     }
-    drop(env_guard);
     assert_eq!(
         count_memories_in_ns(&db, "issue-238").await,
         1,
@@ -308,7 +325,7 @@ async fn case_5_allowlist_permits_mismatch() {
     // The brief's third "allowlist" semantics: peer-1 with operator-
     // configured `allowed_sender_agent_ids = ["alice"]` may legitimately
     // claim alice on the body even though x-peer-id is peer-1.
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let allowlist = r#"{
         "peer-1": {
@@ -344,6 +361,5 @@ async fn case_5_allowlist_permits_mismatch() {
         StatusCode::OK,
         "operator-configured allowlist must permit body-claim ∈ allowed_sender_agent_ids"
     );
-    drop(env_guard);
     assert_eq!(count_memories_in_ns(&db, "issue-238").await, 1);
 }

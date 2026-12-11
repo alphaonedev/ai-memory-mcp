@@ -3,11 +3,17 @@
 
 //! MCP `memory_session_start` handler.
 
+use crate::boot_cluster::{BOOT_PAYLOAD_LIST_CAP, cluster_payload, overfetch_limit};
 use crate::db;
 use crate::llm::OllamaClient;
 use crate::validate;
-use crate::visibility::is_visible_to_caller;
 use serde_json::{Value, json};
+
+/// The `mode` / read-surface tag for `memory_session_start` — SSOT for the
+/// literal so the read-governance gate kind, the response `mode` field, and
+/// the HTTP IDOR endpoint label share one site (pm-v3.1 no-hardcoded-literal
+/// discipline; the hardcoded-literal ratchet flagged the third occurrence).
+pub(crate) const SESSION_START_MODE: &str = "session_start";
 
 /// MCP / HTTP entry point for `memory_session_start`.
 ///
@@ -15,10 +21,18 @@ use serde_json::{Value, json};
 /// `resolve_http_agent_id(body.agent_id, header_agent_id)`; MCP: via
 /// `ctx.mcp_client` captured from `initialize.clientInfo.name`). When
 /// `Some`, the post-list result set is filtered through
-/// [`is_visible_to_caller`] so `scope=private` rows owned by OTHER
-/// agents are dropped before the caller sees them — closing the
+/// `crate::visibility::is_visible_to_caller` so `scope=private` rows owned by
+/// OTHER agents are dropped before the caller sees them — closing the
 /// v0.7.0 #1420 cross-agent visibility leak (6-agent review
-/// reviewer 3 finding F3.3, memory `cd28329a`). When `None`, the
+/// reviewer 3 finding F3.3, memory `cd28329a`).
+///
+/// v1.0.0 #3348 — the whole post-filter now runs through
+/// [`crate::visibility::is_readable_on_query`] whether or not a caller
+/// resolved. `None` USED TO SKIP the filter entirely — the sentence below
+/// describes that superseded posture. Substrate namespaces (`_messages/*`,
+/// `_agents`, …) are withheld from an unscoped start regardless of caller;
+/// ordinary namespaces keep the historical `None` = trust-all contract.
+/// Superseded: when `None`, the
 /// post-filter is skipped — this preserves the single-tenant MCP
 /// stdio posture where no caller identity was captured at handshake;
 /// HTTP always synthesizes a caller (`anonymous:req-…`) so the HTTP
@@ -46,7 +60,7 @@ pub(crate) fn handle_session_start(
         // Bind the surface name once (the gate kind + the refusal action
         // share it) so the literal lives on a single site — pm-v3.1
         // no-hardcoded-duplication discipline.
-        let surface = "session_start";
+        let surface = SESSION_START_MODE;
         let actor = caller
             .or_else(|| params["agent_id"].as_str())
             .unwrap_or_default();
@@ -59,21 +73,24 @@ pub(crate) fn handle_session_start(
             )
         })?;
     }
-    let limit = usize::try_from(params["limit"].as_u64().unwrap_or(10)).unwrap_or(usize::MAX);
+    let limit = usize::try_from(params["limit"].as_u64().unwrap_or(10))
+        .unwrap_or(usize::MAX)
+        .min(BOOT_PAYLOAD_LIST_CAP);
 
     let raw_results = db::list(
         conn,
         namespace,
         None,
-        limit.min(50),
+        overfetch_limit(limit),
         0,
         None,
         None,
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("valid_at", e))?;
 
     // v0.7.0 #1420 — apply scope=private visibility filter. Pre-fix,
     // `handle_session_start` forwarded `db::list`'s un-filtered result
@@ -82,14 +99,24 @@ pub(crate) fn handle_session_start(
     // (HTTP `list_memories`). When caller is None (single-tenant MCP
     // stdio with no handshake identity), the filter is skipped —
     // legacy behavior preserved for that narrow case.
-    let results = if let Some(caller_id) = caller {
-        raw_results
-            .into_iter()
-            .filter(|m| is_visible_to_caller(m, caller_id))
-            .collect::<Vec<_>>()
-    } else {
-        raw_results
-    };
+    //
+    // v1.0.0 #3348 — the skipped-when-`None` arm was the reported disclosure:
+    // an MCP `session_start` with no handshake identity returned other agents'
+    // `_messages/*` inbox mail and `_agents` registry rows as boot memories on a
+    // shared store. Routed through the visibility SSOT, which withholds
+    // substrate namespaces from an unscoped start regardless of caller, and
+    // leaves every ordinary namespace on the historical posture.
+    let visible = raw_results
+        .into_iter()
+        .filter(|m| crate::visibility::is_readable_on_query(m, caller, namespace))
+        .collect::<Vec<_>>();
+
+    // #3352 — cluster near-duplicates AFTER the visibility filter so a
+    // private-other-agent row can never become the representative the
+    // caller sees. Over-fetch above fills the `limit` budget with
+    // distinct facts once the cluster collapses.
+    let clustered = cluster_payload(visible, limit, None);
+    let results: Vec<crate::models::Memory> = clustered.iter().map(|c| c.memory.clone()).collect();
 
     // v0.8.0 #1709 §2.5 T2 — route session_start rows through the shared
     // recall decorator so provenance_tier / confidence_tier / freshness_state
@@ -99,27 +126,45 @@ pub(crate) fn handle_session_start(
     // (O(1), not per-row); session_start has no recall score, so 0.0.
     let scored: Vec<(crate::models::Memory, f64)> =
         results.iter().map(|m| (m.clone(), 0.0)).collect();
-    let memories = crate::mcp::decorate_memory_many(&scored, true, conn);
+    let mut memories = crate::mcp::decorate_memory_many(&scored, true, conn);
+    for (decorated, member) in memories.iter_mut().zip(clustered.iter()) {
+        if member.similar_count > 0
+            && let Some(obj) = decorated.as_object_mut()
+        {
+            obj.insert(
+                crate::models::field_names::SIMILAR_COUNT.to_string(),
+                json!(member.similar_count),
+            );
+        }
+    }
 
     let mut response = json!({
         "memories": memories,
         "count": memories.len(),
-        "mode": "session_start",
+        "mode": SESSION_START_MODE,
     });
 
     if let Some(llm_client) = llm
         && !results.is_empty()
     {
-        let pairs: Vec<(String, String)> = results
-            .iter()
-            .map(|m| (m.title.clone(), m.content.clone()))
-            .collect();
-        match llm_client.summarize_memories(&pairs) {
+        // #8443 — foreign-principal rows are labelled; the owner is the caller.
+        let (owner, pairs) = crate::role_grounding::summary_inputs_for(&results, caller);
+        match llm_client.summarize_memories_grounded(owner.as_deref(), &pairs) {
             Ok(summary) => {
                 response["summary"] = json!(summary);
             }
             Err(e) => {
-                tracing::warn!("session_start LLM summary failed: {}", e);
+                // #9213 — a failed summary is a degraded outcome: one
+                // structured WARN (the first summarized row stands for the
+                // batch) and the `summary_degraded` reason code on the
+                // response, never the provider text.
+                let lead_id = results.first().map_or("", |m| m.id.as_str());
+                let reason = crate::llm::record_degraded_hook(
+                    lead_id,
+                    crate::llm::DEGRADED_HOOK_SESSION_SUMMARY,
+                    &e,
+                );
+                response[crate::models::field_names::SUMMARY_DEGRADED] = json!(reason);
             }
         }
     }
@@ -129,7 +174,7 @@ pub(crate) fn handle_session_start(
     // Uncomment or gate behind a config flag if desired.
 
     // Auto-prepend namespace standard (after LLM summary, separate field)
-    super::inject_namespace_standard(conn, namespace, &mut response);
+    super::inject_namespace_standard(conn, namespace, caller, &mut response);
 
     Ok(response)
 }
@@ -155,6 +200,11 @@ pub struct SessionStartRequest {
     /// Output envelope: `json`, `toon`, or `toon_compact` (default).
     #[serde(default)]
     pub format: Option<String>,
+
+    /// #3171 — read-governance actor (single-tenant fallback; the resolved
+    /// caller wins when present).
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_session_start`.
@@ -169,7 +219,7 @@ impl McpTool for SessionStartTool {
         "Auto-recall recent memories on session start."
     }
     fn docs() -> &'static str {
-        "Most-recently-accessed/updated. At smart/autonomous tier, includes LLM summary."
+        "Most-recently-accessed/updated. At smart/autonomous tier, includes LLM summary. as_agent is unsupported; visibility uses the enforced caller. summary_degraded (#9213): the reason code when the LLM summary failed; absent when clean."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<SessionStartRequest>()
@@ -213,8 +263,11 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn fresh_db() -> (rusqlite::Connection, tempfile::NamedTempFile) {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    fn fresh_db() -> (
+        rusqlite::Connection,
+        crate::test_tmp_retain::SidecarTempFile,
+    ) {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = db::open(tmp.path()).expect("db::open");
         (conn, tmp)
     }
@@ -223,6 +276,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: ns.to_string(),
@@ -254,6 +309,122 @@ mod tests {
         db::insert(conn, &mem).expect("insert")
     }
 
+    // ---- #3348 — substrate namespaces on the `memory_session_start` funnel --
+    //
+    // Reported: `boot` listed inbox-derived rows. Pre-#3348 a `None` caller
+    // (single-tenant MCP stdio, no handshake identity) skipped the visibility
+    // post-filter entirely, so every other agent's `_messages/*` mail was
+    // eligible boot context on a shared store.
+
+    fn seed_in(conn: &rusqlite::Connection, ns: &str, title: &str, metadata: serde_json::Value) {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mem = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Mid,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: format!("body for {title}"),
+            priority: 5,
+            confidence: 1.0,
+            source: "test".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            metadata,
+            memory_kind: crate::models::MemoryKind::Observation,
+            confidence_source: crate::models::ConfidenceSource::CallerProvided,
+            version: 1,
+            ..Memory::default()
+        };
+        db::insert(conn, &mem).expect("insert");
+    }
+
+    fn boot_namespaces(resp: &serde_json::Value) -> Vec<String> {
+        resp["memories"]
+            .as_array()
+            .expect("memories array")
+            .iter()
+            .filter_map(|m| m["namespace"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn unscoped_session_start_withholds_substrate_rows_3348() {
+        let (conn, _tmp) = fresh_db();
+        seed_in(&conn, "proj", "own", json!({"agent_id": "ai:alice"}));
+        seed_in(
+            &conn,
+            "_messages/ai:carol",
+            "mail",
+            json!({"agent_id": "ai:bob", "target_agent_id": "ai:carol"}),
+        );
+        seed_in(
+            &conn,
+            "_agents",
+            "registry",
+            json!({"agent_id": "ai:bob", "scope": "collective"}),
+        );
+
+        for caller in [None, Some("ai:alice")] {
+            let resp =
+                handle_session_start(&conn, &json!({"limit": 50}), None, caller).expect("ok");
+            let namespaces = boot_namespaces(&resp);
+            assert!(
+                !namespaces.iter().any(|n| n.starts_with("_messages/")),
+                "#3348: an unscoped session_start must not serve another agent's \
+                 inbox mail as boot context (caller={caller:?}); got {namespaces:?}"
+            );
+            assert!(
+                !namespaces.iter().any(|n| n == "_agents"),
+                "#3348: a BROAD scope must not make the agent registry ambient boot \
+                 context (caller={caller:?}); got {namespaces:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn naming_the_inbox_namespace_still_boots_your_own_mail_3348() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
+        let (conn, _tmp) = fresh_db();
+        seed_in(
+            &conn,
+            "_messages/ai:carol",
+            "mail",
+            json!({"agent_id": "ai:bob", "target_agent_id": "ai:carol"}),
+        );
+        let mine = handle_session_start(
+            &conn,
+            &json!({"namespace": "_messages/ai:carol", "limit": 50}),
+            None,
+            Some("ai:carol"),
+        )
+        .expect("ok");
+        assert_eq!(
+            boot_namespaces(&mine).len(),
+            1,
+            "#3348: naming the namespace is the opt-in — the recipient must still \
+             reach their OWN inbox"
+        );
+
+        let theirs = handle_session_start(
+            &conn,
+            &json!({"namespace": "_messages/ai:carol", "limit": 50}),
+            None,
+            Some("ai:dave"),
+        )
+        .expect("ok");
+        assert!(
+            boot_namespaces(&theirs).is_empty(),
+            "#3348: the opt-in lifts the AMBIENT exclusion only — the owner/inbox \
+             predicate still confines the row to its addressee"
+        );
+    }
+
     // Happy path without LLM — returns memories + count, mode tag.
     #[test]
     fn no_llm_returns_memories_and_count() {
@@ -275,6 +446,107 @@ mod tests {
         let err = handle_session_start(&conn, &json!({"namespace": "has spaces"}), None, None)
             .unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    fn seed_memory_with_content(
+        conn: &rusqlite::Connection,
+        ns: &str,
+        title: &str,
+        content: &str,
+    ) -> String {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mem = Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Mid,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            tags: vec![],
+            priority: 5,
+            confidence: 1.0,
+            source: "test".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": "ai:test"}),
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: crate::models::ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+        };
+        db::insert(conn, &mem).expect("insert")
+    }
+
+    /// #3352 — 5 near-duplicates + 5 distinct → session_start limit=10
+    /// returns 6 memories, with `similar_count` on the collapsed cluster.
+    #[test]
+    fn session_start_clusters_near_duplicates_3352() {
+        let (conn, _tmp) = fresh_db();
+        let body = "The Grok A2A channel wiring check requires the inbox \
+                    poller to sort messages by created_at rather than priority \
+                    so that P10 crowding cannot hide a P9 mail about the same \
+                    channel fact.";
+        for i in 1..=5 {
+            let _ = seed_memory_with_content(
+                &conn,
+                "ss-dedupe",
+                &format!("Grok A2A channel wiring {i}"),
+                body,
+            );
+        }
+        let distinct = [
+            (
+                "Rust ownership aliasing",
+                "OWNERSHIP-10 many shared references xor one exclusive mutable borrow at a time.",
+            ),
+            (
+                "Postgres pool sizing",
+                "Read-path GET links p95 dropped after the handler stopped taking the writer lock.",
+            ),
+            (
+                "Schema ladder v96",
+                "embed_skip durable skip markers land as sqlite 0080 and postgres 0053 after v95.",
+            ),
+            (
+                "TLS listener 9077",
+                "Do not restart the live mTLS endpoint; tests must never point at production PG 5445.",
+            ),
+            (
+                "Cargo slot flock",
+                "Wrap every clippy and test invocation in cargo-slot.sh with CARGO_BUILD_JOBS set.",
+            ),
+        ];
+        for (title, content) in distinct {
+            let _ = seed_memory_with_content(&conn, "ss-dedupe", title, content);
+        }
+        let resp = handle_session_start(
+            &conn,
+            &json!({"namespace": "ss-dedupe", "limit": 10}),
+            None,
+            None,
+        )
+        .expect("ok");
+        assert_eq!(resp["count"].as_u64(), Some(6));
+        let mems = resp["memories"].as_array().expect("memories array");
+        assert_eq!(mems.len(), 6);
+        let similar = mems
+            .iter()
+            .filter_map(|m| m.get("similar_count").and_then(Value::as_u64))
+            .collect::<Vec<_>>();
+        assert_eq!(similar, vec![4]);
     }
 
     // Limit clamped at 50 — pass 1000, ensure no overflow.
@@ -311,7 +583,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "summary text"},
+                "message": {"content": "summary text"}, "done_reason": "stop",
                 "done": true,
             })))
             .mount(&server)

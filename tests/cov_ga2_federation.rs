@@ -32,6 +32,8 @@
 #![allow(clippy::too_many_lines)]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,12 +53,56 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 /// gate flips, yielding spurious 401/403s.
 static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
+/// #3582: authorize only this fixture's peer and namespace. The caller holds
+/// FED_ENV_LOCK until after this guard drops, including during panic unwinding.
+struct NamespaceScopeGuard([(&'static str, Option<std::ffi::OsString>); 2]);
+
+impl NamespaceScopeGuard {
+    fn new(peer: &str, namespace: &str) -> Self {
+        use ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV;
+        use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+        let guard = Self([
+            (PEER_ATTESTATION_ENV, std::env::var_os(PEER_ATTESTATION_ENV)),
+            (
+                REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                std::env::var_os(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV),
+            ),
+        ]);
+        let allowlist = json!({peer: {
+            "allowed_sender_agent_ids": [peer],
+            "allowed_namespaces": [namespace],
+        }});
+        // SAFETY: every caller holds FED_ENV_LOCK; Drop restores both variables
+        // before that async mutex guard is released.
+        unsafe {
+            std::env::set_var(PEER_ATTESTATION_ENV, allowlist.to_string());
+            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
+        }
+        guard
+    }
+}
+
+impl Drop for NamespaceScopeGuard {
+    fn drop(&mut self) {
+        // SAFETY: the enclosing test still holds FED_ENV_LOCK.
+        for (key, previous) in &self.0 {
+            unsafe {
+                if let Some(value) = previous {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Router scaffolding (sqlite) — mirrors tests/cov3_handlers_sqlite.rs.
 // ---------------------------------------------------------------------------
 
-fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -81,7 +127,7 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -90,17 +136,30 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
@@ -147,7 +206,7 @@ const PEER_HEADER: &str = "x-peer-id";
 /// guard + the signing key so the test can sign bodies that
 /// `resolve_peer_verifying_key` will then verify against the enrolled key.
 fn enroll_peer(peer_id: &str) -> (tempfile::TempDir, SigningKey) {
-    let dir = tempfile::tempdir().expect("keydir");
+    let dir = private_tempdir();
     let kp = ai_memory::identity::keypair::generate(peer_id).expect("gen keypair");
     ai_memory::identity::keypair::save(&kp, dir.path()).expect("save keypair");
     // SAFETY: caller holds FED_ENV_LOCK for the duration.
@@ -268,6 +327,7 @@ async fn sync_push_empty_batch_acks_and_runs_deferred_embed_noop() {
 #[tokio::test]
 async fn sync_push_applies_signals_sqlite() {
     let _g = FED_ENV_LOCK.lock().await;
+    let _scope = NamespaceScopeGuard::new("ai:cov-ga2-sigpeer", "covga2sig");
     unsafe {
         std::env::set_var(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0");
         std::env::set_var(
@@ -326,7 +386,7 @@ async fn sync_push_applies_signals_sqlite() {
         ]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, "ai:cov-ga2-sigpeer")])).await;
     unsafe {
         std::env::remove_var(ai_memory::federation::signing::REQUIRE_SIG_ENV);
         std::env::remove_var(ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV);
@@ -357,7 +417,8 @@ async fn sync_push_applies_signals_sqlite() {
 #[tokio::test]
 async fn sync_push_applies_action_transition_sqlite() {
     let _g = FED_ENV_LOCK.lock().await;
-    let keydir = tempfile::tempdir().expect("keydir");
+    let _scope = NamespaceScopeGuard::new("ai:cov-ga2-txactor", "covga2tx");
+    let keydir = private_tempdir();
     let actor = "ai:cov-ga2-txactor";
     let kp = ai_memory::identity::keypair::generate(actor).expect("kp");
     ai_memory::identity::keypair::save(&kp, keydir.path()).expect("save");
@@ -442,7 +503,7 @@ async fn sync_push_applies_action_transition_sqlite() {
         ],
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, "ai:cov-ga2-txactor")])).await;
     unsafe {
         std::env::remove_var(ai_memory::federation::signing::REQUIRE_SIG_ENV);
         std::env::remove_var(ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV);
@@ -484,7 +545,8 @@ async fn sync_push_applies_action_transition_sqlite() {
 #[tokio::test]
 async fn sync_push_replayed_action_transition_refused_1805() {
     let _g = FED_ENV_LOCK.lock().await;
-    let keydir = tempfile::tempdir().expect("keydir");
+    let _scope = NamespaceScopeGuard::new("ai:cov-ga2-replayactor", "covga2replay");
+    let keydir = private_tempdir();
     let actor = "ai:cov-ga2-replayactor";
     let kp = ai_memory::identity::keypair::generate(actor).expect("kp");
     ai_memory::identity::keypair::save(&kp, keydir.path()).expect("save");
@@ -517,7 +579,7 @@ async fn sync_push_replayed_action_transition_refused_1805() {
         };
         ai_memory::actions::create(&conn, &action).expect("seed action");
     }
-    let nonce = b"cov-ga2-replay-nonce".to_vec();
+    let nonce = b"cov-ga2-replay-1".to_vec();
     let signable = ai_memory::identity::sign::SignableTransition {
         action_id: "cov-ga2-act-replay",
         namespace: ns,
@@ -551,7 +613,7 @@ async fn sync_push_replayed_action_transition_refused_1805() {
         .unwrap()
     };
     // First delivery: fresh nonce → applies.
-    let (s1, b1) = decode(&r, push_req(&make_body(), &[])).await;
+    let (s1, b1) = decode(&r, push_req(&make_body(), &[(PEER_HEADER, actor)])).await;
     assert!(s1.is_success(), "first push acks; status={s1} body={b1}");
     assert_eq!(
         b1["action_transitions_applied"].as_i64().unwrap_or(-1),
@@ -559,8 +621,9 @@ async fn sync_push_replayed_action_transition_refused_1805() {
         "first signed tx applies; body={b1}"
     );
     // Second delivery: byte-identical signed op, fresh outer envelope →
-    // the (peer, base64(nonce)) is already recorded → refused PRE-CAS.
-    let (s2, b2) = decode(&r, push_req(&make_body(), &[])).await;
+    // the durable (action_id, nonce) identity is already recorded → an
+    // idempotent noop (#4204), nothing re-applied.
+    let (s2, b2) = decode(&r, push_req(&make_body(), &[(PEER_HEADER, actor)])).await;
     unsafe {
         std::env::remove_var(ai_memory::federation::signing::REQUIRE_SIG_ENV);
         std::env::remove_var(ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV);
@@ -575,14 +638,14 @@ async fn sync_push_replayed_action_transition_refused_1805() {
         0,
         "replayed tx must NOT re-apply; body={b2}"
     );
-    assert!(
-        b2["skipped"].as_i64().unwrap_or(0) >= 1,
-        "#1805: replayed nonce is refused (skipped), not a CAS noop; body={b2}"
-    );
     assert_eq!(
-        b2["noop"].as_i64().unwrap_or(-1),
+        b2["skipped"].as_i64().unwrap_or(-1),
         0,
-        "#1805: replay never reaches the CAS, so noop stays 0; body={b2}"
+        "#4204: a re-delivery of an applied op is never skipped; body={b2}"
+    );
+    assert!(
+        b2["noop"].as_i64().unwrap_or(0) >= 1,
+        "#1805/#4204: the replay is an idempotent noop and never re-applies; body={b2}"
     );
     // The action is claimed exactly once.
     let conn = ai_memory::db::open(t.path()).expect("verify conn");
@@ -808,7 +871,7 @@ async fn sync_push_sig_present_no_enrolled_key_refuses_401() {
     // REQUIRE_SIG default ON, a sig header present, but NO enrolled key for
     // the peer (KEY_DIR points at an empty dir) → (Some, None) arm:
     // x_memory_sig_no_enrolled_key 401.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     unsafe {
         std::env::set_var(ai_memory::identity::keypair::KEY_DIR_ENV, dir.path());
     }
@@ -998,7 +1061,7 @@ async fn sync_since_require_sig_off_permissive_ok() {
 async fn sync_since_sig_present_no_enrolled_key_refuses_401() {
     let _g = FED_ENV_LOCK.lock().await;
     clear_fed_env();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     unsafe {
         std::env::set_var(ai_memory::identity::keypair::KEY_DIR_ENV, dir.path());
     }
@@ -1064,6 +1127,8 @@ fn ga2_memory(id: &str) -> ai_memory::models::Memory {
     let now = chrono::Utc::now().to_rfc3339();
     ai_memory::models::Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: ai_memory::models::Tier::Mid,
         namespace: "covga2".to_string(),
@@ -1105,6 +1170,8 @@ fn ga2_link() -> ai_memory::models::MemoryLink {
         valid_from: None,
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -1114,6 +1181,8 @@ fn ga2_link() -> ai_memory::models::MemoryLink {
 fn quorum_config(
     peers: Vec<ai_memory::federation::PeerEndpoint>,
 ) -> ai_memory::federation::FederationConfig {
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(300))
         .build()
@@ -1142,46 +1211,64 @@ fn unreachable_peer() -> ai_memory::federation::PeerEndpoint {
     ai_memory::federation::PeerEndpoint {
         id: "peer-ga2-dead".to_string(),
         // 127.0.0.1:1 is reserved + unbound → connection refused fast.
-        sync_push_url: "http://127.0.0.1:1/api/v1/sync/push".to_string(),
+        sync_push_url: "https://127.0.0.1:1/api/v1/sync/push".to_string(),
+        outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     }
 }
 
 #[tokio::test]
 async fn broadcast_archive_quorum_no_peers_ok() {
+    let _g = FED_ENV_LOCK.lock().await;
     let cfg = quorum_config(Vec::new());
-    let tracker = ai_memory::federation::sync::broadcast_archive_quorum(&cfg, "arch-1")
-        .await
-        .expect("archive quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_archive_quorum(
+        &cfg,
+        "arch-1",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("archive quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
 #[tokio::test]
 async fn broadcast_delete_quorum_no_peers_ok() {
+    let _g = FED_ENV_LOCK.lock().await;
     let cfg = quorum_config(Vec::new());
-    let tracker = ai_memory::federation::sync::broadcast_delete_quorum(&cfg, "del-1")
-        .await
-        .expect("delete quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_delete_quorum(
+        &cfg,
+        "del-1",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("delete quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
 #[tokio::test]
 async fn broadcast_link_quorum_no_peers_ok() {
+    let _g = FED_ENV_LOCK.lock().await;
     let cfg = quorum_config(Vec::new());
     let link = ga2_link();
-    let tracker = ai_memory::federation::sync::broadcast_link_quorum(&cfg, &link)
-        .await
-        .expect("link quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_link_quorum(
+        &cfg,
+        &link,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("link quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
 #[tokio::test]
 async fn broadcast_consolidate_quorum_no_peers_ok() {
+    let _g = FED_ENV_LOCK.lock().await;
     let cfg = quorum_config(Vec::new());
     let mem = ga2_memory("consol-new");
     let sources = vec!["src-a".to_string(), "src-b".to_string()];
-    let tracker = ai_memory::federation::sync::broadcast_consolidate_quorum(&cfg, &mem, &sources)
-        .await
-        .expect("consolidate quorum returns tracker");
+    let tracker =
+        ai_memory::federation::sync::broadcast_consolidate_quorum(&cfg, &mem, &sources, &[], &[])
+            .await
+            .expect("consolidate quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
@@ -1193,17 +1280,25 @@ async fn broadcast_quorum_with_unreachable_peer_exercises_fanout_fail_arm() {
     // drain `if !joins.is_empty()`. All four broadcast functions share
     // this loop shape; archive exercises it here.
     let cfg = quorum_config(vec![unreachable_peer()]);
-    let tracker = ai_memory::federation::sync::broadcast_archive_quorum(&cfg, "arch-fanout")
-        .await
-        .expect("archive quorum with dead peer still returns Ok at W=1");
+    let tracker = ai_memory::federation::sync::broadcast_archive_quorum(
+        &cfg,
+        "arch-fanout",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("archive quorum with dead peer still returns Ok at W=1");
     // Only the local commit ack; no peer ack.
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 
     let cfg2 = quorum_config(vec![unreachable_peer()]);
     let link = ga2_link();
-    let t2 = ai_memory::federation::sync::broadcast_link_quorum(&cfg2, &link)
-        .await
-        .expect("link quorum with dead peer still returns Ok at W=1");
+    let t2 = ai_memory::federation::sync::broadcast_link_quorum(
+        &cfg2,
+        &link,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("link quorum with dead peer still returns Ok at W=1");
     assert!(t2.finalise(std::time::Instant::now()).is_ok());
 }
 
@@ -1246,7 +1341,7 @@ async fn pg_router(url: &str) -> axum::Router {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -1255,17 +1350,30 @@ async fn pg_router(url: &str) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec!["ai:cov-ga2".to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -1339,4 +1447,18 @@ async fn pg_sync_push_via_store_invalid_sender_rejected() {
         status == StatusCode::BAD_REQUEST || status == StatusCode::FORBIDDEN,
         "invalid pg sender rejected; status={status}"
     );
+}
+
+/// #7178 - a key directory must satisfy the #3198 gate whatever the process
+/// umask, so the mode is set on the builder and the directory never exists in a
+/// umask-derived (group-writable) mode.
+fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("keydir-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().expect("private tempdir")
 }

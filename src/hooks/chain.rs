@@ -171,6 +171,103 @@ pub enum ChainResult {
 }
 
 // ---------------------------------------------------------------------------
+// #2390 (N9) — hook-payload namespace keys
+// ---------------------------------------------------------------------------
+
+/// Top-level hook-payload key carrying the SINGLE in-flight namespace.
+///
+/// Read by [`HookChain::fire`] for substrate-built (post-* / eviction / signal)
+/// envelopes, and STAMPED by [`dispatch_pre_event_enforced`] on every pre-event
+/// payload so hook handlers can see which namespace the write touches.
+pub const PAYLOAD_KEY_NAMESPACE: &str = crate::mcp::param_names::NAMESPACE;
+
+/// Top-level hook-payload key carrying the in-flight namespace SET, for
+/// operations that legitimately span more than one namespace (a link's two
+/// endpoints, a consolidation's N sources, a bulk store's N bodies). Stamped
+/// alongside [`PAYLOAD_KEY_NAMESPACE`] whenever the set has more than one entry.
+pub const PAYLOAD_KEY_NAMESPACES: &str = "namespaces";
+
+/// #2390 (N9) — extract the in-flight namespace set from a hook payload.
+///
+/// Reads [`PAYLOAD_KEY_NAMESPACES`] (array of strings) first, then falls back to
+/// the scalar [`PAYLOAD_KEY_NAMESPACE`]. Returns an empty `Vec` when neither is
+/// present, which [`HookConfig::matches_any_namespace`] treats exactly like the
+/// legacy `matches_namespace(None)` (wildcard hooks fire, scoped hooks do not).
+///
+/// Blank / non-string entries are dropped: a hook scope can never match them, so
+/// carrying them would only dilute the set.
+#[must_use]
+pub fn payload_namespaces(payload: &Value) -> Vec<String> {
+    if let Some(arr) = payload
+        .get(PAYLOAD_KEY_NAMESPACES)
+        .and_then(Value::as_array)
+    {
+        let out: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    payload
+        .get(PAYLOAD_KEY_NAMESPACE)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| vec![s.to_owned()])
+        .unwrap_or_default()
+}
+
+/// #2390 (N9) — stamp the substrate-resolved namespace set onto a pre-event
+/// payload, OVERWRITING any caller-supplied key.
+///
+/// The overwrite is the security property: three pre-event dispatch sites
+/// forward caller JSON verbatim as the hook payload (`memory_link` /
+/// `memory_reflect` MCP arguments, the HTTP link body), and [`HookChain::fire`]
+/// used to trust `payload["namespace"]`. A caller could therefore add
+/// `"namespace": "unwatched"` to a `memory_link` call and skip a namespace-
+/// scoped PreLink guard hook. Pre-event scoping now matches on the substrate's
+/// set (passed to [`HookChain::fire_scoped`]); this stamp keeps the payload the
+/// hook handler SEES consistent with the set it was matched against.
+fn stamp_namespaces(payload: &mut Value, namespaces: &[String]) {
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    match namespaces {
+        // Nothing resolved. Drop only the key WE own; leave a caller/handler
+        // supplied `namespace` byte-untouched so existing payload shapes are
+        // preserved (notably `consult_pre_governance_decision_gate`, which
+        // deliberately carries `"namespace": ""` on the global-governance
+        // `memory_check_agent_action` surface — #2356). Fabricating or deleting
+        // a namespace here would be a lie either way, and it cannot re-open the
+        // scoping bypass: pre-event matching reads the substrate-resolved
+        // `namespaces` slice, never the payload.
+        [] => {
+            obj.remove(PAYLOAD_KEY_NAMESPACES);
+        }
+        [one] => {
+            obj.insert(
+                PAYLOAD_KEY_NAMESPACE.to_string(),
+                Value::String(one.clone()),
+            );
+            obj.remove(PAYLOAD_KEY_NAMESPACES);
+        }
+        many => {
+            obj.insert(
+                PAYLOAD_KEY_NAMESPACE.to_string(),
+                Value::String(many[0].clone()),
+            );
+            obj.insert(
+                PAYLOAD_KEY_NAMESPACES.to_string(),
+                Value::Array(many.iter().cloned().map(Value::String).collect()),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // HookChain — priority-sorted, fire-in-order
 // ---------------------------------------------------------------------------
 
@@ -245,6 +342,39 @@ impl HookChain {
         payload: Value,
         registry: &mut ExecutorRegistry,
     ) -> ChainResult {
+        // #2390 (N9) — the legacy entry point keeps the FBL-29 contract of
+        // reading the in-flight namespace out of the payload. This is correct
+        // for post-* observers / eviction / signal chains, whose payloads are
+        // SUBSTRATE-BUILT envelopes. PRE-event dispatch must NOT use it (a
+        // caller-supplied `namespace` key would be trusted); those paths go
+        // through `fire_scoped` with a substrate-resolved namespace set. See
+        // `dispatch_pre_event_enforced`.
+        let namespaces = payload_namespaces(&payload);
+        self.fire_scoped(event, payload, &namespaces, registry)
+            .await
+    }
+
+    /// #2390 (N9) — `fire` with the in-flight namespace(s) supplied by the
+    /// CALLER instead of read out of the payload.
+    ///
+    /// Pre-event dispatch resolves the namespace from the substrate (the
+    /// operation's target row / the resolved default-namespace ladder) and
+    /// passes it here, so per-hook namespace scoping is evaluated against what
+    /// the write will ACTUALLY touch rather than against whatever the caller
+    /// happened to put in the request body. `namespaces` may carry more than one
+    /// entry for operations that span namespaces (a link's two endpoints, a
+    /// consolidation's N sources, a bulk store's N bodies) — a hook fires when
+    /// it covers ANY of them ([`HookConfig::matches_any_namespace`]).
+    ///
+    /// An EMPTY slice preserves the [`HookConfig::matches_namespace`] `None`
+    /// semantics (wildcard hooks fire, scoped hooks do not).
+    pub async fn fire_scoped(
+        &self,
+        event: HookEvent,
+        payload: Value,
+        namespaces: &[String],
+        registry: &mut ExecutorRegistry,
+    ) -> ChainResult {
         let mut current_payload = payload;
         let mut accumulated_delta = MemoryDelta::default();
         let mut modified = false;
@@ -267,7 +397,21 @@ impl HookChain {
             .map(|h| (h.clone(), registry.get(h)))
             .collect();
 
-        for (cfg, executor) in prepared {
+        for (hook_index, (cfg, executor)) in prepared.into_iter().enumerate() {
+            // FBL-29 — skip a hook whose configured `namespace` pattern does
+            // not cover the in-flight namespace. A `*`/empty pattern (the
+            // field is required, so there is no schema default) matches
+            // everything, so configs that use `*` are byte-identical. A scoped
+            // hook no longer fires (Modify / Deny) in namespaces the operator
+            // scoped it OUT of.
+            //
+            // #2390 (N9) — the namespace set is now resolved by the CALLER and
+            // fixed for the whole chain, so a hook's `Modify` cannot rewrite the
+            // payload's namespace mid-chain and thereby change which LATER hooks
+            // are in scope.
+            if !cfg.matches_any_namespace(namespaces) {
+                continue;
+            }
             // G6: derive the per-hook budget from what's left of the
             // chain deadline. `None` means the deadline already
             // passed — record a violation, treat the remaining hooks
@@ -365,10 +509,21 @@ impl HookChain {
                                 error = %e,
                                 "hooks: chain hook errored; fail_mode=closed, denying"
                             );
+                            // #3708 — the caller gets a CLOSED VOCABULARY. The
+                            // hook's own stdout (via `Decode.reason`), its
+                            // stderr (via `ChildExit`) and the operator's
+                            // command PATH must not cross to a caller. The
+                            // `tracing::warn!` above keeps all of it for the
+                            // operator.
                             return ChainResult::Deny {
+                                // #3708 — NAME the failing hook by its INDEX in
+                                // the chain, never by `cfg.command` (a filesystem
+                                // path that is operator config). An operator can
+                                // map an index to a hook from their own config;
+                                // a caller learns nothing they did not supply.
                                 reason: format!(
-                                    "hook {} errored under fail_mode=closed: {e}",
-                                    cfg.command.display()
+                                    "hook #{hook_index} errored under fail_mode=closed: {}",
+                                    crate::hooks::executor::caller_safe_kind(&e)
                                 ),
                                 code: 503,
                             };
@@ -539,6 +694,7 @@ where
 pub async fn dispatch_pre_event_enforced(
     event: HookEvent,
     payload: Value,
+    namespaces: &[String],
     all_hooks: &[HookConfig],
     mode: super::enforce::HookEnforceMode,
     required: &[HookEvent],
@@ -558,8 +714,27 @@ pub async fn dispatch_pre_event_enforced(
     // 2) Fire the chain with `effective_fail_mode` threaded through every hook
     //    (required fail-open hooks forced Closed under enforce).
     let effective = super::enforce::effective_hooks_for_event(all_hooks, event, mode, required);
+    // 3) #2390 (N9) — fail CLOSED when the in-flight namespace could not be
+    //    resolved AND a namespace-scoped hook is configured for this event.
+    //    Proceeding would silently skip that hook (`matches_namespace(None)` is
+    //    false), which is the exact silent-bypass class this gate exists to
+    //    prevent — and it would be caller-triggerable by passing an id that does
+    //    not resolve. When every configured hook is wildcard-scoped the
+    //    namespace is irrelevant and the chain runs normally.
+    if let Some(deny) =
+        super::enforce::unresolved_namespace_deny(&effective, event, mode, namespaces)
+    {
+        return deny;
+    }
+    // 4) Stamp the substrate-resolved namespace(s) onto the payload the hook
+    //    handler receives, OVERWRITING any caller-supplied key, then match hook
+    //    scopes against the substrate set (never against caller-controlled JSON).
+    let mut payload = payload;
+    stamp_namespaces(&mut payload, namespaces);
     let chain = HookChain::new(effective);
-    chain.fire(event, payload, registry).await
+    chain
+        .fire_scoped(event, payload, namespaces, registry)
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -941,17 +1116,30 @@ mod tests {
         let mut modified = false;
         let mut askuser_queue: Vec<AskUserPrompt> = Vec::new();
 
-        for (cfg, executor) in sorted {
+        for (hook_index, (cfg, executor)) in sorted.into_iter().enumerate() {
             let fire_result = executor.fire(event, current_payload.clone()).await;
             let decision = match fire_result {
                 Ok(d) => d.degrade_modify_for_post_event(event),
                 Err(e) => match cfg.fail_mode {
                     FailMode::Open => HookDecision::Allow,
                     FailMode::Closed => {
+                        // #3708 — this POST-EVENT arm had NO operator log line,
+                        // so the caller-facing `reason` was the ONLY place the
+                        // error text went. Redacting it without adding the log
+                        // would make a post-event hook failure undiagnosable,
+                        // so the `warn!` lands together with the closed
+                        // vocabulary, matching the pre-event arm above.
+                        tracing::warn!(
+                            command = %cfg.command.display(),
+                            event = ?event,
+                            error = %e,
+                            "hooks: post-event chain hook errored; fail_mode=closed, denying"
+                        );
                         return ChainResult::Deny {
+                            // #3708 — index, not the operator's command path.
                             reason: format!(
-                                "hook {} errored under fail_mode=closed: {e}",
-                                cfg.command.display()
+                                "hook #{hook_index} errored under fail_mode=closed: {}",
+                                crate::hooks::executor::caller_safe_kind(&e)
                             ),
                             code: 503,
                         };
@@ -1030,6 +1218,45 @@ mod tests {
         let chain = HookChain::for_event(&all, HookEvent::PreStore);
         assert_eq!(chain.hooks().len(), 1);
         assert_eq!(chain.hooks()[0].command, PathBuf::from("/bin/keep"));
+    }
+
+    #[tokio::test]
+    async fn fire_skips_hook_scoped_out_of_namespace() {
+        // FBL-29 — a hook scoped `namespace = "team/*"` must NOT fire on a
+        // write into `personal/notes`. The hook is `fail_mode = Closed` with a
+        // nonexistent command: if the namespace gate skips it (correct), the
+        // chain returns Allow WITHOUT ever spawning; if the gate were absent it
+        // would try to exec the missing command, error, and — under Closed —
+        // Deny. Asserting Allow proves the scoped-out hook was skipped.
+        let mut scoped = make_cfg(0, FailMode::Closed, "/nonexistent/deny-hook-bin");
+        scoped.namespace = "team/*".to_string();
+        let chain = HookChain::new(vec![scoped]);
+        let mut registry = ExecutorRegistry::new();
+
+        let out_of_scope = chain
+            .fire(
+                HookEvent::PreStore,
+                json!({ "namespace": "personal/notes", "title": "t", "content": "c" }),
+                &mut registry,
+            )
+            .await;
+        assert!(
+            matches!(out_of_scope, ChainResult::Allow),
+            "a team/* hook must not fire (Modify/Deny) on a personal/notes write; got {out_of_scope:?}"
+        );
+
+        // A namespace-less payload also leaves a scoped hook dormant.
+        let no_ns = chain
+            .fire(
+                HookEvent::PreStore,
+                json!({ "title": "t", "content": "c" }),
+                &mut registry,
+            )
+            .await;
+        assert!(
+            matches!(no_ns, ChainResult::Allow),
+            "a scoped hook must not fire on a namespace-less payload; got {no_ns:?}"
+        );
     }
 
     // ---- first-deny-wins ----------------------------------------------------
@@ -1208,9 +1435,19 @@ mod tests {
         match result {
             ChainResult::Deny { reason, code } => {
                 assert_eq!(code, 503);
+                // #3708 — this used to assert the reason CONTAINS "/bin/strict",
+                // i.e. it required the operator's command PATH in a caller-facing
+                // string. That encoded the defect as a requirement. The intent
+                // (name the failing hook) is legitimate and is now served by the
+                // chain INDEX, which an operator can map from their own config
+                // and which tells a caller nothing they did not supply.
                 assert!(
-                    reason.contains("/bin/strict"),
-                    "deny reason should name the failing hook: {reason}"
+                    reason.contains("hook #"),
+                    "deny reason should name the failing hook by index: {reason}"
+                );
+                assert!(
+                    !reason.contains("/bin/strict"),
+                    "#3708: the operator command path must NOT reach the caller: {reason}"
                 );
                 assert!(
                     reason.contains("fail_mode=closed"),
@@ -1689,6 +1926,7 @@ mod tests {
         let result = dispatch_pre_event_enforced(
             HookEvent::PreStore,
             store_payload,
+            &["default".to_string()],
             &all_hooks,
             HookEnforceMode::Enforce,
             &required,
@@ -1725,6 +1963,7 @@ mod tests {
         let result = dispatch_pre_event_enforced(
             HookEvent::PreStore,
             json!({}),
+            &[],
             &all_hooks,
             HookEnforceMode::Enforce,
             &required,
@@ -1747,6 +1986,7 @@ mod tests {
             HookEvent::PreStore,
             json!({}),
             &[],
+            &[],
             HookEnforceMode::Off,
             &required,
             &mut reg,
@@ -1765,6 +2005,7 @@ mod tests {
             HookEvent::PreStore,
             json!({}),
             &[],
+            &[],
             HookEnforceMode::Advisory,
             &required,
             &mut reg,
@@ -1781,6 +2022,7 @@ mod tests {
         let result = dispatch_pre_event_enforced(
             HookEvent::PreStore,
             json!({}),
+            &[],
             &[],
             HookEnforceMode::Enforce,
             &required,

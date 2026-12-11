@@ -19,6 +19,67 @@ use super::transport::AppState;
 
 // --- /api/v1/capabilities (GET) -------------------------------------------
 
+/// #3183 — `capabilities.skills` key overlaid on a postgres-backed daemon.
+const CAP_SKILLS: &str = "skills";
+/// #3183 — `capabilities.skills.implemented` key (forced `false` on postgres).
+const CAP_SKILLS_IMPLEMENTED: &str = "implemented";
+/// #3183 — additive postgres-disclosure flag on `capabilities.skills`.
+const CAP_SKILLS_UNSUPPORTED_ON_POSTGRES: &str = "unsupported_on_postgres";
+/// #3183 — additive human-readable reason on `capabilities.skills`.
+const CAP_SKILLS_UNSUPPORTED_REASON: &str = "unsupported_reason";
+/// #3183 — the reason text. Names the tracking issue so an operator reading
+/// the wire can find the port, and states the failure mode (hard 501, not a
+/// degraded mode) rather than implying a partial plane.
+const CAP_SKILLS_POSTGRES_REASON: &str = "the skills plane is sqlite-only: postgres ships no skills table, so every \
+     /api/v1/skill/* path returns 501 NOT IMPLEMENTED and the memory_skill_* MCP \
+     tools are unavailable on a postgres-backed daemon (port tracked by #2804)";
+
+/// #3340 — `capabilities.atomisation` key overlaid on a postgres-backed daemon.
+const CAP_ATOMISATION: &str = "atomisation";
+/// #3340 — additive postgres-disclosure flag on `capabilities.atomisation`.
+const CAP_ATOMISATION_UNSUPPORTED_ON_POSTGRES: &str = "unsupported_on_postgres";
+/// #3340 — additive human-readable reason on `capabilities.atomisation`.
+const CAP_ATOMISATION_UNSUPPORTED_REASON: &str = "unsupported_reason";
+/// #3340 — the value the engine-bound sub-feature strings take on postgres.
+/// `CapabilityAtomisation::current()` hardcodes each to `"implemented"`, a
+/// backend-blind claim; on postgres the engine never runs.
+const CAP_ATOMISATION_UNSUPPORTED_VALUE: &str = "unsupported_on_postgres";
+/// #3340 — the engine-bound sub-feature keys the postgres daemon skips on
+/// every write. `recall_preference` / `forensic` / `link_relation` are
+/// read/label surfaces, not engine execution, so they are left untouched.
+const CAP_ATOMISATION_ENGINE_FIELDS: [&str; 4] = ["tool", "cli", "auto", "curator"];
+/// #3340 — the reason text. Names the tracking issue and states the failure
+/// mode (every store reports `atomise_outcome=skipped_backend_unsupported`;
+/// the HTTP atomise route refuses with `EngineRequired`) rather than implying
+/// a degraded mode.
+const CAP_ATOMISATION_POSTGRES_REASON: &str = "the atomisation engine is sqlite-only: it is typed on a rusqlite::Connection, so on a \
+     postgres-backed daemon every auto/tool/cli/curator path reports \
+     atomise_outcome=skipped_backend_unsupported (the HTTP atomise route refuses with \
+     EngineRequired) and no decomposition is written (#3340)";
+
+/// #3340 — honest postgres overlay for the `capabilities.atomisation` object,
+/// mirroring the #3183 skills overlay one plane over. Flips the engine-bound
+/// sub-feature strings from the backend-blind `"implemented"` to
+/// `"unsupported_on_postgres"` and discloses additively, leaving the
+/// read/label surfaces (`recall_preference`/`forensic`/`link_relation`)
+/// untouched. Pure so it is pinnable without a live postgres.
+fn overlay_atomisation_for_postgres(atomisation: &mut serde_json::Map<String, serde_json::Value>) {
+    for field in CAP_ATOMISATION_ENGINE_FIELDS {
+        atomisation.insert(
+            field.to_string(),
+            serde_json::Value::String(CAP_ATOMISATION_UNSUPPORTED_VALUE.to_string()),
+        );
+    }
+    atomisation.insert(
+        CAP_ATOMISATION_UNSUPPORTED_ON_POSTGRES.to_string(),
+        serde_json::Value::Bool(true),
+    );
+    atomisation.insert(
+        CAP_ATOMISATION_UNSUPPORTED_REASON.to_string(),
+        serde_json::Value::String(CAP_ATOMISATION_POSTGRES_REASON.to_string()),
+    );
+}
+
 pub async fn get_capabilities(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -68,6 +129,18 @@ pub async fn get_capabilities(
         .as_ref()
         .as_ref()
         .is_some_and(|e| !e.is_degraded());
+    // #3063 — the `models.*` block must report the CONSTRUCTED embedder's
+    // model + dim, not the resolved-config default (they diverge under the
+    // embedding-guard-gap: config resolves nomic-768 while boot fell back to
+    // the local MiniLM-384 embedder). Reconcile against the live embedder;
+    // a loud one-shot WARN fires when they disagree.
+    let reconciled_models = crate::embeddings::reconcile_capability_models(
+        app.resolved_models.current().as_ref(),
+        app.embedder
+            .as_ref()
+            .as_ref()
+            .map(|e| e as &dyn crate::embeddings::Embed),
+    );
     let lock = app.db.lock().await;
     let conn = &lock.0;
     let result = match accept {
@@ -76,8 +149,9 @@ pub async fn get_capabilities(
             // v0.7.x (issue #1168) — the operator-resolved models
             // triple drives the `models.*` block so it matches the
             // boot banner + the live LLM client wiring, not the
-            // compiled tier preset.
-            app.resolved_models.as_ref(),
+            // compiled tier preset. #3063 — reconciled to the
+            // constructed embedder above.
+            &reconciled_models,
             None,
             embedder_loaded,
             Some(conn),
@@ -92,7 +166,7 @@ pub async fn get_capabilities(
         ),
         _ => crate::mcp::handle_capabilities_with_conn(
             app.tier_config.as_ref(),
-            app.resolved_models.as_ref(),
+            &reconciled_models,
             None,
             embedder_loaded,
             Some(conn),
@@ -139,6 +213,19 @@ pub async fn get_capabilities(
             .unwrap_or(0)
     };
 
+    // PR-C pg-parity (5-agent vote 4d3ea1c5) — resolve the live KG backend
+    // tag once, cfg-split like `db_schema_version` above because `app.store`
+    // (the SAL trait handle) exists only under the `sal` feature. In the
+    // non-sal default build the daemon is sqlite-only and traverses
+    // `memory_links` via recursive CTE, so the tag is compile-time `cte`.
+    #[cfg(feature = "sal")]
+    let kg_backend_tag: &str = app.store.kg_backend().as_str();
+    // `crate::store` (home of `KgBackend`) is itself `sal`-gated, so the
+    // non-sal arm uses the literal recursive-CTE tag directly — the default
+    // sqlite-only build has no AGE and no alternate KG path.
+    #[cfg(not(feature = "sal"))]
+    let kg_backend_tag: &str = "cte";
+
     match result {
         Ok(mut v) => {
             // v0.7.0 Wave-3 — surface the resolved storage backend so
@@ -150,6 +237,22 @@ pub async fn get_capabilities(
                 obj.insert(
                     field_names::STORAGE_BACKEND.to_string(),
                     serde_json::Value::String(app.storage_backend.as_str().to_string()),
+                );
+                // PR-C pg-parity (5-agent vote 4d3ea1c5) — surface the live
+                // knowledge-graph traversal backend (`age` on an AGE-enabled
+                // postgres daemon, else `cte`) resolved from the SAL store,
+                // NOT the config-construction default `kg_backend: None`. The
+                // MCP `memory_capabilities` path is structurally sqlite-only
+                // (#1675/n24 — `ai-memory mcp` always opens a local rusqlite
+                // Connection), so its overlay correctly reports the recursive
+                // CTE posture; the postgres KG lives only behind the HTTP
+                // daemon, which is exactly this handler. Always emitted here
+                // (cte | age) so a polling client can rely on the field shape
+                // — closing the pre-PR-C gap where the field was omitted on a
+                // postgres daemon (the `skip_serializing_if = None` default).
+                obj.insert(
+                    "kg_backend".to_string(),
+                    serde_json::Value::String(kg_backend_tag.to_string()),
                 );
                 // v0.7.0.1 S75 — surface the live DB schema-migration
                 // version (`MAX(version)` from the `schema_version`
@@ -166,6 +269,52 @@ pub async fn get_capabilities(
                     "db_schema_version".to_string(),
                     serde_json::Value::Number(serde_json::Number::from(db_schema_version)),
                 );
+                // #3183 — claims-truth on the skills plane. `CapabilitySkills`
+                // is a compile-time constant (`implemented: true`) because the
+                // skills SUBSTRATE is always built in; but that substrate is
+                // typed on a `rusqlite::Connection`, so on a postgres-backed
+                // daemon it can only ever reach the node-local scratch SQLite
+                // file — the 8 `/api/v1/skill/*` paths are fully fail-closed
+                // 501s (absent from `postgres_endpoint_supported`, pinned by
+                // `tests/pg_supported_route_inventory_gate_2799.rs`, refused a
+                // second time inside `handlers::skills`). Advertising
+                // `implemented: true` there told an operator to plan on a plane
+                // that cannot durably hold a single row. Overlay the honest
+                // posture — additively, so a client reading `skills.tools` for
+                // the canonical tool list is unaffected. sqlite is untouched.
+                if matches!(app.storage_backend, super::StorageBackend::Postgres)
+                    && let Some(skills) = obj
+                        .get_mut(CAP_SKILLS)
+                        .and_then(serde_json::Value::as_object_mut)
+                {
+                    skills.insert(
+                        CAP_SKILLS_IMPLEMENTED.to_string(),
+                        serde_json::Value::Bool(false),
+                    );
+                    skills.insert(
+                        CAP_SKILLS_UNSUPPORTED_ON_POSTGRES.to_string(),
+                        serde_json::Value::Bool(true),
+                    );
+                    skills.insert(
+                        CAP_SKILLS_UNSUPPORTED_REASON.to_string(),
+                        serde_json::Value::String(CAP_SKILLS_POSTGRES_REASON.to_string()),
+                    );
+                }
+                // #3340 — claims-truth on the atomisation plane, mirroring the
+                // #3183 skills overlay above. `CapabilityAtomisation::current()`
+                // hardcodes every sub-feature to `"implemented"` because the
+                // engine is compiled in; but that engine is typed on a
+                // `rusqlite::Connection`, so on a postgres-backed daemon
+                // `try_enqueue_auto_atomise` returns diverged and every store
+                // reports `atomise_outcome=skipped_backend_unsupported`. Overlay
+                // the honest posture additively; sqlite is untouched.
+                if matches!(app.storage_backend, super::StorageBackend::Postgres)
+                    && let Some(atomisation) = obj
+                        .get_mut(CAP_ATOMISATION)
+                        .and_then(serde_json::Value::as_object_mut)
+                {
+                    overlay_atomisation_for_postgres(atomisation);
+                }
             }
             (StatusCode::OK, Json(v)).into_response()
         }
@@ -177,5 +326,75 @@ pub async fn get_capabilities(
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod atomisation_capability_truth_3340_tests {
+    use super::*;
+
+    /// #3340 — the pre-overlay atomisation capability is backend-blind: every
+    /// engine sub-feature reports `"implemented"`, which is what a postgres
+    /// daemon wrongly advertised while every store returned
+    /// `atomise_outcome=skipped_backend_unsupported`.
+    #[test]
+    fn atomisation_current_is_backend_blind_all_implemented_3340() {
+        let cap = crate::config::CapabilityAtomisation::current();
+        let val = serde_json::to_value(&cap).expect("serialize CapabilityAtomisation");
+        let obj = val.as_object().expect("atomisation is a JSON object");
+        for field in CAP_ATOMISATION_ENGINE_FIELDS {
+            assert_eq!(
+                obj.get(field).and_then(serde_json::Value::as_str),
+                Some("implemented"),
+                "pre-overlay engine field {field} must read as implemented"
+            );
+        }
+        assert!(
+            obj.get(CAP_ATOMISATION_UNSUPPORTED_ON_POSTGRES).is_none(),
+            "pre-overlay must carry no postgres-unsupported disclosure"
+        );
+    }
+
+    /// #3340 — the postgres overlay makes the claim honest: the engine-bound
+    /// sub-features flip to `unsupported_on_postgres`, the additive disclosure
+    /// + reason are present, and the read/label surfaces are untouched.
+    #[test]
+    fn atomisation_postgres_overlay_flips_engine_fields_only_3340() {
+        let cap = crate::config::CapabilityAtomisation::current();
+        let mut val = serde_json::to_value(&cap).expect("serialize CapabilityAtomisation");
+        let obj = val.as_object_mut().expect("atomisation is a JSON object");
+
+        // Capture the read/label surfaces that MUST stay untouched.
+        let recall_pref_before = obj.get("recall_preference").cloned();
+        let forensic_before = obj.get("forensic").cloned();
+        let link_relation_before = obj.get("link_relation").cloned();
+
+        overlay_atomisation_for_postgres(obj);
+
+        for field in CAP_ATOMISATION_ENGINE_FIELDS {
+            assert_eq!(
+                obj.get(field).and_then(serde_json::Value::as_str),
+                Some(CAP_ATOMISATION_UNSUPPORTED_VALUE),
+                "engine field {field} must be flipped to unsupported_on_postgres"
+            );
+        }
+        assert_eq!(
+            obj.get(CAP_ATOMISATION_UNSUPPORTED_ON_POSTGRES)
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "the additive postgres-unsupported disclosure flag must be true"
+        );
+        assert!(
+            obj.get(CAP_ATOMISATION_UNSUPPORTED_REASON)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|r| r.contains("#3340")),
+            "the unsupported_reason must be present and cite the tracking issue"
+        );
+
+        // The read/label surfaces are NOT engine execution — they must survive
+        // the overlay byte-identical.
+        assert_eq!(obj.get("recall_preference").cloned(), recall_pref_before);
+        assert_eq!(obj.get("forensic").cloned(), forensic_before);
+        assert_eq!(obj.get("link_relation").cloned(), link_relation_before);
     }
 }

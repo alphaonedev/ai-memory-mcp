@@ -1,9 +1,3 @@
----
-layout: doc
-redirect_from:
-  - /reviews/RED-QUEEN-AGENT-11-ISOLATED-SIBLING-REPO-FUTURE.md
----
-
 # Agent 11 — Sibling Repo / Future-Proofing (ISOLATED)
 
 **Lens:** Sibling Repo / Future-Proofing  
@@ -12,7 +6,7 @@ redirect_from:
 **Date:** 2026-06-28  
 **Codebase:** `release/v0.8.0` @ `c85b9c56` (CodeGraph mandatory)  
 **North Star:** [`docs/strategy/moonshot-synthesis.md`](../strategy/moonshot-synthesis.md) §0  
-**Prior art:** [`RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.html)  
+**Prior art:** [`RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.md)  
 **Paper:** [The Red Queen Gödel Machine (arXiv:2606.26294)](https://arxiv.org/abs/2606.26294) — [PDF](https://arxiv.org/pdf/2606.26294) (Iacob et al., 24 Jun 2026)
 
 ---

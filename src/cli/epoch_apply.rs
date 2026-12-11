@@ -243,17 +243,18 @@ pub fn run(
         timestamp: chrono::Utc::now().to_rfc3339(),
         ..crate::signed_events::SignedEvent::default()
     };
-    crate::signed_events::append_signed_event_no_tx(&tx, &event)
+    let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)
         .context("epoch-apply: append epoch.manifest_applied audit row")?;
 
-    tx.commit().context("epoch-apply: commit triple anchor")?;
+    crate::signed_events::commit_and_emit(tx, anchor)
+        .context("epoch-apply: commit triple anchor")?;
 
     let payload = serde_json::json!({
         "epoch_seq": doc.body.epoch_seq,
         "prior_epoch_id": doc.body.prior_epoch_id,
         "policy_seq": doc.body.policy_seq,
         "content_hash": content_hex,
-        "checkpoint_id": cp.id,
+        crate::cli::JSON_KEY_CHECKPOINT_ID: cp.id,
         "applied": true,
     });
     crate::cli::rules::emit_ok(json, out, "epoch-apply", &payload)?;

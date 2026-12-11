@@ -28,7 +28,11 @@ use ai_memory::storage as db;
 use ai_memory::storage::ErasureKind;
 use rusqlite::{OptionalExtension, params};
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
 fn fresh_conn() -> rusqlite::Connection {
+    let _ = key_dir_sandbox::pin();
     db::open(std::path::Path::new(":memory:")).expect("open in-memory db")
 }
 
@@ -75,6 +79,7 @@ fn insert_encrypted(
     plaintext: &str,
     ns: &str,
 ) -> String {
+    let _ = key_dir_sandbox::pin();
     let kp = get_or_create_keypair(agent).expect("keypair");
     let sealed = seal_content_per_record(plaintext, &kp.public).expect("seal per-record");
     assert!(
@@ -180,7 +185,7 @@ fn forget_encrypted_row_emits_tombstone_and_signed_attestation() {
         "forgotten row must be deleted"
     );
     // The audit chain still verifies with the new event chained in.
-    let report = verify_audit_trail(&conn, None).expect("verify audit trail");
+    let report = verify_audit_trail(&conn, None, None).expect("verify audit trail");
     assert!(
         report.chain_intact,
         "signed_events chain must remain intact after the erasure attestation"
@@ -216,7 +221,7 @@ fn gc_hard_delete_emits_tombstone_and_attestation() {
         "gc'd row must be gone"
     );
     assert!(
-        verify_audit_trail(&conn, None)
+        verify_audit_trail(&conn, None, None)
             .expect("verify")
             .chain_intact
     );
@@ -245,7 +250,7 @@ fn size_gc_hard_delete_emits_tombstone_and_attestation() {
         "evicted row must be gone"
     );
     assert!(
-        verify_audit_trail(&conn, None)
+        verify_audit_trail(&conn, None, None)
             .expect("verify")
             .chain_intact
     );

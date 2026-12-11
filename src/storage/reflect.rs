@@ -18,6 +18,12 @@ use rusqlite::Connection;
 
 use crate::models::{GovernancePolicy, Memory, MemoryKind, Tier};
 
+/// #3638 — ONE named tracing target for every reflection diagnostic, on both
+/// the storage and MCP sides, so the refusal detail an operator needs is
+/// filterable by a single stable target instead of a magic string repeated at
+/// each emit site.
+pub(crate) const REFLECT_TRACE_TARGET: &str = "mcp.reflect";
+
 use super::{
     ConflictMode, create_link_signed, get, insert_with_conflict, resolve_governance_policy,
 };
@@ -38,8 +44,8 @@ pub enum ReflectError {
     /// the offending id so the caller can name the missing source.
     SourceNotFound(String),
     /// Proposed reflection depth exceeds the resolved namespace cap.
-    /// The triple is the structured payload Task 5/8 will attach to
-    /// the audit row.
+    /// The triple is internal diagnostic/audit data, potentially derived
+    /// from a private standard. Never render it in a tenant response (#3638).
     DepthExceeded {
         attempted: u32,
         cap: u32,
@@ -319,13 +325,245 @@ pub fn reflect(
 ///
 /// Same five [`ReflectError`] variants as [`reflect`] plus
 /// [`ReflectError::HookVeto`] when a pre_reflect handler vetoes.
-#[allow(clippy::too_many_lines)]
 pub fn reflect_with_hooks(
     conn: &Connection,
     input: &ReflectInput,
     hooks: &ReflectHooks<'_>,
 ) -> std::result::Result<ReflectOutcome, ReflectError> {
+    // `None` caller == the historical UNSCOPED source read (admin / migrate /
+    // curator / MCP, which gates upstream). See
+    // [`reflect_with_hooks_for_caller`].
+    reflect_with_hooks_for_caller(conn, input, hooks, None)
+}
+
+/// #3176 — [`reflect_with_hooks`] with the caller's principal threaded into
+/// the SOURCE READ so a tenant cannot reflect on a memory it cannot read.
+///
+/// The source-loading loop previously used the raw, unscoped
+/// [`crate::storage::get`] on EVERY path, while the postgres twin
+/// (`PostgresStore::reflect`) loads each source through the #910-gated
+/// `MemoryStore::get(ctx, id)`. On sqlite that let a trait-routed tenant
+/// confirm the existence of — and pull the CONTENT of — another agent's
+/// `scope=private` memory into its own reflection, which postgres refuses.
+///
+/// `caller`:
+/// * `Some(principal)` — a TENANT read. Each source is checked with
+///   `crate::visibility::is_visible_to_caller` and an invisible source is
+///   folded to [`ReflectError::SourceNotFound`], byte-identical to a genuinely
+///   missing id (the postgres twin's `StoreError::NotFound` fold), so the gate
+///   leaks no existence signal.
+/// * `None` — an ADMIN/substrate read (`bypass_visibility`, migrate, curator,
+///   and the MCP/HTTP surfaces that gate upstream). Behaviour is byte-identical
+///   to pre-#3176.
+///
+/// # Errors
+///
+/// Same variants as [`reflect_with_hooks`]; a source the caller cannot see
+/// surfaces as [`ReflectError::SourceNotFound`].
+/// #9953 F2 (CBC-02) — whether `reflect_with_source_read` enforces
+/// `gate_unsigned_surface_attestation` when no stdio session signer covers the
+/// reflection's agent. Every public entry point uses [`Self::Enforce`]; only
+/// the internal substrate curator pass (`SqliteStore::reflect` under
+/// `CallerContext::bypass_visibility`) uses [`Self::BypassInternal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReflectAttestationPolicy {
+    Enforce,
+    #[cfg(feature = "sal")]
+    BypassInternal,
+}
+
+/// #9953 F2 — internal substrate reflect entry point for `bypass_visibility`
+/// curator passes (`SqliteStore::reflect`), mirroring `PostgresStore::reflect`'s
+/// `if !ctx.bypass_visibility` attestation gate.
+#[cfg(feature = "sal")]
+pub(crate) fn reflect_with_hooks_internal(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_source_read(
+        conn,
+        input,
+        hooks,
+        SourceRead::Unscoped,
+        ReflectAttestationPolicy::BypassInternal,
+    )
+}
+
+/// #9185 + #9953 F2 — internal substrate derived reflect entry point for
+/// `bypass_visibility` curator passes with a named principal (`SqliteStore::reflect`).
+#[cfg(feature = "sal")]
+pub(crate) fn reflect_with_hooks_derived_internal(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+    principal: &str,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_source_read(
+        conn,
+        input,
+        hooks,
+        SourceRead::Derived(principal),
+        ReflectAttestationPolicy::BypassInternal,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn reflect_with_hooks_for_caller(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+    caller: Option<&str>,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    let read = match caller {
+        Some(principal) => SourceRead::Tenant(principal),
+        None => SourceRead::Unscoped,
+    };
+    reflect_with_source_read(conn, input, hooks, read, ReflectAttestationPolicy::Enforce)
+}
+
+/// #9185 (L-F, I-3) — a DERIVED reflection: the substrate write a curator
+/// makes over rows it read as `principal`.
+///
+/// The step-2 source read is unscoped (the write context bypasses the tenant
+/// gate, as before), and INSIDE the write transaction every source is read
+/// again and checked with [`verify_derived_sources`]: each must still be
+/// readable by `principal`, live, in the target namespace, and the stamped
+/// `metadata.scope` must equal the narrowest scope of the fresh rows. Any
+/// drift between the curator's read and this write refuses the reflection
+/// and rolls the transaction back, so a derived row is never wider than its
+/// sources and never lands in another namespace.
+///
+/// # Errors
+///
+/// Same variants as [`reflect_with_hooks`]; a drifted source surfaces as
+/// [`ReflectError::Validation`] with a [`DERIVED_REFUSAL_PREFIX`] message, a
+/// source removed since the read as [`ReflectError::SourceNotFound`].
+pub fn reflect_with_hooks_derived(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+    principal: &str,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_source_read(
+        conn,
+        input,
+        hooks,
+        SourceRead::Derived(principal),
+        ReflectAttestationPolicy::Enforce,
+    )
+}
+
+/// How [`reflect_with_source_read`] loads and re-checks the sources.
+#[derive(Clone, Copy)]
+enum SourceRead<'a> {
+    /// Substrate / admin read (`None` caller): byte-identical to pre-#3176.
+    Unscoped,
+    /// #3176 tenant read: an unreadable source folds to `SourceNotFound`.
+    Tenant(&'a str),
+    /// #9185 derived write: unscoped read, re-verified in the write txn.
+    Derived(&'a str),
+}
+
+impl<'a> SourceRead<'a> {
+    fn tenant(self) -> Option<&'a str> {
+        match self {
+            SourceRead::Tenant(principal) => Some(principal),
+            SourceRead::Unscoped | SourceRead::Derived(_) => None,
+        }
+    }
+}
+
+/// Prefix of every #9185 write-time refusal of a derived reflection.
+pub const DERIVED_REFUSAL_PREFIX: &str = "derived reflection refused at write time";
+
+/// #9185 (L-G) — the ONE author check of a reflection, shared by the sqlite
+/// and postgres reflect funnels.
+///
+/// A wire-shaped reflection runs the full [`crate::validate::validate_agent_id`]
+/// (shape plus the #977 reserved-name reject). A DERIVED write authored by the
+/// very principal it read as (`derived_principal == Some(agent_id)`: the
+/// curator reflection pass, the only production context that sets
+/// `bypass_visibility` together with `as_agent`) runs the shape check only,
+/// the same internal-caller exemption the daemon keypair load takes, so the
+/// daemon-keyed curator can own its reflections as `daemon`. A derived write
+/// naming any other author keeps the full check.
+///
+/// # Errors
+///
+/// [`ReflectError::Validation`] with the validator's message.
+pub fn validate_reflection_author(
+    agent_id: &str,
+    derived_principal: Option<&str>,
+) -> std::result::Result<(), ReflectError> {
+    let checked = if derived_principal == Some(agent_id) {
+        crate::validate::validate_agent_id_shape(agent_id)
+    } else {
+        crate::validate::validate_agent_id(agent_id)
+    };
+    checked.map_err(|e| ReflectError::Validation(e.to_string()))
+}
+
+/// #9185 (L-F, I-3) — the ONE write-time check of a derived reflection,
+/// shared by the sqlite and postgres reflect funnels. `fresh` are the source
+/// rows read inside the write transaction, in `source_ids` order.
+///
+/// # Errors
+///
+/// [`ReflectError::Validation`] with the exact [`DERIVED_REFUSAL_PREFIX`]
+/// message naming the first source that is no longer readable by
+/// `principal`, sits in another namespace, or a scope mismatch between the
+/// stamped `metadata.scope` and the narrowest scope of `fresh`.
+pub fn verify_derived_sources(
+    principal: &str,
+    target_namespace: &str,
+    metadata: &serde_json::Value,
+    fresh: &[Memory],
+) -> std::result::Result<(), ReflectError> {
+    for m in fresh {
+        if !m.lifecycle_state.is_recall_visible()
+            || !crate::visibility::is_readable_on_query(
+                m,
+                Some(principal),
+                Some(m.namespace.as_str()),
+            )
+        {
+            return Err(ReflectError::Validation(format!(
+                "{DERIVED_REFUSAL_PREFIX}: source {} is not readable by {principal}",
+                m.id
+            )));
+        }
+        if m.namespace != target_namespace {
+            return Err(ReflectError::Validation(format!(
+                "{DERIVED_REFUSAL_PREFIX}: source {} is in namespace '{}', not '{target_namespace}'",
+                m.id, m.namespace
+            )));
+        }
+    }
+    let narrowest = crate::visibility::narrowest_scope(fresh);
+    let stamped = metadata
+        .get(crate::META_KEY_SCOPE)
+        .and_then(serde_json::Value::as_str);
+    if stamped != Some(narrowest.as_str()) {
+        return Err(ReflectError::Validation(format!(
+            "{DERIVED_REFUSAL_PREFIX}: the sources narrow to scope '{}', the reflection carries '{}'",
+            narrowest.as_str(),
+            stamped.unwrap_or("<none>")
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn reflect_with_source_read(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+    read: SourceRead<'_>,
+    attestation_policy: ReflectAttestationPolicy,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
     use crate::validate;
+    let caller = read.tenant();
     // ─── 1. Validate inputs ──────────────────────────────────────────
     validate::validate_title(&input.title).map_err(|e| ReflectError::Validation(e.to_string()))?;
     validate::validate_content(&input.content)
@@ -337,8 +575,23 @@ pub fn reflect_with_hooks(
         .map_err(|e| ReflectError::Validation(e.to_string()))?;
     validate::validate_source(&input.source)
         .map_err(|e| ReflectError::Validation(e.to_string()))?;
-    validate::validate_agent_id(&input.agent_id)
-        .map_err(|e| ReflectError::Validation(e.to_string()))?;
+    // #8443 C-1 + #9185 L-G: unify the two author checks:
+    // - Derived write authored by the very principal it read as (e.g. daemon-keyed
+    //   curator writing as `daemon`) uses `validate_reflection_author` (shape-only).
+    // - Unscoped / other derived (admin/substrate) uses `validate_reflect_writer(..., true)`
+    //   (permits `ai:curator`, rejects other reserved IDs).
+    // - Wire tenant (`SourceRead::Tenant(_)`) uses `validate_reflect_writer(..., false)`
+    //   (rejects `ai:curator` and all reserved IDs).
+    let derived_principal = match read {
+        SourceRead::Derived(principal) => Some(principal),
+        SourceRead::Unscoped | SourceRead::Tenant(_) => None,
+    };
+    if derived_principal == Some(input.agent_id.as_str()) {
+        validate_reflection_author(&input.agent_id, derived_principal)?;
+    } else {
+        validate::validate_reflect_writer(&input.agent_id, !matches!(read, SourceRead::Tenant(_)))
+            .map_err(|e| ReflectError::Validation(e.to_string()))?;
+    }
     if input.source_ids.is_empty() {
         return Err(ReflectError::Validation(
             "source_ids cannot be empty — a reflection must reflect on at least one source memory"
@@ -367,8 +620,17 @@ pub fn reflect_with_hooks(
     let mut sources = Vec::with_capacity(input.source_ids.len());
     for id in &input.source_ids {
         match get(conn, id).map_err(|e| ReflectError::Database(e.to_string()))? {
-            Some(m) => sources.push(m),
-            None => return Err(ReflectError::SourceNotFound(id.clone())),
+            // #3176 — a TENANT caller only sees what it may read; an invisible
+            // source folds to the SAME `SourceNotFound` a missing id produces
+            // (no existence leak). `None` caller = substrate/admin read.
+            Some(m)
+                if caller.is_none_or(|c| {
+                    crate::visibility::is_readable_on_query(&m, Some(c), Some(m.namespace.as_str()))
+                }) =>
+            {
+                sources.push(m);
+            }
+            Some(_) | None => return Err(ReflectError::SourceNotFound(id.clone())),
         }
     }
 
@@ -399,7 +661,10 @@ pub fn reflect_with_hooks(
     // Treat that as "use the compiled default" — i.e. fall back to
     // `GovernancePolicy::default()` which has `max_reflection_depth =
     // None` and therefore yields the compiled-in cap of 3.
+    // #4043 — an unreadable policy refuses the reflection (`?`); it never
+    // falls back to the compiled cap, which would lift an operator cap of 0.
     let policy = resolve_governance_policy(conn, &target_namespace)
+        .map_err(|e| ReflectError::Database(format!("{e:#}")))?
         .unwrap_or_else(GovernancePolicy::default);
     let cap = policy.effective_max_reflection_depth();
 
@@ -504,11 +769,22 @@ pub fn reflect_with_hooks(
     // Build the system-generated reflection_metadata block. The caller-
     // supplied object wins on key collisions — if `reflection_metadata`
     // is already set, we leave it alone.
-    let now = Utc::now().to_rfc3339();
+    // #9926 — a reflection the stdio session signer will seal needs the
+    // canonical storage-stable `created_at` the signature covers.
+    let session_sealed = crate::identity::session_signer::covers(&input.agent_id);
+    let now = if session_sealed {
+        crate::identity::attest::now_attestable_rfc3339()
+    } else {
+        Utc::now().to_rfc3339()
+    };
     let mut metadata = match input.metadata.clone() {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
+    // #10397 — reflect is a LOCAL write funnel: drop any caller-supplied
+    // `version_vector` so forged local counters or foreign-peer entries never
+    // survive into `insert_with_conflict(ConflictMode::Error)`.
+    metadata.remove(field_names::VERSION_VECTOR);
     // Always stamp agent_id (the resolver already validated it).
     metadata.insert(
         "agent_id".to_string(),
@@ -526,14 +802,27 @@ pub fn reflect_with_hooks(
             reflection_meta,
         );
     }
-    let metadata_value = serde_json::Value::Object(metadata);
-    // Re-validate the merged metadata so an oversized splice surfaces
-    // here (vs. a confusing DB constraint error later).
-    validate::validate_metadata(&metadata_value)
-        .map_err(|e| ReflectError::Validation(e.to_string()))?;
+    let mut metadata_value = serde_json::Value::Object(metadata);
+    // #3018 census — stamp `attest_level="claimed"` at the durable reflect
+    // WRITE funnel (INSERT-IF-ABSENT). This is the SHARED chokepoint the
+    // direct MCP `db::reflect` AND the approve→execute
+    // `execute_reflect_from_payload` (src/storage/mod.rs) path both cross, so a
+    // reflection created directly AND one created via approve→execute both
+    // land `attest_level` on the durable row — closing the census hole a
+    // gated (pending-approval) reflection would otherwise re-open now that the
+    // stamp is kept OUT of the pending payload (#1176 caller-intent purity).
+    // A reflection presents no caller signature, so `claimed` is its level
+    // unless the stdio session signer seals it below (#9926), which
+    // OVERWRITES the stamp with `agent_attested` after verifying its own
+    // signature; insert-if-absent (never overwrite) preserves an upstream
+    // `claimed` (the SAL reflect gate already stamped it on its clone) and
+    // structurally cannot downgrade an `agent_attested` value.
+    crate::identity::attest::stamp_claimed_if_absent(&mut metadata_value);
 
-    let new_mem = Memory {
+    let mut new_mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: input.tier.clone(),
         namespace: target_namespace.clone(),
@@ -567,14 +856,65 @@ pub fn reflect_with_hooks(
         lifecycle_state: crate::models::LifecycleState::Open,
     };
 
-    // Atomic boundary: insert the reflection row + N `reflects_on`
-    // links inside a single BEGIN IMMEDIATE ... COMMIT block. If any
-    // link insert fails, ROLLBACK undoes the reflection row too.
+    // Atomic boundary: seal (admitting to `attested_write_ledger`), enforce
+    // unsigned attestation policy when no signer covers the agent (#9953 F2),
+    // re-validate the merged metadata, and insert the reflection row + N
+    // `reflects_on` links inside a single BEGIN IMMEDIATE ... COMMIT block.
+    // If any post-seal validation, title conflict, link insert, or commit
+    // fails, ROLLBACK undoes the replay-ledger admission and the reflection
+    // row together (#10408).
     // Matches the `consolidate` pattern earlier in this file.
-    conn.execute_batch(super::connection::SQL_BEGIN_IMMEDIATE)
+    let write_txn = super::connection::WriteTxn::begin(conn)
         .map_err(|e| ReflectError::Database(e.to_string()))?;
 
     let txn_result = (|| -> std::result::Result<String, ReflectError> {
+        // #9185 (L-F, I-3) — a derived write re-reads every source UNDER this
+        // write transaction (BEGIN IMMEDIATE holds the writer lock, so no
+        // other write can move or narrow a source until COMMIT) and refuses
+        // on any drift since the curator's read.
+        if let SourceRead::Derived(principal) = read {
+            let mut fresh = Vec::with_capacity(input.source_ids.len());
+            for id in &input.source_ids {
+                match get(conn, id).map_err(|e| ReflectError::Database(e.to_string()))? {
+                    Some(m) => fresh.push(m),
+                    None => return Err(ReflectError::SourceNotFound(id.clone())),
+                }
+            }
+            verify_derived_sources(principal, &target_namespace, &input.metadata, &fresh)?;
+        }
+        // #9926 / #9953 F2 / #10408 — the stdio session signer seals a
+        // reflection of its own agent INSIDE this write transaction (sign,
+        // verify against the bound key, stamp `agent_attested`, admit to the
+        // replay ledger, persist the signature), so any post-seal validation,
+        // conflict, link, or commit failure rolls back the ledger admission
+        // atomically. A refusal refuses the reflection; there is no fallback
+        // to `claimed`. When no signer covers the agent (including an approved
+        // `pending_actions` replay on CLI/HTTP), enforce
+        // `gate_unsigned_surface_attestation` unless the caller is an exempt
+        // internal substrate pass (`BypassInternal`), so an unsigned
+        // reflection can never slip past `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
+        {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            match seal_sync(conn, &mut new_mem, &input.agent_id) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => match attestation_policy {
+                    ReflectAttestationPolicy::Enforce => {
+                        crate::identity::attest::gate_unsigned_surface_attestation(
+                            &mut new_mem.metadata,
+                        )
+                        .map_err(|e| ReflectError::Validation(e.to_string()))?;
+                    }
+                    #[cfg(feature = "sal")]
+                    ReflectAttestationPolicy::BypassInternal => {}
+                },
+                SealOutcome::Refused(reason) => return Err(ReflectError::Validation(reason)),
+            }
+        }
+        // Re-validate the merged metadata so an oversized splice surfaces
+        // here (vs. a confusing DB constraint error later) and rolls back any
+        // replay-ledger admission from `seal_sync` above.
+        validate::validate_metadata(&new_mem.metadata)
+            .map_err(|e| ReflectError::Validation(e.to_string()))?;
         // v0.7.0 fix campaign R1-M3 (#690) — substrate-side reflections
         // must NOT silently merge into an existing (title, namespace).
         // If a row with the same title is already present in the
@@ -583,9 +923,11 @@ pub fn reflect_with_hooks(
         // validation error rather than smashing the existing row.
         let actual_id = insert_with_conflict(conn, &new_mem, ConflictMode::Error).map_err(|e| {
             if e.downcast_ref::<crate::storage::ConflictError>().is_some() {
-                ReflectError::Validation(format!(
-                    "reflection title collides with an existing memory in the same namespace: {e}"
-                ))
+                tracing::warn!(target: REFLECT_TRACE_TARGET, error = %e, "reflection title conflict");
+                ReflectError::Validation(
+                    "reflection title collides with an existing memory in the same namespace"
+                        .into(),
+                )
             } else {
                 ReflectError::Database(e.to_string())
             }
@@ -631,7 +973,8 @@ pub fn reflect_with_hooks(
 
     match txn_result {
         Ok(actual_id) => {
-            conn.execute_batch(super::connection::SQL_COMMIT)
+            write_txn
+                .commit()
                 .map_err(|e| ReflectError::Database(e.to_string()))?;
             let outcome = ReflectOutcome {
                 id: actual_id,
@@ -653,9 +996,7 @@ pub fn reflect_with_hooks(
             Ok(outcome)
         }
         Err(e) => {
-            if let Err(rb) = conn.execute_batch(super::connection::SQL_ROLLBACK) {
-                tracing::error!("ROLLBACK failed in reflect: {}", rb);
-            }
+            write_txn.rollback();
             Err(e)
         }
     }
@@ -1229,3 +1570,7 @@ mod l2_2_audit_tests {
         assert_eq!(no_peer, no_peer2);
     }
 }
+
+#[cfg(test)]
+#[path = "reflect_seal_txn_10408_tests.rs"]
+mod seal_txn_10408_tests;

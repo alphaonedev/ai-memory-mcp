@@ -22,13 +22,14 @@
 //! 3. Mismatch — caller asserts a value the substrate would refute,
 //!    returns `CALLER_DEPTH_MISMATCH` BEFORE the write lands.
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::mcp::handle_reflect;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::storage as db;
 use chrono::Utc;
+use common::tmp_retain;
 use rusqlite::Connection;
 use serde_json::json;
-use tempfile::NamedTempFile;
 
 mod common;
 use common::fresh_conn;
@@ -37,6 +38,8 @@ fn insert_depth0_observation(conn: &Connection, namespace: &str, title: &str) ->
     let now = Utc::now().to_rfc3339();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: namespace.to_string(),
@@ -51,7 +54,7 @@ fn insert_depth0_observation(conn: &Connection, namespace: &str, title: &str) ->
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: json!({"agent_id": "ai:test"}),
+        metadata: json!({"agent_id": "ai:test", "scope": "collective"}),
         reflection_depth: 0,
         memory_kind: MemoryKind::Observation,
         entity_id: None,
@@ -73,7 +76,7 @@ fn insert_depth0_observation(conn: &Connection, namespace: &str, title: &str) ->
 /// document that the new field is OPTIONAL (no breaking change).
 #[test]
 fn issue_1325_depth_omitted_preserves_substrate_default() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
     let src_a = insert_depth0_observation(&conn, "ns-1325-omit", "src-a");
     let src_b = insert_depth0_observation(&conn, "ns-1325-omit", "src-b");
@@ -103,7 +106,7 @@ fn issue_1325_depth_omitted_preserves_substrate_default() {
 /// depth-0 sources).
 #[test]
 fn issue_1325_depth_matching_substrate_value_accepted() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
     let src_a = insert_depth0_observation(&conn, "ns-1325-match", "src-a");
     let src_b = insert_depth0_observation(&conn, "ns-1325-match", "src-b");
@@ -133,7 +136,7 @@ fn issue_1325_depth_matching_substrate_value_accepted() {
 /// caller's `depth=5` silently dropped.
 #[test]
 fn issue_1325_depth_mismatch_refused_with_stable_slug() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
     let src_a = insert_depth0_observation(&conn, "ns-1325-bad", "src-a");
 
@@ -172,7 +175,7 @@ fn issue_1325_depth_mismatch_refused_with_stable_slug() {
 fn issue_1325_negative_depth_rejected_at_parse() {
     let conn = fresh_conn();
     let src_a = insert_depth0_observation(&conn, "ns-1325-neg", "src-a");
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
 
     let err = handle_reflect(
         &conn,
@@ -205,7 +208,7 @@ fn issue_1325_negative_depth_rejected_at_parse() {
 /// 92.47% < threshold 95%).
 #[test]
 fn issue_1325_negative_depth_refused() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
     let src_a = insert_depth0_observation(&conn, "ns-1325-neg-refused", "src-a");
 

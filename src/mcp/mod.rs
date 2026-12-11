@@ -17,15 +17,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+/// Set after the first `initialize` protocolVersion downgrade diagnostic is
+/// written, so the advisory stderr line is emitted once per process (#6157).
+static DOWNGRADE_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 use std::time::Instant;
 
 use crate::config::{AppConfig, FeatureTier, ResolvedModels, TierConfig};
 use crate::db;
 use crate::embeddings::{Embed, Embedder};
-use crate::hnsw::{VectorIndex, VectorSearchIndex};
+use crate::hnsw::VectorSearchIndex;
 use crate::llm::OllamaClient;
 use crate::reranker::{BatchedReranker, CrossEncoder};
+use crate::toon::WireFormat;
 
 /// Effective-tier banner label for the fully-provisioned tier — the
 /// `config.rs` `FeatureTier` spellings are vendor-carve-out-frozen, so the
@@ -47,9 +53,64 @@ pub mod server_identity;
 // `src/mcp/` is allowlist-pinned by `tests/mcp_param_names_invariant.rs`.
 pub mod param_names;
 
+// #3171 — fail-closed boundary guards for `tools/call` argument
+// extraction. There is NO runtime JSON-Schema validation on the MCP
+// path, so a value contradicting the advertised schema silently takes
+// the handler's fallback branch (empty-success / filter dropped /
+// negative-as-absent / stringy-bool). These helpers refuse instead.
+pub mod param_guard;
+/// #4347 — graceful stop on SIGTERM / SIGINT / SIGHUP.
+pub mod shutdown;
+pub mod stdio_drain;
+
+// #3378 unit 2 — inline JSON-Schema `enum` lists for closed MCP string
+// fields (`to` / `edge_type` / `signal_type` / `condition_type` / `state`).
+// Discovery-only: request structs stay `String`; handlers still `from_str`.
+pub(crate) mod schema_enum;
+
+// #3365 — table-driven regression suite driving the WHOLE converted
+// coordination-reader family (`action_get`/`_edges`/`_list`,
+// `signal_read`/`_inbox`, `checkpoint_verify`) through one denied-path
+// and one allowed-path table. Test-only, and a sibling of the handler
+// modules so it can reach them (they are private `mod`s of `mcp`).
+#[cfg(test)]
+mod param_shapes_3365_tests;
+
 // #1558 batch 3 — JSON-RPC 2.0 wire-layer SSOT: version tag, reserved
 // error codes, method names, MCP protocol revision.
 pub mod jsonrpc;
+
+/// #3713 — the ONE renderer of tool errors into caller-visible text.
+pub mod error_text;
+
+// #3374 — table-driven regression suite for the NUMERIC / BOOLEAN parameter
+// shapes that silently took a server default (`action_create.priority`,
+// `lease_*.ttl_secs`, `signal_send.ttl_secs`, `signal_inbox`/`inbox.limit`,
+// `inbox.unread_only`, `rule_list.kind`/`enabled_only`). Test-only, and a
+// sibling of the handler modules so it can reach them (they are private
+// `mod`s of `mcp`).
+#[cfg(test)]
+mod param_numeric_3374_tests;
+
+// v1.0.0 #3549 (QUAL-10 split) — the Wave-2 B6 read-only tool table, a
+// sibling so `mod.rs` stays under its size ceiling. The #3549 structural
+// guard parses it from its own file.
+mod read_only_tools;
+// #9864 — replies wait for their forensic audit rows.
+mod ack_barrier;
+
+// v1.0.0 #3549 — doc-hidden test entry into the REAL `tools/call` dispatch
+// arm, so `tests/` can drive the dispatch-level authority refusal with the
+// #3523 seam (which `src/` may never arm). Precedent:
+// `handle_archive_purge_for_test`.
+#[doc(hidden)]
+pub mod dispatch_test_hook;
+
+// #3829 addendum — the fstat precondition guard that makes the SECURITY.md
+// "MCP transport is stdio-only" claim true BY CONSTRUCTION: refuse a network
+// socket handed in as fd 0 by a supervisor (the no-construction gate cannot
+// see an inherited fd). Paired with scripts/check-mcp-transport-isolation.py.
+pub(crate) mod stdio_guard;
 
 // v0.7.0 #972 D1.5 (#986) — shared parity-test helpers for the
 // schemars-derived `McpTool` impls vs. the legacy hand-coded
@@ -125,6 +186,24 @@ fn ok_response(id: Value, result: Value) -> RpcResponse {
     }
 }
 
+/// #4347 (F-4) — write one reply, but only when the stop has not fenced the
+/// request: EVERY reply goes through [`shutdown::ShutdownGate::commit_ack`], so
+/// "no reply after a stop" is uniform (parse-error and oversize replies carry
+/// no write, but the invariant must not depend on that). `false`: the request
+/// was fenced, nothing was written and the caller stops serving.
+fn reply_unless_fenced(
+    stdout: &mut io::Stdout,
+    reply: &ack_barrier::Reply,
+) -> anyhow::Result<bool> {
+    if !shutdown::gate().commit_ack() {
+        return Ok(false);
+    }
+    let out = serde_json::to_string(reply.response())?;
+    writeln!(stdout, "{out}")?;
+    stdout.flush()?;
+    Ok(true)
+}
+
 fn err_response(id: Value, code: i64, message: String) -> RpcResponse {
     RpcResponse {
         jsonrpc: jsonrpc::VERSION.into(),
@@ -137,6 +216,38 @@ fn err_response(id: Value, code: i64, message: String) -> RpcResponse {
         }),
     }
 }
+
+/// #3803 — resolve the rendering format for a `tools/call`.
+///
+/// `Ok(Some(_))` for the four TOON-rendering tools (`format` omitted
+/// resolves to the compact TOON default the stdio surface has always
+/// shipped); `Ok(None)` for every other tool, whose `format` argument —
+/// if it has one, e.g. `memory_export_reflection`'s `md|json|yaml` —
+/// belongs to that handler and is never read here. `Err` carries the
+/// SSOT [`crate::toon::invalid_format_msg`] sentence for an unrecognised
+/// or non-string value.
+fn mcp_wire_format(tool_name: &str, arguments: &Value) -> Result<Option<WireFormat>, String> {
+    use crate::mcp::registry::tool_names as tn;
+    if !matches!(
+        tool_name,
+        tn::MEMORY_RECALL | tn::MEMORY_LIST | tn::MEMORY_SEARCH | tn::MEMORY_SESSION_START
+    ) {
+        return Ok(None);
+    }
+    match arguments.get(param_names::FORMAT) {
+        None | Some(Value::Null) => WireFormat::parse_mcp(None).map(Some),
+        Some(Value::String(raw)) => WireFormat::parse_mcp(Some(raw)).map(Some),
+        Some(other) => Err(crate::toon::invalid_format_msg(&other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod provider_echo_sinks_3648_tests;
+#[cfg(test)]
+mod provider_redaction_3648_tests;
+mod rga_multistep_dispatch_8443_tests;
+#[cfg(test)]
+mod span_capture_4088_tests;
 
 /// PR-5 (issue #487): emit an audit event for an MCP `tools/call`
 /// dispatch. Per-handler emissions inside `handle_store` /
@@ -213,13 +324,31 @@ fn audit_emit_for_mcp_dispatch(
 /// L1 capture-nag observer so both key on the same identity.
 fn resolve_mcp_agent_id(arguments: &Value, mcp_client: Option<&str>) -> String {
     arguments
-        .get("agent_id")
+        .get(param_names::AGENT_ID)
         .and_then(Value::as_str)
+        // #3171 / #3204 item 4 — VALIDATE the wire value before it lands in
+        // the enterprise-audit `actor` field. This is the one site where an
+        // UNVALIDATED, arbitrary caller string reached the SIEM emitter, in
+        // two ways: a value carrying newlines / control characters is a
+        // log-injection vector into the audit record for every
+        // store/update/delete/promote/forget/link/consolidate/approve/reject
+        // call, and — because the shape gate alone does not reject them — a
+        // RESERVED sentinel (`daemon`, `system`, …) let a wire caller stamp
+        // the audit row with the internal principal that downstream gates
+        // carve out as "the internal path is exempt". The full
+        // `validate_agent_id` (#977) closes both: it runs the shape gate AND
+        // rejects every `RESERVED_AGENT_IDS` member. An invalid value falls
+        // through to the synthesized client id exactly like an absent one, so
+        // the audit row names an unforgeable id rather than a forged one.
+        .filter(|id| crate::validate::validate_agent_id(id).is_ok())
         .map(str::to_string)
         .unwrap_or_else(|| {
-            mcp_client
-                .map(|c| format!("ai:{c}"))
-                .unwrap_or_else(|| "anonymous".into())
+            // #3393 — the fallback is the canonical durable derivation
+            // (`ai:<sanitised client>@<hostname>`, env first), never a raw
+            // client-chosen string prefixed with `ai:`: the audit actor
+            // must be an identity, not a label the client typed.
+            crate::identity::resolve_agent_id(None, mcp_client)
+                .unwrap_or_else(|_| "anonymous".into())
         })
 }
 
@@ -234,14 +363,18 @@ fn observe_capture_nag(
     nag_watcher: Option<&crate::recover::nag::CaptureNagWatcher>,
     session_id: &str,
     tool_name: &str,
-    arguments: &Value,
     mcp_client: Option<&str>,
 ) -> crate::recover::nag::NagAction {
     use crate::recover::nag::{NagAction, classify_tool};
     let Some(watcher) = nag_watcher else {
         return NagAction::None;
     };
-    let agent_id = resolve_mcp_agent_id(arguments, mcp_client);
+    // #3393 — the streak is keyed on the CALLER (env identity, else the
+    // canonical `ai:<client>@<host>` derivation), never on a body-claimed
+    // `agent_id`: a store that claims some other id must not reset or fork
+    // the caller's own capture streak. Pre-#3393 the raw `ai:<client>`
+    // stamp happened to coincide with such claims, which is what hid this.
+    let agent_id = resolve_mcp_agent_id(&Value::Null, mcp_client);
     let action = watcher.observe_tool_call(&agent_id, session_id, classify_tool(tool_name));
     match action {
         NagAction::None => {}
@@ -375,7 +508,7 @@ fn prompt_content(name: &str, params: &Value) -> Result<Value, String> {
         GET: memory_get(id) → single memory with links\n\
         PROMOTE: memory_promote(id) — mid→long, clears expiry\n\
         CONSOLIDATE: memory_consolidate(ids, title) — merge N→1, LLM summary if available\n\
-        LINK: memory_link(source_id, target_id, relation) — related_to|supersedes|contradicts|derived_from|reflects_on\n\
+        LINK: memory_link(source_id, target_id, relation) — related_to|supersedes|contradicts|derived_from|reflects_on|derives_from|decomposes_into|depends_on|advances\n\
         TAG: memory_auto_tag(id) — LLM generates tags (smart+ tier)\n\
         EXPAND: memory_expand_query(query) — LLM broadens search terms (smart+ tier)\n\
         CONTRADICT: memory_detect_contradiction(id_a, id_b) — LLM checks conflict (smart+ tier)"
@@ -470,7 +603,7 @@ mod link;
 #[path = "tools/list.rs"]
 mod list;
 #[path = "tools/load_family.rs"]
-mod load_family;
+pub(crate) mod load_family;
 #[path = "tools/namespace.rs"]
 mod namespace;
 #[path = "tools/notify.rs"]
@@ -489,8 +622,12 @@ mod quota_status;
 // v0.7.0 (issue #691) — substrate-level agent-action rules engine.
 #[path = "tools/check_agent_action.rs"]
 mod check_agent_action;
+// PR-C pg-parity (5-agent vote 4d3ea1c5) — `pub(crate)` so the SAL
+// adapters (`store::sqlite`, `store::postgres`) can reuse the recall
+// decorator's `latest_link_attest_level_many` free-fn + `attest_rank`
+// SSOT for the postgres verbose-recall parity method.
 #[path = "tools/recall.rs"]
-mod recall;
+pub(crate) mod recall;
 // v0.7.0 Provenance Gap 3 (#886) — recall-consumption observation tier.
 #[path = "tools/recall_observations.rs"]
 mod recall_observations;
@@ -527,12 +664,18 @@ mod session_start;
 // v0.7.0 #1095 — made `pub` so the HTTP `handlers::share::share_memory`
 // handler (the SR-4 three-surface parity closeout) can call
 // `share::handle_share` against the shared substrate primitive.
+#[path = "tools/corroborate.rs"]
+mod corroborate;
+#[path = "tools/cost.rs"]
+mod cost;
 #[path = "tools/share.rs"]
 pub mod share;
 #[path = "tools/store/mod.rs"]
 mod store;
 #[path = "tools/subscribe.rs"]
 mod subscribe;
+#[path = "tools/swarm_rewind.rs"]
+mod swarm_rewind;
 #[path = "tools/update.rs"]
 mod update;
 #[path = "tools/verify.rs"]
@@ -543,12 +686,19 @@ mod verify;
 mod skill_export;
 #[path = "tools/skill_get.rs"]
 mod skill_get;
+#[path = "tools/skill_integrity.rs"]
+mod skill_integrity;
 #[path = "tools/skill_list.rs"]
 mod skill_list;
+// #9174 R2 — the one closed vocabulary of a skill read / export failure.
+#[path = "tools/skill_read_text.rs"]
+mod skill_read_text;
 #[path = "tools/skill_register.rs"]
 mod skill_register;
 #[path = "tools/skill_resource.rs"]
 mod skill_resource;
+#[path = "tools/skill_retire.rs"]
+mod skill_retire;
 #[path = "tools/skill_zstd.rs"]
 mod skill_zstd;
 // v0.7.0 L2-6 (issue #671) — closing the recursive-learning loop:
@@ -587,6 +737,7 @@ pub use lineage::{LINEAGE_DIRECTION_ANCESTORS, LINEAGE_DIRECTION_DESCENDANTS, ha
 // dispatch into the same substrate primitives the MCP tools consume,
 // guaranteeing wire envelope parity across the three surfaces.
 pub use check_duplicate::handle_check_duplicate;
+pub use corroborate::handle_corroborate;
 // v0.7.0 #1443 — CLI parity export for `ai-memory expand`. The
 // subcommand under `src/cli/commands/expand.rs` dispatches into this
 // same substrate primitive the MCP `memory_expand_query` tool consumes,
@@ -594,8 +745,20 @@ pub use check_duplicate::handle_check_duplicate;
 // surfaces.
 pub use expand_query::handle_expand_query;
 pub use kg_query::handle_kg_query;
-pub use load_family::{handle_load_family, handle_smart_load};
-pub(crate) use namespace::handle_namespace_clear_standard;
+// #3064 lane L-PGP family F2 — `pick_family_for_intent` + `smart_load_envelope`
+// are the pure routing/wire halves of `handle_smart_load`, re-exported so the
+// postgres HTTP branch shares them instead of carrying a drift-prone copy.
+pub use load_family::{
+    handle_load_family, handle_smart_load, pick_family_for_intent, smart_load_envelope,
+};
+pub(crate) use namespace::AUDIT_KIND_NAMESPACE_CLEAR_STANDARD;
+pub(crate) use namespace::authorize_namespace_standard_bind;
+// #2542 — consumed only by the SAL/postgres HTTP funnel (the sqlite HTTP path
+// delegates parent authorization to `handle_namespace_set_standard`).
+#[cfg(feature = "sal")]
+pub(crate) use namespace::authorize_namespace_standard_parent;
+#[cfg(feature = "sal")]
+pub(crate) use namespace::merge_governance_for_response;
 // v0.7.0 G-PHASE-E-2 (#707) — promoted to `pub` so the integration
 // regression at `tests/g_phase_e_2_namespace_set_standard_governance_passthrough.rs`
 // can exercise the merge path directly. The handler is still routed
@@ -607,14 +770,23 @@ pub(crate) use namespace::handle_namespace_clear_standard;
 // on the same rationale so the get-side governance pass-through
 // regression at `tests/issue_1326_*.rs` can pin the surface without
 // stdio JSON-RPC scaffolding.
-pub use namespace::{handle_namespace_get_standard, handle_namespace_set_standard};
+pub use namespace::{
+    handle_namespace_clear_standard, handle_namespace_clear_standard_trusted,
+    handle_namespace_get_standard, handle_namespace_set_standard,
+    handle_namespace_set_standard_trusted,
+};
+pub(crate) use notify::{
+    DEDUP_HIT_FIELD, handle_notify_as_sender, handle_notify_as_sender_stamped,
+};
 pub use notify::{handle_inbox, handle_notify};
+#[cfg(feature = "sal")]
+pub(crate) use notify::{inbox_envelope, inbox_message, notify_receipt};
 pub use pending::{handle_pending_approve, handle_pending_reject};
 // v0.7.0 #1389 L4 — host-volunteered turn capture per RFC-0001.
 // #1416 — `prepare_capture_turn` + the request type are re-exported so
 // the HTTP `POST /api/v1/capture_turn` route reuses the exact same
 // validation + Memory/SignedEvent construction as the MCP tool.
-pub use capture_turn::{MemoryCaptureTurnRequest, handle_capture_turn};
+pub use capture_turn::{MemoryCaptureTurnRequest, handle_capture_turn, handle_capture_turn_auto};
 // `prepare_capture_turn` is `pub(crate)` — re-export at crate visibility so
 // the HTTP handler (`crate::handlers::capture_turn`) can reach it without
 // widening the MCP tool's surface to the public API.
@@ -654,19 +826,42 @@ pub(crate) use recall_observations::{
 pub use replay::handle_replay;
 pub use rule_list::handle_rule_list;
 pub(crate) use session_start::handle_session_start;
+// FBL-09 — re-export the session_start mode SSOT so the HTTP handler's
+// postgres branch (src/handlers/hook_subscribers.rs) tags its response
+// with the same `mode` literal without duplicating the string. Gated on
+// `sal` because that postgres branch is its only consumer (the sqlite
+// path uses the in-module const directly).
+#[cfg(feature = "sal")]
+pub(crate) use session_start::SESSION_START_MODE;
 pub use subscribe::handle_unsubscribe;
+pub(crate) use subscribe::{
+    handle_list_subscriptions_as_caller, handle_subscribe_as_created_by,
+    handle_unsubscribe_as_caller,
+};
 // v0.7.0 ARCH-3 / FX-C3 (#batch2) — CLI parity exports for the
 // subscribe family + entity family + kg admin family + multistep
 // ingest + reflect/dependents/origin/quota observers. Promoted from
 // pub(super)/pub(crate) so the new CLI subcommands under
 // `src/cli/commands/*.rs` can dispatch into the same substrate
 // primitives the MCP tools consume.
+pub use cost::handle_cost;
 pub use entity_get_by_alias::handle_entity_get_by_alias;
 pub use entity_register::handle_entity_register;
 pub use ingest_multistep::{IngestMultistepHandler, handle_ingest_multistep};
 pub use kg_invalidate::handle_kg_invalidate;
 pub use kg_timeline::handle_kg_timeline;
 pub use subscribe::{handle_list_subscriptions, handle_subscribe};
+/// Boids item 3 part 2 — shared with `handlers::swarm_rewind_http` so the HTTP
+/// route resolves targets and renders the envelope exactly as the MCP tool does.
+pub(crate) use swarm_rewind::{
+    TARGET_KIND_CHECKPOINT as REWIND_TARGET_KIND_CHECKPOINT,
+    TARGET_KIND_MEMORY as REWIND_TARGET_KIND_MEMORY,
+    checkpoint_has_no_root as rewind_checkpoint_has_no_root,
+    checkpoint_root_memory_id as checkpoint_rewind_root,
+    checkpoint_root_not_found as rewind_checkpoint_root_not_found,
+    render_report as render_swarm_rewind_report, target_not_found as rewind_target_not_found,
+};
+pub use swarm_rewind::{handle_swarm_rewind, handle_swarm_rewind_with_auto_freeze};
 pub use verify::handle_verify;
 // v0.7.0 L1-5 / L2-6 — test-and-integration access to the skill
 // substrate handlers. These are public so the L2-6 regression suite
@@ -679,12 +874,27 @@ pub use verify::handle_verify;
 // the same substrate without re-implementing business logic. CLI/HTTP
 // parity with the seven MCP `memory_skill_*` tools is the contract.
 pub use skill_compositional_context::handle_skill_compositional_context;
-pub use skill_export::handle_skill_export;
+pub use skill_export::{
+    DEFAULT_EXPORT_DIR_NAME, EXPORT_FRONTMATTER_REFUSED, EXPORT_GOVERNANCE_REFUSED,
+    EXPORT_RESOURCE_PATH_REFUSED, SKILLS_EXPORT_ROOT_ENV, SkillExportClass, SkillExportFailure,
+    classify_skill_export_failure, handle_skill_export, handle_skill_export_classified,
+    handle_skill_export_in_root,
+};
 pub use skill_get::handle_skill_get;
-pub use skill_list::handle_skill_list;
+// #8834 (code LOW 4) — test fixtures only; never in the release lib surface.
+#[cfg(any(test, feature = "test-support"))]
+pub use skill_integrity::reseal_skill_digest_for_tests;
+// #8832 (B-11) — the HTTP register route maps the typed refusal class to
+// its status and wire `code`.
+pub(crate) use skill_integrity::RegisterMetadataRefusal;
+pub use skill_list::{SKILL_LIST_PAGE_LIMIT, handle_skill_list};
+pub(crate) use skill_promote::handle_skill_promote_for_caller;
 pub use skill_promote::handle_skill_promote_from_reflection;
+pub use skill_read_text::SkillReadClass;
 pub use skill_register::handle_skill_register;
+pub(crate) use skill_register::handle_skill_register_as;
 pub use skill_resource::handle_skill_resource;
+pub use skill_retire::{handle_skill_delete, handle_skill_retire};
 
 // v0.7.0 #1111 — public re-exports for the HTTP-route closeout. The
 // six MCP handlers below were `pub(super)` so external callers couldn't
@@ -695,8 +905,15 @@ pub use skill_resource::handle_skill_resource;
 pub use calibrate_confidence::handle_calibrate_confidence;
 pub use dependents_of_invalidated::handle_dependents_of_invalidated;
 pub use export_reflection::handle_export_reflection;
-pub use pending::handle_subscription_dlq_list;
-pub use reflect::handle_reflect;
+pub(crate) use export_reflection::handle_export_reflection_for_caller;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use export_reflection::{
+    handle_export_reflection_with_reader,
+    read_reflection_member_for_test as read_reflection_member, row_version_mismatch_msg,
+};
+pub use pending::{DlqListError, handle_subscription_dlq_list, handle_subscription_dlq_list_for};
+pub use reflect::{handle_reflect, handle_reflect_caller};
 // Consumed only by the postgres SAL HTTP branch in `route_1111`, which is
 // `#[cfg(feature = "sal")]` — gate the re-export so a non-sal build does
 // not flag it unused.
@@ -741,8 +958,9 @@ pub fn dispatch_handle_link_for_test(
 pub fn dispatch_handle_dependents_for_test(
     conn: &rusqlite::Connection,
     params: &serde_json::Value,
+    caller: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    dependents_of_invalidated::handle_dependents_of_invalidated(conn, params)
+    dependents_of_invalidated::handle_dependents_of_invalidated(conn, params, caller)
 }
 
 /// v0.7.0 (issue #691) — accessor for the stable
@@ -783,7 +1001,12 @@ pub mod schema_handler_parity_test_exports {
 /// path. The production wire path remains the JSON-RPC dispatch in
 /// `handle_request`.
 pub mod tools {
-    pub use super::atomise::{AtomiseToolHandler, handle_atomise};
+    // #3064 lane L-PGP family F5 — `atomise_precheck` (+ its two result
+    // types) is the DB-FREE prologue the HTTP surface answers with; see
+    // `handlers::route_1111::atomise_http_via_store`.
+    pub use super::atomise::{
+        AtomiseArgs, AtomisePrecheck, AtomiseToolHandler, atomise_precheck, handle_atomise,
+    };
 
     /// v0.7.0 multi-agent literal-sweep (scanner B finding F-B3.x) —
     /// re-export the canonical on-conflict enum so external consumers
@@ -811,6 +1034,19 @@ pub mod tools {
         pub use super::super::skill_register::{SkillRegisterRequest, handle_skill_register};
     }
 
+    // #3381/#3523: isolated auto-tag envelope tests use the same cfg-gated entry pattern.
+    #[cfg(any(test, feature = "test-support"))]
+    pub use super::auto_tag::handle_auto_tag_for_tests;
+
+    // v1.0.0 #3523 — re-export the TEST-ONLY entry to the caller-scoped
+    // contradiction handler so the five `*_3387` cases can run in their OWN
+    // PROCESS (`tests/detect_contradiction_3387.rs`) per the #3475 pattern,
+    // instead of as victims inside the shared `cargo test --lib` binary.
+    // `cfg`-gated on both sides, so `cargo build --release` compiles neither
+    // the wrapper nor this re-export.
+    #[cfg(any(test, feature = "test-support"))]
+    pub use super::detect_contradiction::handle_detect_contradiction_for_tests;
+
     // v0.7.0 Form 3 (issue #756) — multi-step ingest orchestrator
     // handler + bundle. Integration test at
     // `tests/form_3_multistep_ingest.rs` drives the handler directly
@@ -827,6 +1063,7 @@ pub mod tools {
     pub mod check_agent_action {
         pub use super::super::check_agent_action::{
             DEFAULT_AGENT_ID, build_action, handle_check_agent_action, run_check,
+            run_check_attributed,
         };
     }
 
@@ -873,6 +1110,46 @@ pub mod tools {
         mcp_client: Option<&str>,
         federation_forward_url: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        handle_store_with_atomise_for_tests(
+            conn,
+            db_path,
+            params,
+            embedder,
+            llm,
+            vector_index,
+            resolved_ttl,
+            autonomous_hooks,
+            mcp_client,
+            federation_forward_url,
+            crate::hooks::pre_store::AtomiseWiring::default(),
+        )
+    }
+
+    /// v1.0.0 #2983 — the atomisation-aware twin of
+    /// [`handle_store_for_tests`], which injects the LIVE
+    /// [`crate::hooks::pre_store::AtomiseWiring`] explicitly.
+    ///
+    /// Pre-#2983 the integration suite installed a process-wide `OnceLock`
+    /// dispatch instead, which is exactly why its assertions had to hedge
+    /// (`known.contains(&tag)`): the slot was one-shot per PROCESS, so a
+    /// test could never know whose atomiser it got, nor re-install a
+    /// different mock between cases. With the wiring threaded, every
+    /// atomisation assertion is EXACT and order-independent.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_store_with_atomise_for_tests(
+        conn: &rusqlite::Connection,
+        db_path: &std::path::Path,
+        params: &serde_json::Value,
+        embedder: Option<&dyn crate::embeddings::Embed>,
+        llm: Option<&crate::llm::OllamaClient>,
+        vector_index: Option<&dyn crate::hnsw::VectorSearchIndex>,
+        resolved_ttl: &crate::config::ResolvedTtl,
+        autonomous_hooks: bool,
+        mcp_client: Option<&str>,
+        federation_forward_url: Option<&str>,
+        atomise: crate::hooks::pre_store::AtomiseWiring<'_>,
+    ) -> Result<serde_json::Value, String> {
         super::store::handle_store(
             conn,
             db_path,
@@ -890,6 +1167,7 @@ pub mod tools {
             // `create_link_signed`'s documented contract when keypair
             // is None.
             None,
+            atomise,
         )
     }
 }
@@ -898,17 +1176,24 @@ pub mod tools {
 // Internal use — functions called from handle_request below.
 // Not part of the external public surface.
 // ---------------------------------------------------------------------------
-use agent::{handle_agent_list, handle_agent_register};
+use agent::handle_agent_list;
+// #3363 — re-exported (not merely `use`d) so the caller-principal-binding
+// regression suite can drive the three coordination/meta create handlers whose
+// wire `agent_id` / `caller_agent_id` / `created_by` is now bound to the
+// enforced caller, from the integration-test crate.
+pub use action::handle_action_create;
+pub use agent::handle_agent_register;
 use archive::{
     handle_archive_list, handle_archive_purge, handle_archive_restore, handle_archive_stats,
     handle_gc,
 };
 use auto_tag::handle_auto_tag;
+pub use routine::handle_routine_create;
 // v0.7.0 ARCH-3 / FX-12 — `handle_check_duplicate` is `pub use`-exported
 // above; dispatch resolves via the crate path.
 use consolidate::handle_consolidate;
-// v0.7.0 WT-1-C — `memory_atomise` MCP tool wiring.
-use atomise::handle_atomise;
+// v0.7.0 WT-1-C — `memory_atomise` MCP tool wiring: dispatch calls
+// `atomise::handle_atomise_for_caller` by path (#8753).
 // v0.7.0 Form 5 (issue #758) — `memory_calibrate_confidence` MCP tool wiring.
 // Note: `handle_calibrate_confidence` is `pub use`-exported above for the
 // #1111 HTTP-route closeout (src/handlers/calibrate_confidence.rs needs
@@ -934,7 +1219,7 @@ use link::{handle_get_links, handle_link};
 use list::handle_list;
 use pending::handle_pending_list;
 // v0.7.0 #1111 — `handle_subscription_dlq_list` is `pub use`-exported above.
-use persona::{handle_persona, handle_persona_generate};
+use persona::handle_persona;
 // Issue #809 — re-export handle_persona_generate as a stable pub
 // symbol so the nhi-self-persona regression test
 // (tests/issue_809_nhi_self_persona_any_agent.rs) can drive the
@@ -976,7 +1261,8 @@ pub fn skill_compositional_context_for_tests(
     conn: &rusqlite::Connection,
     params: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    handle_skill_compositional_context(conn, params)
+    // Local-operator posture (`None` read caller), as before #4059.
+    handle_skill_compositional_context(conn, params, None)
 }
 // handle_skill_export, handle_skill_promote_from_reflection,
 // handle_skill_register, handle_skill_get, handle_skill_list, and
@@ -987,9 +1273,9 @@ pub fn skill_compositional_context_for_tests(
 use store::handle_store;
 // v0.8.0 Pillar 1 (#1709) — coordination-action create/get handlers.
 use action::{
-    handle_action_add_edge, handle_action_create, handle_action_edges, handle_action_frontier,
-    handle_action_get, handle_action_list, handle_action_next, handle_action_transition,
-    handle_lease_acquire, handle_lease_get, handle_lease_release, handle_lease_renew,
+    handle_action_add_edge, handle_action_edges, handle_action_frontier, handle_action_get,
+    handle_action_list, handle_action_next, handle_action_transition, handle_lease_acquire,
+    handle_lease_get, handle_lease_release, handle_lease_renew,
 };
 // v0.8.0 Pillar 1 (#1709) — signed-signal coordination handlers.
 use signal::{
@@ -1003,8 +1289,7 @@ use checkpoint::{
 };
 // v0.8.0 Pillar 1 (#1709) — routine coordination handlers.
 use routine::{
-    handle_routine_create, handle_routine_freeze, handle_routine_list, handle_routine_run,
-    handle_routine_status,
+    handle_routine_freeze, handle_routine_list, handle_routine_run, handle_routine_status,
 };
 // v0.7.0 #1111 — `handle_subscription_replay` is `pub use`-exported above.
 // v0.7.0 ARCH-3 / FX-C3 (#batch2) — `handle_subscribe` and
@@ -1019,11 +1304,9 @@ use update::handle_update;
 // leaking into the public crate surface.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
-use agent::messages_namespace_for;
+use crate::transcripts::replay::REPLAY_VERBOSE_THRESHOLD_BYTES;
 #[cfg(test)]
 use namespace::{auto_register_path_hierarchy, extract_governance};
-#[cfg(test)]
-use replay::REPLAY_VERBOSE_THRESHOLD_BYTES;
 
 // ---------------------------------------------------------------------------
 // Shared helper functions — called from multiple tool modules via super::*.
@@ -1033,16 +1316,76 @@ fn build_namespace_chain(conn: &rusqlite::Connection, namespace: &str) -> Vec<St
     db::build_namespace_chain(conn, namespace)
 }
 
+/// Outcome of resolving ONE namespace-chain link's bound standard (#2537).
+///
+/// The three arms are deliberately distinct so the caller can tell "no
+/// standard is bound here" apart from "a standard IS bound but you may not
+/// read it" — the second is disclosed as a bare count
+/// ([`field_names::STANDARDS_WITHHELD`]) rather than silently swallowed.
+enum StandardLookup {
+    /// No standard bound at this link, or the bound memory no longer exists.
+    Absent,
+    /// A standard is bound but the caller fails the canonical visibility
+    /// predicate. The body is NOT injected.
+    Withheld,
+    /// The bound standard, serialized, admitted for this caller.
+    Visible(Value),
+}
+
 /// Inject namespace standards into a `recall/session_start` response.
 /// N-level rule layering: global ("*") → root → ... → namespace-specific.
 /// Uses [`build_namespace_chain`] to resolve the full ancestor path.
+///
+/// # v1.0.0 #2537 — the injected standard is visibility-filtered
+///
+/// `set_namespace_standard` deliberately permits binding a standard memory
+/// that lives in a DIFFERENT namespace (the documented shared-policy
+/// feature: one `global/policies` standard shared by many namespaces).
+/// Pre-fix, the READ path turned that into a cross-tenant read primitive:
+/// [`lookup_namespace_standard`] `db::get`-ed the bound memory with NO
+/// visibility filter and injected the FULL serialized `Memory` — title,
+/// content, tags, metadata, owning namespace — into EVERY `memory_recall`
+/// and `memory_session_start` response for the bound namespace. A caller
+/// with no entitlement to namespace `B` received `B`'s memory content
+/// verbatim by recalling in namespace `A`.
+///
+/// The fix is the SAME canonical predicate every other read path already
+/// applies to the `memories` array — `crate::visibility::is_visible_to_caller`
+/// (#951 single-implementation rule; #1468 / #1720 / #1420 precedent) — NOT
+/// a bespoke namespace-chain carve-out. The 5-agent adversarial vote
+/// (`4d3ea1c5`) ranked the carve-out LAST 4-of-5: `"*"` is a link in EVERY
+/// chain, the recall `namespace` argument is caller-supplied and
+/// unauthenticated, and `namespace_meta.parent_namespace` is caller-supplied
+/// via `set_standard(parent=…)` — so a chain-membership admit arm is
+/// attacker-reachable three separate ways.
+///
+/// `caller.is_none()` keeps the documented single-tenant MCP-stdio
+/// trust-all posture byte-identical (the `None` arm of
+/// `crate::identity::resolve_read_visibility_caller`).
+///
+/// # v1.0.0 #2537 — the results array is no longer silently shrunk
+///
+/// Pre-fix the function also `retain`-dropped every bound standard id from
+/// `response["memories"]` and rewrote `response["count"]`, so whoever
+/// controlled a namespace's binding controlled which row left the results
+/// array for EVERY caller recalling that namespace — silently, with the
+/// count adjusted so nothing looked missing, and with the row's
+/// `decorate_memory_many` trust decoration (`score`, `provenance_tier`,
+/// `confidence_tier`, `freshness_state`) stripped on the way to
+/// `response["standard"]`. The retain is GONE: a matched row stays in
+/// `memories` and `count` is the true match count. When the standard IS
+/// among the results, its already-decorated value is reused as the
+/// `standard` payload so the governing row never ships with weaker trust
+/// signals than the rows it governs.
 fn inject_namespace_standard(
     conn: &rusqlite::Connection,
     namespace: Option<&str>,
+    caller: Option<&str>,
     response: &mut Value,
 ) {
     let mut standards: Vec<Value> = Vec::new();
     let mut standard_ids: Vec<String> = Vec::new();
+    let mut withheld: usize = 0;
 
     // Helper: add a standard if not already present (dedup by memory ID)
     let add_standard = |std: Value, ids: &mut Vec<String>, stds: &mut Vec<Value>| {
@@ -1061,22 +1404,45 @@ fn inject_namespace_standard(
     };
 
     for link in chain {
-        if let Some(std) = lookup_namespace_standard(conn, &link) {
-            add_standard(std, &mut standard_ids, &mut standards);
+        match lookup_namespace_standard(conn, &link, caller) {
+            StandardLookup::Absent => {}
+            // #2537 — a withheld standard NEVER enters `standard_ids`, so it
+            // can never influence what the caller receives in `memories`.
+            StandardLookup::Withheld => withheld += 1,
+            StandardLookup::Visible(std) => {
+                add_standard(std, &mut standard_ids, &mut standards);
+            }
         }
+    }
+
+    // #2537 — count-only honesty marker. Deliberately carries NO id, owner,
+    // or namespace: those would make the marker a cross-tenant existence
+    // oracle over the resolved ancestor chain the caller never supplied.
+    if withheld > 0 {
+        response[field_names::STANDARDS_WITHHELD] = json!(withheld);
     }
 
     if standards.is_empty() {
         return;
     }
 
-    // Deduplicate: remove standard memories from results array
-    if let Some(memories) = response["memories"].as_array_mut() {
-        memories.retain(|m| {
-            let mid = m["id"].as_str().unwrap_or_default();
-            !standard_ids.iter().any(|sid| sid == mid)
-        });
-        response["count"] = json!(memories.len());
+    // #2537 — prefer the DECORATED value when the standard also matched the
+    // caller's query. `lookup_namespace_standard` serializes a bare `Memory`;
+    // `decorate_memory_many` (#1709 §2.5 T2) attaches the trust signals
+    // (`score` / `provenance_tier` / `confidence_tier` / `freshness_state`)
+    // that a consumer uses to decide how much to trust a row. The row
+    // promoted to governing authority must not be the one row delivered
+    // without them.
+    if let Some(memories) = response["memories"].as_array() {
+        for std in &mut standards {
+            let id = std["id"].as_str().unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            if let Some(decorated) = memories.iter().find(|m| m["id"].as_str() == Some(id)) {
+                *std = decorated.clone();
+            }
+        }
     }
 
     // Return as single object if one standard, array if multiple
@@ -1105,12 +1471,67 @@ fn inject_namespace_standard(
 /// `handle_recall` directly — this wrapper is opt-in.
 #[allow(clippy::too_many_arguments)]
 
-/// Look up the namespace standard and return it as a serialized Memory, or None.
-
-fn lookup_namespace_standard(conn: &rusqlite::Connection, namespace: &str) -> Option<Value> {
-    let standard_id = db::get_namespace_standard(conn, namespace).ok()??;
-    let mem = db::get(conn, &standard_id).ok()??;
-    serde_json::to_value(&mem).ok()
+/// Look up the namespace standard bound at `namespace` and return it as a
+/// serialized `Memory`, THROUGH the caller's read-visibility predicate.
+///
+/// v1.0.0 #2537 — this is the ONE chokepoint every standard-body read goes
+/// through ([`inject_namespace_standard`] for recall / session_start, and
+/// both branches of
+/// [`crate::mcp::tools::namespace::handle_namespace_get_standard`]), so the
+/// predicate cannot drift between them (the #951 lesson: three divergent
+/// copies of `is_visible_to_caller`, one of which had silently lost the
+/// inbox carve-out).
+///
+/// `caller == None` preserves the documented single-tenant trust-all read
+/// posture byte-for-byte (see [`crate::identity::resolve_read_visibility_caller`]);
+/// `Some(c)` applies the canonical
+/// `crate::visibility::is_visible_to_caller` predicate to the bound
+/// memory before ANY of its bytes reach the response.
+fn lookup_namespace_standard(
+    conn: &rusqlite::Connection,
+    namespace: &str,
+    caller: Option<&str>,
+) -> StandardLookup {
+    let Ok(Some(standard_id)) = db::get_namespace_standard(conn, namespace) else {
+        return StandardLookup::Absent;
+    };
+    let Ok(Some(mem)) = db::get(conn, &standard_id) else {
+        return StandardLookup::Absent;
+    };
+    // #2544 — a bound standard must be LIVE to govern. `db::get` now hides
+    // non-recall-visible lifecycle states (#2402) but still has no expiry
+    // predicate, so an expired (yet still-open) memory would otherwise be
+    // served as the governing namespace standard into every recall /
+    // session_start (with its tokens uncounted). Gate it with the SAME
+    // fail-closed lifecycle allow-list (`is_recall_visible`, the Rust twin
+    // of the SQL `lifecycle_visible_clause`) + the expiry guard the read
+    // lanes apply, so a non-live standard is treated as if none is bound.
+    if !mem.lifecycle_state.is_recall_visible()
+        || crate::storage::lifecycle::is_expired(
+            mem.expires_at.as_deref(),
+            &chrono::Utc::now().to_rfc3339(),
+        )
+    {
+        tracing::debug!(
+            target: "namespace.standard.not_live",
+            namespace = %namespace,
+            "#2544: namespace standard not served — expired or non-visible lifecycle state"
+        );
+        return StandardLookup::Absent;
+    }
+    // #2537 — run the predicate on the typed `Memory` BEFORE serialization,
+    // so a withheld standard's bytes are never materialised at all.
+    if caller.is_some_and(|c| {
+        !crate::visibility::is_readable_on_query(&mem, Some(c), Some(mem.namespace.as_str()))
+    }) {
+        tracing::debug!(
+            target: "namespace.standard.withheld",
+            namespace = %namespace,
+            "#2537: namespace standard withheld — not visible to caller"
+        );
+        return StandardLookup::Withheld;
+    }
+    serde_json::to_value(&mem).map_or(StandardLookup::Absent, StandardLookup::Visible)
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,7 +1603,15 @@ pub(crate) struct ToolDispatchCtx<'a> {
     pub federation_forward_url: Option<&'a str>,
     pub recall_scope: Option<&'a crate::config::RecallScope>,
     pub atomise_handler: Option<&'a atomise::AtomiseToolHandler>,
+    /// v1.0.0 #2986 — producer handle for the bounded single-consumer
+    /// auto-atomise worker owned by `run_mcp_server`. `None` in test
+    /// scaffolds (the deferred path then degrades honestly with
+    /// `skipped_queue_full`, never a blocking inline curator call).
+    pub atomise_queue: Option<&'a crate::background::atomise_worker::AtomiseQueue>,
     pub ingest_multistep_handler: Option<&'a ingest_multistep::IngestMultistepHandler>,
+    /// v1.0.0 #3549 — the caller authority resolved ONCE at the `tools/call`
+    /// chokepoint (private constructor: no wrapper can mint a wider one).
+    pub authority: &'a crate::identity::authority::Authority,
 }
 
 /// Uniform signature for every entry in [`TOOL_DISPATCH_TABLE`]. Each
@@ -1239,6 +1668,14 @@ fn dispatch_memory_store(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
         // `self_signed` (matching the legacy supersede path through
         // `update_with_archive_on_supersede`).
         ctx.active_keypair,
+        // #2983 — the LIVE atomiser (the ctx handler is rebuilt on every
+        // `[llm]` hot-reload, #2172) plus the bounded worker queue. The
+        // process-global dispatch slot this replaces had ZERO production
+        // callers, so every store short-circuited `skipped_dispatch_unset`.
+        crate::hooks::pre_store::AtomiseWiring::new(
+            ctx.atomise_handler.map(|h| &h.atomiser),
+            ctx.atomise_queue,
+        ),
     )
 }
 
@@ -1246,7 +1683,7 @@ fn dispatch_memory_recall(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1468 — resolve the read-path visibility caller from the
     // stable `AI_MEMORY_AGENT_ID` env (or None) so cross-agent
     // `scope=private` rows are dropped before serialization.
-    let caller = crate::identity::resolve_read_visibility_caller();
+    let caller = ctx.authority.read_caller();
     handle_recall_caller(
         ctx.conn,
         ctx.arguments,
@@ -1257,14 +1694,16 @@ fn dispatch_memory_recall(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
         ctx.resolved_ttl,
         ctx.resolved_scoring,
         ctx.recall_scope,
-        caller.as_deref(),
+        caller,
     )
 }
 
 /// v0.7.0 Gap 3 (#886) — read-side dispatch for the
 /// `memory_recall_observations` tool.
 fn dispatch_memory_recall_observations(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_recall_observations(ctx.conn, ctx.arguments)
+    // #9366 — the caller's own rows unless admin / trust-all local operator.
+    let scope = crate::observations::ObservationScope::for_authority(ctx.authority);
+    handle_recall_observations(ctx.conn, ctx.arguments, scope)
 }
 
 /// v0.8.0 Pillar 1 (#1709) — dispatch for `memory_action_create`.
@@ -1376,7 +1815,7 @@ pub(crate) fn set_post_signal_ack_sink(tx: tokio::sync::mpsc::UnboundedSender<se
 // PRE/deny-capable event: its decision MUST be honored synchronously, before
 // the signal is signed + inserted. The MCP stdio dispatch is synchronous (a
 // `spawn_blocking` thread), so the gate fires the async `HookChain` inline via
-// `crate::llm::block_on_local` (the multi-thread arm reuses the outer runtime
+// `crate::llm::block_on_local_bounded` (the multi-thread arm reuses the outer runtime
 // via `block_in_place`; never a panicking `Handle::current().block_on`).
 //
 // INERT BY DEFAULT: installed by `run_mcp_server` ONLY when an operator
@@ -1387,12 +1826,33 @@ pub(crate) fn set_post_signal_ack_sink(tx: tokio::sync::mpsc::UnboundedSender<se
 
 /// #1752 — the process-global PreSignalSend enforcement gate: the configured
 /// chain + its executor registry. `fire` needs `&mut` the registry, so it is
-/// held behind a `Mutex` (the sync stdio loop is single-threaded, so the lock
-/// is uncontended). `None` until [`run_mcp_server`] installs it.
+/// held behind a `tokio::sync::Mutex` (#3256 / CONCURRENCY-20: a `std::sync`
+/// guard must never be held across `.await`. The HTTP create path also
+/// consults the sibling pre-event gate on the multi-thread runtime).
+/// `None` until [`run_mcp_server`] installs it.
 struct PreSignalSendGate {
     chain: std::sync::Arc<crate::hooks::HookChain>,
-    registry: std::sync::Mutex<crate::hooks::ExecutorRegistry>,
+    registry: tokio::sync::Mutex<crate::hooks::ExecutorRegistry>,
 }
+
+/// v1.0.0 #3140 — wall-clock budget for driving an async hook chain from the
+/// synchronous MCP stdio dispatch.
+///
+/// The chain enforces its own per-event class deadline (max 5 s, see
+/// `crate::hooks::timeouts`), so this is a bridge-level backstop with >10x
+/// headroom: it can only fire when the bridge itself failed to advance the
+/// future, never when a chain is merely slow.
+const HOOK_BRIDGE_BUDGET: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// v1.0.0 #3140 — HTTP-style code reported when a deny-capable gate could not
+/// be EVALUATED (bridge budget exceeded, ephemeral runtime unbuildable under
+/// fd/memory exhaustion, hook task panicked).
+///
+/// 503 matches what `hooks::chain` already reports for an executor-level
+/// failure under `fail_mode=closed`. An enforcement gate that cannot run must
+/// refuse, never wave the operation through: an unevaluated gate is not an
+/// allow.
+const HOOK_BRIDGE_UNAVAILABLE_CODE: i32 = 503;
 
 static PRE_SIGNAL_SEND_GATE: std::sync::OnceLock<PreSignalSendGate> = std::sync::OnceLock::new();
 
@@ -1404,7 +1864,7 @@ fn set_pre_signal_send_gate(
 ) {
     let _ = PRE_SIGNAL_SEND_GATE.set(PreSignalSendGate {
         chain,
-        registry: std::sync::Mutex::new(registry),
+        registry: tokio::sync::Mutex::new(registry),
     });
 }
 
@@ -1447,24 +1907,41 @@ fn map_chain_result_to_signal_decision(
 }
 
 /// #1752 — evaluate the installed PreSignalSend gate for one in-flight signal.
-/// Fires the configured async `HookChain` synchronously (via `block_on_local`)
-/// and maps the outcome. The registry `Mutex` is uncontended (single-threaded
-/// stdio loop); a poisoned lock recovers its inner value.
+/// Fires the configured async `HookChain` synchronously (via `block_on_local_bounded`)
+/// and maps the outcome. The registry is a `tokio::sync::Mutex` (#3256 /
+/// CONCURRENCY-20): the guard is acquired with `.lock().await` inside the
+/// bridged future so a `std::sync` lock is never held across `.await`.
+#[deny(clippy::await_holding_lock)]
 fn pre_signal_send_decision(
     gate: &'static PreSignalSendGate,
     delta: &crate::hooks::events::SignalDelta,
 ) -> signal::SignalHookDecision {
     let payload = serde_json::to_value(delta).unwrap_or(serde_json::Value::Null);
-    let cr = crate::llm::block_on_local(move || async move {
-        let mut reg = gate
-            .registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fired = crate::llm::block_on_local_bounded(HOOK_BRIDGE_BUDGET, move || async move {
+        let mut reg = gate.registry.lock().await;
         gate.chain
             .fire(crate::hooks::HookEvent::PreSignalSend, payload, &mut reg)
             .await
     });
-    map_chain_result_to_signal_decision(cr)
+    match fired {
+        Ok(cr) => map_chain_result_to_signal_decision(cr),
+        // #3140 — FAIL CLOSED. This is a deny-capable PRE gate: if the bridge
+        // could not evaluate it, the operator's policy is UNKNOWN, and an
+        // unknown policy on an enforcement gate is a refusal, not an allow.
+        // Pre-#3140 this path could not even be reached — the bridge panicked
+        // (killing the stdio worker) or hung forever.
+        Err(e) => {
+            tracing::error!(
+                target: "hooks",
+                error = %e,
+                "PreSignalSend gate could not be evaluated; refusing the signal (fail-closed, #3140)"
+            );
+            signal::SignalHookDecision::Deny {
+                reason: format!("pre_signal_send gate could not be evaluated: {e}"),
+                code: HOOK_BRIDGE_UNAVAILABLE_CODE,
+            }
+        }
+    }
 }
 
 /// #1714 — build the [`signal::SignalHooks`] bundle for an MCP signal-ack
@@ -1535,19 +2012,21 @@ fn dispatch_memory_signal_send(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Strin
 // enforce is active AND a required event is declared — default off = never
 // installed = inert), and every eligible pre-event handler consults it BEFORE
 // the op commits, returning the 503 Deny on short-circuit. The async chain fires
-// synchronously via `block_on_local` (the sync stdio dispatch cannot `.await`).
+// synchronously via `block_on_local_bounded` (the sync stdio dispatch cannot `.await`).
 // ---------------------------------------------------------------------------
 
 /// #1885 — the process-global pre-event enforcement gate: the full loaded hook
 /// set + resolved `[hooks].enforce_mode` / `required_events`, plus an
-/// `ExecutorRegistry` (behind a `Mutex`; the sync stdio loop is single-threaded
-/// so it is uncontended) for firing any hook that IS present. `None` until
+/// `ExecutorRegistry` behind a `tokio::sync::Mutex` (#3256 / CONCURRENCY-20:
+/// `consult_pre_event_gate` is reached from HTTP handlers on the multi-thread
+/// runtime, so a `std::sync` guard held across `chain.fire(..).await` would
+/// block other workers for the whole evaluation). `None` until
 /// [`run_mcp_server`] installs it.
 struct PreEventEnforceGate {
     all_hooks: Vec<crate::hooks::config::HookConfig>,
     mode: crate::hooks::HookEnforceMode,
     required: Vec<crate::hooks::HookEvent>,
-    registry: std::sync::Mutex<crate::hooks::ExecutorRegistry>,
+    registry: tokio::sync::Mutex<crate::hooks::ExecutorRegistry>,
 }
 
 static PRE_EVENT_ENFORCE_GATE: std::sync::OnceLock<PreEventEnforceGate> =
@@ -1566,7 +2045,7 @@ fn set_pre_event_enforce_gate(
         all_hooks,
         mode,
         required,
-        registry: std::sync::Mutex::new(registry),
+        registry: tokio::sync::Mutex::new(registry),
     });
 }
 
@@ -1579,21 +2058,21 @@ fn set_pre_event_enforce_gate(
 /// required hook fails closed. `Ok(())` means proceed. INERT (`Ok`) when no gate
 /// is installed (the default enforce-off deployment), so callers consult
 /// unconditionally at zero added cost beyond one `OnceLock` load.
+#[deny(clippy::await_holding_lock)]
 pub(crate) fn consult_pre_event_gate(
     event: crate::hooks::HookEvent,
+    namespaces: Vec<String>,
     payload: Value,
 ) -> Result<(), String> {
     let Some(gate) = PRE_EVENT_ENFORCE_GATE.get() else {
         return Ok(());
     };
-    let cr = crate::llm::block_on_local(move || async move {
-        let mut reg = gate
-            .registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fired = crate::llm::block_on_local_bounded(HOOK_BRIDGE_BUDGET, move || async move {
+        let mut reg = gate.registry.lock().await;
         crate::hooks::dispatch_pre_event_enforced(
             event,
             payload,
+            &namespaces,
             &gate.all_hooks,
             gate.mode,
             &gate.required,
@@ -1601,12 +2080,48 @@ pub(crate) fn consult_pre_event_gate(
         )
         .await
     });
+    // #3140 — FAIL CLOSED: a gate that could not be EVALUATED refuses. Pre-fix
+    // the bridge panicked (killing the request task mid-write) or hung.
+    let cr = match fired {
+        Ok(cr) => cr,
+        Err(e) => {
+            tracing::error!(
+                target: "hooks",
+                error = %e,
+                "pre-event enforcement gate could not be evaluated; refusing (fail-closed, #3140)"
+            );
+            return Err(format!(
+                "refused by hooks.enforce gate (code {HOOK_BRIDGE_UNAVAILABLE_CODE}): \
+                 gate could not be evaluated: {e}"
+            ));
+        }
+    };
     use crate::hooks::chain::ChainResult;
     match cr {
-        // Allow / ModifiedAllow (the memory-shaped delta has no MCP-store
-        // rewrite mapping over stdio; the #1752 signal path warns similarly) →
-        // proceed.
-        ChainResult::Allow | ChainResult::ModifiedAllow(_) => Ok(()),
+        ChainResult::Allow => Ok(()),
+        // v1.0.0 #2427 — the memory-shaped `MemoryDelta` has NO store-rewrite
+        // mapping on this path, so the hook's rewrite is NOT APPLIED and the
+        // ORIGINAL content is what persists. That was already true before
+        // this WARN existed; what was missing is any way for the operator to
+        // learn it. `HookDecision::Modify` is part of the public
+        // `#[serde(tag = "action")]` hook wire vocabulary
+        // (`src/hooks/decision.rs`), so a redaction / normalization /
+        // policy-rewrite hook written against a pre-event gate was accepted
+        // and silently evaporated — a declared control surface that does
+        // nothing (#1885 / #2233 class). Brings this arm to the same
+        // disposition the #1752 `PreSignalSend` path already applies four
+        // lines away in `map_chain_result_to_signal_decision`.
+        ChainResult::ModifiedAllow(_delta) => {
+            tracing::warn!(
+                target: "hooks",
+                event = ?event,
+                "pre-event hook returned ModifiedAllow (a MemoryDelta) which has no \
+                 store-rewrite mapping on this path; the delta was NOT applied and the \
+                 original content proceeds unmodified. Use an in-process pre_store hook \
+                 to rewrite a memory."
+            );
+            Ok(())
+        }
         // The enforcement refusal (or a fail-closed required hook error). The
         // `reason` already names the event + mode (see
         // `enforce_required_event_presence`).
@@ -1619,6 +2134,193 @@ pub(crate) fn consult_pre_event_gate(
              stdio path → refused (fail-closed)"
             .to_string()),
     }
+}
+
+/// #2390 (N9) — is the pre-event enforcement gate installed in this process?
+///
+/// The gate installs ONLY when `[hooks].enforce_mode != off` AND
+/// `required_events` is non-empty (see [`run_mcp_server`] and the `serve`
+/// bootstrap), so this is `false` for the overwhelming majority of deployments.
+/// Dispatch sites whose namespace resolution needs a DB read gate that read
+/// behind this predicate, keeping the default (gate-not-installed) write path at
+/// ZERO added cost — one `OnceLock` load.
+#[must_use]
+pub fn pre_event_gate_installed() -> bool {
+    PRE_EVENT_ENFORCE_GATE.get().is_some()
+}
+
+/// #2390 (N9) — resolve the namespace(s) of `ids` for pre-event hook scoping on
+/// the MCP surface (structurally sqlite-only, #1675/n24).
+///
+/// Uses the SAME prefix-capable resolution the write handlers use
+/// ([`crate::db::resolve_id`]) so a caller passing a legitimate id PREFIX
+/// resolves identically at the gate and at the write — otherwise the gate would
+/// see "unknown namespace" for a request the handler happily commits, which is
+/// precisely the skew #2390 closes.
+///
+/// Returns de-duplicated namespaces, empty when nothing resolves;
+/// `dispatch_pre_event_enforced` turns empty into a fail-closed refusal when a
+/// namespace-scoped hook is configured for the event.
+pub(crate) fn namespaces_for_ids(conn: &rusqlite::Connection, ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if let Ok(Some(mem)) = crate::db::resolve_id(conn, id)
+            && !out.contains(&mem.namespace)
+        {
+            out.push(mem.namespace);
+        }
+    }
+    out
+}
+
+/// #2390 (N9) — collect the string values of `key` from an MCP argument object,
+/// accepting either a scalar string or an array of strings.
+///
+/// `memory_delete` / `memory_promote` take a single `id`; `memory_consolidate` /
+/// `memory_reflect` take `ids` / `source_ids` arrays. One helper keeps the
+/// dispatch arms uniform.
+pub(crate) fn arg_id_list(arguments: &Value, key: &str) -> Vec<String> {
+    match arguments.get(key) {
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// #2390 (N9) — resolve the pre-event scoping namespaces from one or more
+/// memory-id arguments, doing the DB read ONLY when the gate is installed.
+///
+/// `keys` names the argument(s) carrying the ids (`id`, `ids`, `source_ids`, or
+/// `source_id` + `target_id` for a link — a link's BOTH endpoints contribute, so
+/// a hook scoped to either endpoint's namespace fires; anchoring on the source
+/// alone would let a caller choose which guard hook runs by swapping the two).
+pub(crate) fn pre_event_namespaces_for_arg_ids(
+    conn: &rusqlite::Connection,
+    arguments: &Value,
+    keys: &[&str],
+) -> Vec<String> {
+    if !pre_event_gate_installed() {
+        return Vec::new();
+    }
+    let ids: Vec<String> = keys
+        .iter()
+        .flat_map(|k| arg_id_list(arguments, k))
+        .collect();
+    namespaces_for_ids(conn, &ids)
+}
+
+/// #2390 (N9) — push `ns` onto `out` when non-blank and not already present.
+fn push_ns(out: &mut Vec<String>, ns: String) {
+    if !ns.trim().is_empty() && !out.contains(&ns) {
+        out.push(ns);
+    }
+}
+
+/// #2390 (N9) — pre-event scoping namespaces for `memory_consolidate`: the
+/// resolved TARGET namespace of the summary (`params.namespace` > compiled
+/// [`crate::DEFAULT_NAMESPACE`], exactly as `handle_consolidate` resolves it)
+/// plus every SOURCE row's namespace (they are consumed by the merge).
+pub(crate) fn consolidate_pre_event_namespaces(
+    conn: &rusqlite::Connection,
+    arguments: &Value,
+) -> Vec<String> {
+    if !pre_event_gate_installed() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    push_ns(
+        &mut out,
+        arguments[param_names::NAMESPACE]
+            .as_str()
+            .unwrap_or(crate::DEFAULT_NAMESPACE)
+            .to_string(),
+    );
+    for ns in namespaces_for_ids(conn, &arg_id_list(arguments, param_names::IDS)) {
+        push_ns(&mut out, ns);
+    }
+    out
+}
+
+/// #2390 (N9) — pre-event scoping namespaces for `memory_reflect`: the caller's
+/// `namespace` when supplied, else the namespace of the FIRST source memory
+/// (`storage::reflect` step 4), plus every source row's namespace.
+pub(crate) fn reflect_pre_event_namespaces(
+    conn: &rusqlite::Connection,
+    arguments: &Value,
+) -> Vec<String> {
+    if !pre_event_gate_installed() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(ns) = arguments[param_names::NAMESPACE].as_str() {
+        push_ns(&mut out, ns.to_string());
+    }
+    for ns in namespaces_for_ids(conn, &arg_id_list(arguments, param_names::SOURCE_IDS)) {
+        push_ns(&mut out, ns);
+    }
+    out
+}
+
+/// #2356 (W1A6-03) — consult the pre-event enforcement gate for
+/// [`HookEvent::PreGovernanceDecision`](crate::hooks::HookEvent) immediately
+/// BEFORE a governance gate decision is dispatched.
+///
+/// `PreGovernanceDecision` has been in `ELIGIBLE_REQUIRED_EVENTS` since
+/// #1734 (PE-1) and `preflight_report` / the boot banner printed "REQUIRED
+/// but NO enabled hook → WILL DENY (enforce)" for it, but the event had ZERO
+/// production dispatch sites — `[hooks].required_events =
+/// ["pre_governance_decision"]` under `enforce_mode = enforce` never fired
+/// and never denied (a fail-open declared control). This helper is the real
+/// dispatch site: every production governance-decision funnel (the HTTP
+/// handlers' `db::enforce_governance` sqlite branches and
+/// `MemoryStore::enforce_governance_action` postgres branches, the MCP
+/// write tools' `db::enforce_governance` consults, and the explicit
+/// `memory_check_agent_action` surface) calls it BEFORE dispatching the
+/// decision, mirroring the #1885/#1924 dispatch-layer precedent (checked
+/// AROUND, never inside, the governance engine).
+///
+/// The payload is the documented [`crate::hooks::events::GovernanceContext`]
+/// wire shape. INERT (`Ok`) when no gate is installed — the default
+/// enforce-off deployment — so callers consult unconditionally at ~zero cost
+/// beyond one `OnceLock` load.
+#[doc(hidden)]
+pub fn consult_pre_governance_decision_gate(
+    namespace: &str,
+    action: &str,
+    agent_id: &str,
+    memory_id: Option<&str>,
+) -> Result<(), String> {
+    // Fast path: skip the payload build entirely when no gate is installed.
+    if PRE_EVENT_ENFORCE_GATE.get().is_none() {
+        return Ok(());
+    }
+    let mut payload = serde_json::json!({
+        "namespace": namespace,
+        "action": action,
+        "agent_id": agent_id,
+    });
+    if let (Some(id), Some(obj)) = (memory_id, payload.as_object_mut()) {
+        obj.insert("memory_id".to_string(), Value::String(id.to_string()));
+    }
+    // #2390 (N9) — this event was already namespace-truthful (the namespace is a
+    // mandatory typed parameter, not a hand-built payload key); pass it through
+    // as the scoping set so the gate matches on it explicitly. A blank namespace
+    // (the `memory_check_agent_action` global-governance surface) yields an
+    // empty set, which is the honest "no namespace in flight" signal.
+    let namespaces = if namespace.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![namespace.to_string()]
+    };
+    consult_pre_event_gate(
+        crate::hooks::HookEvent::PreGovernanceDecision,
+        namespaces,
+        payload,
+    )
 }
 
 /// #1885 — test-only installer for the pre-event enforcement gate. Builds the
@@ -1662,9 +2364,9 @@ fn dispatch_memory_signal_ack(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String
     match POST_SIGNAL_ACK_SINK.get().cloned() {
         Some(sink) => {
             let hooks = build_mcp_signal_hooks(Some(sink));
-            handle_signal_ack_with_hooks(ctx.conn, ctx.arguments, &hooks)
+            handle_signal_ack_with_hooks(ctx.conn, ctx.arguments, ctx.mcp_client, &hooks)
         }
-        None => handle_signal_ack(ctx.conn, ctx.arguments),
+        None => handle_signal_ack(ctx.conn, ctx.arguments, ctx.mcp_client),
     }
 }
 
@@ -1719,26 +2421,26 @@ fn dispatch_memory_routine_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
 
 fn dispatch_memory_search(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1468 — see `dispatch_memory_recall`.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_search(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_search(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1468 — see `dispatch_memory_recall`.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_list(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_list(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_load_family(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1555 — scope=private visibility gate, parity with recall/list/search.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_load_family(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_load_family(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_smart_load(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1555 — the always-on intent loader forwards to load_family; gate it too.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_smart_load(ctx.conn, ctx.arguments, ctx.embedder, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_smart_load(ctx.conn, ctx.arguments, ctx.embedder, caller)
 }
 
 fn dispatch_memory_get_taxonomy(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -1746,7 +2448,9 @@ fn dispatch_memory_get_taxonomy(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
 }
 
 fn dispatch_memory_check_duplicate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_check_duplicate(ctx.conn, ctx.arguments, ctx.embedder)
+    // v1.0.0 #3597 — caller visibility gate on the nearest row (the #947 MCP twin).
+    let caller = ctx.authority.read_caller();
+    handle_check_duplicate(ctx.conn, ctx.arguments, ctx.embedder, caller)
 }
 
 fn dispatch_memory_entity_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -1754,18 +2458,34 @@ fn dispatch_memory_entity_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, S
 }
 
 fn dispatch_memory_entity_get_by_alias(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_entity_get_by_alias(ctx.conn, ctx.arguments)
+    // v1.0.0 #3598 — caller visibility gate on the backing entity memory.
+    let caller = ctx.authority.read_caller();
+    handle_entity_get_by_alias(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_kg_timeline(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1800 — mirror the #944 HTTP caller-vs-source-owner gate; see
     // `dispatch_memory_search`.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_kg_timeline(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_kg_timeline(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_kg_invalidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     handle_kg_invalidate(ctx.conn, ctx.db_path, ctx.arguments)
+}
+
+fn dispatch_memory_swarm_rewind(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_swarm_rewind(ctx.conn, ctx.arguments)
+}
+
+fn dispatch_memory_corroborate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_corroborate(ctx.conn, ctx.arguments, ctx.mcp_client)
+        .map_err(corroborate::CorroborateToolError::into_wire_message)
+}
+
+fn dispatch_memory_cost(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_cost(ctx.conn, ctx.arguments, ctx.authority.read_caller())
+        .map_err(cost::CostToolError::into_caller_message)
 }
 
 fn dispatch_memory_kg_query(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -1775,19 +2495,26 @@ fn dispatch_memory_kg_query(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> 
 fn dispatch_memory_find_paths(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1800 — mirror the #944 HTTP caller-vs-source-owner gate; see
     // `dispatch_memory_search`.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_find_paths(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_find_paths(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_lineage(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.9.0 G13-mem (#1859) — same #1800 visibility gate as find_paths.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_lineage(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_lineage(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_delete(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 — pre-event enforcement gate (inert unless enforce active).
-    consult_pre_event_gate(crate::hooks::HookEvent::PreDelete, ctx.arguments.clone())?;
+    // #2390 (N9) — the target row's namespace is the in-flight namespace for a
+    // delete (mirrors `handle_delete`'s own `target.namespace`, tools/delete.rs).
+    // Resolved only when the gate is installed, so the default path is unchanged.
+    consult_pre_event_gate(
+        crate::hooks::HookEvent::PreDelete,
+        pre_event_namespaces_for_arg_ids(ctx.conn, ctx.arguments, &[param_names::ID]),
+        ctx.arguments.clone(),
+    )?;
     handle_delete(
         ctx.conn,
         ctx.db_path,
@@ -1799,7 +2526,13 @@ fn dispatch_memory_delete(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 
 fn dispatch_memory_promote(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 — pre-event enforcement gate (inert unless enforce active).
-    consult_pre_event_gate(crate::hooks::HookEvent::PrePromote, ctx.arguments.clone())?;
+    // #2390 (N9) — the target row's namespace (mirrors `handle_promote`'s own
+    // `snapshot_namespace = target.namespace`, tools/promote.rs).
+    consult_pre_event_gate(
+        crate::hooks::HookEvent::PrePromote,
+        pre_event_namespaces_for_arg_ids(ctx.conn, ctx.arguments, &[param_names::ID]),
+        ctx.arguments.clone(),
+    )?;
     handle_promote(ctx.conn, ctx.db_path, ctx.arguments, ctx.mcp_client)
 }
 
@@ -1835,41 +2568,65 @@ fn dispatch_memory_update(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 
 fn dispatch_memory_get(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1553 — scope=private visibility gate, parity with recall/list/search.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_get(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_get(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_link(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 — pre-event enforcement gate (inert unless enforce active).
-    consult_pre_event_gate(crate::hooks::HookEvent::PreLink, ctx.arguments.clone())?;
+    // #2390 (N9) — BOTH endpoints contribute their namespace (fire-if-ANY): a
+    // link is a graph edge reachable from each side, and anchoring on the source
+    // alone would let a caller pick which namespace-scoped guard hook fires by
+    // swapping `source_id`/`target_id`.
+    consult_pre_event_gate(
+        crate::hooks::HookEvent::PreLink,
+        pre_event_namespaces_for_arg_ids(
+            ctx.conn,
+            ctx.arguments,
+            &[param_names::SOURCE_ID, param_names::TARGET_ID],
+        ),
+        ctx.arguments.clone(),
+    )?;
     handle_link(ctx.conn, ctx.db_path, ctx.arguments, ctx.active_keypair)
 }
 
 fn dispatch_memory_get_links(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1553 — visibility gate so neighbor-id enumeration / existence
     // oracling of another tenant's scope=private row is blocked.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_get_links(ctx.conn, ctx.arguments, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_get_links(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_verify(ctx.conn, ctx.arguments)
+    // v1.0.0 #3601 — both link endpoints must be readable by the caller.
+    let caller = ctx.authority.read_caller();
+    handle_verify(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_replay(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1571 — bind the replay visibility/permission identity to the
     // resolved caller so a spoofed `agent_id` param cannot widen visibility
     // (same class as #1553 get/get_links and #1557 inbox).
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_replay(ctx.conn, ctx.arguments, ctx.mcp_client, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_replay(ctx.conn, ctx.arguments, ctx.mcp_client, caller)
 }
 
 fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 — pre-event enforcement gate (inert unless enforce active).
+    // #2390 (N9) — a consolidation writes the summary into its resolved target
+    // namespace (`params.namespace` > compiled default, mirroring
+    // tools/consolidate.rs) and CONSUMES N source rows that may live elsewhere;
+    // every touched namespace contributes so a hook scoped to any of them fires.
     consult_pre_event_gate(
         crate::hooks::HookEvent::PreConsolidate,
+        consolidate_pre_event_namespaces(ctx.conn, ctx.arguments),
         ctx.arguments.clone(),
     )?;
+    // v1.0.0 #3380 — resolve the read-visibility principal so the
+    // caller-owns-source gate inside `handle_consolidate` has a subject.
+    // Mirrors `dispatch_memory_get`; `None` (no `AI_MEMORY_AGENT_ID`) is the
+    // single-operator trust-all posture.
+    let caller = ctx.authority.read_caller();
     handle_consolidate(
         ctx.conn,
         ctx.db_path,
@@ -1878,17 +2635,21 @@ fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Strin
         ctx.embedder,
         ctx.vector_index,
         ctx.mcp_client,
+        caller,
     )
 }
 
 fn dispatch_memory_atomise(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_atomise(
+    // #8753 — the source row must pass memory_get's visibility + ownership.
+    atomise::handle_atomise_for_caller(
         ctx.conn,
         ctx.arguments,
         ctx.atomise_handler,
         ctx.tier_config.tier,
         ctx.mcp_client,
+        ctx.authority.read_caller(),
     )
+    .map_err(|e| e.to_string())
 }
 
 fn dispatch_memory_ingest_multistep(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -1896,12 +2657,21 @@ fn dispatch_memory_ingest_multistep(ctx: &ToolDispatchCtx<'_>) -> Result<Value, 
         ctx.arguments,
         ctx.ingest_multistep_handler,
         ctx.tier_config.tier,
+        ctx.authority.read_caller(),
     )
 }
 
 fn dispatch_memory_reflect(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 — pre-event enforcement gate (inert unless enforce active).
-    consult_pre_event_gate(crate::hooks::HookEvent::PreReflect, ctx.arguments.clone())?;
+    // #2390 (N9) — a reflection lands in `namespace` when the caller supplies
+    // one, else in the namespace of the FIRST source memory (storage/reflect.rs
+    // step 4). Source namespaces are folded in too: a reflection derives from
+    // (and writes `reflects_on` edges to) rows a scoped hook may govern.
+    consult_pre_event_gate(
+        crate::hooks::HookEvent::PreReflect,
+        reflect_pre_event_namespaces(ctx.conn, ctx.arguments),
+        ctx.arguments.clone(),
+    )?;
     handle_reflect(
         ctx.conn,
         ctx.db_path,
@@ -1969,10 +2739,16 @@ fn dispatch_memory_capabilities(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
     // auth rejection) is degraded and must report `false` so
     // `recall_mode_active` follows truthfully.
     let embedder_live = ctx.embedder.is_some_and(|e| !e.is_degraded());
+    // #3063 — report the CONSTRUCTED embedder's model + dim in
+    // `models.*`, not the resolved-config default (they diverge under
+    // the embedding-guard-gap: config resolves nomic-768 while boot
+    // fell back to MiniLM-384). A loud one-shot WARN fires on mismatch.
+    let reconciled_models =
+        crate::embeddings::reconcile_capability_models(ctx.resolved_models, ctx.embedder);
     let result = match accept {
         CapabilitiesAccept::V3 => handle_capabilities_with_conn_v3(
             ctx.tier_config,
-            ctx.resolved_models,
+            &reconciled_models,
             ctx.reranker,
             embedder_live,
             Some(ctx.conn),
@@ -1983,7 +2759,7 @@ fn dispatch_memory_capabilities(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
         ),
         _ => handle_capabilities_with_conn(
             ctx.tier_config,
-            ctx.resolved_models,
+            &reconciled_models,
             ctx.reranker,
             embedder_live,
             Some(ctx.conn),
@@ -2024,19 +2800,33 @@ fn dispatch_memory_expand_query(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
 }
 
 fn dispatch_memory_auto_tag(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_auto_tag(ctx.conn, ctx.llm, ctx.arguments)
+    let caller = ctx.authority.read_caller();
+    handle_auto_tag(ctx.conn, ctx.llm, ctx.arguments, caller, ctx.mcp_client)
 }
 
 fn dispatch_memory_detect_contradiction(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_detect_contradiction(ctx.conn, ctx.llm, ctx.arguments)
+    // v1.0.0 #3387 — scope=private visibility gate, parity with
+    // `dispatch_memory_get` / `dispatch_memory_get_links`. This tool reads TWO
+    // rows by id, returns both titles and ships both bodies to an external
+    // LLM, so it must resolve the same read-visibility principal those tools
+    // do and refuse before the model call.
+    let caller = ctx.authority.read_caller();
+    handle_detect_contradiction(ctx.conn, ctx.llm, ctx.arguments, caller)
 }
 
 fn dispatch_memory_archive_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_archive_list(ctx.conn, ctx.arguments)
+    // v1.0.0 #3382 — resolve the read-visibility principal so the archive
+    // listing is owner-scoped, parity with the `require_admin`-gated HTTP twin.
+    // Invalid identities fail closed; an absent identity keeps ordinary reads.
+    let caller = ctx.authority.read_caller();
+    handle_archive_list(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_archive_restore(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_archive_restore(ctx.conn, ctx.arguments)
+    // #3382 — route through the gated `restore_archived_for_caller` twin the
+    // HTTP route has used since #940 instead of the owner-blind primitive.
+    let caller = ctx.authority.read_caller();
+    handle_archive_restore(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_archive_purge(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2044,7 +2834,9 @@ fn dispatch_memory_archive_purge(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Str
 }
 
 fn dispatch_memory_archive_stats(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_archive_stats(ctx.conn)
+    // #3382 — owner-scoped aggregate, parity with `memory_archive_list`.
+    let caller = ctx.authority.read_caller();
+    handle_archive_stats(ctx.conn, caller)
 }
 
 fn dispatch_memory_gc(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2064,8 +2856,8 @@ fn dispatch_memory_session_start(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Str
     // `clientInfo.name` made an agent invisible to its OWN private WIP
     // rows on resume. Resolving env > None makes resume see exactly the
     // rows the same env identity wrote, and keeps single-tenant trust-all.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_session_start(ctx.conn, ctx.arguments, ctx.llm, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    handle_session_start(ctx.conn, ctx.arguments, ctx.llm, caller)
 }
 
 fn dispatch_memory_namespace_set_standard(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2073,7 +2865,13 @@ fn dispatch_memory_namespace_set_standard(ctx: &ToolDispatchCtx<'_>) -> Result<V
 }
 
 fn dispatch_memory_namespace_get_standard(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_namespace_get_standard(ctx.conn, ctx.arguments)
+    // v1.0.0 #2537 — resolve the read-path visibility caller so the standard
+    // BODY this tool returns is gated by the same predicate that gates the
+    // body `memory_recall` / `memory_session_start` inject. Mirrors
+    // `dispatch_memory_recall` (#1468); `None` (no `AI_MEMORY_AGENT_ID`)
+    // keeps the single-tenant trust-all posture.
+    let caller = ctx.authority.read_caller();
+    handle_namespace_get_standard(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_namespace_clear_standard(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2089,7 +2887,8 @@ fn dispatch_memory_agent_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String
 }
 
 fn dispatch_memory_notify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_notify(ctx.conn, ctx.arguments, ctx.resolved_ttl, ctx.mcp_client)
+    let ttl = ctx.resolved_ttl;
+    handle_notify(ctx.conn, ctx.db_path, ctx.arguments, ttl, ctx.mcp_client)
 }
 
 /// #1050 (2026-05-21) — `memory_share` was registered in
@@ -2103,14 +2902,33 @@ fn dispatch_memory_notify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 /// `crate::mcp::share::handle_share` was complete; only the wire
 /// dispatch was missing.
 fn dispatch_memory_share(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    crate::mcp::share::handle_share(ctx.conn, ctx.arguments)
+    // #3379 — validate the configured principal before reading the source.
+    // Absent identity retains the single-operator posture; malformed identity
+    // must never silently downgrade to it (#3523).
+    let caller = ctx.authority.read_caller();
+    crate::mcp::share::handle_share(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_inbox(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // v0.7.0 #1557 — bind the inbox owner to the resolved caller so a
     // multi-tenant caller cannot read another agent's private inbox.
-    let caller = crate::identity::resolve_read_visibility_caller();
-    handle_inbox(ctx.conn, ctx.arguments, ctx.mcp_client, caller.as_deref())
+    let caller = ctx.authority.read_caller();
+    let single_tenant_trust_all = ctx
+        .mcp_config
+        .is_some_and(|config| config.single_tenant_trust_all);
+    if caller.is_none() && single_tenant_trust_all {
+        tracing::warn!(
+            "memory_inbox is using [mcp] single_tenant_trust_all = true; \
+             caller isolation is disabled for this request (#3356)"
+        );
+    }
+    notify::handle_inbox_with_policy(
+        ctx.conn,
+        ctx.arguments,
+        ctx.mcp_client,
+        caller,
+        single_tenant_trust_all,
+    )
 }
 
 fn dispatch_memory_subscribe(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2140,12 +2958,19 @@ fn dispatch_memory_quota_status(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
 /// v0.7.0 #1389 L4 — `memory_capture_turn` dispatcher.
 ///
 /// Threads `ctx.mcp_client` (the host identity captured at
-/// `initialize.clientInfo.name` per CLAUDE.md §"Agent Identity")
+/// `initialize.clientInfo.name` per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity")
 /// into the handler so the #1413 agent_id-agreement check + the
 /// #1415 signed_events row carry the authenticated-via-MCP-
 /// handshake caller identity rather than a body-claimed one.
 fn dispatch_memory_capture_turn(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_capture_turn(ctx.conn, ctx.arguments, ctx.mcp_client)
+    // #3393 — the RESOLVED authority principal, never the raw handshake
+    // `clientInfo.name` (which the row could then never be read back by).
+    // The handler is `anyhow`-typed (QUAL-6); the legacy envelope's String
+    // error is rendered here, at the dispatch boundary, through the ONE
+    // #3713 funnel: a typed refusal riding the chain keeps its message, a
+    // driver chain is logged for the operator and rendered as its class.
+    capture_turn::handle_capture_turn_mcp(ctx.conn, ctx.arguments, ctx.authority)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("capture_turn", e))
 }
 
 fn dispatch_memory_check_agent_action(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2157,7 +2982,9 @@ fn dispatch_memory_rule_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String>
 }
 
 fn dispatch_memory_reflection_origin(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_reflection_origin(ctx.conn, ctx.arguments)
+    // v1.0.0 #3600 — caller visibility gate on the reflection row.
+    let caller = ctx.authority.read_caller();
+    handle_reflection_origin(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_export_reflection(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2165,45 +2992,95 @@ fn dispatch_memory_export_reflection(ctx: &ToolDispatchCtx<'_>) -> Result<Value,
 }
 
 fn dispatch_memory_persona(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_persona(ctx.conn, ctx.arguments)
+    // v1.0.0 #3596 — caller visibility gate on the backing Persona row.
+    let caller = ctx.authority.read_caller();
+    handle_persona(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_persona_generate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_persona_generate(
+    // #8754 — only reflections memory_get shows the caller are sources.
+    persona::handle_persona_generate_inner(
         ctx.conn,
         ctx.arguments,
         ctx.llm.map(|c| c as &dyn crate::autonomy::AutonomyLlm),
         ctx.tier_config.tier,
         ctx.active_keypair,
+        persona::ReaderSource::Bound(ctx.authority.read_caller()),
     )
+    .map_err(|e| e.to_string())
+}
+
+/// v1.0.0 #3507 — resolve the calibration audience for the MCP surface.
+///
+/// The sweep is a caller-scoped aggregate, so the tool must name a principal.
+/// The ladder is the #1557/#3356 `memory_inbox` precedent, applied verbatim:
+///
+/// 1. the enforced multi-tenant caller
+///    ([`crate::identity::resolve_mcp_read_visibility_caller`]) when
+///    `AI_MEMORY_AGENT_ID` is configured — a present-but-unusable value
+///    REFUSES here rather than degrading to the unset posture (#3356);
+/// 2. otherwise the SAME process-derived identity the MCP write path stamps
+///    ([`crate::identity::resolve_agent_id`] with no explicit override —
+///    `ai:<client>@<host>` / `host:<host>`, pid-free and durable since
+///    #1720 B1). Binding to it keeps the single-operator flow working while
+///    still scoping the aggregate to rows that principal can read.
+///
+/// There is deliberately NO admin arm and no `[mcp] single_tenant_trust_all`
+/// arm on this surface: MCP stdio has no authenticated admin gate, and that
+/// knob is documented as an inbox-specific legacy opt-in, so honouring it
+/// here would silently restore the pre-#3507 GLOBAL aggregate — the exact
+/// disclosure this gate closes.
+fn calibrate_audience_for_mcp(
+    ctx: &ToolDispatchCtx<'_>,
+) -> Result<crate::confidence::calibrate::CalibrationAudience, String> {
+    // #3549 — the dispatch-resolved principal: the configured identity when
+    // set, else the durable owner stamp (the same two arms this site used to
+    // re-derive inline).
+    let principal = ctx.authority.principal().to_string();
+    crate::confidence::calibrate::CalibrationAudience::for_caller(&principal)
 }
 
 fn dispatch_memory_calibrate_confidence(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_calibrate_confidence(ctx.conn, ctx.arguments)
+    let audience = calibrate_audience_for_mcp(ctx)?;
+    handle_calibrate_confidence(ctx.conn, ctx.arguments, &audience)
 }
 
 fn dispatch_memory_dependents_of_invalidated(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_dependents_of_invalidated(ctx.conn, ctx.arguments)
+    // v1.0.0 #3599 — every rendered dependent must be readable by the caller.
+    let caller = ctx.authority.read_caller();
+    handle_dependents_of_invalidated(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_skill_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_register(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_register(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 fn dispatch_memory_skill_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_list(ctx.conn, ctx.arguments)
+    handle_skill_list(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_get(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_get(ctx.conn, ctx.arguments)
+    handle_skill_get(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_resource(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_resource(ctx.conn, ctx.arguments)
+    handle_skill_resource(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_export(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_export(ctx.conn, ctx.arguments, ctx.active_keypair)
+    let caller = ctx.authority.read_caller();
+    handle_skill_export(
+        ctx.conn,
+        ctx.db_path,
+        ctx.arguments,
+        ctx.active_keypair,
+        caller,
+    )
 }
 
 fn dispatch_memory_skill_promote_from_reflection(
@@ -2213,7 +3090,28 @@ fn dispatch_memory_skill_promote_from_reflection(
 }
 
 fn dispatch_memory_skill_compositional_context(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_compositional_context(ctx.conn, ctx.arguments)
+    // v1.0.0 #4059 — the composed reflections are memory rows: every one must
+    // be readable by the dispatch-resolved caller.
+    let caller = ctx.authority.read_caller();
+    handle_skill_compositional_context(ctx.conn, ctx.arguments, caller)
+}
+
+fn dispatch_memory_skill_retire(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_skill_retire(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
+}
+
+fn dispatch_memory_skill_delete(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    handle_skill_delete(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 /// `memory_offload` dispatch — resolves caller's agent_id through the
@@ -2221,17 +3119,21 @@ fn dispatch_memory_skill_compositional_context(ctx: &ToolDispatchCtx<'_>) -> Res
 /// (explicit > metadata.agent_id > `mcp_client` > host fallback) so
 /// the substrate row is correctly attributed.
 fn dispatch_memory_offload(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    // #3171 — `metadata.agent_id` was a SECOND, undeclared identity channel
+    // for the same value on a tool that has no `metadata` input at all, so no
+    // schema-conformant caller could ever reach it. Dropped; `agent_id` is now
+    // a declared field.
     let explicit_agent_id = ctx
         .arguments
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            ctx.arguments
-                .get("metadata")
-                .and_then(|m| m.get("agent_id"))
-                .and_then(Value::as_str)
-        });
-    match crate::identity::resolve_agent_id(explicit_agent_id, ctx.mcp_client) {
+        .get(param_names::AGENT_ID)
+        .and_then(Value::as_str);
+    // #3171 — this id is the OWNER STAMP on `offloaded_blobs.agent_id`, and its
+    // read twin (`memory_deref`) gates on `caller == agent_id`. Both being
+    // caller-chosen makes the SEC-4 gate inert in BOTH directions, so bind the
+    // stamp to the enforced-read caller under the multi-tenant posture
+    // (single-operator default unchanged).
+    match crate::identity::resolve_governance_subject(explicit_agent_id, ctx.mcp_client, "offload")
+    {
         Ok(agent_id) => offload::handle_offload(ctx.conn, ctx.arguments, &agent_id),
         Err(e) => Err(e.to_string()),
     }
@@ -2242,21 +3144,28 @@ fn dispatch_memory_offload(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 /// refuse cross-agent leaks (NotFound, leak-resistant). Mirrors the
 /// `memory_offload` shape.
 fn dispatch_memory_deref(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    // #3171 — `metadata.agent_id` was a SECOND, undeclared identity channel
+    // for the same value on a tool that has no `metadata` input at all, so no
+    // schema-conformant caller could ever reach it. Dropped; `agent_id` is now
+    // a declared field.
     let explicit_agent_id = ctx
         .arguments
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            ctx.arguments
-                .get("metadata")
-                .and_then(|m| m.get("agent_id"))
-                .and_then(Value::as_str)
-        });
-    match crate::identity::resolve_agent_id(explicit_agent_id, ctx.mcp_client) {
+        .get(param_names::AGENT_ID)
+        .and_then(Value::as_str);
+    // #3171 — `ContextOffloader::deref`'s SEC-4 IDOR gate is literally
+    // `if caller_agent_id != blob.agent_id { NotFound }`, and its source note
+    // asserts "the MCP `handle_deref` handler always passes an AUTHENTICATED
+    // `caller_agent_id`" — which was false: the value came verbatim from the
+    // request body (or `metadata.agent_id`), so the gate compared the blob's
+    // owner against a string the caller supplied. Bind it to the enforced-read
+    // caller under the multi-tenant posture; single-operator default unchanged.
+    match crate::identity::resolve_governance_subject(explicit_agent_id, ctx.mcp_client, "deref") {
         Ok(agent_id) => offload::handle_deref(ctx.conn, ctx.arguments, &agent_id),
         Err(e) => Err(e.to_string()),
     }
 }
+
+pub(crate) use read_only_tools::mcp_tool_is_read_only;
 
 /// The canonical `tools/call` dispatch table. Keyed by MCP tool name;
 /// each entry's `DispatchFn` un-bundles a [`ToolDispatchCtx`] back
@@ -2303,6 +3212,12 @@ pub(crate) static TOOL_DISPATCH_TABLE: &[(&str, DispatchFn)] = {
             tool_names::MEMORY_KG_INVALIDATE,
             dispatch_memory_kg_invalidate
         ),
+        register_mcp_tool!(
+            tool_names::MEMORY_SWARM_REWIND,
+            dispatch_memory_swarm_rewind
+        ),
+        register_mcp_tool!(tool_names::MEMORY_CORROBORATE, dispatch_memory_corroborate),
+        register_mcp_tool!(tool_names::MEMORY_COST, dispatch_memory_cost),
         register_mcp_tool!(tool_names::MEMORY_KG_QUERY, dispatch_memory_kg_query),
         register_mcp_tool!(tool_names::MEMORY_FIND_PATHS, dispatch_memory_find_paths),
         register_mcp_tool!(tool_names::MEMORY_LINEAGE, dispatch_memory_lineage),
@@ -2539,6 +3454,14 @@ pub(crate) static TOOL_DISPATCH_TABLE: &[(&str, DispatchFn)] = {
             dispatch_memory_skill_export
         ),
         register_mcp_tool!(
+            tool_names::MEMORY_SKILL_RETIRE,
+            dispatch_memory_skill_retire
+        ),
+        register_mcp_tool!(
+            tool_names::MEMORY_SKILL_DELETE,
+            dispatch_memory_skill_delete
+        ),
+        register_mcp_tool!(
             tool_names::MEMORY_SKILL_PROMOTE_FROM_REFLECTION,
             dispatch_memory_skill_promote_from_reflection
         ),
@@ -2572,6 +3495,26 @@ pub(crate) fn lookup_dispatch(tool_name: &str) -> Option<DispatchFn> {
         m
     });
     map.get(tool_name).copied()
+}
+
+/// Run one synchronous MCP tool behind an unwind boundary so a handler panic
+/// becomes a per-request error instead of terminating the shared stdio server.
+fn dispatch_with_panic_isolation<F>(tool_name: &str, dispatch: F) -> Result<Value, String>
+where
+    F: FnOnce() -> Result<Value, String>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(dispatch)) {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!(
+                tool = tool_name,
+                "MCP tool panic isolated at dispatch boundary"
+            );
+            Err(format!(
+                "tool '{tool_name}' panicked; the request was isolated"
+            ))
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2624,6 +3567,9 @@ fn handle_request(
     // when an LLM is wired (smart/autonomous tier); `None` collapses
     // the dispatch path to a tier-locked advisory envelope.
     atomise_handler: Option<&atomise::AtomiseToolHandler>,
+    // v1.0.0 #2986 — producer handle for the bounded single-consumer
+    // auto-atomise worker. `None` in test scaffolds.
+    atomise_queue: Option<&crate::background::atomise_worker::AtomiseQueue>,
     // v0.7.0 Form 3 (issue #756) — `memory_ingest_multistep` handler
     // bundle. `Some` when an LLM is wired; `None` collapses to the
     // tier-locked advisory.
@@ -2680,10 +3626,42 @@ fn handle_request(
             {
                 obj.insert("ai_memory_identity".to_string(), identity_block);
             }
+            // #1868 (B7-STREAM) — the advertised capabilities are `tools` +
+            // `prompts` ONLY: NO progress/streaming capability. MCP tool
+            // responses are single-terminal here — the stdio loop dispatches
+            // `handle_request` inline and writes exactly ONE response per
+            // request (stdout is response-only; diagnostics go to stderr; the
+            // one-in-one-out model is pinned by `issue_965_audit_serial_dispatch_*`).
+            // Incremental `notifications/progress` streaming is FEASIBLE on this
+            // inline single-threaded loop (progress writes serialize for free —
+            // it is NOT blocked by any sync↔async transport re-architecture), but
+            // is DEFERRED to v1.x (#2076): shipping the first-ever unsolicited
+            // server→stdout frame + the emit contract at a GA compat freeze,
+            // with zero in-tree consumer and a T1 ripple through `handle_request`,
+            // is premature. Pinned by `initialize_advertises_no_streaming_capability_1868`.
+            // #6157 — negotiate `protocolVersion` against
+            // `SUPPORTED_PROTOCOL_REVISIONS` (echo a supported request,
+            // otherwise downgrade to the newest supported revision and say
+            // so on stderr; stdout stays response-only).
+            let (protocol_revision, downgraded) = jsonrpc::negotiate_protocol_revision(&req.params);
+            if downgraded && !DOWNGRADE_DIAGNOSTIC_EMITTED.swap(true, Ordering::Relaxed) {
+                // Once per process: the diagnostic is advisory, and a host
+                // that never drains stderr would otherwise fill the pipe and
+                // stall this single-threaded loop (#6157 S3; CONCURRENCY-06,
+                // an independent flag so Relaxed suffices). A closed or
+                // broken stderr must not panic the stdio loop (`eprintln!`
+                // panics on a write error); the response still goes out
+                // (ERRORS-19).
+                let _ = writeln!(
+                    io::stderr(),
+                    "{}",
+                    jsonrpc::protocol_downgrade_diagnostic(&req.params, protocol_revision)
+                );
+            }
             ok_response(
                 id,
                 json!({
-                    "protocolVersion": jsonrpc::PROTOCOL_REVISION,
+                    (jsonrpc::PROTOCOL_VERSION_FIELD): protocol_revision,
                     (field_names::CAPABILITIES): { "tools": {}, "prompts": {} },
                     "serverInfo": server_info,
                 }),
@@ -2789,11 +3767,35 @@ fn handle_request(
             let _enter = span.enter();
             let started = Instant::now();
 
+            // #3204 item 4 — a PRESENT but non-object `arguments` is a
+            // protocol violation, not "no arguments". Coercing it to `{}`
+            // meant `{"arguments": "namespace=acme"}` (or an array, or a
+            // number) silently ran the tool with EVERY argument absent: a
+            // destructive tool then took its unscoped defaults, and a
+            // schema-required field took whatever fallback its handler had.
+            // MCP 2025-03-26 puts malformed request STRUCTURE in the
+            // envelope-level error channel, so refuse with -32602. An ABSENT
+            // `arguments` still means "no arguments" (the documented default
+            // for tools whose fields are all optional).
             let empty_obj = json!({});
-            let arguments = if req.params["arguments"].is_object() {
-                &req.params["arguments"]
-            } else {
-                &empty_obj
+            let arguments = match &req.params["arguments"] {
+                v if v.is_object() => v,
+                Value::Null => &empty_obj,
+                other => {
+                    return err_response(
+                        id,
+                        jsonrpc::INVALID_PARAMS,
+                        format!(
+                            "tools/call `arguments` must be a JSON object, got {}",
+                            match other {
+                                Value::Array(_) => "an array",
+                                Value::String(_) => "a string",
+                                Value::Bool(_) => "a boolean",
+                                _ => "a number",
+                            }
+                        ),
+                    );
+                }
             };
 
             // v0.7.0 #1389 / #1398 L1 — observe this call against the
@@ -2802,14 +3804,24 @@ fn handle_request(
             // consecutive-non-capture-tool-call threshold. Strictly
             // observation-only: the returned action does not gate or
             // alter the dispatch below.
-            observe_capture_nag(
-                nag_watcher,
-                nag_session_id,
-                tool_name,
-                arguments,
-                mcp_client,
-            );
+            observe_capture_nag(nag_watcher, nag_session_id, tool_name, mcp_client);
 
+            // v1.0.0 #3549 — THE caller-authority chokepoint: resolve ONCE,
+            // before the table lookup; an unusable configured identity refuses
+            // every tool call with a protocol-level `-32603` (see
+            // `crate::identity::authority`).
+            let authority = match crate::identity::authority::Authority::resolve_mcp(mcp_client) {
+                Ok(authority) => authority,
+                Err(e) => {
+                    tracing::error!(
+                        target: "ai_memory::authz",
+                        tool = tool_name,
+                        error = %e,
+                        "#3549: tools/call refused — caller authority unresolvable"
+                    );
+                    return err_response(id, jsonrpc::INTERNAL_ERROR, e.to_string());
+                }
+            };
             // #867 — registry-driven dispatch. The legacy per-tool match
             // is gone; every tool now resolves through
             // [`TOOL_DISPATCH_TABLE`] which keys on `tool_name` and
@@ -2840,8 +3852,26 @@ fn handle_request(
                 federation_forward_url,
                 recall_scope,
                 atomise_handler,
+                atomise_queue,
                 ingest_multistep_handler,
+                authority: &authority,
             };
+            // Wave-2 B6 — MCP dispatch-layer record-stop fence
+            // (defense-in-depth). Read-only tools stay live; everything
+            // else (including a future write tool not yet listed) refuses
+            // so a new tool cannot bypass the SSOT gates (ERRORS-09).
+            if !mcp_tool_is_read_only(tool_name) {
+                if let Err(e) = crate::storage::record_stop::gate_storage_conn(conn) {
+                    // #4400: the caller gets our own text only; the error's
+                    // foreign detail goes to the log.
+                    tracing::warn!(code = e.code(), detail = %e, "record-stop gate refused an MCP tool call");
+                    return err_response(
+                        id,
+                        jsonrpc::INTERNAL_ERROR,
+                        crate::storage::record_stop::caller_message(&e),
+                    );
+                }
+            }
             let Some(dispatch) = lookup_dispatch(tool_name) else {
                 // Ultrareview #349: unknown tool is a JSON-RPC 2.0
                 // "method not found" condition — return -32601, not
@@ -2855,7 +3885,30 @@ fn handle_request(
                     format!("unknown tool: {tool_name}"),
                 );
             };
-            let result = dispatch(&ctx);
+            // #3803 — the rendering `format` of the four TOON tools is an
+            // enum, parsed at the boundary BEFORE the handler runs (a
+            // recall writes the observation ledger; refusing after it ran
+            // would charge the caller for a call it did not get). An
+            // unrecognised value is a typed refusal carrying the SAME
+            // sentence the HTTP surface returns as 400 — never a silent
+            // fall-through to pretty JSON.
+            let wire_format = match mcp_wire_format(tool_name, arguments) {
+                Ok(format) => format,
+                Err(message) => {
+                    return ok_response(
+                        id,
+                        json!({
+                            "content": [{"type": "text", "text": message}],
+                            "isError": true
+                        }),
+                    );
+                }
+            };
+            // #3384 — a panic in one synchronous handler must not unwind the
+            // task that owns the shared stdio session. Transactions and locks
+            // still unwind normally inside this boundary; the caller receives
+            // an ordinary tool error and subsequent requests remain live.
+            let result = dispatch_with_panic_isolation(tool_name, || dispatch(&ctx));
 
             // Outcome + elapsed reported under the `mcp_tool_call` span so
             // exporters can chart per-tool p95/p99 against PERFORMANCE.md
@@ -2875,36 +3928,25 @@ fn handle_request(
 
             match result {
                 Ok(val) => {
-                    // Check if TOON format requested for recall/search/list
-                    let format_str = arguments
-                        .get("format")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(crate::toon::FORMAT_TOON_COMPACT);
+                    // Render in the format parsed at the boundary above;
+                    // tools outside the rendering set always ship JSON.
                     use crate::mcp::registry::tool_names as tn;
-                    let text = match format_str {
-                        "toon"
-                            if matches!(
-                                tool_name,
-                                tn::MEMORY_RECALL | tn::MEMORY_LIST | tn::MEMORY_SESSION_START
-                            ) =>
-                        {
-                            crate::toon::memories_to_toon(&val, false)
+                    let text = match wire_format {
+                        Some(WireFormat::Toon) if tool_name == tn::MEMORY_SEARCH => {
+                            crate::toon::search_to_toon_for(&val, false, authority.read_caller())
                         }
-                        crate::toon::FORMAT_TOON_COMPACT
-                            if matches!(
-                                tool_name,
-                                tn::MEMORY_RECALL | tn::MEMORY_LIST | tn::MEMORY_SESSION_START
-                            ) =>
-                        {
-                            crate::toon::memories_to_toon(&val, true)
+                        Some(WireFormat::ToonCompact) if tool_name == tn::MEMORY_SEARCH => {
+                            crate::toon::search_to_toon_for(&val, true, authority.read_caller())
                         }
-                        "toon" if tool_name == tn::MEMORY_SEARCH => {
-                            crate::toon::search_to_toon(&val, false)
+                        Some(WireFormat::Toon) => {
+                            crate::toon::memories_to_toon_for(&val, false, authority.read_caller())
                         }
-                        crate::toon::FORMAT_TOON_COMPACT if tool_name == tn::MEMORY_SEARCH => {
-                            crate::toon::search_to_toon(&val, true)
+                        Some(WireFormat::ToonCompact) => {
+                            crate::toon::memories_to_toon_for(&val, true, authority.read_caller())
                         }
-                        _ => serde_json::to_string_pretty(&val).unwrap_or_default(),
+                        Some(WireFormat::Json) | None => {
+                            serde_json::to_string_pretty(&val).unwrap_or_default()
+                        }
                     };
                     ok_response(
                         id,
@@ -2998,9 +4040,11 @@ fn load_active_keypair_for_mcp_in(
             Ok(kp) if kp.can_sign() => return Some(kp),
             Ok(_) => {}
             Err(e) => {
-                let msg = format!("{e:#}");
-                if !(msg.contains("No such file") || msg.contains("not found")) {
-                    eprintln!("ai-memory: keypair load failed for {agent_id}: {msg}");
+                // v1.0.0 #3051 — one shared not-found predicate with the CLI
+                // twin (`cli::link::warn_unless_not_found`); see
+                // `identity::keypair::is_key_absent_error`.
+                if !crate::identity::keypair::is_key_absent_error(&e) {
+                    eprintln!("ai-memory: keypair load failed for {agent_id}: {e:#}");
                 }
             }
         }
@@ -3011,9 +4055,9 @@ fn load_active_keypair_for_mcp_in(
         Ok(kp) if kp.can_sign() => Some(kp),
         Ok(_) => None,
         Err(e) => {
-            let msg = format!("{e:#}");
-            if !(msg.contains("No such file") || msg.contains("not found")) {
-                eprintln!("ai-memory: daemon keypair load failed: {msg}");
+            // v1.0.0 #3051 — shared predicate (see the per-agent rung above).
+            if !crate::identity::keypair::is_key_absent_error(&e) {
+                eprintln!("ai-memory: daemon keypair load failed: {e:#}");
             }
             None
         }
@@ -3035,6 +4079,73 @@ fn load_active_keypair_for_mcp_in(
 /// embedder fault aborts at most one chunk of work. Override with
 /// `AI_MEMORY_EMBED_BACKFILL_BATCH` for ops experimentation.
 pub const DEFAULT_EMBED_BACKFILL_BATCH_SIZE: usize = 64;
+
+/// #3329 — startup budget for `backfill_on_boot = "blocking"`.
+///
+/// Even in the opt-in blocking mode the boot backfill must never block the MCP
+/// `initialize` handshake unboundedly. The sweep is cut at the next batch
+/// boundary once this elapses (worst case: budget + one in-flight batch), the
+/// remainder is handed to the background drain, and a WARN is logged. Chosen
+/// below the Codex CLI 30 s client timeout so the rest of boot still fits.
+pub(crate) const BOOT_BACKFILL_BLOCKING_BUDGET: std::time::Duration =
+    std::time::Duration::from_secs(20);
+
+/// #3344 — rusqlite MCP backfill skip-walk timer.
+///
+/// The stdio MCP daemon is a single-DB process (one `embed_skip` table).
+/// SAL adapters own amortisation on the store instance; this lane has no
+/// store, so a module-private [`OnceLock`] is the ownership — documented
+/// as process-keyed to that one rusqlite DB, never shared across stores.
+/// CONCURRENCY-16: `OnceLock`, never `static mut` (IDIOMS-01).
+static MCP_EMBED_SKIP_AMORT: OnceLock<crate::storage::embed_skip::EmbedSkipAmortisation> =
+    OnceLock::new();
+
+fn mcp_embed_skip_amort() -> &'static crate::storage::embed_skip::EmbedSkipAmortisation {
+    MCP_EMBED_SKIP_AMORT.get_or_init(crate::storage::embed_skip::EmbedSkipAmortisation::new)
+}
+
+/// #3329 — spawn the detached background embedding-backfill drain used by the
+/// `background` boot posture (and by `blocking` for the post-budget remainder).
+///
+/// The thread opens its OWN [`rusqlite::Connection`] — the stdio loop owns the
+/// primary one — and runs the UNBOUNDED sweep, so the MCP tool surface is
+/// available on the stdio loop immediately while the backlog drains. Data
+/// integrity is unaffected: the durable memory TEXT is never touched, only the
+/// derived vector is written (idempotently, per-row-isolated — #1595).
+///
+/// Generic over the embedder (rather than the concrete [`Embedder`]) so the
+/// background drain is unit-testable with a mock `Embed` implementation; the
+/// production call passes a cloned `Embedder` (cheap — every variant is
+/// `Arc`-backed).
+fn spawn_boot_backfill<E: Embed + Send + 'static>(db_path: &Path, emb: E, batch_size: usize) {
+    let db_path = db_path.to_path_buf();
+    std::thread::spawn(move || {
+        let mut conn = match db::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!(
+                    "ai-memory: #3329 background embedding backfill could not open its own \
+                     DB connection ({e}); unembedded rows stay keyword-recallable — run \
+                     `ai-memory reembed` to heal"
+                );
+                return;
+            }
+        };
+        let started = std::time::Instant::now();
+        match run_embedding_backfill_with_batch_size(&mut conn, &emb, batch_size) {
+            Ok(n) if n > 0 => eprintln!(
+                "ai-memory: #3329 background embedding backfill complete \
+                 ({n} vector(s) filled in {:.1}s)",
+                started.elapsed().as_secs_f64()
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                "ai-memory: #3329 background embedding backfill failed: {e} — unembedded \
+                 rows stay keyword-recallable; run `ai-memory reembed`"
+            ),
+        }
+    });
+}
 
 /// v0.7.0 Wave-2 A5 (issue #853) — chunked boot embedding backfill.
 ///
@@ -3129,6 +4240,67 @@ pub fn run_embedding_backfill_with_batch_size(
     emb: &dyn Embed,
     batch_size: usize,
 ) -> anyhow::Result<usize> {
+    // Unbounded (no deadline) — the historical contract: drain the whole
+    // backlog. The #3329 boot path calls the bounded sibling directly.
+    run_embedding_backfill_bounded(conn, emb, batch_size, None).map(|p| p.ok)
+}
+
+/// #3329 — progress accounting returned by [`run_embedding_backfill_bounded`].
+///
+/// `deadline_hit` is `true` when a caller-supplied startup budget cut the sweep
+/// short with a backlog still remaining, so the boot path can hand the
+/// remainder to a background drain.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BackfillProgress {
+    /// Rows whose vector was written this sweep.
+    pub ok: usize,
+    /// Rows skipped (oversize / decrypt-failed / per-row embed failure).
+    pub skipped: usize,
+    /// Rows scanned (embedded + skipped).
+    pub scanned: usize,
+    /// `true` when the `deadline` was reached before the backlog drained.
+    pub deadline_hit: bool,
+}
+
+/// #3329 — deadline-aware core of the boot embedding backfill.
+///
+/// Identical to [`run_embedding_backfill_with_batch_size`] except that when
+/// `deadline` is `Some` and reached, the sweep stops at the NEXT batch boundary
+/// (never mid-batch — a started chunk always finishes so a partial write can
+/// never corrupt the batch transaction) and returns with
+/// [`BackfillProgress::deadline_hit`] set. `deadline = None` reproduces the
+/// historical unbounded drain exactly.
+///
+/// # Errors
+///
+/// Same contract as [`run_embedding_backfill_with_batch_size`] — only the
+/// bounded `get_unembedded_ids_batch_after` scans propagate; per-chunk embedder
+/// / writer faults are logged, counted, and skipped past.
+pub fn run_embedding_backfill_bounded(
+    conn: &mut rusqlite::Connection,
+    emb: &dyn Embed,
+    batch_size: usize,
+    deadline: Option<std::time::Instant>,
+) -> anyhow::Result<BackfillProgress> {
+    run_embedding_backfill_bounded_amortised(
+        conn,
+        emb,
+        batch_size,
+        deadline,
+        mcp_embed_skip_amort(),
+    )
+}
+
+/// #3344 — [`run_embedding_backfill_bounded`] with a caller-owned skip-walk
+/// timer. Production uses the module-private MCP OnceLock; tests pass a
+/// fresh instance so the walk-count pin cannot flake against a process-global.
+pub(crate) fn run_embedding_backfill_bounded_amortised(
+    conn: &mut rusqlite::Connection,
+    emb: &dyn Embed,
+    batch_size: usize,
+    deadline: Option<std::time::Instant>,
+    amort: &crate::storage::embed_skip::EmbedSkipAmortisation,
+) -> anyhow::Result<BackfillProgress> {
     // Defensive: a zero batch would make the bounded fetch below a
     // no-op-forever. The resolver clamps to 1..=10000 by construction
     // (`AppConfig::resolve_embeddings`), but if a future caller passes
@@ -3153,11 +4325,29 @@ pub fn run_embedding_backfill_with_batch_size(
     let mut skipped = 0usize;
     let mut scanned = 0usize;
     let mut announced = false;
+    let mut deadline_hit = false;
     let mut cursor: Option<String> = None;
     loop {
-        let chunk = db::get_unembedded_ids_batch_after(conn, cursor.as_deref(), batch_size)?;
-        if chunk.is_empty() {
-            // Idempotence: zero rows scanned ⇒ zero work; on the
+        // #3329 — startup-budget check at the BATCH BOUNDARY (never mid-chunk,
+        // so an in-flight `set_embeddings_batch` transaction always completes).
+        // The remainder is handed to a background drain by the boot caller.
+        if let Some(deadline) = deadline
+            && std::time::Instant::now() >= deadline
+        {
+            deadline_hit = true;
+            break;
+        }
+        let scan = db::get_unembedded_ids_batch_after_amortised(
+            conn,
+            cursor.as_deref(),
+            batch_size,
+            amort,
+        )?;
+        if scan.raw_last_id.is_none() {
+            // Idempotence: the RAW fetch was empty ⇒ end of corpus. v1.0.0
+            // #2336 (FBL-24): breaking on the RESOLVED chunk instead made a
+            // whole batch of undecryptable envelopes read as end-of-corpus,
+            // silently starving every row after the poison window. On the
             // first pass no log line is emitted so re-runs on a
             // steady-state DB stay silent.
             break;
@@ -3166,8 +4356,25 @@ pub fn run_embedding_backfill_with_batch_size(
             eprintln!("ai-memory: backfilling unembedded memories (batch_size={batch_size})...");
             announced = true;
         }
-        scanned += chunk.len();
-        cursor = chunk.last().map(|(id, _, _)| id.clone());
+        scanned += scan.rows.len() + scan.decrypt_skipped;
+        // #2336 — advance from the RAW cursor so decrypt-skipped rows are
+        // stepped past (never re-fetched, never able to pin the head), and
+        // count them as skips instead of silently omitting them.
+        cursor = scan.raw_last_id.clone();
+        if scan.decrypt_skipped > 0 {
+            eprintln!(
+                "ai-memory: backfill skipped {} encrypted row(s) whose envelope failed \
+                 to decrypt (#1779/#2336)",
+                scan.decrypt_skipped
+            );
+            skipped += scan.decrypt_skipped;
+        }
+        let chunk = scan.rows;
+        if chunk.is_empty() {
+            // Whole batch decrypt-skipped: keep scanning past the poison
+            // window (the cursor advanced above, so termination holds).
+            continue;
+        }
 
         let embedded = embed_rows_with_fallback(emb, &chunk);
         for (id, reason) in &embedded.skipped {
@@ -3178,7 +4385,9 @@ pub fn run_embedding_backfill_with_batch_size(
             continue;
         }
 
-        match db::set_embeddings_batch(conn, &embedded.entries) {
+        // #2167 — stamp the live embedder's space on every backfilled vector.
+        let space = emb.space_fingerprint();
+        match db::set_embeddings_batch(conn, &embedded.entries, &space) {
             Ok(n) => ok += n,
             Err(e) => {
                 // #1595 — a chunk-level write fault (e.g. one row
@@ -3191,7 +4400,7 @@ pub fn run_embedding_backfill_with_batch_size(
                     embedded.entries.len()
                 );
                 for (id, v) in &embedded.entries {
-                    match db::set_embedding(conn, id, v) {
+                    match db::set_embedding(conn, id, v, &space) {
                         Ok(()) => ok += 1,
                         Err(e) => {
                             eprintln!("ai-memory: backfill skipped row {id}: {e} (#1595)");
@@ -3206,7 +4415,12 @@ pub fn run_embedding_backfill_with_batch_size(
     if scanned > 0 {
         eprintln!("ai-memory: backfilled {ok}/{scanned} (skipped {skipped})");
     }
-    Ok(ok)
+    Ok(BackfillProgress {
+        ok,
+        skipped,
+        scanned,
+        deadline_hit,
+    })
 }
 
 /// #1595 — vectors-plus-skips outcome of embedding one fetched chunk.
@@ -3324,6 +4538,65 @@ pub const MCP_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// process supervisor can restart it.
 pub const MCP_MAX_DRAIN_BYTES: usize = 64 * 1024 * 1024;
 
+/// v1.0.0 #2172 — build the `memory_atomise` tool handler from the CURRENT
+/// resolved `[llm]` client.
+///
+/// Called at MCP boot AND rebuilt INSIDE the config-mtime reload block so a
+/// `[llm]` hot-swap re-points the atomiser — and the signed
+/// `atomisation_complete` `curator_model` (#1244) — at the client that
+/// ACTUALLY runs, closing the boot-capture where `memory_atomise` silently
+/// kept driving the OLD model/provider after a swap (and a disabling reload
+/// kept egressing memory content to the old vendor, bypassing the #1963
+/// egress re-eval). Returns `None` when no LLM is wired (keyword/semantic
+/// tier, egress-refused, or an unreachable backend) — the tier-locked
+/// advisory posture.
+fn build_atomise_handler(
+    llm: Option<&Arc<OllamaClient>>,
+    tier_config: &crate::config::TierConfig,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+) -> Option<Arc<atomise::AtomiseToolHandler>> {
+    let llm_client = llm?;
+    let curator: Box<dyn crate::atomisation::curator::Curator> = Box::new(
+        crate::atomisation::curator::LlmCurator::new(llm_client.clone()),
+    );
+    let keypair_arc = active_keypair.map(|kp| Arc::new(kp.clone()));
+    // v0.7.0 (#1244) — thread the LIVE model name so the signed
+    // `atomisation_complete` payload's `curator_model` reflects the client
+    // that actually ran (post-swap: the NEW model, never the boot string).
+    let curator_model = llm_client.model_name().to_string();
+    let atomiser = Arc::new(
+        crate::atomisation::Atomiser::new(
+            curator,
+            keypair_arc,
+            crate::atomisation::AtomiserConfig::default(),
+            tier_config.tier,
+        )
+        .with_curator_model(curator_model),
+    );
+    Some(Arc::new(atomise::AtomiseToolHandler::new(
+        atomiser,
+        tier_config.tier,
+    )))
+}
+
+/// v1.0.0 #2172 — build the `memory_ingest_multistep` handler from the
+/// CURRENT resolved `[llm]` client. Rebuilt inside the reload block for the
+/// same reason as [`build_atomise_handler`]: without it a post-swap
+/// `memory_ingest_multistep` silently runs the OLD model/provider.
+fn build_ingest_multistep_handler(
+    llm: Option<&Arc<OllamaClient>>,
+    tier_config: &crate::config::TierConfig,
+) -> Option<Arc<ingest_multistep::IngestMultistepHandler>> {
+    let llm_client = llm?;
+    let dispatch: Arc<dyn crate::multistep_ingest::LlmDispatch> = Arc::new(
+        crate::multistep_ingest::executor::OllamaDispatch::new(llm_client.clone()),
+    );
+    Some(Arc::new(ingest_multistep::IngestMultistepHandler::new(
+        dispatch,
+        tier_config.tier,
+    )))
+}
+
 #[allow(clippy::too_many_lines)]
 #[allow(deprecated)] // DOC-6: legacy AppConfig.llm_model / embedding_model fallback
 pub fn run_mcp_server(
@@ -3338,16 +4611,42 @@ pub fn run_mcp_server(
     // emitting trace lines there would corrupt the protocol. `try_init`
     // is a no-op if a subscriber was already installed by another
     // command in the same process.
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new(crate::logging::DEFAULT_LOG_DIRECTIVE)
-            }),
-        )
-        .with_writer(std::io::stderr)
-        .try_init();
+    // v1.0.0 #3436 — this call site got the stderr pin right by hand
+    // (stdio JSON-RPC owns stdout, so a trace line here corrupts the
+    // protocol outright); it now shares the funnel with `serve` and
+    // `sync-daemon` so the guarantee is owned in ONE place instead of
+    // being rediscovered per verb.
+    crate::logging::init_console_tracing(&[]);
+
+    // #3829 - DEFENCE-IN-DEPTH: require POSITIVE evidence that fd 0 is a proven
+    // inherited stdio channel (pipe / tty / regular file, or an AF_UNIX
+    // socketpair which warns) before the stdio loop opens, and REFUSE otherwise
+    // - a socket handed directly as fd 0 (systemd StandardInput=socket, socat
+    // ...-LISTEN,nofork), a non-AF_UNIX / unreadable-family socket, or an
+    // uninspectable fd (fstat seccomp/LSM-denied, distinct from a closed EBADF).
+    // The static check-mcp-transport-isolation.py gate proves src/mcp constructs
+    // no socket; this guard covers a socket handed in AS fd 0. A supervisor
+    // RELAY (ssh, socat fork/EXEC) leaves fd 0 a genuine pipe and is OUT OF
+    // REACH of any fd check - its transport is the relay's (see SECURITY.md
+    // #3829). WARN-only on AF_UNIX (the #3827 UDS lane).
+    crate::mcp::stdio_guard::enforce_stdin_is_inherited_channel()?;
+
+    // #3356: configured-but-invalid identity aborts boot rather than becoming unresolved.
+    let session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
+    // #9637: one fail-closed load; an existing hooks file that cannot be honoured refuses boot.
+    let startup_hooks = crate::hooks::config::HookConfig::load_for_boot()?;
 
     let mut conn = db::open(db_path)?;
+
+    // #9926 — install the stdio session signer when
+    // AI_MEMORY_MCP_SIGNING_KEY_FILE is set (a no-op when unset). Every
+    // refusal (unsafe key file, drift from the bound key, unbound agent)
+    // aborts boot before the stdio loop opens, under both REQUIRE settings.
+    crate::identity::session_signer::install_from_env(
+        &conn,
+        session_agent.as_deref(),
+        app_config.mcp_federation_forward_url.is_some(),
+    )?;
 
     // #1775 — boot WARN when archive_on_gc is explicitly false (the GC
     // sweep + memory_forget become permanent hard-delete with no archive
@@ -3363,6 +4662,20 @@ pub fn run_mcp_server(
     // (single-operator trust-all default). The `?` makes the refuse posture
     // abort MCP startup before the stdio loop opens.
     crate::identity::enforce_owner_lockout_guard(&conn)?;
+    // #4285 — boot WARN listing every corrupt governance standard.
+    crate::storage::boot_warn_corrupt_governance_standards(&conn);
+
+    // v1.0.0 #3383 — seed the process-wide admin allowlist from the resolved
+    // operator configuration. MCP stdio has no `AppState`, so before this the
+    // `memory_archive_purge` `as_admin` escalation had NOTHING to check
+    // against and was honoured on the caller's say-so. Seeding here (a boot
+    // decision, never a per-request flip) gives `crate::identity::is_admin_agent`
+    // the same `[admin].agent_ids` + `AI_MEMORY_ADMIN_AGENT_IDS` ladder the
+    // HTTP daemon resolves into `AppState.admin_agent_ids`. Default-closed:
+    // with nothing configured the allowlist is empty and no caller is admin.
+    crate::identity::set_admin_agent_ids(crate::daemon_runtime::resolve_admin_agent_ids(
+        app_config.admin.as_ref(),
+    ));
 
     // #1583 (SEC, MED) — install the substrate `GOVERNANCE_PRE_WRITE`
     // agent-action gate on the MCP write surface. Pre-#1583 the hook
@@ -3424,12 +4737,9 @@ pub fn run_mcp_server(
     // byte-identical to pre-#1714. `pre_signal_send` enforcement over MCP needs
     // a synchronous in-dispatch chain and is tracked separately.
     {
-        use crate::hooks::{HookChain, HookEvent, config::HookConfig, spawn_post_event_observer};
-        let all_hooks = HookConfig::default_path()
-            .filter(|p| p.exists())
-            .and_then(|p| HookConfig::load_from_file(&p).ok())
-            .unwrap_or_default();
-        let chain = HookChain::for_event(&all_hooks, HookEvent::PostSignalAck);
+        use crate::hooks::{HookChain, HookEvent, spawn_post_event_observer};
+        let all_hooks = &startup_hooks;
+        let chain = HookChain::for_event(all_hooks, HookEvent::PostSignalAck);
         if !chain.hooks().is_empty() {
             let registry = crate::hooks::ExecutorRegistry::from_hooks(chain.hooks());
             let sink = spawn_post_event_observer(
@@ -3451,17 +4761,13 @@ pub fn run_mcp_server(
 
     // #1752 — MCP PreSignalSend ENFORCEMENT gate. Same inert-by-default load as
     // the #1714 PostSignalAck bridge, but PRE/deny-capable: the dispatch fires
-    // the chain synchronously before sign+insert (via `block_on_local`), so a
+    // the chain synchronously before sign+insert (via `block_on_local_bounded`), so a
     // `Deny` actually refuses the send. Installed only when an operator
     // `pre_signal_send` `[[hook]]` is configured; otherwise byte-identical to
     // pre-#1752. Design: 5-agent vote (memory `4d3ea1c5`).
     {
-        use crate::hooks::{HookChain, HookEvent, config::HookConfig};
-        let all_hooks = HookConfig::default_path()
-            .filter(|p| p.exists())
-            .and_then(|p| HookConfig::load_from_file(&p).ok())
-            .unwrap_or_default();
-        let chain = HookChain::for_event(&all_hooks, HookEvent::PreSignalSend);
+        use crate::hooks::{HookChain, HookEvent};
+        let chain = HookChain::for_event(&startup_hooks, HookEvent::PreSignalSend);
         if !chain.hooks().is_empty() {
             let registry = crate::hooks::ExecutorRegistry::from_hooks(chain.hooks());
             let n = chain.hooks().len();
@@ -3483,14 +4789,11 @@ pub fn run_mcp_server(
     // is active AND at least one required event is declared → default (off)
     // deployments are byte-identical to pre-#1885 (gate never installed).
     {
-        use crate::hooks::{HookEnforceMode, config::HookConfig};
+        use crate::hooks::HookEnforceMode;
         let mode = app_config.resolve_hooks_enforce_mode();
         let required = app_config.resolve_required_events();
         if mode != HookEnforceMode::Off && !required.is_empty() {
-            let all_hooks = HookConfig::default_path()
-                .filter(|p| p.exists())
-                .and_then(|p| HookConfig::load_from_file(&p).ok())
-                .unwrap_or_default();
+            let all_hooks = startup_hooks;
             let registry = crate::hooks::ExecutorRegistry::from_hooks(&all_hooks);
             eprintln!(
                 "ai-memory: #1885 — MCP pre-event enforcement gate installed \
@@ -3575,86 +4878,15 @@ pub fn run_mcp_server(
     // preset. The provenance fields on `ResolvedLlm` (`source`,
     // `api_key_source`) surface in the startup banner so the operator
     // can see WHICH layer won.
-    let resolved_llm = app_config.resolve_llm(None, None, None);
-    // v1.0.0 #1963 (R68/D14) — inference-plane egress gate. When the
-    // operator selected AI_MEMORY_INFERENCE_EGRESS=deny (or loopback-only
-    // against an external vendor), refuse to construct the outbound LLM
-    // client so no memory content can be POSTed to the vendor, and emit a
-    // best-effort signed refusal. Default `allow` → no-op.
-    let llm_egress_refused = match crate::egress::evaluate_inference_egress(
-        crate::egress::InferenceEgressMode::resolve(),
-        crate::egress::EgressClass::InferenceLlm,
-        &resolved_llm.base_url,
-    ) {
-        crate::egress::EgressDecision::Refuse {
-            class,
-            target,
-            reason,
-        } => {
-            eprintln!(
-                "ai-memory: LLM DISABLED by inference-plane egress gate \
-                 (target={target}); {reason} (#1963)"
-            );
-            let db_path =
-                app_config.effective_db(std::path::Path::new(crate::daemon_runtime::DEFAULT_DB));
-            crate::egress::refuse_inference_egress_audited(&db_path, class, &target, &reason);
-            true
-        }
-        crate::egress::EgressDecision::Allow => false,
-    };
-    let llm: Option<Arc<OllamaClient>> = if llm_egress_refused
-        || (tier_config.llm_model.is_none()
-            && resolved_llm.source == crate::config::ConfigSource::CompiledDefault)
-    {
-        // Keyword tier with no operator config, OR the egress gate refused
-        // the outbound target: LLM intentionally disabled.
-        None
-    } else {
-        match OllamaClient::build_from_resolved(&resolved_llm) {
-            Ok(Some(client)) => {
-                eprintln!(
-                    "ai-memory: LLM ready (backend={}, model={}, source={}, key_source={})",
-                    resolved_llm.backend,
-                    resolved_llm.model,
-                    resolved_llm.source.as_str(),
-                    resolved_llm.api_key_source.as_str(),
-                );
-                // For ollama backends, exercise the legacy ensure_model
-                // pull step so first-run UX (model not on disk) still
-                // emits the pull-progress hint. Backend identifier comes
-                // from `crate::llm::BACKEND_OLLAMA` per the PR10 vendor-
-                // monoculture lint gate (issue #1174).
-                if resolved_llm.backend == crate::llm::BACKEND_OLLAMA {
-                    if let Err(e) = client.ensure_model() {
-                        eprintln!("ai-memory: model pull failed: {e} (LLM features disabled)");
-                        None
-                    } else {
-                        Some(Arc::new(client))
-                    }
-                } else {
-                    Some(Arc::new(client))
-                }
-            }
-            Ok(None) => {
-                eprintln!(
-                    "ai-memory: LLM disabled — resolver returned no client \
-                     (backend={}, source={})",
-                    resolved_llm.backend,
-                    resolved_llm.source.as_str(),
-                );
-                None
-            }
-            Err(e) => {
-                eprintln!(
-                    "ai-memory: LLM init failed (backend={}, source={}): {e} \
-                     (LLM features disabled)",
-                    resolved_llm.backend,
-                    resolved_llm.source.as_str(),
-                );
-                None
-            }
-        }
-    };
+    // v1.0.0 #2166 — resolve + build the `[llm]` client through the shared
+    // helper so the MCP boot path and the between-request config-mtime
+    // reload path (in the stdio loop below) can never drift. The helper
+    // re-runs the #1963 inference-plane egress gate, honours the
+    // no-preset-tier short-circuit, and emits the operator-facing boot
+    // banners (`verbose_banner = true`). Kept `mut` so a live config.toml
+    // `[llm]` change can hot-swap it WITHOUT restarting the MCP process.
+    let mut llm: Option<Arc<OllamaClient>> =
+        crate::reload::resolve_and_build_mcp_llm(app_config, &tier_config, db_path, true);
 
     // --- Initialize embedder (semantic tier and above) ---
     //
@@ -3673,55 +4905,133 @@ pub fn run_mcp_server(
     // breadcrumb — it NEVER routes embedding requests through the
     // chat LLM client (the pre-#1143 silent-wrong-wire-shape trap).
     let resolved_embeddings = app_config.resolve_embeddings();
-    // v1.0.0 #1963 (R68/D14) — inference-plane egress gate for API embed
-    // backends (the ones that POST memory content to an embedding vendor);
-    // the local in-process embedder never egresses and is NOT gated.
-    let embed_egress_refused = crate::config::is_api_embed_backend(&resolved_embeddings.backend)
-        && match crate::egress::evaluate_inference_egress(
+    // v1.0.0 #1963 (R68/D14) — inference-plane egress gate for EGRESSING embed
+    // lanes (every API backend, plus the ollama+Nomic lane — #3933, which opens
+    // a socket to the resolved URL); the local in-process candle embedder never
+    // egresses and is NOT gated.
+    // #3822 (A2) — resolve-then-pin for the egressing lane; #3933 gates on
+    // transport, not backend name.
+    let (embed_egress_refused, embed_egress_pin) = if crate::config::embed_lane_egresses(
+        &resolved_embeddings.backend,
+        tier_config.embedding_model,
+    ) {
+        match crate::egress::admit_inference_target(
             crate::egress::InferenceEgressMode::resolve(),
             crate::egress::EgressClass::InferenceEmbedding,
             &resolved_embeddings.url,
         ) {
-            crate::egress::EgressDecision::Refuse {
+            Ok(pin) => (false, pin),
+            Err(crate::egress::EgressDecision::Refuse {
                 class,
                 target,
                 reason,
-            } => {
+            }) => {
                 eprintln!(
                     "ai-memory: embedder DISABLED by inference-plane egress gate \
-                     (target={target}); {reason} — semantic recall degrades to keyword (#1963)"
+                         (target={}); {reason} — semantic recall degrades to keyword (#1963/#3822)",
+                    crate::url_display::url_origin(&target)
                 );
-                let db_path = app_config
-                    .effective_db(std::path::Path::new(crate::daemon_runtime::DEFAULT_DB));
-                crate::egress::refuse_inference_egress_audited(&db_path, class, &target, &reason);
-                true
+                // #3429 (sibling of #1991) — audit into the store this MCP
+                // process actually opened (`db_path`).
+                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                (true, None)
             }
-            crate::egress::EgressDecision::Allow => false,
-        };
+            Err(crate::egress::EgressDecision::Allow) => (false, None),
+        }
+    } else {
+        (false, None)
+    };
     let embedder = if embed_egress_refused {
         None
     } else {
-        match Embedder::from_resolved(&resolved_embeddings, tier_config.embedding_model) {
+        match Embedder::from_resolved_pinned(
+            &resolved_embeddings,
+            tier_config.embedding_model,
+            embed_egress_pin.as_ref(),
+        ) {
             Ok(Some(emb)) => {
                 eprintln!("ai-memory: embedder loaded ({})", emb.model_description());
-                // Backfill embeddings for memories that don't have them.
-                // v0.7.0 Wave-2 A5 (issue #853): scan all unembedded rows
-                // in a single query, then chunk into fixed-size batches
-                // and call `embed_batch` + `set_embeddings_batch` per
-                // chunk. This collapses N per-row UPDATE round-trips into
-                // ceil(N/B) transaction commits and creates the surface
-                // for a vectorised embedder backend to land later.
-                //
                 // v0.7.0 issue #1260 — batch size from the canonical #1146
                 // precedence ladder (AI_MEMORY_EMBED_BACKFILL_BATCH env >
-                // [embeddings].backfill_batch config > compiled default
-                // 100), via the same resolver output the embedder was
-                // built from.
+                // [embeddings].backfill_batch config > compiled default 100),
+                // via the same resolver output the embedder was built from.
                 let embed_batch_size = resolved_embeddings.backfill_batch as usize;
-                if let Err(e) =
-                    run_embedding_backfill_with_batch_size(&mut conn, &emb, embed_batch_size)
-                {
-                    eprintln!("ai-memory: backfill failed: {e}");
+
+                // v1.0.0 #2167 (S8) — seed the process-wide active-space
+                // BEFORE any backfill (foreground or background) so the
+                // archive-RESTORE heal and the boot adoption below classify
+                // rows against this process's live model.
+                crate::embeddings::set_active_embedding_space(Some(emb.space_fingerprint()));
+                // v1.0.0 #2167 §5+§6 — adopt legacy NULL-space rows + emit the
+                // census WARN. Runs on the quiescent boot corpus, before the
+                // #3329 backfill dispatch: adoption stamps EXISTING-embedded
+                // NULL-space rows (a set disjoint from the UNEMBEDDED rows the
+                // backfill creates), so their order is correctness-independent,
+                // and running it first avoids write contention with a
+                // background drain that opens its own connection.
+                db::embedding_space_boot_maintenance(&conn, &emb.space_fingerprint(), emb.dim());
+
+                // #3329 — WHEN the boot embedding backfill runs relative to the
+                // MCP `initialize` handshake. Pre-#3329 the sweep ran
+                // SYNCHRONOUSLY HERE, before the stdio loop opened, so a DB
+                // with an embedding backlog (or a concurrent `reembed`) timed
+                // out the client's 30 s handshake and the server came up
+                // advertising 0 tools. DATA INTEGRITY is unaffected in every
+                // mode: the durable memory TEXT is the source of truth and is
+                // never touched here — only the derived vector is deferred, and
+                // not-yet-embedded rows stay keyword-recallable, so recall
+                // degrades (fewer semantically-scored rows) rather than ever
+                // returning a wrong result (the same already-supported
+                // partial-embed state as a federation import / partial reembed;
+                // the #1579 B3 HNSW warm build below already serves keyword/FTS
+                // until vectors and the index catch up).
+                match app_config.resolve_embed_backfill_on_boot() {
+                    crate::config::BackfillOnBoot::Off => {
+                        eprintln!(
+                            "ai-memory: [embeddings] backfill_on_boot=off — skipping the boot \
+                             embedding backfill; unembedded rows stay keyword-recallable. Run \
+                             `ai-memory reembed` to fill vectors (#3329)"
+                        );
+                    }
+                    crate::config::BackfillOnBoot::Blocking => {
+                        eprintln!(
+                            "ai-memory: [embeddings] backfill_on_boot=blocking — draining the \
+                             embedding backlog BEFORE completing the MCP initialize handshake; \
+                             bounded to {}s, then the remainder drains in the background. Prefer \
+                             the default `background`, or pre-drain with `ai-memory reembed` (#3329)",
+                            BOOT_BACKFILL_BLOCKING_BUDGET.as_secs()
+                        );
+                        let deadline = std::time::Instant::now() + BOOT_BACKFILL_BLOCKING_BUDGET;
+                        match run_embedding_backfill_bounded(
+                            &mut conn,
+                            &emb,
+                            embed_batch_size,
+                            Some(deadline),
+                        ) {
+                            Ok(progress) if progress.deadline_hit => {
+                                tracing::warn!(
+                                    "boot embedding backfill hit the {}s startup budget with a \
+                                     backlog remaining ({} filled so far) — draining the \
+                                     remainder in the background so the handshake is not blocked \
+                                     (#3329)",
+                                    BOOT_BACKFILL_BLOCKING_BUDGET.as_secs(),
+                                    progress.ok
+                                );
+                                spawn_boot_backfill(db_path, emb.clone(), embed_batch_size);
+                            }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("ai-memory: backfill failed: {e}"),
+                        }
+                    }
+                    crate::config::BackfillOnBoot::Background => {
+                        eprintln!(
+                            "ai-memory: [embeddings] backfill_on_boot=background — MCP tools are \
+                             available immediately; the embedding backlog drains in the \
+                             background and semantic recall degrades to keyword until vectors \
+                             exist (#3329)"
+                        );
+                        spawn_boot_backfill(db_path, emb.clone(), embed_batch_size);
+                    }
                 }
                 Some(emb)
             }
@@ -3763,21 +5073,48 @@ pub fn run_mcp_server(
     // 100k-evict-oldest behavior byte-identically.
     let vector_index: Option<std::sync::Arc<dyn VectorSearchIndex>> = if embedder.is_some() {
         let index_limits = app_config.resolve_limits();
-        let idx: std::sync::Arc<dyn VectorSearchIndex> =
-            std::sync::Arc::new(VectorIndex::empty_with_capacity(
-                index_limits.vector_index_capacity,
-                index_limits.vector_index_hard_fail_at_cap,
-            ));
+        // v1.0.0 #1860 — resolved through the backend-selecting funnel
+        // (default backend unless the opt-in `vectorlite` feature + env
+        // knob select the extension backend; fails closed to default).
+        let idx: std::sync::Arc<dyn VectorSearchIndex> = crate::hnsw::arc_configured_index(
+            index_limits.vector_index_capacity,
+            index_limits.vector_index_hard_fail_at_cap,
+        );
         eprintln!(
             "ai-memory: HNSW index warming in background; semantic recall \
              serves keyword/FTS results until the swap lands (#1579 B3)"
         );
         let warm_idx = std::sync::Arc::clone(&idx);
         let warm_db_path = db_path.to_path_buf();
+        // v1.0.0 #2167 §3.3 layer 1 — the active embedder fingerprint,
+        // owned so it moves into the boot thread; filters the seed set.
+        let warm_active_space = embedder.as_ref().map_or_else(
+            || crate::embeddings::embedding_space_fingerprint("mock-embedder"),
+            |e| e.space_fingerprint(),
+        );
+        // v1.0.0 #2606 — the fingerprint omits the vector dim, so the seed set
+        // is narrowed by the live embedder's WIDTH as well; without it a
+        // config-only `dim` change seeds this graph with two dim populations
+        // under one stamp and the ANN phase compares prefix-truncated vectors.
+        // `None` (an embedder that reports no width) SKIPS the warm build
+        // entirely: recall then linear-scans with the fail-closed full-dim
+        // rescoring — slower, always correct — rather than seeding a graph at
+        // a guessed width.
+        let warm_active_dim = embedder.as_ref().and_then(|e| e.embedding_dim());
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let Some(entries) = crate::daemon_runtime::load_boot_index_entries(&warm_db_path)
-            else {
+            let Some(active_dim) = warm_active_dim else {
+                eprintln!(
+                    "ai-memory: embedder reports no vector dimension; skipping the HNSW \
+                     warm build and using linear scan (#2606)"
+                );
+                return;
+            };
+            let Some(entries) = crate::daemon_runtime::load_boot_index_entries(
+                &warm_db_path,
+                &warm_active_space,
+                active_dim,
+            ) else {
                 return;
             };
             if entries.is_empty() {
@@ -3802,7 +5139,18 @@ pub fn run_mcp_server(
     // recall requests coalesce into a single tokenize+forward pass on
     // the BERT model, instead of serializing through the per-candidate
     // `Arc<Mutex<BertModel>>`.
-    let reranker = if tier_config.cross_encoder {
+    // v1.0.0 #2576 — ALSO gate on a live embedder, mirroring the `serve`
+    // build site. The MCP recall path only reaches the rerank stage when a
+    // query embedding was produced; with no embedder every recall returns
+    // `mode:keyword` and the cross-encoder is UNREACHABLE. Pre-#2576 the
+    // tier alone decided, so an `AI_MEMORY_INFERENCE_EGRESS=deny` (env
+    // #131) or #1593-degraded deployment paid the model load and resident
+    // memory for a stage that could never run — and on MCP stdio it also
+    // paid that load before the server could answer `initialize`.
+    let reranker = if crate::reranker::should_build_cross_encoder(
+        tier_config.cross_encoder,
+        embedder.is_some(),
+    ) {
         eprintln!("ai-memory: loading neural cross-encoder (ms-marco-MiniLM-L-6-v2)...");
         let ce = CrossEncoder::new_neural();
         if ce.is_neural() {
@@ -3814,11 +5162,23 @@ pub fn run_mcp_server(
         // (env > [reranker].score_floor > Off) instead of the hardcoded
         // Off the bare `new` constructor used; this is what makes the
         // with_score_floor capability reachable on the MCP recall path.
-        Some(BatchedReranker::with_score_floor(
-            ce,
-            app_config.resolve_reranker_score_floor(),
-        ))
+        let batched =
+            BatchedReranker::with_score_floor(ce, app_config.resolve_reranker_score_floor());
+        // v1.0.0 #2576 — warm the forward path on a DETACHED background
+        // thread. The stdio loop is single-threaded by protocol design, so
+        // an inline warm-up would delay `initialize` by seconds; a detached
+        // warm-up overlaps with the client's own start-up instead.
+        let warm = batched.encoder_arc();
+        std::thread::spawn(move || warm.warm_up());
+        Some(batched)
     } else {
+        if tier_config.cross_encoder {
+            eprintln!(
+                "ai-memory: tier enables the cross-encoder but no embedder is available — \
+                 skipping cross-encoder load (#2576); recall degrades to keyword so the \
+                 rerank stage is unreachable"
+            );
+        }
         None
     };
 
@@ -3838,8 +5198,9 @@ pub fn run_mcp_server(
     // active agent's Ed25519 keypair from the default key dir. Missing
     // keypair = unsigned link writes (preserves v0.6.4 behaviour);
     // operator opts in by running `ai-memory identity generate`.
+    // #10012 — an installed session signer wins: its key is the bound key.
     let active_keypair: Option<crate::identity::keypair::AgentKeypair> =
-        load_active_keypair_for_mcp();
+        crate::identity::session_signer::session_keypair().or_else(load_active_keypair_for_mcp);
     if active_keypair.is_some() {
         eprintln!("ai-memory: link signing enabled (Ed25519)");
     }
@@ -3849,56 +5210,73 @@ pub fn run_mcp_server(
     // require the smart/autonomous tier). On the keyword and semantic
     // tiers (no LLM), the handler is wired as `None` and the dispatch
     // path returns the tier-locked advisory envelope.
-    let atomise_handler: Option<std::sync::Arc<atomise::AtomiseToolHandler>> =
-        if let Some(ref llm_client) = llm {
-            let curator: Box<dyn crate::atomisation::curator::Curator> = Box::new(
-                crate::atomisation::curator::LlmCurator::new(llm_client.clone()),
+    // v1.0.0 #2172 — built via the shared `build_atomise_handler` helper so
+    // the config-mtime reload block can REBUILD it from the freshly-resolved
+    // client at the same race-free single-threaded swap point as `llm`. Kept
+    // `mut` for exactly that reload rebuild.
+    let mut atomise_handler =
+        build_atomise_handler(llm.as_ref(), &tier_config, active_keypair.as_ref());
+    if atomise_handler.is_some() {
+        eprintln!("ai-memory: atomisation engine ready (curator=LlmCurator)");
+    }
+
+    // v1.0.0 #2986 — the bounded, single-consumer auto-atomise worker.
+    //
+    // The DEFERRED atomise path used to `std::thread::spawn` one
+    // unbounded detached thread per over-threshold store; this replaces
+    // it with a bounded queue drained by exactly one consumer, so a
+    // write burst can never convert into thread / connection / vendor-QPS
+    // exhaustion.
+    //
+    // The worker resolves the atomiser at DRAIN time through this cell,
+    // which the `[llm]` hot-reload block below re-seeds in lockstep with
+    // `atomise_handler` (#2172). A boot-pinned `Arc<Atomiser>` would keep
+    // egressing to a REVOKED vendor after a reload and would sign
+    // `atomisation_complete` payloads naming a model that never ran.
+    let atomise_cell: Arc<std::sync::Mutex<Option<Arc<crate::atomisation::Atomiser>>>> = Arc::new(
+        std::sync::Mutex::new(atomise_handler.as_ref().map(|h| Arc::clone(&h.atomiser))),
+    );
+    let atomise_queue = {
+        let cell = Arc::clone(&atomise_cell);
+        crate::background::atomise_worker::spawn(Arc::new(move || {
+            cell.lock().ok().and_then(|g| g.clone())
+        }))
+    };
+
+    // #2985 — a bound namespace standard that REQUESTS auto_atomise on a
+    // curator-less daemon is a silent dead knob. Name it at boot (the
+    // `ai-memory doctor` section carries the same diagnosis). Deliberately
+    // NOT a 19th `enterprise_federation_posture` check: that count is
+    // pinned at 18 and a FAIL-capable addition would flip certified
+    // deployments to exit 2 — an unintended re-cert event.
+    if atomise_handler.is_none() {
+        let requesting = crate::hooks::pre_store::namespaces_requesting_auto_atomise(&conn);
+        if !requesting.is_empty() {
+            let msg = format!(
+                "ai-memory: WARNING — {} namespace standard(s) request auto_atomise but NO \
+                 curator is wired on this daemon (no [llm] backend, or inference egress \
+                 refused). Batman atomisation CANNOT run: {}. Wire an [llm] backend — a \
+                 loopback Ollama satisfies the certified loopback-only egress posture — or \
+                 clear auto_atomise on those standards. See `ai-memory doctor`.",
+                requesting.len(),
+                requesting.join(", ")
             );
-            let keypair_arc = active_keypair
-                .as_ref()
-                .map(|kp| std::sync::Arc::new(kp.clone()));
-            // v0.7.0 (#1244) — thread the resolved LLM model name into
-            // the atomiser so the `atomisation_complete` signed-event
-            // payload's `curator_model` field reflects what actually
-            // ran on this deployment, not the pre-#1244 hardcoded
-            // `"gemma4"`.
-            let curator_model = llm_client.model_name().to_string();
-            let atomiser = std::sync::Arc::new(
-                crate::atomisation::Atomiser::new(
-                    curator,
-                    keypair_arc,
-                    crate::atomisation::AtomiserConfig::default(),
-                    tier_config.tier,
-                )
-                .with_curator_model(curator_model),
-            );
-            eprintln!("ai-memory: atomisation engine ready (curator=LlmCurator)");
-            Some(std::sync::Arc::new(atomise::AtomiseToolHandler::new(
-                atomiser,
-                tier_config.tier,
-            )))
-        } else {
-            None
-        };
+            tracing::warn!(target: "pre_store.auto_atomise", "{msg}");
+            eprintln!("{msg}");
+        }
+    }
 
     // v0.7.0 Form 3 (issue #756) — `memory_ingest_multistep` MCP tool
     // wiring. The handler is built only when an LLM is available
     // (Form 3 LLM stages require the smart/autonomous tier). On
     // keyword/semantic tiers the handler is wired as `None` and the
     // dispatch returns the tier-locked advisory envelope.
-    let ingest_multistep_handler: Option<std::sync::Arc<ingest_multistep::IngestMultistepHandler>> =
-        if let Some(ref llm_client) = llm {
-            let dispatch: std::sync::Arc<dyn crate::multistep_ingest::LlmDispatch> =
-                std::sync::Arc::new(crate::multistep_ingest::executor::OllamaDispatch::new(
-                    llm_client.clone(),
-                ));
-            eprintln!("ai-memory: multi-step ingest orchestrator ready (Form 3)");
-            Some(std::sync::Arc::new(
-                ingest_multistep::IngestMultistepHandler::new(dispatch, tier_config.tier),
-            ))
-        } else {
-            None
-        };
+    // v1.0.0 #2172 — `mut` + shared helper so the reload block rebuilds it
+    // from the swapped client in lockstep with the atomise handler.
+    let mut ingest_multistep_handler = build_ingest_multistep_handler(llm.as_ref(), &tier_config);
+    if ingest_multistep_handler.is_some() {
+        eprintln!("ai-memory: multi-step ingest orchestrator ready (Form 3)");
+    }
 
     // v0.7.x (issue #1168) — resolve the operator-configured LLM /
     // embeddings / reranker triple once. The triple is process-stable
@@ -3908,7 +5286,10 @@ pub fn run_mcp_server(
     // `dispatch_memory_capabilities` so `memory_capabilities.models.*`
     // reports the same backend / model the boot banner emits and the
     // live LLM client was built from.
-    let resolved_models = app_config.resolve_models();
+    // Kept `mut` so the between-request config-mtime reload (#2166) can
+    // refresh the `[llm]` slice in lockstep with a client hot-swap, so
+    // `memory_capabilities.models.llm` never lies about the active model.
+    let mut resolved_models = app_config.resolve_models();
 
     // Captured from the MCP `initialize` handshake's `clientInfo.name`.
     // Used by `crate::identity` to synthesize an `ai:<client>@<host>:pid-<pid>`
@@ -3943,9 +5324,30 @@ pub fn run_mcp_server(
     // [`MCP_MAX_LINE_BYTES`]: on overrun we emit a `-32700` parse error,
     // drain the rest of the offending line so the next request lines up
     // on a fresh boundary, and continue the loop.
+    // v1.0.0 #2166 — lazy config-mtime reload state for the `[llm]`
+    // hot-swap. Between JSON-RPC requests (the stdio loop is single-
+    // threaded, so the swap point is race-free by construction) we stat
+    // config.toml; when its mtime changes we validate-then-swap the
+    // `[llm]` client. SIGHUP is not a reload on the stdio child: since
+    // #4347 it is a graceful STOP (with SIGTERM / SIGINT). Disabled under
+    // `AI_MEMORY_NO_CONFIG` so tests stay hermetic.
+    let reload_config_path: Option<std::path::PathBuf> = if crate::config::skip_config() {
+        None
+    } else {
+        crate::config::AppConfig::config_path()
+    };
+    let mut last_config_mtime: Option<std::time::SystemTime> = reload_config_path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok());
+
     let mut stdin_locked = stdin.lock();
     let mut line_buf: Vec<u8> = Vec::with_capacity(8192);
     loop {
+        // #4347 — a stop signal was claimed: return so the exit drain runs.
+        if shutdown::gate().is_stopping() {
+            break;
+        }
         line_buf.clear();
         // Take a per-line slice of stdin sized to MCP_MAX_LINE_BYTES + 1
         // so we can detect overrun (read_until returns the byte count
@@ -3959,50 +5361,48 @@ pub fn run_mcp_server(
             // Clean EOF.
             break;
         }
+        // #4347 — held until the end of this iteration (every `continue`
+        // included). A stop claimed while a request is in flight lets it
+        // finish; a line read after the claim is not processed.
+        let Some(_request_guard) = shutdown::gate().begin_request() else {
+            break;
+        };
         let overrun = line_buf.last() != Some(&b'\n') && n > MCP_MAX_LINE_BYTES;
         if overrun {
-            // Drain the rest of this line so the next iteration starts
-            // on a clean boundary. We discard the bytes; this also caps
-            // the drain so a never-ending stream of non-newline bytes
-            // doesn't spin forever in the drain loop.
-            let mut scratch = [0u8; 8192];
-            let mut drained: usize = 0;
-            loop {
-                if drained >= MCP_MAX_DRAIN_BYTES {
-                    // Hard ceiling on drain — close the loop rather than
-                    // serve an infinitely-streaming peer.
-                    let resp = err_response(
-                        Value::Null,
-                        jsonrpc::PARSE_ERROR,
-                        format!(
-                            "parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes \
-                             and drain ceiling {MCP_MAX_DRAIN_BYTES} hit; closing stream"
-                        ),
-                    );
-                    let out = serde_json::to_string(&resp)?;
-                    writeln!(stdout, "{out}")?;
-                    stdout.flush()?;
-                    let _ = db::checkpoint(&conn);
-                    eprintln!("ai-memory MCP server stopped (drain ceiling exceeded)");
-                    return Ok(());
-                }
-                let m = stdin_locked.read(&mut scratch)?;
-                if m == 0 {
+            // Drain the rest of this line so the next iteration starts on a
+            // clean boundary. #4064 — `drain_oversize_line` consumes through
+            // the offending line's newline ONLY (`fill_buf`/`consume`), so a
+            // request pipelined behind it in the same buffered chunk is
+            // served, not discarded. The drain is capped so a never-ending
+            // stream of non-newline bytes cannot spin here forever.
+            if stdio_drain::drain_oversize_line(&mut stdin_locked, MCP_MAX_DRAIN_BYTES)?
+                == stdio_drain::DrainOutcome::CeilingHit
+            {
+                // Hard ceiling on drain — close the loop rather than
+                // serve an infinitely-streaming peer.
+                let resp = err_response(
+                    Value::Null,
+                    jsonrpc::PARSE_ERROR,
+                    format!(
+                        "parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes \
+                         and drain ceiling {MCP_MAX_DRAIN_BYTES} hit; closing stream"
+                    ),
+                );
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
-                drained = drained.saturating_add(m);
-                if scratch[..m].contains(&b'\n') {
-                    break;
-                }
+                let _ = db::checkpoint(&conn);
+                eprintln!("ai-memory MCP server stopped (drain ceiling exceeded)");
+                return Ok(());
             }
             let resp = err_response(
                 Value::Null,
                 jsonrpc::PARSE_ERROR,
                 format!("parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes"),
             );
-            let out = serde_json::to_string(&resp)?;
-            writeln!(stdout, "{out}")?;
-            stdout.flush()?;
+            if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
+                break;
+            }
             continue;
         }
         // Trim trailing newline (and optional \r) before decoding.
@@ -4020,9 +5420,9 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: invalid UTF-8: {e}"),
                 );
-                let out = serde_json::to_string(&resp)?;
-                writeln!(stdout, "{out}")?;
-                stdout.flush()?;
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
+                    break;
+                }
                 continue;
             }
         };
@@ -4038,9 +5438,9 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: {e}"),
                 );
-                let out = serde_json::to_string(&resp)?;
-                writeln!(stdout, "{out}")?;
-                stdout.flush()?;
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
+                    break;
+                }
                 continue;
             }
         };
@@ -4062,11 +5462,105 @@ pub fn run_mcp_server(
             continue;
         }
 
+        // v1.0.0 #2166 — lazy `[llm]` hot-swap. Between requests, when
+        // config.toml's mtime changed, validate-then-swap the `[llm]`
+        // client + refresh the `models.llm` capability surface. On a
+        // parse/validate failure the CURRENT client is KEPT (a typo'd
+        // config never swaps in the compiled-default model). Single-
+        // threaded stdio makes this rebuild race-free by construction.
+        if let Some(cfg_path) = reload_config_path.as_ref() {
+            // #2173 — snapshot `(mtime, len)` BEFORE the read so a torn read
+            // of a non-atomically-written config can be detected below.
+            let pre_stat = std::fs::metadata(cfg_path)
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+            let current_mtime = pre_stat.map(|(t, _)| t);
+            if current_mtime.is_some() && current_mtime != last_config_mtime {
+                match crate::config::AppConfig::try_load_from(cfg_path) {
+                    Ok(new_cfg) => {
+                        // #2173 — re-stat AFTER the read. A truncate-then-write
+                        // writer can expose a valid-but-INCOMPLETE TOML window
+                        // (an empty file, or a config truncated after a
+                        // complete table with `[llm]` missing) that parses `Ok`
+                        // and would transiently DOWNGRADE the model. If
+                        // `(mtime, len)` moved during the load the file was
+                        // still being written: DEFER this cycle (do NOT advance
+                        // `last_config_mtime`) so the next request retries
+                        // against the settled file. Self-heals; degrade, never
+                        // corrupt.
+                        let post_stat = std::fs::metadata(cfg_path)
+                            .ok()
+                            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+                        if post_stat != pre_stat {
+                            tracing::warn!(
+                                "MCP config.toml changed mid-read — deferring [llm] reload to \
+                                 the next request (#2173)"
+                            );
+                        } else {
+                            last_config_mtime = current_mtime;
+                            llm = crate::reload::resolve_and_build_mcp_llm(
+                                &new_cfg,
+                                &tier_config,
+                                db_path,
+                                false,
+                            );
+                            resolved_models = crate::reload::refresh_llm_model_surface(
+                                &resolved_models,
+                                &new_cfg,
+                            );
+                            // v1.0.0 #2172 — rebuild BOTH per-op LLM handlers
+                            // from the freshly-resolved client at the SAME
+                            // race-free single-threaded swap point as `llm`, so
+                            // `memory_atomise` / `memory_ingest_multistep`
+                            // resolve the CURRENT model (and the signed
+                            // `atomisation_complete` `curator_model` attests the
+                            // client that actually ran — never the boot string).
+                            // A disabling reload (`llm` → `None`) also disables
+                            // both handlers, so the #1963 egress refusal is
+                            // honored on these funnels instead of leaving them
+                            // egressing to the old vendor.
+                            atomise_handler = build_atomise_handler(
+                                llm.as_ref(),
+                                &tier_config,
+                                active_keypair.as_ref(),
+                            );
+                            ingest_multistep_handler =
+                                build_ingest_multistep_handler(llm.as_ref(), &tier_config);
+                            // #2986 — re-seed the worker's drain-time
+                            // atomiser source at the SAME swap point, so a
+                            // queued-but-not-yet-drained job runs under the
+                            // NEW client (or is refused outright when the
+                            // reload disabled the LLM).
+                            if let Ok(mut cell) = atomise_cell.lock() {
+                                *cell = atomise_handler.as_ref().map(|h| Arc::clone(&h.atomiser));
+                            }
+                            tracing::info!(
+                                "MCP config.toml changed — [llm] client + atomise/ingest \
+                                 handlers hot-swapped (#2166/#2172)"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        // A persistent parse/validate error: advance the mtime
+                        // so the same broken file is not re-attempted (and
+                        // re-logged) on every subsequent request. The current
+                        // working client is KEPT (validate-before-swap).
+                        last_config_mtime = current_mtime;
+                        tracing::warn!(
+                            "MCP config.toml changed but parse/validate FAILED — keeping current \
+                             [llm] client (#2166): {e:#}"
+                        );
+                    }
+                }
+            }
+        }
+
         let resolved_ttl = app_config.effective_ttl();
         let resolved_scoring = app_config.effective_scoring();
         let archive_on_gc = app_config.effective_archive_on_gc();
         let autonomous_hooks = app_config.effective_autonomous_hooks();
         let resolved_recall_scope = app_config.effective_recall_scope();
+        let pending_ack = ack_barrier::begin(&req);
         let resp = handle_request(
             &conn,
             db_path,
@@ -4089,13 +5583,21 @@ pub fn run_mcp_server(
             app_config.mcp_federation_forward_url.as_deref(),
             resolved_recall_scope,
             atomise_handler.as_deref(),
+            atomise_queue.as_ref(),
             ingest_multistep_handler.as_deref(),
             Some(&nag_watcher),
             &nag_session_id,
         );
-        let out = serde_json::to_string(&resp)?;
-        writeln!(stdout, "{out}")?;
-        stdout.flush()?;
+        // #4347 — test seam: hold the finished request before its ack.
+        shutdown::hold_before_ack_for_test(req.id.as_ref());
+        // #9864 — wait until this request's forensic rows are durable (or
+        // answer with the named refusal), then commit to acknowledging it
+        // BEFORE the stop path can start its drain (#4347); a fenced request
+        // is never acknowledged, so no acknowledged request lacks its row.
+        let reply = ack_barrier::settle(pending_ack, resp);
+        if !reply_unless_fenced(&mut stdout, &reply)? {
+            break;
+        }
     }
 
     let _ = db::checkpoint(&conn);
@@ -4108,6 +5610,55 @@ mod tests {
     use super::*;
     use crate::models::{Memory, Tier};
     use serde_json::json;
+
+    /// #2172 — the config-mtime reload block rebuilds BOTH per-op LLM
+    /// handlers from the freshly-resolved client. This pins the exact helper
+    /// the reload calls: a handler built from client `model-a` attests
+    /// `model-a`, and REBUILDING from a swapped `model-b` client (the
+    /// reload's action) re-points the atomiser's `curator_model` — the field
+    /// the signed `atomisation_complete` event reads — at `model-b`, never
+    /// the boot-captured string. Proves every per-op consumer resolves the
+    /// CURRENT client after a swap (the exact bug #2172 closes).
+    #[test]
+    fn atomise_ingest_handlers_rebuild_from_swapped_client_2172() {
+        let tier = crate::config::FeatureTier::Smart.config();
+        let client_a = Arc::new(
+            OllamaClient::new_with_url_no_health_check("http://127.0.0.1:11434", "model-a")
+                .expect("construct model-a client"),
+        );
+
+        let boot = build_atomise_handler(Some(&client_a), &tier, None)
+            .expect("smart tier + wired client → handler present");
+        assert_eq!(
+            boot.atomiser.curator_model(),
+            "model-a",
+            "boot handler attests the boot model"
+        );
+        assert!(
+            build_ingest_multistep_handler(Some(&client_a), &tier).is_some(),
+            "ingest handler is wired when a client is present"
+        );
+
+        // The reload's action: rebuild from a swapped client.
+        let client_b = Arc::new(
+            OllamaClient::new_with_url_no_health_check("http://127.0.0.1:11434", "model-b")
+                .expect("construct model-b client"),
+        );
+        let reloaded = build_atomise_handler(Some(&client_b), &tier, None)
+            .expect("handler present after swap");
+        assert_eq!(
+            reloaded.atomiser.curator_model(),
+            "model-b",
+            "post-swap the atomiser (and its signed curator_model) attests the NEW model, \
+             not the boot-captured one (#2172)"
+        );
+
+        // A disabling reload (`llm` → None) disables BOTH handlers so the
+        // #1963 egress refusal is honored on these funnels instead of leaving
+        // them egressing to the old vendor.
+        assert!(build_atomise_handler(None, &tier, None).is_none());
+        assert!(build_ingest_multistep_handler(None, &tier).is_none());
+    }
 
     /// #1714 — with no sink configured the MCP signal-ack hook bundle is inert
     /// (empty), so `dispatch_memory_signal_ack` behaves identically to the
@@ -4286,6 +5837,7 @@ mod tests {
             Option<&str>,
             Option<&crate::config::RecallScope>,
             Option<&atomise::AtomiseToolHandler>,
+            Option<&crate::background::atomise_worker::AtomiseQueue>,
             Option<&ingest_multistep::IngestMultistepHandler>,
             Option<&crate::recover::nag::CaptureNagWatcher>,
             &str,
@@ -4303,7 +5855,9 @@ mod tests {
     /// serial dispatch, which this test exercises.
     #[test]
     fn issue_965_audit_serial_dispatch_50_calls_through_single_connection() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let _iso = crate::test_support::no_passphrase_guard();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        passphrase_window_8659::probe_before_open();
         let conn = db::open(tmp.path()).expect("open db");
         let tier_config = crate::config::FeatureTier::Keyword.config();
         let resolved_ttl = crate::config::ResolvedTtl::default();
@@ -4347,6 +5901,7 @@ mod tests {
                 None,           // federation_forward_url
                 None,           // recall_scope
                 None,           // atomise_handler
+                None,           // atomise_queue (#2986)
                 None,           // ingest_multistep_handler
                 None,           // nag_watcher (#1389/#1398 L1)
                 "test-session", // nag_session_id (#1389/#1398 L1)
@@ -4371,11 +5926,13 @@ mod tests {
         assert_eq!(n, 50, "expected 50 audit-stress rows, found {n}");
     }
 
+    mod passphrase_window_8659;
+
     // ----- issue #811 verification: load_active_keypair_for_mcp fallback -----
 
     #[test]
     fn issue_811_load_active_keypair_for_mcp_picks_agent_specific_when_present() {
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         let kp = crate::identity::keypair::generate("ai:alice").unwrap();
         crate::identity::keypair::save(&kp, dir.path()).unwrap();
         let loaded = super::load_active_keypair_for_mcp_in(dir.path(), Some("ai:alice"))
@@ -4394,7 +5951,7 @@ mod tests {
         // ever exists; the substrate-managed `daemon` key sat on disk
         // unused. This asserts the fallback so the persona pipeline
         // signs end-to-end even without a per-NHI keypair enrolled.
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         let daemon_kp = crate::identity::keypair::generate("daemon").unwrap();
         crate::identity::keypair::save(&daemon_kp, dir.path()).unwrap();
         let loaded =
@@ -4409,7 +5966,7 @@ mod tests {
 
     #[test]
     fn issue_811_load_active_keypair_for_mcp_returns_none_when_neither_present() {
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         let loaded = super::load_active_keypair_for_mcp_in(dir.path(), Some("ai:none"));
         assert!(
             loaded.is_none(),
@@ -4421,7 +5978,7 @@ mod tests {
     fn issue_811_load_active_keypair_for_mcp_falls_back_when_agent_id_unresolvable() {
         // `agent_id = None` simulates `resolve_agent_id` failing entirely;
         // daemon fallback must still engage.
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         let daemon_kp = crate::identity::keypair::generate("daemon").unwrap();
         crate::identity::keypair::save(&daemon_kp, dir.path()).unwrap();
         let loaded = super::load_active_keypair_for_mcp_in(dir.path(), None)
@@ -4989,11 +6546,11 @@ mod tests {
     }
 
     #[test]
-    fn messages_namespace_is_prefixed() {
-        assert_eq!(super::messages_namespace_for("alice"), "_messages/alice");
+    fn inbox_namespace_is_prefixed() {
+        assert_eq!(crate::inbox_namespace("alice"), "_inbox/alice");
         assert_eq!(
-            super::messages_namespace_for("ai:claude-opus-4.7"),
-            "_messages/ai:claude-opus-4.7"
+            crate::inbox_namespace("ai:claude-opus-4.7"),
+            "_inbox/ai:claude-opus-4.7"
         );
     }
 
@@ -5162,42 +6719,7 @@ mod tests {
         assert_eq!(err.message, "test error");
     }
 
-    /// Buffer-backed `MakeWriter` so `tracing` output can be asserted on
-    /// without polluting test stdout/stderr or installing a global
-    /// subscriber. Used by the Stream E span coverage tests below.
-    #[derive(Clone)]
-    struct VecWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for VecWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for VecWriter {
-        type Writer = VecWriter;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn run_with_capture<F: FnOnce()>(f: F) -> String {
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let writer = VecWriter(buf.clone());
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(writer)
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap_or_default()
-    }
-
-    fn make_tools_call(tool: &str, args: Value) -> RpcRequest {
+    pub(super) fn make_tools_call(tool: &str, args: Value) -> RpcRequest {
         RpcRequest {
             jsonrpc: "2.0".into(),
             id: Some(json!(1)),
@@ -5206,129 +6728,6 @@ mod tests {
         }
     }
 
-    /// Pillar 3 / Stream E coverage — every successful `tools/call` must
-    /// emit a `mcp_tool_call` span carrying the tool name plus an `ok`
-    /// event with `elapsed_ms`. This is the single point of latency
-    /// instrumentation production exporters key off.
-    #[test]
-    fn tools_call_emits_span_with_tool_name_and_elapsed_ms() {
-        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let tier_config = FeatureTier::Keyword.config();
-        let resolved_ttl = crate::config::ResolvedTtl::default();
-        let resolved_scoring = crate::config::ResolvedScoring::default();
-        let req = make_tools_call("memory_list", json!({"limit": 1}));
-
-        let captured = run_with_capture(|| {
-            let resp = handle_request(
-                &conn,
-                std::path::Path::new(":memory:"),
-                &req,
-                None,
-                None,
-                None,
-                &tier_config,
-                &crate::config::ResolvedModels::from_tier_preset(&tier_config),
-                None,
-                &resolved_ttl,
-                &resolved_scoring,
-                true,
-                false,
-                None,
-                &crate::profile::Profile::full(),
-                None,
-                None,
-                None,
-                None,           // federation_forward_url (#318)
-                None,           // recall_scope (#518)
-                None,           // atomise_handler (WT-1-C)
-                None,           // ingest_multistep_handler (Form 3 / #756)
-                None,           // nag_watcher (#1389/#1398 L1)
-                "test-session", // nag_session_id (#1389/#1398 L1)
-            );
-            assert!(resp.error.is_none(), "expected ok rpc response");
-        });
-
-        assert!(
-            captured.contains("mcp_tool_call"),
-            "missing span name in: {captured}"
-        );
-        assert!(
-            captured.contains("memory_list"),
-            "missing tool field in: {captured}"
-        );
-        assert!(
-            captured.contains("elapsed_ms"),
-            "missing elapsed_ms field in: {captured}"
-        );
-        assert!(
-            captured.contains(" ok"),
-            "missing ok outcome event in: {captured}"
-        );
-    }
-
-    /// Failure path — when the underlying handler returns an `Err`, the
-    /// span emits a `warn` level event with the error message so on-call
-    /// dashboards can alert on per-tool error rate.
-    #[test]
-    fn tools_call_emits_warn_event_on_handler_error() {
-        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let tier_config = FeatureTier::Keyword.config();
-        let resolved_ttl = crate::config::ResolvedTtl::default();
-        let resolved_scoring = crate::config::ResolvedScoring::default();
-        // memory_get with a missing/invalid id is a deterministic Err
-        // path: validate_id rejects empty strings.
-        let req = make_tools_call("memory_get", json!({"id": ""}));
-
-        let captured = run_with_capture(|| {
-            let resp = handle_request(
-                &conn,
-                std::path::Path::new(":memory:"),
-                &req,
-                None,
-                None,
-                None,
-                &tier_config,
-                &crate::config::ResolvedModels::from_tier_preset(&tier_config),
-                None,
-                &resolved_ttl,
-                &resolved_scoring,
-                true,
-                false,
-                None,
-                &crate::profile::Profile::full(),
-                None,
-                None,
-                None,
-                None,           // federation_forward_url (#318)
-                None,           // recall_scope (#518)
-                None,           // atomise_handler (WT-1-C)
-                None,           // ingest_multistep_handler (Form 3 / #756)
-                None,           // nag_watcher (#1389/#1398 L1)
-                "test-session", // nag_session_id (#1389/#1398 L1)
-            );
-            // Handler errs are returned as ok_response with isError=true,
-            // not RpcError, by design (the JSON-RPC layer is reserved for
-            // protocol-level failures).
-            assert!(resp.error.is_none());
-        });
-
-        assert!(
-            captured.contains("mcp_tool_call"),
-            "missing span in err path: {captured}"
-        );
-        assert!(
-            captured.contains("memory_get"),
-            "missing tool field in err path: {captured}"
-        );
-        assert!(
-            captured.contains("WARN"),
-            "missing WARN level on err path: {captured}"
-        );
-        assert!(
-            captured.contains("err"),
-            "missing err outcome in: {captured}"
-        );
-    }
     /// Parametrized smoke matrix over the MCP tool dispatch pathway
     /// (Justice of MCP). Each `ToolCase` exercises one tool end to end:
     /// Tier 1: happy path with canonical valid args.
@@ -5679,6 +7078,7 @@ mod tests {
                 None,           // federation_forward_url (#318)
                 None,           // recall_scope (#518)
                 None,           // atomise_handler (WT-1-C)
+                None,           // atomise_queue (#2986)
                 None,           // ingest_multistep_handler (Form 3 / #756)
                 None,           // nag_watcher (#1389/#1398 L1)
                 "test-session", // nag_session_id (#1389/#1398 L1)
@@ -5726,6 +7126,7 @@ mod tests {
                     None,           // federation_forward_url (#318)
                     None,           // recall_scope (#518)
                     None,           // atomise_handler (WT-1-C)
+                    None,           // atomise_queue (#2986)
                     None,           // ingest_multistep_handler (Form 3 / #756)
                     None,           // nag_watcher (#1389/#1398 L1)
                     "test-session", // nag_session_id (#1389/#1398 L1)
@@ -5764,7 +7165,10 @@ mod tests {
     /// Build a fully-defaulted handle_request invocation against an
     /// in-memory connection. Returns the response so individual tests
     /// can assert on `error` / `result` shape.
-    fn invoke_handle_request(conn: &rusqlite::Connection, req: &RpcRequest) -> RpcResponse {
+    pub(super) fn invoke_handle_request(
+        conn: &rusqlite::Connection,
+        req: &RpcRequest,
+    ) -> RpcResponse {
         // #1751 — pin the lib-test binary to the explicit permissive
         // attestation opt-out so unsigned `memory_store` dispatches keep
         // exercising their actual subject matter.
@@ -5794,11 +7198,16 @@ mod tests {
             None,           // federation_forward_url (#318)
             None,           // recall_scope (#518)
             None,           // atomise_handler (WT-1-C)
+            None,           // atomise_queue (#2986)
             None,           // ingest_multistep_handler (Form 3 / #756)
             None,           // nag_watcher (#1389/#1398 L1) — disabled in this helper
             "test-session", // nag_session_id (#1389/#1398 L1)
         )
     }
+
+    // #3475 moved `mcp_server_refuses_shape_invalid_agent_identity_before_serving_3356`
+    // (it installed a process-global identity) to its own binary, same
+    // assertions: `tests/mcp_agent_id_env_isolation_3475.rs`.
 
     /// Like [`invoke_handle_request`] but threads a live capture-nag
     /// watcher + session id through to the dispatch loop, exercising the
@@ -5835,6 +7244,7 @@ mod tests {
             None, // federation_forward_url (#318)
             None, // recall_scope (#518)
             None, // atomise_handler (WT-1-C)
+            None, // atomise_queue (#2986)
             None, // ingest_multistep_handler (Form 3 / #756)
             Some(nag_watcher),
             nag_session_id,
@@ -5861,8 +7271,76 @@ mod tests {
     #[test]
     fn observe_capture_nag_none_watcher_is_noop() {
         use crate::recover::nag::NagAction;
-        let action = observe_capture_nag(None, "s", "memory_recall", &json!({}), Some("c"));
+        let action = observe_capture_nag(None, "s", "memory_recall", Some("c"));
         assert_eq!(action, NagAction::None);
+    }
+
+    /// #3393 (required before merge) — the streak is keyed on the CALLER,
+    /// never on a body-claimed `agent_id`: two observations for the same
+    /// caller whose bodies claim DIFFERENT agent ids land on one continuous
+    /// streak, and neither claimed id acquires a streak of its own. Drives
+    /// `observe_capture_nag` directly (its keying), then the real
+    /// `handle_request` path with the claims in the request body (the route
+    /// a client actually has), so the pin holds even if `mcp_client`
+    /// derivation or the null-body resolver changes later.
+    #[test]
+    fn observe_capture_nag_keys_on_caller_not_body_claimed_agent_id_3393() {
+        use crate::recover::nag::{CaptureNagWatcher, NagAction};
+        let _g = crate::audit::sink_test_lock();
+        let buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        crate::audit::init_for_test(buf.clone());
+
+        let session = "sess-3393-keying";
+        let client = Some("keyingclient");
+        let caller = resolve_mcp_agent_id(&Value::Null, client);
+        assert!(
+            caller.starts_with("ai:"),
+            "the caller resolves canonically: {caller}"
+        );
+
+        // Direct: the function has no body parameter at all, so the two
+        // calls can only be keyed on the caller. Threshold 5 keeps every
+        // observation below the WARN line so the streak itself is what is
+        // asserted, not an emission.
+        let watcher = CaptureNagWatcher::new(5, 0);
+        let first = observe_capture_nag(Some(&watcher), session, "memory_recall", client);
+        let second = observe_capture_nag(Some(&watcher), session, "memory_recall", client);
+        assert_eq!((first, second), (NagAction::None, NagAction::None));
+        assert_eq!(
+            watcher.streak_for(&caller, session),
+            2,
+            "one continuous streak for the caller"
+        );
+
+        // Through the dispatcher: the same caller, two bodies that each claim
+        // a different agent id. The claims must neither reset nor fork the
+        // caller's streak.
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let claim_a = make_tools_call(
+            "memory_recall",
+            json!({"query": "x", "agent_id": "ai:claimed-a"}),
+        );
+        let claim_b = make_tools_call(
+            "memory_recall",
+            json!({"query": "x", "agent_id": "ai:claimed-b"}),
+        );
+        invoke_handle_request_with_nag(&conn, &claim_a, &watcher, session, client);
+        invoke_handle_request_with_nag(&conn, &claim_b, &watcher, session, client);
+        assert_eq!(
+            watcher.streak_for(&caller, session),
+            4,
+            "the caller's streak is continuous across differently-claimed bodies"
+        );
+        assert_eq!(watcher.streak_for("ai:claimed-a", session), 0);
+        assert_eq!(watcher.streak_for("ai:claimed-b", session), 0);
+        assert_eq!(
+            count_capture_lag_lines(&buf),
+            0,
+            "below threshold: no emission; the keying alone is under test"
+        );
+
+        crate::audit::shutdown_for_test();
     }
 
     /// The dispatch loop honours the watcher: N consecutive non-capture
@@ -6108,10 +7586,13 @@ mod tests {
 
     #[test]
     fn handle_get_happy_returns_memory() {
+        let _env = crate::identity::agent_id_env_unset_guard(); // #3475
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         // Insert a memory directly to know the id.
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "m9-get".into(),
@@ -6201,6 +7682,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "m9-del".into(),
@@ -6257,6 +7740,8 @@ mod tests {
         for tag in ["a", "b"] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
                 namespace: "m9-link".into(),
@@ -6316,6 +7801,8 @@ mod tests {
         for tag in ["a", "b"] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
                 namespace: "h2-link".into(),
@@ -6378,6 +7865,7 @@ mod tests {
             None,           // federation_forward_url (#318)
             None,           // recall_scope (#518)
             None,           // atomise_handler (WT-1-C)
+            None,           // atomise_queue (#2986)
             None,           // ingest_multistep_handler (Form 3 / #756)
             None,           // nag_watcher (#1389/#1398 L1)
             "test-session", // nag_session_id (#1389/#1398 L1)
@@ -6432,6 +7920,8 @@ mod tests {
         for tag in ["src-a", "src-b", "src-c"] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
                 namespace: "issue-815-reflect".into(),
@@ -6446,7 +7936,7 @@ mod tests {
                 updated_at: chrono::Utc::now().to_rfc3339(),
                 last_accessed_at: None,
                 expires_at: None,
-                metadata: json!({}),
+                metadata: json!({"scope": "collective"}),
                 reflection_depth: 0,
                 memory_kind: crate::models::MemoryKind::Observation,
                 entity_id: None,
@@ -6498,6 +7988,7 @@ mod tests {
             None,           // federation_forward_url (#318)
             None,           // recall_scope (#518)
             None,           // atomise_handler (WT-1-C)
+            None,           // atomise_queue (#2986)
             None,           // ingest_multistep_handler (Form 3 / #756)
             None,           // nag_watcher (#1389/#1398 L1)
             "test-session", // nag_session_id (#1389/#1398 L1)
@@ -6603,6 +8094,8 @@ mod tests {
         for tag in ["src-a", "src-b", "src-c"] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
                 namespace: "issue-1315-wire".into(),
@@ -6617,7 +8110,7 @@ mod tests {
                 updated_at: chrono::Utc::now().to_rfc3339(),
                 last_accessed_at: None,
                 expires_at: None,
-                metadata: json!({}),
+                metadata: json!({"scope": "collective"}),
                 reflection_depth: 0,
                 memory_kind: crate::models::MemoryKind::Observation,
                 entity_id: None,
@@ -6749,10 +8242,26 @@ mod tests {
     fn handle_consolidate_error_missing_summary_keyword_tier() {
         // Keyword tier has no LLM, so `summary` is required.
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let req = make_tools_call(
-            "memory_consolidate",
-            json!({"ids": ["a", "b"], "title": "t"}),
-        );
+        // Source admission precedes summary resolution (#3380).
+        let ids: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|title| {
+                db::insert(
+                    &conn,
+                    &Memory {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        title: title.into(),
+                        content: "source observation".into(),
+                        metadata: json!({"scope": "collective"}),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
+                        ..Memory::default()
+                    },
+                )
+                .unwrap()
+            })
+            .collect();
+        let req = make_tools_call("memory_consolidate", json!({"ids": ids, "title": "t"}));
         let resp = invoke_handle_request(&conn, &req);
         let result = resp.result.unwrap();
         assert_eq!(result["isError"], true);
@@ -6823,11 +8332,13 @@ mod tests {
             "v2 drops hooks.by_event (no event registry)"
         );
 
-        // compaction block — planned-feature shape (P1 honesty patch).
+        // compaction block — #2400: shipped-feature shape (v0.8.0 #1749);
+        // planned=false at the current package version, enabled reflects the
+        // opt-in runtime state (unseeded default false here).
         assert!(val["compaction"].is_object(), "compaction block present");
-        assert_eq!(val["compaction"]["planned"], true);
+        assert_eq!(val["compaction"]["planned"], false);
         assert_eq!(val["compaction"]["enabled"], false);
-        assert_eq!(val["compaction"]["version"], "v0.8+");
+        assert_eq!(val["compaction"]["version"], env!("CARGO_PKG_VERSION"));
         assert!(val["compaction"].get("interval_minutes").is_none());
         assert!(val["compaction"].get("last_run_at").is_none());
         assert!(val["compaction"].get("last_run_stats").is_none());
@@ -6875,6 +8386,12 @@ mod tests {
     /// reshaped into an object.
     #[test]
     fn mcp_capabilities_v2_backwards_compatible() {
+        // #7450 — `memory_capabilities` resolves the key dir, so it reads the
+        // process-global `AI_MEMORY_KEY_DIR` the `handle_verify_*` tests
+        // rebind; serialise with them.
+        let _g = verify_key_env_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call("memory_capabilities", json!({}));
         let resp = invoke_handle_request(&conn, &req);
@@ -6942,6 +8459,10 @@ mod tests {
     /// already wired through to a real subsystem instead of zero-state.
     #[test]
     fn mcp_capabilities_pending_requests_reflects_db() {
+        // #7450 — same shared `AI_MEMORY_KEY_DIR` read as above.
+        let _g = verify_key_env_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         // Insert a pending action by hand (the queue path is exercised
         // elsewhere; here we only need the count to bump).
@@ -7086,6 +8607,81 @@ mod tests {
         assert_eq!(err.code, -32602);
     }
 
+    /// #3204 item 4 — a PRESENT-but-non-object `arguments` is a protocol
+    /// violation, not "no arguments". Coercing it to `{}` ran the tool with
+    /// every argument absent (a destructive tool took its unscoped defaults).
+    #[test]
+    fn tools_call_non_object_arguments_is_minus_32602_3204() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        for arguments in [
+            json!("namespace=acme"),
+            json!(["namespace", "acme"]),
+            json!(1),
+            json!(true),
+        ] {
+            let req = RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(1)),
+                method: "tools/call".into(),
+                params: json!({ "name": "memory_list", "arguments": arguments }),
+            };
+            let resp = invoke_handle_request(&conn, &req);
+            let err = resp.error.expect("non-object arguments must be -32602");
+            assert_eq!(err.code, jsonrpc::INVALID_PARAMS, "{arguments}");
+            assert!(err.message.contains("JSON object"), "got: {}", err.message);
+        }
+    }
+
+    /// #3204 item 4 — an ABSENT `arguments` still means "no arguments".
+    #[test]
+    fn tools_call_absent_arguments_means_empty_object_3204() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let req = RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(1)),
+            method: "tools/call".into(),
+            params: json!({ "name": "memory_list" }),
+        };
+        let resp = invoke_handle_request(&conn, &req);
+        assert!(
+            resp.error.is_none(),
+            "absent arguments must still dispatch; got {:?}",
+            resp.error
+        );
+    }
+
+    /// #3204 item 4 — a reserved sentinel must not stamp the audit actor.
+    #[test]
+    fn resolve_mcp_agent_id_rejects_reserved_sentinel_3204() {
+        // #3393 — the synthesized fallback is the canonical durable
+        // `ai:<client>@<hostname>` derivation, never the raw `ai:<client>`.
+        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
+        let forged = resolve_mcp_agent_id(&json!({"agent_id": "daemon"}), Some("claude"));
+        assert!(
+            forged.starts_with("ai:claude@"),
+            "reserved sentinel must fall through to the synthesized client id: {forged}"
+        );
+        crate::validate::validate_agent_id(&forged).expect("synthesized id is valid");
+        let ok = resolve_mcp_agent_id(&json!({"agent_id": "alice"}), None);
+        assert_eq!(ok, "alice");
+        let newline = resolve_mcp_agent_id(&json!({"agent_id": "a\nb"}), Some("claude"));
+        assert!(newline.starts_with("ai:claude@"), "{newline}");
+    }
+
+    /// #3393 — a client name the id grammar forbids never reaches the audit
+    /// actor raw (control characters were a log-injection vector, #3204).
+    #[test]
+    fn resolve_mcp_agent_id_never_stamps_raw_client_name_3393() {
+        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
+        let actor = resolve_mcp_agent_id(&json!({}), Some("bad name\nwith newline"));
+        assert!(!actor.contains('\n') && !actor.contains(' '), "{actor}");
+        crate::validate::validate_agent_id(&actor).expect("actor is a valid id");
+        let env = crate::identity::test_agent_id::AgentIdOverride::set("ai:env-owner");
+        let actor = resolve_mcp_agent_id(&json!({}), Some("claude"));
+        assert_eq!(actor, "ai:env-owner", "the configured identity wins");
+        drop(env);
+    }
+
     #[test]
     fn test_jsonrpc_handles_unknown_tool_returns_minus_32601() {
         // Ultrareview #349: unknown tool = method-not-found, not isError.
@@ -7158,6 +8754,7 @@ mod tests {
             None,
             None,
             None,
+            None,           // atomise_queue (#2986)
             None,           // nag_watcher (#1389/#1398 L1)
             "test-session", // nag_session_id (#1389/#1398 L1)
         );
@@ -7221,6 +8818,7 @@ mod tests {
             None,
             None,
             None,
+            None,           // atomise_queue (#2986)
             None,           // nag_watcher (#1389/#1398 L1)
             "test-session", // nag_session_id (#1389/#1398 L1)
         );
@@ -7272,8 +8870,53 @@ mod tests {
         let resp = invoke_handle_request(&conn, &req);
         assert!(resp.error.is_none());
         let result = resp.result.unwrap();
-        assert_eq!(result["protocolVersion"], "2024-11-05");
+        // No `protocolVersion` requested: the newest supported (#6157).
+        assert_eq!(
+            result["protocolVersion"],
+            jsonrpc::SUPPORTED_PROTOCOL_REVISIONS[0]
+        );
         assert_eq!(result["serverInfo"]["name"], "ai-memory");
+    }
+
+    /// #1868 (B7-STREAM) — the `initialize` response advertises `tools` +
+    /// `prompts` capabilities ONLY, with NO progress/streaming capability: MCP
+    /// tool responses are single-terminal today (§ the doc at
+    /// `METHOD_INITIALIZE`). This is an observable drift-guard — a future
+    /// `notifications/progress` streaming impl (#2076) would add a progress
+    /// capability here, deliberately flipping this test.
+    #[test]
+    fn initialize_advertises_no_streaming_capability_1868() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let req = RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(1)),
+            method: "initialize".into(),
+            params: json!({"clientInfo": {"name": "test-client"}}),
+        };
+        let resp = invoke_handle_request(&conn, &req);
+        let caps = resp.result.unwrap()["capabilities"].clone();
+        let keys: std::collections::BTreeSet<String> = caps
+            .as_object()
+            .expect("capabilities is an object")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            keys,
+            ["prompts", "tools"]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            "MCP advertises tools+prompts ONLY — no progress/streaming capability \
+             at v1.0.0 (streaming is deferred to #2076); got {keys:?}"
+        );
+        // Explicitly: no progress/streaming/logging capability is advertised.
+        for absent in ["progress", "streaming", "logging", "experimental"] {
+            assert!(
+                caps.get(absent).is_none(),
+                "no `{absent}` capability should be advertised at v1.0.0"
+            );
+        }
     }
 
     // ------------------------------------------------------------------
@@ -7316,6 +8959,8 @@ mod tests {
         // practice it won't, so the row's parent stays NULL.
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "m9-parent".into(),
@@ -7349,6 +8994,8 @@ mod tests {
         // Seed a child row with parent NULL.
         let child_mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "repo/team/sub".into(),
@@ -7425,6 +9072,8 @@ mod tests {
         // Seed two memories so we can register parent and child.
         let parent_mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "m9-explicit-parent".into(),
@@ -7458,6 +9107,8 @@ mod tests {
 
         let child_mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "m9-explicit-child".into(),
@@ -7528,6 +9179,8 @@ mod tests {
     ) -> String {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: namespace.into(),
@@ -7566,9 +9219,56 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let std_id = seed_namespace_standard(&conn, "m9-inject-attach", "S");
         let mut resp = make_recall_response(vec![]);
-        super::inject_namespace_standard(&conn, Some("m9-inject-attach"), &mut resp);
+        super::inject_namespace_standard(&conn, Some("m9-inject-attach"), None, &mut resp);
         assert!(resp["standard"].is_object(), "expected attached standard");
         assert_eq!(resp["standard"]["id"].as_str().unwrap(), std_id);
+    }
+
+    #[test]
+    fn inject_namespace_standard_skips_non_live_standard_2544() {
+        // #2544 (CB-15) — a bound standard must be LIVE to govern. Pre-fix
+        // `lookup_namespace_standard` resolved the bound memory via a bare
+        // `db::get` with NO lifecycle/expiry predicate, so a tombstoned /
+        // quarantined / expired standard was served as the governing
+        // namespace standard into every recall / session_start. Assert the
+        // fail-closed lifecycle allow-list + expiry guard now suppress it.
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+
+        // Control — a live (Open, unexpired) standard IS served.
+        seed_namespace_standard(&conn, "ns2544-live", "S-live");
+        let mut live = make_recall_response(vec![]);
+        super::inject_namespace_standard(&conn, Some("ns2544-live"), None, &mut live);
+        assert!(live["standard"].is_object(), "live standard must be served");
+
+        // Tombstoned standard — bound, but excluded by the lifecycle
+        // allow-list (would have matched a bare `db::get` pre-fix).
+        let tomb_id = seed_namespace_standard(&conn, "ns2544-tomb", "S-tomb");
+        conn.execute(
+            "UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = ?1",
+            [&tomb_id],
+        )
+        .unwrap();
+        let mut tomb = make_recall_response(vec![]);
+        super::inject_namespace_standard(&conn, Some("ns2544-tomb"), None, &mut tomb);
+        assert!(
+            tomb.get("standard").is_none() && tomb.get("standards").is_none(),
+            "#2544: a tombstoned standard must not be served; got {tomb}"
+        );
+
+        // Expired standard — bound, but past its `expires_at`.
+        let exp_id = seed_namespace_standard(&conn, "ns2544-exp", "S-exp");
+        let past = (chrono::Utc::now() - chrono::Duration::seconds(60)).to_rfc3339();
+        conn.execute(
+            "UPDATE memories SET expires_at = ?1 WHERE id = ?2",
+            rusqlite::params![past, exp_id],
+        )
+        .unwrap();
+        let mut exp = make_recall_response(vec![]);
+        super::inject_namespace_standard(&conn, Some("ns2544-exp"), None, &mut exp);
+        assert!(
+            exp.get("standard").is_none() && exp.get("standards").is_none(),
+            "#2544: an expired standard must not be served; got {exp}"
+        );
     }
 
     #[test]
@@ -7578,7 +9278,7 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mut resp = make_recall_response(vec![]);
         let before = resp.clone();
-        super::inject_namespace_standard(&conn, Some("m9-inject-empty"), &mut resp);
+        super::inject_namespace_standard(&conn, Some("m9-inject-empty"), None, &mut resp);
         assert_eq!(resp, before);
         assert!(resp.get("standard").is_none());
         assert!(resp.get("standards").is_none());
@@ -7586,21 +9286,33 @@ mod tests {
 
     #[test]
     fn test_inject_namespace_standard_top_of_recall_response() {
-        // The standard's own memory must be filtered OUT of the
-        // `memories` array so the client doesn't see the policy
-        // duplicated as a result + as the `standard` field.
+        // v1.0.0 #2537 (5-agent vote `4d3ea1c5`, sub-decision H2-b) — the
+        // standard's own memory is NO LONGER filtered out of `memories`.
+        // Pre-fix this function ran `memories.retain(...)` + rewrote
+        // `response["count"]`, so whoever controlled a namespace's binding
+        // controlled which row left the results array for EVERY caller
+        // recalling that namespace — silently, with the count adjusted so
+        // nothing looked missing. `count` is now the TRUE match count and
+        // the row the caller matched stays where the caller asked for it.
+        // The standard body is still surfaced under `standard`; the only
+        // cost is one duplicated row in the exact case where the caller's
+        // own query matched the policy.
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let std_id = seed_namespace_standard(&conn, "m9-inject-dedup", "S");
         // Pretend recall returned the standard as one of its hits.
         let dup = json!({"id": std_id, "title": "S", "content": "policy text"});
         let other = json!({"id": "other-id", "title": "noise", "content": "x"});
         let mut resp = make_recall_response(vec![dup.clone(), other.clone()]);
-        super::inject_namespace_standard(&conn, Some("m9-inject-dedup"), &mut resp);
+        super::inject_namespace_standard(&conn, Some("m9-inject-dedup"), None, &mut resp);
         assert_eq!(resp["standard"]["id"].as_str().unwrap(), std_id);
         let memories = resp["memories"].as_array().unwrap();
-        assert_eq!(memories.len(), 1);
-        assert_eq!(memories[0]["id"], "other-id");
-        assert_eq!(resp["count"], 1);
+        assert_eq!(memories.len(), 2, "#2537 H2-b: no row is retained out");
+        assert_eq!(memories[0]["id"], std_id);
+        assert_eq!(memories[1]["id"], "other-id");
+        assert_eq!(
+            resp["count"], 2,
+            "#2537 H2-b: count is the true match count"
+        );
     }
 
     #[test]
@@ -7614,7 +9326,7 @@ mod tests {
             "mode": "hybrid",
             "diagnostics": {"latency_ms": 42},
         });
-        super::inject_namespace_standard(&conn, Some("m9-inject-preserve"), &mut resp);
+        super::inject_namespace_standard(&conn, Some("m9-inject-preserve"), None, &mut resp);
         assert_eq!(resp["mode"], "hybrid");
         assert_eq!(resp["diagnostics"]["latency_ms"], 42);
         assert!(resp["standard"].is_object());
@@ -7627,7 +9339,7 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         seed_namespace_standard(&conn, "*", "global standard");
         let mut resp = make_recall_response(vec![]);
-        super::inject_namespace_standard(&conn, None, &mut resp);
+        super::inject_namespace_standard(&conn, None, None, &mut resp);
         assert_eq!(resp["standard"]["title"], "global standard");
     }
 
@@ -7640,7 +9352,7 @@ mod tests {
         seed_namespace_standard(&conn, "*", "GLOBAL");
         seed_namespace_standard(&conn, "m9-multi", "LOCAL");
         let mut resp = make_recall_response(vec![]);
-        super::inject_namespace_standard(&conn, Some("m9-multi"), &mut resp);
+        super::inject_namespace_standard(&conn, Some("m9-multi"), None, &mut resp);
         assert!(resp["standards"].is_array());
         let arr = resp["standards"].as_array().unwrap();
         assert_eq!(arr.len(), 2);
@@ -7715,19 +9427,18 @@ mod tests {
     }
 
     #[test]
-    fn handle_archive_purge_with_older_than_zero() {
-        // older_than_days=0 → purges all entries; on an empty DB this is
-        // a no-op that still hits the success branch.
+    fn handle_archive_purge_with_older_than_zero_refused_9945() {
+        // #9945 — older_than_days=0 is not a bound: refused over the wire
+        // with the exact reason (pre-#9945 it purged every archived row).
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call("memory_archive_purge", json!({"older_than_days": 0}));
         let resp = invoke_handle_request(&conn, &req);
-        assert!(resp.error.is_none());
-        let text = resp.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let val: Value = serde_json::from_str(&text).unwrap();
-        assert!(val["purged"].is_u64() || val["purged"].is_i64());
+        let result = resp.result.unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"].as_str(),
+            Some("older_than_days must be at least 1 day (got 0)")
+        );
     }
 
     #[test]
@@ -7823,6 +9534,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-kg".into(),
@@ -7955,6 +9668,8 @@ mod tests {
         // Seed a memory so list returns at least one row.
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-session".into(),
@@ -8053,10 +9768,17 @@ mod tests {
         );
     }
 
+    /// #3356 configured this envelope-shape test's caller by INSTALLING
+    /// `AI_MEMORY_AGENT_ID=test-bot` process-wide, which #3475 showed makes
+    /// every concurrent lib test resolve a foreign identity. The envelope is
+    /// the subject here, so it now asserts against the DEFAULT fail-closed
+    /// posture's own derived owner instead — no env install.
     #[test]
     fn handle_inbox_returns_empty_for_unregistered_caller() {
+        let _env = crate::identity::agent_id_env_unset_guard(); // #3475
+        let owner = crate::identity::resolve_agent_id(None, None).unwrap();
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let req = make_tools_call("memory_inbox", json!({"agent_id": "test-bot"}));
+        let req = make_tools_call("memory_inbox", json!({}));
         let resp = invoke_handle_request(&conn, &req);
         assert!(resp.error.is_none());
         let text = resp.result.unwrap()["content"][0]["text"]
@@ -8064,18 +9786,89 @@ mod tests {
             .unwrap()
             .to_string();
         let val: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(val["agent_id"], "test-bot");
-        assert!(val["namespace"].as_str().unwrap().starts_with("_messages/"));
+        assert_eq!(val["agent_id"], owner);
+        assert!(val["namespace"].as_str().unwrap().starts_with("_inbox/"));
         assert_eq!(val["count"], 0);
     }
 
+    /// #4400 (vote ruling item 5) — the MCP `tools/call` dispatch fence refuses
+    /// a write tool while the audit trail is latched, and a read tool stays live.
+    /// No agent-id env guard: the fence refuses before any agent id is
+    /// resolved, and the read does not depend on one (#3523 arm (e)).
+    #[test]
+    fn a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400() {
+        if crate::test_support::run_env_isolated_child_or_spawn(
+            "mcp::tests::a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400",
+        ) {
+            return;
+        }
+        let _sink = crate::audit::sink_test_lock();
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let _latch = crate::audit::fail_closed_latch_for_test();
+        let store = invoke_handle_request(
+            &conn,
+            &make_tools_call(
+                "memory_store",
+                json!({"title": "t4400", "content": "while latched"}),
+            ),
+        );
+        let list = invoke_handle_request(&conn, &make_tools_call("memory_list", json!({})));
+        let err = store
+            .error
+            .expect("the write tool is refused while latched");
+        assert!(
+            err.message.contains(crate::audit::REQUIRE_AUDIT_TRAIL_ENV),
+            "the refusal names the knob: {}",
+            err.message
+        );
+        assert!(list.error.is_none(), "reads stay live: {:?}", list.error);
+    }
+
+    /// #4400 — the MCP dispatch fence never hands the caller the database
+    /// text behind a record-stop refusal. An unreadable audit chain makes the
+    /// gate refuse fail-closed (#3877) with `RecordStopIndeterminate`, whose
+    /// `reason` is the read error's text; the RPC error must carry our own
+    /// sentence and none of that text. Red if the fence renders
+    /// `e.to_string()` again. A file-backed DB gives the gate a key no other
+    /// test has cached.
+    #[test]
+    fn the_mcp_record_stop_fence_never_renders_database_text_4400() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = db::open(&dir.path().join("fence-4400.db")).unwrap();
+        conn.execute(
+            "ALTER TABLE signed_events RENAME TO signed_events_4400_hidden",
+            [],
+        )
+        .expect("make the record-stop read fail");
+        let resp = invoke_handle_request(
+            &conn,
+            &make_tools_call(
+                "memory_store",
+                json!({"title": "t4400-fence", "content": "unreadable chain"}),
+            ),
+        );
+        let err = resp.error.expect("the write is refused fail-closed");
+        // The gate's `reason` is the read error's text; the caller gets our
+        // own sentence, exactly, and none of that reason.
+        let ours = crate::storage::record_stop::caller_message(
+            &crate::storage::StorageError::RecordStopIndeterminate {
+                reason: String::new(),
+            },
+        );
+        assert!(
+            !err.message.contains("read_state_sqlite"),
+            "no database text reaches the caller: {}",
+            err.message
+        );
+        assert_eq!(err.message, ours, "the refusal is our own sentence");
+    }
+
+    /// Same #3475 treatment as its sibling above.
     #[test]
     fn handle_inbox_with_unread_only_filter() {
+        let _env = crate::identity::agent_id_env_unset_guard(); // #3475
+        let req = make_tools_call("memory_inbox", json!({"unread_only": true, "limit": 10}));
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let req = make_tools_call(
-            "memory_inbox",
-            json!({"agent_id": "test-bot", "unread_only": true, "limit": 10}),
-        );
         let resp = invoke_handle_request(&conn, &req);
         assert!(resp.error.is_none());
         let text = resp.result.unwrap()["content"][0]["text"]
@@ -8108,7 +9901,7 @@ mod tests {
         let val: Value = serde_json::from_str(&text).unwrap();
         assert!(val["id"].is_string());
         assert_eq!(val["to"], "alice");
-        assert_eq!(val["namespace"], "_messages/alice");
+        assert_eq!(val["namespace"], "_inbox/alice");
     }
 
     #[test]
@@ -8180,6 +9973,8 @@ mod tests {
         // Seed a memory we can use as the standard
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-ns".into(),
@@ -8298,6 +10093,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-gov".into(),
@@ -8312,7 +10109,7 @@ mod tests {
             updated_at: chrono::Utc::now().to_rfc3339(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: json!({}),
+            metadata: json!({ "scope": "shared" }),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -8655,6 +10452,8 @@ mod tests {
         // First insert a memory we can target.
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-update".into(),
@@ -8700,6 +10499,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-meta".into(),
@@ -8784,6 +10585,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-parent/w12-child".into(),
@@ -8833,6 +10636,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-pm".into(),
@@ -8877,6 +10682,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem_a = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-cons".into(),
@@ -9173,6 +10980,8 @@ mod tests {
         // has something to traverse. Use db helpers when possible.
         let parent_mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-explicit-grand".into(),
@@ -9239,18 +11048,18 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // messages_namespace_for — confirm both ASCII and ai: prefixes.
+    // inbox_namespace — confirm both ASCII and ai: prefixes.
     // ------------------------------------------------------------------
 
     #[test]
-    fn test_messages_namespace_for_plain_id() {
-        assert_eq!(super::messages_namespace_for("alice"), "_messages/alice");
+    fn test_inbox_namespace_for_plain_id() {
+        assert_eq!(crate::inbox_namespace("alice"), "_inbox/alice");
     }
 
     #[test]
-    fn test_messages_namespace_for_ai_prefixed_id() {
-        let ns = super::messages_namespace_for("ai:claude@host:pid-1");
-        assert!(ns.starts_with("_messages/"));
+    fn test_inbox_namespace_for_ai_prefixed_id() {
+        let ns = crate::inbox_namespace("ai:claude@host:pid-1");
+        assert!(ns.starts_with("_inbox/"));
         assert!(ns.contains("ai:"));
     }
 
@@ -9265,7 +11074,7 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mut resp = make_recall_response(vec![]);
         let before = resp.clone();
-        super::inject_namespace_standard(&conn, None, &mut resp);
+        super::inject_namespace_standard(&conn, None, None, &mut resp);
         assert_eq!(resp, before);
     }
 
@@ -9283,6 +11092,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-tier-promote".into(),
@@ -9427,6 +11238,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-gov-ok".into(),
@@ -9441,7 +11254,7 @@ mod tests {
             updated_at: chrono::Utc::now().to_rfc3339(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: json!({}),
+            metadata: json!({ "scope": "shared" }),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -9485,6 +11298,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-parent-ns".into(),
@@ -9499,7 +11314,7 @@ mod tests {
             updated_at: chrono::Utc::now().to_rfc3339(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: json!({}),
+            metadata: json!({ "scope": "shared" }),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -9534,12 +11349,15 @@ mod tests {
 
     #[test]
     fn handle_get_resolves_by_prefix_and_includes_links() {
+        let _env = crate::identity::agent_id_env_unset_guard(); // #3475
         // db::resolve_id walks both exact and prefix lookup. Insert a
         // memory and request it by its 8-char prefix to drive the
         // prefix branch.
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-prefix".into(),
@@ -9588,6 +11406,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-link".into(),
@@ -9641,10 +11461,13 @@ mod tests {
 
     #[test]
     fn handle_get_links_returns_outbound_and_inbound() {
+        let _env = crate::identity::agent_id_env_unset_guard(); // #3475
         // Seed source+target+link, query links from source.
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-getlinks".into(),
@@ -9695,6 +11518,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-tl".into(),
@@ -9757,6 +11582,8 @@ mod tests {
         // Seed two memories sharing the same source_uri.
         let mk = |ns: &str, t: &str, uri: Option<&str>| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: ns.into(),
@@ -9843,6 +11670,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-kgq".into(),
@@ -10130,17 +11959,22 @@ mod tests {
     }
 
     #[test]
-    fn handle_list_invalid_tier_treated_as_none() {
-        // tier::from_str returns None for an invalid value, which the
-        // handler tolerates (no validation error) — drives the
-        // and_then-None branch.
+    fn handle_list_invalid_tier_is_refused_3130() {
+        // v1.0.0 #3130 — an unrecognised tier is REFUSED. Pre-fix
+        // `Tier::from_str` answered None, the handler read that as "no
+        // tier constraint", and `memory_list` returned EVERY tier as if
+        // the caller had asked for no filter at all.
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call(
             "memory_list",
             json!({"namespace": "w12-list-bad-tier", "tier": "ULTRAMID", "format": "json"}),
         );
         let resp = invoke_handle_request(&conn, &req);
-        assert!(resp.error.is_none());
+        let rendered = format!("{:?}{:?}", resp.error, resp.result);
+        assert!(
+            rendered.contains("invalid tier"),
+            "an unrecognised tier must be refused: {rendered}"
+        );
     }
 
     #[test]
@@ -10234,32 +12068,29 @@ mod tests {
     }
 
     #[test]
-    fn handle_inbox_with_message_seeded() {
-        // Notify alice, then read alice's inbox.
+    fn handle_inbox_without_configured_identity_binds_process_owner_3356() {
+        let _env = crate::identity::agent_id_env_unset_guard();
+        let owner = crate::identity::resolve_agent_id(None, None).unwrap();
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let notify = make_tools_call(
             "memory_notify",
             json!({
-                "target_agent_id": "alice-w12",
+                "target_agent_id": &owner,
                 "title": "ping",
                 "payload": "are you there?",
                 "tier": Tier::Short.as_str(),
             }),
         );
         let _ = invoke_handle_request(&conn, &notify);
-        let inbox = make_tools_call(
-            "memory_inbox",
-            json!({"agent_id": "alice-w12", "limit": 10}),
-        );
-        let resp = invoke_handle_request(&conn, &inbox);
-        assert!(resp.error.is_none());
-        let text = resp.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let val: Value = serde_json::from_str(&text).unwrap();
-        assert!(val["count"].as_u64().unwrap() >= 1);
-        assert_eq!(val["agent_id"], "alice-w12");
+        for params in [json!({}), json!({"agent_id": &owner})] {
+            let resp = invoke_handle_request(&conn, &make_tools_call("memory_inbox", params));
+            assert!(resp.error.is_none());
+            let value: Value =
+                serde_json::from_str(resp.result.unwrap()["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(value["agent_id"].as_str(), Some(owner.as_str()));
+            assert_eq!(value["count"].as_u64(), Some(1));
+        }
     }
 
     #[test]
@@ -10272,6 +12103,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem_a = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-cons-warn".into(),
@@ -10336,6 +12169,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Short,
             namespace: "w12-clear-exp".into(),
@@ -10380,6 +12215,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-update-ns".into(),
@@ -10432,6 +12269,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "w12-delete-prefix".into(),
@@ -10532,8 +12371,11 @@ mod tests {
 
     #[test]
     fn test_inject_namespace_standard_dedup_keeps_originals_order() {
-        // When the standard is one of the recall hits, dedup removes it
-        // but preserves the relative order of remaining results.
+        // v1.0.0 #2537 (H2-b) — injection is now ORDER- AND
+        // MEMBERSHIP-PRESERVING on the `memories` array: it neither drops
+        // the bound row nor reorders its siblings. Pre-fix the middle
+        // element was silently removed (see
+        // `test_inject_namespace_standard_top_of_recall_response`).
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let std_id = seed_namespace_standard(&conn, "w12-order", "S");
         let mems = vec![
@@ -10542,11 +12384,12 @@ mod tests {
             json!({"id": "third", "title": "t"}),
         ];
         let mut resp = make_recall_response(mems);
-        super::inject_namespace_standard(&conn, Some("w12-order"), &mut resp);
+        super::inject_namespace_standard(&conn, Some("w12-order"), None, &mut resp);
         let memories = resp["memories"].as_array().unwrap();
-        assert_eq!(memories.len(), 2);
+        assert_eq!(memories.len(), 3);
         assert_eq!(memories[0]["id"], "first");
-        assert_eq!(memories[1]["id"], "third");
+        assert_eq!(memories[1]["id"], std_id);
+        assert_eq!(memories[2]["id"], "third");
     }
 
     // =====================================================================
@@ -10568,18 +12411,24 @@ mod tests {
         // tier ∈ {short, mid, long}. The pre-fix label "short_term"
         // pre-dated the closed-set enum and was silently accepted.
         //
-        // v0.7.0 #1075 (SR-1 #1, HIGH) — seed `scope: "public"` so
+        // v0.7.0 #1075 (SR-1 #1, HIGH) — seed a world-readable scope so
         // these fixtures pass the visibility gate added to
         // `memory_replay` regardless of which agent_id the caller
         // resolves to (test caller resolution depends on env / PID).
         // Real-world rows owned by a specific agent rely on the
-        // owner check; the test fixtures use the public-scope branch
+        // owner check; the test fixtures use the world-readable branch
         // so they survive the gate without taking a dependency on a
         // stable caller identity.
+        //
+        // #2633 — this said `scope: "public"` and seeded that literal.
+        // `public` is NOT a `MemoryScope`; `validate_scope` refuses it on
+        // every write surface, and it only survived the gate because the
+        // pre-#2633 read path treated any unrecognised token as
+        // world-readable. `collective` is the real world-readable scope.
         conn.execute(
             "INSERT INTO memories (
                 id, tier, namespace, title, content, created_at, updated_at, metadata
-             ) VALUES (?1, 'short', 'team/eng', ?2, 'body', ?3, ?3, '{\"scope\":\"public\"}')",
+             ) VALUES (?1, 'short', 'team/eng', ?2, 'body', ?3, ?3, '{\"scope\":\"collective\"}')",
             rusqlite::params![id, format!("title-{id}"), now],
         )
         .unwrap();
@@ -10847,6 +12696,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: namespace.to_string(),
@@ -10861,7 +12712,9 @@ mod tests {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: json!({"agent_id": "test-agent-reflect"}),
+            // #3176 / Fable #3237 item 4 — MCP reflect scopes source reads;
+            // `collective` is world-readable (same fixture pattern as I4).
+            metadata: json!({"agent_id": "test-agent-reflect", "scope": "collective"}),
             reflection_depth: depth,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -10894,6 +12747,8 @@ mod tests {
         });
         let standard = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: format!("_standards-{namespace}"),
@@ -11205,9 +13060,24 @@ mod tests {
             text.contains("REFLECTION_DEPTH_EXCEEDED"),
             "expected typed error prefix; got {text}",
         );
-        assert!(text.contains("depth 2"), "got {text}");
-        assert!(text.contains("max_reflection_depth 1"), "got {text}",);
-        assert!(text.contains("namespace='team/r-depth'"), "got {text}",);
+        // #3638 — the tenant gets the typed code and nothing else. The
+        // attempted depth, the namespace's configured cap and the namespace
+        // name are PRIVATE POLICY: they go to the operator's log, never to
+        // the caller who tripped the limit. Asserting their ABSENCE is the
+        // point of this test now — it is the redaction guard, not a
+        // formatting check.
+        assert!(
+            !text.contains("depth 2"),
+            "attempted depth leaked to the tenant: {text}",
+        );
+        assert!(
+            !text.contains("max_reflection_depth"),
+            "configured cap leaked to the tenant: {text}",
+        );
+        assert!(
+            !text.contains("team/r-depth"),
+            "namespace leaked to the tenant: {text}",
+        );
     }
 
     // ─── C. Authorization / approval-gate path (L1-8) ────────────────
@@ -11215,6 +13085,10 @@ mod tests {
     #[test]
     fn handle_reflect_approval_gate_queues_pending_above_threshold() {
         // Configure namespace with `require_approval_above_depth = 1`.
+        // #4285 — the fixture is a VALID policy on purpose (`write: any`): a
+        // knob-only blob is a corrupt level whose Owner floor refuses this
+        // non-owner caller before the gate; that shape is pinned by
+        // `tests/corrupt_governance_escape_4285.rs`.
         // A reflection that would land at depth 2 must be intercepted
         // BEFORE the substrate write, returning a `status: "pending"`
         // envelope with a fresh pending_id.
@@ -11222,7 +13096,7 @@ mod tests {
         reflect_test_seed_governance(
             &conn,
             "team/r-approve",
-            json!({"require_approval_above_depth": 1}),
+            json!({"write": "any", "require_approval_above_depth": 1}),
         );
         let s1 = reflect_test_seed_source(&conn, "team/r-approve", "src-1", 1);
         let req = make_tools_call(
@@ -11241,8 +13115,15 @@ mod tests {
         assert!(payload["pending_id"].is_string());
         assert_eq!(payload["action"], "reflect");
         assert_eq!(payload["namespace"], "team/r-approve");
+        // The caller's OWN proposed depth is their input coming back and
+        // stays. The namespace's configured approval threshold does not:
+        // #3638 moved it to the operator log, because it tells a tenant
+        // where another namespace's policy boundary sits.
         assert_eq!(payload["proposed_depth"], 2);
-        assert_eq!(payload["require_approval_above_depth"], 1);
+        assert!(
+            payload.get("require_approval_above_depth").is_none(),
+            "private approval threshold leaked to the tenant: {payload}",
+        );
     }
 
     #[test]
@@ -11253,7 +13134,10 @@ mod tests {
         reflect_test_seed_governance(
             &conn,
             "team/r-under",
-            json!({"require_approval_above_depth": 5}),
+            // #4357 — this cell needs a VALID policy (`write` is required by the
+            // typed shape): a threshold-only blob is a corrupt level that fails
+            // closed to approval-required, so it could not "proceed".
+            json!({"write": "any", "require_approval_above_depth": 5}),
         );
         let s1 = reflect_test_seed_source(&conn, "team/r-under", "src-1", 0);
         let req = make_tools_call(
@@ -11423,16 +13307,22 @@ mod tests {
     fn handle_quota_status_without_agent_id_returns_list_envelope() {
         // Exercises the `else` arm — bulk-list over all quota rows.
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        // Seed two distinct agent rows by asking for them first; the
-        // substrate auto-inserts zero-usage on lookup, populating the list.
-        let _ = invoke_handle_request(
+        // #3171 — peek is read-only; seed via a real write so the list
+        // envelope is non-empty.
+        crate::quotas::record_op(
             &conn,
-            &make_tools_call("memory_quota_status", json!({"agent_id": "agent-a"})),
-        );
-        let _ = invoke_handle_request(
+            "agent-a",
+            crate::quotas::GLOBAL_NAMESPACE,
+            crate::quotas::QuotaOp::Memory { bytes: 1 },
+        )
+        .unwrap();
+        crate::quotas::record_op(
             &conn,
-            &make_tools_call("memory_quota_status", json!({"agent_id": "agent-b"})),
-        );
+            "agent-b",
+            crate::quotas::GLOBAL_NAMESPACE,
+            crate::quotas::QuotaOp::Memory { bytes: 1 },
+        )
+        .unwrap();
         let req = make_tools_call("memory_quota_status", json!({}));
         let resp = invoke_handle_request(&conn, &req);
         assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
@@ -11527,7 +13417,7 @@ mod tests {
         reflect_test_seed_governance(
             &conn,
             "team/r-defgate",
-            json!({"require_approval_above_depth": 0}),
+            json!({"write": "any", "require_approval_above_depth": 0}),
         );
         let s1 = reflect_test_seed_source(&conn, "team/r-defgate", "src", 0);
         let req = make_tools_call(
@@ -11612,6 +13502,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-orphan".into(),
@@ -11772,6 +13664,8 @@ mod tests {
         // Two-hop linear chain: a -> b -> c.
         let mk = |title: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-fp".into(),
@@ -11882,6 +13776,8 @@ mod tests {
         // 1-element path regardless of the invalidated edge filter.
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-fp-inv".into(),
@@ -12085,6 +13981,8 @@ mod tests {
         // no link row exists.
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-vfn".into(),
@@ -12143,6 +14041,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-vu".into(),
@@ -12213,6 +14113,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-vc".into(),
@@ -12287,7 +14189,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("AI_MEMORY_KEY_DIR").ok();
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         // SAFETY: lock acquired above; env writes are serialised.
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", tmp.path());
@@ -12296,6 +14198,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-vnk".into(),
@@ -12381,7 +14285,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("AI_MEMORY_KEY_DIR").ok();
-        let key_tmp = tempfile::TempDir::new().expect("key tempdir");
+        let key_tmp = crate::identity::test_key_dir::private_tempdir();
         // SAFETY: lock acquired above; env writes serialised.
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", key_tmp.path());
@@ -12390,6 +14294,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-vss".into(),
@@ -12467,16 +14373,18 @@ mod tests {
 
     /// verify.rs:118-119 + 136-137 — sig present, observed_by present,
     /// pubkey enrolled → verify FAILS (e.g. tampered signature byte).
-    /// Drives the `ok=false` arm: `signature_verified=false`,
-    /// `attest_level="unsigned"` (the explicit downgrade on a failed
-    /// re-verify regardless of stored column).
+    /// Drives the `ok=false` arm: `signature_verified=false` with the
+    /// STORED `attest_level` PRESERVED (#3021 — the pre-fix explicit
+    /// downgrade to `"unsigned"` erased the tamper evidence, so an
+    /// auditor sweeping `attest_level != 'unsigned'` skipped exactly the
+    /// forged edges).
     #[test]
-    fn handle_verify_tampered_signature_returns_false_and_unsigned() {
+    fn handle_verify_tampered_signature_returns_false_and_keeps_stored_level_3021() {
         let _g = verify_key_env_guard()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("AI_MEMORY_KEY_DIR").ok();
-        let key_tmp = tempfile::TempDir::new().expect("key tempdir");
+        let key_tmp = crate::identity::test_key_dir::private_tempdir();
         // SAFETY: lock acquired above; env writes serialised.
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", key_tmp.path());
@@ -12485,6 +14393,8 @@ mod tests {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let src = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "w12-vts".into(),
@@ -12559,7 +14469,9 @@ mod tests {
             .to_string();
         let val: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(val["signature_verified"], false, "got {val}");
-        assert_eq!(val["attest_level"], "unsigned");
+        // #3021 — a FORGED signature keeps the level the substrate recorded
+        // (`self_signed` here); the verdict rides on `signature_verified`.
+        assert_eq!(val["attest_level"], "self_signed", "got {val}");
         assert!(val["signed_by"].is_null());
         assert!(val["signed_at"].is_null());
 
@@ -12595,6 +14507,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier,
             namespace: namespace.to_string(),
@@ -12609,10 +14523,14 @@ mod tests {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            // v0.7.0 #1075 — public scope so chunkc fixtures survive
+            // v0.7.0 #1075 — world-readable scope so chunkc fixtures survive
             // the visibility gate added on memory_replay regardless of
             // which agent_id the caller resolves to in tests.
-            metadata: json!({"agent_id": "test-agent-chunkc", "scope": "public"}),
+            // #2633 — was the literal `"public"`, which is NOT a `MemoryScope`
+            // and only passed because the pre-#2633 read path treated every
+            // unrecognised token as world-readable. `collective` is the real
+            // world-readable scope this fixture always meant.
+            metadata: json!({"agent_id": "test-agent-chunkc", "scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -12644,6 +14562,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: namespace.to_string(),
@@ -12749,6 +14669,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn load_family_reports_measured_confidence_source_not_default_3373() {
+        // #3373 — a MEASURED confidence_source (!= caller_provided) must read back the
+        // SAME through load_family as through get. A projection that omits the column
+        // defaults it to caller_provided — a DEFAULT that reads like a MEASUREMENT.
+        let (ns, fam) = ("cs-fam-3373", "core");
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let id = chunkc_seed_family_memory(&conn, ns, fam);
+        conn.execute(
+            "UPDATE memories SET confidence_source = 'auto_derived' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+        let via_get = db::get(&conn, &id).unwrap().unwrap().confidence_source;
+        let resp = crate::mcp::handle_load_family(
+            &conn,
+            &json!({"family": fam, "namespace": ns, "k": 10}),
+            None,
+        )
+        .unwrap();
+        let via_lf = resp["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == json!(id))
+            .expect("#3373: seeded row present in load_family result")["confidence_source"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            via_lf,
+            via_get.as_str(),
+            "#3373: load_family must report the MEASURED confidence_source, not the default"
+        );
+        assert_ne!(
+            via_lf, "caller_provided",
+            "#3373: seeded source was auto_derived; caller_provided means the projection defaulted it"
+        );
+    }
+
     fn chunkc_seed_family_memory(
         conn: &rusqlite::Connection,
         namespace: &str,
@@ -12757,6 +14717,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: namespace.to_string(),
@@ -12879,7 +14841,7 @@ mod tests {
         let req = make_tools_call(
             "memory_archive_purge",
             json!({
-                "older_than_days": 0,
+                "older_than_days": 30,
                 "agent_id": "chunkc-archdeny-bot",
             }),
         );
@@ -12910,7 +14872,7 @@ mod tests {
         let req = make_tools_call(
             "memory_archive_purge",
             json!({
-                "older_than_days": 0,
+                "older_than_days": 30,
                 "agent_id": "chunkc-archask-bot",
             }),
         );
@@ -13172,7 +15134,7 @@ mod tests {
         // Insert a memory then mutate its metadata to null via raw SQL.
         let id = chunkc_seed_memory(&conn, "chunkc-ns-nullmeta", "p", Tier::Long);
         conn.execute(
-            "UPDATE memories SET metadata = 'null' WHERE id = ?1",
+            "UPDATE memories SET metadata = '{\"scope\":\"shared\"}' WHERE id = ?1",
             rusqlite::params![id],
         )
         .unwrap();
@@ -13434,6 +15396,7 @@ mod tests {
             Some(&embedder as &dyn Embed), // embedder DI
             None,                          // vector_index
             Some("test-mcp-client"),       // mcp_client
+            None,                          // caller (single-operator posture)
         )
         .expect("consolidate handler must succeed");
         let new_id = res["id"].as_str().unwrap();
@@ -13466,15 +15429,19 @@ mod tests {
             let llm = crate::llm::OllamaClient::new_with_url(&uri, "test-model").unwrap();
             let conn = db::open(std::path::Path::new(":memory:")).unwrap();
             // Missing source id — handler errors before the LLM call.
+            // #3380 — two ids (the shape validator now runs first), one real
+            // and one absent, so the miss is still what refuses.
+            let id_a = chunkc_seed_memory(&conn, "chunkc-cons-miss", "a", Tier::Mid);
             let res = super::consolidate::handle_consolidate(
                 &conn,
                 std::path::Path::new(":memory:"),
                 &json!({
-                    "ids": ["00000000-0000-0000-0000-000000000000"],
+                    "ids": [id_a, "00000000-0000-0000-0000-000000000000"],
                     "title": "t",
                     "namespace": "chunkc-cons-miss",
                 }),
                 Some(&llm),
+                None,
                 None,
                 None,
                 None,
@@ -13507,7 +15474,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(wpath("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "synthesised consolidated summary"}
+                "message": {"role": "assistant", "content": "synthesised consolidated summary"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -13527,6 +15494,7 @@ mod tests {
                     "namespace": "chunkc-cons-llm",
                 }),
                 Some(&llm),
+                None,
                 None,
                 None,
                 None,
@@ -13609,11 +15577,14 @@ mod tests {
         // Insert a memory whose namespace doesn't matter — what
         // matters is the transcript's namespace which we control here.
         let now = chrono::Utc::now().to_rfc3339();
-        // v0.7.0 #1075 — public scope so the visibility gate passes,
+        // v0.7.0 #1075 — world-readable scope so the visibility gate passes.
+        // #2633 — was the literal `"public"`, which is NOT a `MemoryScope`; it
+        // only passed because the pre-#2633 read path treated any unrecognised
+        // token as world-readable. `collective` is the real world-readable scope.
         // exercising the permission-rule branch that this test pins.
         conn.execute(
             "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at, metadata)
-             VALUES (?1, 'short', 'team/eng-denyrule', ?2, 'body', ?3, ?3, '{\"scope\":\"public\"}')",
+             VALUES (?1, 'short', 'team/eng-denyrule', ?2, 'body', ?3, ?3, '{\"scope\":\"collective\"}')",
             rusqlite::params!["mem-deny-uniq", "title-mem-deny-uniq", now],
         )
         .unwrap();
@@ -13645,11 +15616,14 @@ mod tests {
         }]);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let now = chrono::Utc::now().to_rfc3339();
-        // v0.7.0 #1075 — public scope so the visibility gate passes,
+        // v0.7.0 #1075 — world-readable scope so the visibility gate passes.
+        // #2633 — was the literal `"public"`, which is NOT a `MemoryScope`; it
+        // only passed because the pre-#2633 read path treated any unrecognised
+        // token as world-readable. `collective` is the real world-readable scope.
         // exercising the permission-rule Ask branch this test pins.
         conn.execute(
             "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at, metadata)
-             VALUES (?1, 'short', 'team/eng-askrule', ?2, 'body', ?3, ?3, '{\"scope\":\"public\"}')",
+             VALUES (?1, 'short', 'team/eng-askrule', ?2, 'body', ?3, ?3, '{\"scope\":\"collective\"}')",
             rusqlite::params!["mem-ask-uniq", "title-mem-ask-uniq", now],
         )
         .unwrap();
@@ -13938,6 +15912,8 @@ mod tests {
         let past = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
         let stale = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Short,
             namespace: "ns-exp".to_string(),
@@ -14251,6 +16227,8 @@ mod tests {
         let std_id = {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Long,
                 namespace: "chunkc-prom-pend".into(),
@@ -14323,6 +16301,8 @@ mod tests {
         let std_id = {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Long,
                 namespace: "chunkc-prom-deny".into(),
@@ -14411,6 +16391,7 @@ mod tests {
             None,
             Some(&embedder as &dyn Embed),
             Some(&index),
+            None,
             None,
         )
         .expect("must succeed");
@@ -14890,13 +16871,15 @@ mod tests {
         assert!(transcripts[0].get("content").is_none());
     }
 
-    /// forget — invalid tier string is silently dropped (parse failure
-    /// falls through `Tier::from_str` to None). Exercises the `tier`
-    /// extraction branch.
+    /// v1.0.0 #3130 — forget REFUSES an invalid tier string instead of
+    /// silently dropping the filter. Pre-fix this test asserted the
+    /// opposite (`would_delete >= 1` with the tier filter dropped),
+    /// which is exactly the data-loss defect: on a live run the same
+    /// `None` erased every tier and answered success.
     #[test]
-    fn chunkc_forget_invalid_tier_string_silently_dropped() {
+    fn chunkc_forget_invalid_tier_string_is_refused_3130() {
         // #1772 — env lock: serialize against the AI_MEMORY_AGENT_ID-mutating
-        // forget tests so this env-unset would_delete assertion is stable.
+        // forget tests so this env-unset assertion is stable.
         let _envg = crate::identity::agent_id_env_test_lock();
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let _ = chunkc_seed_memory(&conn, "chunkc-forget-tier", "v1", Tier::Mid);
@@ -14909,11 +16892,15 @@ mod tests {
             }),
         );
         let resp = invoke_handle_request(&conn, &req);
-        assert!(resp.error.is_none());
-        let payload = i4_decode_response_payload(&resp);
-        assert_eq!(payload["dry_run"], true);
-        // Tier filter is dropped → would-delete count includes the row.
-        assert!(payload["would_delete"].as_u64().unwrap() >= 1);
+        let rendered = format!("{:?}{:?}", resp.error, resp.result);
+        assert!(
+            rendered.contains("invalid tier"),
+            "an unrecognised tier must be refused, not dropped: {rendered}"
+        );
+        assert!(
+            !rendered.contains("would_delete"),
+            "a refused forget must not report a delete preview: {rendered}"
+        );
     }
 
     /// archive — restore returns `restored=true` for an id that was
@@ -14968,6 +16955,8 @@ mod tests {
         let past = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Short,
             namespace: "chunkc-gc-real".to_string(),
@@ -15013,6 +17002,8 @@ mod tests {
         let past = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Short,
             namespace: "chunkc-gc-dry".to_string(),
@@ -15086,6 +17077,21 @@ mod tests {
                  registered in registered_tools() — orphan dispatch wrapper (#1050)"
             );
         }
+    }
+
+    #[test]
+    fn dispatch_survives_a_simulated_tool_panic_3384() {
+        let isolated = super::dispatch_with_panic_isolation("memory_test_panic", || {
+            panic!("simulated tool panic")
+        })
+        .expect_err("panic must become a request error");
+        assert!(isolated.contains("request was isolated"));
+
+        let subsequent = super::dispatch_with_panic_isolation("memory_test_ok", || {
+            Ok(json!({"server_alive": true}))
+        })
+        .expect("a later dispatch must still run");
+        assert_eq!(subsequent["server_alive"], true);
     }
 
     // -----------------------------------------------------------------
@@ -15196,6 +17202,8 @@ mod backfill_resilience_1595_tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "bf-1595".to_string(),
@@ -15278,6 +17286,138 @@ mod backfill_resilience_1595_tests {
         assert!(
             remaining[0].2.contains(POISON_MARKER),
             "the surviving unembedded row is the poison row"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // #3329 — non-blocking boot embedding backfill.
+    // -----------------------------------------------------------------
+
+    /// Healthy embedder: every row → a fixed 4-dim vector. Unit struct so it
+    /// is `Send + 'static` and can move into `spawn_boot_backfill`.
+    struct FixedFourDimEmbedder;
+    impl Embed for FixedFourDimEmbedder {
+        fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+            Ok(vec![0.25_f32; 4])
+        }
+    }
+
+    /// A deadline already in the past short-circuits at the FIRST batch
+    /// boundary: nothing is embedded and `deadline_hit` is set, so the boot
+    /// path can hand the whole backlog to the background drain and the MCP
+    /// `initialize` handshake is never blocked (#3329).
+    #[test]
+    fn bounded_backfill_past_deadline_short_circuits_3329() {
+        let mut conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        for i in 0..5 {
+            seed(&conn, &format!("row-{i}"), "healthy content");
+        }
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let progress =
+            run_embedding_backfill_bounded(&mut conn, &FixedFourDimEmbedder, 2, Some(past))
+                .expect("bounded sweep must not error");
+        assert!(
+            progress.deadline_hit,
+            "a past deadline must report deadline_hit"
+        );
+        assert_eq!(
+            progress.ok, 0,
+            "nothing embedded when the budget is already spent"
+        );
+        assert_eq!(
+            db::get_unembedded_ids(&conn).unwrap().len(),
+            5,
+            "the whole backlog remains for the background drain"
+        );
+    }
+
+    /// `deadline = None` reproduces the historical UNBOUNDED drain: the whole
+    /// backlog is embedded and `deadline_hit` is false.
+    #[test]
+    fn bounded_backfill_none_deadline_drains_all_3329() {
+        let mut conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        for i in 0..5 {
+            seed(&conn, &format!("row-{i}"), "healthy content");
+        }
+        let progress = run_embedding_backfill_bounded(&mut conn, &FixedFourDimEmbedder, 2, None)
+            .expect("unbounded sweep must not error");
+        assert!(!progress.deadline_hit, "no deadline → never deadline_hit");
+        assert_eq!(progress.ok, 5, "every row embedded");
+        assert!(
+            db::get_unembedded_ids(&conn).unwrap().is_empty(),
+            "backlog fully drained"
+        );
+    }
+
+    /// #3344 — two consecutive MCP backfill ticks share one amortisation:
+    /// the second tick must not re-walk `embed_skip` (O(1) after the first).
+    #[test]
+    fn consecutive_mcp_backfill_ticks_do_not_rewalk_embed_skip_3344() {
+        let mut conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        seed(&conn, "row-a", "healthy content long enough to embed");
+        let amort = crate::storage::embed_skip::EmbedSkipAmortisation::new();
+        super::run_embedding_backfill_bounded_amortised(
+            &mut conn,
+            &FixedFourDimEmbedder,
+            8,
+            None,
+            &amort,
+        )
+        .expect("first tick");
+        let walks = amort.table_walk_count();
+        assert!(
+            walks >= 1,
+            "first MCP tick must walk embed_skip, got {walks}"
+        );
+        super::run_embedding_backfill_bounded_amortised(
+            &mut conn,
+            &FixedFourDimEmbedder,
+            8,
+            None,
+            &amort,
+        )
+        .expect("second tick");
+        assert_eq!(
+            amort.table_walk_count(),
+            walks,
+            "second MCP tick within 60s must not re-walk embed_skip"
+        );
+    }
+
+    /// The `background` boot posture: `spawn_boot_backfill` opens its OWN
+    /// connection and EVENTUALLY fills every vector while the caller (the
+    /// stdio loop, here the test thread) is never blocked. Uses a file-backed
+    /// DB because the background thread opens a fresh connection to `db_path`.
+    #[test]
+    fn background_backfill_eventually_fills_vectors_3329() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("bf-3329.db");
+        {
+            let conn = db::open(&db_path).expect("open file db");
+            for i in 0..4 {
+                seed(&conn, &format!("bg-row-{i}"), "healthy content");
+            }
+            assert_eq!(
+                db::get_unembedded_ids(&conn).unwrap().len(),
+                4,
+                "precondition: a backlog exists"
+            );
+        }
+        // Spawn the detached drain; the call itself returns immediately.
+        super::spawn_boot_backfill(&db_path, FixedFourDimEmbedder, 2);
+        // Poll (bounded ~5s) until the background drain fills every vector.
+        let probe = db::open(&db_path).expect("reopen file db");
+        let mut drained = false;
+        for _ in 0..50 {
+            if db::get_unembedded_ids(&probe).unwrap().is_empty() {
+                drained = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(
+            drained,
+            "the background backfill must eventually fill every vector (#3329)"
         );
     }
 
@@ -15413,7 +17553,13 @@ mod backfill_resilience_1595_tests {
         let mut conn = db::open(std::path::Path::new(":memory:")).unwrap();
         // Establish a 4-dim namespace so the 8-dim writes are refused.
         let est = seed(&conn, "established", "already embedded");
-        db::set_embedding(&conn, &est, &[0.1, 0.2, 0.3, 0.4]).unwrap();
+        db::set_embedding(
+            &conn,
+            &est,
+            &[0.1, 0.2, 0.3, 0.4],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
         seed(&conn, "new-a", "needs embedding");
         seed(&conn, "new-b", "needs embedding");
 
@@ -15429,113 +17575,5 @@ mod backfill_resilience_1595_tests {
 }
 
 #[cfg(test)]
-mod read_gate_parity_1730 {
-    //! v0.8.0 PE-2 (§5.5 / #1730) — parity guard: EVERY MCP read surface
-    //! must route through the read-action governance gate
-    //! ([`crate::governance::agent_action::gate_read`]). A single blanket
-    //! `read_action` refuse rule must deny recall / search / list / get /
-    //! session_start; with NO read rules the fast-path lets them through.
-    //! If a 6th read surface is added, gate it + extend this test (mirrors
-    //! the no-silent-coverage discipline of
-    //! `mcp_input_schema_no_false_strict_1052`).
-    use crate::config::{ResolvedScoring, ResolvedTtl};
-    use crate::governance::rules_store::{self, Rule};
-    use serde_json::json;
-
-    fn full_conn() -> rusqlite::Connection {
-        crate::storage::open(std::path::Path::new(":memory:")).expect("open full schema")
-    }
-
-    fn add_blanket_read_deny(conn: &rusqlite::Connection) {
-        rules_store::insert(
-            conn,
-            &Rule {
-                id: "read-deny-all".to_string(),
-                kind: crate::governance::agent_action::action_kinds::READ_ACTION.to_string(),
-                matcher: r#"{"all":true}"#.to_string(),
-                severity: "refuse".to_string(),
-                reason: "parity: deny all reads".to_string(),
-                namespace: "_global".to_string(),
-                created_by: "test".to_string(),
-                created_at: 0,
-                enabled: true,
-                signature: None,
-                attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
-            },
-        )
-        .expect("insert read-deny rule");
-    }
-
-    #[test]
-    fn every_read_surface_is_gated_1730() {
-        // forensic-sink lock + no-operator-pubkey so the unsigned test rule
-        // passes the L1-6 signature gate in `list_enabled_by_kind`.
-        let _forensic = crate::governance::audit::forensic_sink_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _np = rules_store::force_no_operator_pubkey_for_test();
-        let conn = full_conn();
-        add_blanket_read_deny(&conn);
-        let ttl = ResolvedTtl::default();
-        let scoring = ResolvedScoring::default();
-
-        let recall = super::recall::handle_recall(
-            &conn,
-            &json!({"context": "x", "namespace": "ns"}),
-            None,
-            None,
-            None,
-            false,
-            &ttl,
-            &scoring,
-            None,
-        );
-        assert!(
-            recall.is_err_and(|e| e.contains("denied by")),
-            "recall must be read-gated"
-        );
-
-        let search = super::search::handle_search(&conn, &json!({"query": "x"}), None);
-        assert!(
-            search.is_err_and(|e| e.contains("denied by")),
-            "search must be read-gated"
-        );
-
-        let list = super::list::handle_list(&conn, &json!({}), None);
-        assert!(
-            list.is_err_and(|e| e.contains("denied by")),
-            "list must be read-gated"
-        );
-
-        let get = super::get::handle_get(
-            &conn,
-            &json!({"id": "11111111-2222-3333-4444-555555555555"}),
-            None,
-        );
-        assert!(
-            get.is_err_and(|e| e.contains("denied by")),
-            "get must be read-gated"
-        );
-
-        let ss = super::session_start::handle_session_start(&conn, &json!({}), None, None);
-        assert!(
-            ss.is_err_and(|e| e.contains("denied by")),
-            "session_start must be read-gated"
-        );
-    }
-
-    #[test]
-    fn reads_pass_when_no_read_rules_1730() {
-        // Zero-config fast-path: with NO read_action rules every surface
-        // proceeds (list/search over an empty corpus succeed, not refuse).
-        let conn = full_conn();
-        assert!(
-            super::list::handle_list(&conn, &json!({}), None).is_ok(),
-            "list must pass the fast-path"
-        );
-        assert!(
-            super::search::handle_search(&conn, &json!({"query": "x"}), None).is_ok(),
-            "search must pass the fast-path"
-        );
-    }
-}
+#[path = "read_gate_parity_1730_tests.rs"]
+mod read_gate_parity_1730;

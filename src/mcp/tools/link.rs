@@ -27,6 +27,13 @@ pub struct LinkRequest {
 
     #[serde(default)]
     pub relation: Option<String>,
+
+    /// #3171 — operator-as-actor: the id recorded as the ACTOR of this
+    /// operation (audit / provenance). Honoured since before v1.0.0 but
+    /// undeclared until the tool-contract audit. Under the multi-tenant
+    /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_link`.
@@ -41,7 +48,7 @@ impl McpTool for LinkTool {
         "Create a typed link between two memories."
     }
     fn docs() -> &'static str {
-        "Directional link. Relations: related_to | supersedes | contradicts | derived_from | reflects_on (Task 3/8). H-track signs with active Ed25519 (verify via memory_verify)."
+        "Directional link. 9 relations: related_to | supersedes | contradicts | derived_from | reflects_on | derives_from | decomposes_into | depends_on | advances. Note derived_from (N->1 consolidation-merge) and derives_from (1->N atomisation-split) point in OPPOSITE directions. Unknown values are rejected. H-track signs with active Ed25519 (verify via memory_verify)."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<LinkRequest>()
@@ -99,6 +106,18 @@ const TARGET_NOT_OWNED_FOR_MUTATION: &str =
 /// #1929 — refusal when the caller cannot even SEE the link target.
 const TARGET_NOT_VISIBLE: &str = "caller cannot see the link target";
 
+/// #9466 sibling — operator-log context when the SOURCE row exists but
+/// cannot be read. The caller is refused with the public class text
+/// ([`crate::mcp::error_text::mcp_foreign_err`]); the read error stays on the operator log. A failed
+/// read is never folded into "no source row" (which skipped the #1786
+/// source-owner gate and the quota charge).
+const SOURCE_LOOKUP_FAILED: &str = "memory_link source lookup failed";
+
+/// #9466 sibling — operator-log context when the TARGET row exists but
+/// cannot be read; the caller gets the public class text (pre-fix the #1929
+/// target gate was skipped on a read error).
+const TARGET_LOOKUP_FAILED: &str = "memory_link target lookup failed";
+
 pub(super) fn handle_link(
     conn: &rusqlite::Connection,
     db_path: &Path,
@@ -139,8 +158,14 @@ pub(super) fn handle_link(
             Ok(Some(m)) => m.namespace,
             _ => crate::DEFAULT_NAMESPACE.to_string(),
         };
-        let agent_id = crate::identity::resolve_agent_id(params["agent_id"].as_str(), None)
-            .map_err(|e| e.to_string())?;
+        // #3171 — bind the K9 permission SUBJECT to the enforced-read caller;
+        // single-operator default unchanged.
+        let agent_id = crate::identity::resolve_governance_subject(
+            params[param_names::AGENT_ID].as_str(),
+            None,
+            "link",
+        )
+        .map_err(|e| e.to_string())?;
         let ctx = PermissionContext {
             op: Op::MemoryLink,
             namespace: link_ns,
@@ -182,7 +207,15 @@ pub(super) fn handle_link(
             Ok(Some(m)) => m.namespace,
             _ => crate::DEFAULT_NAMESPACE.to_string(),
         };
+        // #4043 — an unreadable policy refuses the link; it never falls back to
+        // the default depth cap (which would lift an operator cap of 0).
         let policy = db::resolve_governance_policy(conn, &source_ns)
+            .map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err(
+                    crate::storage::GOVERNANCE_POLICY_UNREADABLE,
+                    e,
+                )
+            })?
             .unwrap_or_else(GovernancePolicy::default);
         let max_depth = policy.effective_max_reflection_depth();
 
@@ -190,8 +223,13 @@ pub(super) fn handle_link(
         // during the cycle walk. Propagate the rusqlite err as a
         // refusal envelope so the caller surfaces the failure instead
         // of silently landing a possibly-cycle-creating edge.
-        let check = would_create_reflection_cycle(conn, source_id, target_id, max_depth)
-            .map_err(|e| format!("reflection cycle check failed (#1090 fail-CLOSED): {e}"))?;
+        let check =
+            would_create_reflection_cycle(conn, source_id, target_id, max_depth).map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err(
+                    "reflection cycle check failed (#1090 fail-CLOSED)",
+                    e,
+                )
+            })?;
         if check.would_cycle {
             // Append refusal to signed_events (best-effort; log on failure).
             let refusal_payload = serde_json::json!({
@@ -243,7 +281,9 @@ pub(super) fn handle_link(
     // the link is charged against the correct per-namespace
     // accounting row. Falls back to `_global` (the v50 backwards-compat
     // sentinel) when the source memory can't be resolved.
-    let link_owner = db::get(conn, source_id).ok().flatten();
+    // #9466 sibling — a FAILED read is an error, never "no source row".
+    let link_owner = db::get(conn, source_id)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SOURCE_LOOKUP_FAILED, e))?;
     let link_agent_id = link_owner.as_ref().and_then(|mem| {
         mem.metadata
             .get(param_names::AGENT_ID)
@@ -263,7 +303,14 @@ pub(super) fn handle_link(
         // memory owned by a DIFFERENT agent (the MCP link path bypasses the
         // HTTP source-owner gate, leaving a graph-forge primitive).
         if let Some(src) = link_owner.as_ref()
-            && !crate::visibility::caller_owns_for_mutation(src, &caller, false)
+            && !crate::visibility::caller_owns_for_mutation(
+                src,
+                &caller,
+                false,
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::LINK,
+                ),
+            )
         {
             return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
         }
@@ -278,12 +325,27 @@ pub(super) fn handle_link(
         // (`supersedes`) the caller must OWN the target; for any other
         // relation it must at least be able to SEE it. A missing target is
         // left to `db::create_link_signed`'s FK error (more actionable).
-        if let Some(tgt) = db::get(conn, target_id).ok().flatten() {
+        // #9466 sibling — a FAILED target read refuses; it is never "no
+        // target row" (which skipped this gate).
+        let target_mem = db::get(conn, target_id)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err(TARGET_LOOKUP_FAILED, e))?;
+        if let Some(tgt) = target_mem {
             if relation == SUPERSEDES {
-                if !crate::visibility::caller_owns_for_mutation(&tgt, &caller, false) {
+                if !crate::visibility::caller_owns_for_mutation(
+                    &tgt,
+                    &caller,
+                    false,
+                    crate::identity::owner_stamp::MutationSite::sqlite(
+                        crate::identity::owner_stamp::funnel::LINK,
+                    ),
+                ) {
                     return Err(TARGET_NOT_OWNED_FOR_MUTATION.into());
                 }
-            } else if !crate::visibility::is_visible_to_caller(&tgt, &caller) {
+            } else if !crate::visibility::is_readable_on_query(
+                &tgt,
+                Some(&caller),
+                Some(&tgt.namespace),
+            ) {
                 return Err(TARGET_NOT_VISIBLE.into());
             }
         }
@@ -299,7 +361,7 @@ pub(super) fn handle_link(
             &link_namespace,
             crate::quotas::QuotaOp::Link,
         ) {
-            return Err(e.to_string());
+            return Err(crate::mcp::error_text::mcp_foreign_err("handle_link", e));
         }
     }
 
@@ -325,7 +387,7 @@ pub(super) fn handle_link(
                         crate::quotas::log_refund_op_failed(aid, &re);
                     }
                 }
-                return Err(e.to_string());
+                return Err(crate::mcp::error_text::mcp_foreign_err("handle_link", e));
             }
         };
 
@@ -334,30 +396,20 @@ pub(super) fn handle_link(
     // `agent_id` for the dispatch envelope; if it's somehow gone (race
     // with delete) fall back to "global"/None and let the webhook
     // reflect the link metadata only.
-    let (event_namespace, event_agent_id) = match db::get(conn, source_id) {
-        Ok(Some(mem)) => {
-            let owner = mem
-                .metadata
-                .get(param_names::AGENT_ID)
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            (mem.namespace, owner)
-        }
-        _ => (crate::DEFAULT_NAMESPACE.to_string(), None),
-    };
-    let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
-        target_id: target_id.to_string(),
-        relation: relation.to_string(),
-    })
-    .ok();
-    crate::subscriptions::dispatch_event_with_details(
+    // #3403 — the SHARED source-origin resolver, so the CLI link path
+    // attributes the event to the same namespace/owner this one does.
+    let (event_namespace, event_agent_id) = crate::write_events::link_event_origin(conn, source_id);
+    // #3403 — through the shared write-event funnel (see `crate::write_events`).
+    crate::write_events::link_created(
         conn,
-        crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
+        db_path,
         source_id,
         &event_namespace,
         event_agent_id.as_deref(),
-        db_path,
-        details,
+        &crate::subscriptions::LinkCreatedEventDetails {
+            target_id: target_id.to_string(),
+            relation: relation.to_string(),
+        },
     );
 
     // v0.7.0 L2-3 (#668) — Reflection invalidation propagation
@@ -378,22 +430,28 @@ pub(super) fn handle_link(
     // block the rest of the fan-out. Test coverage lives in
     // `tests/notification.rs` and the module's `#[cfg(test)]`.
     let mut invalidation_notified: Vec<String> = Vec::new();
-    if relation == SUPERSEDES {
+    let mut contaminated_stamped: usize = 0;
+    if relation == SUPERSEDES || relation == crate::models::MemoryLinkRelation::Contradicts.as_str()
+    {
+        let src_mem = db::get(conn, source_id).ok().flatten();
+        let tgt_mem = db::get(conn, target_id).ok().flatten();
+        if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {
+            let ns = src_mem.as_ref().map_or("default", |m| m.namespace.as_str());
+            if let Some(snap) =
+                crate::swarm_guard::global_guard().record_contradiction(ns, Some(source_id))
+            {
+                crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+            }
+        }
         let source_is_reflection = matches!(
-            db::get(conn, source_id)
-                .ok()
-                .flatten()
-                .map(|m| m.memory_kind),
+            src_mem.as_ref().map(|m| m.memory_kind),
             Some(crate::models::MemoryKind::Reflection)
         );
         let target_is_reflection = matches!(
-            db::get(conn, target_id)
-                .ok()
-                .flatten()
-                .map(|m| m.memory_kind),
+            tgt_mem.as_ref().map(|m| m.memory_kind),
             Some(crate::models::MemoryKind::Reflection)
         );
-        if source_is_reflection && target_is_reflection {
+        if relation == SUPERSEDES && source_is_reflection && target_is_reflection {
             let signing_agent_id = params["agent_id"]
                 .as_str()
                 .unwrap_or(event_agent_id.as_deref().unwrap_or("system"))
@@ -407,11 +465,58 @@ pub(super) fn handle_link(
                 Ok(ids) => invalidation_notified = ids,
                 Err(e) => {
                     tracing::warn!(
-                        target: "notification.invalidation",
+                        target: crate::notification::invalidation::TRACE_TARGET,
                         invalidated_id = target_id,
                         invalidating_id = source_id,
                         "reflection invalidation walker failed: {e}"
                     );
+                }
+            }
+        }
+
+        // v1.0.0 #3324 (#3266 MVG) + G-09b (#10646) — AUTO-PROPAGATE the
+        // `contaminated` lifecycle taint downstream of `target_id` according
+        // to `AI_MEMORY_AUTO_CONTAMINATE_LINKS` (default: reflection-to-
+        // reflection `supersedes`; configurable to `supersedes`, `all`, or
+        // `off`). Runs under the CALLER's authority (f1-review F1): trust-all
+        // (no `AI_MEMORY_AGENT_ID`) is Admin, else only descendants the caller
+        // owns (and only when the caller also owns `target_id`).
+        if crate::storage::contamination_marker::AutoContaminatePolicy::from_env().should_stamp(
+            relation,
+            source_is_reflection,
+            target_is_reflection,
+        ) {
+            let stamp_caller = crate::identity::resolve_read_visibility_caller();
+            let authority = stamp_caller.as_deref().map_or(
+                crate::storage::StampAuthority::Admin,
+                crate::storage::StampAuthority::Caller,
+            );
+            let target_admitted = authority == crate::storage::StampAuthority::Admin
+                || tgt_mem.as_ref().is_some_and(|t| {
+                    authority.admits(
+                        &t.metadata,
+                        &t.id,
+                        crate::identity::owner_stamp::MutationSite::sqlite(
+                            crate::identity::owner_stamp::funnel::LINK,
+                        ),
+                    )
+                });
+            if target_admitted {
+                match crate::storage::stamp_contaminated_descendants_as(
+                    conn,
+                    target_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                ) {
+                    Ok(report) => contaminated_stamped = report.stamped,
+                    Err(e) => {
+                        tracing::warn!(
+                            target: crate::notification::invalidation::TRACE_TARGET,
+                            invalidated_id = target_id,
+                            invalidating_id = source_id,
+                            "contaminated auto-stamp failed: {e}"
+                        );
+                    }
                 }
             }
         }
@@ -440,6 +545,11 @@ pub(super) fn handle_link(
         // reflection memories. Callers can use this to log/UI the
         // size of the operator-review queue this edge created.
         "invalidation_notified": invalidation_notified,
+        // v1.0.0 #3324 (#3266 MVG) — count of downstream records this edge
+        // auto-stamped `contaminated` (0 for every non-invalidating edge, and
+        // for a re-invalidation whose subtree was already tainted — the stamp
+        // is idempotent). Lets callers log/UI the size of the taint cascade.
+        "contaminated_stamped": contaminated_stamped,
         // v0.7 H2 — wire-level visibility into whether the link was
         // signed by an Ed25519 keypair on this writer. "self_signed"
         // when active_keypair was Some + signing succeeded;
@@ -462,15 +572,24 @@ pub(super) fn handle_get_links(
     // the anchor row and, in the multi-tenant posture, return the same empty
     // shape an unknown id yields when the caller cannot see the anchor — so it
     // cannot confirm a private row's existence or enumerate its neighbors.
-    // `caller == None` is the single-tenant trust-all posture (unchanged).
-    let resolved = db::resolve_id(conn, id).map_err(|e| e.to_string())?;
-    if let (Some(c), Some(mem)) = (caller, resolved.as_ref()) {
-        if !crate::visibility::is_visible_to_caller(mem, c) {
+    // #3498: the anchor is explicit; other endpoints are ambient reads.
+    let resolved = db::resolve_id(conn, id).map_err(|e| {
+        crate::mcp::error_text::mcp_foreign_err(crate::mcp::error_text::site::RESOLVE_ID, e)
+    })?;
+    if let Some(mem) = resolved.as_ref() {
+        if !crate::visibility::is_readable_on_query(mem, caller, Some(&mem.namespace)) {
             return Ok(json!({"links": [], "count": 0}));
         }
     }
     let anchor = resolved.as_ref().map_or(id, |m| m.id.as_str());
-    let links = db::get_links(conn, anchor).map_err(|e| e.to_string())?;
+    let mut links = db::get_links(conn, anchor)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("get_links", e))?;
+    links.retain(|link| {
+        [&link.source_id, &link.target_id].into_iter().all(|id| {
+            matches!(db::get_any(conn, id), Ok(Some(mem))
+            if crate::visibility::is_readable_on_query(&mem, caller, (id == anchor).then_some(mem.namespace.as_str())))
+        })
+    });
     Ok(json!({"links": links, "count": links.len()}))
 }
 
@@ -530,6 +649,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "test".to_string(),
@@ -750,6 +871,36 @@ mod tests {
         assert_eq!(links.len(), 1);
     }
 
+    #[test]
+    fn get_links_substrate_anchor_and_neighbor_3498() {
+        let conn = fresh_conn();
+        let (a, b) = insert_two(&conn);
+        db::create_link(&conn, &a, &b, "related_to").unwrap();
+        for caller in [None, Some("ai:alice")] {
+            let allowed = handle_get_links(&conn, &json!({"id": a}), caller).unwrap();
+            assert_eq!(allowed["count"], 1, "ordinary link remains readable");
+        }
+        for namespace in [
+            "_inbox/alice",
+            "_messages/alice",
+            "_agents",
+            "_agent_sessions",
+            "_standards",
+        ] {
+            conn.execute(
+                "UPDATE memories SET namespace = ?1 WHERE id = ?2",
+                [namespace, &b],
+            )
+            .unwrap();
+            for caller in [None, Some("ai:alice")] {
+                let denied = handle_get_links(&conn, &json!({"id": a}), caller).unwrap();
+                assert_eq!(denied["count"], 0, "substrate neighbor withheld");
+                let denied = handle_get_links(&conn, &json!({"id": b}), caller).unwrap();
+                assert_eq!(denied["count"], 1, "explicit readable anchor admitted");
+            }
+        }
+    }
+
     // handle_get_links — missing id
     #[test]
     fn handle_get_links_missing_id_errors() {
@@ -775,10 +926,10 @@ mod tests {
         let conn = fresh_conn();
         let (a, b) = insert_two(&conn);
         db::create_link(&conn, &a, &b, "related_to").unwrap();
-        // Mark the anchor row `a` scope=private owned by alice.
+        // Both endpoints belong to alice; #3498 also filters the neighbor.
         conn.execute(
-            "UPDATE memories SET metadata = json_object('agent_id','alice','scope','private') WHERE id = ?1",
-            [&a],
+            "UPDATE memories SET metadata = json_object('agent_id','alice','scope','private') WHERE id IN (?1, ?2)",
+            [&a, &b],
         )
         .unwrap();
         // Bob sees the empty shape; alice (owner) and None (trust-all) see the edge.
@@ -897,6 +1048,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: ns.to_string(),
@@ -932,15 +1085,23 @@ mod tests {
     // edge then attempts B → A which closes the cycle.
     #[test]
     fn reflects_on_cycle_refused() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         // #1874 — depends-on-unset AI_MEMORY_AGENT_ID; see the first guarded test.
         let _agent_env = crate::identity::agent_id_env_unset_guard();
         let conn = fresh_conn();
-        let a = make_reflection("ref-a", "cycle-ns");
-        let b = make_reflection("ref-b", "cycle-ns");
-        let a_id = db::insert(&conn, &a).unwrap();
+        // #3577 — pin created_at so a --reflects_on--> b is strictly
+        // newer→older (Pass 0 admits it even if LINEAGE_DAG leaked ON).
+        let mut b = make_reflection("ref-b", "cycle-ns");
+        let mut a = make_reflection("ref-a", "cycle-ns");
+        b.created_at = crate::test_support::LINEAGE_FIXTURE_OLDER_AT.to_string();
+        b.updated_at = b.created_at.clone();
+        a.created_at = crate::test_support::LINEAGE_FIXTURE_NEWER_AT.to_string();
+        a.updated_at = a.created_at.clone();
         let b_id = db::insert(&conn, &b).unwrap();
-        // Existing edge: a reflects_on b
-        db::create_link(&conn, &a_id, &b_id, REFLECTS_ON).unwrap();
+        let a_id = db::insert(&conn, &a).unwrap();
+        // Existing edge: a (newer) reflects_on b (older)
+        db::create_link(&conn, &a_id, &b_id, REFLECTS_ON)
+            .expect("pre-seed newer→older reflects_on must be admitted");
         let db_path = db_path();
         // Attempting b reflects_on a closes the cycle.
         let err = handle_link(
@@ -1048,6 +1209,79 @@ mod tests {
             )
             .unwrap_or(-1);
         assert_eq!(inval, 0, "no cross-tenant invalidation write may occur");
+    }
+
+    /// Store a row's `tags` as a BLOB so `db::get` fails decoding it (a real
+    /// read error on a row that exists).
+    fn corrupt_row_9466(conn: &rusqlite::Connection, id: &str) {
+        let changed = conn
+            .execute(
+                "UPDATE memories SET tags = X'00' WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(db::get(conn, id).is_err(), "the row must give a read error");
+    }
+
+    fn link_count_9466(conn: &rusqlite::Connection, src: &str, tgt: &str) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM memory_links WHERE source_id = ?1 AND target_id = ?2",
+            [src, tgt],
+            |r| r.get(0),
+        )
+        .unwrap_or(-1)
+    }
+
+    /// #9466 sibling (#1929 target gate) — a failed TARGET read refuses
+    /// with the named lookup error and creates no edge. Pre-fix the read
+    /// error was folded into "no target row" and the owner gate skipped.
+    #[test]
+    fn link_target_read_error_refuses_9466() {
+        let conn = fresh_conn();
+        let mut src = make_reflection("attacker-src-9466", "attacker-ns");
+        src.metadata = json!({"agent_id": "ai:attacker"});
+        let mut tgt = make_reflection("victim-tgt-9466", "victim-ns");
+        tgt.metadata = json!({"agent_id": "ai:victim"});
+        let src_id = db::insert(&conn, &src).unwrap();
+        let tgt_id = db::insert(&conn, &tgt).unwrap();
+        corrupt_row_9466(&conn, &tgt_id);
+        let caller = crate::identity::test_agent_id::AgentIdOverride::set("ai:attacker");
+        let res = handle_link(
+            &conn,
+            &db_path(),
+            &json!({"source_id": src_id, "target_id": tgt_id, "relation": SUPERSEDES, "agent_id": "ai:attacker"}),
+            None,
+        );
+        drop(caller);
+        let err = res.expect_err("a failed target read must refuse");
+        assert_eq!(err, crate::mcp::error_text::DB_ERROR_TEXT);
+        assert_eq!(link_count_9466(&conn, &src_id, &tgt_id), 0);
+    }
+
+    /// #9466 sibling (#1786 source gate) — a failed SOURCE read refuses with
+    /// the named lookup error and creates no edge.
+    #[test]
+    fn link_source_read_error_refuses_9466() {
+        let conn = fresh_conn();
+        let mut src = make_reflection("victim-src-9466", "victim-ns");
+        src.metadata = json!({"agent_id": "ai:victim"});
+        let mut tgt = make_reflection("attacker-tgt-9466", "attacker-ns");
+        tgt.metadata = json!({"agent_id": "ai:attacker"});
+        let src_id = db::insert(&conn, &src).unwrap();
+        let tgt_id = db::insert(&conn, &tgt).unwrap();
+        corrupt_row_9466(&conn, &src_id);
+        let caller = crate::identity::test_agent_id::AgentIdOverride::set("ai:attacker");
+        let res = handle_link(
+            &conn,
+            &db_path(),
+            &json!({"source_id": src_id, "target_id": tgt_id, "relation": "related_to", "agent_id": "ai:attacker"}),
+            None,
+        );
+        drop(caller);
+        let err = res.expect_err("a failed source read must refuse");
+        assert_eq!(err, crate::mcp::error_text::DB_ERROR_TEXT);
+        assert_eq!(link_count_9466(&conn, &src_id, &tgt_id), 0);
     }
 
     // Supersedes between an observation and a reflection skips the

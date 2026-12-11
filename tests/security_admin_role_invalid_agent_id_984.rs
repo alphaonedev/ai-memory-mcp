@@ -37,6 +37,8 @@
 //! 2. Reserved name — `X-Agent-Id: daemon` (rejected by #977's
 //!    reserved-name set, sibling to TB1).
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt as _;
@@ -61,9 +63,9 @@ mod common_admin {
         )));
         #[cfg(feature = "sal")]
         let store: Arc<dyn ai_memory::store::MemoryStore> = {
-            let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+            let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
             let p = tmp.path().to_path_buf();
-            std::mem::forget(tmp);
+            crate::tmp_retain::retain(tmp);
             Arc::new(ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"))
         };
         let app_state = ai_memory::handlers::AppState {
@@ -80,7 +82,7 @@ mod common_admin {
             storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
             #[cfg(feature = "sal")]
             store,
-            llm: Arc::new(None),
+            llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
             auto_tag_model: Arc::new(None),
             llm_call_timeout: std::time::Duration::from_secs(30),
             replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -89,6 +91,8 @@ mod common_admin {
                 ai_memory::identity::replay::FederationNonceCache::default(),
             ),
             autonomous_hooks: false,
+            auto_tag_queue: None,
+            atomise_queue: None,
             recall_scope: Arc::new(None),
             deferred_audit_queue: Arc::new(None),
             // Operator allowlist with one explicit admin so a legitimate
@@ -96,13 +100,24 @@ mod common_admin {
             // are due to the agent_id resolution, not a missing admin.
             admin_agent_ids: Arc::new(vec!["ai:operator".to_string()]),
             rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-            resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+            resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+                ai_memory::config::ResolvedModels::default(),
+            )),
             runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
             max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
         };
         let api_key_state = ai_memory::handlers::ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         };
         ai_memory::build_router(api_key_state, app_state)
     }

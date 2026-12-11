@@ -19,14 +19,24 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
-use std::io::{BufRead, BufReader, Read, Write};
+// #3733 — key dirs created 0700 (not the ambient umask; the #3198 guard
+// refuses a group-writable key dir at umask 0002).
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
+use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use ai_memory::db;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+// #2525 — the per-response bound comes from the shared elastic helper
+// (base x `AI_MEMORY_TEST_TIMING_BUDGET_MULT`, with fail-fast child-death
+// detection) instead of the fixed 20s constant this file used to carry.
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
 // A realistic-looking but non-live OpenAI-style key (high entropy, sk- prefix).
 const FAKE_OPENAI_KEY: &str = "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56";
 const REDACTION_MARKER: &str = "[REDACTED:secret]";
@@ -34,7 +44,19 @@ const REDACTION_MARKER: &str = "[REDACTED:secret]";
 struct McpChild {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    stderr: Option<child_stdin_report::StderrCapture>,
 }
+impl McpChild {
+    /// Write one request line; a failed write reaps the child and fails with
+    /// its exit status and stderr (#8734).
+    fn write_line(&mut self, what: &str, line: &str) {
+        let (Some(stdin), Some(child)) = (self.stdin.as_mut(), self.child.as_mut()) else {
+            panic!("{what}: the MCP child is already closed");
+        };
+        child_stdin_report::write_line_or_report(stdin, child, self.stderr.as_ref(), what, line);
+    }
+}
+
 impl Drop for McpChild {
     fn drop(&mut self) {
         drop(self.stdin.take());
@@ -68,14 +90,22 @@ fn permissive_attestation_for_tests() {
     // the process lifetime, set before the caller issues any gated store.
     ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_mcp(db_path: &std::path::Path, mode: &str) -> (McpChild, mpsc::Receiver<String>) {
     permissive_attestation_for_tests();
     let key_dir = db_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join(format!("keys-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&key_dir).ok();
+    key_dir_sandbox::mkdir_0700(&key_dir);
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_KEY_DIR", &key_dir)
         .env("AI_MEMORY_SECRET_SCREEN_MODE", mode)
@@ -95,17 +125,10 @@ fn spawn_mcp(db_path: &std::path::Path, mode: &str) -> (McpChild, mpsc::Receiver
         .expect("spawn ai-memory mcp");
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            let mut s = stderr;
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-    }
+    let stderr = child
+        .stderr
+        .take()
+        .map(child_stdin_report::StderrCapture::drain);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -124,23 +147,24 @@ fn spawn_mcp(db_path: &std::path::Path, mode: &str) -> (McpChild, mpsc::Receiver
         McpChild {
             child: Some(child),
             stdin: Some(stdin),
+            stderr,
         },
         rx,
     )
 }
 
 fn send_and_recv(
-    stdin: &mut ChildStdin,
+    stdin: &mut McpChild,
     rx: &mpsc::Receiver<String>,
     payload: &serde_json::Value,
 ) -> serde_json::Value {
-    writeln!(stdin, "{}", serde_json::to_string(payload).unwrap()).unwrap();
-    stdin.flush().unwrap();
-    let resp = rx.recv_timeout(READ_TIMEOUT).expect("mcp response timeout");
+    stdin.write_line("MCP request", &serde_json::to_string(payload).unwrap());
+    let ctx = payload["method"].as_str().unwrap_or("<unknown method>");
+    let resp = mcp_wait::recv_mcp_response(rx, ctx);
     serde_json::from_str(&resp).unwrap_or_else(|e| panic!("parse: {e}: {resp}"))
 }
 
-fn initialize(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>) {
+fn initialize(stdin: &mut McpChild, rx: &mpsc::Receiver<String>) {
     let init = send_and_recv(
         stdin,
         rx,
@@ -154,7 +178,7 @@ fn initialize(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>) {
 }
 
 fn store(
-    stdin: &mut ChildStdin,
+    stdin: &mut McpChild,
     rx: &mpsc::Receiver<String>,
     title: &str,
     content: &str,
@@ -176,7 +200,7 @@ fn store(
 // `json!` payload; taking it by value keeps the call sites readable.
 #[allow(clippy::needless_pass_by_value)]
 fn store_full(
-    stdin: &mut ChildStdin,
+    stdin: &mut McpChild,
     rx: &mpsc::Receiver<String>,
     namespace: &str,
     title: &str,
@@ -250,7 +274,7 @@ fn mcp_store_refuses_credentials_under_refuse_g29() {
     ];
     let db_path = unique_db();
     let (mut guard, rx) = spawn_mcp(&db_path, "refuse");
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     for (title, content) in cases {
         let resp = store(stdin, &rx, title, content);
@@ -271,7 +295,7 @@ fn mcp_store_refuses_credentials_under_refuse_g29() {
 fn mcp_store_allows_benign_high_entropy_under_refuse_g29() {
     let db_path = unique_db();
     let (mut guard, rx) = spawn_mcp(&db_path, "refuse");
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     let benign = "uuid 550e8400-e29b-41d4-a716-446655440000 sha aa03bc84 blob \
                   iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -293,7 +317,7 @@ fn mcp_store_allows_benign_high_entropy_under_refuse_g29() {
 fn mcp_store_redacts_under_redact_g29() {
     let db_path = unique_db();
     let (mut guard, rx) = spawn_mcp(&db_path, "redact");
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     let resp = store(
         stdin,
@@ -318,7 +342,7 @@ fn mcp_store_redacts_under_redact_g29() {
 fn mcp_store_verbatim_under_off_g29() {
     let db_path = unique_db();
     let (mut guard, rx) = spawn_mcp(&db_path, "off");
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     let content = format!("key is {FAKE_OPENAI_KEY} ok");
     let resp = store(stdin, &rx, "g29-off", &content);
@@ -332,9 +356,17 @@ fn mcp_store_verbatim_under_off_g29() {
 
 /// (a, CLI surface) `ai-memory store` refuses a credential under `refuse`.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_store_refuses_credential_under_refuse_g29() {
     let db_path = unique_db();
     let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_SECRET_SCREEN_MODE", "refuse")
         .args([
@@ -508,6 +540,119 @@ fn convergence_carveout_metadata_survives_validate_and_funnel_1844() {
     );
 }
 
+/// #3299 — a hostile OBJECT subtree under a `*_b64` key on the receive
+/// funnel is screened (the #3269 sibling bypass); attestation STRING
+/// leaves still survive.
+#[test]
+fn receive_screens_hostile_b64_object_subtree_3299() {
+    set_screen_mode(SecretScreenMode::Redact);
+
+    let metadata = serde_json::json!({
+        "agent_id": "ai:test:3299",
+        "attestation_b64": FAKE_JWT,
+        "host_signature_b64": {
+            "api_key": FAKE_OPENAI_KEY,
+            "note": "nested under a carved-out key"
+        }
+    });
+    let mem = valid_mem(
+        "ns-3299-receive",
+        "a clean title",
+        "clean content",
+        metadata,
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conn = db::open(&dir.path().join("3299.db")).expect("open db");
+    let id = db::insert_if_newer(&conn, &mem).expect("3299: funnel must accept (never refuse)");
+
+    let stored: String = conn
+        .query_row(
+            "SELECT metadata FROM memories WHERE id = ?1",
+            rusqlite::params![id],
+            |r| r.get::<_, String>(0),
+        )
+        .expect("row persisted");
+    let stored: serde_json::Value = serde_json::from_str(&stored).expect("metadata json");
+    assert_eq!(
+        stored
+            .get("attestation_b64")
+            .and_then(serde_json::Value::as_str),
+        Some(FAKE_JWT),
+        "3299: attestation JWT string leaf must survive receive"
+    );
+    let nested = stored
+        .get("host_signature_b64")
+        .expect("carved-out object present");
+    let leaked = nested.to_string();
+    assert!(
+        !leaked.contains(FAKE_OPENAI_KEY),
+        "3299: hostile subtree under *_b64 must not persist the credential; got {leaked}"
+    );
+    assert!(
+        leaked.contains(REDACTION_MARKER),
+        "3299: hostile subtree under *_b64 must be redacted; got {leaked}"
+    );
+}
+
+/// Wave-2 B1 — a hostile BARE STRING credential under a `*_b64` key on
+/// the receive funnel is redacted. #3299 closed only OBJECT/ARRAY
+/// subtrees; STRING leaves were preserved verbatim.
+#[test]
+fn receive_screens_hostile_b64_string_leaf_b1() {
+    set_screen_mode(SecretScreenMode::Redact);
+
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEbody+AAAA\n-----END RSA PRIVATE KEY-----";
+    let metadata = serde_json::json!({
+        "agent_id": "ai:test:b1",
+        "attestation_b64": FAKE_JWT,
+        "host_signature_b64": FAKE_SIG_B64,
+        "api_key_b64": FAKE_OPENAI_KEY,
+        "pem_b64": pem,
+    });
+    let mem = valid_mem("ns-b1-receive", "a clean title", "clean content", metadata);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conn = db::open(&dir.path().join("b1.db")).expect("open db");
+    let id = db::insert_if_newer(&conn, &mem).expect("b1: funnel must accept (never refuse)");
+
+    let stored: String = conn
+        .query_row(
+            "SELECT metadata FROM memories WHERE id = ?1",
+            rusqlite::params![id],
+            |r| r.get::<_, String>(0),
+        )
+        .expect("row persisted");
+    let stored: serde_json::Value = serde_json::from_str(&stored).expect("metadata json");
+    assert_eq!(
+        stored
+            .get("attestation_b64")
+            .and_then(serde_json::Value::as_str),
+        Some(FAKE_JWT),
+        "b1: attestation JWT string leaf must survive receive"
+    );
+    assert_eq!(
+        stored
+            .get("host_signature_b64")
+            .and_then(serde_json::Value::as_str),
+        Some(FAKE_SIG_B64),
+        "b1: bare-base64 signature must survive receive"
+    );
+    let leaked = stored.to_string();
+    assert!(
+        !leaked.contains(FAKE_OPENAI_KEY),
+        "b1: credential-shaped *_b64 string must not persist; got {leaked}"
+    );
+    assert!(
+        !leaked.contains("MIIEbody"),
+        "b1: PEM-shaped *_b64 string must not persist; got {leaked}"
+    );
+    assert!(
+        leaked.contains(REDACTION_MARKER),
+        "b1: credential-shaped *_b64 string must be redacted; got {leaked}"
+    );
+}
+
 /// #1844 (2, funnel-redacts-never-refuses) — a NON-carve-out metadata secret
 /// reaching the federation-receive funnel directly (bypassing caller
 /// validate, as a relayed row does) is REDACTED, never refused: the funnel
@@ -578,7 +723,7 @@ fn carveout_const_matches_canonical_set_1844() {
 fn funnel_redacts_title_tag_metadata_under_redact_1844() {
     let db_path = unique_db();
     let (mut guard, rx) = spawn_mcp(&db_path, "redact");
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     let ns = "g29-1844-redact-ns";
     let resp = store_full(
@@ -625,7 +770,7 @@ fn funnel_redacts_title_tag_metadata_under_redact_1844() {
 fn mcp_store_refuses_title_credential_accepts_carveout_1844() {
     let db_path = unique_db();
     let (mut guard, rx) = spawn_mcp(&db_path, "refuse");
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
 
     // Credential in the title → refused, no row.

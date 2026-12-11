@@ -34,9 +34,22 @@ use tempfile::TempDir;
 // ─────────────────────────────────────────────────────────────────────
 
 /// Build the `ai-memory --db <path>` command with `AI_MEMORY_NO_CONFIG=1`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory_cmd(db_path: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    // #9185: export may mint the daemon key; keep it in the test sandbox.
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
+        .env(
+            "AI_MEMORY_KEY_DIR",
+            ai_memory::identity::test_key_dir::install(),
+        )
         .args(["--db", db_path.to_str().unwrap()]);
     cmd
 }
@@ -210,6 +223,7 @@ fn bundle_byte_identical_modulo_timestamp() {
         include_atomisation_chain: true,
         output: None,
     };
+    let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
     let files_a = bundle::build_files(&conn, &args, Some("2026-01-01T00:00:00Z")).expect("build a");
     let files_b = bundle::build_files(&conn, &args, Some("2026-01-01T00:00:00Z")).expect("build b");
     let bytes_a = bundle::pack_to_vec(&files_a).expect("pack a");
@@ -269,6 +283,7 @@ fn run_verify_emits_structured_report_on_clean_bundle() {
     let mut stderr = Vec::<u8>::new();
     {
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
         bundle::run_export(&db_path, &args, &mut out).expect("export");
     }
 
@@ -313,6 +328,7 @@ fn transcripts_flag_includes_replay_union() {
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
     let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+    let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
     bundle::run_export(&db_path, &args, &mut out).expect("export");
 
     let bytes = std::fs::read(&bundle_path).expect("read");
@@ -326,5 +342,89 @@ fn transcripts_flag_includes_replay_union() {
     assert!(
         files.contains_key(&tx_content_key),
         "transcript content must be bundled when --include-transcripts is set"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// #9505 — an unreadable `signed_events` read on the export path is an
+// error, never a chain report with "no events".
+// ─────────────────────────────────────────────────────────────────────
+
+/// Message of the injected `signed_events` read fault.
+const SIGNED_EVENTS_FAULT_9505: &str = "injected #9505 signed_events read fault";
+/// SQL name of the scalar function that injects the fault.
+const SIGNED_EVENTS_FAULT_FN_9505: &str = "fault_9505";
+/// `signed_events` reads the export makes with `include_atomisation_chain`
+/// off: the bundle's own slice (step 4) and the embedded chain report
+/// (`build_chain_report_at`, step 6).
+const SIGNED_EVENTS_READS_9505: usize = 2;
+
+/// The export reads `signed_events` twice: its own slice first, then the
+/// chain report through `build_chain_report_at`. A dropped table fails the
+/// first read, so the fault is stateful: a TEMP view shadows the table and a
+/// deterministic scalar (evaluated once per statement) passes the first read
+/// and fails every later one. The chain report must surface that failure as
+/// the exact rusqlite error, and no bundle may be written.
+#[test]
+fn export_fails_when_chain_report_signed_events_read_fails_9505() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("ai-memory.db");
+    let conn = open_db(&db_path);
+    let d0 = insert_memory(&conn, "fb-9505", 0, MemoryKind::Observation);
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&reads);
+    conn.create_scalar_function(
+        SIGNED_EVENTS_FAULT_FN_9505,
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        move |_| -> rusqlite::Result<i64> {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(1)
+            } else {
+                Err(rusqlite::Error::UserFunctionError(
+                    SIGNED_EVENTS_FAULT_9505.into(),
+                ))
+            }
+        },
+    )
+    .unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TEMP VIEW signed_events AS \
+         SELECT * FROM main.signed_events WHERE {SIGNED_EVENTS_FAULT_FN_9505}() = 1"
+    ))
+    .unwrap();
+
+    let bundle_path = tmp.path().join("bundle.tar");
+    let args = ExportForensicBundleArgs {
+        memory_id: d0,
+        include_reflections: true,
+        include_transcripts: false,
+        include_atomisation_chain: false,
+        output: Some(bundle_path.clone()),
+    };
+    let err = bundle::build(&conn, &args, &bundle_path, None)
+        .expect_err("an unreadable signed_events read must fail the export");
+
+    assert_eq!(err.to_string(), "build_chain_report for bundle");
+    match err.downcast_ref::<rusqlite::Error>() {
+        Some(rusqlite::Error::SqliteFailure(code, Some(msg))) => {
+            assert_eq!(code.code, rusqlite::ErrorCode::Unknown, "{err:#}");
+            assert_eq!(msg, SIGNED_EVENTS_FAULT_9505, "{err:#}");
+        }
+        other => panic!("expected the injected rusqlite failure, got {other:?} ({err:#})"),
+    }
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        SIGNED_EVENTS_READS_9505,
+        "the fault must hit the chain-report read, after the bundle's own slice"
+    );
+    assert!(
+        !bundle_path.exists(),
+        "no bundle may be written on a read fault"
     );
 }

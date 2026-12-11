@@ -18,7 +18,7 @@
 //! verification; tampering with `sequence` breaks the contiguity
 //! check. Capability inventory anchor:
 //! `v4_signed_events_chain` in
-//! [`docs/compliance/_inventory/v0.7.0-capabilities.json`](../../docs/compliance/_inventory/v0.7.0-capabilities.json);
+//! [`docs/compliance/_inventory/v1.0.0-capabilities.json`](../../docs/compliance/_inventory/v1.0.0-capabilities.json);
 //! narrative in
 //! [`docs/compliance/nsa-csi-mcp.html`](../../docs/compliance/nsa-csi-mcp.html)
 //! §3.7 (concern g) and §4.7 (recommendation g).
@@ -72,6 +72,33 @@
 //! signatures (the existing `signature` column) remain as defense-in-
 //! depth.
 //!
+//! ## #2370 per-database anchor scoping — residual bounds (honest scoping)
+//!
+//! The #1946 off-table head-anchor log is scoped PER DATABASE via the
+//! genesis-derived `db_id` ([`db_id_from_genesis_parts`], bound into the
+//! witness `resolution` at `v: 3`), so sibling databases sharing one
+//! witness mount no longer cross-contaminate rollback verdicts. Two
+//! residuals remain BY DESIGN — do NOT overclaim:
+//!
+//! - **Wipe-and-reinit db_id rotation.** An attacker who replaces the
+//!   database with a re-initialised chain mints a NEW genesis, so the
+//!   fresh db_id matches none of the old anchors and the open resolves
+//!   `RollbackCheck::NotApplicable` instead of `Evidence`. This is the
+//!   SAME ESTIMABLE-not-ATTESTABLE boundary already disclosed for the
+//!   rollback check as a whole (an imaged-disk attacker who snapshots DB
+//!   + anchor together also wins); TPM2 NV / an off-host anchor is the
+//!   residual-closing control. A rollback that wipes `signed_events` to
+//!   EMPTY (no re-init) is still caught: a head-0 opener against any
+//!   pinned anchor line stays on the Evidence path.
+//! - **Mixed-version fleet high-water freeze.** A v3 WRITER paired with a
+//!   pre-#2370 READER (which hard-rejects `v: 3` resolutions) makes the
+//!   old reader's anchor high-water FREEZE at the last v1/v2 line — the
+//!   old reader then WITHHOLDS (or under-detects newer rollbacks) until
+//!   it is upgraded. One-release conservatism: legacy id-less lines are
+//!   still counted by the new reader (over-detect toward Evidence, never
+//!   suppression), and old readers never mint a FALSE verdict — they
+//!   withhold. Upgrade every reader within one release.
+//!
 //! ## Relationship to [`crate::audit`] (JSONL chain)
 //!
 //! The JSONL audit log under `<audit_dir>/audit.log` remains the
@@ -107,6 +134,13 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
+
+pub mod legacy_cutoff;
+use legacy_cutoff::{DaemonForm, daemon_signature_form};
+pub use legacy_cutoff::{
+    LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_row_signing_preimage,
+    legacy_cutoff_payload_hash,
+};
 
 /// Tracing target for signed-events chain emission/verification log
 /// lines across the storage backends (#1558 tracing-target SSOT).
@@ -174,6 +208,34 @@ pub mod event_types {
     /// (`src/notification/invalidation.rs::278`).
     pub const REFLECTION_INVALIDATION_NOTIFIED: &str = "reflection.invalidation_notified";
 
+    /// v1.0.0 [#2402] — `signed_events.event_type` for an OPERATOR
+    /// dequarantine: the sanctioned route OUT of
+    /// [`crate::models::LifecycleState::Quarantined`], invoked through
+    /// `ai-memory quarantine release <id>` or its admin HTTP twin.
+    ///
+    /// Distinct from the SYSTEM route-out (`dequarantine-on-attest`, where a
+    /// later verifying write from the author's now-enrolled key clears the
+    /// row): that one is the substrate re-deciding on new cryptographic
+    /// evidence, this one is a human overriding a containment decision. Under
+    /// `asi-hard` the quarantine knob is PINNED on, so this is the ONLY way a
+    /// held row ever becomes visible again — exactly the kind of action that
+    /// must leave a signed, append-only trace naming WHO released WHAT.
+    /// Emitted in the SAME transaction as the state change on both backends
+    /// (the #1552 SAL-port-fanout parity requirement), so the audit can never
+    /// lag the write.
+    ///
+    /// [#2402]: https://github.com/alphaonedev/ai-memory-mcp/issues/2402
+    pub const MEMORY_DEQUARANTINED: &str = "memory.dequarantined";
+
+    /// v1.0.0 #3124 (R4) — `signed_events.event_type` for an operator
+    /// `ai-memory reown` sweep that re-stamped `metadata.agent_id` on one or
+    /// more rows. Ownership is the authority every caller-scoped mutation gate
+    /// keys on, so re-assigning it is exactly the kind of action that must
+    /// leave a signed, append-only trace naming WHO re-owned WHAT (scope, new
+    /// owner, selection, count — never content). Appended in the SAME
+    /// transaction as the rewrite on both backends.
+    pub const MEMORY_REOWNED: &str = "memory.reowned";
+
     /// `signed_events.event_type` for the recursive-learning depth-cap
     /// trip (`src/cli/doctor.rs::1904`). v0.7.0 #655 Task 1/8.
     pub const REFLECTION_DEPTH_EXCEEDED: &str = "reflection.depth_exceeded";
@@ -190,6 +252,23 @@ pub mod event_types {
     /// `signed_events.event_type` for skill-register emission
     /// (`src/mcp/tools/skill_register.rs::226`).
     pub const SKILL_REGISTERED: &str = "skill.registered";
+
+    /// #2024 (v1.0.0) — `signed_events.event_type` for an operator-authorized
+    /// skill RETIRE (`src/mcp/tools/skill_retire.rs`). Daemon-signed
+    /// governance-toggle lane (like `governance.rule_disabled`).
+    pub const SKILL_RETIRED: &str = "skill.retired";
+
+    /// #2024 (v1.0.0) — `signed_events.event_type` for an operator-authorized
+    /// skill UNRETIRE (`src/mcp/tools/skill_retire.rs`). Daemon-signed
+    /// governance-toggle lane (the reverse of [`SKILL_RETIRED`]).
+    pub const SKILL_UNRETIRED: &str = "skill.unretired";
+
+    /// #2024 (v1.0.0) — `signed_events.event_type` for an operator-authorized
+    /// skill HARD PURGE (`src/mcp/tools/skill_retire.rs::handle_skill_delete`).
+    /// Emitted (daemon-signed, carrying the purged ids + digests + ns/name)
+    /// BEFORE the `DELETE`, so the tamper-evident audit record survives the
+    /// content erasure (`signed_events` has no FK to `skills`).
+    pub const SKILL_PURGED: &str = "skill.purged";
 
     /// v0.9.0 §11.5 B7-SKILL (#1865) — `signed_events.event_type` for a
     /// skill-invocation capture, emitted by `memory_skill_get`
@@ -237,11 +316,18 @@ pub mod event_types {
 
     /// #1955 [P1][R45] — `signed_events.event_type` for the substrate
     /// record-stop actuation (`ai-memory stop`). The append-only chain
-    /// IS the persisted stop flag: the latest of this event and
+    /// IS the persisted stop flag: the latest of this event,
+    /// [`SUBSTRATE_RECORD_STOP_FREEZE_READS`], and
     /// [`SUBSTRATE_RECORD_RESUME`] (by `sequence`) determines whether the
     /// record plane is stopped. `agent_id` = the issuer; `payload_hash`
     /// commits `{action, issued_by, timestamp, scope}`.
     pub const SUBSTRATE_RECORD_STOP: &str = "substrate.record_stop";
+
+    /// #10646 (`G-02` Wave 2A) — `signed_events.event_type` for a
+    /// record-stop engaged with `freeze_reads = true` (scope
+    /// `record-and-read-plane`). Persists read-freeze across restarts
+    /// without a schema version bump.
+    pub const SUBSTRATE_RECORD_STOP_FREEZE_READS: &str = "substrate.record_stop_freeze_reads";
 
     /// #1955 [P1][R45] — `signed_events.event_type` for releasing the
     /// substrate record-stop (`ai-memory stop --resume`). The un-stop
@@ -258,6 +344,63 @@ pub mod event_types {
     /// `verify_audit_trail` like every other signed event; the honest
     /// crypto-erase-vs-delete boundary lives in the erasure-kind field.
     pub const SUBSTRATE_CRYPTO_ERASE: &str = "substrate.crypto_erase";
+    /// #10410 (R-4) — operator/admin raised a lowered link's `attest_level`
+    /// after enrolling its signer's key on the destination. Node-local audit
+    /// row committed in the same transaction as the CAS `UPDATE`.
+    pub const LINK_ATTEST_RAISED: &str = "link.attest_raised";
+
+    /// v1.0.0 #3322 (#3266 MVG) — `signed_events.event_type` for a
+    /// `memory_swarm_rewind`: ONE atomic, resumable operator command that
+    /// intercepts and unwinds a memory cascade (invalidate root + contaminate
+    /// the derived swarm + freeze affected routines). The append-only chain IS
+    /// the tamper-evident record of the rewind; `agent_id` = the issuer,
+    /// `payload_hash` commits `{action, root_id, target_kind, contaminated,
+    /// routines_frozen, issued_by, timestamp}`. Emitted ONCE per committed
+    /// rewind (an idempotent re-run of an already-rewound root appends
+    /// nothing). The dotted slug keeps the value clear of the underscore-joined
+    /// L3-boundary lexical gate (mirrors [`EPOCH_APPLIED`]).
+    pub const SWARM_REWIND: &str = "swarm.rewind";
+
+    /// `#10646` `G-03b` — `signed_events.event_type` for a multi-writer
+    /// corroboration event recorded atomically alongside the
+    /// `metadata.corroboration` update on both SQLite and PostgreSQL.
+    pub const MEMORY_CORROBORATED: &str = "memory.corroborated";
+
+    /// Boids item 3 R2.5 (#3266, ruling tmux-22 item 3) —
+    /// `signed_events.event_type` for an operator DECONTAMINATE: the
+    /// deliberate route OUT of `LifecycleState::Contaminated`, reached
+    /// through the existing operator release (`ai-memory quarantine release`
+    /// or its admin HTTP twin — no new surface) when the state observed under
+    /// the compare-and-set is `contaminated`. `agent_id` = the releasing
+    /// principal; `payload_hash` commits `{action, memory_id, restored_to,
+    /// prior_lifecycle_state, contaminated_from, stamped_at, released_by,
+    /// timestamp}` — the released marker the row itself loses. Appended in the
+    /// SAME transaction as the state change on both backends. The quarantined
+    /// release keeps [`MEMORY_DEQUARANTINED`] unchanged.
+    pub const SWARM_DECONTAMINATE: &str = "swarm.decontaminate";
+
+    /// #10646 G-01 — `signed_events.event_type` emitted when an automated swarm
+    /// circuit breaker trips on a namespace / lineage root.
+    pub const SWARM_CIRCUIT_BREAKER_TRIPPED: &str = "swarm.circuit_breaker.tripped";
+
+    /// #2503 — `signed_events.event_type` for a GOVERNANCE-BINDING SEVERANCE:
+    /// a memory reap (delete / archive / size-gc eviction) that severed one or
+    /// more `namespace_meta.standard_id` bindings, or a gc sweep that healed a
+    /// legacy dangling pointer into the same severed state.
+    ///
+    /// **Why this event exists.** The reap silently changed the governance
+    /// CONFIGURATION of namespaces that may be nowhere near the deleted row's
+    /// own namespace — `set_namespace_standard` permits cross-namespace
+    /// binding, and the global `*` standard sits in every namespace's chain.
+    /// Pre-#2503 that mutation was invisible in the response envelope, the
+    /// WARN log, and the DLQ cause set: a governance-config change reporting
+    /// nothing at all. Commits `{standard memory id, severed namespaces,
+    /// timestamp}` so an operator can reconstruct WHICH bindings a given
+    /// deletion disarmed and re-point them.
+    ///
+    /// Emitted ONLY when at least one row was actually severed, so the
+    /// overwhelmingly common delete-of-a-non-standard-memory costs nothing.
+    pub const SUBSTRATE_NAMESPACE_STANDARD_SEVERED: &str = "substrate.namespace_standard_severed";
 
     /// v0.9.0 §25.3 S3 (F-40, #1853) — `signed_events.event_type` for an
     /// operator-authorized governance-rule DISABLE via
@@ -357,6 +500,18 @@ pub mod event_types {
     /// constructed, so no memory content ever leaves the host for the
     /// refused vendor — this row is the audit witness of that refusal.
     pub const EGRESS_INFERENCE_REFUSED: &str = "egress.inference_refused";
+
+    /// v1.0.0 #4199 (5-agent vote 4d3ea1c5, decision memory 4ae4ed7d) —
+    /// `signed_events.event_type` for the row that attests the FORENSIC
+    /// audit sink is unavailable for this process: its chain tail could not
+    /// be established (an I/O error, or no parseable row in any non-empty
+    /// file), so the process runs without it rather than forking the chain
+    /// at genesis. `payload_hash` = SHA-256 over the canonical pre-image of
+    /// the forensic path + the cause; substrate-emitted (`daemon_signed` when
+    /// a key is enrolled, else `unsigned`), the same posture as
+    /// [`EGRESS_INFERENCE_REFUSED`]. Best-effort: appended only to an
+    /// EXISTING database, never one created for the purpose.
+    pub const FORENSIC_SINK_UNAVAILABLE: &str = "audit.forensic_sink_unavailable";
 
     /// v1.0.0 V08-PE-3 (#1937, ratified spec — the `4d3ea1c5` minimal
     /// shape recorded in #1840's closing 2×5 vote) —
@@ -495,14 +650,16 @@ impl SignedEvent {
         cause_hash: Option<&[u8]>,
     ) -> Self {
         let signing_input = signing_input_bytes(&payload_hash, cause_hash);
-        let (signature, attest_level) =
-            match crate::governance::audit::try_sign_audit_payload(&signing_input) {
-                Some((sig_bytes, tag)) => (Some(sig_bytes), tag.to_string()),
-                None => (
-                    None,
-                    crate::models::AttestLevel::Unsigned.as_str().to_string(),
-                ),
-            };
+        let (signature, attest_level) = match crate::governance::daemon_signer::sign(
+            crate::governance::daemon_signer::DaemonDomain::EventPayload,
+            &signing_input,
+        ) {
+            Some((sig_bytes, tag)) => (Some(sig_bytes), tag.to_string()),
+            None => (
+                None,
+                crate::models::AttestLevel::Unsigned.as_str().to_string(),
+            ),
+        };
         SignedEvent {
             id: uuid::Uuid::new_v4().to_string(),
             agent_id,
@@ -670,6 +827,64 @@ pub fn compute_cause_hash(
     hasher.update([FIELD_SEP]);
     hasher.update(&input_digest);
     hasher.finalize().to_vec()
+}
+
+/// Domain-separation prefix for the #2370 per-database identity pre-image
+/// ([`db_id_from_genesis_parts`]). Trailing NUL + `-v1` version, mirroring
+/// [`CAUSE_PREIMAGE_DOMAIN`]'s discipline.
+const DB_ID_PREIMAGE_DOMAIN: &[u8] = b"audit-db-id-v1\0";
+
+/// SQL that reads the GENESIS (`sequence = 1`) `signed_events` row's STABLE
+/// STORED columns for the #2370 per-database identity. Bind-parameter-free
+/// (no `?`/`$1`) so the ONE string serves both the sqlite reader
+/// ([`genesis_db_id`]) and the postgres witness-emission twin (pm-v3.1
+/// literal de-dup).
+pub const GENESIS_ROW_SQL: &str =
+    "SELECT id, agent_id, payload_hash FROM signed_events WHERE sequence = 1";
+
+/// v1.0.0 #2370 — derive the per-DATABASE identity from the genesis
+/// (`sequence = 1`) `signed_events` row's stable stored columns.
+///
+/// Returns lowercase-hex SHA-256 over the domain-tagged, LENGTH-PREFIXED
+/// pre-image `DB_ID_PREIMAGE_DOMAIN || lp(id) || lp(agent_id) ||
+/// lp(payload_hash)` (`lp` = u64-BE length then bytes, the #1930 injective
+/// encoding). Deliberately NOT over `canonical_chain_bytes` (its encoding
+/// changed at #1930, so a cross-upgrade db-id would silently rotate) and
+/// deliberately EXCLUDING the row's timestamp (a postgres `TIMESTAMPTZ`
+/// readback renders differently than the stored text — the #2203 drift class
+/// — so a timestamp fold would make the two backends mint different ids for
+/// the same row). The three folded columns are immutable, backend-identical
+/// TEXT/BLOB values.
+#[must_use]
+pub fn db_id_from_genesis_parts(id: &str, agent_id: &str, genesis_payload_hash: &[u8]) -> String {
+    let mut pre = Vec::with_capacity(
+        DB_ID_PREIMAGE_DOMAIN.len() + id.len() + agent_id.len() + genesis_payload_hash.len() + 24,
+    );
+    pre.extend_from_slice(DB_ID_PREIMAGE_DOMAIN);
+    push_len_prefixed(&mut pre, id.as_bytes());
+    push_len_prefixed(&mut pre, agent_id.as_bytes());
+    push_len_prefixed(&mut pre, genesis_payload_hash);
+    hex_lower(&payload_hash(&pre))
+}
+
+/// v1.0.0 #2370 — read this database's genesis-derived identity
+/// ([`db_id_from_genesis_parts`]) from the sqlite `signed_events` table.
+/// `Ok(None)` when the chain is empty (no `sequence = 1` row) — a fresh
+/// database has no identity yet.
+///
+/// # Errors
+/// Propagates the `rusqlite` query error (e.g. the table is absent on a
+/// pre-migration legacy schema); callers on degrade-tolerant paths flatten
+/// it to `None`, which is the CONSERVATIVE count-every-anchor posture.
+pub fn genesis_db_id(conn: &Connection) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(String, String, Vec<u8>)> = conn
+        .query_row(GENESIS_ROW_SQL, [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()
+        .context("read signed_events genesis row for db-id")?;
+    Ok(row.map(|(id, agent_id, ph)| db_id_from_genesis_parts(&id, &agent_id, &ph)))
 }
 
 /// v73 (#1822, G5a) — the exact bytes the daemon Ed25519 key signs for
@@ -850,6 +1065,54 @@ fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
     }
 }
 
+/// v1.0.0 #2202 (CWE-354) — recompute `SHA-256(canonical_chain_bytes(row))` as
+/// lowercase hex for the SURVIVING `signed_events` row at `sequence`, or `None`
+/// when no row survives there (a gap the monotonic-sequence scan already
+/// surfaces → the head-hash lane withholds `Unknown`).
+///
+/// This is the #1873 "compare AT the anchored sequence" primitive: the anchored
+/// row's canonical hash is STABLE under later appends (`canonical_chain_bytes`
+/// deliberately excludes `prev_hash`, and rows are append-immutable), so
+/// comparing an off-table / witness anchor against this recompute whenever
+/// `anchored_seq <= db_head` can NEVER false-positive on a clean chain — yet it
+/// convicts a same-length whole-suffix rewrite that spans the anchored row even
+/// after the daemon has appended past the watermark (the steady state) or the
+/// attacker appended one linked row to push the head past the anchor. Shared by
+/// the forensic-watermark + witness lanes on both backends (K3 parity).
+fn recompute_signed_row_hash_at(conn: &Connection, sequence: i64) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let event: Option<SignedEvent> = conn
+        .query_row(
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, sequence, cause_hash \
+             FROM signed_events \
+             WHERE sequence = ?1 \
+             LIMIT 1",
+            params![sequence],
+            |row| {
+                Ok(SignedEvent {
+                    id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    event_type: row.get(2)?,
+                    payload_hash: row.get(3)?,
+                    signature: row.get(4)?,
+                    attest_level: row.get(5)?,
+                    timestamp: row.get(6)?,
+                    sequence: row.get(7)?,
+                    cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
+                    prev_hash: Vec::new(), // not part of the canonical bytes
+                })
+            },
+        )
+        .optional()
+        .context("recompute_signed_row_hash_at: read row at sequence")?;
+    Ok(event.map(|ev| {
+        let mut hasher = Sha256::new();
+        hasher.update(canonical_chain_bytes(&ev));
+        hex_lower(hasher.finalize().as_slice())
+    }))
+}
+
 /// Outcome of a [`verify_chain`] pass over the `signed_events` table.
 ///
 /// `rows_checked` counts every row the verifier walked.
@@ -864,6 +1127,11 @@ fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainVerificationReport {
     pub rows_checked: u64,
+    /// v1.0.0 L4 (PR-3) — count of rows whose per-row signature POSITIVELY
+    /// verified against an enrolled key (the audit-pin daemon key or the
+    /// recorder pin). `rows_checked - rows_positively_verified` is the
+    /// `unverified` count that drives [`SignatureCheck`].
+    pub rows_positively_verified: u64,
     pub chain_break: Option<i64>,
     pub signature_failures: Vec<i64>,
     /// v0.9.0 G9 (#1826) — sequences of ROLE-SEPARATION failures disjoint from
@@ -872,6 +1140,13 @@ pub struct ChainVerificationReport {
     /// row DEMOTED because a recorder key is now enrolled (C2). Empty in the
     /// legacy posture (no recorder key enrolled).
     pub role_separation_failures: Vec<i64>,
+    /// #10105 — rows classified `Skipped(AgentSignedDomainObject)`: agent-signed
+    /// domain objects whose chain linkage this walk checked but whose signature
+    /// it did NOT verify. Never counted in `rows_positively_verified`.
+    pub agent_signed_rows_not_verified: u64,
+    /// #10105 — agent-signed rows with a missing or malformed signature, each
+    /// with its exact failure. Their sequences are also in `signature_failures`.
+    pub agent_signature_defects: Vec<(i64, SignatureFailure)>,
 }
 
 impl ChainVerificationReport {
@@ -908,37 +1183,253 @@ impl ChainVerificationReport {
 /// decode fails. A clean (chain held + zero signature failures)
 /// report is returned as `Ok`; the caller checks
 /// [`ChainVerificationReport::chain_holds`] for the chain bit.
-/// v0.9.0 G9 (#1826) — the per-row Ed25519 verdict split into a daemon
-/// `signature_failure` and a role-separation `role_separation_failure`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RowSignatureVerdict {
-    /// Legacy daemon-verifier signature failure (a stripped / forged
-    /// daemon-signed row, or a malformed signature blob).
-    pub signature_failure: bool,
-    /// v0.9.0 G9 — a `recorder_signed` row failed recorder verification, OR a
-    /// `daemon_signed` governance row was DEMOTED post recorder-enrollment (C2).
-    pub role_separation_failure: bool,
+/// v1.0.0 L4 (PR-3) — why a row that did NOT positively verify was SKIPPED
+/// rather than counted a failure. A skip is a legitimate withhold, but it is
+/// still COUNTED as `unverified` (see [`SignatureCheck`]) so that — once an
+/// out-of-band audit pin is enrolled — a DOWNGRADE that relabels a verifiable
+/// row into a skip class can no longer silently escape the verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// v0.9.0 G13 (#1828) — an identity-lineage WITNESS row. Its succession
+    /// signature is verified by `identity::lineage::verify_lineage` (surfaced
+    /// as [`AuditTrailReport::lineage`]), never by the daemon/recorder verifier
+    /// here — so the daemon verifier would ALWAYS false-fail it.
+    LineageWitness,
+    /// v0.9.0 G9 (#1826) — a `recorder_signed` row but NO recorder pubkey is
+    /// enrolled (C6): withheld rather than false-failed against the daemon key.
+    RecorderUnenrolled,
+    /// #10684 — an `operator_signed` row with a well-formed 64-byte signature
+    /// when NO operator pubkey is enrolled: withheld rather than false-failed
+    /// against the daemon key.
+    OperatorUnenrolled,
+    /// No daemon/audit verifier is installed (an unsigned daemon with no
+    /// out-of-band audit pin): there is no key to verify against.
+    NoVerifier,
+    /// A by-design legacy `unsigned` row with a verifier installed but no
+    /// signature to check (#1452 — never a failure for the `unsigned` class).
+    UnsignedByDesign,
+    /// #10105 — an AGENT-signed domain object (`self_signed`,
+    /// `signed_by_peer`, `peer_attested`). Its signature is by the agent's
+    /// (or peer's) own key over that domain's bytes, never by the daemon key,
+    /// so the daemon verifier would ALWAYS false-fail it. This walk checks its
+    /// chain linkage and that a signature of the right length is present; it
+    /// does NOT verify the signature. Reported apart from `Verified` as
+    /// [`ChainVerificationReport::agent_signed_rows_not_verified`].
+    AgentSignedDomainObject,
+}
+
+/// #10105 — the agent-signed attestation forms of [`SignerIdentity::Agent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentAttestation {
+    /// `self_signed`: the writing agent's own key.
+    SelfSigned,
+    /// `signed_by_peer`: a peer or host key that is not the daemon key.
+    SignedByPeer,
+    /// `peer_attested`: a peer's attestation key.
+    PeerAttested,
+}
+
+/// #10105 — who signed a `signed_events` row, as its stored `attest_level`
+/// names it. One variant per signer form; [`classify_row_signature`] matches
+/// on it exhaustively, so a new form cannot fall through to a default arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerIdentity {
+    /// `daemon_signed`: the daemon (or audit-pin) key.
+    Daemon,
+    /// `recorder_signed`: the separately held recorder key (G9).
+    Recorder,
+    /// `operator_signed`: the separately held operator key (#10684).
+    Operator,
+    /// `lineage_signed`: an identity-lineage witness row (G13).
+    LineageWitness,
+    /// An agent-signed domain object, never verified against the daemon key.
+    Agent(AgentAttestation),
+    /// `unsigned`: the by-design legacy unsigned class (#1452).
+    Unsigned,
+    /// Any other `attest_level` string: routed to the daemon verifier, so it
+    /// fails closed when a verifier is installed.
+    Unrecognised,
+}
+
+impl SignerIdentity {
+    /// Map a stored `attest_level` to its signer form.
+    #[must_use]
+    pub fn of(attest_level: &str) -> Self {
+        if attest_level == crate::governance::rules_store::OPERATOR_SIGNED_ATTEST_LEVEL {
+            return Self::Operator;
+        }
+        use crate::models::AttestLevel;
+        match AttestLevel::from_str(attest_level) {
+            Some(AttestLevel::DaemonSigned) => Self::Daemon,
+            Some(AttestLevel::RecorderSigned) => Self::Recorder,
+            Some(AttestLevel::LineageSigned) => Self::LineageWitness,
+            Some(AttestLevel::SelfSigned) => Self::Agent(AgentAttestation::SelfSigned),
+            Some(AttestLevel::SignedByPeer) => Self::Agent(AgentAttestation::SignedByPeer),
+            Some(AttestLevel::PeerAttested) => Self::Agent(AgentAttestation::PeerAttested),
+            Some(AttestLevel::Unsigned) => Self::Unsigned,
+            None => Self::Unrecognised,
+        }
+    }
+}
+
+/// v1.0.0 L4 (PR-3) — the failing axis a `Failed` row belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureFailure {
+    /// Legacy daemon/audit-verifier signature failure (a stripped / forged
+    /// daemon-signed row, or a malformed signature blob). The `signature_failure`
+    /// axis surfaced in [`AuditTrailReport::signature_failures`].
+    DaemonSignature,
+    /// v0.9.0 G9 — a `recorder_signed` row failed recorder-key verification.
+    /// A role-separation failure.
+    RecorderVerification,
+    /// v0.9.0 G9 (C2) — a `daemon_signed` governance row DEMOTED once a recorder
+    /// key is enrolled. A role-separation failure.
+    DaemonRoleDemotion,
+    /// #10074 (S-6) — a daemon-signed row ABOVE the legacy cutoff carries a
+    /// signature that verifies only under the untagged payload-only form. It
+    /// fails that row and lands in [`AuditTrailReport::signature_failures`];
+    /// it never blocks a later append.
+    LegacyPayloadOnlyAfterCutoff,
+    /// #10105 — an agent-signed row with NO signature (NULL column).
+    AgentSignatureMissing,
+    /// #10105 — an agent-signed row whose signature is not exactly
+    /// [`ed25519_dalek::SIGNATURE_LENGTH`] bytes (an empty blob included).
+    AgentSignatureMalformed,
+    /// #10684 — an `operator_signed` row with a missing/malformed signature or
+    /// one that failed Ed25519 verification against the enrolled operator key.
+    OperatorVerification,
+}
+
+impl SignatureFailure {
+    /// The exact, stable reason string the verify CLIs print for this failure.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::DaemonSignature => "daemon_signature_invalid",
+            Self::RecorderVerification => "recorder_signature_invalid",
+            Self::DaemonRoleDemotion => "daemon_role_demoted",
+            Self::LegacyPayloadOnlyAfterCutoff => "legacy_payload_only_after_cutoff",
+            Self::AgentSignatureMissing => "agent_signature_missing",
+            Self::AgentSignatureMalformed => "agent_signature_malformed",
+            Self::OperatorVerification => "operator_signature_invalid",
+        }
+    }
+}
+
+/// v1.0.0 L4 (PR-3) — TRI-STATE per-row Ed25519 verdict. Every row the chain
+/// walk visits lands in EXACTLY ONE bucket, so a skip is no longer silently
+/// discarded: `Verified` counts toward `rows_positively_verified`, while both
+/// `Skipped` and `Failed` count as UNVERIFIED (folded into [`SignatureCheck`]
+/// only when an out-of-band audit pin is enrolled).
+///
+/// The legacy two-bool split is preserved verbatim through
+/// [`RowSignatureVerdict::signature_failure`] /
+/// [`RowSignatureVerdict::role_separation_failure`], so the
+/// `signature_failures` / `role_separation_failures` sets both backends already
+/// surface are byte-identical when no pin is enrolled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowSignatureVerdict {
+    /// The row's signature POSITIVELY verified against an enrolled key (the
+    /// audit-pin daemon key or the recorder pin).
+    Verified,
+    /// The row was not verified but this is a legitimate WITHHOLD, not a
+    /// failure. Carries the [`SkipReason`]. Counted as unverified.
+    Skipped(SkipReason),
+    /// The row carried a signature that did NOT verify, or a role-separation
+    /// demotion. Carries the [`SignatureFailure`] axis. Counted as unverified.
+    Failed(SignatureFailure),
+}
+
+impl RowSignatureVerdict {
+    /// `true` iff the row positively verified against an enrolled key.
+    #[must_use]
+    pub fn is_verified(self) -> bool {
+        matches!(self, RowSignatureVerdict::Verified)
+    }
+
+    /// Legacy `signature_failure` axis — a daemon/audit signature that did not
+    /// verify. Preserved so [`AuditTrailReport::signature_failures`] is
+    /// byte-identical to the pre-tri-state behaviour.
+    #[must_use]
+    pub fn signature_failure(self) -> bool {
+        matches!(
+            self,
+            RowSignatureVerdict::Failed(
+                SignatureFailure::DaemonSignature
+                    | SignatureFailure::LegacyPayloadOnlyAfterCutoff
+                    | SignatureFailure::AgentSignatureMissing
+                    | SignatureFailure::AgentSignatureMalformed
+                    | SignatureFailure::OperatorVerification
+            )
+        )
+    }
+
+    /// #10105 — `true` iff the row is an agent-signed domain object this walk
+    /// did not verify (its own counter, never `Verified`).
+    #[must_use]
+    pub fn is_agent_signed_skip(self) -> bool {
+        matches!(
+            self,
+            RowSignatureVerdict::Skipped(SkipReason::AgentSignedDomainObject)
+        )
+    }
+
+    /// #10105 — the exact failure of an agent-signed row whose signature is
+    /// missing or malformed, else `None`.
+    #[must_use]
+    pub fn agent_signature_defect(self) -> Option<SignatureFailure> {
+        match self {
+            RowSignatureVerdict::Failed(
+                f @ (SignatureFailure::AgentSignatureMissing
+                | SignatureFailure::AgentSignatureMalformed),
+            ) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// v0.9.0 G9 role-separation axis — a recorder-verify failure OR a C2
+    /// daemon-governance demotion. Preserved so the role-separation verdict
+    /// input is byte-identical to the pre-tri-state behaviour.
+    #[must_use]
+    pub fn role_separation_failure(self) -> bool {
+        matches!(
+            self,
+            RowSignatureVerdict::Failed(
+                SignatureFailure::RecorderVerification | SignatureFailure::DaemonRoleDemotion
+            )
+        )
+    }
 }
 
 /// v0.9.0 G9 (#1826) — classify ONE row's per-row Ed25519 verification. The
 /// SHARED verification core so the sqlite [`verify_chain`] walk and the
-/// postgres verify twin (C7) surface IDENTICAL failure sets (K3 parity):
+/// postgres verify twin (C7) surface IDENTICAL failure sets (K3 parity).
+/// It matches EXHAUSTIVELY on the row's [`SignerIdentity`]:
 ///
+/// - a `lineage_signed` witness row is `Skipped(LineageWitness)` (G13);
 /// - a `recorder_signed` row is verified against `recorder_verifier` over
 ///   `DOMAIN_RECORDER || signing_input_bytes(payload, cause)`; when NO recorder
 ///   pubkey is enrolled the row is SKIPPED (C6 — never false-failed vs daemon);
+/// - #10105 — an agent-signed row (`self_signed`, `signed_by_peer`,
+///   `peer_attested`) is NEVER checked against the daemon key: a signature of
+///   exactly [`ed25519_dalek::SIGNATURE_LENGTH`] bytes is
+///   `Skipped(AgentSignedDomainObject)` (never `Verified`), a missing one is
+///   `Failed(AgentSignatureMissing)` and any other length is
+///   `Failed(AgentSignatureMalformed)`, with or without a daemon verifier;
 /// - a `daemon_signed` governance row is DEMOTED to a role-separation failure
 ///   once a recorder key is enrolled (C2);
-/// - every other row routes to the legacy daemon verifier (#1071 / #1452),
-///   byte-identical to the pre-G9 behaviour.
+/// - every other row (`daemon_signed`, `unsigned`, an unrecognised level)
+///   routes to the legacy daemon verifier (#1071 / #1452), so an unrecognised
+///   level fails closed when a verifier is installed.
 #[must_use]
 pub fn classify_row_signature(
     event: &SignedEvent,
     daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
     recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    cutoff: &LegacyCutoff,
 ) -> RowSignatureVerdict {
-    use crate::models::AttestLevel;
-    if event.attest_level == AttestLevel::LineageSigned.as_str() {
+    match SignerIdentity::of(&event.attest_level) {
         // v0.9.0 G13 (#1828) — identity-lineage WITNESS row. Its
         // `signature` is the succession signature by the record's
         // PREDECESSOR key over the `LINEAGE_DOMAIN`-tagged bytes, not a
@@ -948,84 +1439,201 @@ pub fn classify_row_signature(
         // (surfaced as `AuditTrailReport::lineage`); this walk still
         // audits the row's CHAIN LINKAGE — the same disjoint-property
         // split the module docs pin for chain-break vs signature.
-        return RowSignatureVerdict::default();
-    }
-    if event.attest_level == AttestLevel::RecorderSigned.as_str() {
-        // RECORDER-signed row (C6: withhold when no recorder pubkey enrolled).
-        let Some(rk) = recorder_verifier else {
-            return RowSignatureVerdict::default();
-        };
-        let ok = match event.signature.as_deref() {
-            Some(sig_bytes) if !sig_bytes.is_empty() => match <[u8; 64]>::try_from(sig_bytes) {
-                Ok(arr) => {
-                    let sig = ed25519_dalek::Signature::from_bytes(&arr);
-                    let preimage = crate::governance::audit::recorder_signing_preimage(
-                        &event.payload_hash,
-                        event.cause_hash.as_deref(),
-                    );
-                    rk.verify_strict(&preimage, &sig).is_ok()
+        //
+        // v1.0.0 L4 (PR-3) — COUNTED as `Skipped(LineageWitness)` rather than
+        // silently discarded: once an out-of-band audit pin is enrolled a row
+        // DOWNGRADED into this skip class (attest relabeled, signature stripped)
+        // stops being a free pass — it is `unverified` → dirty. See
+        // [`SignatureCheck`].
+        SignerIdentity::LineageWitness => RowSignatureVerdict::Skipped(SkipReason::LineageWitness),
+        SignerIdentity::Recorder => classify_recorder_row(event, recorder_verifier),
+        SignerIdentity::Operator => classify_operator_row(event, operator_verifier),
+        // #10105 (option C, the lineage precedent) — an agent-signed domain
+        // object is signed by the agent's (or peer's) own key over that
+        // domain's bytes, so the daemon verifier would ALWAYS false-fail it.
+        // The walk checks its chain linkage (in the caller) and that a
+        // signature of the right length is present; it never verifies it.
+        //
+        // #10681 (#1414 / #1415 / #3548) — L4 `memory_capture_turn` without a
+        // host signature intentionally records `attest_level = "self_signed"`
+        // ("host-volunteered, no cryptographic host signature") with
+        // `signature = None`, whereas a host-signed capture records
+        // `attest_level = "signed_by_peer"` with a verified 64-byte Ed25519
+        // signature. Classify that exact by-design shape as `UnsignedByDesign`
+        // while keeping `AgentSignatureMissing` fail-closed for every other
+        // event type and for `signed_by_peer` / `peer_attested`.
+        SignerIdentity::Agent(agent_attest) => match event.signature.as_deref() {
+            None if agent_attest == AgentAttestation::SelfSigned
+                && event.event_type == event_types::MEMORY_CAPTURE_TURN =>
+            {
+                RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign)
+            }
+            None => RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMissing),
+            Some(sig) if sig.len() == ed25519_dalek::SIGNATURE_LENGTH => {
+                RowSignatureVerdict::Skipped(SkipReason::AgentSignedDomainObject)
+            }
+            Some(_) => RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed),
+        },
+        SignerIdentity::Unsigned if event.event_type == event_types::MEMORY_LINK_INVALIDATED => {
+            // #3203 / #10681 — `memory_link.invalidated` preserves the
+            // superseded link's 64-byte prior Ed25519 signature in `signature`
+            // (for forensic join back to `memory_link.created`) under
+            // `attest_level = "unsigned"`. It is NOT a daemon signature over
+            // the invalidation's `payload_hash`. Fail closed on any malformed
+            // non-empty length; skip cleanly as `AgentSignedDomainObject` when
+            // a 64-byte prior signature is present, or `UnsignedByDesign` when
+            // absent/empty.
+            match event.signature.as_deref() {
+                Some(sig) if sig.len() == ed25519_dalek::SIGNATURE_LENGTH => {
+                    RowSignatureVerdict::Skipped(SkipReason::AgentSignedDomainObject)
                 }
-                Err(_) => false,
-            },
-            _ => false,
-        };
-        return RowSignatureVerdict {
-            signature_failure: false,
-            role_separation_failure: !ok,
-        };
+                Some(sig) if !sig.is_empty() => {
+                    RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed)
+                }
+                _ => RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign),
+            }
+        }
+        SignerIdentity::Daemon
+            if recorder_verifier.is_some()
+                && event.event_type
+                    == crate::governance::agent_action::GOVERNANCE_CHECK_EVENT_TYPE =>
+        {
+            // C2 DAEMON DEMOTION — a daemon-signed governance row is no longer an
+            // acceptable recorder attestation once a recorder key is enrolled.
+            RowSignatureVerdict::Failed(SignatureFailure::DaemonRoleDemotion)
+        }
+        SignerIdentity::Daemon | SignerIdentity::Unsigned | SignerIdentity::Unrecognised => {
+            classify_daemon_row(event, daemon_verifier, cutoff)
+        }
     }
-    if recorder_verifier.is_some()
-        && event.attest_level == AttestLevel::DaemonSigned.as_str()
-        && event.event_type == crate::governance::agent_action::GOVERNANCE_CHECK_EVENT_TYPE
-    {
-        // C2 DAEMON DEMOTION — a daemon-signed governance row is no longer an
-        // acceptable recorder attestation once a recorder key is enrolled.
-        return RowSignatureVerdict {
-            signature_failure: false,
-            role_separation_failure: true,
-        };
-    }
-    // Legacy daemon verifier (#1071 / #1452), unchanged.
-    let Some(vk) = daemon_verifier else {
-        return RowSignatureVerdict::default();
+}
+
+/// v0.9.0 G9 (#1826) — a `recorder_signed` row (C6: withheld when no recorder
+/// pubkey is enrolled).
+fn classify_recorder_row(
+    event: &SignedEvent,
+    recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
+) -> RowSignatureVerdict {
+    let Some(rk) = recorder_verifier else {
+        // v1.0.0 L4 — COUNTED as `Skipped(RecorderUnenrolled)`, not
+        // discarded (closes the same downgrade class as the lineage arm).
+        return RowSignatureVerdict::Skipped(SkipReason::RecorderUnenrolled);
     };
-    let failed = match event.signature.as_ref() {
+    let ok = match event.signature.as_deref() {
+        Some(sig_bytes) if !sig_bytes.is_empty() => match <[u8; 64]>::try_from(sig_bytes) {
+            Ok(arr) => {
+                let sig = ed25519_dalek::Signature::from_bytes(&arr);
+                let preimage = crate::governance::audit::recorder_signing_preimage(
+                    &event.payload_hash,
+                    event.cause_hash.as_deref(),
+                );
+                rk.verify_strict(&preimage, &sig).is_ok()
+            }
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    if ok {
+        RowSignatureVerdict::Verified
+    } else {
+        RowSignatureVerdict::Failed(SignatureFailure::RecorderVerification)
+    }
+}
+
+/// #10684 — an `operator_signed` row (`rules_store`, `policy_version`,
+/// `epoch_apply`). Signs `event.payload_hash` (32 bytes) directly with the
+/// operator Ed25519 key.
+///
+/// - Missing or malformed (`len != 64`) signature fails closed with
+///   `OperatorVerification` even when no operator pubkey is enrolled.
+/// - Enrolled `operator_verifier`: `verify_strict(&event.payload_hash, &sig)`
+///   -> `Verified` if valid, `Failed(OperatorVerification)` otherwise.
+/// - Unenrolled (`None`): `Skipped(OperatorUnenrolled)` (never false-fails
+///   against the daemon key).
+fn classify_operator_row(
+    event: &SignedEvent,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
+) -> RowSignatureVerdict {
+    let sig_arr: [u8; 64] = match event.signature.as_deref() {
+        Some(sig_bytes) => match <[u8; 64]>::try_from(sig_bytes) {
+            Ok(arr) => arr,
+            Err(_) => {
+                return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
+            }
+        },
+        None => return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification),
+    };
+    let Some(ok) = operator_verifier else {
+        return RowSignatureVerdict::Skipped(SkipReason::OperatorUnenrolled);
+    };
+    let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
+    if ok.verify_strict(&event.payload_hash, &sig).is_ok() {
+        RowSignatureVerdict::Verified
+    } else {
+        RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification)
+    }
+}
+
+/// The legacy daemon verifier for `daemon_signed`, `unsigned` and
+/// unrecognised rows.
+fn classify_daemon_row(
+    event: &SignedEvent,
+    daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    cutoff: &LegacyCutoff,
+) -> RowSignatureVerdict {
+    // Legacy daemon verifier (#1071 / #1452), unchanged — the caller resolves
+    // the EFFECTIVE verifier (the out-of-band `AI_MEMORY_AUDIT_PUBKEY` pin when
+    // enrolled, else the in-process daemon key), so this arm is pin-agnostic.
+    let Some(vk) = daemon_verifier else {
+        // No key to verify against (unsigned daemon + no pin). v1.0.0 L4 —
+        // COUNTED as `Skipped(NoVerifier)`; never dirties without a pin.
+        return RowSignatureVerdict::Skipped(SkipReason::NoVerifier);
+    };
+    match event.signature.as_ref() {
         Some(sig_bytes) if !sig_bytes.is_empty() => {
-            match <[u8; 64]>::try_from(sig_bytes.as_slice()) {
-                Ok(arr) => {
-                    let sig = ed25519_dalek::Signature::from_bytes(&arr);
-                    // #1925 (CWE-347) — accept EITHER the identity-bound input
-                    // (sqlite rows re-signed at append over the full attribution
-                    // tuple) OR the legacy payload-only input (postgres rows +
-                    // pre-#1925 rows). A row tampered in any identity column
-                    // fails the identity check; the payload-only fallback never
-                    // re-validates a tampered identity because a payload-only
-                    // signature is not over the identity pre-image at all. So the
-                    // sqlite head-row identity-tamper attack is caught fail-closed
-                    // while legitimate postgres/legacy rows still verify.
-                    let id_input = daemon_row_signing_input(event);
-                    let pay_input =
-                        signing_input_bytes(&event.payload_hash, event.cause_hash.as_deref());
-                    let ok = vk.verify_strict(&id_input, &sig).is_ok()
-                        || vk.verify_strict(&pay_input, &sig).is_ok();
-                    !ok
+            // #10074 (CWE-347, 3-agent vote (71472661) V1-SIGNED-EVENTS-FALLBACK)
+            // — the signature verifies under exactly ONE form
+            // ([`daemon_signature_form`]), and the verdict is a function of
+            // that form and the row's place relative to the validated
+            // [`LegacyCutoff`]. There is no accept-either: an untagged legacy
+            // form is accepted only at or below the cutoff (S-5), the cutoff
+            // row only when it IS the validated cutoff row, and every other
+            // daemon domain's signature (tombstone, revision leaf, governance,
+            // event payload) matches no form here (S-4).
+            let form = daemon_signature_form(vk, event);
+            let in_prefix = event.sequence >= 1 && event.sequence <= cutoff.sequence();
+            match form {
+                DaemonForm::EventRowTagged if event.event_type != LEGACY_CUTOFF_EVENT_TYPE => {
+                    RowSignatureVerdict::Verified
                 }
-                Err(_) => true,
+                DaemonForm::CutoffTagged if cutoff.row_sequence() == Some(event.sequence) => {
+                    RowSignatureVerdict::Verified
+                }
+                DaemonForm::LegacyIdentity | DaemonForm::LegacyPayloadOnly if in_prefix => {
+                    RowSignatureVerdict::Verified
+                }
+                DaemonForm::LegacyPayloadOnly => {
+                    RowSignatureVerdict::Failed(SignatureFailure::LegacyPayloadOnlyAfterCutoff)
+                }
+                _ => RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature),
             }
         }
         // #1452 — fail-closed on a missing signature when a verifier IS
-        // installed, EXCEPT the by-design legacy `unsigned` rows.
-        _ => event.attest_level != crate::models::AttestLevel::Unsigned.as_str(),
-    };
-    RowSignatureVerdict {
-        signature_failure: failed,
-        role_separation_failure: false,
+        // installed, EXCEPT the by-design legacy `unsigned` rows (withheld).
+        _ => {
+            if event.attest_level == crate::models::AttestLevel::Unsigned.as_str() {
+                RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign)
+            } else {
+                RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature)
+            }
+        }
     }
 }
 
 pub fn verify_chain(
     conn: &Connection,
     since_sequence: Option<i64>,
+    audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
 ) -> Result<ChainVerificationReport> {
     let lower = since_sequence.unwrap_or(0);
     let mut stmt = conn
@@ -1048,8 +1656,17 @@ pub fn verify_chain(
     // with `signing_key: None`); in that case we record no signature
     // failures because there is no key to verify against — the
     // verifier is structure-only on an unsigned daemon.
-    let verifier: Option<ed25519_dalek::VerifyingKey> =
+    // v1.0.0 L4 (PR-3) — the EFFECTIVE daemon verifier: the out-of-band
+    // `AI_MEMORY_AUDIT_PUBKEY` pin (threaded as `audit_pubkey`) takes precedence
+    // when enrolled, else the in-process daemon key. The pin lets a verify-only
+    // auditor (a rotated / restored / federated node without the private signing
+    // key in-process) actually verify daemon-signed rows, and — folded into
+    // `is_clean` via [`SignatureCheck`] — makes an unverifiable row (a stripped /
+    // downgraded / forged row) DIRTY. When no pin is enrolled this is exactly the
+    // pre-L4 in-process key (byte-identical legacy).
+    let in_process: Option<ed25519_dalek::VerifyingKey> =
         crate::governance::audit::resolve_daemon_verifying_key();
+    let verifier: Option<&ed25519_dalek::VerifyingKey> = audit_pubkey.or(in_process.as_ref());
     // v0.9.0 G9 (#1826) — recorder K1 pin authority. When enrolled, a
     // `recorder_signed` row is verified against THIS pubkey over the
     // domain-separated preimage (never the daemon key), and a `daemon_signed`
@@ -1059,8 +1676,21 @@ pub fn verify_chain(
         crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
+    // #10684 — operator pubkey authority (`AI_MEMORY_OPERATOR_PUBKEY` or
+    // `operator.key.pub` in the key dir). Resolved once per walk so
+    // `operator_signed` rows verify against the operator key instead of
+    // false-failing against the daemon key.
+    let operator_verifier: Option<ed25519_dalek::VerifyingKey> =
+        crate::governance::rules_store::resolve_operator_pubkey();
+    // #10074 (S-2) — the cutoff is resolved over the WHOLE table, whatever
+    // `since_sequence` is, so a windowed walk that starts above the cutoff
+    // still refuses every legacy form when the cutoff is missing or invalid.
+    let cutoff = resolve_sqlite_legacy_cutoff(conn, verifier)?;
     let mut signature_failures: Vec<i64> = Vec::new();
     let mut role_separation_failures: Vec<i64> = Vec::new();
+    let mut rows_positively_verified: u64 = 0;
+    let mut agent_signed_rows_not_verified: u64 = 0;
+    let mut agent_signature_defects: Vec<(i64, SignatureFailure)> = Vec::new();
 
     let mut expected_seq = lower + 1;
     let mut prev_canonical_hash: [u8; 32] = ZERO_HASH;
@@ -1148,12 +1778,28 @@ pub fn verify_chain(
         // the postgres verify twin (C7) surface IDENTICAL signature_failures +
         // role_separation_failures (K3 parity). A signature failure is disjoint
         // from a chain break by design (per-row forgery vs substrate tamper).
-        let rv = classify_row_signature(&event, verifier.as_ref(), recorder_verifier.as_ref());
-        if rv.signature_failure {
+        let rv = classify_row_signature(
+            &event,
+            verifier,
+            recorder_verifier.as_ref(),
+            operator_verifier.as_ref(),
+            &cutoff,
+        );
+        if rv.is_verified() {
+            rows_positively_verified += 1;
+        }
+        if rv.signature_failure() {
             signature_failures.push(event.sequence);
         }
-        if rv.role_separation_failure {
+        if rv.role_separation_failure() {
             role_separation_failures.push(event.sequence);
+        }
+        // #10105 — agent-signed rows: their own counter and exact defects.
+        if rv.is_agent_signed_skip() {
+            agent_signed_rows_not_verified += 1;
+        }
+        if let Some(f) = rv.agent_signature_defect() {
+            agent_signature_defects.push((event.sequence, f));
         }
 
         // Recompute the canonical hash for the NEXT iteration.
@@ -1167,10 +1813,594 @@ pub fn verify_chain(
 
     Ok(ChainVerificationReport {
         rows_checked,
+        rows_positively_verified,
         chain_break,
         signature_failures,
         role_separation_failures,
+        agent_signed_rows_not_verified,
+        agent_signature_defects,
     })
+}
+
+/// #10074 — the full-row projection shared by the cutoff resolver and the
+/// mint, in [`read_signed_event_row`] column order.
+const SIGNED_EVENT_ROW_COLUMNS: &str = "id, agent_id, event_type, payload_hash, signature, \
+     attest_level, timestamp, prev_hash, COALESCE(sequence, 0), cause_hash";
+
+/// #10074 — map one [`SIGNED_EVENT_ROW_COLUMNS`] row.
+fn read_signed_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedEvent> {
+    Ok(SignedEvent {
+        id: row.get(0)?,
+        agent_id: row.get(1)?,
+        event_type: row.get(2)?,
+        payload_hash: row.get(3)?,
+        signature: row.get(4)?,
+        attest_level: row.get(5)?,
+        timestamp: row.get(6)?,
+        prev_hash: row.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
+        sequence: row.get(8)?,
+        cause_hash: row.get::<_, Option<Vec<u8>>>(9)?,
+    })
+}
+
+/// #10074 (S-2) — resolve the sqlite legacy cutoff. Exactly one row of type
+/// [`LEGACY_CUTOFF_EVENT_TYPE`] must exist and validate against every row
+/// below it ([`LegacyCutoffResolver`]); zero, two or more, or an invalid one
+/// yields [`LegacyCutoff::none`].
+///
+/// # Errors
+/// Propagates a `rusqlite` read error.
+pub fn resolve_sqlite_legacy_cutoff(
+    conn: &Connection,
+    verifier: Option<&ed25519_dalek::VerifyingKey>,
+) -> Result<LegacyCutoff> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {SIGNED_EVENT_ROW_COLUMNS} FROM signed_events WHERE event_type = ?1 \
+             ORDER BY COALESCE(sequence, 0) ASC LIMIT 2"
+        ))
+        .context("legacy cutoff: prepare")?;
+    let cutoffs: Vec<SignedEvent> = stmt
+        .query_map(params![LEGACY_CUTOFF_EVENT_TYPE], read_signed_event_row)
+        .context("legacy cutoff: query")?
+        .collect::<rusqlite::Result<_>>()
+        .context("legacy cutoff: collect")?;
+    let [cutoff_row] = cutoffs.as_slice() else {
+        return Ok(LegacyCutoff::none());
+    };
+    let db_id = genesis_db_id(conn)?;
+    let mut resolver = LegacyCutoffResolver::new(cutoff_row, verifier, db_id.as_deref());
+    feed_sqlite_prefix(conn, cutoff_row.sequence, &mut resolver)?;
+    Ok(resolver.finish())
+}
+
+/// #10074 — feed every row with `sequence < below` to `resolver`, ascending.
+fn feed_sqlite_prefix(
+    conn: &Connection,
+    below: i64,
+    resolver: &mut LegacyCutoffResolver<'_>,
+) -> Result<()> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {SIGNED_EVENT_ROW_COLUMNS} FROM signed_events \
+             WHERE COALESCE(sequence, 0) < ?1 ORDER BY COALESCE(sequence, 0) ASC"
+        ))
+        .context("legacy cutoff: prepare prefix")?;
+    let mut rows = stmt
+        .query(params![below])
+        .context("legacy cutoff: prefix")?;
+    while let Some(row) = rows.next().context("legacy cutoff: prefix row")? {
+        resolver.feed(&read_signed_event_row(row).context("legacy cutoff: prefix map")?);
+    }
+    Ok(())
+}
+
+/// #10074 (S-3) — why [`mint_legacy_cutoff`] refused. Nothing was written,
+/// except for [`Self::AnchorNotDurable`]: the row is committed and the next
+/// mint repairs its anchor (#10104).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LegacyCutoffMintRefusal {
+    /// No daemon signing key is installed in this process.
+    NoDaemonKey,
+    /// The forensic sink is down, so the off-table anchor cannot be written.
+    ForensicSinkDown,
+    /// A cutoff row already exists in the table.
+    CutoffRowExists,
+    /// An off-table cutoff anchor for this database already exists (a cutoff
+    /// row was minted once and has since been removed).
+    AnchorExists,
+    /// The chain is empty: there is no legacy prefix to bound.
+    EmptyChain,
+    /// The chain has a sequence or `prev_hash` break at this sequence.
+    ChainBreak(i64),
+    /// A daemon-signed row carries a signature that verifies under no form.
+    UnverifiableRow(i64),
+    /// #10101 — a daemon-signed row carries an untagged daemon signature over
+    /// bytes that are not a payload digest (the forensic sink's form): it is
+    /// not legacy by construction, so the mint never certifies it.
+    ForeignSignatureForm(i64),
+    /// #10102 — a legacy-form row sits after the first tagged row: the
+    /// certified legacy prefix must be contiguous and end before it.
+    LegacyAfterTagged {
+        /// The legacy-form row.
+        sequence: i64,
+        /// The first `EventRow`-tagged row of the chain.
+        first_tagged: i64,
+    },
+    /// #10104 — the cutoff row is committed but the anchor written after the
+    /// commit could not be read back verified; the next mint repairs it.
+    AnchorNotDurable,
+    /// #10103 — the off-table anchor exists but is not trusted (a line for
+    /// this database is unsigned, its signature does not verify, it is
+    /// malformed, two signed lines disagree, or the log cannot be read).
+    AnchorUnverified(crate::governance::audit::LegacyCutoffAnchorDefect),
+    /// #10104 — the verified anchor and the certified cutoff row disagree.
+    AnchorMismatch {
+        /// `cutoff_sequence` of the anchor.
+        anchored_sequence: i64,
+        /// `cutoff_payload_hash` of the anchor.
+        anchored_payload_hash: String,
+        /// `sequence` of the cutoff row.
+        row_sequence: i64,
+        /// Lower-hex `payload_hash` of the cutoff row.
+        row_payload_hash: String,
+    },
+}
+
+impl std::fmt::Display for LegacyCutoffMintRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoDaemonKey => f.write_str("no daemon signing key is installed"),
+            Self::ForensicSinkDown => f.write_str("the forensic audit sink is not enabled"),
+            Self::CutoffRowExists => f.write_str("a legacy cutoff row already exists"),
+            Self::AnchorExists => {
+                f.write_str("a legacy cutoff anchor for this database already exists")
+            }
+            Self::EmptyChain => f.write_str("the signed_events chain is empty"),
+            Self::ChainBreak(s) => write!(f, "the chain breaks at sequence {s}"),
+            Self::UnverifiableRow(s) => {
+                write!(
+                    f,
+                    "the daemon signature at sequence {s} verifies under no form"
+                )
+            }
+            Self::ForeignSignatureForm(s) => write!(
+                f,
+                "the daemon signature at sequence {s} is an untagged signature over a \
+                 non-digest payload, not a legacy form"
+            ),
+            Self::LegacyAfterTagged {
+                sequence,
+                first_tagged,
+            } => write!(
+                f,
+                "the legacy-form row at sequence {sequence} follows the first tagged row at \
+                 sequence {first_tagged}"
+            ),
+            Self::AnchorNotDurable => f.write_str(
+                "the cutoff row is committed but its off-table anchor could not be read back; \
+                 re-run the mint to repair the anchor",
+            ),
+            Self::AnchorUnverified(defect) => {
+                write!(
+                    f,
+                    "the off-table legacy cutoff anchor is not trusted: {defect}"
+                )
+            }
+            Self::AnchorMismatch {
+                anchored_sequence,
+                anchored_payload_hash,
+                row_sequence,
+                row_payload_hash,
+            } => write!(
+                f,
+                "the off-table anchor binds cutoff_sequence={anchored_sequence} \
+                 payload_hash={anchored_payload_hash} but the cutoff row at \
+                 sequence={row_sequence} has payload_hash={row_payload_hash}"
+            ),
+        }
+    }
+}
+
+/// #10101 / #10102 — the mint's refusal for a prefix the resolver's
+/// contiguity check did not certify (shared by both backends).
+impl From<legacy_cutoff::PrefixRefusal> for LegacyCutoffMintRefusal {
+    fn from(r: legacy_cutoff::PrefixRefusal) -> Self {
+        use legacy_cutoff::PrefixRefusal as P;
+        match r {
+            P::NoVerifier => Self::NoDaemonKey,
+            P::NoDatabaseIdentity | P::EmptyPrefix => Self::EmptyChain,
+            P::ChainBreak(s) => Self::ChainBreak(s),
+            P::UnverifiableRow(s) => Self::UnverifiableRow(s),
+            P::ForeignSignatureForm(s) => Self::ForeignSignatureForm(s),
+            P::CutoffRowInPrefix(_) => Self::CutoffRowExists,
+            P::LegacyAfterTagged {
+                sequence,
+                first_tagged,
+            } => Self::LegacyAfterTagged {
+                sequence,
+                first_tagged,
+            },
+        }
+    }
+}
+
+/// #10074 / #10104 — what a successful mint did, with the cutoff row's
+/// sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyCutoffMinted {
+    /// A new cutoff row was committed, then its anchor written and verified.
+    Minted(i64),
+    /// The certified cutoff row was already committed with no anchor (a crash
+    /// between the commit and the anchor write); its anchor was written and
+    /// verified. No row was written.
+    AnchorRepaired(i64),
+}
+
+/// #10074 — the outcome of a mint.
+pub type LegacyCutoffMint = std::result::Result<LegacyCutoffMinted, LegacyCutoffMintRefusal>;
+
+/// #10104 — the cutoff rows a mint finds in the table, judged by the shared
+/// [`LegacyCutoffResolver`] (both backends).
+pub(crate) enum ExistingCutoff {
+    /// No cutoff-type row.
+    None,
+    /// One or more cutoff-type rows, none of which certifies its prefix.
+    Uncertified,
+    /// Exactly one cutoff row, and it certifies its prefix.
+    Certified(SignedEvent),
+}
+
+/// #10104 — what the mint does next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MintStep {
+    /// Append a new cutoff row, commit, then write the anchor.
+    Mint,
+    /// Write the missing anchor of the committed cutoff row.
+    Repair {
+        /// `sequence` of the committed cutoff row.
+        row_sequence: i64,
+        /// Lower-hex `payload_hash` of the committed cutoff row.
+        payload_hash_hex: String,
+    },
+}
+
+/// #10103 / #10104 — the decision both mints share. An untrusted anchor is
+/// an exact refusal before anything else; a certified row with no anchor is
+/// the crash-between state and is repaired; a row with a matching anchor, an
+/// uncertified row, or an anchor without a row refuses; a verified anchor
+/// that disagrees with the row is a mismatch.
+pub(crate) fn mint_step(
+    existing: &ExistingCutoff,
+    anchor: crate::governance::audit::LegacyCutoffAnchor,
+) -> std::result::Result<MintStep, LegacyCutoffMintRefusal> {
+    use crate::governance::audit::LegacyCutoffAnchor as A;
+    let anchored = match anchor {
+        A::Unverified(defect) => return Err(LegacyCutoffMintRefusal::AnchorUnverified(defect)),
+        A::Absent => None,
+        A::Verified {
+            cutoff_sequence,
+            cutoff_payload_hash,
+        } => Some((cutoff_sequence, cutoff_payload_hash)),
+    };
+    match (existing, anchored) {
+        (ExistingCutoff::None, None) => Ok(MintStep::Mint),
+        (ExistingCutoff::None, Some(_)) => Err(LegacyCutoffMintRefusal::AnchorExists),
+        (ExistingCutoff::Uncertified, _) => Err(LegacyCutoffMintRefusal::CutoffRowExists),
+        (ExistingCutoff::Certified(row), None) => Ok(MintStep::Repair {
+            row_sequence: row.sequence,
+            payload_hash_hex: hex_lower(&row.payload_hash),
+        }),
+        (ExistingCutoff::Certified(row), Some((seq, hash))) => {
+            let row_hash = hex_lower(&row.payload_hash);
+            if seq == row.sequence.saturating_sub(1) && hash == row_hash {
+                Err(LegacyCutoffMintRefusal::CutoffRowExists)
+            } else {
+                Err(LegacyCutoffMintRefusal::AnchorMismatch {
+                    anchored_sequence: seq,
+                    anchored_payload_hash: hash,
+                    row_sequence: row.sequence,
+                    row_payload_hash: row_hash,
+                })
+            }
+        }
+    }
+}
+
+/// #10104 — write the anchor of the cutoff row at `row_sequence`, AFTER the
+/// row is committed (both backends), and read it back verified under `vk`.
+/// A crash before this leaves a committed row with no anchor, which the next
+/// mint detects and repairs ([`MintStep::Repair`]).
+///
+/// # Errors
+/// Propagates a forensic-sink write error.
+pub(crate) fn write_anchor_after_commit(
+    db_id: &str,
+    row_sequence: i64,
+    payload_hash_hex: &str,
+    vk: &ed25519_dalek::VerifyingKey,
+) -> Result<std::result::Result<(), LegacyCutoffMintRefusal>> {
+    use crate::governance::audit;
+    let cutoff_sequence = row_sequence.saturating_sub(1);
+    audit::try_record_integrity(audit::IntegrityRow::LegacyCutoff {
+        cutoff_sequence,
+        cutoff_payload_hash: payload_hash_hex,
+        db_id,
+    })?;
+    audit::flush_blocking();
+    let expected = audit::LegacyCutoffAnchor::Verified {
+        cutoff_sequence,
+        cutoff_payload_hash: payload_hash_hex.to_string(),
+    };
+    if audit::legacy_cutoff_anchor(db_id, vk) == expected {
+        Ok(Ok(()))
+    } else {
+        Ok(Err(LegacyCutoffMintRefusal::AnchorNotDurable))
+    }
+}
+
+/// #10104 — what a mint's transaction leaves for after its commit: the anchor
+/// of a committed cutoff row (new, or found with no anchor) still to write.
+#[derive(Debug)]
+pub(crate) struct AnchorDue {
+    /// The database identity the anchor binds.
+    pub(crate) db_id: String,
+    /// The outcome reported once the anchor verified.
+    pub(crate) outcome: LegacyCutoffMinted,
+    /// Lower-hex `payload_hash` of the committed cutoff row.
+    pub(crate) payload_hash_hex: String,
+}
+
+impl LegacyCutoffMinted {
+    /// The cutoff row's `sequence`.
+    #[must_use]
+    pub fn sequence(self) -> i64 {
+        match self {
+            Self::Minted(seq) | Self::AnchorRepaired(seq) => seq,
+        }
+    }
+}
+
+/// #10104 — the commit token. It lives in its own module so that nothing,
+/// not even the rest of this file, can build a [`Committed`] except the two
+/// functions here, each of which commits the open transaction first.
+mod mint_commit {
+    use super::AnchorDue;
+    use anyhow::{Context, Result};
+    use rusqlite::Connection;
+
+    /// #10104 — an [`AnchorDue`] whose transaction COMMITTED; [`super::finish_mint`]
+    /// takes only this, so no mint can write the anchor before its commit.
+    #[derive(Debug)]
+    pub(crate) struct Committed(AnchorDue);
+
+    impl Committed {
+        /// The due anchor of the committed transaction.
+        pub(crate) fn due(&self) -> &AnchorDue {
+            &self.0
+        }
+    }
+
+    /// #10104 — COMMIT the sqlite mint transaction, then hand out its due
+    /// anchor.
+    pub(crate) fn commit_sqlite_mint(conn: &Connection, due: AnchorDue) -> Result<Committed> {
+        conn.execute_batch("COMMIT")
+            .context("mint legacy cutoff: commit")?;
+        Ok(Committed(due))
+    }
+
+    /// #10104 — commit the postgres mint transaction (consumed), then hand
+    /// out its due anchor.
+    ///
+    /// # Errors
+    /// The commit's `sqlx` error; the anchor is then not due.
+    #[cfg(feature = "sal-postgres")]
+    pub(crate) async fn commit_pg_mint(
+        tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        due: AnchorDue,
+    ) -> std::result::Result<Committed, sqlx::Error> {
+        tx.commit().await?;
+        Ok(Committed(due))
+    }
+}
+#[cfg(feature = "sal-postgres")]
+pub(crate) use mint_commit::commit_pg_mint;
+use mint_commit::{Committed, commit_sqlite_mint};
+
+/// #10104 — the shared tail of both mints, run only after the transaction
+/// COMMITTED: write the due anchor, read it back verified, name the outcome.
+///
+/// # Errors
+/// Propagates a forensic-sink write error.
+pub(crate) fn finish_mint(
+    committed: &Committed,
+    vk: &ed25519_dalek::VerifyingKey,
+) -> Result<LegacyCutoffMint> {
+    let due = committed.due();
+    Ok(write_anchor_after_commit(
+        &due.db_id,
+        due.outcome.sequence(),
+        &due.payload_hash_hex,
+        vk,
+    )?
+    .map(|()| due.outcome))
+}
+
+/// #10074 (S-3, `3-agent vote (71472661) V1-SIGNED-EVENTS-FALLBACK`) — mint
+/// the single legacy cutoff row, under an explicit operator order
+/// (`ai-memory verify-signed-events-chain --mint-legacy-cutoff`). No boot,
+/// migration, upgrade or config path calls this.
+///
+/// Inside one `BEGIN IMMEDIATE` transaction it reads the off-table anchor
+/// (each line used only after its signature verified, #10103) and the cutoff
+/// rows, and decides with [`mint_step`]: an untrusted anchor, an existing
+/// cutoff row with its anchor, an anchor with no row, an empty or broken
+/// chain, or a daemon-signed row that verifies under no form refuses; else it
+/// appends the cutoff row at `head + 1` and COMMITS. Only after the commit
+/// does it write the anchor and read it back verified (#10104). A crash
+/// between the two leaves a certified row with no anchor, which the next run
+/// detects and repairs (anchor only, no row). Stored rows are never
+/// rewritten.
+///
+/// # Errors
+/// Propagates a `rusqlite` or forensic-sink error (an open transaction is
+/// rolled back). A policy refusal is `Ok(Err(refusal))`.
+pub fn mint_legacy_cutoff(conn: &Connection) -> Result<LegacyCutoffMint> {
+    use crate::governance::{audit, daemon_signer};
+    let Some(vk) = daemon_signer::verifying_key() else {
+        return Ok(Err(LegacyCutoffMintRefusal::NoDaemonKey));
+    };
+    if !audit::is_enabled() {
+        return Ok(Err(LegacyCutoffMintRefusal::ForensicSinkDown));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .context("mint legacy cutoff: begin")?;
+    let due = match mint_legacy_cutoff_in_tx(conn, &vk) {
+        Ok(Ok(due)) => due,
+        Ok(Err(refusal)) => {
+            rollback_mint(conn);
+            return Ok(Err(refusal));
+        }
+        Err(e) => {
+            rollback_mint(conn);
+            return Err(e);
+        }
+    };
+    // #10104 — the row (if any) is committed BEFORE the anchor is written.
+    let committed = commit_sqlite_mint(conn, due)?;
+    finish_mint(&committed, &vk)
+}
+
+/// Roll back the mint transaction; a failed rollback is logged (the
+/// connection drops the transaction when it closes).
+fn rollback_mint(conn: &Connection) {
+    if let Err(e) = conn.execute_batch("ROLLBACK") {
+        tracing::error!("mint legacy cutoff: rollback failed: {e}");
+    }
+}
+
+/// #10104 — the cutoff-type rows of the table (lowest sequence first, at
+/// most two), judged by the shared resolver.
+fn sqlite_existing_cutoff(
+    conn: &Connection,
+    vk: &ed25519_dalek::VerifyingKey,
+    db_id: &str,
+) -> Result<ExistingCutoff> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {SIGNED_EVENT_ROW_COLUMNS} FROM signed_events WHERE event_type = ?1 \
+             ORDER BY COALESCE(sequence, 0) ASC LIMIT 2"
+        ))
+        .context("mint legacy cutoff: prepare cutoff rows")?;
+    let cutoffs: Vec<SignedEvent> = stmt
+        .query_map(params![LEGACY_CUTOFF_EVENT_TYPE], read_signed_event_row)
+        .context("mint legacy cutoff: cutoff rows")?
+        .collect::<rusqlite::Result<_>>()
+        .context("mint legacy cutoff: collect cutoff rows")?;
+    let row = match <[SignedEvent; 1]>::try_from(cutoffs) {
+        Ok([row]) => row,
+        Err(rows) if rows.is_empty() => return Ok(ExistingCutoff::None),
+        Err(_) => return Ok(ExistingCutoff::Uncertified),
+    };
+    let mut resolver = LegacyCutoffResolver::new(&row, Some(vk), Some(db_id));
+    feed_sqlite_prefix(conn, row.sequence, &mut resolver)?;
+    if resolver.finish().row_sequence() == Some(row.sequence) {
+        Ok(ExistingCutoff::Certified(row))
+    } else {
+        Ok(ExistingCutoff::Uncertified)
+    }
+}
+
+/// #10103 / #10104 — the in-transaction half of the sqlite mint: decide with
+/// [`mint_step`], and for a mint insert the row (the caller commits, then
+/// writes the anchor).
+fn mint_legacy_cutoff_in_tx(
+    conn: &Connection,
+    vk: &ed25519_dalek::VerifyingKey,
+) -> Result<std::result::Result<AnchorDue, LegacyCutoffMintRefusal>> {
+    use crate::governance::{audit, daemon_signer};
+    let Some(db_id) = genesis_db_id(conn)? else {
+        return Ok(Err(LegacyCutoffMintRefusal::EmptyChain));
+    };
+    let existing = sqlite_existing_cutoff(conn, vk, &db_id)?;
+    match mint_step(&existing, audit::legacy_cutoff_anchor(&db_id, vk)) {
+        Err(refusal) => return Ok(Err(refusal)),
+        Ok(MintStep::Repair {
+            row_sequence,
+            payload_hash_hex,
+        }) => {
+            return Ok(Ok(AnchorDue {
+                db_id,
+                outcome: LegacyCutoffMinted::AnchorRepaired(row_sequence),
+                payload_hash_hex,
+            }));
+        }
+        Ok(MintStep::Mint) => {}
+    }
+    let report = verify_chain(conn, None, Some(vk))?;
+    if let Some(at) = report.chain_break {
+        return Ok(Err(LegacyCutoffMintRefusal::ChainBreak(at)));
+    }
+    let (head, _) = read_chain_head(conn).context("mint legacy cutoff: head")?;
+    if head < 1 {
+        return Ok(Err(LegacyCutoffMintRefusal::EmptyChain));
+    }
+    let mut row = SignedEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        agent_id: legacy_cutoff::LEGACY_CUTOFF_AGENT_ID.to_string(),
+        event_type: LEGACY_CUTOFF_EVENT_TYPE.to_string(),
+        payload_hash: Vec::new(),
+        signature: None,
+        attest_level: crate::models::AttestLevel::DaemonSigned
+            .as_str()
+            .to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        prev_hash: Vec::new(),
+        sequence: head.saturating_add(1),
+        cause_hash: None,
+    };
+    // #10101 / #10102 — the resolver classifies every prefix row and certifies
+    // only a contiguous legacy prefix before the first tagged row; the mint
+    // never vouches for an unverifiable, foreign or late legacy row.
+    let mut resolver = LegacyCutoffResolver::new(&row, Some(vk), Some(&db_id));
+    feed_sqlite_prefix(conn, row.sequence, &mut resolver)?;
+    let (payload_hash, last_hash) = match resolver.mint_payload_hash() {
+        Ok(v) => v,
+        Err(refusal) => return Ok(Err(refusal.into())),
+    };
+    row.payload_hash = payload_hash;
+    row.prev_hash = last_hash;
+    let Some((sig, _)) = daemon_signer::sign(
+        daemon_signer::DaemonDomain::LegacyCutoff,
+        &daemon_row_signing_input(&row),
+    ) else {
+        return Ok(Err(LegacyCutoffMintRefusal::NoDaemonKey));
+    };
+    row.signature = Some(sig);
+    conn.execute(
+        "INSERT INTO signed_events \
+            (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
+             prev_hash, sequence, cause_hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL)",
+        params![
+            row.id,
+            row.agent_id,
+            row.event_type,
+            row.payload_hash,
+            row.signature,
+            row.attest_level,
+            row.timestamp,
+            row.prev_hash,
+            row.sequence,
+        ],
+    )
+    .context("mint legacy cutoff: insert")?;
+    Ok(Ok(AnchorDue {
+        db_id,
+        outcome: LegacyCutoffMinted::Minted(row.sequence),
+        payload_hash_hex: hex_lower(&row.payload_hash),
+    }))
 }
 
 /// Operator-facing end-to-end report over the append-only
@@ -1325,6 +2555,15 @@ pub enum RollbackCheck {
     Unknown,
     /// Anchor pinned; DB head `>=` anchored high-water — no rollback evidence.
     NotDetected,
+    /// v1.0.0 #2370 — no anchor history for THIS database: either a fresh
+    /// (empty-chain, genesis-less) database against an anchor log with no
+    /// pinned lines at all, or a v3 log whose pinned lines ALL carry a
+    /// DIFFERENT `db_id` (sibling databases sharing one witness mount).
+    /// Clean; NEVER refuses the open, even under require-mode — the fix for
+    /// the second-healthy-DB boot-DoS. A head-0 opener against a log WITH
+    /// pinned id-less/own lines stays on the `Evidence` path (a rollback
+    /// that wipes `signed_events` to empty must never become undetectable).
+    NotApplicable,
     /// DB head below the anchor with no operator sanction — rollback evidence.
     Evidence {
         /// Highest witness-signed head anchored off-table.
@@ -1380,6 +2619,150 @@ pub fn compute_rollback_verdict(
                 }
             }
         }
+    }
+}
+
+/// Operator-facing chain-name label for the primary audit chain, used in the
+/// `chain` field of the [`HeadHashCheck`] / [`WitnessCheck`] verdicts (one
+/// named SSOT, per the "no hardcoded literals" enforcement directive).
+pub const CHAIN_SIGNED_EVENTS: &str = "signed_events";
+/// Operator-facing chain-name label for the dual-chain revision spine.
+pub const CHAIN_MEMORY_REVISIONS: &str = "memory_revisions";
+
+/// v1.0.0 #1873 (CWE-354) — verdict of the audit-head HASH-anchor check: does
+/// the surviving head row's recomputed canonical hash equal the hash the
+/// off-table anchor (#1850 forensic watermark) / the dual-chain WITNESS (#1822)
+/// recorded at the SAME sequence?
+///
+/// The pre-#1873 `TruncationCheck` / `WitnessCheck` verdicts compare the head
+/// SEQUENCE only (`db_head < anchored_head`), so on an UNSIGNED daemon (no
+/// enrolled key → `verify_chain` verifier `None`) an attacker with DB write
+/// access can rewrite the whole suffix with recomputed `prev_hash` at the SAME
+/// length and both seq-only checks read clean. Both anchors already RECORD the
+/// head canonical hash (`head_canonical_hash` in the watermark payload;
+/// `signed_head_hash` / `revisions_head_hash` in the witness resolution) — this
+/// verdict finally COMPARES it.
+///
+/// `Unknown` withholds (default posture) when there is no anchor OR the head
+/// row is absent — never a false alarm. `NotDetected` = the recomputed head
+/// hash equals the anchored hash. `Mismatch` = a same-length suffix rewrite of
+/// the head row was detected (dirty, like [`TruncationCheck::Detected`]).
+///
+/// # Known bounds (honest scoping — do NOT overclaim)
+/// * `canonical_chain_bytes` deliberately EXCLUDES `prev_hash` (hash-agility),
+///   so a single head-row hash does NOT transitively bind interior rows: an
+///   interior / mid-suffix rewrite BELOW the anchored head that leaves the head
+///   row's own columns intact, and a rewrite of the up-to-`WATERMARK_INTERVAL`-1
+///   un-anchored rows ABOVE the last watermark, are NOT caught here. The
+///   off-host `AI_MEMORY_LOG_SINK=syslog` tier (or a future rolling/accumulator
+///   hash) is the residual-closing control for those.
+/// * `#1930` encoding-skew transient: `canonical_chain_bytes` is NOT
+///   byte-identical to the pre-#1930 encoding, so an anchor emitted by a
+///   pre-#1930 binary and re-verified by a post-#1930 binary can `Mismatch` on
+///   a CLEAN head row — a NARROW, one-time window that closes as soon as the
+///   next watermark fires (≤`WATERMARK_INTERVAL` appends, or graceful shutdown)
+///   under the new encoding. Any deployment that has emitted one watermark
+///   since the #1930 upgrade is unaffected.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HeadHashCheck {
+    /// No anchor available, or the head row is absent — verdict withheld
+    /// (the safe default; never a false alarm).
+    Unknown,
+    /// The recomputed head-row canonical hash equals the anchored hash.
+    NotDetected,
+    /// A same-length suffix rewrite of the head row was detected: the anchored
+    /// head hash and the recomputed head-row hash differ at EQUAL sequence.
+    Mismatch {
+        /// Which chain the mismatch was found on
+        /// (`signed_events` | `memory_revisions`).
+        chain: String,
+        /// The anchor source + truncated hashes for the operator report.
+        detail: String,
+    },
+}
+
+/// v1.0.0 #1873 — compute the [`HeadHashCheck`] verdict for ONE anchor+chain.
+/// Pure (no I/O) so the recompute-and-compare policy is unit-testable in
+/// isolation (the `compute_rollback_verdict` precedent); the I/O wrapper reads
+/// the anchors + recomputes the head-row hash and folds the per-anchor verdicts
+/// (first `Mismatch` wins) inside `verify_audit_trail` on BOTH backends (K3
+/// parity). `anchored_hash` = the off-table / witness head hash (`None` = no
+/// anchor → withhold); `recomputed_hash` = `SHA-256(canonical_chain_bytes(head
+/// row))` in lowercase hex (`None` = head row absent → withhold). Comparison is
+/// case-insensitive so a hex-case difference is never a false `Mismatch`.
+#[must_use]
+pub fn compute_head_hash_verdict(
+    anchored_hash: Option<&str>,
+    recomputed_hash: Option<&str>,
+    chain: &str,
+) -> HeadHashCheck {
+    match (anchored_hash, recomputed_hash) {
+        // Structural non-comparability → withhold (never a false alarm).
+        (None, _) | (_, None) => HeadHashCheck::Unknown,
+        (Some(anchored), Some(recomputed)) if anchored.eq_ignore_ascii_case(recomputed) => {
+            HeadHashCheck::NotDetected
+        }
+        (Some(anchored), Some(recomputed)) => {
+            let head = |h: &str| h.chars().take(12).collect::<String>();
+            HeadHashCheck::Mismatch {
+                chain: chain.to_string(),
+                detail: format!(
+                    "{chain} head-row canonical hash mismatch at equal sequence \
+                     (same-length suffix rewrite): anchored {}… != recomputed {}…",
+                    head(anchored),
+                    head(recomputed)
+                ),
+            }
+        }
+    }
+}
+
+/// v1.0.0 #1873 — fold the per-anchor [`HeadHashCheck`] verdicts (the #1850
+/// forensic watermark + the #1822 dual-chain witness, each for the chains it
+/// anchors) into the single `AuditTrailReport.head_hash` verdict. Precedence:
+/// ANY `Mismatch` wins (a same-length rewrite on ANY anchored chain is dirty —
+/// the FIRST such, so the forensic lane is passed first); else if ANY lane
+/// verified a `NotDetected` (a real match happened) the verdict is
+/// `NotDetected`; else `Unknown` (no anchor was comparable → withhold). Pure so
+/// both backends' `verify_audit_trail` fold identically (K3 parity).
+#[must_use]
+pub fn fold_head_hash_verdicts(verdicts: Vec<HeadHashCheck>) -> HeadHashCheck {
+    if let Some(mismatch) = verdicts
+        .iter()
+        .find(|v| matches!(v, HeadHashCheck::Mismatch { .. }))
+    {
+        return mismatch.clone();
+    }
+    if verdicts
+        .iter()
+        .any(|v| matches!(v, HeadHashCheck::NotDetected))
+    {
+        return HeadHashCheck::NotDetected;
+    }
+    HeadHashCheck::Unknown
+}
+
+/// v1.0.0 L7 (PR-4, forensic-audit-trail wave) — apply the exoneration
+/// asymmetry to ONE forensic-watermark [`HeadHashCheck`] verdict.
+///
+/// A `Mismatch` (CONVICTION) always stands: a stripped daemon signature must
+/// never SUPPRESS a same-length-rewrite conviction. A `NotDetected`
+/// (EXONERATION) is DOWNGRADED to `Unknown` (withheld) unless `exonerate_ok`, so
+/// an UNAUTHENTICATED anchor can never mint a clean head-hash bill of health.
+/// `Unknown` passes through. `exonerate_ok` is
+/// [`crate::governance::audit::audit_watermark_exoneration_authenticated`],
+/// which is `true` when no out-of-band audit pin is enrolled (legacy
+/// trust-the-anchor) OR the forensic watermark authenticates against the pin.
+/// Pure so BOTH backends' `verify_audit_trail` gate the forensic-watermark
+/// sub-lane identically (K3 parity). The witness dual-head sub-lane is NOT
+/// routed through here — it is already consumed only via its own K1 pin +
+/// signature gate (`verified_witness_dual_head`).
+#[must_use]
+pub fn exoneration_gated_head_hash(verdict: HeadHashCheck, exonerate_ok: bool) -> HeadHashCheck {
+    match verdict {
+        HeadHashCheck::NotDetected if !exonerate_ok => HeadHashCheck::Unknown,
+        other => other,
     }
 }
 
@@ -1602,6 +2985,33 @@ pub fn compute_witness_verdict(
     WitnessCheck::NotDetected
 }
 
+/// v1.0.0 #1873 F3 (#2203) — the witness dual head, extracted ONLY when the
+/// latest witness checkpoint passes the SAME K1 pin + signature gate
+/// [`compute_witness_verdict`] enforces, so the head-hash lane can never trust a
+/// FORGED in-DB checkpoint to mint a false `Mismatch` (or an unearned
+/// `NotDetected`). Returns `None` — the head-hash lane then withholds
+/// (`Unknown`) — when there is no anchor, no out-of-band pin to anchor the
+/// pubkey, the K1 pin fails, or the signature is invalid. Mirrors the pin-FIRST
+/// discipline of [`compute_witness_verdict`]; shared by both backends (K3 parity).
+#[must_use]
+pub fn verified_witness_dual_head(
+    latest_witness: Option<&crate::models::Checkpoint>,
+    enrolled_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+) -> Option<crate::governance::audit::WitnessDualHead> {
+    let cp = latest_witness?;
+    // No out-of-band pin → cannot cryptographically anchor the pubkey → withhold
+    // (mirrors `compute_witness_verdict`'s `enrolled_pubkey.is_none()` withhold).
+    let expected = enrolled_pubkey?;
+    // K1 pin FIRST, then signature self-consistency over the canonical resolution.
+    if cp.resolver_pubkey.as_slice() != expected.to_bytes().as_slice() {
+        return None;
+    }
+    if !crate::checkpoints::verify(cp) {
+        return None;
+    }
+    crate::governance::audit::parse_witness_dual_head(cp)
+}
+
 /// Cause-binding verdict (#1822 K2). `rows_without_cause == 0` →
 /// [`CauseBinding::NotDetected`]; otherwise [`CauseBinding::Detected`] under
 /// require-mode (fail-closed) or [`CauseBinding::Unknown`] (withhold) by
@@ -1614,6 +3024,78 @@ pub fn compute_cause_binding_verdict(rows_without_cause: i64, require: bool) -> 
         CauseBinding::Detected { rows_without_cause }
     } else {
         CauseBinding::Unknown
+    }
+}
+
+/// v1.0.0 L4 (PR-3) — verdict of the per-row audit-SIGNATURE coverage check,
+/// driven by `unverified = rows_checked - rows_positively_verified` and whether
+/// an out-of-band [`crate::governance::audit::AUDIT_PUBKEY_ENV`] pin is enrolled.
+///
+/// - [`Unenforced`](SignatureCheck::Unenforced) — NO audit pin enrolled: the
+///   coverage is INFORMATIONAL only and NEVER dirties [`AuditTrailReport::is_clean`]
+///   (byte-identical legacy — rotated / restored / federated nodes that cannot
+///   verify every historical row do not regress). This is the default.
+/// - [`Verified`](SignatureCheck::Verified) — an audit pin IS enrolled and EVERY
+///   walked row positively verified.
+/// - [`Unverified`](SignatureCheck::Unverified) — an audit pin IS enrolled and
+///   `unverified` of `checked` rows did NOT positively verify (a stripped,
+///   DOWNGRADED, forged, or skip-class row). A hard-dirty verdict.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SignatureCheck {
+    /// No audit pin enrolled — informational only, never dirties `is_clean`.
+    Unenforced {
+        /// Rows the chain walk visited inside the window.
+        checked: u64,
+        /// Rows that did NOT positively verify (informational without a pin).
+        unverified: u64,
+    },
+    /// Audit pin enrolled and every walked row positively verified.
+    Verified {
+        /// Rows the chain walk visited inside the window.
+        checked: u64,
+    },
+    /// Audit pin enrolled and `unverified` rows did not positively verify.
+    Unverified {
+        /// Rows the chain walk visited inside the window.
+        checked: u64,
+        /// Rows that did NOT positively verify (skip-class / stripped / forged).
+        unverified: u64,
+    },
+}
+
+/// v1.0.0 L4 (PR-3) — fold the per-row signature coverage into a
+/// [`SignatureCheck`]. Pure (no I/O) so the fold policy is unit-testable and
+/// SHARED by both backends' `verify_audit_trail` (K3 parity): sqlite and the
+/// [`crate::store::postgres::PostgresStore::verify_audit_trail`] twin call THIS
+/// same fn, so a verdict true on one backend can never be silently absent on the
+/// other.
+///
+/// `checked` is every row the chain walk visited; `positively_verified` is the
+/// subset that verified against an enrolled key. When NO audit pin is enrolled
+/// (`pin_enrolled == false`) the verdict is `Unenforced` (informational; never
+/// dirties `is_clean`); when a pin IS enrolled any unverified row yields
+/// `Unverified` (dirty).
+#[must_use]
+pub fn compute_signature_verdict(
+    checked: u64,
+    positively_verified: u64,
+    pin_enrolled: bool,
+) -> SignatureCheck {
+    let unverified = checked.saturating_sub(positively_verified);
+    if !pin_enrolled {
+        return SignatureCheck::Unenforced {
+            checked,
+            unverified,
+        };
+    }
+    if unverified == 0 {
+        SignatureCheck::Verified { checked }
+    } else {
+        SignatureCheck::Unverified {
+            checked,
+            unverified,
+        }
     }
 }
 
@@ -1663,6 +3145,11 @@ pub struct AuditTrailReport {
     /// (that preserves the byte-identical legacy verdict); the security-bearing
     /// recorder/judge/stopper forgeries land in `role_separation`.
     pub signature_failures: Vec<i64>,
+    /// #10105 — agent-signed domain-object rows in the window whose chain
+    /// linkage was checked but whose signature this walk did NOT verify (their
+    /// per-domain verifier owns them). Never part of a positive verification.
+    /// Populated IDENTICALLY by both backends.
+    pub agent_signed_rows_not_verified: u64,
     /// v0.9.0 G9 (#1826) — three-key Recorder/Judge/Stopper signing-layer
     /// SEPARATION verdict (K1 pin of the judge/stopper checkpoints + per-row
     /// recorder verification + C3 distinctness + C2 daemon-demotion).
@@ -1686,6 +3173,23 @@ pub struct AuditTrailReport {
     /// `Sanctioned` (operator-attested DR) and `NotDetected` are clean. SHARED
     /// off-table reader on both backends (K3 parity). See [`RollbackCheck`].
     pub rollback: RollbackCheck,
+    /// v1.0.0 #1873 (CWE-354) — audit-head HASH-anchor verdict: the surviving
+    /// head row's recomputed canonical hash vs the anchored/witnessed head hash
+    /// at EQUAL sequence, catching a same-length suffix rewrite the seq-only
+    /// `truncation`/`witness` checks miss on an unsigned daemon. `Unknown`
+    /// withholds (default — no anchor / head row absent, byte-identical
+    /// legacy); `Mismatch` is dirty. Populated IDENTICALLY by both backends.
+    /// See [`HeadHashCheck`] for the known bounds (interior-row / sub-interval /
+    /// #1930 encoding-skew).
+    pub head_hash: HeadHashCheck,
+    /// v1.0.0 L4 (PR-3) — per-row audit-SIGNATURE coverage verdict, driven by
+    /// `unverified = rows_checked - rows_positively_verified` and whether an
+    /// out-of-band `AI_MEMORY_AUDIT_PUBKEY` pin is enrolled. `Unenforced` (no
+    /// pin) is INFORMATIONAL and never dirties (byte-identical legacy);
+    /// `Unverified` (pin enrolled + an unverifiable/skip-class/downgraded row)
+    /// is dirty. Populated IDENTICALLY by both backends via the SHARED
+    /// [`compute_signature_verdict`] (K3 parity). See [`SignatureCheck`].
+    pub signature_check: SignatureCheck,
 }
 
 impl AuditTrailReport {
@@ -1735,6 +3239,18 @@ impl AuditTrailReport {
                 self.rollback,
                 RollbackCheck::Evidence { .. } | RollbackCheck::Missing
             )
+            // v1.0.0 #1873 (CWE-354) — a head-hash Mismatch (same-length suffix
+            // rewrite detected at equal sequence) is dirty, like
+            // TruncationCheck::Detected; Unknown/NotDetected keep an otherwise-
+            // clean report clean (no anchor / head row absent = legacy-identical).
+            && !matches!(self.head_hash, HeadHashCheck::Mismatch { .. })
+            // v1.0.0 L4 (PR-3) — a per-row signature-coverage Unverified verdict
+            // is dirty ONLY when an audit pin is enrolled (that is the sole
+            // variant `compute_signature_verdict` emits with a pin + an
+            // unverified row). Unenforced (no pin) / Verified keep an otherwise-
+            // clean report clean, so a deployment without a pin is byte-identical
+            // legacy (rotated / restored / federated nodes do not regress).
+            && !matches!(self.signature_check, SignatureCheck::Unverified { .. })
     }
 }
 
@@ -1799,7 +3315,7 @@ impl AuditTrailReport {
 ///   evade detection. The residual-closing control for that hostile-host /
 ///   unsigned posture is shipping the forensic log OFF-HOST via the
 ///   `AI_MEMORY_LOG_SINK=syslog` tier (RFC 5424 over TLS, RFC 5425;
-///   CLAUDE.md env rows #86 / #88-90) so the anchor lands on a collector
+///   `ARCHITECTURE_REFERENCE.md` env rows #86 / #88-90) so the anchor lands on a collector
 ///   the host attacker cannot reach. A [`TruncationCheck::Unknown`]
 ///   verdict (no anchor available) withholds judgement — it never raises a
 ///   false alarm and never reports intact-because-of-anchor.
@@ -1818,7 +3334,11 @@ impl AuditTrailReport {
 /// Returns the underlying `rusqlite` error if any of the head /
 /// floor / gap-scan queries fail, or the `verify_chain` error.
 #[allow(clippy::too_many_lines)]
-pub fn verify_audit_trail(conn: &Connection, since: Option<&str>) -> Result<AuditTrailReport> {
+pub fn verify_audit_trail(
+    conn: &Connection,
+    since: Option<&str>,
+    audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+) -> Result<AuditTrailReport> {
     // Chain head — highest sequence in the WHOLE table (independent of
     // the window). `MAX(sequence)` is NULL on an empty table → 0.
     let head_sequence: i64 = conn
@@ -1837,19 +3357,51 @@ pub fn verify_audit_trail(conn: &Connection, since: Option<&str>) -> Result<Audi
     // No SIEM/syslog call here (the report is the surface); the off-host
     // `AI_MEMORY_LOG_SINK=syslog` tier is the residual-closing control for
     // the hostile-host / unsigned-daemon posture (see fn-level docs).
-    let truncation = match crate::governance::audit::last_audit_watermark() {
-        Some((anchored_head, _head_canonical_hash)) => {
-            if head_sequence < anchored_head {
-                TruncationCheck::Detected {
-                    anchored_head,
-                    db_head: head_sequence,
+    // v1.0.0 L7 (PR-4) — EXONERATION-authenticity gate. The exonerating verdict
+    // lanes (`TruncationCheck::NotDetected`, `HeadHashCheck::NotDetected` on the
+    // forensic watermark) may render clean ONLY when this holds; the CONVICTING
+    // lanes ignore it and keep reading the raw unauthenticated watermark.
+    // Enrollment-gated on the out-of-band `AI_MEMORY_AUDIT_PUBKEY` pin (no pin →
+    // legacy trust-the-anchor). SHARED with the postgres twin (K3 parity).
+    // v1.0.0 #2955 — this database's genesis-derived identity scopes the SHARED
+    // on-host forensic watermark reads below (both the truncation lane and the
+    // #1873 head-hash lane), so a sibling DB sharing this sink can never bleed
+    // its head into THIS db's verdict. `Ok(None)` on an empty chain = the #3068
+    // WITHHOLD posture (an identity-less opener cannot own an identified
+    // sibling's watermark). v1.0.0 #3006/#3068 — PROPAGATE a genuine read fault
+    // instead of the pre-fix silent `Err → None` degrade: `None` now WITHHOLDS
+    // the truncation verdict, so swallowing a read fault to `None` would
+    // silently blind the lane rather than surface the fault. The chain head read
+    // above already `?`-propagates the same-table read, so this is consistent
+    // (mirrors the rollback/emission lanes' propagation, and the pg twin's
+    // `.map_err(…)?` on the identical genesis fetch — K3 parity).
+    let watermark_db_id = genesis_db_id(conn)
+        .context("verify_audit_trail: read genesis db-id for per-database watermark scoping")?;
+    let exonerate_ok = crate::governance::audit::audit_watermark_exoneration_authenticated(
+        audit_pubkey,
+        watermark_db_id.as_deref(),
+    );
+    let truncation =
+        match crate::governance::audit::last_audit_watermark(watermark_db_id.as_deref()) {
+            Some((anchored_head, _head_canonical_hash)) => {
+                if head_sequence < anchored_head {
+                    // CONVICT on the raw (unauthenticated) anchor — a stripped
+                    // signature must never SUPPRESS a truncation conviction.
+                    TruncationCheck::Detected {
+                        anchored_head,
+                        db_head: head_sequence,
+                    }
+                } else if exonerate_ok {
+                    TruncationCheck::NotDetected
+                } else {
+                    // L7 — a pin is enrolled but the anchor did not authenticate:
+                    // WITHHOLD the clean bill of health rather than exonerate on
+                    // unauthenticated evidence.
+                    TruncationCheck::Unknown
                 }
-            } else {
-                TruncationCheck::NotDetected
             }
-        }
-        None => TruncationCheck::Unknown,
-    };
+            None => TruncationCheck::Unknown,
+        };
 
     // Resolve the RFC3339 `since` timestamp to a sequence FLOOR: the
     // max sequence of any row strictly BEFORE the window. `verify_chain`
@@ -1869,8 +3421,11 @@ pub fn verify_audit_trail(conn: &Connection, since: Option<&str>) -> Result<Audi
 
     let since_sequence = if floor > 0 { Some(floor) } else { None };
 
-    // Reuse the canonical chain verifier — no reimplemented crypto.
-    let report = verify_chain(conn, since_sequence).context("verify_audit_trail: verify_chain")?;
+    // Reuse the canonical chain verifier — no reimplemented crypto. v1.0.0 L4
+    // (PR-3) — thread the out-of-band audit pin so the walk verifies daemon rows
+    // against it (when enrolled) and counts positively-verified rows.
+    let report = verify_chain(conn, since_sequence, audit_pubkey)
+        .context("verify_audit_trail: verify_chain")?;
 
     // Independent monotonic-sequence gap scan over the SAME window.
     // `verify_chain` records only the FIRST break sequence; operators
@@ -1987,8 +3542,92 @@ pub fn verify_audit_trail(conn: &Connection, since: Option<&str>) -> Result<Audi
     let lineage = compute_identity_lineage_verdict(conn, require_lineage);
 
     // v1.0.0 #1946 D — rollback-evidence verdict from the SHARED off-table
-    // anchor reader (identical verdict on the postgres twin, K3 parity).
-    let rollback = crate::governance::audit::compute_rollback_verdict_for_report(head_sequence);
+    // anchor reader. #2370: scoped by this database's genesis-derived id (a
+    // read fault degrades to `None` = the conservative count-every-line
+    // posture). The postgres twin passes `None` pending the check-side
+    // db-id parity follow-up (#2373).
+    let db_id = genesis_db_id(conn).ok().flatten();
+    let rollback = crate::governance::audit::compute_rollback_verdict_for_report(
+        head_sequence,
+        db_id.as_deref(),
+    );
+
+    // v1.0.0 #1873 (CWE-354) — audit-head HASH-anchor check. The seq-only
+    // `truncation` + `witness` verdicts above miss a SAME-LENGTH suffix rewrite
+    // on an unsigned daemon (recomputed `prev_hash`, equal row count). For every
+    // anchor that records a head hash — the #1850 forensic watermark
+    // (signed_events) + the #1822 dual-chain WITNESS (signed_events AND
+    // memory_revisions) — recompute the canonical hash of the SURVIVING ROW AT
+    // THE ANCHORED SEQUENCE and compare whenever `anchored_seq <= db_head`
+    // (#2202). Comparing AT the anchored sequence — not only when it is still the
+    // head — convicts a rewrite spanning the anchored row even after the daemon
+    // has appended past the watermark (the steady state ~63/64 of the time) or
+    // the attacker appended one linked row to push the head past the anchor.
+    // `canonical_chain_bytes` excludes `prev_hash` and rows are append-immutable,
+    // so the anchored row's hash is stable under later appends and this can never
+    // false-positive; `anchored_seq > db_head` stays withheld (the truncation /
+    // witness lanes own that) and a missing row at the anchored sequence (a gap
+    // surfaced above) → `None` → withhold. F3 (#2203): the witness anchor is
+    // consumed ONLY THROUGH the K1 pin + signature gate
+    // (`verified_witness_dual_head`) so a forged in-DB checkpoint can't mint a
+    // false verdict. `recompute_signed_row_hash_at` /
+    // `revisions::recompute_revision_row_hash_at` + the pure
+    // `fold_head_hash_verdicts` → the postgres twin computes an identical verdict
+    // (K3 parity). See [`HeadHashCheck`] for the interior-row / sub-interval /
+    // #1930 bounds.
+    let head_hash = {
+        let witness_dual =
+            verified_witness_dual_head(latest_witness.as_ref(), enrolled_pubkey.as_ref());
+        let mut verdicts: Vec<HeadHashCheck> = Vec::new();
+        // (a) forensic watermark → signed_events row AT the anchored sequence.
+        // v1.0.0 L7 (PR-4) — CONVICT (Mismatch) on the raw anchor, but EXONERATE
+        // (NotDetected) only behind the authenticity gate (`exonerate_ok`).
+        if let Some((anchored_head, anchored_hash)) =
+            crate::governance::audit::last_audit_watermark(watermark_db_id.as_deref())
+            && anchored_head > 0
+            && anchored_head <= head_sequence
+        {
+            let recomputed = recompute_signed_row_hash_at(conn, anchored_head)
+                .ok()
+                .flatten();
+            verdicts.push(exoneration_gated_head_hash(
+                compute_head_hash_verdict(
+                    Some(&anchored_hash),
+                    recomputed.as_deref(),
+                    CHAIN_SIGNED_EVENTS,
+                ),
+                exonerate_ok,
+            ));
+        }
+        // (b) witness dual anchor → signed_events + memory_revisions rows AT the
+        //     anchored sequences.
+        if let Some(dual) = witness_dual {
+            if dual.signed_head_sequence > 0 && dual.signed_head_sequence <= head_sequence {
+                let recomputed = recompute_signed_row_hash_at(conn, dual.signed_head_sequence)
+                    .ok()
+                    .flatten();
+                verdicts.push(compute_head_hash_verdict(
+                    Some(&dual.signed_head_hash),
+                    recomputed.as_deref(),
+                    CHAIN_SIGNED_EVENTS,
+                ));
+            }
+            if dual.revisions_head_sequence > 0 && dual.revisions_head_sequence <= revisions_head {
+                let recomputed = crate::revisions::recompute_revision_row_hash_at(
+                    conn,
+                    dual.revisions_head_sequence,
+                )
+                .ok()
+                .flatten();
+                verdicts.push(compute_head_hash_verdict(
+                    Some(&dual.revisions_head_hash),
+                    recomputed.as_deref(),
+                    CHAIN_MEMORY_REVISIONS,
+                ));
+            }
+        }
+        fold_head_hash_verdicts(verdicts)
+    };
 
     Ok(AuditTrailReport {
         total_events: usize::try_from(report.rows_checked).unwrap_or(usize::MAX),
@@ -1999,11 +3638,20 @@ pub fn verify_audit_trail(conn: &Connection, since: Option<&str>) -> Result<Audi
         since: since.map(ToString::to_string),
         truncation,
         witness,
+        head_hash,
         cause_binding,
         signature_failures: report.signature_failures.clone(),
+        agent_signed_rows_not_verified: report.agent_signed_rows_not_verified,
         role_separation,
         lineage,
         rollback,
+        // v1.0.0 L4 (PR-3) — SHARED fold (K3 parity with the pg twin). The pin
+        // is enrolled iff `audit_pubkey` was threaded in.
+        signature_check: compute_signature_verdict(
+            report.rows_checked,
+            report.rows_positively_verified,
+            audit_pubkey.is_some(),
+        ),
     })
 }
 
@@ -2168,8 +3816,26 @@ pub fn append_signed_event(conn: &Connection, event: &SignedEvent) -> Result<()>
     // INSERT pair is serialized at the SQLite layer.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .context("append signed_event: begin IMMEDIATE tx")?;
-    append_signed_event_no_tx(&tx, event)?;
-    tx.commit().context("append signed_event: commit tx")?;
+    let anchor = append_signed_event_no_tx(&tx, event)?;
+    commit_and_emit(tx, anchor).context("append signed_event: commit tx")?;
+    Ok(())
+}
+
+/// #7241 - the single sqlite commit helper for a transaction that appended
+/// signed events: COMMIT first, then record the off-table audit anchors the
+/// appends produced. A failed commit returns its error and drops the anchors
+/// unrecorded, so a rolled-back append never anchors a head that does not
+/// exist (and never claims the watermark throttle).
+///
+/// # Errors
+///
+/// Returns the `rusqlite` error of the `COMMIT`.
+pub fn commit_and_emit(
+    tx: rusqlite::Transaction<'_>,
+    anchor: crate::governance::audit::PendingAuditAnchor,
+) -> rusqlite::Result<()> {
+    tx.commit()?;
+    anchor.emit_after_commit();
     Ok(())
 }
 
@@ -2189,7 +3855,23 @@ pub fn append_signed_event(conn: &Connection, event: &SignedEvent) -> Result<()>
 /// Returns the underlying `rusqlite` error if the chain-head read
 /// fails or the INSERT itself fails. Callers MUST rollback their
 /// own transaction on error.
-pub fn append_signed_event_no_tx(conn: &Connection, event: &SignedEvent) -> Result<()> {
+///
+/// #7241 - the returned [`PendingAuditAnchor`](crate::governance::audit::PendingAuditAnchor)
+/// carries the off-table audit anchors of this append. The caller that
+/// commits the transaction emits it only AFTER the commit succeeded
+/// ([`commit_and_emit`]), or folds it into its own pending anchor when an
+/// outer caller owns the commit.
+pub fn append_signed_event_no_tx(
+    conn: &Connection,
+    event: &SignedEvent,
+) -> Result<crate::governance::audit::PendingAuditAnchor> {
+    // #10074 (S-2, S-3) — the cutoff row is written only by the operator mint.
+    if event.event_type == LEGACY_CUTOFF_EVENT_TYPE {
+        anyhow::bail!(
+            "append signed_event: event_type {LEGACY_CUTOFF_EVENT_TYPE} is reserved for the \
+             operator legacy-cutoff mint"
+        );
+    }
     let (max_seq, prev_hash) = read_chain_head(conn).context("append signed_event: read head")?;
     let next_seq = max_seq + 1;
 
@@ -2203,8 +3885,8 @@ pub fn append_signed_event_no_tx(conn: &Connection, event: &SignedEvent) -> Resu
     // decentralised signing call sites. Only when a daemon key is installed AND
     // the row is daemon-signed; recorder/lineage/unsigned rows are left
     // untouched (their signatures carry a distinct role and MUST NOT be
-    // replaced). `verify_chain`'s payload-only fallback keeps postgres and
-    // pre-#1925 rows verifying, so this is additive and fail-closed.
+    // replaced). #10074: the row signature is made under
+    // `DaemonDomain::EventRow` and verifies under that one form only.
     let signature: Option<Vec<u8>> = if event.attest_level
         == crate::models::AttestLevel::DaemonSigned.as_str()
         && event.signature.is_some()
@@ -2214,11 +3896,16 @@ pub fn append_signed_event_no_tx(conn: &Connection, event: &SignedEvent) -> Resu
             ..event.clone()
         };
         let input = daemon_row_signing_input(&row_view);
-        match crate::governance::audit::try_sign_audit_payload(&input) {
+        match crate::governance::daemon_signer::sign(
+            crate::governance::daemon_signer::DaemonDomain::EventRow,
+            &input,
+        ) {
             Some((sig, _)) => Some(sig),
             // No daemon key installed at append time — keep the caller's
-            // signature verbatim (the verifier's payload-only fallback validates
-            // it). Vanishingly rare: a daemon-signed row implies the key existed
+            // signature verbatim. #10074: it was made under
+            // `DaemonDomain::EventPayload`, which no row verifier accepts, so
+            // such a row reads as a daemon-signature failure (fail closed).
+            // Vanishingly rare: a daemon-signed row implies the key existed
             // when it was minted.
             None => event.signature.clone(),
         }
@@ -2253,17 +3940,22 @@ pub fn append_signed_event_no_tx(conn: &Connection, event: &SignedEvent) -> Resu
     // `db_head < anchored_head` — a tail truncation that a contiguous
     // surviving `1..=(head-N)` chain would otherwise hide as `chain_intact`.
     // The hash binds the anchor to the head row's content (it is exactly
-    // what the NEXT row's `prev_hash` would be). Sink-gated + fire-and-
-    // forget — never fails the append.
+    // what the NEXT row's `prev_hash` would be). Sink-gated. The anchor is
+    // best-effort: when its genesis `db_id` is absent or cannot be READ the
+    // emission is skipped (WARN, and a read error is counted) and the append
+    // still succeeds; the next emission-due append retries (3-agent vote
+    // (6def5ab6), #7604).
     //
-    // NB: emitted pre-commit on the caller's transaction. A rollback after
-    // an anchor landed could — only at an exact interval boundary, and only
-    // if no later append re-reaches the sequence — leave the anchor one
-    // ahead of the committed head. The interval makes that vanishingly
-    // rare; the residual is a single-row false "Detected", never a MISSED
-    // truncation. This is the single append chokepoint (both the public
-    // `append_signed_event` tx wrapper and every direct `_no_tx` caller
-    // route through here), so one wiring point anchors every write path.
+    // #7241 - the anchor is only COMPUTED here: it is returned as a pending
+    // value and recorded by the committing owner after `COMMIT` succeeded
+    // (`commit_and_emit`). Recording it in the caller's transaction left an
+    // anchor above the surviving head after a rollback (a false truncation
+    // verdict) and burned the throttle, so the next append that reused the
+    // sequence with a different row went un-anchored and convicted the head
+    // row of tampering (a false head-hash mismatch). This is the single
+    // append chokepoint (both the public `append_signed_event` tx wrapper and
+    // every direct `_no_tx` caller route through here), so one wiring point
+    // anchors every write path.
     let head_view = SignedEvent {
         sequence: next_seq,
         // #1925 — anchor the STORED (re-signed) signature so the off-table
@@ -2275,59 +3967,138 @@ pub fn append_signed_event_no_tx(conn: &Connection, event: &SignedEvent) -> Resu
     let mut hasher = Sha256::new();
     hasher.update(canonical_chain_bytes(&head_view));
     let head_hash_hex = hex_lower(hasher.finalize().as_slice());
-    crate::governance::audit::maybe_record_audit_watermark(next_seq, &head_hash_hex);
+    // v1.0.0 #2955 — stamp this database's genesis-derived identity into the
+    // shared on-host watermark so a restored / rotated / co-located sibling DB's
+    // anchor can never be read back as THIS db's high-water. Resolve the
+    // (query-bearing) db_id ONLY when an emission is actually due — the cheap
+    // peek keeps the genesis read off the 63-of-64 non-emitting appends,
+    // mirroring the witness lane's interval pre-check.
+    let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
+    if crate::governance::audit::watermark_emission_due(next_seq) {
+        // #7228 — never anchor a db_id-less (legacy) watermark: the reader counts
+        // it against EVERY opener of the shared sink. An absent genesis skips the
+        // emission (one WARN). A genesis READ ERROR also skips it (a WARN per
+        // skip, counted) and the append still succeeds, so the chain never
+        // stalls and best-effort callers keep their audit row; the skip backs
+        // the retry off one WATERMARK_INTERVAL (one WARN per due window), so
+        // the next emission-due append retries. decision
+        // (#7238, #7239, #7604): skip over fail closed, 3-agent vote (6def5ab6),
+        // 3-0 for skip, because failing the append stalled the chain permanently
+        // and left best-effort callers committing with no audit row. Postgres
+        // matches (savepoint around the genesis read).
+        match genesis_db_id(conn) {
+            Ok(Some(db_id)) => {
+                anchor = crate::governance::audit::PendingAuditAnchor::watermark(
+                    next_seq,
+                    &head_hash_hex,
+                    &db_id,
+                );
+            }
+            Ok(None) => crate::governance::audit::warn_watermark_skipped_no_genesis(),
+            Err(e) => {
+                #[cfg(test)]
+                tests::force_rollback_after_genesis_error(conn);
+                // #7678 (ERRORS-19) - an I/O-class error (IOERR / FULL / NOMEM)
+                // can roll the caller's transaction back on its own. The
+                // connection is then in autocommit and the audit row this
+                // function just inserted is gone, so skipping the watermark and
+                // returning Ok would report a write that did not happen: fail
+                // closed. A decode error leaves the transaction intact and keeps
+                // the voted skip.
+                if conn.is_autocommit() {
+                    return Err(e.context(
+                        "genesis read error rolled back the append transaction (audit watermark)",
+                    ));
+                }
+                crate::governance::audit::warn_watermark_skipped_genesis_read_error(&e);
+                anchor = crate::governance::audit::PendingAuditAnchor::genesis_skip(next_seq);
+                crate::governance::audit::note_genesis_skip_in_transaction(next_seq);
+            }
+        }
+    }
 
     // v0.9.0 G5b (#1822) — INDEPENDENT dual-chain audit-head witness anchor.
     // Emitted on the SAME `WATERMARK_INTERVAL` cadence (throttled), in the
-    // caller's transaction so the witness lands atomically with the head it
-    // binds. Opt-in (no-op unless a witness key is enrolled) + fire-and-
-    // forget (a witness failure NEVER fails the append). This is the single
-    // sqlite append chokepoint, so one wiring point witnesses every path.
-    maybe_emit_audit_head_witness(conn, next_seq, &head_hash_hex, false);
+    // caller's transaction so the witness checkpoint row lands atomically with
+    // the head it binds. Opt-in (no-op unless a witness key is enrolled) +
+    // fire-and-forget (a witness failure NEVER fails the append). This is the
+    // single sqlite append chokepoint, so one wiring point witnesses every
+    // path. #7241 - its OFF-TABLE head-anchor mirror rides the pending anchor
+    // and is written after commit, so a rollback cannot leave a mirror of a
+    // checkpoint the rollback discarded.
+    if let Some(cp) = maybe_emit_audit_head_witness(conn, next_seq, &head_hash_hex) {
+        anchor = anchor.with_head_anchor(cp);
+    }
 
-    Ok(())
+    Ok(anchor)
 }
 
 /// v0.9.0 G5b (#1822) — emit the dual-chain audit-head witness anchor if a
 /// witness key is enrolled AND the throttle boundary is reached (or `force`
 /// on graceful shutdown). Fire-and-forget: a witness failure is logged and
-/// swallowed — it NEVER fails the signed-events append (mirrors the #1850
-/// watermark). Opt-in: a deployment with no enrolled witness key emits
+/// swallowed — it NEVER fails the signed-events append (like the #1850
+/// watermark, which skips on a genesis read error and appends). Opt-in: a deployment with no enrolled witness key emits
 /// nothing (byte-identical legacy behaviour).
+///
+/// #7241 - returns the inserted checkpoint so the caller mirrors it OFF-TABLE
+/// only after its transaction commits.
 fn maybe_emit_audit_head_witness(
     conn: &Connection,
     signed_head_seq: i64,
     signed_head_hash: &str,
-    force: bool,
-) {
-    if let Err(e) = try_emit_audit_head_witness(conn, signed_head_seq, signed_head_hash, force) {
-        tracing::warn!(
-            target: SIGNED_EVENTS_TRACE_TARGET,
-            "audit-head witness emission failed (swallowed): {e:#}"
-        );
+) -> Option<crate::models::Checkpoint> {
+    match try_emit_audit_head_witness(conn, signed_head_seq, signed_head_hash, false, false) {
+        Ok(cp) => cp,
+        Err(e) => {
+            tracing::warn!(
+                target: SIGNED_EVENTS_TRACE_TARGET,
+                "audit-head witness emission failed (swallowed): {e:#}"
+            );
+            None
+        }
     }
 }
 
 /// Fallible core of [`maybe_emit_audit_head_witness`]. Cheap boundary
 /// pre-check FIRST (no key I/O off the hot path), then load the witness key,
 /// then claim the emission slot (CAS) and write the signed dual-head anchor.
+///
+/// `strict` (the graceful-shutdown certification, which runs outside any
+/// caller transaction, so its checkpoint INSERT is already committed) writes
+/// the off-table mirror durably here and returns `None`. The append-path call
+/// (`strict == false`) runs in the caller's transaction and returns the
+/// inserted checkpoint for a post-commit mirror (#7241).
 fn try_emit_audit_head_witness(
     conn: &Connection,
     signed_head_seq: i64,
     signed_head_hash: &str,
     force: bool,
-) -> Result<()> {
+    strict: bool,
+) -> Result<Option<crate::models::Checkpoint>> {
     use crate::governance::audit as witness;
     // Cheap pre-check — keeps witness-key file I/O off every append.
     if !force && !witness::witness_interval_reached(signed_head_seq) {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(keypair) = witness::load_witness_signing_key()? else {
-        return Ok(()); // opt-in: no witness key enrolled → no-op.
+    let keypair = if strict {
+        match witness::inspect_witness_custody()? {
+            witness::WitnessCustody::Absent => return Ok(None),
+            witness::WitnessCustody::Unloadable(detail) => {
+                return Err(anyhow::anyhow!(
+                    "witness custody is enrolled but unloadable: {detail}"
+                ));
+            }
+            witness::WitnessCustody::Signer(keypair) => keypair,
+        }
+    } else {
+        let Some(keypair) = witness::load_witness_signing_key()? else {
+            return Ok(None); // opt-in: no witness key enrolled → no-op.
+        };
+        Box::new(keypair)
     };
     // Claim the slot only once we know we can actually sign.
     if !witness::witness_claim_slot(signed_head_seq, force) {
-        return Ok(());
+        return Ok(None);
     }
     let (mem_seq, mem_hash) = crate::revisions::read_revision_chain_head(conn)
         .context("witness: read memory_revisions head")?;
@@ -2341,34 +4112,221 @@ fn try_emit_audit_head_witness(
     // v1.0.0 #1946 A — bind the OSS rollback counter (head sequence) so every
     // v1.0 witness is a `v: 2` record.
     let rollback = Some(witness::rollback_counter_for(signed_head_seq));
-    let cp = witness::build_signed_witness_checkpoint(&dual, rollback, now, &keypair)?;
+    // v1.0.0 #2370 — bind this database's genesis-derived identity so the
+    // shared off-table anchor log filters per database (`v: 3`). A chain with
+    // rows always has a genesis, so emission from this chokepoint carries it.
+    let db_id = genesis_db_id(conn).context("witness: read genesis db-id")?;
+    let cp = witness::build_signed_witness_checkpoint(&dual, rollback, db_id, now, &keypair)?;
     crate::checkpoints::insert(conn, &cp).context("witness: insert checkpoint")?;
-    // v1.0.0 #1946 B — mirror the signed anchor OFF-TABLE (fire-and-forget) so
-    // a whole-DB-file rollback is detectable at the next `db::open`.
-    witness::append_head_anchor(&cp);
-    Ok(())
+    // v1.0.0 #1946 B — mirror the signed anchor OFF-TABLE so a whole-DB-file
+    // rollback is detectable at the next `db::open`. #7241 - the append path
+    // hands the checkpoint back for a post-commit, fire-and-forget mirror.
+    if strict {
+        witness::append_head_anchor_durable(&cp)?;
+        return Ok(None);
+    }
+    Ok(Some(cp))
 }
 
 /// v0.9.0 G5b (#1822) — force-emit a dual-chain audit-head witness anchor for
 /// the CURRENT chain head, bypassing the interval throttle. The graceful-
 /// shutdown entry point: call before a clean daemon exit so the final head is
 /// witnessed even if it did not reach a `WATERMARK_INTERVAL` boundary. No-op
-/// (Ok) when no witness key is enrolled. Fire-and-forget — errors logged.
-pub fn force_emit_audit_head_witness(conn: &Connection) {
-    let (head_seq, head_hash) = match read_chain_head(conn) {
-        Ok((seq, hash)) => (seq, hex_lower(&hash)),
-        Err(e) => {
-            tracing::warn!(
-                target: SIGNED_EVENTS_TRACE_TARGET,
-                "audit-head witness shutdown flush: read head failed (swallowed): {e:#}"
-            );
-            return;
-        }
-    };
+/// when no witness key is enrolled.
+///
+/// # Errors
+/// Returns an error when enrolled custody is unloadable, the checkpoint cannot
+/// be built or inserted, or its off-table anchor cannot be durably persisted.
+pub fn try_force_emit_audit_head_witness(conn: &Connection) -> Result<()> {
+    let (head_seq, head_hash) = read_chain_head(conn)?;
     if head_seq <= 0 {
-        return;
+        return Ok(());
     }
-    maybe_emit_audit_head_witness(conn, head_seq, &head_hash, true);
+    try_emit_audit_head_witness(conn, head_seq, &hex_lower(&head_hash), true, true).map(drop)
+}
+
+/// Backward-compatible fire-and-forget wrapper for operator/legacy call sites.
+/// The daemon's final certification path uses the fallible sibling above.
+pub fn force_emit_audit_head_witness(conn: &Connection) {
+    if let Err(error) = try_force_emit_audit_head_witness(conn) {
+        tracing::warn!(
+            target: SIGNED_EVENTS_TRACE_TARGET,
+            "audit-head witness shutdown flush failed (swallowed): {error:#}"
+        );
+    }
+}
+
+/// v1.0.0 #2004 (spec §5.3) — typed disposition of one
+/// [`emit_reanchor_ceremony`] run. An EXPLICIT operator ceremony must never
+/// collapse "skipped because nothing is enrolled" with "your enrolled key is
+/// broken" (PR #2214 audit F4): the former is an opt-in no-op, the latter is
+/// a failure the operator must see (with a distinct reason + non-zero exit at
+/// the CLI).
+#[derive(Debug)]
+pub enum ReAnchorOutcome {
+    /// The ceremony ran: the anchor checkpoint was built, signed, and
+    /// inserted. Carries the inserted checkpoint for display; verifiers must
+    /// RELOAD the persisted row (PR #2214 audit F3), never trust this copy.
+    Anchored(Box<crate::models::Checkpoint>),
+    /// Opt-in no-op: no audit-witness custody is enrolled at all.
+    SkippedNoCustody,
+    /// No-op: the `signed_events` chain is empty — nothing to anchor.
+    SkippedEmptyChain,
+    /// FAILURE: witness key material exists but cannot sign (corrupt /
+    /// half-enrolled / public-only custody). Nothing was persisted.
+    KeyUnloadable(String),
+    /// FAILURE (#2242): the pre-countersign [`verify_audit_trail`] pass found
+    /// the chain DIRTY (hash-chain break, sequence gap, anchored tail
+    /// truncation, witness/head-hash anchor mismatch, or any other verdict
+    /// [`AuditTrailReport::is_clean`] treats as dirty). The ceremony REFUSES
+    /// to countersign — a re-anchor over a tampered head would convert
+    /// recoverable tamper-EVIDENCE into a fresh signed false statement.
+    /// Carries a human-readable summary of the dirty verdicts. Nothing was
+    /// persisted.
+    RefusedChainDirty(String),
+}
+
+impl ReAnchorOutcome {
+    /// Stable machine-readable reason tag for the non-`Anchored` states
+    /// (the CLI JSON `reason` field + test pins).
+    #[must_use]
+    pub fn reason_tag(&self) -> Option<&'static str> {
+        match self {
+            Self::Anchored(_) => None,
+            Self::SkippedNoCustody => Some("witness_custody_absent"),
+            Self::SkippedEmptyChain => Some("empty_chain"),
+            Self::KeyUnloadable(_) => Some("witness_key_unloadable"),
+            Self::RefusedChainDirty(_) => Some("chain_verification_failed"),
+        }
+    }
+}
+
+/// v1.0.0 #2004 (spec §5.3) — OPERATOR-INVOKED crypto-agility re-anchor
+/// ceremony: countersign the CURRENT **sqlite** `signed_events` chain head
+/// under the enrolled suite and persist it as a signed
+/// [`crate::models::ConditionType::ReAnchor`] checkpoint (the #1822
+/// witness-anchor persistence). Unlike the witness cadence this is NOT
+/// throttled and NOT fire-and-forget — it is an explicit ceremony whose
+/// disposition the operator must see, so a typed [`ReAnchorOutcome`] is
+/// returned rather than a collapsed `Option`.
+///
+/// SCOPE (PR #2214 audit F2): this operates on the LOCAL sqlite chain the
+/// given connection opens. The postgres `signed_events` chain (its own
+/// witness emission lives in `store/postgres.rs`) has NO re-anchor twin yet —
+/// tracked as issue #2217; callers must surface WHICH db/chain was anchored.
+///
+/// Custody is inspected BEFORE the chain-head read (an unloadable enrolled
+/// key must not be masked by an empty chain), via the three-state
+/// [`crate::governance::audit::inspect_witness_custody`].
+///
+/// # Errors
+/// The custody-dir resolution, head read, checkpoint build, or insert failed.
+pub fn emit_reanchor_ceremony(conn: &Connection) -> Result<ReAnchorOutcome> {
+    use crate::governance::audit::{self as witness, WitnessCustody};
+    let keypair = match witness::inspect_witness_custody()? {
+        WitnessCustody::Absent => return Ok(ReAnchorOutcome::SkippedNoCustody),
+        WitnessCustody::Unloadable(detail) => {
+            return Ok(ReAnchorOutcome::KeyUnloadable(detail));
+        }
+        WitnessCustody::Signer(kp) => kp,
+    };
+    let (head_seq, head_hash) = read_chain_head(conn).context("re-anchor: read chain head")?;
+    if head_seq <= 0 {
+        return Ok(ReAnchorOutcome::SkippedEmptyChain);
+    }
+    // v1.0.0 #2242 — VERIFY BEFORE COUNTERSIGNING (fail closed). The ceremony
+    // is exactly the moment an attacker wants a fresh countersignature over
+    // tampered history, so the FULL verifier runs first: the cross-row hash
+    // chain + sequence contiguity, the #1850 off-table truncation watermark,
+    // the #1822 witness dual-head anchor, and the #1873 head-hash anchor are
+    // all reconciled through [`verify_audit_trail`], and ANY verdict that
+    // [`AuditTrailReport::is_clean`] treats as dirty REFUSES the ceremony with
+    // the typed [`ReAnchorOutcome::RefusedChainDirty`] — the tamper is CAUGHT
+    // here, never laundered under a new signed anchor. Withheld verdicts
+    // (`Unknown` — no anchor enrolled) keep the pre-#2242 clean semantics.
+    let report = verify_audit_trail(conn, None, None).context("re-anchor: verify audit trail")?;
+    if !report.is_clean() {
+        return Ok(ReAnchorOutcome::RefusedChainDirty(dirty_chain_summary(
+            &report,
+        )));
+    }
+    let now_dt = chrono::Utc::now();
+    // head_seq > 0 is guaranteed by the guard above; propagate rather than
+    // silently anchoring sequence 0 (a false statement) on the impossible
+    // negative-seq path (degrade-never-corrupt).
+    let prior_head_sequence =
+        u64::try_from(head_seq).context("re-anchor: chain head sequence is negative")?;
+    let cp = witness::build_signed_reanchor_checkpoint(
+        &head_hash,
+        prior_head_sequence,
+        &now_dt.to_rfc3339(),
+        now_dt.timestamp(),
+        &keypair,
+    )?;
+    crate::checkpoints::insert(conn, &cp).context("re-anchor: insert checkpoint")?;
+    Ok(ReAnchorOutcome::Anchored(Box::new(cp)))
+}
+
+/// v1.0.0 #2242 — render the DIRTY verdicts of an [`AuditTrailReport`] into
+/// the human-readable refusal detail carried by
+/// [`ReAnchorOutcome::RefusedChainDirty`]. Mirrors the dirty arms of
+/// [`AuditTrailReport::is_clean`] EXACTLY (a withheld `Unknown` / clean
+/// verdict is never listed), so the operator sees WHY the ceremony refused
+/// — which tamper class fired — not just that it did.
+fn dirty_chain_summary(report: &AuditTrailReport) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !report.chain_intact {
+        match report.first_break_sequence {
+            Some(seq) => parts.push(format!("hash-chain break at sequence {seq}")),
+            None => parts.push("hash-chain break".to_string()),
+        }
+    }
+    if !report.sequence_gaps.is_empty() {
+        parts.push(format!("sequence gaps {:?}", report.sequence_gaps));
+    }
+    if matches!(report.truncation, TruncationCheck::Detected { .. }) {
+        parts.push(format!("tail truncation {:?}", report.truncation));
+    }
+    if matches!(
+        report.witness,
+        WitnessCheck::Detected { .. } | WitnessCheck::Forged { .. } | WitnessCheck::Missing
+    ) {
+        parts.push(format!("witness anchor {:?}", report.witness));
+    }
+    if matches!(report.cause_binding, CauseBinding::Detected { .. }) {
+        parts.push(format!("cause binding {:?}", report.cause_binding));
+    }
+    if matches!(
+        report.role_separation,
+        RoleSeparationCheck::Forged { .. }
+            | RoleSeparationCheck::Misconfigured { .. }
+            | RoleSeparationCheck::Missing
+    ) {
+        parts.push(format!("role separation {:?}", report.role_separation));
+    }
+    if matches!(
+        report.lineage,
+        crate::identity::lineage::LineageCheck::Forged { .. }
+            | crate::identity::lineage::LineageCheck::Missing
+    ) {
+        parts.push(format!("identity lineage {:?}", report.lineage));
+    }
+    if matches!(
+        report.rollback,
+        RollbackCheck::Evidence { .. } | RollbackCheck::Missing
+    ) {
+        parts.push(format!("rollback evidence {:?}", report.rollback));
+    }
+    if matches!(report.head_hash, HeadHashCheck::Mismatch { .. }) {
+        parts.push(format!("head-hash anchor {:?}", report.head_hash));
+    }
+    if parts.is_empty() {
+        // Defensive: is_clean() said dirty but no arm above matched — a
+        // future is_clean() extension not mirrored here. Refuse with the
+        // full report rather than an empty (uninformative) detail.
+        parts.push(format!("audit trail dirty: {report:?}"));
+    }
+    parts.join("; ")
 }
 
 /// Lowercase-hex encode a byte slice. Centralised so the #1850 watermark
@@ -2451,6 +4409,161 @@ mod tests {
     use chrono::Utc;
     use rusqlite::Connection;
     use uuid::Uuid;
+
+    // v1.0.0 #1873 (CWE-354) — pure-fn coverage for the audit-head hash verdict.
+    #[test]
+    fn head_hash_verdict_withholds_without_anchor_or_row() {
+        // No anchor → withhold (never a false alarm).
+        assert_eq!(
+            compute_head_hash_verdict(None, Some("abc123"), "signed_events"),
+            HeadHashCheck::Unknown
+        );
+        // Head row absent → withhold.
+        assert_eq!(
+            compute_head_hash_verdict(Some("abc123"), None, "signed_events"),
+            HeadHashCheck::Unknown
+        );
+    }
+
+    #[test]
+    fn head_hash_verdict_matches_are_clean_case_insensitive() {
+        assert_eq!(
+            compute_head_hash_verdict(Some("DEADBEEF"), Some("deadbeef"), "signed_events"),
+            HeadHashCheck::NotDetected,
+            "hex case difference must never be a false Mismatch"
+        );
+    }
+
+    #[test]
+    fn head_hash_verdict_flags_same_length_rewrite() {
+        // Equal-sequence, differing head hash = a same-length suffix rewrite.
+        let v = compute_head_hash_verdict(
+            Some("aaaaaaaaaaaaaaaa"),
+            Some("bbbbbbbbbbbbbbbb"),
+            "signed_events",
+        );
+        match v {
+            HeadHashCheck::Mismatch { chain, detail } => {
+                assert_eq!(chain, "signed_events");
+                assert!(
+                    detail.contains("same-length suffix rewrite"),
+                    "detail: {detail}"
+                );
+            }
+            other => panic!("expected Mismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fold_head_hash_verdicts_precedence() {
+        use HeadHashCheck::{Mismatch, NotDetected, Unknown};
+        let mm = || Mismatch {
+            chain: "signed_events".to_string(),
+            detail: "x".to_string(),
+        };
+        // Empty → Unknown (withhold).
+        assert_eq!(fold_head_hash_verdicts(vec![]), Unknown);
+        // Any Unknown-only → Unknown.
+        assert_eq!(fold_head_hash_verdicts(vec![Unknown, Unknown]), Unknown);
+        // A verified match with no mismatch → NotDetected.
+        assert_eq!(
+            fold_head_hash_verdicts(vec![Unknown, NotDetected]),
+            NotDetected
+        );
+        // ANY mismatch wins over matches/withholds (dirty).
+        assert_eq!(
+            fold_head_hash_verdicts(vec![NotDetected, mm(), Unknown]),
+            mm()
+        );
+        assert_eq!(fold_head_hash_verdicts(vec![mm()]), mm());
+    }
+
+    #[test]
+    fn head_hash_mismatch_dirties_is_clean() {
+        // A clean report is is_clean(); flipping ONLY head_hash to Mismatch
+        // must dirty it (the exit-code gate must fire on the rewrite).
+        let mut report = AuditTrailReport {
+            total_events: 1,
+            chain_intact: true,
+            first_break_sequence: None,
+            sequence_gaps: Vec::new(),
+            head_sequence: 1,
+            since: None,
+            truncation: TruncationCheck::NotDetected,
+            witness: WitnessCheck::Unknown,
+            head_hash: HeadHashCheck::NotDetected,
+            cause_binding: CauseBinding::Unknown,
+            signature_failures: Vec::new(),
+            agent_signed_rows_not_verified: 0,
+            role_separation: RoleSeparationCheck::Unknown,
+            lineage: crate::identity::lineage::LineageCheck::Unknown,
+            rollback: RollbackCheck::Unknown,
+            signature_check: SignatureCheck::Unenforced {
+                checked: 1,
+                unverified: 0,
+            },
+        };
+        assert!(report.is_clean(), "baseline report must be clean");
+        report.head_hash = HeadHashCheck::Mismatch {
+            chain: "signed_events".to_string(),
+            detail: "x".to_string(),
+        };
+        assert!(
+            !report.is_clean(),
+            "a head-hash Mismatch must dirty is_clean (exit-1 on same-length rewrite)"
+        );
+    }
+
+    thread_local! {
+        /// #7678 seam: when set, the genesis-read error arm of
+        /// `append_signed_event_no_tx` first ends the caller's transaction, the
+        /// way an I/O-class SQLite error (IOERR / FULL / NOMEM) does on its own.
+        static ROLLBACK_AFTER_GENESIS_ERROR: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// #7678 seam body (called from the production arm under `cfg(test)`).
+    pub(super) fn force_rollback_after_genesis_error(conn: &Connection) {
+        if ROLLBACK_AFTER_GENESIS_ERROR.with(std::cell::Cell::get) {
+            conn.execute_batch("ROLLBACK")
+                .expect("end the transaction the way an I/O-class error does");
+        }
+    }
+
+    /// #7678 (ERRORS-19) - a genesis read error that ended the caller's
+    /// transaction must fail the append instead of being skipped: the audit row
+    /// is gone and a skip would return Ok on a connection in autocommit. The
+    /// genesis row is inserted with a TEXT `payload_hash` so the read errors on
+    /// decode; the head sits at a distant sequence so an emission is due.
+    #[test]
+    fn genesis_read_error_that_rolled_back_the_transaction_fails_the_append_7678() {
+        const FAR_HEAD: i64 = 1_000_000_000_000;
+        let conn = fresh_db();
+        conn.execute_batch(
+            "INSERT INTO signed_events (id, agent_id, event_type, payload_hash, \
+             attest_level, timestamp, prev_hash, sequence) VALUES \
+             ('g7678', 'a', 'e', 'not-a-blob', 'unsigned', 't', zeroblob(32), 1)",
+        )
+        .expect("insert unreadable genesis");
+        conn.execute(
+            "INSERT INTO signed_events (id, agent_id, event_type, payload_hash, \
+             attest_level, timestamp, prev_hash, sequence) VALUES \
+             ('h7678', 'a', 'e', x'01', 'unsigned', 't', zeroblob(32), ?1)",
+            [FAR_HEAD],
+        )
+        .expect("insert distant head");
+        assert!(genesis_db_id(&conn).is_err(), "the genesis read must error");
+        conn.execute_batch("BEGIN IMMEDIATE").expect("begin");
+        ROLLBACK_AFTER_GENESIS_ERROR.with(|c| c.set(true));
+        let result = append_signed_event_no_tx(&conn, &fixture("alice", "memory_link.created"));
+        ROLLBACK_AFTER_GENESIS_ERROR.with(|c| c.set(false));
+        let err = result.expect_err("a rolled-back append transaction must fail the append");
+        assert!(
+            format!("{err:#}").contains("rolled back the append transaction"),
+            "unexpected error: {err:#}"
+        );
+        assert!(conn.is_autocommit(), "the seam ended the transaction");
+    }
 
     /// In-memory connection with the v25 schema applied. We don't go
     /// through `db::open` (which carries the full migration ladder
@@ -2577,26 +4690,32 @@ mod tests {
             sequence: 1,
             cause_hash: None,
         };
-        // Sign over the identity-bound input, as `append_signed_event` now does.
-        let input = daemon_row_signing_input(&ev);
+        // Sign the EventRow-tagged identity-bound input, as
+        // `append_signed_event` does since #10074.
+        let input = daemon_row_signing_preimage(&ev);
         ev.signature = Some(sk.sign(&input).to_bytes().to_vec());
         assert!(
-            !classify_row_signature(&ev, Some(&vk), None).signature_failure,
+            !classify_row_signature(&ev, Some(&vk), None, None, &LegacyCutoff::none())
+                .signature_failure(),
             "a genuine identity-bound row must verify"
         );
         // ADVERSARIAL tamper.
         ev.agent_id = "attacker".into();
         assert!(
-            classify_row_signature(&ev, Some(&vk), None).signature_failure,
+            classify_row_signature(&ev, Some(&vk), None, None, &LegacyCutoff::none())
+                .signature_failure(),
             "identity tamper must invalidate the per-row signature (#1925)"
         );
     }
 
-    /// #1925 — a LEGACY / postgres daemon row signed over the payload-only
-    /// pre-image (not re-signed at a sqlite append) must STILL verify via the
-    /// fallback, so the fix is additive and breaks no legitimate row.
+    /// #1925 / #10074 (S-5, S-6, `3-agent vote (71472661)
+    /// V1-SIGNED-EVENTS-FALLBACK`) — a daemon row signed over the legacy
+    /// payload-only pre-image verifies ONLY at or below a valid legacy cutoff
+    /// (tests/signed_events_domain_cutoff_10074.rs proves the accepted side).
+    /// With no cutoff it is refused with the exact
+    /// `LegacyPayloadOnlyAfterCutoff` failure, which is a signature failure.
     #[test]
-    fn issue_1925_payload_only_signature_still_verifies() {
+    fn issue_1925_payload_only_signature_refused_without_cutoff_10074() {
         use ed25519_dalek::{Signer, SigningKey};
         let sk = SigningKey::from_bytes(&[9u8; 32]);
         let vk = sk.verifying_key();
@@ -2616,10 +4735,13 @@ mod tests {
         };
         let pay = signing_input_bytes(&ev.payload_hash, None);
         ev.signature = Some(sk.sign(&pay).to_bytes().to_vec());
-        assert!(
-            !classify_row_signature(&ev, Some(&vk), None).signature_failure,
-            "a legacy payload-only daemon signature must still verify (no false-fail)"
+        let verdict = classify_row_signature(&ev, Some(&vk), None, None, &LegacyCutoff::none());
+        assert_eq!(
+            verdict,
+            RowSignatureVerdict::Failed(SignatureFailure::LegacyPayloadOnlyAfterCutoff),
+            "a payload-only daemon signature with no cutoff is refused (#10074 S-6)"
         );
+        assert!(verdict.signature_failure(), "it dirties signature_failures");
     }
 
     /// #1925 — END-TO-END: `append_signed_event` re-signs the row over the
@@ -2630,7 +4752,13 @@ mod tests {
     #[test]
     fn issue_1925_verify_chain_catches_head_identity_tamper_e2e() {
         if !crate::governance::audit::audit_key_is_installed() {
-            let dir = std::env::temp_dir().join(format!("aim-1925-{}", Uuid::new_v4()));
+            // #8634: the audit sink is process-global, so its dir is removed at process exit.
+            let dir_guard = tempfile::Builder::new()
+                .prefix("aim-1925-")
+                .tempdir()
+                .expect("create audit scratch dir");
+            let dir = dir_guard.path().to_path_buf();
+            crate::test_tmp_retain::retain(dir_guard);
             let sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
             crate::governance::audit::init(&dir, Some(sk)).expect("install audit key");
         }
@@ -2648,7 +4776,7 @@ mod tests {
             "a key is installed, so the row must be daemon-signed"
         );
         append_signed_event(&conn, &ev).expect("append");
-        let rep = verify_chain(&conn, None).expect("verify");
+        let rep = verify_chain(&conn, None, None).expect("verify");
         assert!(rep.chain_holds());
         assert!(
             rep.signature_failures.is_empty(),
@@ -2664,7 +4792,7 @@ mod tests {
             "UPDATE"
         );
         conn.execute(&tamper_sql, []).unwrap();
-        let rep2 = verify_chain(&conn, None).expect("verify tampered");
+        let rep2 = verify_chain(&conn, None, None).expect("verify tampered");
         assert!(
             rep2.chain_holds(),
             "a head-row identity edit leaves the cross-row chain intact — proving \
@@ -2892,10 +5020,17 @@ mod tests {
         // Path matching is by suffix so the test passes on every
         // OS / working-directory layout.
         let migration_carveouts: [&str; 2] = ["src/storage/migrations.rs", "src/store/postgres.rs"];
+        // Test-only tamper fixtures (`#[cfg(test)]`) that intentionally
+        // mutate `signed_events` to verify tamper detection.
+        let test_tamper_carveouts: [&str; 1] =
+            ["src/portability/import_lineage_rebind_10027_tests.rs"];
         let mut hits: Vec<String> = Vec::new();
         walk_rs_files(&src_root, &mut |path, contents| {
             // Skip the v34 backfill UPDATE in migration paths.
             let path_str = path.to_string_lossy().replace('\\', "/");
+            if test_tamper_carveouts.iter().any(|c| path_str.ends_with(c)) {
+                return;
+            }
             let is_carveout = migration_carveouts.iter().any(|c| path_str.ends_with(c));
             let stripped = strip_rust_comments(contents);
             for needle in &forbidden {
@@ -3168,7 +5303,7 @@ mod tests {
             revisions_head_sequence: 3,
             revisions_head_hash: "bb".to_string(),
         };
-        let mut cp = build_signed_witness_checkpoint(&dual, None, 1_900_000_000, &kp)
+        let mut cp = build_signed_witness_checkpoint(&dual, None, None, 1_900_000_000, &kp)
             .expect("build witness cp");
 
         // Positive control: valid, pinned witness whose heads match the DB →

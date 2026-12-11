@@ -35,6 +35,10 @@ pub struct RecallArgs {
     pub since: Option<String>,
     #[arg(long)]
     pub until: Option<String>,
+    /// #1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only
+    /// claims asserted to hold at this instant (valid_from/valid_until window).
+    #[arg(long)]
+    pub valid_at: Option<String>,
     /// Feature tier for recall: keyword, semantic, smart, autonomous
     #[arg(long, short = 'T')]
     pub tier: Option<String>,
@@ -114,10 +118,18 @@ pub struct RecallArgs {
     pub verbose_provenance: bool,
     /// v0.7.0 #1098 — response format selector: `human` (default
     /// pretty text), `json` (the same envelope `--json` produces),
-    /// or `toon` (TOON compact format, ~79% smaller than JSON; see
-    /// [`crate::toon`]). The MCP / HTTP surfaces accept the same
-    /// vocabulary via `RecallRequest::format`. Default `human`
-    /// preserves v0.6.x CLI semantics.
+    /// or `toon` (TOON, ~79% smaller than JSON; see [`crate::toon`]).
+    /// The MCP / HTTP surfaces accept the same vocabulary via
+    /// `RecallRequest::format`. Default `human` preserves v0.6.x CLI
+    /// semantics.
+    ///
+    /// v1.0.0 #3005 — this selector is now actually READ by the render
+    /// path. Pre-fix it was declared, `value_parser`-validated and
+    /// marshalled into the DTO, but the only renderer branch was the
+    /// global `--json`, so all three values produced byte-identical
+    /// HUMAN output: `--format json` silently lied and TOON was
+    /// unreachable from the CLI. The global `--json` still takes
+    /// precedence (existing scripts keep their exact envelope).
     #[arg(long = "format", value_name = "FORMAT", value_parser = ["human", "json", "toon"], default_value = "human")]
     pub format: String,
     /// v0.7.0 #1257 — session-id parity flag (DTO C2 #967, +0.05
@@ -180,7 +192,27 @@ pub fn run(
     if let Some(ref a) = args.as_agent {
         validate::validate_namespace(a)?;
     }
+    // v1.0.0 #1834 — RFC3339-validate --valid-at at the CLI entry.
+    if let Some(ref v) = args.valid_at {
+        validate::validate_valid_at(v)?;
+    }
+    // v1.0.0 #3366 — --since/--until are TEXT bounds on created_at.
+    if let Some(ref v) = args.since {
+        validate::validate_rfc3339_timestamp("since", v)?;
+    }
+    if let Some(ref v) = args.until {
+        validate::validate_rfc3339_timestamp("until", v)?;
+    }
     let mut conn = db::open(db_path)?;
+    // Intentional discard (rust-1.98 ERRORS-19: "Never silently drop a
+    // `Result`; handle it, propagate with `?`, or discard with an explicit
+    // `let _ =` only when intentional"). A failed opportunistic sweep must not
+    // fail the read. `gc_if_needed` already swallows its own expiry-probe error
+    // (`unwrap_or(false)`); a missed sweep degrades to "expired rows linger
+    // until the next gc tick", never corrupts. Same reasoning as the MCP recall
+    // site in `src/mcp/tools/recall.rs`; this is the `gc_if_needed` member of
+    // the declared read-path side-effect set (`docs/USER_GUIDE.md` section
+    // "Read-path side effects").
     let _ = db::gc_if_needed(&conn, app_config.effective_archive_on_gc());
 
     // Resolve feature tier
@@ -305,6 +337,17 @@ pub(crate) fn run_with_embedder(
             })
         })
     });
+    for (field, value) in [
+        ("since", effective_since.as_deref()),
+        ("until", args.until.as_deref()),
+    ] {
+        if let Some(value) = value {
+            validate::validate_rfc3339_timestamp(field, value)?;
+        }
+    }
+    // v1.0.0 #3366 — bind micros+`Z` so an RFC3339 offset is an instant.
+    let effective_since = effective_since.map(|s| validate::canonical_rfc3339(&s));
+    let effective_until = args.until.as_deref().map(validate::canonical_rfc3339);
     let effective_limit_usize = if args.limit == 10
         && let Some(v) = scope.and_then(|s| s.limit)
     {
@@ -362,10 +405,26 @@ pub(crate) fn run_with_embedder(
     // the semantic phase linear-scans the embedding column). The
     // cheap COUNT probe avoids even decoding the blobs when the
     // build is going to be skipped.
-    let vector_index = if embedder.is_some()
+    // v1.0.0 #2167 §3.3 layer 1 — the CLI-local HNSW seed set is filtered
+    // to the active embedder's space (foreign vectors never enter the
+    // graph). `None` when there is no embedder (keyword-only).
+    // v1.0.0 #2606 — the fingerprint omits the vector dim, so the seed set is
+    // narrowed by the live embedder's width too; otherwise a config-only dim
+    // change seeds the CLI graph with two dim populations under one stamp.
+    // The width is tracked SEPARATELY from the fingerprint on purpose: an
+    // embedder that cannot report its width must not also drop the #2167 §3
+    // space gate below, which is a different (and still-correct) control.
+    let cli_active_space: Option<String> = embedder.as_ref().map(|e| e.space_fingerprint());
+    // `None` for an embedder that reports no width. The index is then NOT
+    // built — the semantic phase linear-scans the embedding column with the
+    // fail-closed full-dim rescoring, which is slower and always correct;
+    // seeding a graph at a guessed width is the failure this closes.
+    let cli_active_dim: Option<usize> = embedder.as_ref().and_then(|e| e.embedding_dim());
+    let vector_index = if let (Some(active), Some(active_dim)) =
+        (cli_active_space.as_deref(), cli_active_dim)
         && db::count_embedded_memories(conn).is_ok_and(should_build_cli_hnsw)
     {
-        match db::get_all_embeddings(conn) {
+        match db::get_all_embeddings(conn, active, active_dim) {
             Ok(entries) if !entries.is_empty() => Some(hnsw::VectorIndex::build(entries)),
             _ => Some(hnsw::VectorIndex::empty()),
         }
@@ -384,23 +443,28 @@ pub(crate) fn run_with_embedder(
     let resolved_ttl = app_config.effective_ttl();
     let resolved_scoring = app_config.effective_scoring();
 
-    // Perform recall: hybrid if embedder available, keyword otherwise
-    let (results, outcome, mode) = if let Some(emb) = embedder {
-        match emb.embed_query(&args.context) {
-            Ok(primary_emb) => {
+    // Perform recall: hybrid if embedder available, keyword otherwise.
+    // F-L8a — the 4th tuple element is the recall telemetry carrying the
+    // space/unverified/dim rows withheld from semantic scoring; the keyword
+    // branches contribute a zeroed telemetry (no semantic scoring ran).
+    let (results, outcome, mode, telemetry) = if let Some(emb) = embedder {
+        // v1.0.0 #2577 — bounded funnel (cache -> wall-clock budget ->
+        // degrade-to-keyword), shared with the HTTP + MCP recall surfaces.
+        match crate::embeddings::recall_query_embedding(emb, &args.context) {
+            Some(primary_emb) => {
                 let query_emb = match args.context_tokens.as_deref() {
                     Some(tokens) if !tokens.is_empty() => {
                         let joined = tokens.join(" ");
-                        match emb.embed_query(&joined) {
-                            Ok(ctx_emb) => embeddings::Embedder::fuse(
+                        match crate::embeddings::recall_query_embedding(emb, &joined) {
+                            Some(ctx_emb) => embeddings::Embedder::fuse(
                                 &primary_emb,
                                 &ctx_emb,
                                 crate::RECALL_PRIMARY_CTX_BLEND,
                             ),
-                            Err(e) => {
+                            None => {
                                 writeln!(
                                     out.stderr,
-                                    "ai-memory: context_tokens embed failed: {e}, using primary only"
+                                    "ai-memory: context_tokens embed unavailable, using primary only"
                                 )?;
                                 primary_emb
                             }
@@ -408,7 +472,7 @@ pub(crate) fn run_with_embedder(
                     }
                     _ => primary_emb,
                 };
-                let (results, outcome) = db::recall_hybrid(
+                let (results, outcome, telemetry) = db::recall_hybrid_with_telemetry(
                     conn,
                     &args.context,
                     &query_emb,
@@ -416,7 +480,7 @@ pub(crate) fn run_with_embedder(
                     effective_limit_usize.min(50),
                     args.tags.as_deref(),
                     effective_since.as_deref(),
-                    args.until.as_deref(),
+                    effective_until.as_deref(),
                     // v0.9 #1005 — coerce the concrete CLI-local index to
                     // the seam trait object at the pipeline boundary.
                     vector_index
@@ -430,21 +494,29 @@ pub(crate) fn run_with_embedder(
                     args.include_archived,
                     args.source_uri_prefix.as_deref(),
                     vis_caller.as_deref(),
+                    // v1.0.0 #2167 §3 — active embedder fingerprint gate.
+                    cli_active_space.as_deref(),
+                    // v1.0.0 #1834 — claim-bitemporal AS-OF instant.
+                    args.valid_at.as_deref(),
                 )?;
                 if let Some(ref ce) = reranker {
                     (
                         ce.rerank(&args.context, results),
                         outcome,
                         crate::models::RECALL_MODE_HYBRID_RERANK,
+                        telemetry,
                     )
                 } else {
-                    (results, outcome, "hybrid")
+                    (results, outcome, "hybrid", telemetry)
                 }
             }
-            Err(e) => {
+            None => {
+                // v1.0.0 #2577 — the structured WARN + counter are emitted
+                // by `recall_query_embedding`; this line keeps the
+                // human-facing CLI message operators already parse.
                 writeln!(
                     out.stderr,
-                    "ai-memory: embedding query failed: {e}, falling back to keyword"
+                    "ai-memory: embedding query unavailable within budget, falling back to keyword"
                 )?;
                 let (results, outcome) = db::recall(
                     conn,
@@ -453,7 +525,7 @@ pub(crate) fn run_with_embedder(
                     effective_limit_usize,
                     args.tags.as_deref(),
                     effective_since.as_deref(),
-                    args.until.as_deref(),
+                    effective_until.as_deref(),
                     resolved_ttl.short_extend_secs,
                     resolved_ttl.mid_extend_secs,
                     args.as_agent.as_deref(),
@@ -461,8 +533,14 @@ pub(crate) fn run_with_embedder(
                     args.include_archived,
                     args.source_uri_prefix.as_deref(),
                     vis_caller.as_deref(),
+                    args.valid_at.as_deref(),
                 )?;
-                (results, outcome, "keyword")
+                (
+                    results,
+                    outcome,
+                    "keyword",
+                    crate::models::RecallTelemetry::default(),
+                )
             }
         }
     } else {
@@ -473,7 +551,7 @@ pub(crate) fn run_with_embedder(
             effective_limit_usize,
             args.tags.as_deref(),
             effective_since.as_deref(),
-            args.until.as_deref(),
+            effective_until.as_deref(),
             resolved_ttl.short_extend_secs,
             resolved_ttl.mid_extend_secs,
             args.as_agent.as_deref(),
@@ -481,8 +559,14 @@ pub(crate) fn run_with_embedder(
             args.include_archived,
             args.source_uri_prefix.as_deref(),
             vis_caller.as_deref(),
+            args.valid_at.as_deref(),
         )?;
-        (results, outcome, "keyword")
+        (
+            results,
+            outcome,
+            "keyword",
+            crate::models::RecallTelemetry::default(),
+        )
     };
 
     // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter.
@@ -504,6 +588,41 @@ pub(crate) fn run_with_embedder(
             .collect(),
     };
 
+    // v0.7.0 #1468 / v1.0.0 #2990 — per-row ownership visibility post-filter,
+    // mirroring the MCP/HTTP recall paths (`crate::mcp::tools::recall::
+    // handle_recall_dto`'s `apply_visibility_filter`). The `db::recall*` SQL
+    // gate applies the #151 namespace-scope (`--as-agent`) gate but NOT the
+    // per-row `scope=private` ownership predicate UNLESS `--as-agent` was
+    // passed: with `as_agent=None` (the common CLI case) the
+    // `visibility_clause` private prefix (`?8`) binds NULL, short-circuiting
+    // the whole gate to "all visible" so a cross-agent `scope=private` row
+    // would otherwise reach the CLI wire. When `vis_caller` is `Some`, drop
+    // every row the caller does not own via the canonical
+    // `crate::visibility::is_visible_to_caller` predicate (owner OR
+    // inbox-target for private; collective + subtree-matched team/unit/org
+    // pass). `None` (no stable `AI_MEMORY_AGENT_ID`) keeps the single-tenant
+    // trust-all read posture. Fail-closed: this can only HIDE rows, never
+    // widen the returned set.
+    //
+    // v1.0.0 #3348 — routed through `crate::visibility::is_readable_on_query`.
+    // The `None => results` arm above was the reported disclosure: on a shared
+    // store an unscoped `ai-memory recall` returned `_messages/<other-agent>`
+    // inbox mail and `_agents` registry rows as ordinary memories, ranked above
+    // the operator's own. Substrate namespaces now require the request to NAME
+    // them (`--namespace _messages/ai:me`, which is what `ai-memory inbox`
+    // does); every ordinary namespace keeps the historical posture exactly.
+    let results: Vec<(crate::models::Memory, f64)> = results
+        .into_iter()
+        .filter(|(m, _)| {
+            crate::visibility::is_readable_on_query_with_scope(
+                m,
+                vis_caller.as_deref(),
+                args.namespace.as_deref(),
+                args.as_agent.as_deref(),
+            )
+        })
+        .collect();
+
     // v0.9.0 P0-1 (#1869, T8) — CLI ledger append: with recall pure by
     // default, a recall that writes no `recall_observations` row
     // vanishes from the access signal (its counts freeze). Record the
@@ -524,18 +643,41 @@ pub(crate) fn run_with_embedder(
                 score: *s,
             })
             .collect();
+        // #2988 — bind the RECALLING agent's identity into the ledger, NOT
+        // `--as-agent` (a NAMESPACE). The MCP/HTTP recall path stamps the
+        // read-visibility caller (`resolve_read_visibility_caller`) here
+        // (see `mcp::tools::recall::record_recall_observations`, which passes
+        // `caller`); reuse the same `vis_caller` so the #1705 cross-agent
+        // replay guard (`mark_consumed_guarded`: `agent_id IS NULL OR
+        // agent_id = ?`) is bound to the true recaller (or `NULL` when no
+        // stable identity is set) instead of a namespace in the identity
+        // column. Pre-fix `args.as_agent.as_deref()` wrote the namespace into
+        // the identity slot, making the guard inert on the CLI surface.
+        // `--as-agent` remains the namespace-scope visibility knob.
         if let Err(e) = crate::observations::record_recall_with_identity(
             conn,
             &recall_id,
             &candidates,
-            args.as_agent.as_deref(),
+            vis_caller.as_deref(),
             effective_namespace.as_deref(),
         ) {
             writeln!(out.stderr, "ai-memory: recall ledger append failed: {e}")?;
         }
     }
 
-    if json_out {
+    // #3005 — `--format {human,json,toon}` now SELECTS the renderer. Pre-fix
+    // `args.format` was declared (with a `value_parser`), marshalled into the
+    // `RecallRequest` DTO and pinned by a parity test — but nothing in this
+    // handler ever read it, so all three values rendered byte-identical HUMAN
+    // output: `--format json` silently LIED and TOON was unreachable from the
+    // CLI even though the MCP + HTTP surfaces have honoured it since v0.6.x.
+    //
+    // Precedence: the GLOBAL `--json` still wins, so every existing
+    // `--json`-driven script keeps its exact envelope regardless of `--format`.
+    // Otherwise the value chosen on `--format` decides.
+    let want_toon = !json_out && args.format == crate::toon::FORMAT_TOON;
+    let want_json = json_out || args.format == crate::toon::FORMAT_JSON;
+    if want_json || want_toon {
         let scored: Vec<serde_json::Value> = results
             .iter()
             .map(|(m, s)| {
@@ -565,8 +707,55 @@ pub(crate) fn run_with_embedder(
                 "budget_overflow": outcome.budget_overflow,
             });
         }
-        writeln!(out.stdout, "{}", serde_json::to_string(&body)?)?;
+        // F-L8a — fold the MEASURED semantic-withheld block into `meta`
+        // (creating it if the budget sub-block above did not), so a
+        // JSON-consuming CLI caller sees in-band when `mode:"hybrid"`
+        // scored fewer rows than the corpus holds. CLI recall is a
+        // MEASURED sqlite funnel.
+        let sw = crate::models::SemanticWithheld::measured(&telemetry);
+        let sw_value = serde_json::to_value(&sw).unwrap_or(serde_json::Value::Null);
+        let meta = body
+            .as_object_mut()
+            .expect("recall body is always a JSON object")
+            .entry("meta".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("semantic_withheld".to_string(), sw_value);
+        }
+        if want_toon {
+            // Non-compact TOON: the full column set, via the SAME encoder the
+            // MCP + HTTP surfaces use (`crate::toon`), fed the identical
+            // envelope the JSON arm emits — so a `--format toon` reader and a
+            // `--json` reader can never disagree about the result set.
+            writeln!(
+                out.stdout,
+                "{}",
+                crate::toon::memories_to_toon_for(&body, false, vis_caller.as_deref())
+            )?;
+        } else {
+            writeln!(out.stdout, "{}", serde_json::to_string(&body)?)?;
+        }
         return Ok(());
+    }
+    // F-L8a — human-readable path: a concise stderr note when rows were
+    // withheld from semantic scoring this query, so an operator running
+    // `ai-memory recall` sees the same in-band degrade signal the JSON
+    // caller gets (no `/metrics` on a one-shot CLI).
+    {
+        let withheld = telemetry.embedding_space_mismatch
+            + telemetry.embedding_unverified_space
+            + telemetry.embedding_dim_mismatch;
+        if withheld > 0 {
+            writeln!(
+                out.stderr,
+                "ai-memory: {withheld} row(s) withheld from semantic scoring \
+                 (space_mismatch={}, unverified_space={}, dim_mismatch={}); \
+                 kept keyword-recallable. Run `ai-memory reembed` to heal.",
+                telemetry.embedding_space_mismatch,
+                telemetry.embedding_unverified_space,
+                telemetry.embedding_dim_mismatch,
+            )?;
+        }
     }
     if results.is_empty() {
         writeln!(out.stderr, "no memories found for: {}", args.context)?;
@@ -620,6 +809,7 @@ mod tests {
             tags: None,
             since: None,
             until: None,
+            valid_at: None,
             tier: Some("keyword".to_string()),
             as_agent: None,
             budget_tokens: None,
@@ -647,6 +837,10 @@ mod tests {
     fn test_recall_keyword_tier_no_embedder() {
         // Keyword tier => no embedder; the keyword branch must run
         // happily and find the seeded title.
+        // #3092 isolation — pin AI_MEMORY_AGENT_ID UNSET (trust-all read)
+        // so a concurrent `recall_cli_drops_cross_agent_private_row_2990`
+        // set-var window can't hide the owner-keyed seeded row.
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "test", "needle title", "haystack content");
@@ -659,6 +853,104 @@ mod tests {
         let stdout = env.stdout_str();
         assert!(stdout.contains("needle title"), "got: {stdout}");
         assert!(stdout.contains("[keyword]"), "got: {stdout}");
+    }
+
+    #[test]
+    fn test_recall_json_emits_semantic_withheld_meta_fl8a() {
+        // F-L8a — the CLI JSON envelope MUST carry the additive
+        // `meta.semantic_withheld` block so a JSON-consuming CLI caller has
+        // the same in-band withheld signal MCP/HTTP gained. Keyword tier
+        // (no embedder) is a MEASURED sqlite funnel with no semantic
+        // scoring, so the block is present, `measured:true`, and a truthful
+        // zero.
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        seed_memory(&db, "test", "needle title", "haystack content");
+        let args = default_args();
+        let cfg = AppConfig::default();
+        {
+            let mut out = env.output();
+            run(&db, &args, true, &cfg, &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        let sw = &v["meta"]["semantic_withheld"];
+        assert_eq!(sw["measured"], serde_json::json!(true), "got: {v}");
+        assert_eq!(sw["total"], serde_json::json!(0), "got: {sw}");
+        assert_eq!(sw["space_mismatch"], serde_json::json!(0));
+        assert_eq!(sw["unverified_space"], serde_json::json!(0));
+        assert_eq!(sw["dim_mismatch"], serde_json::json!(0));
+    }
+
+    // ---- #3005 — `--format {human,json,toon}` selects the renderer -------
+
+    /// Pre-#3005 all three `--format` values rendered byte-identical HUMAN
+    /// output. The three assertions below are exactly the measurement the
+    /// issue reported (identical bytes for all three) inverted into a pin.
+    #[test]
+    fn recall_format_selects_the_renderer_3005() {
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
+        let cfg = AppConfig::default();
+
+        // OWNERSHIP-12 — return the captured bytes by value; `env` is local to
+        // the closure, so handing back its `&str` view would dangle (E0515).
+        let render = |format: &str| -> String {
+            let mut env = TestEnv::fresh();
+            let db = env.db_path.clone();
+            seed_memory(&db, "test", "needle title", "haystack content");
+            let mut args = default_args();
+            args.format = format.to_string();
+            {
+                let mut out = env.output();
+                run(&db, &args, false, &cfg, &mut out).unwrap();
+            }
+            env.stdout_str().to_string()
+        };
+
+        let human = render("human");
+        let json = render(crate::toon::FORMAT_JSON);
+        let toon = render(crate::toon::FORMAT_TOON);
+
+        // human — the v0.6.x pretty renderer, unchanged.
+        assert!(human.contains("needle title"), "got: {human}");
+        assert!(human.contains("memory(ies) recalled"), "got: {human}");
+
+        // json — parses as the same envelope `--json` produces.
+        let v: serde_json::Value =
+            serde_json::from_str(json.trim()).unwrap_or_else(|e| panic!("{e}: {json}"));
+        assert_eq!(v["count"], serde_json::json!(1), "got: {v}");
+        assert_eq!(v["memories"][0]["title"], serde_json::json!("needle title"));
+
+        // toon — the TOON encoder's header+rows shape, NOT JSON, NOT human.
+        assert!(toon.contains("memories["), "got: {toon}");
+        assert!(toon.contains("needle title"), "got: {toon}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(toon.trim()).is_err(),
+            "toon output must not be JSON: {toon}"
+        );
+
+        // The defect was that these were byte-identical.
+        assert_ne!(human, json);
+        assert_ne!(human, toon);
+        assert_ne!(json, toon);
+    }
+
+    /// The GLOBAL `--json` keeps precedence over `--format`, so every
+    /// pre-#3005 `--json` script keeps its exact envelope.
+    #[test]
+    fn recall_global_json_flag_wins_over_format_toon_3005() {
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        seed_memory(&db, "test", "needle title", "haystack content");
+        let mut args = default_args();
+        args.format = crate::toon::FORMAT_TOON.to_string();
+        let cfg = AppConfig::default();
+        {
+            let mut out = env.output();
+            run(&db, &args, true, &cfg, &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(v["count"], serde_json::json!(1), "got: {v}");
     }
 
     #[test]
@@ -759,6 +1051,214 @@ mod tests {
         assert!(v["memories"].is_array());
     }
 
+    /// v1.0.0 #2990 — seed a memory with an explicit `scope` + owner
+    /// `agent_id` (the two `metadata` keys the visibility predicate reads),
+    /// so the cross-agent private-visibility regression can assert on real
+    /// scoped rows. Mirrors `seed_memory` field-for-field except for the two
+    /// injected keys.
+    fn seed_scoped(
+        db_path: &Path,
+        namespace: &str,
+        title: &str,
+        content: &str,
+        scope: &str,
+        owner: &str,
+    ) -> String {
+        use crate::models::{self, ConfidenceSource};
+        let conn = db::open(db_path).expect("db::open");
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut metadata = models::default_metadata();
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::META_KEY_AGENT_ID.to_string(),
+                serde_json::Value::String(owner.to_string()),
+            );
+            obj.insert(
+                crate::META_KEY_SCOPE.to_string(),
+                serde_json::Value::String(scope.to_string()),
+            );
+        }
+        let mem = models::Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: models::Tier::Mid,
+            namespace: namespace.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            priority: 5,
+            confidence: 1.0,
+            source: "import".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            metadata,
+            memory_kind: models::MemoryKind::Observation,
+            confidence_source: ConfidenceSource::CallerProvided,
+            version: 1,
+            lifecycle_state: models::LifecycleState::Open,
+            ..Default::default()
+        };
+        db::insert(&conn, &mem).expect("db::insert")
+    }
+
+    #[test]
+    fn recall_cli_drops_cross_agent_private_row_2990() {
+        // v1.0.0 #2990 (GA Wave-1) — the shell-to-CLI recall path MUST apply
+        // the same per-row ownership post-filter the MCP/HTTP recall paths
+        // apply. Without `--as-agent`, the `db::recall*` SQL visibility gate
+        // short-circuits to "all visible" (`?8`/private-prefix binds NULL),
+        // so a cross-agent `scope=private` row would reach the CLI wire. The
+        // `is_visible_to_caller` post-filter keyed on `AI_MEMORY_AGENT_ID`
+        // closes the leak: agent A must NOT see agent B's private row, owner
+        // B must, and a `collective` row is visible to both.
+        //
+        // Serialize on the crate-wide agent-id env lock (#1772) since this
+        // test mutates `AI_MEMORY_AGENT_ID` process-wide.
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let prev = std::env::var_os("AI_MEMORY_AGENT_ID");
+
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        // Agent B's private row and a world-readable collective row, both
+        // keyword-matching "needle". No `--as-agent` on the recall (the
+        // common CLI shape that leaves the SQL gate inert).
+        seed_scoped(
+            &db,
+            "test",
+            "needle private",
+            "bob secret",
+            "private",
+            "ai:bob",
+        );
+        seed_scoped(
+            &db,
+            "test",
+            "needle collective",
+            "shared body",
+            "collective",
+            "ai:bob",
+        );
+
+        let titles_for = |agent: &str, env: &mut TestEnv, db: &Path| -> Vec<String> {
+            // SAFETY: process-global env mutation serialized on the
+            // crate-wide agent-id test lock held for this test's body.
+            unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", agent) };
+            let args = default_args();
+            let cfg = AppConfig::default();
+            {
+                let mut out = env.output();
+                run(db, &args, true, &cfg, &mut out).unwrap();
+            }
+            let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+            let titles = v["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["title"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>();
+            env.stdout.clear();
+            env.stderr.clear();
+            titles
+        };
+
+        // Agent A (ai:alice) — private row owned by ai:bob is HIDDEN; the
+        // collective row is visible.
+        let alice = titles_for("ai:alice", &mut env, &db);
+        assert!(
+            !alice.iter().any(|t| t == "needle private"),
+            "CONFIDENTIALITY LEAK: agent A saw agent B's private row: {alice:?}"
+        );
+        assert!(
+            alice.iter().any(|t| t == "needle collective"),
+            "collective row must be visible to agent A: {alice:?}"
+        );
+
+        // Owner B (ai:bob) — sees its own private row AND the collective row.
+        let bob = titles_for("ai:bob", &mut env, &db);
+        assert!(
+            bob.iter().any(|t| t == "needle private"),
+            "owner B must see its own private row: {bob:?}"
+        );
+        assert!(
+            bob.iter().any(|t| t == "needle collective"),
+            "collective row must be visible to owner B: {bob:?}"
+        );
+
+        // Restore the pre-test env (still holding the lock).
+        // SAFETY: serialized on the crate-wide agent-id test lock.
+        match prev {
+            Some(v) => unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", v) },
+            None => unsafe { std::env::remove_var("AI_MEMORY_AGENT_ID") },
+        }
+    }
+
+    /// #2988 — the recall ledger MUST bind the RECALLING agent's identity
+    /// (the `resolve_read_visibility_caller` value the MCP/HTTP surface
+    /// stamps), NEVER the `--as-agent` NAMESPACE. Pre-fix the CLI wrote
+    /// `--as-agent` into the `agent_id` column, making the #1705 cross-agent
+    /// replay guard (`mark_consumed_guarded`: `agent_id IS NULL OR
+    /// agent_id = ?`) inert — a namespace can't gate an identity, and a
+    /// WRONG identity is worse than NULL. This pins the caller-identity bind.
+    #[test]
+    fn recall_ledger_binds_caller_identity_not_as_agent_2988() {
+        // Serialize on the crate-wide agent-id env lock (#1772) since this
+        // test mutates `AI_MEMORY_AGENT_ID` process-wide.
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let prev = std::env::var_os("AI_MEMORY_AGENT_ID");
+
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        // Seed a COLLECTIVE row so the #2990 per-row ownership post-filter does
+        // not hide it from the non-owner caller (else there would be no ledger
+        // row to inspect).
+        seed_scoped(
+            &db,
+            "proj/a",
+            "needle ledger title",
+            "content",
+            "collective",
+            "ai:owner",
+        );
+
+        let mut args = default_args();
+        args.namespace = Some("proj/a".to_string());
+        // A NAMESPACE, deliberately equal-shaped to a slash-scoped id so the
+        // pre-fix "namespace in the identity column" bug would go unnoticed by
+        // a shape check alone.
+        args.as_agent = Some("proj/a".to_string());
+        let cfg = AppConfig::default();
+
+        // SAFETY: process-global env mutation serialized on the crate-wide
+        // agent-id test lock held for this test's body.
+        unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", "ai:cert-fed-proxy") };
+        {
+            let mut out = env.output();
+            let _ = run(&db, &args, true, &cfg, &mut out);
+        }
+        // Restore BEFORE asserting so a failure never leaks the var.
+        // SAFETY: serialized on the crate-wide agent-id test lock.
+        match prev {
+            Some(v) => unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", v) },
+            None => unsafe { std::env::remove_var("AI_MEMORY_AGENT_ID") },
+        }
+
+        let conn = db::open(&db).unwrap();
+        let ids: Vec<Option<String>> = conn
+            .prepare("SELECT DISTINCT agent_id FROM recall_observations")
+            .unwrap()
+            .query_map([], |r| r.get::<_, Option<String>>(0))
+            .unwrap()
+            .map(std::result::Result::unwrap)
+            .collect();
+        assert!(
+            ids.iter()
+                .any(|id| id.as_deref() == Some("ai:cert-fed-proxy")),
+            "recall ledger must bind the caller identity (#2988); got {ids:?}"
+        );
+        assert!(
+            !ids.iter().any(|id| id.as_deref() == Some("proj/a")),
+            "the --as-agent NAMESPACE must NOT land in the agent_id column (#2988); got {ids:?}"
+        );
+    }
+
     #[test]
     fn test_recall_with_budget_tokens_caps_results() {
         // budget_tokens flips through into recall(); JSON envelope
@@ -780,6 +1280,10 @@ mod tests {
 
     #[test]
     fn test_recall_json_output_includes_score_mode_tokens() {
+        // #3092 isolation — see note on `test_recall_keyword_tier_no_embedder`:
+        // this test asserts the seeded row is PRESENT, so it must run with
+        // AI_MEMORY_AGENT_ID unset (serialized against the #2990 mutator).
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "test", "needle title", "haystack content");
@@ -801,6 +1305,9 @@ mod tests {
 
     #[test]
     fn test_recall_text_output_formats_correctly() {
+        // #3092 isolation — asserts the seeded row is PRESENT in stdout;
+        // pin AI_MEMORY_AGENT_ID unset (serialized against the #2990 mutator).
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "test-ns", "needle title", "haystack content");
@@ -883,6 +1390,10 @@ mod tests {
     /// confidence row directly via `db::insert`.
     #[test]
     fn test_recall_text_output_shows_confidence_below_full() {
+        // #3092 isolation — asserts the inserted row renders `conf=50%`, i.e.
+        // it must be PRESENT; pin AI_MEMORY_AGENT_ID unset (serialized against
+        // the #2990 mutator). The row's owner ("") never equals a leaked agent.
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         {
@@ -890,6 +1401,8 @@ mod tests {
             let now = chrono::Utc::now().to_rfc3339();
             let mem = crate::models::Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: crate::models::Tier::Mid,
                 namespace: "test".to_string(),
@@ -942,6 +1455,10 @@ mod tests {
     /// build a no-op so the test stays model-free and offline.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_recall_inside_runtime_uses_block_in_place_bridge() {
+        // #3092 isolation — asserts `count >= 1` (seeded row PRESENT); pin
+        // AI_MEMORY_AGENT_ID unset (serialized against the #2990 mutator).
+        // The guard is !Send but is held across no await in this body.
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "test", "needle title", "haystack content");
@@ -1161,6 +1678,9 @@ limit = 25
         // Below CLI_HNSW_BUILD_MIN_ENTRIES the vector_index is None and
         // the recall pipeline's linear-scan fallback serves the
         // semantic phase — results must still come back in hybrid mode.
+        // #3092 isolation — asserts the seeded row is PRESENT; pin
+        // AI_MEMORY_AGENT_ID unset (serialized against the #2990 mutator).
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "test", "needle title", "needle content body");
@@ -1220,8 +1740,15 @@ limit = 25
             .unwrap();
         }
         let stderr = env.stderr_str();
+        // v1.0.0 #2577 — wording changed with the bounded funnel: the CLI
+        // line no longer interpolates the embedder error (the structured
+        // `recall.embed.degraded` WARN carries it), and now names the
+        // BUDGET, because "unavailable within budget" is the new cause an
+        // operator has to act on. The invariant under test is unchanged:
+        // an embed failure emits a visible banner and the recall degrades
+        // to keyword.
         assert!(
-            stderr.contains("embedding query failed"),
+            stderr.contains("embedding query unavailable within budget"),
             "expected fallback banner; got: {stderr}"
         );
         let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
@@ -1258,8 +1785,9 @@ limit = 25
             .unwrap();
         }
         let stderr = env.stderr_str();
+        // v1.0.0 #2577 — see the wording note above; same invariant.
         assert!(
-            stderr.contains("context_tokens embed failed"),
+            stderr.contains("context_tokens embed unavailable"),
             "got: {stderr}"
         );
     }
@@ -1329,12 +1857,18 @@ limit = 25
         // Drives the `confidence < 1.0` branch in the text output loop
         // (line 350) which formats " conf=XX%". Use a custom inserted
         // memory with confidence below 1.0.
+        // #3092 isolation — asserts the inserted row renders `conf=42%`
+        // (PRESENT); pin AI_MEMORY_AGENT_ID unset (serialized against the
+        // #2990 mutator). The row's owner "t" never equals a leaked agent.
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         // Insert a low-confidence memory directly.
         let mut conn = db::open(&db).unwrap();
         let mut mem = crate::models::Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: crate::models::Tier::Mid,
             namespace: "test".to_string(),
@@ -1419,6 +1953,11 @@ limit = 25
     fn recall_session_default_off_does_not_splice_scope() {
         // session_default=false short-circuits the scope branch to None
         // (line 92), so the configured scope is invisible.
+        // #3092 isolation — asserts both seeded namespaces are PRESENT
+        // (`nses.len() >= 2 || contains("other-ns")`); pin AI_MEMORY_AGENT_ID
+        // unset (serialized against the #2990 mutator). This is the exact
+        // assertion observed flaking in CI.
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "scope-ns", "needle title", "content");
@@ -1573,6 +2112,9 @@ limit = 25
     #[test]
     fn recall_with_kind_filter_all_keyword_is_noop() {
         // --kind=all parses to None → no filter applied.
+        // #3092 isolation — asserts `count >= 1` (seeded row PRESENT); pin
+        // AI_MEMORY_AGENT_ID unset (serialized against the #2990 mutator).
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         seed_memory(&db, "test", "needle title", "haystack content");

@@ -14,7 +14,7 @@
 //!
 //! - `post_once` outbound headers: `X-Memory-Sig` + `X-Memory-Nonce`
 //!   (signing-key branch), `x-api-key`, `x-peer-id`, `Idempotency-Key`.
-//! - `post_once` 2xx-with-unparseable-body ⇒ still an Ack.
+//! - `post_once` 2xx-with-unparseable-body ⇒ not an Ack (#9996 C-2).
 //! - `post_once` id-drift (`ids` array disagrees) ⇒ NOT an ack.
 //! - `post_and_classify` retry-once recovering a transient 500.
 //! - Per-variant `AckOutcome::Fail` warn arms (peer 500 at W=2 ⇒ quorum
@@ -42,6 +42,7 @@ use ed25519_dalek::SigningKey;
 
 use ai_memory::federation::push_dlq::{FederationDlqSink, FederationPushDlqRow};
 use ai_memory::federation::{FederationConfig, PeerEndpoint, ShippedEmbedding, sync};
+use ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION;
 use ai_memory::models::{Memory, MemoryKind, MemoryLinkRelation, Tier};
 use ai_memory::replication::QuorumPolicy;
 
@@ -109,6 +110,7 @@ fn peer(id: &str, url: &str) -> PeerEndpoint {
     PeerEndpoint {
         id: id.to_string(),
         sync_push_url: url.to_string(),
+        outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     }
 }
 
@@ -116,7 +118,8 @@ fn peer(id: &str, url: &str) -> PeerEndpoint {
 fn dead_peer(id: &str) -> PeerEndpoint {
     PeerEndpoint {
         id: id.to_string(),
-        sync_push_url: "http://127.0.0.1:1/api/v1/sync/push".to_string(),
+        sync_push_url: "https://127.0.0.1:1/api/v1/sync/push".to_string(),
+        outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     }
 }
 
@@ -126,7 +129,17 @@ fn dead_peer(id: &str) -> PeerEndpoint {
 
 const SENDER: &str = "ai:cov-sync-arms-sender";
 
+/// Coverage tests drive fanout against loopback mock peers without
+/// `bootstrap_serve`. `check_governed` (daemon-only) refuses when the
+/// hook is unset, so the HTTP fail/ack arms never run. Install an
+/// Allow-all hook once per process — first-writer-wins, same shape as
+/// `tests/governance_wire_points.rs`.
+fn install_allow_pre_action_hook() {
+    let _ = GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
+}
+
 fn config(peers: Vec<PeerEndpoint>, w: usize, ack_timeout_ms: u64) -> FederationConfig {
+    install_allow_pre_action_hook();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -151,6 +164,8 @@ fn config(peers: Vec<PeerEndpoint>, w: usize, ack_timeout_ms: u64) -> Federation
 fn fixture_memory(id: &str) -> Memory {
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: "cov-sync-arms".to_string(),
@@ -192,6 +207,8 @@ fn fixture_link() -> ai_memory::models::MemoryLink {
         observed_by: None,
         signature: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -230,6 +247,7 @@ fn fixture_pending() -> ai_memory::models::PendingAction {
         decided_by: None,
         decided_at: None,
         approvals: Vec::new(),
+        decision_attestation: None,
     }
 }
 
@@ -337,11 +355,19 @@ impl FederationDlqSink for RecordingDlqSink {
         Ok(Vec::new())
     }
 
-    async fn mark_dlq_row_replayed(&self, _id: i64) -> Result<(), String> {
-        Ok(())
+    async fn mark_dlq_row_replayed(
+        &self,
+        _id: i64,
+        _expected_attempt_count: i32,
+    ) -> Result<bool, String> {
+        Ok(true)
     }
 
     async fn bump_dlq_attempt(&self, _id: i64, _last_error: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn quarantine_dlq_row(&self, _id: i64, _last_error: &str) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -355,6 +381,42 @@ impl FederationDlqSink for RecordingDlqSink {
 
     async fn reset_throttled_quarantine(&self) -> Result<u64, String> {
         Ok(0)
+    }
+
+    /// #9996 — this harness holds no out-of-scope row.
+    async fn redrive_out_of_scope_quarantine(&self, _prefix: &str) -> Result<u64, String> {
+        Ok(0)
+    }
+
+    /// #2446 — never exercised by this harness (it drives the store-lane
+    /// landing pass, which never queues an erasure sentinel). `Contended`
+    /// is the no-op-and-retry outcome, so a stub can never silently claim
+    /// a fan-out that did not happen.
+    async fn expand_erasure_sentinel(
+        &self,
+        _row_id: i64,
+        _expected_attempt_count: i32,
+        _memory_id: &str,
+        _peer_ids: &[String],
+        _per_peer_payload: &serde_json::Value,
+        _per_peer_last_error: &str,
+    ) -> Result<ai_memory::federation::SentinelExpansion, String> {
+        Ok(ai_memory::federation::SentinelExpansion::Contended)
+    }
+
+    // #2716 — this harness drives the store-lane landing pass and never a
+    // delete/erasure, so the restore-race guard is never consulted.
+    async fn erasure_delete_superseded_by_restore(
+        &self,
+        _memory_id: &str,
+        _erasure_failed_at: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    // #8744 — no id is erased in this harness.
+    async fn erased_memory_ids(&self, _memory_ids: &[String]) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -416,19 +478,43 @@ async fn store_fanout_signed_w2_attaches_full_header_set() {
     );
 }
 
-/// A 2xx response whose body is not JSON still counts as an ack (the
-/// `Err(_) => Ack` arm): W=2 quorum must be met by that peer.
+/// #9996 (vote V2-9996 C-2) — a 2xx whose body is not JSON is no proof
+/// that the peer applied the write, so it is NOT an ack: W=2 quorum is not
+/// met, and the DLQ keeps the row with the typed unparseable-body reason
+/// (transient, bounded by `MAX_REPLAY_ATTEMPTS`), never a delete.
 #[tokio::test]
-async fn store_fanout_2xx_unparseable_body_still_acks() {
+async fn store_fanout_2xx_unparseable_body_is_not_an_ack_9996() {
     let (url, _st) = spawn_peer(|_| (200, "definitely-not-json{{".to_string(), 0)).await;
-    let cfg = config(vec![peer("peer-notjson", &url)], 2, 2_000);
+    let sink = Arc::new(RecordingDlqSink::default());
+    let mut cfg = config(vec![peer("peer-notjson", &url)], 2, 2_000);
+    cfg.dlq_sink = Some(sink.clone());
     let mem = fixture_memory("mem-notjson");
     let tracker = sync::broadcast_store_quorum(&cfg, &mem)
         .await
         .expect("store quorum tracker");
+    let err = tracker
+        .finalise(std::time::Instant::now())
+        .expect_err("2xx with an unparseable body must not count as an ack");
+    let ai_memory::replication::QuorumError::QuorumNotMet { got, needed, .. } = err else {
+        panic!("expected QuorumNotMet, got {err:?}");
+    };
+    assert_eq!((got, needed), (1, 2), "only the local commit counts");
+    let rows = sink
+        .rows
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(rows.len(), 1, "the row is kept for replay, never dropped");
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].1.as_str()),
+        ("mem-notjson", "peer-notjson")
+    );
     assert!(
-        tracker.finalise(std::time::Instant::now()).is_ok(),
-        "2xx with unparseable body must count as an ack"
+        rows[0]
+            .2
+            .contains("peer 2xx with an unparseable body (not proof of apply)"),
+        "DLQ reason must name the unparseable 2xx; got: {}",
+        rows[0].2
     );
 }
 
@@ -688,30 +774,52 @@ macro_rules! assert_variant_quorum_arms {
 
 #[tokio::test]
 async fn delete_quorum_ack_and_fail_arms() {
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_delete_quorum(&cfg, "del-var-1"));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_delete_quorum(
+        &cfg,
+        "del-var-1",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new()
+    ));
 }
 
 #[tokio::test]
 async fn restore_quorum_ack_and_fail_arms() {
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_restore_quorum(&cfg, "restore-var-1"));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_restore_quorum(
+        &cfg,
+        "restore-var-1",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new()
+    ));
 }
 
 #[tokio::test]
 async fn consolidate_quorum_ack_and_fail_arms() {
     let mem = fixture_memory("consol-var-1");
     let sources = vec!["src-1".to_string(), "src-2".to_string()];
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_consolidate_quorum(&cfg, &mem, &sources));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_consolidate_quorum(
+        &cfg,
+        &mem,
+        &sources,
+        &[],
+        &[]
+    ));
 }
 
 #[tokio::test]
 async fn link_quorum_ack_and_fail_arms() {
     let link = fixture_link();
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_link_quorum(&cfg, &link));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_link_quorum(
+        &cfg,
+        &link,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new()
+    ));
 }
 
 #[tokio::test]
 async fn archive_quorum_ack_and_fail_arms() {
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_archive_quorum(&cfg, "arch-var-1"));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_archive_quorum(
+        &cfg,
+        "arch-var-1",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new()
+    ));
 }
 
 #[tokio::test]
@@ -723,13 +831,21 @@ async fn pending_quorum_ack_and_fail_arms() {
 #[tokio::test]
 async fn pending_decision_quorum_ack_and_fail_arms() {
     let decision = fixture_decision();
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_pending_decision_quorum(&cfg, &decision));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_pending_decision_quorum(
+        &cfg,
+        &decision,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new()
+    ));
 }
 
 #[tokio::test]
 async fn action_transition_quorum_ack_and_fail_arms() {
     let op = fixture_transition();
-    assert_variant_quorum_arms!(|cfg| sync::broadcast_action_transition_quorum(&cfg, &op));
+    assert_variant_quorum_arms!(|cfg| sync::broadcast_action_transition_quorum(
+        &cfg,
+        &op,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new()
+    ));
 }
 
 #[tokio::test]
@@ -850,14 +966,16 @@ async fn bulk_catchup_unreachable_reports_network_error() {
 #[tokio::test]
 async fn bulk_catchup_empty_inputs_are_noops() {
     let cfg_no_peers = config(Vec::new(), 1, 500);
-    assert!(
-        sync::bulk_catchup_push(&cfg_no_peers, &[fixture_memory("mem-x")])
-            .await
-            .is_empty()
+    assert_eq!(
+        sync::bulk_catchup_push(&cfg_no_peers, &[fixture_memory("mem-x")]).await,
+        [] as [(std::string::String, std::string::String); 0]
     );
     let (url, st) = spawn_peer(ok_plan()).await;
     let cfg = config(vec![peer("peer-noop", &url)], 1, 500);
-    assert!(sync::bulk_catchup_push(&cfg, &[]).await.is_empty());
+    assert_eq!(
+        sync::bulk_catchup_push(&cfg, &[]).await,
+        [] as [(std::string::String, std::string::String); 0]
+    );
     assert_eq!(
         st.hits.load(Ordering::SeqCst),
         0,

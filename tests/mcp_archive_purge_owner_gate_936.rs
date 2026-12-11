@@ -17,18 +17,20 @@
 //!    (with `agent_id: "alice"` in params) MUST NOT purge bob's
 //!    archived rows.
 //! 2. `mcp_as_admin_true_purges_cross_tenant_936` — the explicit
-//!    `as_admin: true` operator opt-in restores the owner-blind
-//!    wipe for legitimate admin sweeps.
+//!    `as_admin: true` opt-in plus operator-configured admin membership
+//!    permits the owner-blind wipe for legitimate admin sweeps.
 //! 3. `mcp_response_carries_owner_scope_936` — the response
 //!    envelope includes `owner_scope: "admin"|"caller"` so the
 //!    operator can audit which branch fired.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use serde_json::json;
-use tempfile::NamedTempFile;
 
-fn open_db_with_seed(owner: &str, namespace: &str) -> NamedTempFile {
-    let f = NamedTempFile::new().expect("tempfile");
+fn open_db_with_seed(owner: &str, namespace: &str) -> SidecarTempFile {
+    let f = SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(f.path()).expect("db::open");
     let now = chrono::Utc::now().to_rfc3339();
     let id = uuid::Uuid::new_v4().to_string();
@@ -67,7 +69,7 @@ fn open_db_with_seed(owner: &str, namespace: &str) -> NamedTempFile {
     f
 }
 
-fn add_seed(f: &NamedTempFile, owner: &str, namespace: &str) {
+fn add_seed(f: &SidecarTempFile, owner: &str, namespace: &str) {
     let conn = ai_memory::db::open(f.path()).expect("reopen db");
     let now = chrono::Utc::now().to_rfc3339();
     let id = uuid::Uuid::new_v4().to_string();
@@ -105,7 +107,7 @@ fn add_seed(f: &NamedTempFile, owner: &str, namespace: &str) {
         .expect("archive_memory must move row");
 }
 
-fn archive_count(f: &NamedTempFile) -> i64 {
+fn archive_count(f: &SidecarTempFile) -> i64 {
     let conn = ai_memory::db::open(f.path()).expect("reopen db");
     conn.query_row("SELECT COUNT(*) FROM archived_memories", [], |r| r.get(0))
         .expect("count")
@@ -140,6 +142,8 @@ fn mcp_caller_only_purges_own_rows_936() {
 
 #[test]
 fn mcp_as_admin_true_purges_cross_tenant_936() {
+    // #3383: both admin fixtures seed the same immutable process allowlist.
+    ai_memory::identity::set_admin_agent_ids(vec!["ops:admin".to_string()]);
     let f = open_db_with_seed("alice", "ns-936-mcp/a");
     add_seed(&f, "bob", "ns-936-mcp/b");
     assert_eq!(archive_count(&f), 2);
@@ -165,8 +169,10 @@ fn mcp_as_admin_true_purges_cross_tenant_936() {
 
 #[test]
 fn mcp_response_carries_owner_scope_936() {
+    // #3383: both admin fixtures seed the same immutable process allowlist.
+    ai_memory::identity::set_admin_agent_ids(vec!["ops:admin".to_string()]);
     // Empty DB still returns the envelope with `owner_scope`.
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let _ = ai_memory::db::open(f.path()).expect("db::open");
     let conn = ai_memory::db::open(f.path()).expect("reopen db");
 

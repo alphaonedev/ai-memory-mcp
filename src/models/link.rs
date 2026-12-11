@@ -109,6 +109,25 @@ impl AttestLevel {
         }
     }
 
+    /// #10410 (R-2) — single shared closed monotonic trust rank for link
+    /// attestation raising (`Unsigned < PeerAttested < SelfSigned < ...`).
+    ///
+    /// A raise strictly requires `new.link_raise_rank() > stored.link_raise_rank()`
+    /// so a stored level can never be lowered, and unknown strings return `None`
+    /// from [`Self::from_str`] (fail-closed).
+    #[must_use]
+    pub const fn link_raise_rank(self) -> u8 {
+        match self {
+            Self::Unsigned => 0,
+            Self::PeerAttested => 1,
+            Self::SelfSigned => 2,
+            Self::SignedByPeer => 3,
+            Self::DaemonSigned => 4,
+            Self::RecorderSigned => 5,
+            Self::LineageSigned => 6,
+        }
+    }
+
     /// Canonical wire string for this variant. Mirrors the `serde`
     /// rename_all and the literals every writer (H2/H3/L4/governance-
     /// audit) already writes to the DB.
@@ -148,6 +167,41 @@ impl std::fmt::Display for AttestLevel {
 /// helpers exist because the column is read as a `String` in many
 /// call sites that are not deserialising through serde (e.g.
 /// `rusqlite::Row::get`).
+///
+/// # ⚠️ FOOTGUN: `DerivedFrom` (`derived_from`) vs `DerivesFrom`
+/// (`derives_from`) — NOT duplicates, OPPOSITE directions ([#2055])
+///
+/// These two variants differ by a single character (`derived` vs
+/// `derives`) and are trivially confused by anyone authoring links,
+/// reading a KG traversal, or reasoning about the [`Self::LINEAGE`]
+/// trio — but they carry **opposite cardinalities and opposite
+/// authorship**:
+///
+/// | Variant | Wire slug | Cardinality | Produced by | Direction |
+/// |---|---|---|---|---|
+/// | [`Self::DerivedFrom`] | `derived_from` | **N → 1** (many sources, one result) | consolidation-merge | `source_id` = the merged memory, `target_id` = a source it absorbed |
+/// | [`Self::DerivesFrom`] | `derives_from` | **1 → N** (one source, many results) | atomisation-split | `source_id` = an atom, `target_id` = the parent it was split from |
+///
+/// Worked example — consolidating memories A + B into C, then
+/// atomising C into atoms X + Y, emits exactly these four edges:
+///
+/// ```text
+/// C --derived_from--> A     (consolidation: C ABSORBED A)
+/// C --derived_from--> B     (consolidation: C ABSORBED B)
+/// X --derives_from--> C     (atomisation: X was SPLIT OUT of C)
+/// Y --derives_from--> C     (atomisation: Y was SPLIT OUT of C)
+/// ```
+///
+/// Neither variant is a duplicate of the other and **NEITHER MAY BE
+/// RENAMED**: both wire slugs are persisted in `memory_links.relation`,
+/// enumerated in the SQL-side CHECK constraint
+/// (`crate::validate::VALID_RELATIONS`), and serialized over the wire —
+/// a rename is a breaking migration + wire change (tracked separately;
+/// coordinate with any future v1.x follow-up before touching either
+/// spelling). When authoring a link, read the table above rather than
+/// pattern-matching on the variant name's prefix.
+///
+/// [#2055]: https://github.com/alphaonedev/ai-memory-mcp/issues/2055
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryLinkRelation {
@@ -213,6 +267,13 @@ impl MemoryLinkRelation {
     /// to reject with a typed error or fall back to a default. The
     /// canonical strings are the SQL-side CHECK constraint membership
     /// list — keep this list in sync with the migration.
+    ///
+    /// ⚠️ Authoring a link by hand (e.g. `MemoryLinkRelation::from_str("derived_from")`)?
+    /// Double-check you want `"derived_from"` and not `"derives_from"` —
+    /// see the FOOTGUN section of [`MemoryLinkRelation`]'s type-level doc
+    /// comment before picking one; the names differ by a single character
+    /// but point in OPPOSITE directions (`derived_from` = N→1
+    /// consolidation-merge, `derives_from` = 1→N atomisation-split).
     #[must_use]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
@@ -409,6 +470,25 @@ pub struct MemoryLink {
     /// pre-v0.7 federation peers that don't carry the column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attest_level: Option<String>,
+    /// v0.9.0 G13-mem (#1859) / v1.0.0 #2215 — the lineage-DAG content-id
+    /// mirror columns (`memory_links.source_cid` / `.target_cid`). Each edge
+    /// mirrors its endpoints' schema-v74 `memories.cid` AT LINK-CREATION TIME
+    /// so a lineage traversal resolves stable node identity even after an
+    /// endpoint is tombstoned. Carried on the wire so the Portability-v2
+    /// envelope round-trips them losslessly (#2215 — the exporter twin of the
+    /// import repopulation fix): `crate::storage::export_links` populates
+    /// them, and `crate::portability::import` re-writes them into the
+    /// destination's mirror columns. `None` on legacy edges, pre-v74
+    /// endpoints, or rows written while `lineage_dag_enabled()` was OFF.
+    /// Advisory-resolution only (COND 2, #1859): NOT part of the Ed25519
+    /// `SignableLink` preimage, so carrying them is byte-compat with every
+    /// shipped signature + federated peer. `skip_serializing_if` keeps the
+    /// wire byte-identical for the common NULL-mirror row (and for the
+    /// selective read paths that leave them `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_cid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_cid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

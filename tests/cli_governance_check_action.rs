@@ -37,9 +37,21 @@ use tempfile::TempDir;
 /// Build the standard `ai-memory --db <db>` invocation. Honors the
 /// project no-config invariant so the test never picks up the
 /// operator's real `config.toml`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .args(["--db", db.to_str().unwrap()]);
     cmd
 }

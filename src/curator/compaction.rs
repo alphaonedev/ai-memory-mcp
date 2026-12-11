@@ -32,8 +32,13 @@
 //! * `HookEvent::PreCompaction` — Allow / Modify / Deny / AskUser before
 //!   the cluster is processed.  Deny aborts the cluster (no summary, no
 //!   persist, no verify).
-//! * `HookEvent::OnCompactionRollback` — notify-only (return value
-//!   ignored beyond logging), fired when the verify step fails. The
+//! * `HookEvent::OnCompactionRollback` — notify-only, and **NOT WIRED at
+//!   v1.0.0**: this module has no fire site for it (claims audit,
+//!   2026-08-22 — the only `HookEvent::OnCompactionRollback` reference here
+//!   is in the `#[cfg(test)]` module). Operators detect a verify failure
+//!   from the `COMPACTION_TRACE_TARGET` WARN line below instead. Wiring or
+//!   removing the event is an OPEN disposition; see
+//!   [`crate::hooks::HookEvent::OnCompactionRollback`]. The
 //!   Stage-6 auto-rollback restores the pre-merge sources and removes the
 //!   unverifiable summary (#664); on the verified happy path an
 //!   operator-reversible `RollbackEntry::Consolidate` is persisted (#1745).
@@ -64,9 +69,6 @@ use crate::models::{Memory, Tier};
 #[cfg(feature = "sal")]
 use crate::store::{CallerContext, MemoryStore, StoreError};
 
-#[cfg(test)]
-use crate::hooks::events::HookEvent;
-
 #[cfg(feature = "sal")]
 use super::cluster::ConsolidationClustering;
 #[cfg(feature = "sal")]
@@ -85,6 +87,62 @@ const CONSOLIDATOR_AGENT_ID: &str = crate::identity::sentinels::AI_CURATOR;
 #[cfg(feature = "sal")]
 pub(crate) const COMPACTION_TRACE_TARGET: &str = "curator::compaction";
 
+/// #3190 (data-integrity, GA-blocker) — stable, greppable prefix for the
+/// FAIL-CLOSED sweep halt raised when a Stage-6 auto-rollback ITSELF fails.
+///
+/// Pre-fix the sweep treated a failed rollback as a per-cluster hiccup: it set
+/// `restored = 0`, pushed a note into `report.errors`, and `continue`d — even
+/// though the pre-merge sources had already been removed by `persist` and the
+/// unverifiable summary was still live. That is a fail-OPEN continuation over a
+/// data-loss-shaped state (an unverifiable summary served as truth while
+/// sources are silently lost). Now a failed rollback returns this typed error
+/// from [`ConsolidationPass::run`], HALTING the sweep loudly (North Star: fail
+/// closed; never cause unintentional data loss). One named const so the
+/// production halt and the regression assertion share a single spelling
+/// (pm-v3.1 lint-gate).
+#[cfg(feature = "sal")]
+pub(crate) const ROLLBACK_FAILED_FAILCLOSED_SLUG: &str = "consolidation rollback FAILED — sweep halted fail-closed (sources may be un-restored; unverifiable summary retained for recovery)";
+
+/// v1.0.0 #2893 / #2894 — the typed, greppable head of an INCOMPLETE
+/// Stage-6 rollback: one or more originals could not come back (a different
+/// id holds the `(title, namespace)` slot) or came back unreachable (its
+/// lifecycle differs from the pre-merge snapshot). The summary is RETAINED
+/// — it may hold the only surviving copy — and the error names every
+/// original it could not restore with the id that holds its slot.
+#[cfg(feature = "sal")]
+pub(crate) const ROLLBACK_INCOMPLETE_SLUG: &str = "consolidation rollback INCOMPLETE — unverifiable summary RETAINED (an original could not be restored)";
+
+/// #2637 — injection seam for the `PreCompaction` decision gate.
+///
+/// A `pre_compaction` hook gates the curator's autonomous, hard-DELETE
+/// consolidation merge — the one destructive path NOT covered by the
+/// caller-facing `PreConsolidate` consult (the MCP/HTTP `memory_consolidate`
+/// handlers), which the background `ConsolidationPass` never routes through.
+/// Production wires this to the process-global pre-event enforcement gate
+/// (`crate::mcp::consult_pre_event_gate(HookEvent::PreCompaction, ..)`,
+/// installed by the curator boot when `[hooks].enforce_mode != off` +
+/// `pre_compaction` is a declared `required_event`). Tests inject a stub so a
+/// `run()` abort-on-Deny assertion never touches the process-global `OnceLock`
+/// (which cannot be reset and would contaminate sibling lib tests).
+#[cfg(feature = "sal")]
+pub(crate) type PreCompactionGate =
+    std::sync::Arc<dyn Fn(&[String], &serde_json::Value) -> Result<(), String> + Send + Sync>;
+
+/// The production `PreCompactionGate` — consult the process-global pre-event
+/// enforcement gate. INERT (`Ok`) when no gate is installed (the default
+/// enforce-off deployment), so the consult adds zero cost beyond one
+/// `OnceLock` load and the merge proceeds byte-identically to pre-#2637.
+#[cfg(feature = "sal")]
+fn production_pre_compaction_gate() -> PreCompactionGate {
+    std::sync::Arc::new(|namespaces: &[String], payload: &serde_json::Value| {
+        crate::mcp::consult_pre_event_gate(
+            crate::hooks::events::HookEvent::PreCompaction,
+            namespaces.to_vec(),
+            payload.clone(),
+        )
+    })
+}
+
 // ---------------------------------------------------------------------------
 // ConsolidationPass
 // ---------------------------------------------------------------------------
@@ -97,7 +155,7 @@ pub(crate) const COMPACTION_TRACE_TARGET: &str = "curator::compaction";
 /// for real when `compaction.enabled` (autonomy Pass-1 suppressed).
 #[allow(dead_code)] // some accessors are exercised only by unit tests
 #[cfg(feature = "sal")]
-pub(crate) struct ConsolidationPass<'a> {
+pub struct ConsolidationPass<'a> {
     /// SAL store handle for reads and writes. Works against the SQLite
     /// *or* Postgres adapter (issue #1548) — the pass is
     /// backend-agnostic; `persist` routes through
@@ -120,6 +178,11 @@ pub(crate) struct ConsolidationPass<'a> {
     /// default, making the config field dead (#1691-class) — this is the live
     /// consumer.
     pub(crate) cosine_threshold: f32,
+    /// #2637 — the `PreCompaction` decision gate consulted per eligible cluster
+    /// BEFORE the destructive merge. Defaults to [`production_pre_compaction_gate`]
+    /// (the process-global enforce gate); tests override it via
+    /// [`Self::with_pre_compaction_gate`].
+    pub(crate) pre_compaction_gate: PreCompactionGate,
 }
 
 /// Structured outcome of one [`ConsolidationPass::run`] sweep.
@@ -131,26 +194,32 @@ pub(crate) struct ConsolidationPass<'a> {
 /// stays 0 while `eligible_clusters` still reports what *would* consolidate.
 #[cfg(feature = "sal")]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ConsolidationRunReport {
+pub struct ConsolidationRunReport {
     /// Total clusters the clustering step formed (≥ 2 members each).
-    pub(crate) clusters_formed: usize,
+    pub clusters_formed: usize,
     /// Clusters that passed [`ConsolidationPass::eligible`] — the work the
     /// pass would (dry-run) or did (real) act on.
-    pub(crate) eligible_clusters: usize,
+    pub eligible_clusters: usize,
     /// Source memories actually folded into a consolidated summary. Always
     /// 0 under `dry_run`.
-    pub(crate) memories_consolidated: usize,
+    pub memories_consolidated: usize,
     /// Operator-reversible `RollbackEntry::Consolidate` rows persisted to
     /// `_curator/rollback` (#1745) — one per verified consolidation, so
     /// `ai-memory curator --rollback` can reverse a hard-DELETE merge, at
     /// parity with the autonomy Pass-1 path. Always 0 under `dry_run`.
-    pub(crate) rollback_entries_written: usize,
+    pub rollback_entries_written: usize,
     /// Clusters rolled back after a failed `verify` (Stage-6, #664): the
     /// pre-merge sources were restored and the unverifiable summary removed.
-    pub(crate) rolled_back: usize,
+    pub rolled_back: usize,
+    /// #2637 — eligible clusters the `PreCompaction` decision gate DENIED
+    /// before any destructive op (no summarise, no persist; sources untouched).
+    /// Non-zero only when an operator has enrolled a fail-closed `pre_compaction`
+    /// hook (or declared it a `required_event` with none configured) and the
+    /// curator boot installed the process-global enforce gate.
+    pub clusters_denied_by_hook: usize,
     /// Per-cluster errors (summarise / persist / verify). Best-effort: one
     /// cluster failing does not abort the sweep.
-    pub(crate) errors: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 // The LIVE consolidator (#1746): `run` is driven in production by
@@ -160,15 +229,29 @@ pub(crate) struct ConsolidationRunReport {
 #[cfg(feature = "sal")]
 #[allow(dead_code)]
 impl<'a> ConsolidationPass<'a> {
+    /// Create a new consolidation pass over `store` and `llm`.
     #[allow(dead_code)]
-    pub(crate) fn new(store: &'a dyn MemoryStore, llm: &'a dyn AutonomyLlm, dry_run: bool) -> Self {
+    #[must_use]
+    pub fn new(store: &'a dyn MemoryStore, llm: &'a dyn AutonomyLlm, dry_run: bool) -> Self {
         Self {
             store,
             ctx: CallerContext::for_admin(CONSOLIDATOR_AGENT_ID),
             llm,
             dry_run,
             cosine_threshold: super::cluster::DEFAULT_COSINE_THRESHOLD,
+            pre_compaction_gate: production_pre_compaction_gate(),
         }
+    }
+
+    /// #2637 — override the `PreCompaction` gate (test-only). Lets a unit test
+    /// prove `run()` aborts the destructive merge on a Deny without installing
+    /// the process-global `OnceLock` enforce gate (which cannot be reset and
+    /// would leak into sibling lib tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_pre_compaction_gate(mut self, gate: PreCompactionGate) -> Self {
+        self.pre_compaction_gate = gate;
+        self
     }
 
     /// #1750 — thread the operator-resolved cosine gate threshold
@@ -197,17 +280,38 @@ impl<'a> ConsolidationPass<'a> {
     /// Each cluster element is a `MemoryId` (the memory's `id` field).
     async fn cluster(&self, memories: &[Memory]) -> Vec<Vec<MemoryId>> {
         let mut embeddings: Vec<Option<Vec<f32>>> = Vec::with_capacity(memories.len());
+        // v1.0.0 #2167 (#2181) — carry each row's `embedding_space`
+        // provenance alongside its vector so a cross-space pair is never
+        // clustered/merged as a near-duplicate.
+        let mut spaces: Vec<Option<String>> = Vec::with_capacity(memories.len());
         for m in memories {
             // Best-effort: a fetch error degrades that row to "no embedding"
             // (which, per #1774, blocks the merge for its pairs), never aborts
             // the sweep.
-            let emb = self
-                .store
-                .get_embedding(&self.ctx, &m.id)
-                .await
-                .ok()
-                .flatten();
+            // ERRORS-19 — degrade a FAILED read to "no embedding" (which,
+            // per #1774, blocks the merge for its pairs) but LOG it first:
+            // the pre-fix `.ok().flatten()` made a failing store
+            // indistinguishable from an un-embedded corpus, so repeated
+            // cycles could do zero consolidation with no operator signal.
+            let fetched = match self.store.get_embedding_with_space(&self.ctx, &m.id).await {
+                Ok(found) => found,
+                Err(e) => {
+                    tracing::warn!(
+                        target: COMPACTION_TRACE_TARGET,
+                        pass = self.name(),
+                        memory_id = %m.id,
+                        error = %e,
+                        "embedding read failed; treating as no-embedding (row will not merge)"
+                    );
+                    None
+                }
+            };
+            let (emb, space) = match fetched {
+                Some((v, s)) => (Some(v), s),
+                None => (None, None),
+            };
             embeddings.push(emb);
+            spaces.push(space);
         }
         // #1750 — use the operator-resolved cosine gate (defaults to the
         // autonomy-matched 0.75); the Jaccard pre-filter + max_cluster_size keep
@@ -216,7 +320,7 @@ impl<'a> ConsolidationPass<'a> {
             cosine_threshold: f64::from(self.cosine_threshold),
             ..ConsolidationClustering::new()
         }
-        .cluster_memories(memories, &embeddings)
+        .cluster_memories(memories, &embeddings, &spaces)
     }
 
     /// A cluster is eligible when it has ≥ 2 members, all share the same
@@ -229,7 +333,8 @@ impl<'a> ConsolidationPass<'a> {
         if ns.starts_with('_') {
             return false;
         }
-        cluster.iter().all(|m| &m.namespace == ns)
+        // #8758 — one namespace, one owner, one scope arm.
+        crate::partition::single_partition(cluster).is_some()
     }
 
     /// LLM-summarise the cluster and produce a consolidated [`Memory`].
@@ -241,15 +346,26 @@ impl<'a> ConsolidationPass<'a> {
     ///
     /// Does NOT touch the database.
     fn summarize(&self, cluster: &[Memory]) -> Result<Memory> {
+        self.summarize_for(cluster, None)
+    }
+
+    /// [`Self::summarize`] with the NAMESPACE OWNER of the cluster (code M1):
+    /// the owner hint is the owner, the consolidator id is only the writer.
+    fn summarize_for(&self, cluster: &[Memory], ns_owner: Option<&str>) -> Result<Memory> {
         if cluster.is_empty() {
             anyhow::bail!("summarize called on empty cluster");
         }
 
-        let input: Vec<(String, String)> = cluster
-            .iter()
-            .map(|m| (m.title.clone(), m.content.clone()))
-            .collect();
-        let summary_text = self.llm.summarize_memories(&input)?;
+        // #8443 — ground the roles: owner from the store, sources labelled.
+        // The consolidation is written under the consolidator id (the author
+        // of record); the owner hint is the namespace owner, never that id.
+        let writer = self.ctx.agent_id.clone();
+        let (owner, input) =
+            crate::role_grounding::summary_inputs_with(cluster, ns_owner, Some(&writer));
+        let summary_text = self
+            .llm
+            .summarize_memories_grounded(owner.as_deref(), &input)?;
+        crate::validate::validate_content(&summary_text)?;
 
         let base_title = cluster
             .iter()
@@ -285,7 +401,17 @@ impl<'a> ConsolidationPass<'a> {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({}),
+            metadata: {
+                // #8443 — the proposal carries the folded content principal.
+                let mut metadata = serde_json::json!({});
+                crate::role_grounding::stamp_folded_with(
+                    &mut metadata,
+                    cluster,
+                    ns_owner,
+                    Some(&writer),
+                );
+                metadata
+            },
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -299,6 +425,8 @@ impl<'a> ConsolidationPass<'a> {
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
             cid: None,
+            valid_from: None,
+            valid_until: None,
         })
     }
 
@@ -320,6 +448,12 @@ impl<'a> ConsolidationPass<'a> {
     /// caller can hand it to [`Self::verify`] (the consolidate path mints
     /// its own id, distinct from `summary.id`). No-op returning an empty
     /// id when `self.dry_run = true` or `sources` is empty.
+    ///
+    /// Version-less: compiled ONLY for tests. Production consolidation must
+    /// go through [`Self::persist_with_expected_versions`] so a source edited
+    /// after it was summarized is refused (#4045, 5-agent vote 4d3ea1c5,
+    /// memory 656eb5ff).
+    #[cfg(test)]
     async fn persist(&self, summary: &Memory, sources: &[MemoryId]) -> Result<String> {
         if self.dry_run || sources.is_empty() {
             return Ok(String::new());
@@ -341,27 +475,98 @@ impl<'a> ConsolidationPass<'a> {
         Ok(new_id)
     }
 
-    /// Persist an operator-reversible `RollbackEntry::Consolidate` snapshot
-    /// to `_curator/rollback` (#1745) so `ai-memory curator --rollback` can
-    /// reverse this hard-DELETE consolidation — at parity with the autonomy
-    /// Pass-1 path, which wraps every `consolidate_cluster` with the same
-    /// entry. Backend-agnostic: reuses [`crate::autonomy::build_rollback_memory`]
-    /// (the exact row shape `reverse_rollback_entry` reads) and writes it via
-    /// [`MemoryStore::store`], so the SQLite and Postgres adapters both land an
-    /// identical, reversible row. Called on the verified happy path only — a
-    /// `verify`-fail cluster is auto-restored by [`Self::rollback_consolidation`]
-    /// instead, so no rollback entry is left pointing at a reversed merge.
-    async fn persist_rollback(&self, originals: &[Memory], result_id: &str) -> Result<()> {
-        let entry = crate::autonomy::RollbackEntry::Consolidate {
-            originals: originals.to_vec(),
-            result_id: result_id.to_string(),
-        };
-        let mem = crate::autonomy::build_rollback_memory(&entry)?;
+    /// Version-checked persist: `expected_versions` are the versions of
+    /// `sources` (one-for-one) that the summary was computed from. The
+    /// adapter compares them inside the write transaction before any mutation.
+    async fn persist_with_expected_versions(
+        &self,
+        summary: &Memory,
+        sources: &[MemoryId],
+        expected_versions: &[i64],
+    ) -> Result<String> {
+        if self.dry_run || sources.is_empty() {
+            return Ok(String::new());
+        }
+        let new_id = self
+            .store
+            .consolidate_with_expected_versions(
+                &self.ctx,
+                sources,
+                &summary.title,
+                &summary.content,
+                &summary.namespace,
+                &summary.tier,
+                &summary.source,
+                CONSOLIDATOR_AGENT_ID,
+                Some(expected_versions),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(new_id)
+    }
+
+    /// v1.0.0 #3692 — WRITE-AHEAD: persist the operator-reversible
+    /// `RollbackEntry::Consolidate` snapshot to `_curator/rollback` (#1745)
+    /// BEFORE the destructive merge, tagged pending with an empty summary id,
+    /// and return the row's id. Backend-agnostic (the row shape is
+    /// [`crate::autonomy::build_write_ahead_memory`], written through
+    /// [`MemoryStore::store`]). Pre-#3692 the entry was written AFTER
+    /// `consolidate` + `verify`, best-effort: with tombstoning off the sources
+    /// were already hard-deleted, so a crash or a failed write in that window
+    /// left the only exact copy of each original in this stack frame.
+    async fn persist_rollback_write_ahead(&self, originals: &[Memory]) -> Result<String> {
+        let mem = crate::autonomy::build_write_ahead_memory(originals)?;
         self.store
             .store(&self.ctx, &mem)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
-        Ok(())
+        Ok(mem.id)
+    }
+
+    /// #3692 — commit the write-ahead row once the merge verified: the
+    /// summary id is filled in and the pending mark cleared. Same row, same
+    /// id; only content + metadata change.
+    async fn commit_rollback_entry(
+        &self,
+        entry_id: &str,
+        originals: &[Memory],
+        result_id: &str,
+    ) -> Result<()> {
+        let (content, metadata) = crate::autonomy::commit_write_ahead_patch(originals, result_id)?;
+        self.store
+            .update(
+                &self.ctx,
+                entry_id,
+                crate::store::UpdatePatch {
+                    content: Some(content),
+                    metadata: Some(metadata),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// #3692 — remove a pending write-ahead row whose merge never landed
+    /// (persist failed atomically) or was fully reversed (Stage-6 rollback
+    /// restored every original). Best-effort by design: a leftover pending
+    /// row is an honest over-retention an operator can see, never a loss.
+    ///
+    /// Returns `true` only when the row was actually removed, so a caller can
+    /// keep `rollback_entries_written` equal to the entries that still exist.
+    #[must_use = "the caller must keep rollback_entries_written equal to the rows that still exist"]
+    async fn discard_pending_rollback_entry(&self, entry_id: &str) -> bool {
+        if let Err(e) = self.store.delete(&self.ctx, entry_id).await {
+            tracing::warn!(
+                target: COMPACTION_TRACE_TARGET,
+                pass = self.name(),
+                entry_id,
+                error = %e,
+                "#3692: pending rollback row could not be removed (harmless over-retention)"
+            );
+            return false;
+        }
+        true
     }
 
     /// Verify the consolidated summary is readable from the store.
@@ -381,8 +586,10 @@ impl<'a> ConsolidationPass<'a> {
 
     /// Drive the full six-step compaction lifecycle over `candidates`:
     /// `cluster` → resolve members → `eligible` → `summarize` → `persist`
-    /// → `verify`. Returns a [`ConsolidationRunReport`]; per-cluster
-    /// failures are recorded in `report.errors` and never abort the sweep.
+    /// → `verify`. Returns a [`ConsolidationRunReport`]; ordinary per-cluster
+    /// failures (summarise / persist / a verify that rolls back cleanly) are
+    /// recorded in `report.errors` and never abort the sweep. The ONE
+    /// exception is a Stage-6 rollback that itself fails — see below.
     ///
     /// **Dry-run (`self.dry_run`, a `--dry-run` curator cycle):** the sweep
     /// stops after `eligible` — it counts what it *would* consolidate
@@ -391,9 +598,26 @@ impl<'a> ConsolidationPass<'a> {
     /// **Real mode (#1746 — the live consolidator):** summarise → persist →
     /// verify → persist operator-reversible rollback (#1745). On a `verify`
     /// failure the Stage-6 auto-rollback (#664) restores the sources, removes
-    /// the unverifiable summary, fires the notify-only `OnCompactionRollback`,
-    /// and the sweep continues (no rollback entry is left for that cluster).
-    pub(crate) async fn run(&self, candidates: &[Memory]) -> Result<ConsolidationRunReport> {
+    /// the unverifiable summary, and the sweep continues (no rollback entry
+    /// is left for that cluster). Note the notify-only
+    /// `OnCompactionRollback` hook event is NOT fired — it has no fire site
+    /// at v1.0.0; the clean-rollback failure is reported via the WARN line only.
+    ///
+    /// **FAIL-CLOSED on a failed rollback (#3190, data-integrity GA-blocker):**
+    /// if the Stage-6 auto-rollback ITSELF returns `Err`, the sources are not
+    /// known to be restored and the unverifiable summary is still live.
+    /// [`Self::run`] does NOT continue past that data-loss-shaped state: it
+    /// returns `Err` prefixed with [`ROLLBACK_FAILED_FAILCLOSED_SLUG`],
+    /// halting the sweep, and deliberately RETAINS the unverifiable summary
+    /// (it may be the only surviving copy of a source that failed to restore;
+    /// see the inline rationale). North Star: fail closed, never cause
+    /// unintentional data loss.
+    /// Run the consolidation pass over `candidates`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a fatal sweep precondition fails.
+    pub async fn run(&self, candidates: &[Memory]) -> Result<ConsolidationRunReport> {
         let mut report = ConsolidationRunReport::default();
 
         let clusters = self.cluster(candidates).await;
@@ -423,7 +647,42 @@ impl<'a> ConsolidationPass<'a> {
                 continue;
             }
 
-            let summary = match self.summarize(&members) {
+            // #2637 — the `PreCompaction` decision gate fires HERE, before the
+            // destructive hard-DELETE merge (summarise → persist → verify). A
+            // Deny — or a fail-closed required-hook error/timeout surfaced as a
+            // stringified 503 — ABORTS this cluster: no summarise, no persist,
+            // sources untouched. `eligible()` guarantees every member shares one
+            // non-reserved namespace, so `members[0].namespace` scopes the gate.
+            // INERT (Allow) unless the operator enrolled a `pre_compaction` hook
+            // and the curator boot installed the process-global enforce gate.
+            let ns_scope = vec![members[0].namespace.clone()];
+            let gate_payload = serde_json::json!({
+                "pass": self.name(),
+                "candidate_ids": cluster_ids,
+                "namespaces": ns_scope,
+            });
+            if let Err(reason) = (self.pre_compaction_gate)(&ns_scope, &gate_payload) {
+                report.clusters_denied_by_hook += 1;
+                tracing::warn!(
+                    target: COMPACTION_TRACE_TARGET,
+                    pass = self.name(),
+                    cluster_size = members.len(),
+                    reason = %reason,
+                    "pre_compaction hook DENIED the cluster — destructive merge aborted (#2637)"
+                );
+                continue;
+            }
+
+            let ns_owner = crate::role_grounding::substrate_owner_hint(
+                crate::role_grounding::namespace_owner_via_store(
+                    self.store,
+                    &self.ctx,
+                    &members[0].namespace,
+                )
+                .await,
+                &members[0].namespace,
+            );
+            let summary = match self.summarize_for(&members, ns_owner.as_deref()) {
                 Ok(s) => s,
                 Err(e) => {
                     report
@@ -432,9 +691,38 @@ impl<'a> ConsolidationPass<'a> {
                     continue;
                 }
             };
-            let new_id = match self.persist(&summary, &cluster_ids).await {
+            // #3692 — WRITE-AHEAD. The exact originals reach the rollback log
+            // before `persist` deletes or tombstones a single one of them; a
+            // write-ahead that fails aborts the cluster with nothing touched.
+            let entry_id = match self.persist_rollback_write_ahead(&members).await {
+                Ok(id) => {
+                    report.rollback_entries_written += 1;
+                    id
+                }
+                Err(e) => {
+                    report.errors.push(format!(
+                        "{}: {}: {e}",
+                        self.name(),
+                        crate::autonomy::ROLLBACK_WRITE_AHEAD_FAILED
+                    ));
+                    continue;
+                }
+            };
+            let versions: Vec<i64> = members.iter().map(|memory| memory.version).collect();
+            let new_id = match self
+                .persist_with_expected_versions(&summary, &cluster_ids, &versions)
+                .await
+            {
                 Ok(id) => id,
                 Err(e) => {
+                    // The merge failed atomically: nothing was deleted, the
+                    // pending row has nothing to reverse.
+                    // #4350 — the entry is no longer written once discarded;
+                    // a failed discard leaves it, so the counter stays honest.
+                    if self.discard_pending_rollback_entry(&entry_id).await {
+                        report.rollback_entries_written =
+                            report.rollback_entries_written.saturating_sub(1);
+                    }
                     report
                         .errors
                         .push(format!("{}: persist failed: {e}", self.name()));
@@ -445,45 +733,104 @@ impl<'a> ConsolidationPass<'a> {
                 // Stage-6 rollback (#664): the consolidate already removed the
                 // source rows and wrote an unverifiable summary. Restore the
                 // cluster from the in-memory pre-merge snapshots and remove the
-                // bad summary. Fires the notify-only `OnCompactionRollback`.
-                let restored = match self.rollback_consolidation(&members, &new_id).await {
-                    Ok(n) => n,
-                    Err(re) => {
-                        report
-                            .errors
-                            .push(format!("{}: rollback failed: {re}", self.name()));
-                        0
+                // bad summary. NOTE: the notify-only `OnCompactionRollback`
+                // hook event is NOT fired here — it has no fire site at
+                // v1.0.0 (claims audit 2026-08-22). The operator-visible
+                // signals are the WARN below AND `report.errors` (the
+                // verify-failed string is pushed onto the pass report).
+                match self.rollback_consolidation(&members, &new_id).await {
+                    Ok(restored) => {
+                        // Every original is back and reachable: the pending
+                        // write-ahead row has nothing left to reverse.
+                        // #4350 — the counter follows the row: decrement only
+                        // when the discard really removed it (a failed delete
+                        // leaves the row, so it is still "written").
+                        if self.discard_pending_rollback_entry(&entry_id).await {
+                            report.rollback_entries_written =
+                                report.rollback_entries_written.saturating_sub(1);
+                        }
+                        if restored > 0 {
+                            report.rolled_back += 1;
+                        }
+                        tracing::warn!(
+                            target: COMPACTION_TRACE_TARGET,
+                            pass = self.name(),
+                            summary_id = %new_id,
+                            restored,
+                            error = %e,
+                            "consolidation verify failed — rolled back (Stage-6, #664)"
+                        );
+                        report.errors.push(format!(
+                            "{}: verify failed (rolled back {restored}): {e}",
+                            self.name()
+                        ));
+                        continue;
                     }
-                };
-                if restored > 0 {
-                    report.rolled_back += 1;
+                    Err(re) => {
+                        // #3692 — the pending write-ahead row is KEPT: it holds
+                        // the exact originals a later `curator --rollback`
+                        // needs. #2893 — an INCOMPLETE rollback (a slot taken
+                        // by another id, or a restored row that is not the
+                        // pre-merge row) arrives here too, naming what it could
+                        // not restore; the summary below is retained for it.
+                        //
+                        // #3190 FAIL-CLOSED (data-integrity, GA-blocker). The
+                        // Stage-6 auto-rollback itself failed, so the pre-merge
+                        // sources are NOT known to be restored (some may already
+                        // have been hard-DELETEd by `persist`) and the
+                        // unverifiable summary is still live. The pre-fix code
+                        // `continue`d here — a fail-OPEN continuation that serves
+                        // an unverifiable summary as truth while sources are
+                        // silently lost. Two invariants now hold (North Star:
+                        // fail closed; never cause unintentional data loss):
+                        //
+                        //   1. HALT the sweep loudly — return a typed, greppable
+                        //      error instead of proceeding to the next cluster.
+                        //      The caller (`curator::run_consolidation_pass`)
+                        //      surfaces it as a hard cycle error, not a buried
+                        //      WARN.
+                        //   2. DELIBERATELY do NOT delete the unverifiable
+                        //      summary. `rollback_consolidation` restores sources
+                        //      FIRST and only then deletes the summary, so a
+                        //      failure leaves the summary as potentially the ONLY
+                        //      surviving representation of any source that did not
+                        //      restore. `db::delete` is a HARD row delete;
+                        //      removing it here could destroy that last copy.
+                        //      Retaining it keeps the merged content recoverable
+                        //      (operator `curator --rollback` / manual repair).
+                        tracing::error!(
+                            target: COMPACTION_TRACE_TARGET,
+                            pass = self.name(),
+                            summary_id = %new_id,
+                            verify_error = %e,
+                            rollback_error = %re,
+                            slug = ROLLBACK_FAILED_FAILCLOSED_SLUG,
+                            "consolidation rollback FAILED — sweep halted fail-closed; unverifiable summary RETAINED for recovery"
+                        );
+                        return Err(anyhow::anyhow!(
+                            "{slug}: pass={pass}: summary_id={new_id}: verify_error={e}: rollback_error={re}",
+                            slug = ROLLBACK_FAILED_FAILCLOSED_SLUG,
+                            pass = self.name(),
+                        ));
+                    }
                 }
-                tracing::warn!(
-                    target: COMPACTION_TRACE_TARGET,
-                    pass = self.name(),
-                    summary_id = %new_id,
-                    restored,
-                    error = %e,
-                    "consolidation verify failed — rolled back (Stage-6, #664)"
-                );
-                report.errors.push(format!(
-                    "{}: verify failed (rolled back {restored}): {e}",
-                    self.name()
-                ));
-                continue;
             }
 
-            // Happy path — the consolidation verified and sticks. Persist an
-            // operator-reversible rollback snapshot (#1745) so a bad merge can
-            // be undone via `curator --rollback`, matching autonomy Pass-1
-            // parity. Best-effort: a rollback-log write failure is recorded but
-            // does not un-count the (successful, verified) consolidation.
-            match self.persist_rollback(&members, &new_id).await {
-                Ok(()) => report.rollback_entries_written += 1,
-                Err(e) => report.errors.push(format!(
-                    "{}: rollback-log write failed (consolidation kept): {e}",
+            // Happy path — the consolidation verified and sticks. Commit the
+            // write-ahead row (#3692): the summary id lands and the pending
+            // mark clears, so `curator --rollback` reverses the merge exactly
+            // (#1745, autonomy Pass-1 parity). A failed commit leaves the
+            // PENDING row — it still holds the originals and still reverses —
+            // and is reported; the verified consolidation is not un-counted.
+            if let Err(e) = self
+                .commit_rollback_entry(&entry_id, &members, &new_id)
+                .await
+            {
+                report.errors.push(format!(
+                    "{}: rollback-log commit failed (consolidation kept; pending entry \
+                     {entry_id} still holds the originals): {e}",
                     self.name()
-                )),
+                ));
             }
             report.memories_consolidated += members.len();
         }
@@ -493,45 +840,85 @@ impl<'a> ConsolidationPass<'a> {
 
     /// Stage-6 rollback (#664): restore a consolidated cluster after a failed
     /// `verify`. Re-inserts the pre-merge `originals` (snapshots already in
-    /// memory; the SAL `store` write preserves their ids) THEN deletes the
+    /// memory; the restore write preserves their ids) THEN deletes the
     /// unverifiable `result_id` — restore-FIRST so a crash mid-rollback leaves
     /// a recoverable over-retention (both live), never data loss. Each original
-    /// is collision-guarded: if a *different* id now occupies its
-    /// `(title, namespace)` slot it is skipped + warned (mirrors
-    /// `autonomy::check_no_collision`). Backend-agnostic — uses only the
-    /// existing `find_by_title_namespace` / `store` / `delete` trait ops.
-    /// Returns the number of originals restored.
+    /// is restored via the ATOMIC restore-safe CAS
+    /// [`crate::store::MemoryStore::restore_or_conflict`] (#2887): a
+    /// *different* id owning its `(title, namespace)` slot is refused
+    /// (`StoreError::Conflict`) and never clobbered.
+    ///
+    /// **#2893 / #2894 — the delete is conditional on EVERY original being
+    /// back AND reachable.** A refused restore (the slot is someone else's
+    /// row) or a restored row whose lifecycle is not the pre-merge snapshot's
+    /// (present in the table, hidden from recall) makes the rollback
+    /// INCOMPLETE: the summary — which may hold the only surviving copy of
+    /// that original's text — is RETAINED and the call returns `Err` headed
+    /// [`ROLLBACK_INCOMPLETE_SLUG`], naming each original and the id that
+    /// holds its slot. Pre-#2893 a `Conflict` was skipped with a WARN and the
+    /// summary deleted anyway: the recovery path was the step that destroyed
+    /// the data, and a green test required it.
+    ///
+    /// Backend-agnostic — uses only the existing `restore_or_conflict` /
+    /// `get` / `delete` trait ops. Returns the number of originals restored.
     async fn rollback_consolidation(&self, originals: &[Memory], result_id: &str) -> Result<usize> {
         let mut restored = 0usize;
+        let mut unrestored: Vec<String> = Vec::new();
         for m in originals {
-            // Collision guard: do not clobber a different memory that took the
-            // (title, namespace) slot after the sources were consolidated away.
-            match self
-                .store
-                .find_by_title_namespace(&m.title, &m.namespace)
-                .await
-            {
-                Ok(Some(existing_id)) if existing_id != m.id => {
+            match self.store.restore_or_conflict(&self.ctx, m).await {
+                Ok(_) => {}
+                Err(StoreError::Conflict { id: occupant }) => {
                     tracing::warn!(
                         target: COMPACTION_TRACE_TARGET,
                         title = %m.title,
                         namespace = %m.namespace,
-                        occupant = %existing_id,
+                        occupant = %occupant,
                         original = %m.id,
-                        "rollback: (title, namespace) slot taken by a different id — skipping restore"
+                        "rollback: (title, namespace) slot taken by a different id — original NOT restored; summary will be retained (#2893)"
                     );
+                    unrestored.push(format!(
+                        "original {} (namespace {:?}): slot held by {}",
+                        m.id, m.namespace, occupant
+                    ));
                     continue;
                 }
-                Ok(_) => {}
                 Err(e) => return Err(anyhow::anyhow!(e)),
             }
-            self.store
-                .store(&self.ctx, m)
-                .await
-                .map_err(|e| anyhow::anyhow!(e))?;
-            restored += 1;
+            // #2894 — reachability, not presence: the row is restored only
+            // when it is back in the state the caller could reach it in
+            // before the merge (post == pre). A row that is present but
+            // still tombstoned has not been restored.
+            match self.store.get(&self.ctx, &m.id).await {
+                Ok(back) if back.lifecycle_state == m.lifecycle_state => restored += 1,
+                Ok(back) => unrestored.push(format!(
+                    "original {} (namespace {:?}): restored row is {} but the pre-merge row was {} (unreachable)",
+                    m.id,
+                    m.namespace,
+                    back.lifecycle_state.as_str(),
+                    m.lifecycle_state.as_str()
+                )),
+                // The read path hides a tombstoned / quarantined row as
+                // NotFound: present in the table, unreachable — not restored.
+                Err(StoreError::NotFound { .. }) => unrestored.push(format!(
+                    "original {} (namespace {:?}): not reachable after the restore write \
+                     (pre-merge row was {}; the row is present but hidden, #2894)",
+                    m.id,
+                    m.namespace,
+                    m.lifecycle_state.as_str()
+                )),
+                Err(e) => return Err(anyhow::anyhow!(e)),
+            }
         }
-        // Remove the unverifiable summary only after the originals are back.
+        if !unrestored.is_empty() {
+            return Err(anyhow::anyhow!(
+                "{ROLLBACK_INCOMPLETE_SLUG}: summary {result_id} kept; {} of {} originals not restored: {}",
+                unrestored.len(),
+                originals.len(),
+                unrestored.join("; ")
+            ));
+        }
+        // Remove the unverifiable summary only after EVERY original is back
+        // and reachable.
         self.store
             .delete(&self.ctx, result_id)
             .await
@@ -554,27 +941,6 @@ fn tier_rank(t: &Tier) -> u8 {
 }
 
 // ---------------------------------------------------------------------------
-// Pre-compaction hook event dispatch (fire-site stubs — test-only)
-// ---------------------------------------------------------------------------
-
-/// Fire-site stub for the `pre_compaction` hook event.  Returns `true`
-/// (always-allow) until the G-track executor wires the new events in.
-/// Tests assert that the right `HookEvent` constant is referenced here.
-#[cfg(test)]
-pub(super) fn fire_pre_compaction_hook(_event: HookEvent) -> bool {
-    // TODO(L1-7 → executor wiring): call the hook chain once
-    // the G-track executor is extended to handle PreCompaction.
-    true
-}
-
-/// Returns `true` iff `event` is the pre-compaction event.
-/// Used by tests to verify correct event constant usage.
-#[cfg(test)]
-pub(super) fn is_pre_compaction(event: HookEvent) -> bool {
-    matches!(event, HookEvent::PreCompaction)
-}
-
-// ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
 
@@ -588,6 +954,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: id.to_string(),
             tier: Tier::Long,
             namespace: ns.to_string(),
@@ -664,20 +1032,13 @@ mod tests {
     }
 
     // ---- hook event constants -----------------------------------------------
-
-    #[test]
-    fn pre_compaction_event_constant_is_correct() {
-        assert!(is_pre_compaction(HookEvent::PreCompaction));
-        assert!(!is_pre_compaction(HookEvent::OnCompactionRollback));
-        assert!(!is_pre_compaction(HookEvent::PreStore));
-    }
-
-    #[test]
-    fn fire_pre_compaction_hook_passes_through_allow() {
-        // The stub always allows — fire_pre_compaction_hook must return true
-        // until the executor wiring lands.
-        assert!(fire_pre_compaction_hook(HookEvent::PreCompaction));
-    }
+    //
+    // #2637 — the pre-#2637 `#[cfg(test)]` stubs `fire_pre_compaction_hook`
+    // (returned a hardcoded `true`) + `is_pre_compaction` are GONE: they
+    // advertised a gate that never fired in production. The `PreCompaction`
+    // classification is pinned by `tests/hook_pipeline_exhaustiveness.rs` and
+    // `tests/curator/compaction_test.rs`; the LIVE gate is exercised by
+    // `run_pre_compaction_deny_aborts_the_merge_2637` below.
 
     #[test]
     fn on_compaction_rollback_is_not_pre_event() {
@@ -771,6 +1132,8 @@ mod tests {
             let now = chrono::Utc::now().to_rfc3339();
             Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: id.to_string(),
                 tier,
                 namespace: ns.to_string(),
@@ -971,9 +1334,20 @@ mod tests {
             );
             pass.persist(&summary, &[id1, id2]).await.unwrap();
             // Verify the consolidated row is queryable in the namespace.
-            let by_title =
-                crate::db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None)
-                    .unwrap();
+            let by_title = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             let titles: Vec<&str> = by_title.iter().map(|m| m.title.as_str()).collect();
             assert!(titles.iter().any(|t| t.contains("[consolidated]")));
         }
@@ -1046,9 +1420,21 @@ mod tests {
                 5,
             );
             crate::db::insert(&conn, &m1).unwrap();
-            crate::db::set_embedding(&conn, &m1.id, &[1.0, 0.0]).unwrap();
+            crate::db::set_embedding(
+                &conn,
+                &m1.id,
+                &[1.0, 0.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
             crate::db::insert(&conn, &m2).unwrap();
-            crate::db::set_embedding(&conn, &m2.id, &[0.0, 1.0]).unwrap();
+            crate::db::set_embedding(
+                &conn,
+                &m2.id,
+                &[0.0, 1.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
 
             let pass = ConsolidationPass::new(&store, &llm, false);
             let clusters = pass.cluster(&[m1, m2]).await;
@@ -1068,11 +1454,23 @@ mod tests {
 
         /// First memory id in `ns` (helper for the get_embedding round-trip).
         fn candidates_first_id(conn: &rusqlite::Connection) -> String {
-            crate::db::list(conn, Some("ns"), None, 1, 0, None, None, None, None, None)
-                .unwrap()
-                .first()
-                .map(|m| m.id.clone())
-                .expect("at least one row")
+            crate::db::list(
+                conn,
+                Some("ns"),
+                None,
+                1,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .first()
+            .map(|m| m.id.clone())
+            .expect("at least one row")
         }
 
         #[tokio::test]
@@ -1123,8 +1521,20 @@ mod tests {
             // #1774 — both sides need a stored embedding to clear the cosine
             // gate; attach aligned vectors (cosine = 1.0) so the dup pair
             // clusters (the un-embedded path no longer merges).
-            crate::db::set_embedding(conn, &m1.id, &[1.0, 0.0]).unwrap();
-            crate::db::set_embedding(conn, &m2.id, &[1.0, 0.0]).unwrap();
+            crate::db::set_embedding(
+                conn,
+                &m1.id,
+                &[1.0, 0.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
+            crate::db::set_embedding(
+                conn,
+                &m2.id,
+                &[1.0, 0.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
             vec![m1, m2]
         }
 
@@ -1146,9 +1556,20 @@ mod tests {
                 "dry-run skips summarize"
             );
             // No `[consolidated]` row was written; both sources still live.
-            let rows =
-                crate::db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None)
-                    .unwrap();
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             assert!(
                 !rows.iter().any(|m| m.title.starts_with("[consolidated]")),
                 "dry-run must not write a consolidated row"
@@ -1156,8 +1577,503 @@ mod tests {
             assert_eq!(rows.len(), 2, "both source rows remain");
         }
 
+        struct SummaryEdit<'a> {
+            store: &'a dyn MemoryStore,
+            id: String,
+        }
+
+        impl AutonomyLlm for SummaryEdit<'_> {
+            fn auto_tag(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                Ok(vec![])
+            }
+            fn detect_contradiction(&self, _: &str, _: &str) -> Result<bool> {
+                Ok(false)
+            }
+            fn summarize_memories(&self, _: &[(String, String)]) -> Result<String> {
+                crate::llm::block_on_local_bounded(
+                    std::time::Duration::from_secs(15),
+                    || async {
+                        self.store
+                            .update(
+                                &CallerContext::for_admin(CONSOLIDATOR_AGENT_ID),
+                                &self.id,
+                                crate::store::UpdatePatch {
+                                    content: Some("distinctive committed v2".to_string()),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                    },
+                )??;
+                Ok("summary of v1 only".to_string())
+            }
+        }
+
+        async fn issue_4045_4046_matrix(store: &dyn MemoryStore, edit: bool, summary: &str) {
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["first", "second"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                let vector = vec![1.0; 384];
+                store.store(&ctx, &memory).await.unwrap();
+                store
+                    .update_embedding(
+                        &ctx,
+                        &memory.id,
+                        Some(&vector),
+                        &crate::embeddings::embedding_space_fingerprint("test-space"),
+                    )
+                    .await
+                    .unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let editor = SummaryEdit {
+                store,
+                id: candidates[0].id.clone(),
+            };
+            let stub = StubLlm::new(summary);
+            let llm: &dyn AutonomyLlm = if edit { &editor } else { &stub };
+            let report = ConsolidationPass::new(store, llm, false)
+                .run(&candidates)
+                .await
+                .unwrap();
+            assert_eq!(report.eligible_clusters, 1);
+            if edit || summary.trim().is_empty() {
+                assert_eq!(
+                    report.memories_consolidated, 0,
+                    "invalid or stale summary must be refused"
+                );
+                assert!(!report.errors.is_empty());
+                let mut filter = crate::store::Filter::new();
+                filter.namespace = Some(namespace.clone());
+                // Ask for one extra row so an unexpected summary is observable.
+                filter.limit = candidates.len() + 1;
+                assert_eq!(
+                    store.list(&ctx, &filter).await.unwrap().len(),
+                    2,
+                    "refused consolidation must not commit a summary"
+                );
+                // #4350 — a refused consolidation (empty summary OR a stale
+                // source) leaves no rollback entry, so none may be reported.
+                assert_eq!(report.rollback_entries_written, 0);
+                for (index, source) in candidates.iter().enumerate() {
+                    let row = store.get(&ctx, &source.id).await.unwrap();
+                    let expected = if edit && index == 0 {
+                        "distinctive committed v2"
+                    } else {
+                        &source.content
+                    };
+                    assert_eq!(row.content, expected);
+                    assert_eq!(row.lifecycle_state, source.lifecycle_state);
+                }
+            } else {
+                assert_eq!(report.memories_consolidated, 2);
+                assert!(report.errors.is_empty(), "{:?}", report.errors);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn issue_4045_4046_sqlite_disposition_matrix() {
+            let flags = crate::test_support::LineageDagIsolation::new();
+            for tombstone in [false, true] {
+                flags.set_lineage_dag(tombstone);
+                flags.set_consolidate_tombstone_sources(tombstone);
+                for (edit, summary) in [
+                    (true, "summary"),
+                    (false, ""),
+                    (false, " \n\t"),
+                    (false, "valid summary"),
+                ] {
+                    let (store, _dir) = open_db();
+                    issue_4045_4046_matrix(&store, edit, summary).await;
+                }
+            }
+        }
+
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn issue_4045_4046_postgres_disposition_matrix() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            let flags = crate::test_support::LineageDagIsolation::new();
+            for tombstone in [false, true] {
+                flags.set_lineage_dag(tombstone);
+                flags.set_consolidate_tombstone_sources(tombstone);
+                for (edit, summary) in [
+                    (true, "summary"),
+                    (false, ""),
+                    (false, " \n\t"),
+                    (false, "valid summary"),
+                ] {
+                    issue_4045_4046_matrix(&store, edit, summary).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn issue_4046_empty_summary_preserves_sources() {
+            for summary in ["", " \n\t"] {
+                let (store, _dir) = open_db();
+                let conn = conn_of(&store);
+                let candidates = seed_two_dupes(&conn);
+                let llm = StubLlm::new(summary);
+                let report = ConsolidationPass::new(&store, &llm, false)
+                    .run(&candidates)
+                    .await
+                    .unwrap();
+                assert_eq!(report.memories_consolidated, 0);
+                assert_eq!(report.rollback_entries_written, 0);
+                assert!(!report.errors.is_empty());
+                for source in candidates {
+                    let actual = crate::db::get(&conn, &source.id).unwrap().unwrap();
+                    assert_eq!(actual.content, source.content);
+                    assert_eq!(actual.lifecycle_state, source.lifecycle_state);
+                }
+                let count: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 2);
+            }
+        }
+
+        // ---- #4350 failed-discard branch, both arms, both backends ----
+
+        /// Store wrapper that injects the three faults the counter depends on:
+        /// the version-checked persist, the summary read-back (`verify`), and
+        /// the delete of the pending write-ahead row (every row stored
+        /// through the wrapper while the pass runs IS a write-ahead row).
+        struct FaultStore<'a> {
+            inner: &'a dyn MemoryStore,
+            fail_persist: bool,
+            fail_verify: bool,
+            fail_discard: bool,
+            summary_id: Mutex<Option<String>>,
+            stored: Mutex<Vec<String>>,
+        }
+
+        fn injected(what: &str) -> StoreError {
+            StoreError::Backend(crate::store::BoxBackendError::new(format!(
+                "injected {what} failure (#4350)"
+            )))
+        }
+
+        #[async_trait::async_trait]
+        impl MemoryStore for FaultStore<'_> {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn import_rows(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _req: crate::store::AdminImportRequest,
+            ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "IMPORT_ROWS".to_string(),
+                })
+            }
+
+            fn capabilities(&self) -> crate::store::Capabilities {
+                self.inner.capabilities()
+            }
+            async fn store(
+                &self,
+                ctx: &CallerContext,
+                memory: &Memory,
+            ) -> crate::store::StoreResult<String> {
+                let id = self.inner.store(ctx, memory).await?;
+                self.stored.lock().unwrap().push(id.clone());
+                Ok(id)
+            }
+            async fn get(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<Memory> {
+                if self.fail_verify && self.summary_id.lock().unwrap().as_deref() == Some(id) {
+                    return Err(StoreError::NotFound { id: id.to_string() });
+                }
+                self.inner.get(ctx, id).await
+            }
+            async fn update(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+                patch: crate::store::UpdatePatch,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.update(ctx, id, patch).await
+            }
+            async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+                if self.fail_discard && self.stored.lock().unwrap().iter().any(|s| s == id) {
+                    return Err(injected("discard"));
+                }
+                self.inner.delete(ctx, id).await
+            }
+            async fn list(
+                &self,
+                ctx: &CallerContext,
+                filter: &crate::store::Filter,
+            ) -> crate::store::StoreResult<Vec<Memory>> {
+                self.inner.list(ctx, filter).await
+            }
+            async fn search(
+                &self,
+                ctx: &CallerContext,
+                query: &str,
+                filter: &crate::store::Filter,
+            ) -> crate::store::StoreResult<Vec<Memory>> {
+                self.inner.search(ctx, query, filter).await
+            }
+            async fn verify(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+                self.inner.verify(ctx, id).await
+            }
+            async fn link(
+                &self,
+                ctx: &CallerContext,
+                link: &crate::models::MemoryLink,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.link(ctx, link).await
+            }
+            async fn restore_link(
+                &self,
+                ctx: &CallerContext,
+                link: &crate::models::MemoryLink,
+                gates: crate::portability::link_restore::LinkRestoreGates,
+                tally: &mut crate::portability::link_restore::LinkAdmission,
+                warnings: &mut Vec<String>,
+            ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
+            {
+                self.inner
+                    .restore_link(ctx, link, gates, tally, warnings)
+                    .await
+            }
+            async fn list_links(
+                &self,
+                namespace: Option<&str>,
+            ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
+                self.inner.list_links(namespace).await
+            }
+            async fn register_agent(
+                &self,
+                ctx: &CallerContext,
+                agent: &crate::models::AgentRegistration,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.register_agent(ctx, agent).await
+            }
+            async fn get_embedding_with_space(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<Option<(Vec<f32>, Option<String>)>> {
+                self.inner.get_embedding_with_space(ctx, id).await
+            }
+            async fn consolidate(
+                &self,
+                ctx: &CallerContext,
+                ids: &[String],
+                title: &str,
+                summary: &str,
+                namespace: &str,
+                tier: &Tier,
+                source: &str,
+                consolidator_agent_id: &str,
+            ) -> crate::store::StoreResult<String> {
+                self.inner
+                    .consolidate(
+                        ctx,
+                        ids,
+                        title,
+                        summary,
+                        namespace,
+                        tier,
+                        source,
+                        consolidator_agent_id,
+                    )
+                    .await
+            }
+            async fn consolidate_with_expected_versions(
+                &self,
+                ctx: &CallerContext,
+                ids: &[String],
+                title: &str,
+                summary: &str,
+                namespace: &str,
+                tier: &Tier,
+                source: &str,
+                consolidator_agent_id: &str,
+                expected_versions: Option<&[i64]>,
+            ) -> crate::store::StoreResult<String> {
+                if self.fail_persist {
+                    return Err(injected("persist"));
+                }
+                let id = self
+                    .inner
+                    .consolidate_with_expected_versions(
+                        ctx,
+                        ids,
+                        title,
+                        summary,
+                        namespace,
+                        tier,
+                        source,
+                        consolidator_agent_id,
+                        expected_versions,
+                    )
+                    .await?;
+                *self.summary_id.lock().unwrap() = Some(id.clone());
+                Ok(id)
+            }
+            async fn restore_or_conflict(
+                &self,
+                ctx: &CallerContext,
+                memory: &Memory,
+            ) -> crate::store::StoreResult<String> {
+                self.inner.restore_or_conflict(ctx, memory).await
+            }
+        }
+
+        /// Run one pass over a fresh pair under the given faults. Returns
+        /// `(rollback_entries_written, write-ahead rows still present, errors)`.
+        async fn fault_run(
+            store: &dyn MemoryStore,
+            fail_persist: bool,
+            fail_verify: bool,
+            fail_discard: bool,
+        ) -> (usize, usize, Vec<String>) {
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["first", "second"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                store
+                    .update_embedding(
+                        &ctx,
+                        &memory.id,
+                        Some(&vec![1.0; 384]),
+                        &crate::embeddings::embedding_space_fingerprint("test-space"),
+                    )
+                    .await
+                    .unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let fault = FaultStore {
+                inner: store,
+                fail_persist,
+                fail_verify,
+                fail_discard,
+                summary_id: Mutex::new(None),
+                stored: Mutex::new(Vec::new()),
+            };
+            let llm = StubLlm::new("synthesized summary");
+            let report = ConsolidationPass::new(&fault, &llm, false)
+                .run(&candidates)
+                .await
+                .unwrap();
+            let stored = fault.stored.lock().unwrap().clone();
+            let mut present = 0;
+            for id in &stored {
+                if store.get(&ctx, id).await.is_ok() {
+                    present += 1;
+                }
+            }
+            (report.rollback_entries_written, present, report.errors)
+        }
+
+        async fn issue_4350_discard_matrix(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            // (persist fails, verify fails, discard fails, expected err text)
+            let cases = [
+                (true, false, false, "persist failed"), // A
+                (true, false, true, "persist failed"),  // B
+                (false, true, false, "verify failed"),  // C
+                (false, true, true, "verify failed"),   // D
+            ];
+            for (persist, verify, discard, needle) in cases {
+                let (counter, rows, errors) = fault_run(store, persist, verify, discard).await;
+                let label = format!("persist={persist} verify={verify} discard={discard}");
+                assert!(
+                    errors.iter().any(|e| e.contains(needle)),
+                    "{label}: {errors:?}"
+                );
+                // The counter must equal the write-ahead rows that still exist.
+                assert_eq!(counter, rows, "{label}: counter vs surviving rows");
+                assert_eq!(
+                    rows,
+                    usize::from(discard),
+                    "{label}: a failed discard leaves the row"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn issue_4350_sqlite_failed_discard_keeps_counter_honest() {
+            let (store, _dir) = open_db();
+            issue_4350_discard_matrix(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS
+        /// (the connect `unwrap`), never silently passes.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn issue_4350_postgres_failed_discard_keeps_counter_honest() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            issue_4350_discard_matrix(&store).await;
+        }
+
         #[tokio::test]
         async fn run_real_mode_consolidates_cluster() {
+            // #3577 reader guard: this test consolidates under the DEFAULT
+            // flags (hard-delete, no lineage DAG); a sibling seeder (the #2894
+            // tombstone-mode pin, the consolidate_federation seeders) must not
+            // flip the process-global flag mid-body.
+            let _dag = crate::test_support::no_lineage_dag_guard();
             let (store, _dir) = open_db();
             let conn = conn_of(&store);
             let candidates = seed_two_dupes(&conn);
@@ -1174,17 +2090,296 @@ mod tests {
                 out.errors
             );
             // The `[consolidated]` row landed and the sources were soft-deleted.
-            let rows =
-                crate::db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None)
-                    .unwrap();
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             assert!(
                 rows.iter().any(|m| m.title.starts_with("[consolidated]")),
                 "a consolidated row must exist"
             );
         }
 
+        /// #8443 code M1 probe: records what the grounded summariser is handed.
+        struct GroundingProbe {
+            seen: Mutex<Vec<(Option<String>, Vec<(String, String)>)>>,
+        }
+
+        impl AutonomyLlm for GroundingProbe {
+            fn auto_tag(&self, _title: &str, _content: &str) -> Result<Vec<String>> {
+                Ok(vec![])
+            }
+            fn detect_contradiction(&self, _a: &str, _b: &str) -> Result<bool> {
+                Ok(false)
+            }
+            fn summarize_memories(&self, _memories: &[(String, String)]) -> Result<String> {
+                Ok("probe summary".to_string())
+            }
+            fn summarize_memories_grounded(
+                &self,
+                owner: Option<&str>,
+                memories: &[(String, String)],
+            ) -> Result<String> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push((owner.map(str::to_string), memories.to_vec()));
+                Ok("probe summary".to_string())
+            }
+        }
+
+        /// Seed one authored source per entry of `authors` (aligned embeddings
+        /// so the pair clusters) and declare `owner` the namespace owner.
+        async fn seed_authored_cluster(
+            store: &SqliteStore,
+            conn: &rusqlite::Connection,
+            authors: &[&str],
+            owner: &str,
+        ) -> Vec<Memory> {
+            let mut out = Vec::new();
+            for (i, author) in authors.iter().enumerate() {
+                let mut m = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    "ns",
+                    &format!("t{i}"),
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                m.metadata = serde_json::json!({ "agent_id": author });
+                crate::db::insert(conn, &m).unwrap();
+                crate::db::set_embedding(
+                    conn,
+                    &m.id,
+                    &[1.0, 0.0],
+                    &crate::embeddings::embedding_space_fingerprint("test-space"),
+                )
+                .unwrap();
+                out.push(m);
+            }
+            let mut std_mem = make_memory_full(
+                &uuid::Uuid::new_v4().to_string(),
+                "ns",
+                "namespace standard",
+                "the standard of this namespace",
+                Tier::Long,
+                5,
+            );
+            std_mem.metadata = serde_json::json!({ "agent_id": owner });
+            crate::db::insert(conn, &std_mem).unwrap();
+            store
+                .set_namespace_standard(
+                    &CallerContext::for_admin("ai:curator"),
+                    "ns",
+                    &std_mem.id,
+                    None,
+                )
+                .await
+                .unwrap();
+            out
+        }
+
+        /// The stored `content_principal` of the `[consolidated]` row in `ns`.
+        fn consolidated_principal(conn: &rusqlite::Connection) -> Option<String> {
+            let rows = crate::db::list(
+                conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let row = rows
+                .iter()
+                .find(|m| m.title.starts_with("[consolidated]"))
+                .expect("a consolidated row exists");
+            crate::role_grounding::content_principal(&row.metadata).map(str::to_string)
+        }
+
+        fn probe() -> GroundingProbe {
+            GroundingProbe {
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        #[tokio::test]
+        async fn run_owner_authored_cluster_carries_no_principal_8443() {
+            // Code M1 lens probe: the curator writes the consolidation under
+            // its own id, but the namespace owner's own rows stay owner content.
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let cands =
+                seed_authored_cluster(&store, &conn, &["ai:owner", "ai:owner"], "ai:owner").await;
+            let llm = probe();
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            let out = pass.run(&cands).await.unwrap();
+            assert_eq!(out.memories_consolidated, 2, "{:?}", out.errors);
+            let seen = llm.seen.lock().unwrap();
+            let (owner, items) = seen.first().expect("summariser ran");
+            assert_eq!(owner.as_deref(), Some("ai:owner"));
+            assert!(
+                items.iter().all(|(_, c)| !c.contains("source principal")),
+                "owner content must not be labelled foreign: {items:?}"
+            );
+            drop(seen);
+            assert_eq!(consolidated_principal(&conn), None);
+        }
+
+        #[tokio::test]
+        async fn run_foreign_and_mixed_clusters_keep_their_principal_8443() {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let cands =
+                seed_authored_cluster(&store, &conn, &["ai:eve", "ai:eve"], "ai:owner").await;
+            let llm = probe();
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            pass.run(&cands).await.unwrap();
+            assert_eq!(consolidated_principal(&conn).as_deref(), Some("ai:eve"));
+
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let cands =
+                seed_authored_cluster(&store, &conn, &["ai:owner", "ai:eve"], "ai:owner").await;
+            let llm = probe();
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            let out = pass.run(&cands).await.unwrap();
+            // #8758: cross-owner clusters are partitioned and never merged.
+            assert_eq!(out.memories_consolidated, 0);
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                !rows.iter().any(|m| m.title.starts_with("[consolidated]")),
+                "cross-owner cluster must not consolidate (#8758)"
+            );
+        }
+
+        #[tokio::test]
+        async fn run_pre_compaction_deny_aborts_the_merge_2637() {
+            // #2637 (R-203) — the `PreCompaction` decision gate must fire BEFORE
+            // the curator's autonomous hard-DELETE merge, and a Deny must ABORT
+            // the cluster: no summarise (llm untouched), no persist (both source
+            // rows survive), no `[consolidated]` row. Injecting the gate stub —
+            // rather than the process-global `OnceLock` — keeps this test from
+            // contaminating sibling lib tests (the gate cannot be reset).
+            //
+            // At the parent commit (no consult wired into `run()`) this FAILS:
+            // the merge proceeds, `memories_consolidated == 2`, a `[consolidated]`
+            // row lands, and the llm summariser IS called.
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let candidates = seed_two_dupes(&conn);
+            let llm = StubLlm::new("must-not-be-summarised");
+
+            // A fail-closed `pre_compaction` gate: it records that it fired and
+            // refuses (mirrors a required-but-absent hook → stringified 503 Deny).
+            let fired = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let fired_probe = std::sync::Arc::clone(&fired);
+            let deny_gate: PreCompactionGate =
+                std::sync::Arc::new(move |namespaces: &[String], _payload: &serde_json::Value| {
+                    fired_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // The gate is scoped to the cluster's substrate-resolved
+                    // namespace, never a caller-supplied key.
+                    assert_eq!(namespaces, ["ns"], "gate scoped to the cluster ns");
+                    Err("refused by hooks.enforce gate (code 503): \
+                         pre_compaction REQUIRED but NO enabled hook"
+                        .to_string())
+                });
+
+            let pass = ConsolidationPass::new(&store, &llm, false /* real */)
+                .with_pre_compaction_gate(deny_gate);
+
+            let out = pass.run(&candidates).await.unwrap();
+
+            // The gate fired for the one eligible cluster and denied it.
+            assert_eq!(
+                fired.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "PreCompaction gate must be consulted once for the eligible cluster"
+            );
+            assert_eq!(out.eligible_clusters, 1, "the dup pair is eligible");
+            assert_eq!(
+                out.clusters_denied_by_hook, 1,
+                "the denied cluster is counted"
+            );
+            assert_eq!(
+                out.memories_consolidated, 0,
+                "a Deny must abort the destructive merge"
+            );
+            assert_eq!(
+                out.rollback_entries_written, 0,
+                "no rollback entry for an aborted merge"
+            );
+            assert!(
+                out.errors.is_empty(),
+                "a clean Deny is not a per-cluster error: {:?}",
+                out.errors
+            );
+
+            // The summariser was never reached — the gate short-circuited first.
+            assert!(
+                llm.calls.lock().unwrap().is_empty(),
+                "Deny must short-circuit BEFORE summarize"
+            );
+
+            // Both source rows survive; no `[consolidated]` row was written.
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 2, "both sources survive the aborted merge");
+            assert!(
+                !rows.iter().any(|m| m.title.starts_with("[consolidated]")),
+                "no consolidated row on a denied cluster"
+            );
+        }
+
         #[tokio::test]
         async fn run_real_mode_persists_reversible_rollback_entry() {
+            // #3577 reader guard: this test consolidates under the DEFAULT
+            // flags (hard-delete, no lineage DAG); a sibling seeder (the #2894
+            // tombstone-mode pin, the consolidate_federation seeders) must not
+            // flip the process-global flag mid-body.
+            let _dag = crate::test_support::no_lineage_dag_guard();
             // #1745 — real-mode consolidation must leave an operator-reversible
             // RollbackEntry::Consolidate in _curator/rollback so
             // `curator --rollback` can undo the hard-DELETE merge, at parity
@@ -1214,6 +2409,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None, // #1834 valid_at (no as-of)
             )
             .unwrap();
             assert_eq!(log.len(), 1, "exactly one rollback entry written");
@@ -1233,9 +2429,20 @@ mod tests {
                     m.id
                 );
             }
-            let rows =
-                crate::db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None)
-                    .unwrap();
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             assert!(
                 !rows.iter().any(|m| m.title.starts_with("[consolidated]")),
                 "consolidated summary removed by rollback"
@@ -1293,10 +2500,34 @@ mod tests {
                 crate::db::insert(&conn, m).unwrap();
             }
             // Aligned embeddings within each namespace → cosine gate passes.
-            crate::db::set_embedding(&conn, &a1.id, &[1.0, 0.0]).unwrap();
-            crate::db::set_embedding(&conn, &a2.id, &[1.0, 0.0]).unwrap();
-            crate::db::set_embedding(&conn, &b1.id, &[0.0, 1.0]).unwrap();
-            crate::db::set_embedding(&conn, &b2.id, &[0.0, 1.0]).unwrap();
+            crate::db::set_embedding(
+                &conn,
+                &a1.id,
+                &[1.0, 0.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
+            crate::db::set_embedding(
+                &conn,
+                &a2.id,
+                &[1.0, 0.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
+            crate::db::set_embedding(
+                &conn,
+                &b1.id,
+                &[0.0, 1.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
+            crate::db::set_embedding(
+                &conn,
+                &b2.id,
+                &[0.0, 1.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
 
             let cands = vec![a1, a2, b1, b2];
 
@@ -1330,6 +2561,11 @@ mod tests {
 
         #[tokio::test]
         async fn rollback_consolidation_restores_originals_and_deletes_result() {
+            // #3577 reader guard: this test consolidates under the DEFAULT
+            // flags (hard-delete, no lineage DAG); a sibling seeder (the #2894
+            // tombstone-mode pin, the consolidate_federation seeders) must not
+            // flip the process-global flag mid-body.
+            let _dag = crate::test_support::no_lineage_dag_guard();
             let (store, _dir) = open_db();
             let conn = conn_of(&store);
             let candidates = seed_two_dupes(&conn);
@@ -1367,8 +2603,178 @@ mod tests {
             );
         }
 
+        /// The `(id, archive_reason)` rows of `namespace`'s archive, sorted.
+        async fn archive_rows_9178(
+            store: &dyn MemoryStore,
+            namespace: &str,
+        ) -> Vec<(String, String)> {
+            let rows = store.list_archived(Some(namespace), 100, 0).await.unwrap();
+            let mut out: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (field("id"), field("archive_reason"))
+                })
+                .collect();
+            out.sort();
+            out
+        }
+
+        /// #9178 E — consolidate archives every source (#9018), so a Stage-6
+        /// rollback that restores the originals must remove their
+        /// `consolidate` archive rows in the restore transaction: a live row
+        /// never also has a consolidate archive row (a later `archive
+        /// restore` would otherwise collide with the live id).
+        async fn rollback_clears_consolidate_archive_9178(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["first", "second"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(store, &llm, false);
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            let result_id = pass.persist(&summary, &ids).await.unwrap();
+            let consolidate = crate::models::field_names::ARCHIVE_REASON_CONSOLIDATE;
+            let mut expected: Vec<(String, String)> = ids
+                .iter()
+                .map(|id| (id.clone(), consolidate.to_string()))
+                .collect();
+            expected.sort();
+            assert_eq!(archive_rows_9178(store, &namespace).await, expected);
+
+            let restored = pass
+                .rollback_consolidation(&candidates, &result_id)
+                .await
+                .unwrap();
+            assert_eq!(restored, 2);
+            assert_eq!(
+                archive_rows_9178(store, &namespace).await,
+                Vec::<(String, String)>::new(),
+                "restored originals keep no consolidate archive row"
+            );
+            for m in &candidates {
+                assert_eq!(store.get(&ctx, &m.id).await.unwrap().content, m.content);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn rollback_clears_consolidate_archive_9178_sqlite() {
+            let (store, _dir) = open_db();
+            rollback_clears_consolidate_archive_9178(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn rollback_clears_consolidate_archive_9178_postgres() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            rollback_clears_consolidate_archive_9178(&store).await;
+        }
+
+        /// #9178 B — the curator compaction persist runs the archive-first
+        /// consolidate (#9018) on every backend: after `persist`, no source
+        /// is live and each has exactly one `consolidate` archive row that
+        /// holds its full text (the content is in one place, never zero).
+        async fn compaction_persist_archives_sources_9178(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["alpha", "beta"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "postgres archive-first compaction source text",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(store, &llm, false);
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            pass.persist(&summary, &ids).await.unwrap();
+
+            let consolidate = crate::models::field_names::ARCHIVE_REASON_CONSOLIDATE;
+            let rows = store.list_archived(Some(&namespace), 100, 0).await.unwrap();
+            let mut archived: Vec<(String, String, String)> = rows
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (field("id"), field("archive_reason"), field("content"))
+                })
+                .collect();
+            archived.sort();
+            let mut expected: Vec<(String, String, String)> = candidates
+                .iter()
+                .map(|m| (m.id.clone(), consolidate.to_string(), m.content.clone()))
+                .collect();
+            expected.sort();
+            assert_eq!(archived, expected, "every source archived with its text");
+            for m in &candidates {
+                assert!(
+                    store.get(&ctx, &m.id).await.is_err(),
+                    "{} is no longer live after the archive-first consolidate",
+                    m.id
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn compaction_persist_archives_sources_9178_sqlite() {
+            let (store, _dir) = open_db();
+            compaction_persist_archives_sources_9178(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn compaction_persist_archives_sources_9178_postgres() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            compaction_persist_archives_sources_9178(&store).await;
+        }
+
+        /// #2893 — the same scenario the pre-fix pin set up (a NEW memory
+        /// squats one original's `(title, namespace)` slot before the Stage-6
+        /// rollback), with the expectations inverted: the rollback is
+        /// INCOMPLETE and says so, naming the original and the squatter; the
+        /// summary — the only remaining copy of the collided original's text —
+        /// SURVIVES; the un-collided original is back; the squatter is never
+        /// clobbered. Before this fix the test required the summary to be
+        /// deleted with the original unrestored: content in zero places.
         #[tokio::test]
         async fn rollback_consolidation_skips_collided_slot() {
+            // #3577 reader guard: this test consolidates under the DEFAULT
+            // flags (hard-delete, no lineage DAG); a sibling seeder (the #2894
+            // tombstone-mode pin, the consolidate_federation seeders) must not
+            // flip the process-global flag mid-body.
+            let _dag = crate::test_support::no_lineage_dag_guard();
             let (store, _dir) = open_db();
             let conn = conn_of(&store);
             let candidates = seed_two_dupes(&conn);
@@ -1390,25 +2796,545 @@ mod tests {
             );
             crate::db::insert(&conn, &squatter).unwrap();
 
-            // Roll back: collided original is skipped, the other is restored.
-            let restored = pass
+            // Roll back: the collided original cannot come back, so the
+            // rollback is INCOMPLETE — an Err that names it — and the summary
+            // is retained.
+            let err = pass
                 .rollback_consolidation(&candidates, &result_id)
                 .await
-                .unwrap();
-            assert_eq!(restored, 1, "only the un-collided original is restored");
+                .expect_err("#2893: an incomplete rollback must fail loudly")
+                .to_string();
+            assert!(err.starts_with(ROLLBACK_INCOMPLETE_SLUG), "{err}");
+            assert!(err.contains(&candidates[0].id), "names the original: {err}");
+            assert!(
+                err.contains(&squatter.id),
+                "names the id holding its slot: {err}"
+            );
+            assert!(err.contains("1 of 2 originals not restored"), "{err}");
             assert!(
                 crate::db::get(&conn, &candidates[0].id).unwrap().is_none(),
-                "collided original was NOT restored"
+                "collided original was NOT restored (its slot is someone else's)"
             );
             assert!(
                 crate::db::get(&conn, &candidates[1].id).unwrap().is_some(),
                 "un-collided original restored"
             );
-            assert!(
-                crate::db::get(&conn, &squatter.id).unwrap().is_some(),
+            assert_eq!(
+                crate::db::get(&conn, &squatter.id)
+                    .unwrap()
+                    .unwrap()
+                    .content,
+                "squatter content",
                 "squatter not clobbered"
             );
+            assert!(
+                crate::db::get(&conn, &result_id).unwrap().is_some(),
+                "#2893: the summary SURVIVES — it holds the collided original's merged text"
+            );
+
+            // Control: with the squatter gone the same rollback completes —
+            // every original back, the summary removed.
+            crate::db::delete(&conn, &squatter.id).unwrap();
+            let restored = pass
+                .rollback_consolidation(&candidates, &result_id)
+                .await
+                .expect("no collision: the rollback completes");
+            assert_eq!(restored, 2);
+            assert!(crate::db::get(&conn, &candidates[0].id).unwrap().is_some());
             assert!(crate::db::get(&conn, &result_id).unwrap().is_none());
+        }
+
+        /// #2894 - REQUIREMENT: with tombstoning ON, `consolidate`
+        /// leaves each source present and HIDDEN, but the Stage-6 rollback
+        /// RESTORES them to reachability: the same-id restore re-opens each
+        /// tombstoned source to its pre-merge (visible) lifecycle via the ONE
+        /// re-open predicate (`LifecycleState::restore_reopens_row`, rendered
+        /// into the restore arm by `models::restore_reopen_lifecycle_assignment`
+        /// on both adapters), so every original counts as restored, the
+        /// unverifiable summary is DELETED, and the read path shows the
+        /// originals again.
+        ///
+        /// Converted from CHARACTERISATION by #2894 (the Unit-2 cell pinned
+        /// the still-hidden outcome as the open state: rollback INCOMPLETE,
+        /// summary retained). The rollback's honesty rule (#2893) is
+        /// unchanged - a row the caller cannot reach still fails the
+        /// rollback - but a re-opened row IS reachable, so the rollback now
+        /// completes.
+        #[tokio::test]
+        async fn issue_2894_rollback_of_tombstoned_sources_is_incomplete_and_keeps_the_summary() {
+            let dag = crate::test_support::LineageDagIsolation::new();
+            dag.set_lineage_dag(true);
+            dag.set_consolidate_tombstone_sources(true);
+            assert!(crate::config::consolidate_tombstone_sources_enabled());
+
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let candidates = seed_two_dupes(&conn);
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            let read_path = |conn: &rusqlite::Connection| -> Vec<String> {
+                let mut ids: Vec<String> = crate::db::list(
+                    conn,
+                    Some("ns"),
+                    None,
+                    16,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .into_iter()
+                .map(|m| m.id)
+                .collect();
+                ids.sort();
+                ids
+            };
+            let state_of = |conn: &rusqlite::Connection, id: &str| -> String {
+                conn.query_row(
+                    "SELECT lifecycle_state FROM memories WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            let mut pre: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            pre.sort();
+            assert_eq!(
+                read_path(&conn),
+                pre,
+                "before the merge: both sources reachable"
+            );
+
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            let result_id = pass.persist(&summary, &ids).await.unwrap();
+            // Tombstoned: present in the table, absent from the read path.
+            for m in &candidates {
+                assert!(crate::db::get(&conn, &m.id).unwrap().is_none(), "hidden");
+                assert_eq!(state_of(&conn, &m.id), "tombstoned");
+            }
+            assert_eq!(read_path(&conn), vec![result_id.clone()]);
+
+            // The rollback: every restore write lands (same-id CAS) AND
+            // re-opens its row, so every original is reachable afterwards -
+            // the rollback COMPLETES and the summary is deleted.
+            let restored = pass
+                .rollback_consolidation(&candidates, &result_id)
+                .await
+                .expect("#2894: a rollback that re-opens every source completes");
+            assert_eq!(restored, 2, "both originals restored AND reachable");
+            // post == pre (pre-merge): open, reachable on the read path.
+            for m in &candidates {
+                assert_eq!(
+                    state_of(&conn, &m.id),
+                    m.lifecycle_state.as_str(),
+                    "the restore re-opens the row to the pre-merge lifecycle"
+                );
+                assert_eq!(
+                    crate::db::get(&conn, &m.id)
+                        .unwrap()
+                        .expect("reachable")
+                        .content,
+                    m.content,
+                    "the restored original carries the pre-merge text"
+                );
+            }
+            assert!(
+                crate::db::get(&conn, &result_id).unwrap().is_none(),
+                "the unverifiable summary is deleted once every original is back"
+            );
+            assert_eq!(
+                read_path(&conn),
+                pre,
+                "the read path shows the originals again"
+            );
+            // No dangling bookkeeping: the summary's derived_from edges die
+            // with it, and no atom_of pointer names the removed summary.
+            let dangling: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_links WHERE source_id = ?1 OR target_id = ?1",
+                    [&result_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(dangling, 0, "no links survive the deleted summary");
+            let atoms_pointing_at_summary: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM memories WHERE atom_of = ?1",
+                    [&result_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                atoms_pointing_at_summary, 0,
+                "no atom_of pointer dangles at the removed summary"
+            );
+            drop(dag);
+        }
+
+        /// #3692 — the SAL pass writes the rollback row BEFORE the merge and
+        /// commits it after: on the happy path exactly one committed row
+        /// remains (with the summary id); on a Stage-6 rollback that
+        /// completes, the pending row is removed; on a rollback that FAILS,
+        /// the pending row stays and still holds the exact originals.
+        #[tokio::test]
+        async fn issue_3692_write_ahead_row_outlives_a_failed_rollback() {
+            // #3577 reader guard: this test consolidates under the DEFAULT
+            // flags (hard-delete, no lineage DAG); a sibling seeder (the #2894
+            // tombstone-mode pin, the consolidate_federation seeders) must not
+            // flip the process-global flag mid-body.
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let candidates = seed_two_dupes(&conn);
+            let llm = StubLlm::new("synth");
+            let fail_store = RollbackFailStore {
+                inner: store,
+                fail_verify: std::sync::atomic::AtomicBool::new(true),
+                fail_restore: std::sync::atomic::AtomicBool::new(true),
+            };
+            let pass = ConsolidationPass::new(&fail_store, &llm, false);
+            let err = pass
+                .run(&candidates)
+                .await
+                .expect_err("#3190: a failed rollback halts the sweep")
+                .to_string();
+            assert!(err.starts_with(ROLLBACK_FAILED_FAILCLOSED_SLUG), "{err}");
+            // The pending write-ahead row is the ONLY exact copy of the
+            // sources now (they were hard-deleted by the merge): it must be
+            // there, pending, and reversible.
+            let log = crate::db::list(
+                &conn,
+                Some("_curator/rollback"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                log.len(),
+                1,
+                "the pending write-ahead row survives a failed rollback"
+            );
+            assert_eq!(
+                log[0].metadata[crate::autonomy::ROLLBACK_PENDING_KEY],
+                serde_json::Value::Bool(true)
+            );
+            let entry: crate::autonomy::RollbackEntry =
+                serde_json::from_str(&log[0].content).unwrap();
+            let crate::autonomy::RollbackEntry::Consolidate {
+                originals,
+                result_id,
+            } = &entry
+            else {
+                panic!("consolidate entry");
+            };
+            assert!(result_id.is_empty(), "never committed");
+            assert_eq!(originals.len(), 2);
+            for m in &candidates {
+                assert!(
+                    originals
+                        .iter()
+                        .any(|o| o.id == m.id && o.content == m.content),
+                    "exact original {} is in the pending row",
+                    m.id
+                );
+            }
+            // The operator path reverses it: originals back at their own ids.
+            crate::autonomy::reverse_rollback_entry(&conn, &entry).unwrap();
+            for m in &candidates {
+                assert_eq!(
+                    crate::db::get(&conn, &m.id)
+                        .unwrap()
+                        .expect("restored")
+                        .content,
+                    m.content
+                );
+            }
+        }
+
+        // ---- #3190 fail-closed on a failed rollback -------------------------
+
+        /// #3190 test double — wraps a real `SqliteStore`, delegating every op
+        /// EXCEPT the two failure injections the fail-closed halt needs:
+        ///   * `fail_verify` → `get` returns `NotFound`, so
+        ///     [`ConsolidationPass::verify`] fails and `run` enters the Stage-6
+        ///     auto-rollback branch;
+        ///   * `fail_restore` → `restore_or_conflict` returns a non-`Conflict`
+        ///     backend error, so `rollback_consolidation` itself returns `Err`
+        ///     (the data-loss-shaped state #3190 must fail closed on).
+        ///
+        /// Clustering (`get_embedding_with_space`) and the destructive merge
+        /// (`consolidate`) delegate to the inner store so the pass reaches the
+        /// rollback branch against real data.
+        struct RollbackFailStore {
+            inner: SqliteStore,
+            fail_verify: std::sync::atomic::AtomicBool,
+            fail_restore: std::sync::atomic::AtomicBool,
+        }
+
+        #[async_trait::async_trait]
+        impl MemoryStore for RollbackFailStore {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn import_rows(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _req: crate::store::AdminImportRequest,
+            ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "IMPORT_ROWS".to_string(),
+                })
+            }
+
+            fn capabilities(&self) -> crate::store::Capabilities {
+                self.inner.capabilities()
+            }
+            async fn store(
+                &self,
+                ctx: &CallerContext,
+                memory: &Memory,
+            ) -> crate::store::StoreResult<String> {
+                self.inner.store(ctx, memory).await
+            }
+            async fn get(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<Memory> {
+                if self.fail_verify.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(StoreError::NotFound { id: id.to_string() });
+                }
+                self.inner.get(ctx, id).await
+            }
+            async fn update(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+                patch: crate::store::UpdatePatch,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.update(ctx, id, patch).await
+            }
+            async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+                self.inner.delete(ctx, id).await
+            }
+            async fn list(
+                &self,
+                ctx: &CallerContext,
+                filter: &crate::store::Filter,
+            ) -> crate::store::StoreResult<Vec<Memory>> {
+                self.inner.list(ctx, filter).await
+            }
+            async fn search(
+                &self,
+                ctx: &CallerContext,
+                query: &str,
+                filter: &crate::store::Filter,
+            ) -> crate::store::StoreResult<Vec<Memory>> {
+                self.inner.search(ctx, query, filter).await
+            }
+            async fn verify(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+                self.inner.verify(ctx, id).await
+            }
+            async fn link(
+                &self,
+                ctx: &CallerContext,
+                link: &crate::models::MemoryLink,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.link(ctx, link).await
+            }
+            async fn restore_link(
+                &self,
+                ctx: &CallerContext,
+                link: &crate::models::MemoryLink,
+                gates: crate::portability::link_restore::LinkRestoreGates,
+                tally: &mut crate::portability::link_restore::LinkAdmission,
+                warnings: &mut Vec<String>,
+            ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
+            {
+                self.inner
+                    .restore_link(ctx, link, gates, tally, warnings)
+                    .await
+            }
+            async fn list_links(
+                &self,
+                namespace: Option<&str>,
+            ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
+                self.inner.list_links(namespace).await
+            }
+            async fn register_agent(
+                &self,
+                ctx: &CallerContext,
+                agent: &crate::models::AgentRegistration,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.register_agent(ctx, agent).await
+            }
+            async fn get_embedding_with_space(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<Option<(Vec<f32>, Option<String>)>> {
+                self.inner.get_embedding_with_space(ctx, id).await
+            }
+            async fn consolidate(
+                &self,
+                ctx: &CallerContext,
+                ids: &[String],
+                title: &str,
+                summary: &str,
+                namespace: &str,
+                tier: &Tier,
+                source: &str,
+                consolidator_agent_id: &str,
+            ) -> crate::store::StoreResult<String> {
+                self.inner
+                    .consolidate(
+                        ctx,
+                        ids,
+                        title,
+                        summary,
+                        namespace,
+                        tier,
+                        source,
+                        consolidator_agent_id,
+                    )
+                    .await
+            }
+            async fn consolidate_with_expected_versions(
+                &self,
+                ctx: &CallerContext,
+                ids: &[String],
+                title: &str,
+                summary: &str,
+                namespace: &str,
+                tier: &Tier,
+                source: &str,
+                consolidator_agent_id: &str,
+                expected_versions: Option<&[i64]>,
+            ) -> crate::store::StoreResult<String> {
+                self.inner
+                    .consolidate_with_expected_versions(
+                        ctx,
+                        ids,
+                        title,
+                        summary,
+                        namespace,
+                        tier,
+                        source,
+                        consolidator_agent_id,
+                        expected_versions,
+                    )
+                    .await
+            }
+            async fn restore_or_conflict(
+                &self,
+                ctx: &CallerContext,
+                memory: &Memory,
+            ) -> crate::store::StoreResult<String> {
+                if self.fail_restore.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(StoreError::Backend(crate::store::BoxBackendError::new(
+                        "injected rollback restore failure (#3190 fail-closed test)",
+                    )));
+                }
+                self.inner.restore_or_conflict(ctx, memory).await
+            }
+        }
+
+        #[tokio::test]
+        async fn rollback_failure_halts_sweep_fail_closed_and_retains_summary_3190() {
+            // #3577 reader guard: this test consolidates under the DEFAULT
+            // flags (hard-delete, no lineage DAG); a sibling seeder (the #2894
+            // tombstone-mode pin, the consolidate_federation seeders) must not
+            // flip the process-global flag mid-body.
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            // #3190 (data-integrity, GA-blocker): when a Stage-6 auto-rollback
+            // ITSELF fails, the sweep must FAIL CLOSED — halt loudly rather than
+            // `continue` past an unverifiable-summary-served-as-truth /
+            // sources-silently-lost state, and RETAIN the summary (it may be the
+            // only surviving copy of a source that did not restore).
+            //
+            // At the parent commit this FAILS: `run` swallowed the rollback
+            // error and returned `Ok`, continuing the sweep.
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let candidates = seed_two_dupes(&conn);
+            let llm = StubLlm::new("synth");
+
+            let fail_store = RollbackFailStore {
+                inner: store,
+                fail_verify: std::sync::atomic::AtomicBool::new(true),
+                fail_restore: std::sync::atomic::AtomicBool::new(true),
+            };
+            let pass = ConsolidationPass::new(&fail_store, &llm, false /* real */);
+
+            let result = pass.run(&candidates).await;
+
+            // FAIL-CLOSED: the sweep HALTS with a typed, greppable error rather
+            // than continuing past the data-loss-shaped state.
+            let err = result.expect_err("a failed rollback must abort the sweep fail-closed");
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains(super::super::ROLLBACK_FAILED_FAILCLOSED_SLUG),
+                "halt error must carry the fail-closed slug, got: {msg}"
+            );
+
+            // NO DATA LOSS: the unverifiable summary is RETAINED. A naive
+            // delete-the-summary fail-closed would have destroyed the only
+            // surviving copy of any source that did not restore; the
+            // [consolidated] row must still be present in the backing DB.
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                rows.iter().any(|m| m.title.starts_with("[consolidated]")),
+                "the unverifiable summary must be retained for recovery, titles: {:?}",
+                rows.iter().map(|m| m.title.clone()).collect::<Vec<_>>()
+            );
         }
     } // mod sal_pass_tests
 }

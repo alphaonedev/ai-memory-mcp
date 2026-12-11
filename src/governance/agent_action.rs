@@ -196,7 +196,7 @@ impl AgentAction {
     /// Canonical lower-snake tag used to look up rules in the
     /// `governance_rules.kind` column. Stable wire format.
     #[must_use]
-    pub fn kind(&self) -> &str {
+    pub fn kind(&self) -> &'static str {
         match self {
             AgentAction::Bash { .. } => action_kinds::BASH,
             AgentAction::FilesystemWrite { .. } => action_kinds::FILESYSTEM_WRITE,
@@ -359,6 +359,7 @@ impl Severity {
 /// | `NetworkRequest`     | `{"host":"*.evil.example.com"}` — glob host match (plain host = exact)   |
 /// | `ProcessSpawn`       | `{"binary":"cargo","disk_free_min_gib":20,"args_contain":"..."}` — binary + disk + optional argv substring |
 /// | `Custom`             | `{"kind":"<kind>","namespace_glob":"secure/**","tier":"long","title_contains":"..."}` — kind + optional payload predicates (ANDed) |
+/// | `Read` (`read_action`) | `{"surface":"...","namespace":"...","query_substring":"..."}` or `{"all":true}` — PE-2 read gating |
 ///
 /// # Bash field naming (SEC-12 / COR-10, Cluster D, issue #767)
 ///
@@ -374,33 +375,365 @@ impl Severity {
 /// Returns `false` on a kind/matcher mismatch (e.g. a `bash` rule
 /// against a `FilesystemWrite` action) — the caller pre-filters on
 /// `kind` so this should not happen, but the engine is defensive.
+///
+/// v1.0.0 #3031 — this predicate means "the matcher POSITIVELY selected this
+/// action", and nothing more. It deliberately does NOT distinguish "was
+/// evaluated and did not match" from "could not be evaluated at all"; use
+/// [`matcher_status`] for that (and [`RuleEngine::evaluate`] does, so a broken
+/// BLOCKING rule fails closed instead of silently allowing). Keeping this
+/// signature honest is what lets [`count_matching_rules`] stay a count of real
+/// matches.
 #[must_use]
 pub fn matcher_applies(rule: &Rule, action: &AgentAction) -> bool {
+    matches!(matcher_status(rule, action), MatcherStatus::Applies)
+}
+
+/// v1.0.0 #3031 — the THREE distinguishable outcomes of evaluating a rule's
+/// matcher against an action.
+///
+/// Pre-#3031 the engine collapsed all three into `false`, so an ENABLED,
+/// operator-SIGNED `refuse` rule whose matcher was malformed — or carried no
+/// key the rule's kind recognises (`--kind bash --matcher
+/// '{"totally_bogus_key":123}'`) — silently ALLOWED every action it was
+/// written to block, with nothing in `rules list` or `rules check` to show it
+/// was inert. "Cannot evaluate" is not "does not match": the first is a
+/// broken policy, the second is a policy that was consulted and did not fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatcherStatus {
+    /// The matcher was evaluated and POSITIVELY selected this action.
+    Applies,
+    /// The matcher was evaluated and did NOT select this action (including a
+    /// `kind` that does not match the action — the engine pre-filters on kind,
+    /// so this is defense in depth).
+    DoesNotApply,
+    /// The matcher could NOT be evaluated: malformed JSON, a non-object body,
+    /// or no field this kind recognises. The rule is structurally INERT — it
+    /// can never fire for any action of its kind.
+    Inert,
+}
+
+/// v1.0.0 #3031 — evaluate `rule`'s matcher against `action`, distinguishing
+/// "did not match" from "could not be evaluated" (see [`MatcherStatus`]).
+///
+/// [`RuleEngine::evaluate`] uses this to FAIL CLOSED: an enabled `refuse` /
+/// `escalate` rule whose matcher is [`MatcherStatus::Inert`] blocks the
+/// action (loudly) instead of silently permitting it.
+#[must_use]
+pub fn matcher_status(rule: &Rule, action: &AgentAction) -> MatcherStatus {
     if rule.kind != action.kind() {
-        return false;
+        return MatcherStatus::DoesNotApply;
     }
     let Ok(matcher) = serde_json::from_str::<serde_json::Value>(&rule.matcher) else {
-        // Malformed matcher JSON — treat as non-matching rather than
-        // panic. The operator-facing `ai-memory rules add` validates
-        // the JSON at write time so this is a defense-in-depth
-        // fallback.
+        // Malformed matcher JSON. `ai-memory rules add` refuses this at write
+        // time, so reaching here means the row was written by an older binary
+        // or edited outside the CLI — it is INERT, not "does not match".
+        return MatcherStatus::Inert;
+    };
+    if matcher_is_inert_for_kind(&rule.kind, &matcher) {
+        return MatcherStatus::Inert;
+    }
+    if let AgentAction::NetworkRequest { host, scheme } = action {
+        // The evaluated host is canonicalised ONCE per rule here and the
+        // result handed to the matcher (no second pass).
+        let Ok(request) = crate::governance::host::canonicalize_host(host) else {
+            // #4300 — the evaluated host cannot be canonicalised (empty label,
+            // whitespace/control/NUL, over-long, bad IDNA...). Never allow by
+            // default: it matches every BLOCKING network_request rule (so a
+            // deny is never skipped by a malformed spelling) and no warn/log
+            // rule.
+            return match Severity::from_str(&rule.severity) {
+                Some(Severity::Refuse | Severity::Escalate) => MatcherStatus::Applies,
+                _ => MatcherStatus::DoesNotApply,
+            };
+        };
+        return if match_network_canonical(&matcher, &request, scheme) {
+            MatcherStatus::Applies
+        } else {
+            MatcherStatus::DoesNotApply
+        };
+    }
+    if matcher_applies_inner(&matcher, action) {
+        MatcherStatus::Applies
+    } else {
+        MatcherStatus::DoesNotApply
+    }
+}
+
+/// #3031 — per-kind recognised matcher keys. The FIRST tuple element is the
+/// set of keys whose presence makes the matcher evaluable (at least one is
+/// REQUIRED); the second is the additional OPTIONAL narrowing keys. Returns
+/// `None` for a kind this binary does not know (forward-compatible: a rule
+/// authored for a newer binary is left alone rather than declared broken).
+///
+/// This table is the SSOT for both the engine's inert-detection and the CLI's
+/// write-time schema validation, so the two can never disagree about what a
+/// well-formed matcher is.
+#[must_use]
+fn matcher_key_schema(kind: &str) -> Option<(&'static [MatcherKey], &'static [MatcherKey])> {
+    use MatcherValueKind::{Bool, Str, Uint};
+    match kind {
+        action_kinds::BASH => Some((
+            &[
+                (MATCHER_COMMAND_SUBSTRING, Str),
+                (MATCHER_COMMAND_REGEX, Str),
+            ],
+            &[],
+        )),
+        action_kinds::FILESYSTEM_WRITE => Some((&[("glob", Str)], &[])),
+        action_kinds::NETWORK_REQUEST => Some((&[("host", Str)], &[])),
+        action_kinds::PROCESS_SPAWN => Some((
+            &[("binary", Str)],
+            &[("args_contain", Str), ("disk_free_min_gib", Uint)],
+        )),
+        action_kinds::CUSTOM => Some((
+            &[("kind", Str)],
+            &[
+                ("namespace_glob", Str),
+                ("tier", Str),
+                ("title_contains", Str),
+            ],
+        )),
+        action_kinds::READ_ACTION => Some((
+            &[
+                ("surface", Str),
+                ("namespace", Str),
+                ("query_substring", Str),
+                ("all", Bool),
+            ],
+            &[],
+        )),
+        _ => None,
+    }
+}
+
+/// #3031 — one recognised matcher key: its name and the JSON value type the
+/// engine's `match_*` reader accepts for it.
+type MatcherKey = (&'static str, MatcherValueKind);
+
+/// #3031 — the JSON value type a matcher key's reader accepts.
+///
+/// The type is load-bearing, not cosmetic: every `match_*` reader pulls its
+/// value with a TYPED accessor (`as_str` / `as_u64` / `as_bool`) and treats a
+/// type mismatch as "field absent". So `{"glob": 123}` is exactly as INERT as
+/// `{"totally_bogus_key": 123}` — the rule can never fire — which is why the
+/// write-time validator and the inert detector both check the type, not just
+/// the key name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatcherValueKind {
+    /// Read with `serde_json::Value::as_str`.
+    Str,
+    /// Read with `serde_json::Value::as_u64`.
+    Uint,
+    /// Read with `serde_json::Value::as_bool`.
+    Bool,
+}
+
+impl MatcherValueKind {
+    /// Would the engine's reader for this key actually get a value out of `v`?
+    #[must_use]
+    fn accepts(self, v: &serde_json::Value) -> bool {
+        match self {
+            MatcherValueKind::Str => v.is_string(),
+            MatcherValueKind::Uint => v.as_u64().is_some(),
+            MatcherValueKind::Bool => v.is_boolean(),
+        }
+    }
+
+    /// Operator-facing name of the accepted JSON type.
+    #[must_use]
+    fn label(self) -> &'static str {
+        match self {
+            MatcherValueKind::Str => "string",
+            MatcherValueKind::Uint => "non-negative integer",
+            MatcherValueKind::Bool => "boolean",
+        }
+    }
+}
+
+/// #3031 — render a recognised-key set as `name:type` for an operator message.
+fn render_key_set(keys: &[MatcherKey]) -> String {
+    if keys.is_empty() {
+        return "(none)".to_string();
+    }
+    keys.iter()
+        .map(|(name, kind)| format!("{name}:{}", kind.label()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// #3031 — is `matcher` structurally unable to ever fire for `kind`?
+///
+/// True when the body is not a JSON object, or carries no required key WITH A
+/// VALUE THE ENGINE'S READER ACCEPTS. The type check is not pedantry:
+/// `match_filesystem_write` pulls `glob` with `as_str`, so `{"glob": 123}`
+/// never narrows anything and the rule can never fire — the same silent
+/// inertness as an unrecognised key.
+///
+/// A `read_action` matcher whose only required key is `{"all": false}` is
+/// deliberately NOT inert: the operator wrote an explicit blanket opt-OUT,
+/// which is an evaluable (always-false) policy, not a typo.
+#[must_use]
+fn matcher_is_inert_for_kind(kind: &str, matcher: &serde_json::Value) -> bool {
+    let Some((required, _optional)) = matcher_key_schema(kind) else {
+        // Unknown kind — this binary cannot judge the shape. The kind-scoped
+        // rule load means such a rule never reaches an action anyway.
         return false;
     };
+    let Some(obj) = matcher.as_object() else {
+        return true;
+    };
+    if kind == action_kinds::NETWORK_REQUEST
+        && let Some(host) = obj.get("host").and_then(|v| v.as_str())
+        && crate::governance::host::canonicalize_host_pattern(host).is_err()
+    {
+        // #4300 — a host pattern that cannot be canonicalised can never match
+        // a canonical host: INERT, so a blocking rule fails closed (#3031).
+        return true;
+    }
+    !required
+        .iter()
+        .any(|(name, kind)| obj.get(*name).is_some_and(|v| kind.accepts(v)))
+}
 
+/// v1.0.0 #3031 — operator-facing write-time matcher SCHEMA validation for
+/// `ai-memory rules add`.
+///
+/// Pre-#3031 the CLI validated only that the matcher parsed as JSON, so
+/// `--kind bash --matcher '{"totally_bogus_key":123}' --severity refuse --sign`
+/// happily minted an ENABLED, operator-signed rule that enforced NOTHING. This
+/// refuses at input time on:
+/// - a non-object matcher body;
+/// - a matcher carrying NONE of the kind's required narrowing keys;
+/// - any key the kind does not recognise (catches `command_substrng` typos,
+///   which would otherwise produce a silently inert rule);
+/// - a recognised key whose VALUE TYPE the engine's reader would reject
+///   (`{"glob": 123}` — `match_filesystem_write` pulls `glob` with `as_str`,
+///   so a number reads as ABSENT and the rule is just as inert as a typo).
+///
+/// A kind this binary does not know is accepted unvalidated (forward
+/// compatibility with rules authored for a newer binary).
+///
+/// # Errors
+///
+/// Returns `Err(String)` with an operator-facing explanation naming the kind,
+/// the offending key(s), and the recognised key set.
+pub fn validate_matcher_for_kind(kind: &str, matcher: &serde_json::Value) -> Result<(), String> {
+    let Some((required, optional)) = matcher_key_schema(kind) else {
+        return Ok(());
+    };
+    let Some(obj) = matcher.as_object() else {
+        return Err(format!(
+            "matcher for kind {kind:?} must be a JSON OBJECT (got {}); recognised keys: {}",
+            matcher_type_name(matcher),
+            render_key_set(required)
+        ));
+    };
+    let known = |name: &str| -> Option<MatcherValueKind> {
+        required
+            .iter()
+            .chain(optional.iter())
+            .find(|(k, _)| *k == name)
+            .map(|(_, kind)| *kind)
+    };
+    let mut unknown: Vec<&str> = obj
+        .keys()
+        .map(String::as_str)
+        .filter(|k| known(k).is_none())
+        .collect();
+    unknown.sort_unstable();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "matcher for kind {kind:?} carries unrecognised key(s) {unknown:?}; the engine \
+             ignores them, so the rule would be silently INERT (enforce nothing). \
+             Recognised: required one of [{}], optional [{}]",
+            render_key_set(required),
+            render_key_set(optional)
+        ));
+    }
+    // #3031 — a recognised key with the WRONG VALUE TYPE is read as absent by
+    // the engine (`as_str` / `as_u64` / `as_bool` all yield None), so it is
+    // just as inert as a typo. Refuse it by name and say what was expected.
+    for (name, value) in obj {
+        if let Some(want) = known(name)
+            && !want.accepts(value)
+        {
+            return Err(format!(
+                "matcher for kind {kind:?} key {name:?} must be a {} (got {}); the engine \
+                 reads it with a typed accessor and treats a mismatch as ABSENT, so the \
+                 rule would be silently INERT (enforce nothing)",
+                want.label(),
+                matcher_type_name(value)
+            ));
+        }
+    }
+    if !required.iter().any(|(name, _)| obj.contains_key(*name)) {
+        return Err(format!(
+            "matcher for kind {kind:?} carries none of the required key(s) [{}], \
+             so the rule could never fire (silently INERT). Add one of them",
+            render_key_set(required)
+        ));
+    }
+    if kind == action_kinds::NETWORK_REQUEST
+        && let Some(host) = obj.get("host").and_then(|v| v.as_str())
+        && let Err(e) = crate::governance::host::canonicalize_host_pattern(host)
+    {
+        return Err(format!(
+            "matcher for kind {kind:?} key \"host\" is not a valid host pattern ({e}); \
+             the engine canonicalises hosts (lowercase, one trailing dot, A-label) and \
+             could never match it (silently INERT)"
+        ));
+    }
+    Ok(())
+}
+
+/// v1.0.0 #3031 — is this rule structurally INERT (able to fire for NO action
+/// of its kind)?
+///
+/// Surfaced by `ai-memory rules list` as the `inert` flag so an operator can
+/// SEE a broken rule without having to guess from a `rules check` that
+/// unexpectedly returned `allow`. Kind-only (no action needed): a malformed
+/// matcher, a non-object body, or one carrying none of the kind's required
+/// keys can never fire regardless of the action.
+#[must_use]
+pub fn rule_matcher_is_inert(rule: &Rule) -> bool {
+    match serde_json::from_str::<serde_json::Value>(&rule.matcher) {
+        Ok(v) => matcher_is_inert_for_kind(&rule.kind, &v),
+        Err(_) => true,
+    }
+}
+
+/// #3031 — JSON type name for the operator-facing validation message.
+fn matcher_type_name(v: &serde_json::Value) -> &'static str {
+    match v {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// #3031 — the per-kind positive-match dispatch, split out of
+/// [`matcher_applies`] so [`matcher_status`] can run it AFTER the
+/// inert-detection pass without duplicating the match arms.
+fn matcher_applies_inner(matcher: &serde_json::Value, action: &AgentAction) -> bool {
     match action {
-        AgentAction::Bash { command, .. } => match_bash(&matcher, command),
-        AgentAction::FilesystemWrite { path, .. } => match_filesystem_write(&matcher, path),
-        AgentAction::NetworkRequest { host, .. } => match_network_request(&matcher, host),
-        AgentAction::ProcessSpawn { binary, args } => match_process_spawn(&matcher, binary, args),
+        AgentAction::Bash { command, .. } => match_bash(matcher, command),
+        AgentAction::FilesystemWrite { path, .. } => match_filesystem_write(matcher, path),
+        AgentAction::NetworkRequest { host, scheme } => {
+            match_network_request(matcher, host, scheme)
+        }
+        AgentAction::ProcessSpawn { binary, args } => match_process_spawn(matcher, binary, args),
         AgentAction::Custom {
             custom_kind,
             payload,
-        } => match_custom(&matcher, custom_kind, payload),
+        } => match_custom(matcher, custom_kind, payload),
         AgentAction::Read {
             surface,
             namespace,
             query,
-        } => match_read(&matcher, surface, namespace.as_deref(), query.as_deref()),
+        } => match_read(matcher, surface, namespace.as_deref(), query.as_deref()),
     }
 }
 
@@ -409,10 +742,22 @@ pub fn matcher_applies(rule: &Rule, action: &AgentAction) -> bool {
 /// `surface` (glob on the read entry point), `namespace` (glob on the
 /// read's namespace), `query_substring` (literal substring on the query).
 /// A matcher carrying NONE of these is a blanket read rule ONLY when it
-/// sets `{"all": true}` — an empty / unrecognized matcher matches nothing,
-/// so an operator can't accidentally deny every read with a typo. A
-/// `namespace` / `query_substring` matcher against a read that carries no
-/// namespace / query does NOT match (the dimension is absent to narrow on).
+/// sets `{"all": true}`. A `namespace` / `query_substring` matcher against a
+/// read that carries no namespace / query does NOT match (the dimension is
+/// absent to narrow on).
+///
+/// # v1.0.0 #3031 — the typo carve-out, narrowed
+///
+/// This function used to be the whole story for "an empty / unrecognized
+/// matcher matches nothing, so an operator can't accidentally deny every read
+/// with a typo". That property is KEPT for the non-blocking severities, but
+/// [`RuleEngine::evaluate`] no longer reaches here for a matcher it cannot
+/// evaluate: an ENABLED `refuse` / `escalate` rule whose matcher carries no
+/// recognised, correctly-typed key is [`MatcherStatus::Inert`] and now BLOCKS
+/// loudly instead of silently allowing. A typo that DISABLES an intended
+/// refusal is the worse failure, and `ai-memory rules add` refuses to mint one
+/// in the first place. `{"all": false}` stays an evaluable (always-false)
+/// blanket opt-OUT, not a typo.
 fn match_read(
     matcher: &serde_json::Value,
     surface: &str,
@@ -521,20 +866,51 @@ fn match_filesystem_write(matcher: &serde_json::Value, path: &std::path::Path) -
     crate::governance::glob_matches(glob, &path_str)
 }
 
-fn match_network_request(matcher: &serde_json::Value, host: &str) -> bool {
+fn match_network_request(matcher: &serde_json::Value, host: &str, scheme: &str) -> bool {
+    // #4300 — canonicalise BOTH sides through the one shared function before
+    // the glob engine runs (ASCII-lowercase, one trailing root dot, A-label,
+    // canonical IPs; see `governance::host`). Pre-fix the comparison was
+    // byte-literal, so `EVIL.example.com` / `evil.example.com.` slipped past a
+    // `refuse` rule for `evil.example.com` (fail-open).
+    //
+    // Fail closed: an un-canonicalisable pattern or host NEVER matches here.
+    // The engine routes both cases to a blocking outcome in
+    // [`matcher_status`] (inert pattern, #3031; invalid host, #4300) before
+    // this function is reached, so `false` is only the defense-in-depth arm.
+    //
+    // Glob semantics are unchanged: a plain host matches exactly, `*` spans
+    // any run of bytes (dots included), so `*.example.com` matches a
+    // subdomain at any depth but not the bare apex.
+    let Ok(request) = crate::governance::host::canonicalize_host(host) else {
+        return false;
+    };
+    match_network_canonical(matcher, &request, scheme)
+}
+
+/// [`match_network_request`] with the request already canonicalised (so
+/// [`matcher_status`] canonicalises it once per evaluation, not per rule pass).
+fn match_network_canonical(
+    matcher: &serde_json::Value,
+    request: &crate::governance::host::CanonHost,
+    scheme: &str,
+) -> bool {
     let Some(target_host) = matcher.get("host").and_then(|v| v.as_str()) else {
         return false;
     };
-    // Glob match on host (same engine as the filesystem `glob` matcher).
-    // A plain host with no `*` matches exactly — so pre-existing exact-host
-    // rules are unchanged — while `*.example.com`-style patterns now fire
-    // as the operator intended. Pre-fix this was a literal `==`, so a glob
-    // host pattern silently never matched: a DENY rule written as
-    // `{"host":"*.evil.example.com"}` would fail-OPEN, letting every
-    // subdomain through the gate. Hostnames contain no `/`, so the
-    // single-`*` (segment-bounded) and `**` (cross-segment) forms behave
-    // identically here.
-    crate::governance::glob_matches(target_host, host)
+    let Ok(pattern) = crate::governance::host::canonicalize_host_pattern(target_host) else {
+        return false;
+    };
+    // #4414 — a portless rule matches any port; a port rule needs the same
+    // effective port (explicit, else the scheme default).
+    if !crate::governance::host::port_matches(pattern.port(), request.port(), scheme) {
+        return false;
+    }
+    // #4300 — match the A-label form AND (when it differs) the Unicode form,
+    // so an in-label ASCII wildcard (`evil*.com`) still catches `evilü.com`.
+    crate::governance::glob_matches(pattern.host(), request.host())
+        || request
+            .unicode_form()
+            .is_some_and(|u| crate::governance::glob_matches(pattern.host(), &u))
 }
 
 fn match_process_spawn(matcher: &serde_json::Value, binary: &str, args: &[String]) -> bool {
@@ -678,6 +1054,18 @@ fn disk_free_gib_at_path(_path: &std::path::Path) -> Option<u64> {
 // RuleEngine — unified rule-load + decision-routing core (issue #850)
 // ---------------------------------------------------------------------------
 
+/// v1.0.0 #3031 — operator-facing explanation appended to an inert blocking
+/// rule's own `reason`, so the refusal names WHY it fired without a matcher.
+#[must_use]
+fn inert_matcher_reason(rule_reason: &str, kind: &str) -> String {
+    format!(
+        "{rule_reason} [#3031 fail-closed: this rule is ENABLED but its matcher could not be \
+         evaluated (malformed JSON, or no field recognised for kind '{kind}'), so it can never \
+         fire. A blocking rule that cannot be evaluated REFUSES rather than silently allowing. \
+         Fix the matcher or disable the rule.]"
+    )
+}
+
 /// Refactor Wave-2 Tier-A2 (issue #850) — unified rule engine consumed
 /// by every governance entry point.
 ///
@@ -711,6 +1099,11 @@ pub struct RuleEngine {
     /// wraps a fresh `Vec` in `Arc::new`; cache hits clone the
     /// `Arc` (refcount bump, no row data copy).
     rules: Arc<Vec<Rule>>,
+    /// #4044 — the governance policy version `rules` were read under, in the
+    /// SAME read snapshot. `Some` for every attributed load (and every cached
+    /// load); `None` for the un-cached no-audit load and [`Self::from_rules`].
+    /// A signed verdict names THIS version — never one read after evaluation.
+    policy: Option<crate::governance::policy_version::PolicyVersion>,
 }
 
 impl RuleEngine {
@@ -749,17 +1142,61 @@ impl RuleEngine {
         action: &AgentAction,
     ) -> Result<Self> {
         let kind = action.kind();
-        let rules = if let Some(c) = cache {
-            c.get_or_load(conn, kind).with_context(|| {
+        if let Some(c) = cache {
+            let (rules, policy) = c.get_or_load_attributed(conn, kind).with_context(|| {
                 format!("RuleEngine::load_for_action_cached: get_or_load({kind})")
+            })?;
+            return Ok(Self {
+                rules,
+                policy: Some(policy),
+            });
+        }
+        let v = crate::governance::rules_store::list_enabled_by_kind(conn, kind).with_context(
+            || format!("RuleEngine::load_for_action: list_enabled_by_kind({kind})"),
+        )?;
+        Ok(Self {
+            rules: Arc::new(v),
+            policy: None,
+        })
+    }
+
+    /// #4044 — load the rules for `action` TOGETHER with the governance
+    /// policy version they belong to, in ONE read snapshot (a cache hit
+    /// returns the pair cached together). Every path that SIGNS a policy
+    /// version into a verdict loads through here.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any SQLite / signature-verify / canonicalisation error.
+    pub fn load_for_action_attributed(
+        conn: &Connection,
+        cache: Option<&RuleCache>,
+        action: &AgentAction,
+    ) -> Result<Self> {
+        let kind = action.kind();
+        let (rules, policy) = if let Some(c) = cache {
+            c.get_or_load_attributed(conn, kind).with_context(|| {
+                format!("RuleEngine::load_for_action_attributed: get_or_load({kind})")
             })?
         } else {
-            let v = crate::governance::rules_store::list_enabled_by_kind(conn, kind).with_context(
-                || format!("RuleEngine::load_for_action: list_enabled_by_kind({kind})"),
-            )?;
-            Arc::new(v)
+            let (v, pv) =
+                crate::governance::policy_version::load_rules_with_policy_version(conn, kind)
+                    .with_context(|| {
+                        format!("RuleEngine::load_for_action_attributed: load({kind})")
+                    })?;
+            (Arc::new(v), pv)
         };
-        Ok(Self { rules })
+        Ok(Self {
+            rules,
+            policy: Some(policy),
+        })
+    }
+
+    /// #4044 — the policy version the loaded rules belong to (same snapshot),
+    /// or `None` when the engine was not loaded attributed.
+    #[must_use]
+    pub fn policy_version(&self) -> Option<crate::governance::policy_version::PolicyVersion> {
+        self.policy
     }
 
     /// Construct an engine directly from a pre-loaded rules slice.
@@ -769,6 +1206,7 @@ impl RuleEngine {
     pub fn from_rules(rules: Vec<Rule>) -> Self {
         Self {
             rules: Arc::new(rules),
+            policy: None,
         }
     }
 
@@ -782,10 +1220,58 @@ impl RuleEngine {
     pub fn evaluate(&self, _agent_id: &str, action: &AgentAction) -> Decision {
         let mut first_warn: Option<(String, String)> = None;
         for rule in self.rules.iter() {
-            if !matcher_applies(rule, action) {
-                continue;
-            }
             let severity = Severity::from_str(&rule.severity).unwrap_or(Severity::Log);
+            match matcher_status(rule, action) {
+                MatcherStatus::Applies => {}
+                MatcherStatus::DoesNotApply => continue,
+                MatcherStatus::Inert => {
+                    // v1.0.0 #3031 — this ENABLED rule's matcher cannot be
+                    // evaluated (malformed JSON, or no field its kind
+                    // recognises), so the engine has no way to know whether it
+                    // would have fired. Pre-fix this silently returned
+                    // `Allow` — an operator-signed `refuse` rule that
+                    // enforced NOTHING with no signal anywhere.
+                    //
+                    // FAIL CLOSED for the BLOCKING severities: a broken
+                    // `refuse` / `escalate` policy blocks (degrade) rather
+                    // than permits (corrupt-by-omission). `warn` / `log` are
+                    // non-blocking by definition, so an inert one is reported
+                    // loudly and otherwise skipped — upgrading them to a block
+                    // would invent an enforcement the operator never asked
+                    // for.
+                    tracing::error!(
+                        target: "governance.rules",
+                        rule_id = %rule.id,
+                        kind = %rule.kind,
+                        severity = %rule.severity,
+                        attest_level = %rule.attest_level,
+                        "governance rule {} is ENABLED but its matcher is INERT (malformed \
+                         JSON, or no field recognised for kind '{}') — it can never fire. \
+                         #3031: a blocking (refuse/escalate) inert rule now REFUSES the \
+                         action instead of silently allowing it. Fix the matcher \
+                         (`ai-memory rules add` validates the per-kind schema at write \
+                         time) or `ai-memory rules disable {}`.",
+                        rule.id,
+                        rule.kind,
+                        rule.id,
+                    );
+                    match severity {
+                        Severity::Refuse => {
+                            return Decision::Refuse {
+                                rule_id: rule.id.clone(),
+                                reason: inert_matcher_reason(&rule.reason, &rule.kind),
+                            };
+                        }
+                        Severity::Escalate => {
+                            return Decision::Escalate {
+                                rule_id: rule.id.clone(),
+                                reason: inert_matcher_reason(&rule.reason, &rule.kind),
+                            };
+                        }
+                        Severity::Warn | Severity::Log => continue,
+                    }
+                }
+            }
             match severity {
                 Severity::Refuse => {
                     return Decision::Refuse {
@@ -902,41 +1388,87 @@ pub fn check_agent_action_cached(
     agent_id: &str,
     action: &AgentAction,
 ) -> Result<Decision> {
-    let engine = RuleEngine::load_for_action_cached(conn, cache, action).with_context(|| {
-        format!(
-            "check_agent_action_cached: load engine for {}",
-            action.kind()
-        )
-    })?;
+    check_agent_action_attributed(conn, cache, agent_id, action).map(|(decision, _)| decision)
+}
+
+/// #4044 — [`check_agent_action_cached`] that also returns the governance
+/// policy version that EVALUATED the verdict: the rules and the version are
+/// read in ONE snapshot ([`RuleEngine::load_for_action_attributed`]) and that
+/// same version is what the judge-signed verdict binds. A concurrent signed
+/// rule change (another connection or process) can therefore never make a
+/// verdict evaluated under policy P0 carry P1's sequence/digest.
+///
+/// Callers that sign a further artefact about this verdict (the CLI
+/// stopper enforcement anchor) MUST bind the returned version, not re-read.
+///
+/// # Errors
+///
+/// Returns an error if the SQLite query fails or the audit emit fails.
+pub fn check_agent_action_attributed(
+    conn: &Connection,
+    cache: Option<&RuleCache>,
+    agent_id: &str,
+    action: &AgentAction,
+) -> Result<(Decision, crate::governance::policy_version::PolicyVersion)> {
+    let engine =
+        RuleEngine::load_for_action_attributed(conn, cache, action).with_context(|| {
+            format!(
+                "check_agent_action_attributed: load engine for {}",
+                action.kind()
+            )
+        })?;
+    let policy = engine
+        .policy_version()
+        .context("check_agent_action_attributed: attributed load carried no policy version")?;
     let decision = engine.evaluate(agent_id, action);
-    emit_check_event(conn, agent_id, action, &decision)?;
+    emit_check_event(conn, agent_id, action, &decision, &policy)?;
     emit_forensic_decision(agent_id, action, &decision);
-    Ok(decision)
+    Ok((decision, policy))
+}
+
+/// #3647 — the forensic commitment preimage: the same `{action, decision}`
+/// object [`emit_check_event`] hashes into `signed_events.payload_hash`, so
+/// one preimage backs both records. Held in memory only; never written.
+#[derive(Serialize)]
+struct ForensicActionContent<'a> {
+    action: &'a AgentAction,
+    decision: &'a Decision,
 }
 
 /// v0.7.0 #697 — translate a `(action, decision)` into the forensic
-/// log shape and emit. No-op when the forensic sink is uninitialised.
+/// log shape and emit. No-op unless the sink is up (#3647: decision rows are
+/// written whenever it is, screened, like integrity rows).
 fn emit_forensic_decision(agent_id: &str, action: &AgentAction, decision: &Decision) {
+    if !crate::governance::audit::is_enabled() {
+        return;
+    }
     let (decision_str, rule_id) = match decision {
-        Decision::Allow => ("allow", String::new()),
-        Decision::Refuse { rule_id, .. } => ("refuse", rule_id.clone()),
-        Decision::Warn { rule_id, .. } => ("warn", rule_id.clone()),
-        Decision::Escalate { rule_id, .. } => ("escalate", rule_id.clone()),
+        Decision::Allow => ("allow", ""),
+        Decision::Refuse { rule_id, .. } => ("refuse", rule_id.as_str()),
+        Decision::Warn { rule_id, .. } => ("warn", rule_id.as_str()),
+        Decision::Escalate { rule_id, .. } => ("escalate", rule_id.as_str()),
     };
-    // payload is `{action, decision_detail}` — keeps the forensic row
-    // self-describing without depending on cross-table joins for a
-    // SIEM walking the chain.
-    let payload = serde_json::json!({
-        "action": action,
-        "decision_detail": decision,
+    // #3647: the action's fields and the decision's reason reach the signed
+    // JSONL only as a keyed commitment; identity and outcome stay readable.
+    let emitted = crate::governance::audit::ForensicPayload::content(&ForensicActionContent {
+        action,
+        decision,
+    })
+    .and_then(|payload| {
+        crate::governance::audit::try_record_decision(
+            agent_id,
+            decision_str,
+            action.kind(),
+            rule_id,
+            payload,
+        )
     });
-    crate::governance::audit::record_decision(
-        agent_id,
-        decision_str,
-        action.kind(),
-        &rule_id,
-        payload,
-    );
+    if let Err(error) = emitted {
+        tracing::error!(
+            target: crate::governance::audit::AUDIT_TRACE_TARGET,
+            "forensic: emission failed: {error}"
+        );
+    }
 }
 
 /// Append a `governance.check` row to `signed_events`. Helper so
@@ -947,7 +1479,70 @@ fn emit_check_event(
     agent_id: &str,
     action: &AgentAction,
     decision: &Decision,
+    policy: &crate::governance::policy_version::PolicyVersion,
 ) -> Result<()> {
+    // #3818 (5-agent vote `4d3ea1c5`, #3818 comments 5774193216 + 5774241939) —
+    // under an ENGAGED record-stop the `governance.check` row is a record-plane
+    // mutation, so it is SKIPPED and the verdict CONTINUES: this helper never
+    // returns `Err` for the stop (its `:1277`-class caller takes `?`, so an `Err`
+    // would make `check_agent_action` FAIL under stop — the delist shape the vote
+    // gave zero votes, and one a harness reads as tool-unavailable-proceed). The
+    // gate lives INSIDE the emitter so BOTH funnels — `check_agent_action_cached`
+    // and `gate_read` (search / get / list / recall once a read rule exists) —
+    // and any future caller are covered at the class. It cannot wedge resume:
+    // this is a governance helper, not the primitive; it is not on the B7
+    // allowlist, and resume appends through `append_attestation_sqlite` ->
+    // `append_signed_event`, never through here. Stated cost, intended: the
+    // judge-signed `GovernanceVerdict` (`maybe_emit_governance_verdict`, opt-in)
+    // is suppressed with the row — it is a record-plane artefact too. The
+    // forensic-file emit (`emit_forensic_decision`) is the CALLER's and stays
+    // LIVE, so an operator keeps visibility during the window. The gap is
+    // counted + WARNed so it is visible, never silent. An INDETERMINATE gate
+    // (#3877: chain unreadable) fails CLOSED on the write the same way.
+    match crate::storage::record_stop::gate_storage_conn(conn) {
+        Ok(()) => {}
+        Err(crate::storage::StorageError::RecordStopped { issued_by, scope }) => {
+            crate::metrics::inc_governance_check_audit_suppressed();
+            tracing::warn!(
+                target: crate::governance::GOVERNANCE_RULES_TRACE_TARGET,
+                agent_id,
+                kind = action.kind(),
+                issued_by = %issued_by,
+                scope = %scope,
+                "#3818: governance.check audit row SUPPRESSED under record-stop \
+                 (verdict returned; forensic emit live; resume clears)"
+            );
+            return Ok(());
+        }
+        Err(crate::storage::StorageError::AuditTrailUnavailable { .. }) => {
+            // #4465 — the flat audit trail failed under
+            // AI_MEMORY_REQUIRE_AUDIT_TRAIL (#4400): the gate refuses every
+            // record-plane write in this process, this signed row included.
+            crate::metrics::inc_governance_check_audit_suppressed();
+            tracing::warn!(
+                target: crate::governance::GOVERNANCE_RULES_TRACE_TARGET,
+                agent_id,
+                kind = action.kind(),
+                "#4465: governance.check audit row SUPPRESSED — the flat audit trail \
+                 is not recording and {} is set (verdict returned; forensic emit \
+                 live; clears when the trail records again)",
+                crate::audit::REQUIRE_AUDIT_TRAIL_ENV
+            );
+            return Ok(());
+        }
+        Err(e) => {
+            crate::metrics::inc_governance_check_audit_suppressed();
+            tracing::warn!(
+                target: crate::governance::GOVERNANCE_RULES_TRACE_TARGET,
+                agent_id,
+                kind = action.kind(),
+                error = %e,
+                "#3818: governance.check audit row SUPPRESSED — record-stop state \
+                 indeterminate, failing closed on the write (verdict returned)"
+            );
+            return Ok(());
+        }
+    }
     // Canonical representation: serialize {action, decision} as a
     // stable JSON object and hash it. A future format-agility
     // change recomputes the hash over a different canonical
@@ -969,7 +1564,10 @@ fn emit_check_event(
     let (signature, attest_level) =
         match crate::governance::audit::try_sign_recorder_payload(&hash, None) {
             Some((sig, level)) => (Some(sig), level.to_string()),
-            None => match crate::governance::audit::try_sign_audit_payload(&hash) {
+            None => match crate::governance::daemon_signer::sign(
+                crate::governance::daemon_signer::DaemonDomain::Governance,
+                &hash,
+            ) {
                 Some((sig, level)) => (Some(sig), level.to_string()),
                 None => (
                     None,
@@ -992,7 +1590,7 @@ fn emit_check_event(
     // verdict (allow AND block) when a judge key is enrolled. Fire-and-forget:
     // a failure NEVER fails the audit append. Opt-in: no judge key → no-op
     // (byte-identical legacy).
-    maybe_emit_governance_verdict(conn, agent_id, action, decision);
+    maybe_emit_governance_verdict(conn, agent_id, action, decision, policy);
     Ok(())
 }
 
@@ -1003,8 +1601,9 @@ fn maybe_emit_governance_verdict(
     agent_id: &str,
     action: &AgentAction,
     decision: &Decision,
+    policy: &crate::governance::policy_version::PolicyVersion,
 ) {
-    if let Err(e) = try_emit_governance_verdict(conn, agent_id, action, decision) {
+    if let Err(e) = try_emit_governance_verdict(conn, agent_id, action, decision, policy) {
         tracing::warn!("governance verdict checkpoint emission failed (swallowed): {e:#}");
     }
 }
@@ -1016,6 +1615,7 @@ fn try_emit_governance_verdict(
     agent_id: &str,
     action: &AgentAction,
     decision: &Decision,
+    pv: &crate::governance::policy_version::PolicyVersion,
 ) -> Result<()> {
     let Some(keypair) = crate::governance::audit::load_judge_signing_key()? else {
         return Ok(()); // opt-in: no judge key enrolled → no-op.
@@ -1024,11 +1624,13 @@ fn try_emit_governance_verdict(
     let action_bytes = action.canonical_bytes()?;
     let action_hash = crate::governance::audit::action_hash_hex(&action_bytes);
     let now = chrono::Utc::now().timestamp();
-    // v0.9.0 §25.3 S4 (F-41) — bind the live governance policy version
-    // that evaluated this verdict. The governance rules DB is always the
-    // sqlite `conn` here (Postgres ships no governance_rules table), so
-    // this reads the single source of truth on all backends.
-    let pv = crate::governance::policy_version::current_policy_version(conn)?;
+    // v0.9.0 §25.3 S4 (F-41) — bind the governance policy version that
+    // evaluated this verdict. #4044: `pv` was read in the SAME snapshot as the
+    // evaluated rules (see `RuleEngine::load_for_action_attributed`); it is
+    // NOT re-read here, because a signed rule change committed between the
+    // evaluation and this point would otherwise be attributed a verdict it
+    // never produced. The governance rules DB is always the sqlite `conn`
+    // (Postgres ships no governance_rules table), on all backends.
     let cp = crate::governance::audit::build_signed_verdict_checkpoint(
         agent_id,
         action.kind(),
@@ -1070,8 +1672,11 @@ pub fn decision_wire_parts(decision: &Decision) -> (&'static str, &str, &str) {
 /// * **Best-effort audit (NON-FATAL).** When read rules exist, the
 ///   decision is appended to `signed_events`, but an append failure is
 ///   logged and the read PROCEEDS — read availability is never coupled to
-///   audit-sink liveness (the SPLIT fail-posture; the deferred-audit DLQ
-///   keeps the trail recoverable). This is why it does NOT reuse
+///   audit-sink liveness (the SPLIT fail-posture). The append is NOT
+///   admitted to the deferred-audit spool or any DLQ, so a failed append
+///   loses that decision from `signed_events`; only the best-effort
+///   forensic JSONL (when enabled) may still hold it (#3660). This is why
+///   it does NOT reuse
 ///   `check_agent_action`'s fatal `emit_check_event(...)?`.
 /// * **Fail-CLOSED on a blocking verdict** (`Refuse` / `Escalate`) and on a
 ///   rule-LOAD error — unless the operator opted into
@@ -1094,20 +1699,21 @@ pub fn gate_read(
     // Load the enabled `read_action` rules. A load error is a governance
     // outage: fail CLOSED unless the operator opted into the legacy
     // permissive posture (parity with the write pre-hook).
+    let load_failed = |e: anyhow::Error| {
+        if crate::daemon_runtime::governance_fail_open_on_error() {
+            tracing::warn!(
+                "read-gate: rule load failed, failing OPEN per \
+                 AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR: {e:#}"
+            );
+            return Ok(());
+        }
+        Err(crate::storage::GovernanceRefusal {
+            reason: "read governance unavailable (failing closed)".to_string(),
+        })
+    };
     let engine = match RuleEngine::load_for_action(conn, action) {
         Ok(e) => e,
-        Err(e) => {
-            if crate::daemon_runtime::governance_fail_open_on_error() {
-                tracing::warn!(
-                    "read-gate: rule load failed, failing OPEN per \
-                     AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR: {e:#}"
-                );
-                return Ok(());
-            }
-            return Err(crate::storage::GovernanceRefusal {
-                reason: "read governance unavailable (failing closed)".to_string(),
-            });
-        }
+        Err(e) => return load_failed(e),
     };
 
     // Zero-config fast-path: no read rules → allow, no eval, no audit.
@@ -1115,11 +1721,29 @@ pub fn gate_read(
         return Ok(());
     }
 
+    // #4044 — rules exist, so this verdict is audited and may be judge-signed
+    // with a policy version: re-load the rules TOGETHER with that version in
+    // one read snapshot and evaluate THOSE rules. (The zero-config probe above
+    // stays a single cheap read on the recall hot path.)
+    let engine = match RuleEngine::load_for_action_attributed(conn, None, action) {
+        Ok(e) => e,
+        Err(e) => return load_failed(e),
+    };
+    let Some(policy) = engine.policy_version() else {
+        return load_failed(anyhow::anyhow!(
+            "read-gate: attributed load carried no policy version"
+        ));
+    };
+    if engine.rules().is_empty() {
+        return Ok(());
+    }
+
     let decision = engine.evaluate(agent_id, action);
 
     // Best-effort audit — a read is NEVER blocked by an audit-append
-    // failure (SPLIT fail-posture; the DLQ keeps the trail recoverable).
-    if let Err(e) = emit_check_event(conn, agent_id, action, &decision) {
+    // failure (SPLIT fail-posture). No spool/DLQ backs this append: a
+    // failure loses the decision from `signed_events` (#3660).
+    if let Err(e) = emit_check_event(conn, agent_id, action, &decision, &policy) {
         tracing::warn!("read-gate: audit append failed (read proceeds; DLQ-backed): {e:#}");
     }
     emit_forensic_decision(agent_id, action, &decision);
@@ -1237,15 +1861,15 @@ pub fn check_agent_action_no_audit_cached(
 /// audit write to a background tokio task with its OWN
 /// `Connection` (SQLite WAL allows parallel writers).
 ///
-/// On Allow / Warn paths the queue is NOT touched — the
-/// load-bearing audit emit only happens on `Refuse`.
+/// On Allow / Warn paths the queue is NOT touched — the load-bearing audit
+/// emit happens only for blocking `Refuse` or `Escalate` verdicts.
 ///
 /// # Errors
 ///
-/// Returns an error if the rules-table SELECT fails. The deferred
-/// audit submit is fire-and-forget (it never errors out to the
-/// caller; a closed receiver bumps a metric counter and emits a
-/// tracing::warn).
+/// Returns an error if the rules-table SELECT fails or a blocking verdict
+/// cannot be durably admitted to the deferred audit path. Audit-admission
+/// errors are typed as [`AuditAdmissionError`] and must remain fail-closed;
+/// they are not eligible for consultation-error fail-open overrides.
 pub fn check_agent_action_deferred(
     conn: &Connection,
     agent_id: &str,
@@ -1267,7 +1891,9 @@ pub fn check_agent_action_deferred(
 ///
 /// # Errors
 ///
-/// Returns an error if the rules-table SELECT fails.
+/// Returns an error if the rules-table SELECT fails or a blocking verdict
+/// cannot be durably admitted to the deferred audit path. Audit-admission
+/// errors are typed as [`AuditAdmissionError`] and remain fail-closed.
 pub fn check_agent_action_deferred_cached(
     conn: &Connection,
     cache: Option<&RuleCache>,
@@ -1280,10 +1906,26 @@ pub fn check_agent_action_deferred_cached(
     // PE-5) to the deferred audit queue. `submit_refusal` enqueues
     // any blocking verdict; Allow / Warn are not chain-logged here.
     if decision.is_blocking() {
-        queue.submit_refusal(agent_id, action, &decision);
+        if !queue.submit_refusal(agent_id, action, &decision) {
+            return Err(AuditAdmissionError.into());
+        }
     }
     Ok(decision)
 }
+
+/// Typed marker ensuring an audit-path failure cannot be mistaken for a rule
+/// consultation error and passed through the operator's consultation-only
+/// fail-open escape hatch.
+#[derive(Debug)]
+pub struct AuditAdmissionError;
+
+impl std::fmt::Display for AuditAdmissionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(crate::governance::deferred_audit::AUDIT_ADMISSION_FAILED)
+    }
+}
+
+impl std::error::Error for AuditAdmissionError {}
 
 /// Convenience for tests + the future K10 wiring: count how many
 /// rules match the given action without running side effects.
@@ -1447,6 +2089,277 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue_3647_unserializable_action_never_falls_back_to_plaintext() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let _forensic = forensic_lock();
+        let _ = crate::identity::test_key_dir::install();
+        let tmp = tempfile::tempdir().expect("scratch forensic directory");
+        crate::governance::audit::init(tmp.path(), None).expect("init");
+        let action = AgentAction::Bash {
+            command: "ISSUE_3647_SERIALIZATION_SECRET".into(),
+            cwd: Some(std::ffi::OsString::from_vec(vec![0xff]).into()),
+        };
+        emit_forensic_decision("agent:3647", &action, &Decision::Allow);
+        crate::governance::audit::shutdown();
+        assert_eq!(std::fs::read_dir(tmp.path()).expect("directory").count(), 0);
+    }
+
+    #[test]
+    fn issue_3647_refused_command_is_redacted_through_public_checks() {
+        let _forensic = forensic_lock();
+        let _no_pubkey = no_operator_pubkey();
+        let _ = crate::identity::test_key_dir::install();
+        let tmp = tempfile::tempdir().expect("scratch forensic directory");
+        let conn = fresh_conn();
+        add_rule(
+            &conn,
+            "R3647",
+            action_kinds::BASH,
+            r#"{"command_substring":"ISSUE_3647"}"#,
+            "refuse",
+            true,
+        );
+        crate::governance::audit::init(tmp.path(), None).expect("init");
+        let action = AgentAction::Bash {
+            command: "ISSUE_3647_REFUSED_COMMAND_TOKEN".into(),
+            cwd: None,
+        };
+        assert!(
+            check_agent_action(&conn, "agent:3647", &action)
+                .expect("check")
+                .is_refusal()
+        );
+        assert!(
+            check_agent_action_no_audit(&conn, &action)
+                .expect("check")
+                .is_refusal()
+        );
+        crate::governance::audit::shutdown();
+        let mut count = 0;
+        for entry in std::fs::read_dir(tmp.path()).expect("directory") {
+            let body = std::fs::read_to_string(entry.expect("entry").path()).expect("JSONL");
+            assert!(!body.contains("ISSUE_3647_REFUSED_COMMAND_TOKEN"));
+            for line in body.lines() {
+                let row: crate::governance::audit::ForensicDecision =
+                    serde_json::from_str(line).expect("row");
+                assert_eq!(row.decision, "refuse");
+                assert_eq!(row.rule_id, "R3647");
+                assert_eq!(row.payload["sensitive_fields"], "hash_only");
+                count += 1;
+            }
+        }
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn issue_3647_forensic_actions_and_outcomes_never_persist_secrets() {
+        let _forensic = forensic_lock();
+        let _ = crate::identity::test_key_dir::install();
+        let tmp = tempfile::tempdir().expect("scratch forensic directory");
+        let key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+        let public_key = key.verifying_key();
+        crate::governance::audit::init(tmp.path(), Some(key)).expect("init");
+        let secret = ISSUE_3647_SENTINEL;
+        let actions = every_agent_action_with(secret);
+        let decisions = [
+            Decision::Allow,
+            Decision::Refuse {
+                rule_id: "R3647".into(),
+                reason: secret.into(),
+            },
+            Decision::Warn {
+                rule_id: "R3647".into(),
+                reason: secret.into(),
+            },
+            Decision::Escalate {
+                rule_id: "R3647".into(),
+                reason: secret.into(),
+            },
+        ];
+        for action in &actions {
+            for decision in &decisions {
+                emit_forensic_decision("agent:3647", action, decision);
+            }
+        }
+        crate::governance::audit::shutdown();
+        let mut files: Vec<_> = std::fs::read_dir(tmp.path())
+            .expect("read directory")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        files.sort();
+        let mut rows = Vec::new();
+        for file in files {
+            let body = std::fs::read_to_string(file).expect("JSONL");
+            assert!(
+                !body.contains(secret),
+                "sensitive action or reason persisted"
+            );
+            for line in body.lines() {
+                // A closed envelope: any extra top-level key fails the parse.
+                rows.push(serde_json::from_str::<ClosedForensicRow>(line).expect("row"));
+            }
+        }
+        assert_eq!(rows.len(), actions.len() * decisions.len());
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+        for ((action, decision), row) in actions
+            .iter()
+            .flat_map(|a| decisions.iter().map(move |d| (a, d)))
+            .zip(&rows)
+        {
+            assert_eq!(row.actor, "agent:3647");
+            assert_eq!(row.kind, action.kind());
+            assert_eq!(
+                row.decision,
+                serde_json::to_value(decision).expect("decision")["decision"]
+            );
+            // The commitment's preimage is exactly the governance.check
+            // canonical payload, keyed by the sink's signing key.
+            let preimage =
+                serde_json::to_vec(&serde_json::json!({"action": action, "decision": decision}))
+                    .expect("preimage");
+            assert_eq!(
+                row.payload,
+                serde_json::json!({
+                    "content_mac": crate::governance::audit::forensic_commitment(
+                        &signing_key,
+                        &preimage,
+                    ),
+                    "sensitive_fields": "hash_only",
+                })
+            );
+        }
+        let report =
+            crate::governance::audit::verify_since(tmp.path(), "2000-01-01", Some(&public_key))
+                .expect("verify");
+        assert_eq!(
+            report.total_lines,
+            u64::try_from(rows.len()).expect("row count")
+        );
+        assert!(report.first_failure.is_none(), "redacted chain must verify");
+    }
+
+    const ISSUE_3647_SENTINEL: &str = "ISSUE_3647_SENTINEL_TOKEN";
+
+    /// Mirror of `ForensicDecision` that refuses unknown keys, so a row that
+    /// grew a field (a place content could hide) fails to parse.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)] // fields are read through Debug + assertions
+    struct ClosedForensicRow {
+        ts: String,
+        actor: String,
+        decision: String,
+        kind: String,
+        rule_id: String,
+        payload: serde_json::Value,
+        prev_hash: String,
+        sig: String,
+    }
+
+    /// Every [`AgentAction`] variant with every field populated from
+    /// `secret`. [`agent_action_variant_index`] has no wildcard arm and names
+    /// every field without `..`, so a new variant or field does not compile
+    /// until it is handled there; the coverage assertion in
+    /// `issue_3647_sentinel_builder_covers_every_variant_and_field` then fails
+    /// until the new shape is also built here.
+    fn every_agent_action_with(secret: &str) -> Vec<AgentAction> {
+        vec![
+            AgentAction::Bash {
+                command: secret.into(),
+                cwd: Some(secret.into()),
+            },
+            AgentAction::FilesystemWrite {
+                path: secret.into(),
+                byte_estimate: Some(3647),
+            },
+            AgentAction::NetworkRequest {
+                host: secret.into(),
+                scheme: secret.into(),
+            },
+            AgentAction::ProcessSpawn {
+                binary: secret.into(),
+                args: vec![secret.into()],
+            },
+            AgentAction::Custom {
+                custom_kind: secret.into(),
+                payload: serde_json::json!({ secret: [secret] }),
+            },
+            AgentAction::Read {
+                surface: secret.into(),
+                namespace: Some(secret.into()),
+                query: Some(secret.into()),
+            },
+        ]
+    }
+
+    /// Number of [`AgentAction`] variants; bump it together with the arm
+    /// below when a variant is added.
+    const AGENT_ACTION_VARIANTS: usize = 6;
+
+    fn agent_action_variant_index(action: &AgentAction) -> usize {
+        match action {
+            AgentAction::Bash { command: _, cwd: _ } => 0,
+            AgentAction::FilesystemWrite {
+                path: _,
+                byte_estimate: _,
+            } => 1,
+            AgentAction::NetworkRequest { host: _, scheme: _ } => 2,
+            AgentAction::ProcessSpawn { binary: _, args: _ } => 3,
+            AgentAction::Custom {
+                custom_kind: _,
+                payload: _,
+            } => 4,
+            AgentAction::Read {
+                surface: _,
+                namespace: _,
+                query: _,
+            } => 5,
+        }
+    }
+
+    #[test]
+    fn issue_3647_sentinel_builder_covers_every_variant_and_field() {
+        let actions = every_agent_action_with(ISSUE_3647_SENTINEL);
+        let mut seen = [false; AGENT_ACTION_VARIANTS];
+        for action in &actions {
+            seen[agent_action_variant_index(action)] = true;
+            // Every string leaf other than the serde tag carries the sentinel,
+            // so no field is left empty and silently untested.
+            let value = serde_json::to_value(action).expect("serialise");
+            let object = value.as_object().expect("tagged object");
+            for (key, field) in object {
+                if key == "kind" {
+                    continue;
+                }
+                assert_string_leaves_are_sentinel(field);
+            }
+        }
+        assert!(
+            seen.iter().all(|s| *s),
+            "every AgentAction variant must be built: {seen:?}"
+        );
+    }
+
+    fn assert_string_leaves_are_sentinel(value: &serde_json::Value) {
+        match value {
+            serde_json::Value::String(s) => assert_eq!(s, ISSUE_3647_SENTINEL),
+            serde_json::Value::Array(items) => {
+                items.iter().for_each(assert_string_leaves_are_sentinel);
+            }
+            serde_json::Value::Object(map) => {
+                for (key, field) in map {
+                    assert_eq!(key, ISSUE_3647_SENTINEL);
+                    assert_string_leaves_are_sentinel(field);
+                }
+            }
+            serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
+            }
+        }
     }
 
     #[test]
@@ -2158,6 +3071,62 @@ mod tests {
     }
 
     #[test]
+    fn deferred_blocking_verdict_preserves_typed_audit_admission_failure() {
+        let _forensic = forensic_lock();
+        let _no_pubkey = no_operator_pubkey();
+        let conn = fresh_conn();
+        add_rule(
+            &conn,
+            "R-audit",
+            "bash",
+            r#"{"command_substring":"blocked"}"#,
+            "refuse",
+            true,
+        );
+        let (queue, receiver) = crate::governance::deferred_audit::DeferredAuditQueue::new();
+        drop(receiver);
+        let action = AgentAction::Bash {
+            command: "blocked".into(),
+            cwd: None,
+        };
+        let error = check_agent_action_deferred_cached(&conn, None, "agent:typed", &action, &queue)
+            .unwrap_err();
+        assert!(error.downcast_ref::<AuditAdmissionError>().is_some());
+    }
+
+    #[test]
+    fn deferred_escalation_is_admitted_to_audit_queue() {
+        let _forensic = forensic_lock();
+        let _no_pubkey = no_operator_pubkey();
+        let conn = fresh_conn();
+        add_rule(
+            &conn,
+            "E-audit",
+            "bash",
+            r#"{"command_substring":"review"}"#,
+            "escalate",
+            true,
+        );
+        let (queue, mut receiver) = crate::governance::deferred_audit::DeferredAuditQueue::new();
+        let action = AgentAction::Bash {
+            command: "review this".into(),
+            cwd: None,
+        };
+
+        let decision =
+            check_agent_action_deferred(&conn, "agent:escalated", &action, &queue).unwrap();
+        assert!(matches!(
+            decision,
+            Decision::Escalate { ref rule_id, .. } if rule_id == "E-audit"
+        ));
+        let event = receiver
+            .try_recv()
+            .expect("blocking escalation must enter the deferred audit queue");
+        assert_eq!(event.agent_id, "agent:escalated");
+        assert_eq!(event.rule_id(), Some("E-audit"));
+    }
+
+    #[test]
     fn refuse_short_circuit_still_emits_event() {
         let _forensic = forensic_lock();
         let conn = fresh_conn();
@@ -2217,8 +3186,19 @@ mod tests {
             command: "anything".into(),
             cwd: None,
         };
+        // Must not panic. #3031 inverted the pre-fix Allow: an ENABLED
+        // refuse rule whose matcher cannot be evaluated fail-closes.
         let decision = check_agent_action(&conn, "agent:t", &action).unwrap();
-        assert_eq!(decision, Decision::Allow);
+        match decision {
+            Decision::Refuse { rule_id, reason } => {
+                assert_eq!(rule_id, "R-bad");
+                assert!(
+                    reason.contains("#3031"),
+                    "malformed matcher must cite #3031 fail-closed, got: {reason}"
+                );
+            }
+            other => panic!("expected Refuse, got {other:?}"),
+        }
     }
 
     #[test]
@@ -2959,9 +3939,10 @@ mod tests {
 
     #[test]
     fn gate_read_empty_matcher_does_not_blanket_deny_1730() {
-        // Safety: an empty `{}` matcher must NOT lock out every read — only
-        // an explicit {"all":true} is a blanket. Guards against an operator
-        // typo denying all reads.
+        // #1730: empty `{}` must not be a silent blanket. #3031 keeps that
+        // for NON-blocking severities and INVERTS it for blocking ones: an
+        // enabled refuse rule that cannot be evaluated REFUSES rather than
+        // silently allowing (North Star: degrade-loudly).
         let _g = forensic_lock();
         let _np = no_operator_pubkey();
         let conn = full_conn();
@@ -2973,8 +3954,9 @@ mod tests {
             "refuse",
             true,
         );
-        gate_read(&conn, "ai:t", &read_act("recall", Some("ns"), None))
-            .expect("an empty matcher must not blanket-deny reads");
+        let err = gate_read(&conn, "ai:t", &read_act("recall", Some("ns"), None))
+            .expect_err("enabled refuse + unevaluable `{}` matcher fail-closes (#3031)");
+        assert!(err.reason.contains("#3031"), "got: {err:?}");
     }
 
     #[test]

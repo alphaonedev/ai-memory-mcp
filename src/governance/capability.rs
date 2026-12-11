@@ -87,11 +87,13 @@ pub const ENV_CAPABILITIES: &str = "AI_MEMORY_CAPABILITIES";
 ///   **before** it ever consults `enabled`, so a caller that presents NO
 ///   capability token is byte-identical whether the layer is on or off.
 /// - [`parse_presented_token`] only does extra work for a caller that
-///   *actively presents* a token (an opt-in act); an invalid token still
-///   yields `None` and the request proceeds on the bare ACL.
-/// - The grant path ([`apply_capability_grant`]) only ever flips a
-///   `Deny`/`Ask` base to `Allow` (attenuation-only widening); it can
-///   never turn an `Allow` into a denial.
+///   *actively presents* a token (an opt-in act); an invalid token is a
+///   typed `Err(CapReject)` that REFUSES the request (fail-closed), while
+///   an ABSENT token still yields `Ok(None)` and the bare ACL decides.
+/// - The grant path ([`apply_capability_grant`]) only ever flips an `Ask`
+///   (pending human-court) base to `Allow` (attenuation-only widening); it
+///   never overrides an operator/rule-derived `Deny` (terminal, #3111) and
+///   never turns an `Allow` into a denial.
 ///
 /// So default-on WIDENS what a capability-bearing owner can delegate (via
 /// attenuated tokens) and adds no new denial to any pre-capability flow.
@@ -474,7 +476,13 @@ impl std::fmt::Debug for IssuerConfig {
 /// from the broad agent registry.
 #[derive(Clone, Default)]
 pub struct CapabilityConfig {
-    /// Master enable (default false — the GA posture is inert).
+    /// Master enable. The compiled default is
+    /// [`DEFAULT_CAPABILITIES_ENABLED`], which is **`true`** since R9
+    /// #1960 (this line said "default false — the GA posture is inert"
+    /// through v1.0.0). Default-on is ADDITIVE-ONLY: the gate hook
+    /// short-circuits on `token.is_none() || base == Allow` BEFORE it
+    /// consults this field, so a capability-LESS caller is byte-identical
+    /// to the legacy inert posture and gains zero new denials.
     pub enabled: bool,
     /// The closed allowlist keyed by issuer id.
     pub issuers: BTreeMap<String, IssuerConfig>,
@@ -786,7 +794,7 @@ fn namespace_under(namespace: &str, prefix: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// apply_capability_grant — the Deny/Pending→Allow joiner (T4)
+// apply_capability_grant — the Ask/Pending→Allow joiner (T4)
 // ---------------------------------------------------------------------------
 
 /// The audit-relevant outcome of [`apply_capability_grant`]. The joiner is
@@ -795,11 +803,12 @@ fn namespace_under(namespace: &str, prefix: &str) -> bool {
 /// to emit via the existing `append_signed_event`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantOutcome {
-    /// No capability logic ran (base was Allow, feature off/not-enforce, or no
-    /// token / non-flippable base). Emit ZERO new audit bytes.
+    /// No capability logic ran (base was Allow, feature off/not-enforce, no
+    /// token, or a non-flippable base — a terminal `Deny` (#3111) or a
+    /// `Modify`). Emit ZERO new audit bytes.
     NoOp,
-    /// A verified grant flipped a `Deny`/`Ask` base to `Allow`. Audit a
-    /// capability-grant event naming the token.
+    /// A verified grant flipped an `Ask` (pending human-court) base to
+    /// `Allow`. Audit a capability-grant event naming the token.
     Granted {
         /// The authorising root id.
         root_id: String,
@@ -817,9 +826,17 @@ pub enum GrantOutcome {
 ///
 /// Pure identity when: `base == Allow`, capabilities disabled, `mode` is not
 /// Enforce, or no token is presented. Otherwise a token that [`verify`]s and
-/// covers the request flips a `Deny`/`Ask` (pending/approve) base to `Allow`
-/// (audited grant); a token that fails to verify leaves the base UNCHANGED
-/// (audited reject). `Modify`/`Allow` bases are never touched.
+/// covers the request flips ONLY an `Ask` (pending/approve human-court) base
+/// to `Allow` (audited grant); a token that fails to verify leaves the base
+/// UNCHANGED (audited reject).
+///
+/// A `Deny` is TERMINAL and is never token-flippable (#3111): it is an
+/// explicit operator/rule-derived refusal (a `[permissions]` rule, a
+/// `HookDecision::Deny`, an Enforce-mode `Ask` promotion, or a substrate
+/// `GovernanceRefusal`), and [`verify`] does not consult those permission
+/// rules — so a covering delegated token must not override it. A `Deny` (like
+/// `Modify`/`Allow`) is returned untouched as [`GrantOutcome::NoOp`] BEFORE
+/// [`verify`] runs, so no path from a `Deny` base can reach `Allow`.
 ///
 /// The `Ask`→`Allow` flip is only reachable when [`verify`] succeeds, which
 /// already requires the request op to fit under the issuer ceiling — so a
@@ -840,8 +857,22 @@ pub fn apply_capability_grant(
     let Some(tok) = token else {
         return (base, GrantOutcome::NoOp);
     };
-    // Only Deny / Ask(pending) are flippable.
-    if !matches!(base, Decision::Deny(_) | Decision::Ask(_)) {
+    // #3111 — an operator/rule-derived Deny is TERMINAL; only an `Ask`
+    // (a pending human court) base is flippable. Every `Deny` that reaches
+    // this joiner is an explicit refusal authored by the operator's
+    // permission surface — a `[permissions]` rule, a `HookDecision::Deny`,
+    // an Enforce-mode promotion of an unwired `Ask`, or a substrate
+    // `GovernanceRefusal` shadowed in via `apply_capability_grant_gov`.
+    // `verify` checks only the token's version / issuer / HMAC chain /
+    // caveats / issuer ceiling — it NEVER consults the permission rules that
+    // produced the Deny — so letting a covering token flip a Deny would let a
+    // delegated (possibly attenuated, AI-held) token silently bypass a
+    // standing operator refusal. Delegation-over-deny is not the trust model
+    // on the certified path: a token may satisfy a pending court, never
+    // override a Deny. Returning here BEFORE `verify` makes the property
+    // STRUCTURAL — no code path from a `Deny` (or `Modify`) base can reach
+    // `Decision::Allow`.
+    if !matches!(base, Decision::Ask(_)) {
         return (base, GrantOutcome::NoOp);
     }
     match verify(tok, cfg, req) {
@@ -966,8 +997,9 @@ pub fn governed_action_name(action: crate::models::GovernedAction) -> &'static s
 
 /// Join a capability grant onto the gate-level
 /// [`crate::models::GovernanceDecision`]. Delegates the decision algebra to
-/// the pure [`apply_capability_grant`] (mapping `Deny(refusal)`→`Deny` and
-/// `Pending(id)`→`Ask` for the flippability check) and — critically —
+/// the pure [`apply_capability_grant`] (mapping `Deny(refusal)`→`Deny`
+/// (terminal, #3111) and `Pending(id)`→`Ask` (the only flippable base) for
+/// the flippability check) and — critically —
 /// returns the ORIGINAL `base` value untouched on every non-granted
 /// outcome, so a reject is byte-identical to the legacy decision including
 /// the typed refusal envelope.
@@ -1015,13 +1047,12 @@ pub fn audit_grant_outcome(req: &CapRequest, base_kind: &'static str, outcome: &
                 "allow",
                 AUDIT_KIND_GRANT,
                 root_id,
-                serde_json::json!({
-                    "issuer": issuer,
-                    "op_level": op_level.as_str(),
-                    "namespace": req.namespace,
-                    "action": req.action,
-                    "flipped_from": base_kind,
-                }),
+                crate::governance::audit::ForensicPayload::new()
+                    .ident("issuer", issuer)
+                    .label("op_level", op_level.as_str())
+                    .ident_or_commit("namespace", &req.namespace)
+                    .ident("action", &req.action)
+                    .label("flipped_from", base_kind),
             );
         }
         GrantOutcome::Rejected(rej) => {
@@ -1030,11 +1061,10 @@ pub fn audit_grant_outcome(req: &CapRequest, base_kind: &'static str, outcome: &
                 base_kind,
                 AUDIT_KIND_REJECT,
                 rej.code(),
-                serde_json::json!({
-                    "namespace": req.namespace,
-                    "action": req.action,
-                    "reason": rej.to_string(),
-                }),
+                crate::governance::audit::ForensicPayload::new()
+                    .ident_or_commit("namespace", &req.namespace)
+                    .ident("action", &req.action)
+                    .commit("reason", &rej.to_string()),
             );
         }
     }
@@ -1096,43 +1126,236 @@ pub fn apply_at_gate(
     decision
 }
 
+/// Actionable operator guidance appended to every edge-parse refusal, so a
+/// 403 names the two remedies rather than only the failure code. One const
+/// (pm-v3.1 no-scattered-literals discipline) — the message is rendered at
+/// every surface (HTTP / MCP / CLI) through [`edge_reject_message`].
+pub const EDGE_REJECT_REMEDY: &str = "present a valid, unexpired capability token minted by an \
+     allowlisted issuer, or omit the credential entirely to be evaluated on the bare ACL";
+
+/// Render the operator-facing refusal text for a capability credential that
+/// was PRESENTED at a transport edge but could not be parsed/decoded.
+///
+/// Used by every edge call site of [`parse_presented_token`] so the wire
+/// message is byte-identical across HTTP, MCP and CLI.
+#[must_use]
+pub fn edge_reject_message(rej: &CapReject) -> String {
+    format!("capability rejected at the edge ({rej}); {EDGE_REJECT_REMEDY}")
+}
+
 /// Parse an optionally presented wire token at a transport edge (MCP
 /// `capability` param / HTTP `X-AI-Memory-Capability` header / CLI
 /// `--capability`). Additive posture (T8):
 ///
-/// - absent/blank ⇒ `None` (zero work);
-/// - `[capabilities].enabled = false` ⇒ `None` WITHOUT parsing — a
+/// - absent/blank ⇒ `Ok(None)` (zero work);
+/// - `[capabilities].enabled = false` ⇒ `Ok(None)` WITHOUT parsing — a
 ///   presented-but-malformed token emits ZERO new audit bytes while the
 ///   feature is off;
-/// - parse failure ⇒ `None` + a WARN trace + a `capability-reject`
-///   forensic row (never a hard error — the request proceeds on the bare
-///   ACL).
-#[must_use]
-pub fn parse_presented_token(raw: Option<&str>, actor: &str) -> Option<CapabilityToken> {
-    let raw = raw.map(str::trim).filter(|s| !s.is_empty())?;
+/// - parse failure ⇒ `Err(CapReject)` + a WARN trace + a `capability-reject`
+///   forensic row.
+///
+/// # FAIL-CLOSED (behaviour change, security fix)
+///
+/// Pre-fix this returned `Option` and collapsed a parse failure into `None`
+/// — a request that PRESENTED an unusable bearer credential proceeded
+/// anonymously on the bare ACL, byte-indistinguishable from a request that
+/// presented nothing. That erased the illegal state "credential presented
+/// but unverifiable" instead of representing it (ERRORS-09) and made a
+/// security gate recoverable-failure-into-success (ERRORS-01/ERRORS-06).
+/// A presented-but-unusable credential is now a typed rejection every
+/// caller must handle (`#[must_use]` on `Result`), surfaced as
+/// `403 GOVERNANCE_REFUSED`.
+///
+/// The absent-credential path is UNCHANGED: omitting the header/param/flag
+/// still yields `Ok(None)` and the bare ACL decides. Only a caller that
+/// actively presents an unusable credential is refused.
+///
+/// # Errors
+///
+/// Returns the typed [`CapReject`] when a non-blank credential was
+/// presented while `[capabilities].enabled` and it failed
+/// [`CapabilityToken::from_wire`].
+pub fn parse_presented_token(
+    raw: Option<&str>,
+    actor: &str,
+) -> std::result::Result<Option<CapabilityToken>, CapReject> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
     if !crate::config::active_capability_config().enabled {
-        return None;
+        return Ok(None);
     }
     match CapabilityToken::from_wire(raw) {
-        Ok(tok) => Some(tok),
+        Ok(tok) => Ok(Some(tok)),
         Err(rej) => {
             tracing::warn!(
                 target: crate::governance::GOVERNANCE_TRACE_TARGET,
                 actor = %actor,
                 code = rej.code(),
                 "capability token failed to parse at the edge; \
-                 proceeding without a token (bare ACL decides)"
+                 REFUSING the request (fail-closed: a presented-but-unusable \
+                 credential is never downgraded to anonymous)"
             );
             crate::governance::audit::record_decision(
                 actor,
-                "warn",
+                "deny",
                 AUDIT_KIND_REJECT,
                 rej.code(),
-                serde_json::json!({ "stage": "edge-parse" }),
+                crate::governance::audit::ForensicPayload::new().label("stage", "edge-parse"),
             );
-            None
+            Err(rej)
         }
     }
+}
+
+/// #1927-class (CWE-214) — env var naming a `0600` file whose sole contents
+/// are the `cap1:` capability token. A macaroon presented on `--capability`
+/// lands in world-readable `/proc/<pid>/cmdline`, `ps auxww`, shell history
+/// and systemd unit files, readable by ANY co-tenant local UID — and the
+/// token can then be replayed within its caveats to flip a governance
+/// `Deny`/`Ask` to `Allow`. This is the same non-argv channel `store_url`
+/// already provides for the DB credential ([`crate::store_url::STORE_URL_FILE_ENV`]).
+pub const CAPABILITY_FILE_ENV: &str = "AI_MEMORY_CAPABILITY_FILE";
+
+/// Opt-out for the [`CAPABILITY_FILE_ENV`] owner-only permission gate, for
+/// orchestrators that already gate the secret upstream. Mirrors
+/// `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` (#1927).
+pub const CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV: &str = "AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS";
+
+/// Read a `cap1:` capability token from a `0600` file, enforcing owner-only
+/// permissions fail-closed.
+///
+/// Opens ONCE and `fstat`s that same handle (no TOCTOU re-open window —
+/// #1790 finding 2), exactly like [`read_root_secret`] above.
+///
+/// # Errors
+///
+/// - the file cannot be opened or read;
+/// - (unix) its mode grants group/world access and
+///   [`CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV`] is not set;
+/// - the file is empty after trimming.
+pub fn capability_from_file(path: &std::path::Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)
+        .with_context(|| format!("reading capability file {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = f.metadata().with_context(|| {
+            format!(
+                "stat capability file {} for permission check",
+                path.display()
+            )
+        })?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            let fail_open = std::env::var(CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV)
+                .map(|v| crate::security_profile::is_truthy(&v))
+                .unwrap_or(false);
+            if fail_open {
+                tracing::warn!(
+                    target: crate::governance::GOVERNANCE_TRACE_TARGET,
+                    path = %path.display(),
+                    mode = format!("{mode:o}"),
+                    "capability_from_file: file is group/world-readable; \
+                     {CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV}=1 — accepting (UNSAFE)."
+                );
+            } else {
+                anyhow::bail!(
+                    "capability file {} has lax permissions (mode {:o}, group/world bits set); \
+                     tighten with `chmod 0600 {}` OR set {}=1 to opt out",
+                    path.display(),
+                    mode,
+                    path.display(),
+                    CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV,
+                );
+            }
+        }
+    }
+    let mut raw = String::new();
+    {
+        use std::io::Read as _;
+        f.read_to_string(&mut raw)
+            .with_context(|| format!("reading capability file {}", path.display()))?;
+    }
+    let token = raw.trim().to_string();
+    if token.is_empty() {
+        anyhow::bail!("capability file {} is empty", path.display());
+    }
+    Ok(token)
+}
+
+/// Resolve the capability token a CLI verb should present, preferring the
+/// NON-argv channels so the macaroon need never appear on the command line.
+///
+/// Resolution order (first hit wins):
+///   1. `--capability-file <path>` — a `0600` file (clap already refuses it
+///      together with `--capability`);
+///   2. [`CAPABILITY_FILE_ENV`] — the same file channel via the owner-only
+///      environment block;
+///   3. `--capability <token>` — unchanged, plus a WARN naming the
+///      `/proc/<pid>/cmdline` exposure and the alternatives (#1927 grammar).
+///
+/// Returns `Ok(None)` when no channel supplies a token (the request then
+/// proceeds on the bare ACL, exactly as before).
+///
+/// # Errors
+///
+/// Propagates [`capability_from_file`]'s fail-closed permission/empty-file
+/// refusals; a caller that names a file channel (including a set-but-non-UTF-8
+/// [`CAPABILITY_FILE_ENV`]) is never silently downgraded to "no token".
+pub fn resolve_capability(
+    argv: Option<&str>,
+    file: Option<&std::path::Path>,
+) -> Result<Option<String>> {
+    // ERRORS-19: `env::var` returns `Err(NotUnicode)` for a set-but-non-UTF-8
+    // value; `.ok()` would treat that NAMED channel as unset and fall through
+    // to argv/anonymous. `var_os` + `PathBuf::from` needs no UTF-8.
+    let from_env = std::env::var_os(CAPABILITY_FILE_ENV).map(std::path::PathBuf::from);
+    resolve_capability_from(argv, file, from_env.as_deref())
+}
+
+/// [`resolve_capability`] with the [`CAPABILITY_FILE_ENV`] value supplied
+/// explicitly instead of read from the process environment.
+///
+/// This split exists so the resolution order can be unit-tested WITHOUT
+/// `set_var`: mutating the environment is process-global, and a sibling test
+/// that ran `cmd_delete` / `cmd_promote` / `store::run` concurrently would then
+/// pick up this test's capability file and change its governance outcome (the
+/// #2905 env-leak class; it would also add a ninth env mutex to the #3144
+/// pile). The end-to-end env wiring is covered instead by the single-test,
+/// own-process integration binary `tests/capability_file_channel_3206.rs`.
+///
+/// # Errors
+///
+/// Same as [`resolve_capability`].
+fn resolve_capability_from(
+    argv: Option<&str>,
+    file: Option<&std::path::Path>,
+    env_file: Option<&std::path::Path>,
+) -> Result<Option<String>> {
+    if let Some(p) = file {
+        return capability_from_file(p).map(Some);
+    }
+    if let Some(p) = env_file {
+        // UTF-8 empty/whitespace is "not named" (an exported-but-empty
+        // variable must not brick the verb). Non-UTF-8 cannot be
+        // empty-whitespace — it is a NAMED channel and must fail closed
+        // (ERRORS-19). `Path` needs no UTF-8.
+        let unnamed = p.to_str().is_some_and(|s| s.trim().is_empty());
+        if !unnamed {
+            return capability_from_file(p).map(Some);
+        }
+    }
+    let Some(token) = argv.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    tracing::warn!(
+        target: crate::governance::GOVERNANCE_TRACE_TARGET,
+        "--capability carries a macaroon token in argv, exposed via world-readable \
+         /proc/<pid>/cmdline and `ps auxww` to any local UID; prefer \
+         --capability-file / {CAPABILITY_FILE_ENV} (a 0600 file)"
+    );
+    Ok(Some(token.to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,6 +1373,73 @@ pub fn caproot_path(dir: &std::path::Path, issuer: &str) -> Result<std::path::Pa
     Ok(dir.join(format!("{issuer}{CAPROOT_SUFFIX}")))
 }
 
+/// Unix mode applied at `mkdir(2)` for a freshly-created caproot directory.
+#[cfg(unix)]
+const CAPROOT_DIR_MODE: u32 = 0o700;
+
+/// Group/other WRITE bits (#3214 / the #3198 class). Directory *read*
+/// does not enable a swap; write does. Refusing `0o077` would brick
+/// every default-`umask 022` (`0o755`) deployment — a silent tightening
+/// of a shipped default this fix must not do.
+#[cfg(unix)]
+const CAPROOT_DIR_FORBIDDEN_BITS: u32 = 0o022;
+
+/// `create_dir_all` that gives every directory it CREATES mode
+/// [`CAPROOT_DIR_MODE`]. `DirBuilder::mode` applies at `mkdir(2)` time,
+/// so the window in which a freshly-created directory is group-writable
+/// does not exist — unlike a `create_dir_all` followed by a `chmod`.
+/// Pre-existing directories are left exactly as they are (checked,
+/// never rewritten).
+fn create_caproot_dir_secure(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(CAPROOT_DIR_MODE);
+    }
+    builder.create(dir)
+}
+
+/// #3214 — refuse to read or write `.caproot` material under a directory
+/// another local UID can write to. A missing directory passes (there is
+/// nothing to attack yet, and [`write_root_secret`] creates it `0o700`).
+/// On non-Unix this is a no-op: there are no POSIX mode bits to enforce.
+///
+/// # Errors
+///
+/// The directory exists and is group- or world-WRITABLE, or it cannot be
+/// `stat`ed.
+fn enforce_caproot_dir_secure(dir: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !dir.exists() {
+            return Ok(());
+        }
+        let md = std::fs::metadata(dir)
+            .with_context(|| format!("stat caproot directory {}", dir.display()))?;
+        let mode = md.permissions().mode() & 0o7777;
+        if mode & CAPROOT_DIR_FORBIDDEN_BITS != 0 {
+            anyhow::bail!(
+                "caproot directory {} is group- or world-writable (mode {mode:o}); refusing to \
+                 use it. Another local user can replace {}/<issuer>.caproot with a secret they \
+                 control — the per-file 0600 check then PASSES on the planted file, so mint \
+                 produces tokens that verify under the attacker's HMAC. Restore with: chmod \
+                 0700 {} (#3214)",
+                dir.display(),
+                dir.display(),
+                dir.display(),
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
 /// Generate and persist a fresh 32-byte `root_secret` for `issuer` at
 /// `<dir>/<issuer>.caproot`, mode `0o600`. Refuses to overwrite an
 /// existing secret (rotation is an explicit delete-then-keygen so the
@@ -1157,11 +1447,15 @@ pub fn caproot_path(dir: &std::path::Path, issuer: &str) -> Result<std::path::Pa
 ///
 /// # Errors
 /// - the path already exists;
+/// - the caproot directory is group- or world-writable (#3214);
 /// - directory creation or the exclusive create/write fails.
 pub fn write_root_secret(dir: &std::path::Path, issuer: &str) -> Result<std::path::PathBuf> {
     use rand_core::RngCore;
     let path = caproot_path(dir, issuer)?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating key dir {}", dir.display()))?;
+    enforce_caproot_dir_secure(dir)?;
+    create_caproot_dir_secure(dir)
+        .with_context(|| format!("creating key dir {}", dir.display()))?;
+    enforce_caproot_dir_secure(dir)?;
     let mut secret = [0u8; ROOT_SECRET_LEN];
     rand_core::OsRng.fill_bytes(&mut secret);
     let mut opts = std::fs::OpenOptions::new();
@@ -1192,10 +1486,12 @@ pub fn write_root_secret(dir: &std::path::Path, issuer: &str) -> Result<std::pat
 ///
 /// # Errors
 /// - missing/unreadable file;
+/// - the caproot directory is group- or world-writable (#3214);
 /// - insecure mode bits;
 /// - wrong length (must be exactly [`ROOT_SECRET_LEN`] bytes).
 pub fn read_root_secret(dir: &std::path::Path, issuer: &str) -> Result<Vec<u8>> {
     let path = caproot_path(dir, issuer)?;
+    enforce_caproot_dir_secure(dir)?;
     let mut f = std::fs::File::open(&path)
         .with_context(|| format!("reading root secret {}", path.display()))?;
     #[cfg(unix)]
@@ -1530,18 +1826,26 @@ mod tests {
     }
 
     #[test]
-    fn apply_grant_flips_deny_and_ask_on_valid_token() {
+    fn apply_grant_deny_is_terminal_ask_flips_on_valid_token() {
+        // #3111 — a token that fully verifies AND covers the tuple must NOT
+        // flip an operator/rule-derived Deny; only an Ask (pending court) is
+        // liftable.
         let (tok, cfg, _, _) = mint_fixture(vec![
             Caveat::OpCeiling(OpLevel::Write),
             Caveat::ExpiresAt(9_999_999_999),
         ]);
         let r = req("Store", "n", "a", 1);
-        // Deny → Allow
+        // Deny is TERMINAL: base unchanged, and the token is never even
+        // consulted (NoOp, not Granted/Rejected).
         let (d, out) =
             apply_capability_grant(Decision::Deny("nope".into()), &cfg, true, Some(&tok), &r);
-        assert_eq!(d, Decision::Allow);
-        assert!(matches!(out, GrantOutcome::Granted { .. }));
-        // Ask(pending) → Allow
+        assert_eq!(d, Decision::Deny("nope".into()), "operator Deny must stand");
+        assert_eq!(
+            out,
+            GrantOutcome::NoOp,
+            "a covering token must not turn a Deny into a grant/reject"
+        );
+        // Ask(pending) → Allow (no regression: the legitimate court lift).
         let (d2, out2) =
             apply_capability_grant(Decision::Ask("court".into()), &cfg, true, Some(&tok), &r);
         assert_eq!(d2, Decision::Allow);
@@ -1577,10 +1881,19 @@ mod tests {
     fn apply_grant_reject_leaves_base_unchanged() {
         let (tok, cfg, _, _) = mint_fixture(vec![Caveat::ExpiresAt(100)]);
         let r = req("Store", "n", "a", 500); // expired
+        // An Ask base DOES reach `verify`; a failed verify leaves it unchanged
+        // and audits a reject.
         let (d, out) =
-            apply_capability_grant(Decision::Deny("orig".into()), &cfg, true, Some(&tok), &r);
-        assert_eq!(d, Decision::Deny("orig".into()));
+            apply_capability_grant(Decision::Ask("court".into()), &cfg, true, Some(&tok), &r);
+        assert_eq!(d, Decision::Ask("court".into()));
         assert_eq!(out, GrantOutcome::Rejected(CapReject::Expired));
+        // #3111 — a Deny base short-circuits to NoOp BEFORE `verify`, so an
+        // expired (or any) token never produces a Rejected outcome from a
+        // Deny: the terminal-Deny property holds structurally.
+        let (d2, out2) =
+            apply_capability_grant(Decision::Deny("orig".into()), &cfg, true, Some(&tok), &r);
+        assert_eq!(d2, Decision::Deny("orig".into()));
+        assert_eq!(out2, GrantOutcome::NoOp);
     }
 
     #[test]
@@ -1669,17 +1982,31 @@ mod tests {
     }
 
     #[test]
-    fn gov_joiner_flips_deny_and_pending_and_preserves_base_on_reject() {
+    fn gov_joiner_deny_terminal_pending_flips_preserves_base_on_reject() {
         use crate::models::GovernanceDecision;
         let (tok, cfg, _, _) = mint_fixture(vec![
             Caveat::OpCeiling(OpLevel::Write),
             Caveat::ExpiresAt(9_999_999_999),
         ]);
         let r = req("Store", "n", "a", 1);
-        // Deny → Allow on a valid token.
+        // #3111 — an operator/rule-derived Deny is TERMINAL: even a fully
+        // covering token must NOT flip it. The token is never consulted
+        // (NoOp, not Granted), and the ORIGINAL refusal envelope stands.
         let (d, out) = apply_capability_grant_gov(refusal("nope"), &cfg, true, Some(&tok), &r);
-        assert_eq!(d, GovernanceDecision::Allow);
-        assert!(matches!(out, GrantOutcome::Granted { .. }));
+        match d {
+            GovernanceDecision::Deny(refu) => {
+                assert_eq!(
+                    refu.reason, "nope",
+                    "the operator Deny must stand unchanged"
+                );
+            }
+            other => panic!("operator Deny must stay terminal, got {other:?}"),
+        }
+        assert_eq!(
+            out,
+            GrantOutcome::NoOp,
+            "a covering token must not turn a Deny into a grant/reject"
+        );
         // Pending → Allow on a valid token.
         let (d2, out2) = apply_capability_grant_gov(
             GovernanceDecision::Pending(String::new()),
@@ -1690,15 +2017,32 @@ mod tests {
         );
         assert_eq!(d2, GovernanceDecision::Allow);
         assert!(matches!(out2, GrantOutcome::Granted { .. }));
-        // Reject (expired) → the ORIGINAL refusal envelope is returned.
+        // Reject (expired) on the only base that reaches `verify` — a
+        // Pending court — returns the ORIGINAL base byte-identical with a
+        // Rejected outcome (reject preserves the base envelope).
         let expired = req("Store", "n", "a", 99_999_999_999);
-        let (d3, out3) =
-            apply_capability_grant_gov(refusal("original"), &cfg, true, Some(&tok), &expired);
+        let (d3, out3) = apply_capability_grant_gov(
+            GovernanceDecision::Pending("court-7".into()),
+            &cfg,
+            true,
+            Some(&tok),
+            &expired,
+        );
         match d3 {
-            GovernanceDecision::Deny(refu) => assert_eq!(refu.reason, "original"),
+            GovernanceDecision::Pending(id) => assert_eq!(id, "court-7"),
             other => panic!("base must be unchanged on reject, got {other:?}"),
         }
         assert_eq!(out3, GrantOutcome::Rejected(CapReject::Expired));
+        // #3111 — a Deny base short-circuits to NoOp BEFORE `verify`, so even
+        // an expired (would-reject) token never turns that Deny into a
+        // Rejected outcome: the terminal-Deny envelope is returned verbatim.
+        let (dd, outd) =
+            apply_capability_grant_gov(refusal("original"), &cfg, true, Some(&tok), &expired);
+        match dd {
+            GovernanceDecision::Deny(refu) => assert_eq!(refu.reason, "original"),
+            other => panic!("operator Deny must stay terminal, got {other:?}"),
+        }
+        assert_eq!(outd, GrantOutcome::NoOp);
         // Allow base → identity NoOp.
         let (d4, out4) =
             apply_capability_grant_gov(GovernanceDecision::Allow, &cfg, true, Some(&tok), &r);
@@ -1735,14 +2079,22 @@ mod tests {
     }
 
     #[test]
-    fn apply_at_gate_flips_when_enabled_and_verified() {
+    fn apply_at_gate_operator_deny_terminal_pending_flips() {
         use crate::models::{GovernanceDecision, GovernedAction};
+        // #6119: the pending-lift below emits a `capability-grant` row via
+        // `audit_grant_outcome`; hold the forensic sink lock (taken before the
+        // capability-config lock; no test takes them in the reverse order).
+        let _sink = crate::governance::audit::forensic_sink_test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _cap = crate::config::lock_capability_config_for_test();
         let (tok, cfg, _, _) = mint_fixture(vec![
             Caveat::OpCeiling(OpLevel::Write),
             Caveat::ExpiresAt(9_999_999_999),
         ]);
         crate::config::set_active_capability_config(cfg);
+        // #3111 — an operator Deny is TERMINAL at the gate: a fully covering
+        // token confers nothing, the refusal envelope is returned verbatim.
         let d = apply_at_gate(
             refusal("deny"),
             GovernedAction::Store,
@@ -1750,7 +2102,27 @@ mod tests {
             "ai:x",
             Some(&tok),
         );
-        assert_eq!(d, GovernanceDecision::Allow);
+        match d {
+            GovernanceDecision::Deny(r) => {
+                assert_eq!(r.reason, "deny", "operator Deny is terminal at the gate");
+            }
+            other => panic!("operator Deny must stand at the gate, got {other:?}"),
+        }
+        // Positive path still works: a legitimate pending court IS liftable at
+        // the gate by the same covering token (the gate is not a blanket
+        // no-op — only Deny is terminal).
+        let dp = apply_at_gate(
+            GovernanceDecision::Pending(String::new()),
+            GovernedAction::Store,
+            "ns",
+            "ai:x",
+            Some(&tok),
+        );
+        assert_eq!(
+            dp,
+            GovernanceDecision::Allow,
+            "a pending court must lift on a covering token"
+        );
         // An expired presentation leaves the base unchanged.
         let (past, cfg2, _, _) = mint_fixture(vec![Caveat::ExpiresAt(1)]);
         crate::config::set_active_capability_config(cfg2);
@@ -1769,22 +2141,55 @@ mod tests {
     }
 
     #[test]
-    fn parse_presented_token_is_feature_gated_and_lenient() {
+    fn parse_presented_token_is_feature_gated_and_fail_closed() {
         let _cap = crate::config::lock_capability_config_for_test();
         crate::config::clear_capability_config_for_test();
-        // Absent/blank ⇒ None regardless of the flag.
-        assert!(parse_presented_token(None, "a").is_none());
-        assert!(parse_presented_token(Some("   "), "a").is_none());
-        // Disabled ⇒ None WITHOUT parsing, even for garbage AND even for
-        // a well-formed token (zero behavioural delta while off).
+        // Absent/blank ⇒ Ok(None) regardless of the flag — the bare-ACL
+        // path for a caller that presents NO credential is unchanged.
+        assert_eq!(parse_presented_token(None, "a"), Ok(None));
+        assert_eq!(parse_presented_token(Some("   "), "a"), Ok(None));
+        // Disabled ⇒ Ok(None) WITHOUT parsing, even for garbage AND even
+        // for a well-formed token (zero behavioural delta while off).
         let (tok, cfg, _, _) = mint_fixture(vec![Caveat::ExpiresAt(9_999_999_999)]);
         let wire = tok.to_wire().unwrap();
-        assert!(parse_presented_token(Some("cap1:!!!garbage"), "a").is_none());
-        assert!(parse_presented_token(Some(&wire), "a").is_none());
-        // Enabled ⇒ a valid token parses; garbage degrades to None.
+        assert_eq!(
+            parse_presented_token(Some("cap1:!!!garbage"), "a"),
+            Ok(None)
+        );
+        assert_eq!(parse_presented_token(Some(&wire), "a"), Ok(None));
+        // Enabled ⇒ a valid token parses.
         crate::config::set_active_capability_config(cfg);
-        assert_eq!(parse_presented_token(Some(&wire), "a"), Some(tok));
-        assert!(parse_presented_token(Some("cap1:!!!garbage"), "a").is_none());
+        assert_eq!(parse_presented_token(Some(&wire), "a"), Ok(Some(tok)));
+        crate::config::clear_capability_config_for_test();
+    }
+
+    /// REGRESSION (fail-open fix): a PRESENTED-but-unparseable credential
+    /// must be a typed refusal, never silently downgraded to "anonymous,
+    /// bare ACL decides". Pre-fix this returned `None` — byte-identical to
+    /// presenting nothing at all.
+    #[test]
+    fn presented_but_unparseable_token_is_refused_not_downgraded() {
+        // #6119: this test appends to the process-global forensic sink; hold the
+        // sink lock FIRST, then the capability-config lock (order: forensic -> cap).
+        let _sink = crate::governance::audit::forensic_sink_test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _cap = crate::config::lock_capability_config_for_test();
+        crate::config::clear_capability_config_for_test();
+        let (_tok, cfg, _, _) = mint_fixture(vec![Caveat::ExpiresAt(9_999_999_999)]);
+        crate::config::set_active_capability_config(cfg);
+        let err = parse_presented_token(Some("cap1:!!!garbage"), "a")
+            .expect_err("a presented-but-unparseable credential must FAIL CLOSED");
+        // The rejection is typed and carries a stable audit code.
+        assert!(!err.code().is_empty());
+        // The operator-facing message names the remedy.
+        let msg = edge_reject_message(&err);
+        assert!(
+            msg.contains(EDGE_REJECT_REMEDY),
+            "message must be actionable: {msg}"
+        );
+        // A DIFFERENT well-formed-but-wrong-version envelope also refuses.
+        assert!(parse_presented_token(Some("cap9:aGk="), "a").is_err());
         crate::config::clear_capability_config_for_test();
     }
 
@@ -1821,28 +2226,57 @@ mod tests {
             let err = read_root_secret(dir, "ai:iss").unwrap_err();
             assert!(err.to_string().contains("insecure mode"), "{err:#}");
         }
+        // #3214 — a group/world-WRITABLE caproot directory is refused
+        // (the #3198 class). A merely group-readable `0o755` directory
+        // (default `umask 022`) still works — directory read does not
+        // enable the swap.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let writable = dir.join("writable");
+            std::fs::create_dir(&writable).unwrap();
+            std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o775)).unwrap();
+            let err = write_root_secret(&writable, "ai:iss2").unwrap_err();
+            assert!(
+                err.to_string().contains("group- or world-writable"),
+                "{err:#}"
+            );
+            let readable = dir.join("readable");
+            std::fs::create_dir(&readable).unwrap();
+            std::fs::set_permissions(&readable, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(write_root_secret(&readable, "ai:iss3").is_ok());
+            assert!(read_root_secret(&readable, "ai:iss3").is_ok());
+        }
     }
 
     #[test]
     fn token_debug_redacts_bearer_bytes() {
         let (tok, _, _, _) = mint_fixture(vec![Caveat::ExpiresAt(9_999_999_999)]);
         let rendered = format!("{tok:?}");
-        assert!(rendered.contains("<redacted>"), "got: {rendered}");
+        // #6588 — the rendering is the thing under test: a failing check
+        // must not echo it, because a regression puts bearer bytes in it.
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug must carry the <redacted> marker"
+        );
         assert!(
             !rendered.contains("root_sig: ["),
-            "root_sig bytes must never render: {rendered}"
+            "root_sig bytes must never render"
         );
-        assert!(
-            !rendered.contains("tag: ["),
-            "tag bytes must never render: {rendered}"
-        );
+        assert!(!rendered.contains("tag: ["), "tag bytes must never render");
     }
 
     #[test]
     fn audit_grant_outcome_noop_emits_nothing() {
-        // The forensic sink is not initialised in unit tests, so the
-        // assertion here is behavioural: NoOp must not panic and must
-        // not attempt any I/O (record_decision is a no-op sink-less).
+        // #6119: the Granted / Rejected calls below append rows to the
+        // process-global forensic sink when a sibling `governance::audit`
+        // test has it initialised. Serialise against those tests.
+        let _sink = crate::governance::audit::forensic_sink_test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // NoOp must not panic and must not attempt any I/O; the sink may be
+        // initialised by a sibling `governance::audit` test (hence the lock
+        // above), and `record_decision` is a no-op when it is not.
         let r = req("Store", "n", "a", 1);
         audit_grant_outcome(&r, "deny", &GrantOutcome::NoOp);
         audit_grant_outcome(
@@ -1855,5 +2289,157 @@ mod tests {
             },
         );
         audit_grant_outcome(&r, "pending", &GrantOutcome::Rejected(CapReject::Expired));
+    }
+
+    // -----------------------------------------------------------------
+    // #1927-class non-argv capability channel (`--capability-file` /
+    // `AI_MEMORY_CAPABILITY_FILE`).
+    // -----------------------------------------------------------------
+
+    // These tests deliberately do NOT touch the process environment: they
+    // drive `resolve_capability_from` with an explicit env value. `set_var` is
+    // process-global, so a `cmd_delete` / `cmd_promote` / `store::run` test
+    // running concurrently in this same binary would otherwise pick up this
+    // test's capability file and get a different governance outcome (the
+    // #2905 env-leak class), and a serialising mutex here would be a ninth
+    // env lock on the #3144 pile. The real `AI_MEMORY_CAPABILITY_FILE` read is
+    // covered end to end by the single-test, own-process integration binary
+    // `tests/capability_file_channel_3206.rs`.
+
+    fn write_token_file(
+        dir: &std::path::Path,
+        name: &str,
+        body: &str,
+        mode: u32,
+    ) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn capability_from_file_reads_0600_and_trims() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_token_file(tmp.path(), "cap.tok", "cap1:abc\n", 0o600);
+        assert_eq!(capability_from_file(&p).unwrap(), "cap1:abc");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn capability_from_file_refuses_group_or_world_readable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_token_file(tmp.path(), "cap.tok", "cap1:abc", 0o644);
+        let err = capability_from_file(&p).expect_err("lax mode must fail closed");
+        let msg = err.to_string();
+        assert!(msg.contains("lax permissions"), "got: {msg}");
+        assert!(
+            msg.contains(CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV),
+            "the refusal must name its opt-out: {msg}"
+        );
+    }
+
+    #[test]
+    fn capability_from_file_refuses_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_token_file(tmp.path(), "cap.tok", "   \n", 0o600);
+        let err = capability_from_file(&p).expect_err("empty file must fail closed");
+        assert!(err.to_string().contains("is empty"), "got: {err}");
+    }
+
+    #[test]
+    fn resolve_capability_prefers_file_channels_over_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_token_file(tmp.path(), "cap.tok", "cap1:from-file", 0o600);
+
+        // 1. explicit --capability-file wins over BOTH the env channel and argv.
+        assert_eq!(
+            resolve_capability_from(
+                Some("cap1:from-argv"),
+                Some(p.as_path()),
+                Some(std::path::Path::new("/does/not/exist.tok")),
+            )
+            .unwrap(),
+            Some("cap1:from-file".to_string())
+        );
+        // 2. the env file channel wins over argv.
+        assert_eq!(
+            resolve_capability_from(Some("cap1:from-argv"), None, Some(p.as_path())).unwrap(),
+            Some("cap1:from-file".to_string())
+        );
+        // 3. argv still works when no file channel is named — and a blank or
+        //    whitespace-only env value is treated as "not named", not as a
+        //    path (so an exported-but-empty variable cannot brick the verb).
+        for env in [
+            None,
+            Some(std::path::Path::new("")),
+            Some(std::path::Path::new("   ")),
+        ] {
+            assert_eq!(
+                resolve_capability_from(Some("cap1:from-argv"), None, env).unwrap(),
+                Some("cap1:from-argv".to_string()),
+                "env={env:?}"
+            );
+        }
+        // 4. nothing presented ⇒ no token (bare ACL decides) — unchanged.
+        assert_eq!(resolve_capability_from(None, None, None).unwrap(), None);
+        assert_eq!(
+            resolve_capability_from(Some("   "), None, None).unwrap(),
+            None
+        );
+    }
+
+    /// A NAMED-but-unusable file channel must be a hard error, never a
+    /// silent downgrade to "no token presented" (ERRORS-19).
+    #[test]
+    fn resolve_capability_named_file_failure_is_not_downgraded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("does-not-exist.tok");
+        // via the flag
+        assert!(resolve_capability_from(None, Some(missing.as_path()), None).is_err());
+        // via the env channel — and NOT quietly demoted to the argv token.
+        assert!(
+            resolve_capability_from(Some("cap1:from-argv"), None, Some(missing.as_path())).is_err(),
+            "a named-but-unreadable env file must refuse, not fall through to argv"
+        );
+        // a lax-mode file named through either channel is equally fatal.
+        #[cfg(unix)]
+        {
+            let lax = write_token_file(tmp.path(), "lax.tok", "cap1:abc", 0o644);
+            assert!(resolve_capability_from(None, Some(lax.as_path()), None).is_err());
+            assert!(resolve_capability_from(Some("cap1:x"), None, Some(lax.as_path())).is_err());
+        }
+    }
+
+    /// ERRORS-19: a set-but-non-UTF-8 named env channel is still a NAMED
+    /// channel (`Path` needs no UTF-8) and must refuse, never fall through
+    /// to argv/anonymous.
+    #[cfg(unix)]
+    #[test]
+    fn resolve_capability_non_utf8_named_env_is_not_downgraded() {
+        use std::os::unix::ffi::OsStrExt;
+        let non_utf8 = std::ffi::OsStr::from_bytes(b"\xff\xfe/nope.tok");
+        let path = std::path::Path::new(non_utf8);
+        assert!(
+            resolve_capability_from(Some("cap1:from-argv"), None, Some(path)).is_err(),
+            "a set-but-non-UTF-8 named env channel must refuse, not fall through to argv"
+        );
+    }
+
+    /// The env knob's NAME is part of the operator contract (it is pinned in
+    /// the `ARCHITECTURE_REFERENCE.md` env ledger, which `scripts/check-docs-vs-ssot.sh`
+    /// enforces) — renaming it silently would strand every deployment that
+    /// exports it.
+    #[test]
+    fn capability_file_env_names_are_stable() {
+        assert_eq!(CAPABILITY_FILE_ENV, "AI_MEMORY_CAPABILITY_FILE");
+        assert_eq!(
+            CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV,
+            "AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS"
+        );
     }
 }

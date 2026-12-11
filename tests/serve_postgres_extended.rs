@@ -63,7 +63,7 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -73,6 +73,8 @@ async fn build_postgres_app_state(url: &str) -> AppState {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // #1133: the test agent ("ai:ext-test") must be on the admin
@@ -85,9 +87,15 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         // those routes for envelope-parity assertions.
         admin_agent_ids: Arc::new(vec!["ai:ext-test".to_string()]),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -106,6 +114,11 @@ async fn spawn_daemon(
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = build_postgres_app_state(url).await;
     let shutdown = Arc::new(Notify::new());
@@ -214,9 +227,50 @@ async fn agents_round_trip_via_sal() {
     let _ = handle.await;
 }
 
+/// #8692 — number of extra namespaces seeded before a listing lookup. It is
+/// above `NAMESPACES_DEFAULT_LIMIT` (50) and `STATS_BY_NAMESPACE_MAX_LIMIT`
+/// (100), so a seeded count-1 namespace cannot sit on the first page.
+const CROWDING_NAMESPACES_8692: usize = 200;
+
+/// #8692 — rows per crowding namespace; denser than the namespace under test
+/// (1 and 3 rows) so the capped listings order the crowd ahead of it.
+const CROWDING_ROWS_8692: usize = 5;
+
+/// #8692 — seed [`CROWDING_NAMESPACES_8692`] denser namespaces so any lookup
+/// that relies on the first page of a capped listing fails, however empty the
+/// shared database was.
+async fn crowd_namespaces_8692(client: &reqwest::Client, base: &str) {
+    let tag = uuid::Uuid::new_v4();
+    for n in 0..CROWDING_NAMESPACES_8692 {
+        for r in 0..CROWDING_ROWS_8692 {
+            let resp = client
+                .post(format!("{base}/api/v1/memories"))
+                .json(&json!({
+                    "tier": "long",
+                    "namespace": format!("crowd-{tag}-{n}"),
+                    "title": format!("crowd-row-{r}"),
+                    "content": "crowding row",
+                    "tags": [],
+                    "priority": 5,
+                    "confidence": 1.0,
+                    "source": "import",
+                    "metadata": {}
+                }))
+                .send()
+                .await
+                .expect("crowding memory create");
+            assert!(
+                resp.status().is_success(),
+                "crowding seed: {}",
+                resp.status()
+            );
+        }
+    }
+}
+
 /// Phase 4 — `GET /api/v1/stats` returns top-level totals projected
-/// from SAL `list`. Verifies the wire-shape (`total_memories`,
-/// `by_tier`, `by_namespace`).
+/// from SAL aggregates. Verifies the canonical list wire-shape
+/// (`total_memories`, `by_tier`, `by_namespace`).
 #[tokio::test(flavor = "multi_thread")]
 async fn stats_round_trip_via_sal() {
     let Some(url) = postgres_url() else {
@@ -246,6 +300,8 @@ async fn stats_round_trip_via_sal() {
             .expect("stats memory create");
     }
 
+    crowd_namespaces_8692(&client, &base).await;
+
     let stats: Value = client
         .get(format!("{base}/api/v1/stats"))
         .send()
@@ -255,7 +311,27 @@ async fn stats_round_trip_via_sal() {
         .await
         .expect("stats body");
     assert!(stats["total_memories"].as_u64().unwrap_or(0) >= 3);
-    assert!(stats["by_namespace"][&unique_ns].as_u64().unwrap_or(0) >= 3);
+    assert!(stats["by_tier"].is_array());
+    // #8692: `by_namespace` keeps only the densest top-N, so the seeded
+    // namespace is looked up directly (`/namespaces?prefix=`), never by
+    // scanning the capped list. The capped list itself must still be a list.
+    assert!(
+        stats["by_namespace"].is_array(),
+        "by_namespace list: {stats}"
+    );
+    let direct: Value = client
+        .get(format!("{base}/api/v1/namespaces"))
+        .query(&[("prefix", unique_ns.as_str())])
+        .send()
+        .await
+        .expect("stats namespace lookup GET")
+        .json()
+        .await
+        .expect("stats namespace lookup body");
+    let rows = direct["namespaces"].as_array().expect("namespaces array");
+    assert_eq!(rows.len(), 1, "exactly the seeded namespace: {direct}");
+    assert_eq!(rows[0]["namespace"], unique_ns);
+    assert_eq!(rows[0]["count"].as_u64(), Some(3));
     assert_eq!(stats["storage_backend"], "postgres");
 
     shutdown.notify_one();
@@ -291,8 +367,11 @@ async fn namespaces_round_trip_via_sal() {
         .await
         .expect("ns marker create");
 
+    crowd_namespaces_8692(&client, &base).await;
+
     let ns: Value = client
         .get(format!("{base}/api/v1/namespaces"))
+        .query(&[("prefix", unique_ns.as_str())])
         .send()
         .await
         .expect("namespaces GET")
@@ -300,7 +379,15 @@ async fn namespaces_round_trip_via_sal() {
         .await
         .expect("namespaces body");
     let arr = ns["namespaces"].as_array().expect("namespaces array");
-    assert!(arr.iter().any(|v| v.as_str() == Some(&unique_ns)));
+    let row = arr
+        .iter()
+        .find(|v| v["namespace"].as_str() == Some(&unique_ns))
+        .expect("seeded namespace appears in namespaces array");
+    assert_eq!(
+        row["count"].as_u64(),
+        Some(1),
+        "the unique namespace contains exactly the seeded memory"
+    );
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -484,8 +571,11 @@ async fn taxonomy_round_trip_via_sal() {
             .expect("tax create");
     }
 
+    crowd_namespaces_8692(&client, &base).await;
+
     let tax: Value = client
         .get(format!("{base}/api/v1/taxonomy"))
+        .query(&[("prefix", unique_ns.as_str())])
         .send()
         .await
         .expect("taxonomy GET")
@@ -498,16 +588,12 @@ async fn taxonomy_round_trip_via_sal() {
     // node, not an array — its `children` array holds the top-level
     // namespaces. Original test asserted `tax["tree"].as_array()` which
     // doesn't match the actual envelope.
-    let tree = tax["tree"]["children"]
-        .as_array()
-        .expect("tree.children array");
+    // #8692: the root node of a prefixed walk is the seeded namespace, so
+    // the lookup never depends on the capped top-level children list.
     let total = tax["total_count"].as_u64().expect("total_count");
-    assert!(total >= 3);
-    let row = tree
-        .iter()
-        .find(|n| n["namespace"].as_str() == Some(&unique_ns))
-        .expect("our namespace appears in tree.children");
-    assert!(row["count"].as_u64().unwrap_or(0) >= 3);
+    assert_eq!(total, 3, "only the seeded rows are under the prefix: {tax}");
+    assert_eq!(tax["tree"]["namespace"], unique_ns);
+    assert_eq!(tax["tree"]["subtree_count"].as_u64(), Some(3));
     assert_eq!(tax["storage_backend"], "postgres");
 
     shutdown.notify_one();
@@ -546,7 +632,7 @@ async fn archive_list_returns_empty_envelope_on_postgres() {
         .json()
         .await
         .expect("archive stats body");
-    assert!(stats["total_archived"].is_number());
+    assert!(stats["archived_total"].is_number());
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -616,6 +702,26 @@ async fn pending_list_returns_structured_empty_on_postgres() {
         eprintln!("skipping pending_list_returns_structured_empty_on_postgres");
         return;
     };
+    // #2287 — the shared `ai_memory_test` DB has NO per-test isolation, and this
+    // test asserts on the GLOBAL `GET /api/v1/pending` count (== 0), so ANY
+    // pending_actions row a co-scheduled test seeded (and did not fully clean
+    // up) makes the assertion flaky. The Postgres feature gate runs SERIAL
+    // (`cargo test … -- --test-threads=1` on every branch of the ci.yml "Run lib
+    // + integration tests" step), so it is safe + robust-by-construction to
+    // establish our OWN precondition rather than depend on every other test's
+    // teardown: clear `pending_actions` before asserting the empty list. (A
+    // blanket DELETE would be UNSAFE under parallelism — it would nuke a
+    // concurrent test's in-flight rows — but the gate never runs these threaded,
+    // so this is the durable fix that ends the #2287 whack-a-mole.)
+    {
+        let precondition_store = PostgresStore::connect(&url)
+            .await
+            .expect("connect postgres for pending_actions precondition");
+        sqlx::query("DELETE FROM pending_actions")
+            .execute(precondition_store.pool())
+            .await
+            .expect("clear pending_actions precondition (#2287)");
+    }
     let (base, shutdown, handle) = spawn_daemon(&url).await;
     let client = pg_test_client("ai:ext-test");
 

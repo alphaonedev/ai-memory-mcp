@@ -70,10 +70,42 @@ impl WireFormat {
     pub fn parse_http(raw: Option<&str>) -> Result<Self, String> {
         match raw {
             None => Ok(Self::Json),
-            Some(s) if s == FORMAT_JSON => Ok(Self::Json),
-            Some(s) if s == FORMAT_TOON => Ok(Self::Toon),
-            Some(s) if s == FORMAT_TOON_COMPACT => Ok(Self::ToonCompact),
-            Some(other) => Err(invalid_format_msg(other)),
+            Some(s) => Self::parse_named(s),
+        }
+    }
+
+    /// #3803 — parse the MCP `format` tool argument for the four
+    /// TOON-rendering tools (`memory_recall` / `memory_list` /
+    /// `memory_search` / `memory_session_start`). `None` (argument
+    /// omitted) resolves to the [`Self::ToonCompact`] MCP default; an
+    /// unrecognised value is the SAME `Err` [`parse_http`](Self::parse_http)
+    /// returns, so the two surfaces refuse the same vocabulary with the
+    /// same sentence. Before #3803 the dispatch matched four exact
+    /// literals and let everything else fall through to pretty JSON —
+    /// `format:"TOON_COMPACT"` cost 10.7x the tokens of the default on
+    /// every call and the caller was never told.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(message)` when `raw` is `Some` of anything other
+    /// than [`FORMAT_JSON`] / [`FORMAT_TOON`] / [`FORMAT_TOON_COMPACT`].
+    pub fn parse_mcp(raw: Option<&str>) -> Result<Self, String> {
+        match raw {
+            None => Ok(Self::ToonCompact),
+            Some(s) => Self::parse_named(s),
+        }
+    }
+
+    /// The ONE vocabulary both surfaces share — exact, case-sensitive.
+    fn parse_named(s: &str) -> Result<Self, String> {
+        if s == FORMAT_JSON {
+            Ok(Self::Json)
+        } else if s == FORMAT_TOON {
+            Ok(Self::Toon)
+        } else if s == FORMAT_TOON_COMPACT {
+            Ok(Self::ToonCompact)
+        } else {
+            Err(invalid_format_msg(s))
         }
     }
 }
@@ -93,7 +125,18 @@ const MEMORY_FIELDS: &[&str] = &[
     field_names::CREATED_AT,
     field_names::UPDATED_AT,
     "metadata",
+    CONTENT_PRINCIPAL_COLUMN,
 ];
+
+/// #8443: the effective content principal of a row, surfaced as a top-level
+/// column like `agent_id`, so a reader of any TOON format can tell whose
+/// content a row is. The cell is exactly what the formation fold
+/// ([`crate::role_grounding::effective_principals_with`]) assigns the row for
+/// the reader: a stored or share/import marker, else the author when the
+/// author is not the reader, else `unknown` when the provenance is unknowable.
+/// Empty means the reader's own unmarked content; with no reader there is no
+/// owner (sec M2), so no row renders empty.
+const CONTENT_PRINCIPAL_COLUMN: &str = crate::role_grounding::META_CONTENT_PRINCIPAL;
 
 /// Compact memory fields — omits timestamps for tighter output.
 /// Includes `agent_id` (pulled out of `metadata.agent_id`) so AI clients using
@@ -108,6 +151,7 @@ const MEMORY_FIELDS_COMPACT: &[&str] = &[
     "score",
     "tags",
     "agent_id",
+    CONTENT_PRINCIPAL_COLUMN,
 ];
 
 /// Serialize a recall/list/search response to TOON format.
@@ -123,6 +167,18 @@ const MEMORY_FIELDS_COMPACT: &[&str] = &[
 /// def456|Redis cache|long|infra|8|1.0|0.541|0|redis,cache|claude|2026-04-03T15:01:00+00:00|2026-04-03T15:01:00+00:00
 /// ```
 pub fn memories_to_toon(response: &Value, compact: bool) -> String {
+    memories_to_toon_for(response, compact, None)
+}
+
+/// [`memories_to_toon`] rendered for a known reading caller (issue #8443, code
+/// L7). The `content_principal` cell is the effective principal the formation
+/// fold assigns the row with `reader` as the owner (see
+/// `CONTENT_PRINCIPAL_COLUMN`). A marker that names the reader (compared
+/// without regard to letter case) renders as `unknown`: content that claims
+/// the reader as its principal is not the reader's own content. `None` (a
+/// local operator, no bound owner) renders a stored marker as stored and an
+/// unmarked row under its author.
+pub fn memories_to_toon_for(response: &Value, compact: bool, reader: Option<&str>) -> String {
     let fields = if compact {
         MEMORY_FIELDS_COMPACT
     } else {
@@ -144,6 +200,24 @@ pub fn memories_to_toon(response: &Value, compact: bool) -> String {
     }
     if let Some(budget) = response.get(field_names::BUDGET_TOKENS) {
         meta.push(format!("budget_tokens:{budget}"));
+    }
+    // #3802: a budget-truncated recall must be distinguishable from a
+    // small result on the DEFAULT wire format. The recall handler files
+    // the truncation verdict under the nested `meta` object
+    // (`memories_dropped` / `budget_overflow` / `budget_tokens_remaining`,
+    // `src/mcp/tools/recall.rs::decorate_budget`); before this fix the
+    // TOON renderer discarded that object and only the JSON twin of the
+    // same call could show four of five memories were withheld.
+    if let Some(budget_meta) = response.get("meta").and_then(Value::as_object) {
+        for key in [
+            field_names::MEMORIES_DROPPED,
+            field_names::BUDGET_OVERFLOW,
+            field_names::BUDGET_TOKENS_REMAINING,
+        ] {
+            if let Some(value) = budget_meta.get(key) {
+                meta.push(format!("{key}:{value}"));
+            }
+        }
     }
     if !meta.is_empty() {
         out.push_str(&meta.join("|"));
@@ -181,8 +255,10 @@ pub fn memories_to_toon(response: &Value, compact: bool) -> String {
                 .map(|&field| {
                     // #199: `agent_id` is nested inside metadata in the Memory struct.
                     // Surface it as a top-level TOON column by digging into metadata.
-                    if field == "agent_id" {
-                        format_value(mem.get("metadata").and_then(|m| m.get("agent_id")))
+                    if field == CONTENT_PRINCIPAL_COLUMN {
+                        principal_cell(mem.get("metadata"), reader)
+                    } else if field == "agent_id" {
+                        format_value(mem.get("metadata").and_then(|m| m.get(field)))
                     } else {
                         format_value(mem.get(field))
                     }
@@ -196,17 +272,39 @@ pub fn memories_to_toon(response: &Value, compact: bool) -> String {
     out
 }
 
+/// The `content_principal` cell of one row: the EFFECTIVE principal relative
+/// to the reader (#8443 sec I1), computed by the formation fold. Metadata that
+/// is absent, null or not an object carries no author and no marker, so it is
+/// read as an empty object: unknowable provenance renders `unknown`, never the
+/// empty owner cell (sec S4).
+fn principal_cell(metadata: Option<&Value>, reader: Option<&str>) -> String {
+    let empty = Value::Object(serde_json::Map::new());
+    let meta = metadata.filter(|m| m.is_object()).unwrap_or(&empty);
+    let (_, principals) = crate::role_grounding::effective_principals_with(&[meta], reader, None);
+    principals
+        .into_iter()
+        .next()
+        .flatten()
+        .map_or_else(String::new, |p| escape_toon(p.as_str()))
+}
+
 /// Serialize a search response (which uses "results" key) to TOON.
 pub fn search_to_toon(response: &Value, compact: bool) -> String {
+    search_to_toon_for(response, compact, None)
+}
+
+/// [`search_to_toon`] rendered for a known reading caller (see
+/// [`memories_to_toon_for`]).
+pub fn search_to_toon_for(response: &Value, compact: bool, reader: Option<&str>) -> String {
     // Search uses "results" instead of "memories" — normalize
     if response.get("results").is_some() && response.get("memories").is_none() {
         let mut normalized = response.clone();
         if let Some(results) = response.get("results") {
             normalized["memories"] = results.clone();
         }
-        return memories_to_toon(&normalized, compact);
+        return memories_to_toon_for(&normalized, compact, reader);
     }
-    memories_to_toon(response, compact)
+    memories_to_toon_for(response, compact, reader)
 }
 
 /// Format a single JSON value for TOON output.
@@ -259,6 +357,10 @@ fn escape_toon(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "toon_principal_cell_8684_tests.rs"]
+mod principal_cell_8684_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::Tier;
@@ -290,9 +392,42 @@ mod tests {
         let err = WireFormat::parse_http(Some("yaml")).unwrap_err();
         assert_eq!(err, invalid_format_msg("yaml"));
         assert!(err.contains("json") && err.contains("toon") && err.contains("toon_compact"));
-        // Case-sensitive on purpose: the MCP dispatch matches the
-        // exact literals too, so the two surfaces agree.
+        // Case-sensitive on purpose, on BOTH surfaces: since #3803 the
+        // MCP dispatch parses through `parse_mcp`, which shares this
+        // vocabulary and this sentence, so the two surfaces agree by
+        // construction (before #3803 that agreement was asserted here
+        // but the dispatch silently fell through to JSON).
         assert!(WireFormat::parse_http(Some("TOON")).is_err());
+        assert_eq!(
+            WireFormat::parse_mcp(Some("TOON_COMPACT")).unwrap_err(),
+            invalid_format_msg("TOON_COMPACT")
+        );
+        assert_eq!(
+            WireFormat::parse_mcp(Some("yaml")),
+            WireFormat::parse_http(Some("yaml"))
+        );
+    }
+
+    // #3803 — the MCP half of the vocabulary: omitted defaults to the
+    // compact TOON the stdio surface has always shipped, the three named
+    // formats parse, nothing else does.
+    #[test]
+    fn issue_3803_wire_format_parse_mcp() {
+        assert_eq!(WireFormat::parse_mcp(None), Ok(WireFormat::ToonCompact));
+        assert_eq!(
+            WireFormat::parse_mcp(Some(FORMAT_JSON)),
+            Ok(WireFormat::Json)
+        );
+        assert_eq!(
+            WireFormat::parse_mcp(Some(FORMAT_TOON)),
+            Ok(WireFormat::Toon)
+        );
+        assert_eq!(
+            WireFormat::parse_mcp(Some(FORMAT_TOON_COMPACT)),
+            Ok(WireFormat::ToonCompact)
+        );
+        assert!(WireFormat::parse_mcp(Some("")).is_err());
+        assert!(WireFormat::parse_mcp(Some("Toon")).is_err());
     }
 
     #[test]
@@ -347,7 +482,10 @@ mod tests {
         });
         let toon = memories_to_toon(&resp, true);
         // #199: agent_id is in the compact header; it's empty when metadata is absent
-        assert!(toon.contains("memories[id|title|tier|namespace|priority|score|tags|agent_id]:"));
+        // #8443: `content_principal` follows `agent_id` (empty for owner rows).
+        assert!(toon.contains(
+            "memories[id|title|tier|namespace|priority|score|tags|agent_id|content_principal]:"
+        ));
         assert!(!toon.contains("created_at"));
         assert!(!toon.contains("confidence"));
     }
@@ -367,11 +505,20 @@ mod tests {
             }],
             "count": 1
         });
+        // #8443 sec M2: with no reader there is no owner, so the lone author
+        // is named in the content_principal cell after the agent_id cell.
         let toon = memories_to_toon(&resp, true);
         let row = toon.lines().last().unwrap();
         assert!(
-            row.ends_with("|alice"),
-            "agent_id must be the last compact column; row: {row}"
+            row.ends_with("|alice|alice"),
+            "agent_id precedes the content_principal column; row: {row}"
+        );
+        // The reader's own unmarked row is owner content: an empty cell.
+        let toon = memories_to_toon_for(&resp, true, Some("alice"));
+        let row = toon.lines().last().unwrap();
+        assert!(
+            row.ends_with("|alice|"),
+            "the reader's own row has an empty content_principal cell; row: {row}"
         );
     }
 
@@ -624,9 +771,10 @@ mod tests {
             "count": 1,
         });
         let toon = memories_to_toon(&resp, false);
-        // Metadata column (last) is empty.
+        // The metadata cell is empty; the trailing content_principal cell is
+        // `unknown` because a row with no author is never owner content (#8443 S4).
         let row = toon.lines().last().unwrap();
-        assert!(row.ends_with('|') || row.ends_with("||"), "got: {row}");
+        assert!(row.ends_with("||unknown"), "got: {row}");
     }
 
     #[test]
@@ -684,6 +832,72 @@ mod tests {
         let toon = memories_to_toon(&resp, true);
         assert!(toon.contains("tokens_used:100"));
         assert!(toon.contains("budget_tokens:500"));
+    }
+
+    // #3802 — the nested recall `meta` budget block reaches the TOON meta
+    // line for both projections, and its absence leaves the line unchanged.
+    #[test]
+    fn issue_3802_meta_line_carries_budget_truncation_verdict() {
+        let truncated = json!({
+            "memories": [{"id": "a", "title": "t1"}],
+            "count": 1,
+            "mode": "hybrid",
+            "tokens_used": 34,
+            "budget_tokens": 60,
+            "meta": {
+                "budget_tokens_used": 34,
+                "budget_tokens_remaining": 26,
+                "memories_dropped": 4,
+                "budget_overflow": false,
+            },
+        });
+        for compact in [true, false] {
+            let toon = memories_to_toon(&truncated, compact);
+            let meta_line = toon.lines().next().unwrap_or_default();
+            assert_eq!(
+                meta_line,
+                "count:1|mode:hybrid|tokens_used:34|budget_tokens:60\
+                 |memories_dropped:4|budget_overflow:false|budget_tokens_remaining:26",
+                "compact={compact}: {toon}"
+            );
+        }
+
+        let untruncated = json!({
+            "memories": [{"id": "a", "title": "t1"}],
+            "count": 1,
+            "mode": "hybrid",
+            "tokens_used": 34,
+            "budget_tokens": 600,
+            "meta": {
+                "budget_tokens_used": 34,
+                "budget_tokens_remaining": 566,
+                "memories_dropped": 0,
+                "budget_overflow": false,
+            },
+        });
+        let toon = memories_to_toon(&untruncated, true);
+        assert!(
+            toon.starts_with(
+                "count:1|mode:hybrid|tokens_used:34|budget_tokens:600|memories_dropped:0|"
+            ),
+            "{toon}"
+        );
+
+        // No budget supplied: the recall handler emits no budget block and
+        // the meta line stays exactly as before #3802.
+        let no_budget = json!({
+            "memories": [{"id": "a", "title": "t1"}],
+            "count": 1,
+            "mode": "hybrid",
+            "tokens_used": 34,
+            "meta": {"reranker": "lexical"},
+        });
+        let toon = memories_to_toon(&no_budget, true);
+        assert_eq!(
+            toon.lines().next(),
+            Some("count:1|mode:hybrid|tokens_used:34"),
+            "{toon}"
+        );
     }
 
     #[test]

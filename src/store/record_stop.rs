@@ -20,8 +20,9 @@ use std::path::Path;
 // `crate::store::record_stop::*` call sites (the sqlite/postgres adapters,
 // the CLI `stop` verb, the #1955 integration test) keep resolving here.
 pub use crate::storage::record_stop::{
-    RecordStopFlag, RecordStopStatus, SCOPE_RECORD_PLANE, actuate_sqlite, build_attestation,
-    read_state_sqlite, seed_from_conn, status_sqlite,
+    RecordStopFlag, RecordStopStatus, SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE,
+    actuate_sqlite, build_attestation, read_state_sqlite, scope_freezes_reads, seed_from_conn,
+    status_sqlite,
 };
 
 /// SAL write-funnel gate keyed by the store's DB path — the sqlite
@@ -42,12 +43,15 @@ pub fn gate_sqlite_path(path: &Path) -> Result<(), super::StoreError> {
 ///
 /// # Errors
 ///
-/// [`super::StoreError::Stopped`] when the record plane is stopped.
+/// [`super::StoreError::Stopped`] when the record plane is stopped;
+/// [`super::StoreError::AuditTrailUnavailable`] when it is not but this
+/// process's audit trail failed under `AI_MEMORY_REQUIRE_AUDIT_TRAIL` (#4400).
 pub fn gate_flag(flag: &RecordStopFlag) -> Result<(), super::StoreError> {
-    match flag.stop_refusal() {
-        Some((issued_by, scope)) => Err(super::StoreError::Stopped { issued_by, scope }),
-        None => Ok(()),
+    if let Some((issued_by, scope)) = flag.stop_refusal() {
+        return Err(super::StoreError::Stopped { issued_by, scope });
     }
+    crate::audit::audit_trail_gate()
+        .map_err(|e| super::StoreError::AuditTrailUnavailable { reason: e.reason })
 }
 
 #[cfg(test)]

@@ -78,6 +78,18 @@ use serde::{Deserialize, Serialize};
 /// string when the caller omits the optional `namespace` argument.
 pub const GLOBAL_NAMESPACE: &str = "_global";
 
+/// #4359 — reserved sentinel namespace of the per-SENDER notify aggregate
+/// row. The per-`(sender, recipient-inbox-namespace)` quota row (#3358) is
+/// opened fresh for every distinct recipient, so it bounds notifies per
+/// recipient, not per sender; this row is charged once per notify across ALL
+/// recipients and carries the same daily ceiling (existing defaults, no new
+/// knob). COUNT-ONLY: storage bytes stay on the per-namespace row, because
+/// an inbox delete never refunds an aggregate byte charge.
+/// Excluded from the namespace-omitted aggregate rollups
+/// ([`get_aggregate_status`]) so a notify is not reported twice; it stays
+/// visible via [`list_status`] and `get_status(agent, NOTIFY_AGGREGATE_NAMESPACE)`.
+pub const NOTIFY_AGGREGATE_NAMESPACE: &str = "_notify";
+
 /// Default daily memory store ceiling per (agent, namespace). Generous;
 /// tune down per-deployment by overwriting the row's
 /// `max_memories_per_day` after it auto-inserts on first use.
@@ -259,6 +271,9 @@ fn ensure_row(conn: &Connection, agent_id: &str, namespace: &str) -> Result<Quot
     if let Some(row) = load_row(conn, agent_id, namespace)? {
         return Ok(row);
     }
+    // Wave-2 B7 — the lazy default-row INSERT is a record-plane write.
+    // Existing-row reads stay live (ERRORS-09).
+    crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = chrono::Utc::now().to_rfc3339();
     let day = day_bucket(&now);
     let defaults = quota_defaults();
@@ -451,6 +466,185 @@ pub(crate) fn log_refund_op_failed(agent_id: &str, e: &dyn std::fmt::Display) {
     tracing::warn!("quota refund_op failed for agent {agent_id}: {e}");
 }
 
+/// #3181 — READ-ONLY, MULTI-ROW quota pre-check: the sqlite twin of
+/// `PostgresStore::check_memory_quota`, backing
+/// [`crate::store::MemoryStore::check_memory_quota`] on the sqlite adapter.
+///
+/// The SAL trait method's default body was a silent no-op `Ok(())`, so any
+/// TRAIT-routed sqlite caller got NO quota gate at all while the postgres twin
+/// enforced one — the sqlite enforcement lived only in the HTTP/MCP handlers
+/// (via [`check_and_record`]). This restores the documented contract on the
+/// sqlite side with the SAME arithmetic postgres uses.
+///
+/// Differences from [`check_quota`], and why:
+/// * **Read-only.** No `ensure_row` — a *check* must not create a quota row as
+///   a side effect (the postgres twin uses `fetch_optional` and falls back to
+///   the compiled/operator defaults the record path would seed). A missing row
+///   is "0 used".
+/// * **Multi-row.** Charges `additional_count` memories and `additional_bytes`
+///   bytes, not a fixed single memory, because the bulk/consolidate callers
+///   pre-check a whole batch.
+/// * The daily memory counter is DAY-ROLLED (a stale-day row counts 0) while
+///   storage bytes are CUMULATIVE — identical to both `check_quota` and the
+///   postgres twin.
+///
+/// `saturating_add` keeps the comparison honest against an adversarial
+/// `i64::MAX` input that an unchecked `+` would wrap negative (#1256).
+///
+/// # Errors
+///
+/// [`QuotaCheckError::Quota`] when the projected total would exceed
+/// `max_memories_per_day` or `max_storage_bytes`; [`QuotaCheckError::Sql`]
+/// when the quota row cannot be read.
+pub fn check_memory_quota(
+    conn: &Connection,
+    agent_id: &str,
+    namespace: &str,
+    additional_count: i64,
+    additional_bytes: i64,
+) -> std::result::Result<(), QuotaCheckError> {
+    let row = load_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
+    let defaults = quota_defaults();
+    let (memories_today, max_memories, current_bytes, max_bytes) = match row {
+        Some(r) => {
+            let today = day_bucket(&chrono::Utc::now().to_rfc3339());
+            let effective = if day_bucket(&r.day_started_at) == today {
+                r.current_memories_today
+            } else {
+                0
+            };
+            (
+                effective,
+                r.max_memories_per_day,
+                r.current_storage_bytes,
+                r.max_storage_bytes,
+            )
+        }
+        // No row yet (first write for this agent+ns) → effective 0 against the
+        // compiled/operator defaults the record path would seed.
+        None => (
+            0,
+            defaults.max_memories_per_day,
+            0,
+            defaults.max_storage_bytes,
+        ),
+    };
+    if memories_today.saturating_add(additional_count) > max_memories {
+        return Err(QuotaCheckError::Quota(QuotaError {
+            agent_id: agent_id.to_string(),
+            namespace: namespace.to_string(),
+            limit: QuotaLimit::MemoriesPerDay,
+            current: memories_today,
+            max: max_memories,
+        }));
+    }
+    if current_bytes.saturating_add(additional_bytes) > max_bytes {
+        return Err(QuotaCheckError::Quota(QuotaError {
+            agent_id: agent_id.to_string(),
+            namespace: namespace.to_string(),
+            limit: QuotaLimit::StorageBytes,
+            current: current_bytes,
+            max: max_bytes,
+        }));
+    }
+    Ok(())
+}
+
+/// #7561 — the single storage charge for one memory: the UTF-8 byte length of
+/// its title plus its content (tags and metadata are not charged), clamped to
+/// `i64::MAX` instead of wrapping (per PERF-03, PERF-07). Every backend's batch
+/// charge calls this so the sqlite and postgres byte accounting cannot drift.
+#[must_use]
+pub fn memory_charge_bytes(memory: &crate::models::Memory) -> i64 {
+    i64::try_from(memory.title.len().saturating_add(memory.content.len())).unwrap_or(i64::MAX)
+}
+
+/// #7090 — in-transaction, multi-row sibling of [`check_and_record`]: the
+/// sqlite twin of `PostgresStore::record_memory_quota_batch_in_tx`, backing
+/// [`crate::store::MemoryStore::store_batch`] on the sqlite adapter.
+///
+/// `store_batch` writes N rows under ONE `WriteTxn`, so this function must
+/// NOT open its own transaction (no nesting): it runs inside the caller's
+/// frame, and the caller's commit or rollback decides whether the counter
+/// increment lands. It increments `current_memories_today` by `count` and
+/// `current_storage_bytes` by `bytes` in one UPDATE, rolling the daily
+/// counters at the UTC day boundary exactly like [`check_and_record`].
+///
+/// `enforce_ceilings` mirrors postgres `!ctx.bypass_visibility`: a TENANT
+/// caller is refused (typed [`QuotaError`], the caller rolls the batch back)
+/// when the projected totals pass `max_memories_per_day` or
+/// `max_storage_bytes`; an admin / curator context stays record-only. The
+/// check and the UPDATE share the caller's `BEGIN IMMEDIATE` write lock, so
+/// concurrent batches cannot both pass the check and overrun the cap
+/// (#628 H12 posture).
+///
+/// # Errors
+///
+/// [`QuotaCheckError::Quota`] when `enforce_ceilings` and a limit would be
+/// exceeded; [`QuotaCheckError::Sql`] when the quota row cannot be read or
+/// written.
+pub fn record_memory_batch_in_tx(
+    conn: &Connection,
+    agent_id: &str,
+    namespace: &str,
+    count: i64,
+    bytes: i64,
+    enforce_ceilings: bool,
+) -> std::result::Result<(), QuotaCheckError> {
+    let row = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let day_rolled = day_bucket(&row.day_started_at) != day_bucket(&now);
+    let memories_today = if day_rolled {
+        0
+    } else {
+        row.current_memories_today
+    };
+    if enforce_ceilings {
+        if memories_today.saturating_add(count) > row.max_memories_per_day {
+            return Err(QuotaCheckError::Quota(QuotaError {
+                agent_id: agent_id.to_string(),
+                namespace: namespace.to_string(),
+                limit: QuotaLimit::MemoriesPerDay,
+                current: memories_today,
+                max: row.max_memories_per_day,
+            }));
+        }
+        if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+            return Err(QuotaCheckError::Quota(QuotaError {
+                agent_id: agent_id.to_string(),
+                namespace: namespace.to_string(),
+                limit: QuotaLimit::StorageBytes,
+                current: row.current_storage_bytes,
+                max: row.max_storage_bytes,
+            }));
+        }
+    }
+    if day_rolled {
+        conn.execute(
+            "UPDATE agent_quotas SET
+               current_memories_today = ?1,
+               current_links_today = 0,
+               current_storage_bytes = current_storage_bytes + ?2,
+               day_started_at = ?3,
+               updated_at = ?3
+             WHERE agent_id = ?4 AND namespace = ?5",
+            params![count, bytes, now, agent_id, namespace],
+        )
+        .map_err(quota_update_failed)?;
+    } else {
+        conn.execute(
+            "UPDATE agent_quotas SET
+               current_memories_today = current_memories_today + ?1,
+               current_storage_bytes = current_storage_bytes + ?2,
+               updated_at = ?3
+             WHERE agent_id = ?4 AND namespace = ?5",
+            params![count, bytes, now, agent_id, namespace],
+        )
+        .map_err(quota_update_failed)?;
+    }
+    Ok(())
+}
+
 /// v0.7 K8 / H12 (#628 blocker) — atomic check + record. Combines the
 /// quota check with the counter increment under a single
 /// `BEGIN IMMEDIATE` SQLite transaction so concurrent writers cannot
@@ -493,7 +687,7 @@ pub fn check_and_record(
     // can begin a write transaction until we COMMIT or ROLLBACK. The
     // window between SELECT and UPDATE inside the transaction is
     // therefore safe from another writer's UPDATE racing past us.
-    conn.execute_batch(crate::storage::connection::SQL_BEGIN_IMMEDIATE)
+    let write_txn = crate::storage::connection::WriteTxn::begin(conn)
         .map_err(|e| QuotaCheckError::Sql(anyhow::anyhow!("BEGIN IMMEDIATE failed: {e}")))?;
 
     let result: std::result::Result<(), QuotaCheckError> = (|| {
@@ -606,17 +800,59 @@ pub fn check_and_record(
 
     match result {
         Ok(()) => {
-            conn.execute_batch(crate::storage::connection::SQL_COMMIT)
+            write_txn
+                .commit()
                 .map_err(|e| QuotaCheckError::Sql(anyhow::anyhow!("quota commit failed: {e}")))?;
             Ok(())
         }
         Err(e) => {
-            // Rollback is best-effort — even if it fails, the
-            // transaction is implicitly aborted on connection drop.
-            let _ = conn.execute_batch(crate::storage::connection::SQL_ROLLBACK);
+            // #3163 — the guard rolls back here and, unlike the old
+            // hand-written arm, on an unwind too.
+            write_txn.rollback();
             Err(e)
         }
     }
+}
+
+/// #4359 — charge a notify to BOTH the per-sender aggregate row
+/// ([`NOTIFY_AGGREGATE_NAMESPACE`], count-only) and the recipient-inbox
+/// namespace row (count + bytes, the #3358 charge). The aggregate is checked
+/// first so a distinct-recipient flood surfaces the sender-wide refusal; if
+/// the per-namespace charge then refuses, the aggregate charge is refunded so
+/// a refused notify consumes nothing.
+///
+/// # Errors
+/// As [`check_and_record`]; the refusal names the row that tripped.
+pub fn check_and_record_notify(
+    conn: &Connection,
+    sender: &str,
+    namespace: &str,
+    bytes: i64,
+) -> std::result::Result<(), QuotaCheckError> {
+    let agg = QuotaOp::Memory { bytes: 0 };
+    check_and_record(conn, sender, NOTIFY_AGGREGATE_NAMESPACE, agg)?;
+    if let Err(e) = check_and_record(conn, sender, namespace, QuotaOp::Memory { bytes }) {
+        if let Err(re) = refund_op(conn, sender, NOTIFY_AGGREGATE_NAMESPACE, agg) {
+            log_refund_op_failed(sender, &re);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// #4359 — undo [`check_and_record_notify`] after a downstream failure.
+///
+/// # Errors
+/// Wrapped SQL errors on update failure (both refunds are attempted).
+pub fn refund_notify(conn: &Connection, sender: &str, namespace: &str, bytes: i64) -> Result<()> {
+    let ns = refund_op(conn, sender, namespace, QuotaOp::Memory { bytes });
+    let agg = refund_op(
+        conn,
+        sender,
+        NOTIFY_AGGREGATE_NAMESPACE,
+        QuotaOp::Memory { bytes: 0 },
+    );
+    ns.and(agg)
 }
 
 /// v0.7 K8 / H12 — refund a previously-recorded op. Used by callers
@@ -692,49 +928,70 @@ pub fn check_and_record_storage_only(
     bytes: i64,
 ) -> std::result::Result<(), QuotaCheckError> {
     let _ = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
-    conn.execute_batch(crate::storage::connection::SQL_BEGIN_IMMEDIATE)
+    let write_txn = crate::storage::connection::WriteTxn::begin(conn)
         .map_err(|e| QuotaCheckError::Sql(anyhow::anyhow!("BEGIN IMMEDIATE failed: {e}")))?;
-    let result: std::result::Result<(), QuotaCheckError> = (|| {
-        let row = load_row(conn, agent_id, namespace)
-            .map_err(QuotaCheckError::Sql)?
-            .ok_or_else(|| {
-                QuotaCheckError::Sql(anyhow::anyhow!(
-                    "quota row vanished mid-transaction for agent {agent_id} namespace {namespace}"
-                ))
-            })?;
-        if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
-            return Err(QuotaCheckError::Quota(QuotaError {
-                agent_id: agent_id.to_string(),
-                namespace: namespace.to_string(),
-                limit: QuotaLimit::StorageBytes,
-                current: row.current_storage_bytes,
-                max: row.max_storage_bytes,
-            }));
-        }
-        // Storage bytes are cumulative (never daily-reset), so no
-        // day-roll branch is needed — just accumulate.
-        let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE agent_quotas SET
-               current_storage_bytes = current_storage_bytes + ?1,
-               updated_at = ?2
-             WHERE agent_id = ?3 AND namespace = ?4",
-            params![bytes, now, agent_id, namespace],
-        )
-        .map_err(quota_update_failed)?;
-        Ok(())
-    })();
+    let result = check_and_record_storage_only_in_transaction(conn, agent_id, namespace, bytes);
     match result {
         Ok(()) => {
-            conn.execute_batch(crate::storage::connection::SQL_COMMIT)
+            write_txn
+                .commit()
                 .map_err(|e| QuotaCheckError::Sql(anyhow::anyhow!("quota commit failed: {e}")))?;
             Ok(())
         }
         Err(e) => {
-            let _ = conn.execute_batch(crate::storage::connection::SQL_ROLLBACK);
+            write_txn.rollback();
             Err(e)
         }
     }
+}
+
+/// Charge storage inside a caller-owned transaction so a later DAG failure
+/// rolls back the charge as well as the actions. Shared with the standalone gate.
+///
+/// # Errors
+/// Returns a quota refusal or a database error. Requires an active transaction.
+pub(crate) fn check_and_record_storage_only_in_transaction(
+    conn: &Connection,
+    agent_id: &str,
+    namespace: &str,
+    bytes: i64,
+) -> std::result::Result<(), QuotaCheckError> {
+    crate::storage::record_stop::gate_storage_conn(conn)
+        .map_err(|e| QuotaCheckError::Sql(e.into()))?;
+    if conn.is_autocommit() {
+        return Err(QuotaCheckError::Sql(anyhow::anyhow!(
+            "storage charge requires a transaction"
+        )));
+    }
+    let _ = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
+    let row = load_row(conn, agent_id, namespace)
+        .map_err(QuotaCheckError::Sql)?
+        .ok_or_else(|| {
+            QuotaCheckError::Sql(anyhow::anyhow!(
+                "quota row vanished mid-transaction for agent {agent_id} namespace {namespace}"
+            ))
+        })?;
+    if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+        return Err(QuotaCheckError::Quota(QuotaError {
+            agent_id: agent_id.to_string(),
+            namespace: namespace.to_string(),
+            limit: QuotaLimit::StorageBytes,
+            current: row.current_storage_bytes,
+            max: row.max_storage_bytes,
+        }));
+    }
+    // Storage bytes are cumulative (never daily-reset), so no
+    // day-roll branch is needed — just accumulate.
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE agent_quotas SET
+               current_storage_bytes = current_storage_bytes + ?1,
+               updated_at = ?2
+             WHERE agent_id = ?3 AND namespace = ?4",
+        params![bytes, now, agent_id, namespace],
+    )
+    .map_err(quota_update_failed)?;
+    Ok(())
 }
 
 /// #1807 — byte estimate for a coordination create (action / signal /
@@ -780,6 +1037,58 @@ pub fn refund_storage_only(
         params![bytes, now, agent_id, namespace],
     )?;
     Ok(())
+}
+
+/// FBL-12 (v1.0.0 pre-ship 3x7) — charge the positive storage-byte
+/// GROWTH of a content-growing UPDATE against the row owner's
+/// per-namespace storage cap.
+///
+/// The update funnels (MCP `memory_update`, HTTP `PUT /memories/{id}`,
+/// the `content_append`/`content_replace` patch primitive) historically
+/// bypassed the storage-bytes quota entirely — only `insert` charged it
+/// — so an agent could grow each stored row to `MAX_CONTENT_SIZE`
+/// (64 KiB) while its `current_storage_bytes` counter reflected only the
+/// store-time bytes. That defeats the quota's stated blast-radius
+/// purpose (an agent nominally capped at 100 MiB could occupy multi-GB).
+///
+/// `old_bytes` / `new_bytes` are the `(title + content + serialized
+/// metadata)` byte counts BEFORE and AFTER the update, computed with the
+/// same accounting the write path uses ([`coordination_payload_bytes`]).
+///
+/// - `delta <= 0` (a shrink or no-op): returns `Ok(())` WITHOUT charging
+///   or refunding — the update never gets cheaper to store than its
+///   original charge, mirroring the conservative posture of the insert
+///   path (a caller cannot bank storage credit by shrinking a row).
+/// - `delta > 0`: charges the delta via [`check_and_record_storage_only`]
+///   (atomic `BEGIN IMMEDIATE`, storage-cap enforced, daily write-count
+///   untouched because an update is not a net-new memory). When the
+///   growth would breach `max_storage_bytes` the charge is refused with
+///   [`QuotaCheckError::Quota`] and the caller MUST refuse the update
+///   (fail-closed) — the growth never lands.
+///
+/// The caller refunds the returned delta via [`refund_storage_only`] if
+/// the subsequent update itself fails (e.g. a `VersionConflict`), so a
+/// retry storm on a conflicting update cannot slowly inflate the
+/// counter.
+///
+/// # Errors
+///
+/// - [`QuotaCheckError::Quota`] when the growth would exceed
+///   `max_storage_bytes`.
+/// - [`QuotaCheckError::Sql`] when the substrate read or write fails.
+pub fn charge_update_growth(
+    conn: &Connection,
+    agent_id: &str,
+    namespace: &str,
+    old_bytes: i64,
+    new_bytes: i64,
+) -> std::result::Result<i64, QuotaCheckError> {
+    let delta = new_bytes.saturating_sub(old_bytes);
+    if delta <= 0 {
+        return Ok(0);
+    }
+    check_and_record_storage_only(conn, agent_id, namespace, delta)?;
+    Ok(delta)
 }
 
 /// v0.7 K8 — record a successful write against the
@@ -875,6 +1184,10 @@ pub fn record_op(conn: &Connection, agent_id: &str, namespace: &str, op: QuotaOp
 ///
 /// Wrapped SQL errors on update failure.
 pub fn reset_daily(conn: &Connection) -> Result<usize> {
+    // Wave-2 B10 — OUT-OF-PLANE for record-stop: this is a quota
+    // calendar roll (`agent_quotas` day-bucket), not record-plane
+    // content. Freezing it under stop would leave daily caps stuck
+    // across a resume. B7 allowlist keeps the write-SQL exception.
     let now = chrono::Utc::now().to_rfc3339();
     let today = day_bucket(&now);
     let affected = conn.execute(
@@ -905,6 +1218,48 @@ pub fn reset_daily(conn: &Connection) -> Result<usize> {
 /// Wrapped SQL errors on read failure.
 pub fn get_status(conn: &Connection, agent_id: &str, namespace: &str) -> Result<QuotaStatus> {
     ensure_row(conn, agent_id, namespace)
+}
+
+/// #3171 — NON-MATERIALISING twin of [`get_status`] for pure REPORTING
+/// surfaces. `get_status` calls [`ensure_row`], so a *read* WRITES: an
+/// ungated `memory_quota_status` call with an arbitrary
+/// `(agent_id, namespace)` pair INSERTs a row, giving any MCP caller an
+/// unbounded row-injection primitive into `agent_quotas` (fleet-manageability
+/// hazard: the operator's quota census fills with rows for principals that
+/// never existed). This variant returns the SAME wire shape from a
+/// synthesised default when no row exists, and writes nothing. The real
+/// write paths (`check_and_record` / `record_*`) still materialise the row on
+/// the first actual write, so no accounting is lost.
+///
+/// # Errors
+/// Wrapped SQL errors on read failure.
+pub fn peek_status(conn: &Connection, agent_id: &str, namespace: &str) -> Result<QuotaStatus> {
+    if let Some(row) = load_row(conn, agent_id, namespace)? {
+        return Ok(row);
+    }
+    Ok(default_status(agent_id, namespace))
+}
+
+/// #3171 — the unwritten default row [`peek_status`] reports for an
+/// `(agent_id, namespace)` tuple that has never been written to. Byte-identical
+/// to the row [`ensure_row`] would have INSERTed, minus the INSERT.
+#[must_use]
+pub fn default_status(agent_id: &str, namespace: &str) -> QuotaStatus {
+    let now = chrono::Utc::now().to_rfc3339();
+    let defaults = quota_defaults();
+    QuotaStatus {
+        agent_id: agent_id.to_string(),
+        namespace: namespace.to_string(),
+        max_memories_per_day: defaults.max_memories_per_day,
+        max_storage_bytes: defaults.max_storage_bytes,
+        max_links_per_day: defaults.max_links_per_day,
+        current_memories_today: 0,
+        current_storage_bytes: 0,
+        current_links_today: 0,
+        day_started_at: day_bucket(&now),
+        created_at: now.clone(),
+        updated_at: now,
+    }
 }
 
 /// v0.7 K8 / #1156 — read the aggregate quota row for an agent,
@@ -938,11 +1293,11 @@ pub fn get_aggregate_status(conn: &Connection, agent_id: &str) -> Result<QuotaSt
                 COALESCE(MIN(day_started_at), ''),
                 COALESCE(MIN(created_at), ''),
                 COALESCE(MAX(updated_at), '')
-             FROM agent_quotas WHERE agent_id = ?1",
+             FROM agent_quotas WHERE agent_id = ?1 AND namespace <> ?2",
         )
         .context("failed to prepare aggregate quota query")?;
     let row: Option<(i64, i64, i64, i64, i64, i64, String, String, String)> = stmt
-        .query_row(params![agent_id], |r| {
+        .query_row(params![agent_id, NOTIFY_AGGREGATE_NAMESPACE], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -977,6 +1332,28 @@ pub fn get_aggregate_status(conn: &Connection, agent_id: &str) -> Result<QuotaSt
     }
     // No rows at all: fall back to ensure_row at the global sentinel.
     ensure_row(conn, agent_id, GLOBAL_NAMESPACE)
+}
+
+/// #3171 — NON-MATERIALISING twin of [`get_aggregate_status`] (see
+/// [`peek_status`] for the rationale): identical rollup, but an agent with no
+/// rows at all reports the synthesised `_global` default instead of INSERTing
+/// one.
+///
+/// # Errors
+/// Wrapped SQL errors on read failure.
+pub fn peek_aggregate_status(conn: &Connection, agent_id: &str) -> Result<QuotaStatus> {
+    let has_row: bool = conn
+        .query_row(
+            "SELECT 1 FROM agent_quotas WHERE agent_id = ?1 LIMIT 1",
+            params![agent_id],
+            |_| Ok(1i32),
+        )
+        .optional()?
+        .is_some();
+    if has_row {
+        return get_aggregate_status(conn, agent_id);
+    }
+    Ok(default_status(agent_id, GLOBAL_NAMESPACE))
 }
 
 /// v0.7 K8 — read every quota row in the substrate. Backs the
@@ -1056,6 +1433,14 @@ mod tests {
 
     fn fresh_db() -> Connection {
         let conn = Connection::open_in_memory().expect("open in-memory");
+        // #3877 — the record-stop write gate is fail-CLOSED: every gated write
+        // reads `signed_events` via `read_state_sqlite`, so a bare fixture must
+        // ship that table or the gate refuses with RecordStopIndeterminate.
+        // Self-sufficient under a filtered run (no reliance on cross-test cache).
+        conn.execute_batch(include_str!(
+            "../migrations/sqlite/0020_v07_signed_events.sql"
+        ))
+        .expect("apply v20 signed_events migration");
         // Apply the K8 substrate via the production migration ladder:
         // v28 creates the legacy single-PK table; v50 migrates it to
         // the compound `(agent_id, namespace)` PK shape #1156 ships.
@@ -1069,6 +1454,66 @@ mod tests {
         ))
         .expect("apply v50 per-namespace migration");
         conn
+    }
+
+    // #7561 — the shared batch charge is title + content UTF-8 bytes only.
+    #[test]
+    fn memory_charge_bytes_counts_title_and_content_only_7561() {
+        let memory: crate::models::Memory = serde_json::from_value(serde_json::json!({
+            "id": "m", "tier": "mid", "namespace": "ns", "title": "héllo",
+            "content": "abc", "tags": ["a-long-tag-not-charged"], "priority": 5,
+            "confidence": 1.0, "source": "t", "access_count": 0,
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
+        }))
+        .expect("minimal memory");
+        // "héllo" is 6 UTF-8 bytes, "abc" is 3.
+        assert_eq!(memory_charge_bytes(&memory), 9);
+    }
+
+    // FBL-12 (v1.0.0 pre-ship 3x7) — charge_update_growth charges only the
+    // positive byte delta of a content-growing update.
+    #[test]
+    fn fbl12_charge_update_growth_charges_positive_delta() {
+        let conn = fresh_db();
+        let charged =
+            charge_update_growth(&conn, "agent-g", GLOBAL_NAMESPACE, 100, 250).expect("charge");
+        assert_eq!(charged, 150, "delta = new - old");
+        let status = get_status(&conn, "agent-g", GLOBAL_NAMESPACE).expect("status");
+        assert_eq!(status.current_storage_bytes, 150);
+    }
+
+    // FBL-12 — a shrink / no-op update charges nothing (never a refund,
+    // never negative credit).
+    #[test]
+    fn fbl12_charge_update_growth_noop_on_shrink() {
+        let conn = fresh_db();
+        let charged =
+            charge_update_growth(&conn, "agent-s", GLOBAL_NAMESPACE, 250, 100).expect("charge");
+        assert_eq!(charged, 0);
+        let status = get_status(&conn, "agent-s", GLOBAL_NAMESPACE).expect("status");
+        assert_eq!(status.current_storage_bytes, 0, "no charge on shrink");
+    }
+
+    // FBL-12 — growth past the storage cap is REFUSED (fail-closed) so an
+    // update cannot bypass max_storage_bytes.
+    #[test]
+    fn fbl12_charge_update_growth_refuses_past_cap() {
+        let conn = fresh_db();
+        // Seed the row then clamp the cap to a tiny value.
+        charge_update_growth(&conn, "agent-c", GLOBAL_NAMESPACE, 0, 10).expect("seed");
+        conn.execute(
+            "UPDATE agent_quotas SET max_storage_bytes = 20
+             WHERE agent_id = ?1 AND namespace = ?2",
+            params!["agent-c", GLOBAL_NAMESPACE],
+        )
+        .unwrap();
+        // current = 10, growth of 100 → 110 > 20 → refused.
+        let err = charge_update_growth(&conn, "agent-c", GLOBAL_NAMESPACE, 0, 100)
+            .expect_err("must refuse growth past cap");
+        assert!(matches!(err, QuotaCheckError::Quota(_)));
+        // The refusal did not mutate the counter.
+        let status = get_status(&conn, "agent-c", GLOBAL_NAMESPACE).expect("status");
+        assert_eq!(status.current_storage_bytes, 10, "refused charge is atomic");
     }
 
     #[test]

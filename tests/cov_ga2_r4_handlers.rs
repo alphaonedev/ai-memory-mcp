@@ -72,6 +72,8 @@
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::let_underscore_untyped)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -148,8 +150,8 @@ fn enable_admin_header_trust() {
 // the legacy db path and the trait).
 // ---------------------------------------------------------------------------
 
-fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile, Db) {
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile, Db) {
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -174,7 +176,7 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile, Db) {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -183,17 +185,30 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile, Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_AGENT.to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (
         ai_memory::build_router(api_key_state, app_state),
@@ -204,8 +219,8 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile, Db) {
 
 /// SQLite router with `verify_require_nonce = true` so the strict-mode
 /// missing-nonce 400 arm in `verify_link_handler` is reachable.
-fn sqlite_router_strict_nonce() -> (axum::Router, tempfile::NamedTempFile) {
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+fn sqlite_router_strict_nonce() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen");
@@ -230,7 +245,7 @@ fn sqlite_router_strict_nonce() -> (axum::Router, tempfile::NamedTempFile) {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -239,28 +254,47 @@ fn sqlite_router_strict_nonce() -> (axum::Router, tempfile::NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_AGENT.to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
 
 async fn pg_store_and_router(url: &str) -> (PostgresStore, axum::Router) {
     let store_concrete = PostgresStore::connect(url).await.expect("connect postgres");
-    let router = router_for_pg(store_concrete.clone());
+    let router = router_for_pg(
+        store_concrete.clone(),
+        Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty()),
+    );
     (store_concrete, router)
 }
 
-fn router_for_pg(store_concrete: PostgresStore) -> axum::Router {
+fn router_for_pg(
+    store_concrete: PostgresStore,
+    registry: Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys>,
+) -> axum::Router {
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
     let db: Db = Arc::new(Mutex::new((
         conn,
@@ -282,7 +316,7 @@ fn router_for_pg(store_concrete: PostgresStore) -> axum::Router {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -291,17 +325,26 @@ fn router_for_pg(store_concrete: PostgresStore) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_AGENT.to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: Arc::clone(&registry),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: registry,
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -428,7 +471,11 @@ fn signed_approval_request_ts(pending_id: &str, body: &Value, ts: i64) -> Reques
     let body_bytes = serde_json::to_vec(body).unwrap();
     let body_str = String::from_utf8(body_bytes.clone()).unwrap();
     let ts_str = ts.to_string();
-    let canonical = format!("{ts_str}.POST.{pending_id}.{body_str}");
+    // #8495 layout v2: the approver is inside the signed subject.
+    let canonical = format!(
+        "{ts_str}.POST.{}.{body_str}",
+        ai_memory::handlers::agent_api_key::approval_subject(pending_id, ADMIN_AGENT)
+    );
     let key_hash = sha256_hex(HMAC_SECRET_HEX);
     let sig = hmac_sha256_hex(&key_hash, &canonical);
     Request::builder()
@@ -454,6 +501,8 @@ fn mem(id: &str, ns: &str, title: &str, owner: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -517,6 +566,9 @@ async fn admin_register_invalid_agent_type_is_400() {
 
 #[tokio::test]
 async fn admin_register_sqlite_create_path() {
+    // #7259 — a sibling test used to install the admin header trust for this process; under
+    // cargo nextest (one process per test) the test installs its own prerequisite.
+    enable_admin_header_trust();
     let (r, _t, _db) = sqlite_router();
     let agent_id = uid("ai:cov-ga2-r4-reg");
     let (status, body) = post_as(
@@ -1007,8 +1059,11 @@ async fn links_create_not_owner_is_403() {
     let tgt = uid("ln-tgt");
     {
         let lock = db.lock().await;
-        ai_memory::db::insert(&lock.0, &mem(&src, &ns, "src", "ai:another-owner"))
-            .expect("seed src");
+        // #8994: mark source collective so NON_ADMIN_AGENT can see it and reach
+        // the caller-vs-source-owner 403 arm (private non-owned sources 404).
+        let mut src_mem = mem(&src, &ns, "src", "ai:another-owner");
+        src_mem.metadata["scope"] = json!("collective");
+        ai_memory::db::insert(&lock.0, &src_mem).expect("seed src");
         ai_memory::db::insert(&lock.0, &mem(&tgt, &ns, "tgt", "ai:another-owner"))
             .expect("seed tgt");
     }
@@ -1080,10 +1135,10 @@ async fn links_delete_invalid_triple_is_400() {
 }
 
 #[tokio::test]
-async fn links_delete_missing_source_is_deleted_false() {
+async fn links_delete_missing_source_is_404_not_found_8994() {
     let (r, _t, _db) = sqlite_router();
-    // No such source memory → falls through to db::delete_link returning
-    // deleted:false (the missing-source arm).
+    // #9466 E-1 — neither endpoint exists: `DELETE /api/v1/links` answers
+    // 200 `{"deleted": false}` and writes nothing.
     let (status, body) = delete_as(
         &r,
         "/api/v1/links",
@@ -1092,7 +1147,7 @@ async fn links_delete_missing_source_is_deleted_false() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["deleted"], false);
+    assert_eq!(body, json!({"deleted": false}));
 }
 
 #[tokio::test]
@@ -1103,7 +1158,12 @@ async fn links_delete_not_owner_is_403() {
     let tgt = uid("dl-tgt");
     {
         let lock = db.lock().await;
-        ai_memory::db::insert(&lock.0, &mem(&src, &ns, "src", "ai:owner-a")).expect("seed src");
+        // #9390 L3: a hidden (scope=private) owned source answers the decoy
+        // 200 {"deleted": false}; seed scope=collective so the visible-source
+        // non-owner 403 NOT_OWNER gate is exercised.
+        let mut src_mem = mem(&src, &ns, "src", "ai:owner-a");
+        src_mem.metadata = json!({ "agent_id": "ai:owner-a", "scope": "collective" });
+        ai_memory::db::insert(&lock.0, &src_mem).expect("seed src");
         ai_memory::db::insert(&lock.0, &mem(&tgt, &ns, "tgt", "ai:owner-b")).expect("seed tgt");
     }
     let (status, body) = delete_as(
@@ -1375,7 +1435,10 @@ async fn approval_decide_invalid_id_is_400() {
     let body_bytes = serde_json::to_vec(&body).unwrap();
     let body_str = String::from_utf8(body_bytes.clone()).unwrap();
     let ts = chrono::Utc::now().timestamp().to_string();
-    let canonical = format!("{ts}.POST.{pending_id}.{body_str}");
+    let canonical = format!(
+        "{ts}.POST.{}.{body_str}",
+        ai_memory::handlers::agent_api_key::approval_subject(&pending_id, ADMIN_AGENT)
+    );
     let sig = hmac_sha256_hex(&sha256_hex(HMAC_SECRET_HEX), &canonical);
     let req = Request::builder()
         .method("POST")
@@ -1456,7 +1519,10 @@ async fn approval_decide_approve_sqlite_execute_path() {
     let body_bytes = serde_json::to_vec(&body).unwrap();
     let body_str = String::from_utf8(body_bytes.clone()).unwrap();
     let ts = chrono::Utc::now().timestamp().to_string();
-    let canonical = format!("{ts}.POST.{pending_id}.{body_str}");
+    let canonical = format!(
+        "{ts}.POST.{}.{body_str}",
+        ai_memory::handlers::agent_api_key::approval_subject(&pending_id, &approver)
+    );
     let sig = hmac_sha256_hex(&sha256_hex(HMAC_SECRET_HEX), &canonical);
     let req = Request::builder()
         .method("POST")
@@ -1480,10 +1546,17 @@ async fn approval_decide_deny_sqlite_path() {
     let (r, _t, db) = sqlite_router();
     let ns = uid("cov-ga2-r4-deny");
     let requester = uid("ai:cov-ga2-r4-dreq");
+    // v1.0.0 #3448 — the deny arm now enforces the SAME approver eligibility
+    // the approve arm does (`ApproveSurface::Http`, unconditional), so the
+    // decider must be a REGISTERED agent DISTINCT from the requester. Before
+    // #3448 this test vetoed as the requester itself, which is exactly the
+    // separation-of-duties violation approve has always refused.
+    let decider = uid("ai:cov-ga2-r4-ddec");
     let queued = mem(&uid("pa"), &ns, "needs approval", &requester);
     let payload = serde_json::to_value(&queued).expect("serialize payload");
     let pending_id = {
         let lock = db.lock().await;
+        ai_memory::db::register_agent(&lock.0, &decider, "ai:generic", &[]).ok();
         ai_memory::db::queue_pending_action(
             &lock.0,
             ai_memory::models::GovernedAction::Store,
@@ -1494,17 +1567,20 @@ async fn approval_decide_deny_sqlite_path() {
         )
         .expect("queue pending")
     };
-    let body = json!({"decision": "deny", "remember": "forever"});
+    let body = json!({"decision": "deny", "remember": "session"});
     let body_bytes = serde_json::to_vec(&body).unwrap();
     let body_str = String::from_utf8(body_bytes.clone()).unwrap();
     let ts = chrono::Utc::now().timestamp().to_string();
-    let canonical = format!("{ts}.POST.{pending_id}.{body_str}");
+    let canonical = format!(
+        "{ts}.POST.{}.{body_str}",
+        ai_memory::handlers::agent_api_key::approval_subject(&pending_id, &decider)
+    );
     let sig = hmac_sha256_hex(&sha256_hex(HMAC_SECRET_HEX), &canonical);
     let req = Request::builder()
         .method("POST")
         .uri(format!("/api/v1/approvals/{pending_id}"))
         .header("content-type", "application/json")
-        .header("x-agent-id", &requester)
+        .header("x-agent-id", &decider)
         .header("x-ai-memory-signature", format!("sha256={sig}"))
         .header("x-ai-memory-timestamp", ts)
         .body(Body::from(body_bytes))
@@ -1616,10 +1692,62 @@ async fn pg_post(
     post_as(router, uri, agent, body).await
 }
 
+/// #8574: credential routes require the admin's enrolled key once the registry
+/// is populated, even while the legacy header-trust opt-in is enabled.
+async fn keyed_admin_request(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header(ai_memory::HEADER_AGENT_ID, ADMIN_AGENT)
+        .header(ai_memory::HEADER_API_KEY, token)
+        .body(Body::from(serde_json::to_vec(body).expect("request body")))
+        .expect("request");
+    decode(router, request).await
+}
+
 // admin::register_agent + bind_agent_pubkey postgres arms.
 pg_test!(pg_register_then_bind_postgres_arm, url, {
     enable_admin_header_trust();
-    let (_store, router) = pg_store_and_router(&url).await;
+    let (store, router) = pg_store_and_router(&url).await;
+    // #8574: CI may already contain another test's enrolled key. A fresh
+    // database must exercise that same authoritative-registry condition.
+    let seeded = store
+        .bind_agent_api_key(
+            &ai_memory::store::CallerContext::for_admin(
+                ai_memory::identity::sentinels::DAEMON_PRINCIPAL,
+            ),
+            &uid("ai:unrelated-8574"),
+            &sha256_hex(&uid("unrelated-key-8574")),
+        )
+        .await
+        .expect("seed unrelated enrolled key");
+    assert_eq!(seeded, ai_memory::storage::BindApiKeyOutcome::Bound);
+    let admin_token = uid("admin-key-8574");
+    let admin_digest = sha256_hex(&admin_token);
+    let seeded = store
+        .bind_agent_api_key(
+            &ai_memory::store::CallerContext::for_admin(
+                ai_memory::identity::sentinels::DAEMON_PRINCIPAL,
+            ),
+            ADMIN_AGENT,
+            &admin_digest,
+        )
+        .await
+        .expect("seed admin key");
+    assert_eq!(seeded, ai_memory::storage::BindApiKeyOutcome::Bound);
+    let registry = Arc::new(
+        ai_memory::handlers::identity_binding::EnrolledAgentKeys::from_map(
+            std::collections::HashMap::from([(admin_digest, ADMIN_AGENT.to_string())]),
+        ),
+    );
+    let authenticated_router = router_for_pg(store, registry);
     let agent_id = uid("ai:cov-ga2-r4-pgreg");
     let (rs, rb) = pg_post(
         &router,
@@ -1632,11 +1760,46 @@ pg_test!(pg_register_then_bind_postgres_arm, url, {
     assert_eq!(rb["storage_backend"], "postgres");
 
     let kp = ai_memory::identity::keypair::generate(&agent_id).expect("keypair");
-    let (bs, bb) = put_as(
+    let pubkey_b64 = kp.public_base64();
+    // #3464 — proof of possession: take the single-use challenge, sign it.
+    let challenge_uri = format!("/api/v1/agents/{agent_id}/pubkey/challenge");
+    let (claimed_status, _) = pg_post(
         &router,
-        &format!("/api/v1/agents/{agent_id}/pubkey"),
+        &challenge_uri,
         ADMIN_AGENT,
-        &json!({"pubkey_b64": kp.public_base64()}),
+        &json!({"pubkey_b64": pubkey_b64}),
+    )
+    .await;
+    assert_eq!(claimed_status, StatusCode::FORBIDDEN);
+    let (cs, cb) = keyed_admin_request(
+        &authenticated_router,
+        "POST",
+        &challenge_uri,
+        &admin_token,
+        &json!({"pubkey_b64": pubkey_b64}),
+    )
+    .await;
+    assert_eq!(cs, StatusCode::OK, "challenge body={cb}");
+    let challenge = ai_memory::identity::pubkey_bind::BindChallenge {
+        nonce_b64: cb["nonce"].as_str().expect("nonce").to_string(),
+        agent_id: agent_id.clone(),
+        pubkey_b64: pubkey_b64.clone(),
+        expires_at: cb["expires_at"].as_str().expect("expires_at").to_string(),
+    };
+    let proof_b64 = ai_memory::identity::pubkey_bind::sign_bind_challenge(
+        kp.private.as_ref().expect("generated private key"),
+        &challenge,
+    );
+    let (bs, bb) = keyed_admin_request(
+        &authenticated_router,
+        "PUT",
+        &format!("/api/v1/agents/{agent_id}/pubkey"),
+        &admin_token,
+        &json!({
+            "pubkey_b64": pubkey_b64,
+            "nonce": challenge.nonce_b64,
+            "proof_b64": proof_b64,
+        }),
     )
     .await;
     assert_eq!(bs, StatusCode::OK, "bind body={bb}");
@@ -1697,7 +1860,10 @@ pg_test!(pg_stats_and_gc_postgres_arms, url, {
 pg_test!(pg_export_postgres_arm, url, {
     enable_admin_header_trust();
     let (_store, router) = pg_store_and_router(&url).await;
-    let (status, body) = get_as(&router, "/api/v1/export", ADMIN_AGENT).await;
+    // #3288 — the shared pg test database can exceed the unpaged ceiling,
+    // where an unpaged export is now refused (413); one bounded page drives
+    // the same postgres arm.
+    let (status, body) = get_as(&router, "/api/v1/export?limit=10", ADMIN_AGENT).await;
     assert_eq!(status, StatusCode::OK, "export body={body}");
     assert_eq!(body["storage_backend"], "postgres");
     assert!(body.get("memories").is_some());

@@ -33,13 +33,15 @@
 //! env-mutating case additionally serialises on [`ENV_LOCK`];
 //! edition-2024 requires the `unsafe` env mutators.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -53,8 +55,8 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Build a router with `storage_backend = Postgres` but backed by an
 /// `SqliteStore`, so the postgres attestation gate fires while the
 /// bound-key lookup + write land on the sqlite adapter.
-fn build_fake_pg_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
-    let f = NamedTempFile::new().expect("tempfile");
+fn build_fake_pg_router() -> (axum::Router, SidecarTempFile, std::path::PathBuf) {
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -80,7 +82,7 @@ fn build_fake_pg_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
         // The headline trick: claim to be Postgres while running on Sqlite.
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -89,17 +91,30 @@ fn build_fake_pg_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f, db_path)
@@ -108,10 +123,16 @@ fn build_fake_pg_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
 /// Register `agent_id` and bind `kp`'s public key through a fresh
 /// connection on the daemon's db file so the gate's async
 /// `MemoryStore::agent_pubkey` lookup (sqlite adapter) resolves it.
-fn provision_agent(db_path: &std::path::Path, agent_id: &str, pubkey_b64: &str) {
+fn provision_agent(
+    db_path: &std::path::Path,
+    agent_id: &str,
+    kp: &ai_memory::identity::keypair::AgentKeypair,
+) {
     let conn = ai_memory::db::open(db_path).expect("reopen for provision");
     ai_memory::storage::register_agent(&conn, agent_id, "nhi", &[]).expect("register");
-    ai_memory::storage::bind_agent_pubkey(&conn, agent_id, pubkey_b64).expect("bind");
+    // #3464 — the bind now demands proof of possession; the helper holds the
+    // private half, so it runs the real handshake rather than asserting a key.
+    ai_memory::storage::bind_agent_pubkey_with_keypair(&conn, agent_id, kp).expect("bind");
 }
 
 /// Standard-base64 Ed25519 signature over the canonical store envelope.
@@ -157,11 +178,15 @@ async fn post_memory(router: &axum::Router, agent_id: &str, body: Value) -> (Sta
 async fn pg_signed_store_stamps_agent_attested_and_adopts_created_at() {
     let (router, _f, db_path) = build_fake_pg_router();
     let kp = ai_memory::identity::keypair::generate("ai:alice").expect("keypair");
-    provision_agent(&db_path, "ai:alice", &kp.public_base64());
+    provision_agent(&db_path, "ai:alice", &kp);
 
     let title = "pg-signed";
     let content = "This is the body of pg-signed, long enough to be meaningful prose.";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     let sig_b64 = sign_envelope(&kp, "ai:alice", "attest-pg", title, content, &created_at);
 
     let (status, resp) = post_memory(
@@ -202,11 +227,15 @@ async fn pg_forged_signature_is_rejected_403() {
     let (router, _f, db_path) = build_fake_pg_router();
     let bound = ai_memory::identity::keypair::generate("ai:alice").expect("kp1");
     let attacker = ai_memory::identity::keypair::generate("ai:alice").expect("kp2");
-    provision_agent(&db_path, "ai:alice", &bound.public_base64());
+    provision_agent(&db_path, "ai:alice", &bound);
 
     let title = "pg-forged";
     let content = "This is the body of pg-forged, long enough to be meaningful prose.";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     // Sign with the attacker key — does NOT match the bound key.
     let sig_b64 = sign_envelope(
         &attacker,

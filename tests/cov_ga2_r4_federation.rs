@@ -36,7 +36,7 @@
 //!   the `429` envelope).
 //! - **`src/cli/schema_init.rs`** — the live-Postgres `embedding_dim`
 //!   in-place conversion arm (`init_and_enumerate_postgres` →
-//!   `migrate_embedding_dim` returning `true`) + the AGE-bootstrap branch
+//!   `migrate_embedding_dim_for` returning `true`) + the AGE-bootstrap branch
 //!   when the `age` extension is present, via the public
 //!   [`ai_memory::cli::schema_init::run`] entry-point.
 //!
@@ -81,9 +81,52 @@ use ai_memory::store::postgres::PostgresStore;
 // ───────────────────────────────────────────────────────────────────
 
 /// Serialises the Postgres router tests that touch the process-global
-/// federation env (none here flip env, but the quota-defaults OnceLock +
-/// the shared scratch DB connection are best kept off the parallel path).
+/// federation env, quota-defaults OnceLock, and shared scratch DB connection.
 static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
+
+/// #3582: authorize only this fixture's peer and namespace. The caller holds
+/// FED_ENV_LOCK until after this guard drops, including during panic unwinding.
+struct NamespaceScopeGuard([(&'static str, Option<std::ffi::OsString>); 2]);
+
+impl NamespaceScopeGuard {
+    fn new(peer: &str, namespace: &str) -> Self {
+        use ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV;
+        use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+        let guard = Self([
+            (PEER_ATTESTATION_ENV, std::env::var_os(PEER_ATTESTATION_ENV)),
+            (
+                REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                std::env::var_os(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV),
+            ),
+        ]);
+        let allowlist = json!({peer: {
+            "allowed_sender_agent_ids": [peer],
+            "allowed_namespaces": [namespace],
+        }});
+        // SAFETY: every caller holds FED_ENV_LOCK; Drop restores both variables
+        // before that async mutex guard is released.
+        unsafe {
+            std::env::set_var(PEER_ATTESTATION_ENV, allowlist.to_string());
+            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
+        }
+        guard
+    }
+}
+
+impl Drop for NamespaceScopeGuard {
+    fn drop(&mut self) {
+        // SAFETY: the enclosing test still holds FED_ENV_LOCK.
+        for (key, previous) in &self.0 {
+            unsafe {
+                if let Some(value) = previous {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
+}
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
@@ -99,6 +142,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str, owner: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -172,6 +217,8 @@ async fn spawn_mock_peer(status_line: &'static str, body: &'static str) -> Strin
 fn quorum_config_w2(
     peers: Vec<ai_memory::federation::PeerEndpoint>,
 ) -> ai_memory::federation::FederationConfig {
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -197,6 +244,7 @@ fn peer(id: &str, url: String) -> ai_memory::federation::PeerEndpoint {
     ai_memory::federation::PeerEndpoint {
         id: id.to_string(),
         sync_push_url: url,
+        outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     }
 }
 
@@ -278,9 +326,13 @@ async fn broadcast_store_partial_quorum_warns_when_one_of_two_peers_silent() {
 async fn broadcast_restore_quorum_peer_ack_meets_quorum() {
     let url = spawn_mock_peer("200 OK", "{}").await;
     let cfg = quorum_config_w2(vec![peer("peer-restore-ack", url)]);
-    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(&cfg, "restore-ack")
-        .await
-        .expect("restore quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(
+        &cfg,
+        "restore-ack",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("restore quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
@@ -288,9 +340,13 @@ async fn broadcast_restore_quorum_peer_ack_meets_quorum() {
 async fn broadcast_restore_quorum_id_drift_does_not_meet_quorum() {
     let url = spawn_mock_peer("200 OK", "{\"ids\":[\"some-other-id\"]}").await;
     let cfg = quorum_config_w2(vec![peer("peer-restore-drift", url)]);
-    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(&cfg, "restore-drift")
-        .await
-        .expect("restore quorum returns tracker on id-drift");
+    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(
+        &cfg,
+        "restore-drift",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("restore quorum returns tracker on id-drift");
     assert!(matches!(
         tracker.finalise(std::time::Instant::now()),
         Err(ai_memory::replication::QuorumError::QuorumNotMet { .. })
@@ -312,6 +368,7 @@ fn pending_action(id: &str) -> PendingAction {
         decided_by: None,
         decided_at: None,
         approvals: Vec::new(),
+        decision_attestation: None,
     }
 }
 
@@ -351,9 +408,13 @@ async fn broadcast_pending_decision_quorum_peer_ack_meets_quorum() {
         approved: true,
         decider: "ai:ga2-r4-sender".to_string(),
     };
-    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(&cfg, &decision)
-        .await
-        .expect("pending-decision quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(
+        &cfg,
+        &decision,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("pending-decision quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
@@ -368,9 +429,13 @@ async fn broadcast_pending_decision_quorum_peer_fail_does_not_meet_quorum() {
         approved: false,
         decider: "ai:ga2-r4-sender".to_string(),
     };
-    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(&cfg, &decision)
-        .await
-        .expect("pending-decision quorum returns tracker even when peer 500s");
+    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(
+        &cfg,
+        &decision,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("pending-decision quorum returns tracker even when peer 500s");
     assert!(matches!(
         tracker.finalise(std::time::Instant::now()),
         Err(ai_memory::replication::QuorumError::QuorumNotMet { .. })
@@ -497,7 +562,7 @@ async fn bulk_catchup_push_unreachable_peer_is_collected() {
     // of bulk_catchup_push. Tight client timeout keeps the test fast.
     let cfg = quorum_config_w2(vec![peer(
         "peer-catchup-unreachable",
-        "http://127.0.0.1:1/api/v1/sync/push".to_string(),
+        "https://127.0.0.1:1/api/v1/sync/push".to_string(),
     )]);
     let memories = vec![r4_memory("catchup-net-err")];
     let errs = ai_memory::federation::sync::bulk_catchup_push(&cfg, &memories).await;
@@ -548,7 +613,7 @@ async fn pg_router_with_db(url: &str, db: Db) -> axum::Router {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -557,17 +622,30 @@ async fn pg_router_with_db(url: &str, db: Db) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec!["ai:cov-ga2-r4".to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -678,6 +756,7 @@ async fn pg_sync_push_quota_refusal_returns_429() {
     }
     let peer = uid("ai:cov-ga2-r4-quota");
     let ns = uid("cov-ga2-r4-quota");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
 
     // #1544 — the federation RECEIVE path now charges the per-agent
     // STORAGE-BYTES ceiling ONLY (not the daily write-count), so a
@@ -714,7 +793,11 @@ async fn pg_sync_push_quota_refusal_returns_429() {
         "memories": [memory_json(&uid("ga2r4-quota-m"), &ns, &peer)]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body)).await;
+    let mut request = push_req(&body);
+    request
+        .headers_mut()
+        .insert("x-peer-id", peer.parse().expect("fixture peer header"));
+    let (status, b) = decode(&r, request).await;
     unsafe {
         std::env::remove_var(ai_memory::federation::signing::REQUIRE_SIG_ENV);
         std::env::remove_var(ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV);
@@ -738,7 +821,7 @@ async fn pg_sync_push_quota_refusal_returns_429() {
 
 // ===================================================================
 // cli::schema_init — live-postgres embedding-dim in-place conversion arm
-// (init_and_enumerate_postgres → migrate_embedding_dim returning `true`).
+// (init_and_enumerate_postgres → migrate_embedding_dim_for returning `true`).
 // ===================================================================
 
 #[tokio::test]
@@ -758,7 +841,7 @@ async fn schema_init_postgres_embedding_dim_conversion_round_trip() {
             let mut stderr = Vec::<u8>::new();
             let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
             let args = ai_memory::cli::schema_init::SchemaInitArgs {
-                store_url: url,
+                store_url: Some(url),
                 json: true,
                 embedding_dim: Some(dim),
                 // This test deliberately drives the destructive in-place
@@ -781,7 +864,7 @@ async fn schema_init_postgres_embedding_dim_conversion_round_trip() {
     let v0 = run_at(384).await;
     assert_eq!(v0["embedding_dim"].as_i64(), Some(384), "init at 384: {v0}");
 
-    // Step 2 — convert to 768. migrate_embedding_dim alters the column,
+    // Step 2 — convert to 768. migrate_embedding_dim_for alters the column,
     // NULLs embeddings, and returns true → embedding_dim_migrated=true
     // (the live-conversion arm init_and_enumerate_postgres:413-425). When the
     // DB was already at 768 from a prior run this is a no-op (false); accept
@@ -794,7 +877,7 @@ async fn schema_init_postgres_embedding_dim_conversion_round_trip() {
     );
 
     // Step 3 — re-run at 768: idempotent no-op (embedding_dim_migrated=false),
-    // exercising the migrate_embedding_dim Ok(false) arm.
+    // exercising the migrate_embedding_dim_for Ok(false) arm.
     let idempotent_rerun = run_at(768).await;
     assert_eq!(
         idempotent_rerun["embedding_dim"].as_i64(),
@@ -826,7 +909,7 @@ async fn schema_init_postgres_reports_age_projection_field() {
     let mut stderr = Vec::<u8>::new();
     let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
     let args = ai_memory::cli::schema_init::SchemaInitArgs {
-        store_url: url,
+        store_url: Some(url),
         json: true,
         embedding_dim: Some(384),
         force_reembed: false,

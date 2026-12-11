@@ -39,6 +39,7 @@ use crate::governance::capability::{
     mint_with_secret, read_root_secret, verify, write_root_secret,
 };
 use crate::identity::keypair;
+use crate::storage::snapshot_file::NotDurableReport;
 
 /// Shared caveat flags for `mint` / `attenuate`. Every provided flag
 /// becomes one first-party [`Caveat`]; each further NARROWS the grant
@@ -181,16 +182,19 @@ fn resolve_key_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 /// What an idempotent `capability init` (R9, #1960) actually did.
-struct OwnerInitOutcome {
+pub(crate) struct OwnerInitOutcome {
     /// A fresh `owner.priv`/`owner.pub` keypair was generated this call.
     created_keypair: bool,
     /// A fresh `owner.caproot` mint secret was written this call.
     created_root_secret: bool,
+    /// #10309 — the files written this call but not confirmed durable; the
+    /// command fails closed on them (#10329).
+    pub(crate) not_durable: NotDurableReport,
 }
 
 impl OwnerInitOutcome {
     /// True when both halves already existed (the call was a pure no-op).
-    fn already_initialized(&self) -> bool {
+    pub(crate) fn already_initialized(&self) -> bool {
         !self.created_keypair && !self.created_root_secret
     }
 }
@@ -200,18 +204,37 @@ impl OwnerInitOutcome {
 /// `owner.caproot` mint secret (mode `0o600`). Re-running when both halves
 /// already exist is a no-op; a partial state (one half missing) is repaired.
 /// Custody follows the existing key-dir discipline (0o600 private material).
-fn init_owner(dir: &std::path::Path) -> Result<OwnerInitOutcome> {
-    // Keypair — considered present iff a loadable PRIVATE key exists (a
-    // public-only file cannot mint).
-    let has_keypair = keypair::load(OWNER_ISSUER, dir)
-        .map(|kp| kp.private.is_some())
-        .unwrap_or(false);
-    let created_keypair = if has_keypair {
-        false
-    } else {
-        let kp = keypair::generate(OWNER_ISSUER).context("generating owner capability keypair")?;
-        keypair::save(&kp, dir).context("saving owner capability keypair")?;
-        true
+///
+/// #3717 (F1) — the keypair is judged by [`keypair::ensure_keypair`]'s
+/// four-way state table, never by "does `load` succeed": the pre-#3717
+/// `load(..).map(..).unwrap_or(false)` read a half-state (`owner.priv`
+/// present, `owner.pub` absent — `load` fails on the missing public half)
+/// as "no keypair" and MINTED OVER `owner.priv`, silently invalidating every
+/// token the old owner issued. Now the public half is re-derived from the
+/// private half, and the mirror half-state (`owner.pub` without
+/// `owner.priv`) REFUSES rather than minting a different owner.
+pub(crate) fn init_owner(dir: &std::path::Path) -> Result<OwnerInitOutcome> {
+    use keypair::EnsureOutcome;
+    // #10309 — a keypair written but not confirmed durable is reported to
+    // the caller, which fails closed on it (#10329) after the whole sequence.
+    let (ensured, not_durable) = keypair::ensure_keypair_reported(OWNER_ISSUER, dir, false)
+        .context("ensuring the owner capability keypair")?;
+    let created_keypair = match ensured {
+        EnsureOutcome::Generated { .. } => true,
+        EnsureOutcome::AlreadyExists { .. } | EnsureOutcome::RepairedPublicFromPrivate { .. } => {
+            false
+        }
+        EnsureOutcome::PublicOnlyDegraded {
+            pub_path,
+            priv_path,
+        } => bail!(
+            "owner capability custody refused: {} exists without its private half {} — a fresh \
+             owner would silently invalidate every token the old one issued (#3717 F1); restore \
+             the private key from backup, or remove the public key to accept a fresh owner",
+            pub_path.display(),
+            priv_path.display()
+        ),
+        EnsureOutcome::SkippedDisabled => bail!("owner keypair auto-generation is disabled"),
     };
 
     // Caproot mint secret — present iff it loads cleanly (right length +
@@ -220,13 +243,16 @@ fn init_owner(dir: &std::path::Path) -> Result<OwnerInitOutcome> {
     let created_root_secret = if has_caproot {
         false
     } else {
-        write_root_secret(dir, OWNER_ISSUER).context("writing owner root secret")?;
+        if let Err(e) = write_root_secret(dir, OWNER_ISSUER).context("writing owner root secret") {
+            return Err(not_durable.context_on(e));
+        }
         true
     };
 
     Ok(OwnerInitOutcome {
         created_keypair,
         created_root_secret,
+        not_durable,
     })
 }
 
@@ -264,7 +290,9 @@ pub fn run(
     match args.action {
         CapabilityAction::Init => {
             let dir = resolve_key_dir(args.key_dir)?;
-            let outcome = init_owner(&dir)?;
+            let mut outcome = init_owner(&dir)?;
+            // #10329 — not durable: a stderr note, then the report as the error.
+            std::mem::take(&mut outcome.not_durable).fail_on(out.stderr)?;
             if json_out {
                 writeln!(
                     out.stdout,
@@ -485,7 +513,11 @@ mod tests {
         };
         outcome.expect("command runs");
         let token = env.stdout_str().trim().to_string();
-        assert!(token.starts_with("cap1:"), "got: {token}");
+        assert!(
+            token.starts_with("cap1:"),
+            "the minted token must carry the cap1: prefix ({} bytes printed)",
+            token.len()
+        );
         token
     }
 
@@ -695,7 +727,7 @@ mod tests {
                 },
             ),
         );
-        assert_ne!(token, narrowed, "attenuation must change the wire form");
+        assert!(token != narrowed, "attenuation must change the wire form");
         // inspect
         env.stdout.clear();
         env.stderr.clear();
@@ -830,3 +862,10 @@ mod tests {
         assert_eq!(v["code"].as_str(), Some("unknown_issuer"));
     }
 }
+
+// v1.0.0 #10309 / #10329 — a written-but-not-durable file fails the command
+// closed: a stderr note names the kept files and the durability report is
+// the error.
+#[cfg(test)]
+#[path = "capability_not_durable_10309_tests.rs"]
+mod not_durable_10309_tests;

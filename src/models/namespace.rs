@@ -330,6 +330,11 @@ pub struct PendingAction {
     /// Task 1.10: consensus vote log. Empty for Human/Agent paths.
     #[serde(default)]
     pub approvals: Vec<Approval>,
+    /// #8542: at-rest cryptographic attestation of the stored decision
+    /// (`"verified"`, `"invalid"`, or `"legacy_unsigned"`). `None` for
+    /// untouched `pending` rows with no decision, votes, or signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_attestation: Option<String>,
 }
 
 /// v0.6.2 (S34): a pending-action decision (approve / reject) the originating
@@ -394,6 +399,37 @@ impl GovernanceLevel {
             Self::Registered => "registered",
             Self::Owner => "owner",
             Self::Approve => "approve",
+        }
+    }
+
+    /// #2503 — total order on how RESTRICTIVE a level is, ascending:
+    /// `Any` (0) < `Registered` (1) < `Owner` (2) < `Approve` (3).
+    ///
+    /// Deliberately a rank accessor rather than a `#[derive(PartialOrd)]`
+    /// on the enum: derived ordering would silently follow *declaration
+    /// order*, so re-ordering a variant for readability would silently
+    /// change a security comparison. An explicit rank makes the ordering a
+    /// stated contract that a variant addition must consciously place.
+    ///
+    /// Adding a variant is a compile error here (the match is exhaustive),
+    /// which is the point.
+    #[must_use]
+    pub const fn strictness(&self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::Registered => 1,
+            Self::Owner => 2,
+            Self::Approve => 3,
+        }
+    }
+
+    /// #2503 — the stricter of two levels (ties return `self`).
+    #[must_use]
+    pub fn max_strictness(self, other: Self) -> Self {
+        if other.strictness() > self.strictness() {
+            other
+        } else {
+            self
         }
     }
 }
@@ -935,6 +971,44 @@ impl GovernancePolicy {
         }
     }
 
+    /// #2503 — the SEVERED-STANDARD FLOOR: raise `write` / `promote` /
+    /// `delete` to at least [`GovernanceLevel::Owner`], leaving every other
+    /// field (and any STRICTER level already present) untouched.
+    ///
+    /// **What a severed standard is.** A `namespace_meta` row that EXISTS —
+    /// so an operator deliberately governed this namespace — whose backing
+    /// standard memory can no longer be resolved, because the memory was
+    /// reaped by a delete / archive / eviction. The governance policy lived
+    /// in that memory's `metadata.governance`, so it is genuinely gone; no
+    /// remedy can resurrect it from the `namespace_meta` row alone.
+    ///
+    /// **Why a FLOOR and not a replacement.** The resolver walks leaf-first
+    /// and returns the first level carrying a policy. If a severed level
+    /// *replaced* the walk's result, an intact ancestor policy of
+    /// `write: Approve` would be silently DOWNGRADED to `Owner` — a severed
+    /// child would weaken a governed parent, inverting the fix. Applying the
+    /// result as a floor over whatever the walk resolves can only ever
+    /// tighten, never loosen, so it composes with inheritance instead of
+    /// fighting it.
+    ///
+    /// **Why `Owner` and not `Approve`.** `Approve` does not merely refuse —
+    /// it QUEUES a `pending_actions` row per attempted write, so a severed
+    /// global `*` standard would flood the approval queue from every
+    /// namespace at once, and a floored `delete: Approve` would block
+    /// erasure/`forget` on rows nobody can approve. `Owner` is strictly
+    /// stricter than the allow-on-silence default (#1569: write/promote
+    /// `Any`) while leaving the owning agent able to operate and to REPAIR
+    /// the binding via `memory_namespace_set_standard`. Degrade, never
+    /// corrupt; refuse loudly, but never brick the recovery path.
+    #[must_use]
+    pub fn with_severed_standard_floor(mut self) -> Self {
+        const FLOOR: GovernanceLevel = GovernanceLevel::Owner;
+        self.core.write = self.core.write.max_strictness(FLOOR);
+        self.core.promote = self.core.promote.max_strictness(FLOOR);
+        self.core.delete = self.core.delete.max_strictness(FLOOR);
+        self
+    }
+
     /// v0.7.0 recursive-learning Task 2/8 (issue #655): resolve the
     /// per-namespace reflection-depth cap. Returns the operator's
     /// override when present, otherwise the compiled-in default of
@@ -1156,9 +1230,50 @@ pub fn agent_registration_title(agent_id: &str) -> String {
 }
 
 /// #1539 — body for `PUT /api/v1/agents/{id}/pubkey`.
+///
+/// v1.0.0 #3464 — `nonce` + `proof_b64` are REQUIRED. Pre-#3464 the body was
+/// the bare `pubkey_b64`, a SELF-ASSERTED key: admin-gated and curve-validated,
+/// but with nothing proving the caller held the matching private key, so anyone
+/// with the admin role could bind a key they controlled to another agent's id
+/// and then mint `agent_attested` writes as that agent. The two fields carry
+/// the answer to a challenge minted by
+/// `POST /api/v1/agents/{id}/pubkey/challenge`. This external proof is valid
+/// only for first bootstrap or same-key reassertion. A distinct replacement
+/// is authorized by the current key through the lineage succession path.
 #[derive(Debug, Clone, Deserialize)]
 pub struct BindAgentPubkeyBody {
     /// Base64 (URL-safe, no-pad accepted) 32-byte Ed25519 public key.
+    pub pubkey_b64: String,
+    /// v1.0.0 #3464 — the `nonce` returned by the challenge endpoint for THIS
+    /// `(agent_id, pubkey_b64)` pair. Single use.
+    ///
+    /// `#[serde(default)]` on purpose: a body that OMITS the proof must still
+    /// deserialize, so the request reaches the handler and is refused by the
+    /// admin gate / validation / the proof gate in that order. Without it,
+    /// axum's `Json` extractor would reject a legacy pre-#3464 body with a bare
+    /// 422 before the admin gate ran — turning an authorization refusal into a
+    /// parse error and losing the ordering the surface documents. An empty
+    /// nonce is never in the challenge store, so it fails closed at the proof
+    /// gate exactly like a wrong one.
+    #[serde(default)]
+    pub nonce: String,
+    /// v1.0.0 #3464 — base64 Ed25519 signature, by the candidate key, over the
+    /// domain-separated challenge transcript
+    /// (`crate::identity::pubkey_bind::bind_challenge_transcript`). See
+    /// [`BindAgentPubkeyBody::nonce`] for why this defaults rather than being
+    /// a hard parse requirement.
+    #[serde(default)]
+    pub proof_b64: String,
+}
+
+/// v1.0.0 #3464 — body for `POST /api/v1/agents/{id}/pubkey/challenge`.
+///
+/// The challenge is minted for one CANDIDATE key: the key is part of the
+/// signed transcript, so a challenge issued for one key can never admit a bind
+/// of another.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BindAgentPubkeyChallengeBody {
+    /// The candidate key the caller intends to bind.
     pub pubkey_b64: String,
 }
 

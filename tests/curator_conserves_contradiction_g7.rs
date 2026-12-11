@@ -56,7 +56,9 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 // ---------------------------------------------------------------------------
 
 static FLAG_LOCK: Mutex<()> = Mutex::new(());
-static AUDIT_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+static AUDIT_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 
 fn flag_guard() -> std::sync::MutexGuard<'static, ()> {
     FLAG_LOCK
@@ -75,7 +77,9 @@ fn ensure_audit_key() {
         let signing = SigningKey::generate(&mut rand_core::OsRng);
         ai_memory::governance::audit::init(dir.path(), Some(signing))
             .expect("install daemon audit key");
-        dir
+        let path = dir.path().to_path_buf();
+        tmp_retain::retain(dir);
+        path
     });
 }
 
@@ -211,7 +215,7 @@ fn signing_keypair() -> AgentKeypair {
     }
 }
 
-const OLD_TS: &str = "2020-01-01T00:00:00Z";
+const OLD_TS: &str = "2020-01-01T00:00:00+00:00";
 const NEW_TS: &str = "2025-01-01T00:00:00Z";
 
 // ---------------------------------------------------------------------------
@@ -239,6 +243,8 @@ fn conserve_pass_flag_on_retains_both_and_is_idempotent() {
         &[loser.clone(), winner.clone()],
         false,
         true,
+        usize::MAX,
+        None,
     );
     assert!(report.errors.is_empty(), "pass errors: {:?}", report.errors);
     // (h) mutual contradiction conserved exactly once (winner → Ok(None)).
@@ -320,8 +326,15 @@ fn conserve_pass_flag_on_retains_both_and_is_idempotent() {
     // re-entry gate fires → ZERO new links, ZERO new leaves.
     let loser_fresh = ai_memory::db::get(&conn, "loser").unwrap().unwrap();
     let winner_fresh = ai_memory::db::get(&conn, "winner").unwrap().unwrap();
-    let report2 =
-        autonomy::run_autonomy_passes(&conn, &NoopLlm, &[loser_fresh, winner_fresh], false, true);
+    let report2 = autonomy::run_autonomy_passes(
+        &conn,
+        &NoopLlm,
+        &[loser_fresh, winner_fresh],
+        false,
+        true,
+        usize::MAX,
+        None,
+    );
     assert_eq!(
         report2.memories_forgotten, 0,
         "re-entry gate: nothing re-conserved"

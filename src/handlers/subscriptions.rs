@@ -10,6 +10,8 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
@@ -54,6 +56,17 @@ fn caller_subscription_ns(caller: impl std::fmt::Display) -> String {
 /// Upper bound on subscription rows pulled per dispatch tick. Matches
 /// the sqlite path's implicit ceiling; production deployments rarely
 /// exceed dozens of subscribers.
+///
+/// v1.0.0 #2592 — this is a hard `LIMIT` on an `ORDER BY namespace` scan
+/// with NO cursor, so past this many subscription rows the subscribers
+/// sorting after the ceiling are never consulted — and because the ordering
+/// is stable, the SAME tail is cut on every write, making the loss permanent
+/// rather than transient. That was previously silent (no error, no metric,
+/// no DLQ). It is now reported on all three surfaces by
+/// [`crate::subscriptions::record_dispatch_scan_truncation`]; the ceiling
+/// itself is unchanged, because raising it moves the cliff instead of
+/// removing it and paging needs a cursor the SAL prefix scan does not yet
+/// expose.
 #[cfg(feature = "sal")]
 const SUBSCRIPTION_DISPATCH_LIMIT: usize = 1000;
 
@@ -75,6 +88,63 @@ pub struct NotifyBody {
     /// Optional explicit sender id — falls back to `X-Agent-Id` header.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// #2122 — caller-supplied covenant clause-1 rationale
+    /// (`metadata.why_trace`). Required under
+    /// `AI_MEMORY_REQUIRE_WHY_TRACE=1` (the payload is caller content, so
+    /// the substrate never stamps its own rationale on a notify).
+    #[serde(default)]
+    pub why_trace: Option<String>,
+    /// #8487 — optional sender idempotency key (1-128 bytes of
+    /// `[A-Za-z0-9._:-]`). A retry with the same key and content answers the
+    /// first delivery with `dedup_hit: true`; the same key with different
+    /// content is a 409 carrying `original_id`. Absent = today's behaviour.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// #8487 — the 409 for a reused idempotency key with different content.
+/// Carries the original inbox row id; never echoes the key.
+fn notify_idempotency_conflict(original_id: &str) -> axum::response::Response {
+    let message = crate::errors::MemoryError::NotifyIdempotencyConflict {
+        original_id: original_id.to_owned(),
+    }
+    .message();
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"error": message, "original_id": original_id})),
+    )
+        .into_response()
+}
+
+/// #8487 — the postgres `dedup_hit` answer: 200 with the ORIGINAL row's tier
+/// and timestamp (falling back to the requested tier and now when the row
+/// cannot be re-read), and `dedup_hit: true`.
+#[cfg(feature = "sal")]
+async fn notify_dedup_hit_postgres(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    target: &str,
+    sender: &str,
+    id: &str,
+    title: &str,
+    requested_tier: Option<Tier>,
+) -> axum::response::Response {
+    let original = app.store.get(ctx, id).await.ok();
+    let fallback_tier = requested_tier.unwrap_or(Tier::Short);
+    let fallback_at = Utc::now().to_rfc3339();
+    let mut receipt = crate::mcp::notify_receipt(
+        id,
+        sender,
+        target,
+        &crate::inbox_namespace(target),
+        original.as_ref().map_or(&fallback_tier, |m| &m.tier),
+        original
+            .as_ref()
+            .map_or(fallback_at.as_str(), |m| m.created_at.as_str()),
+        title,
+    );
+    receipt[crate::mcp::DEDUP_HIT_FIELD] = json!(true);
+    (StatusCode::OK, Json(receipt)).into_response()
 }
 
 pub async fn notify(
@@ -120,32 +190,128 @@ pub async fn notify(
     // is achieved by writing the subscription memory itself through the
     // shared store (see `subscribe` below) so subscribers on every peer
     // see the same `_subscriptions/<aid>` namespace.
+    // v1.0.0 batch-2 (cross-backend parity) — normalize the caller-supplied
+    // priority ONCE, ABOVE the backend branch, through the shared
+    // `crate::models::normalize_priority` SSOT, exactly as the `tier` field
+    // below routes through the canonical `Tier::from_str` SSOT (#1432).
+    //
+    // Pre-fix the two branches disagreed on the SAME request: the sqlite branch
+    // clamped into `[1, 10]` via `mcp::handle_notify`, while the postgres branch
+    // used `i32::try_from(p).ok()` — which silently DROPPED an out-of-`i32`
+    // priority to the SAL default 5 (sqlite stored 10) and never clamped an
+    // in-`i32` but out-of-band value like 50 (sqlite stored 10, postgres stored
+    // 50, outside the documented domain). Identical request, different durable
+    // row, depending on the backend. Both branches now see the same value; the
+    // sqlite path's own clamp is idempotent over it, so sqlite behaviour is
+    // unchanged and postgres is brought onto the documented domain.
+    let priority = body.priority.map(crate::models::normalize_priority);
+
+    // #4338 — validate the recipient ONCE, above the backend branch, with the
+    // shared validator, so sqlite and postgres answer an invalid target with
+    // the identical 400 body before any quota charge, write or wake. The
+    // value is never echoed.
+    if let Err(e) = crate::validate::validate_notify_target(&body.target_agent_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    // #8487 — validate the idempotency key ONCE, above the backend branch,
+    // before any quota charge or write; the error never echoes the key.
+    let idempotency_key = match body
+        .idempotency_key
+        .as_deref()
+        .map(crate::notify_dedup::validate_idempotency_key)
+        .transpose()
+    {
+        Ok(k) => k,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let priority_i32 = body.priority.and_then(|p| i32::try_from(p).ok());
+        let priority_i32 = priority;
         // Canonical wire deserializer for the HTTP `tier` field — the
         // raw string literals here pair byte-for-byte with
         // v0.7.0 F-C6 fix (issue #1432): route through the canonical
         // `Tier::from_str` SSOT at `src/models/memory.rs:395`. The prior
         // inline parser duplicated the match body; routing through the
         // const SSOT means future Tier variants land in one place.
-        let resolved_tier = body.tier.as_deref().and_then(Tier::from_str);
+        // v1.0.0 #3130 — FAIL CLOSED on an unrecognised `tier`, matching
+        // the sqlite branch below (which forwards the raw string to
+        // `handle_notify`, whose parse has been strict since #1432) and
+        // the MCP `memory_notify` surface. Silently dropping it wrote the
+        // notify at the backend default tier while reporting the caller's
+        // requested one.
+        let resolved_tier = match Tier::parse_optional(body.tier.as_deref()) {
+            Ok(t) => t,
+            Err(e) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+            }
+        };
         let ctx = crate::store::CallerContext::for_agent(&sender);
-        let new_id = match app
+        let outcome = match app
             .store
-            .notify(
+            .notify_outcome(
                 &ctx,
                 &body.target_agent_id,
                 &body.title,
                 &payload,
                 priority_i32,
                 resolved_tier.as_ref(),
+                body.why_trace.as_deref(),
+                idempotency_key.as_deref(),
             )
             .await
         {
-            Ok(id) => id,
+            Ok(o) => o,
+            Err(crate::store::StoreError::Conflict { id }) if idempotency_key.is_some() => {
+                return notify_idempotency_conflict(&id);
+            }
             Err(e) => return store_err_to_response(e),
         };
+        let new_id = outcome.id;
+        if outcome.dedup_hit {
+            // #8487 — answered from the original delivery: no wake, no
+            // webhook, no fanout (the original already did all three).
+            return notify_dedup_hit_postgres(
+                &app,
+                &ctx,
+                &body.target_agent_id,
+                &sender,
+                &new_id,
+                &body.title,
+                resolved_tier,
+            )
+            .await;
+        }
+        // #3465 — the WAKE half already fired inside
+        // `PostgresStore::notify` (so a direct SAL caller wakes its
+        // recipient too). The WEBHOOK half has to run here: postgres
+        // subscriptions live as `_subscriptions/<agent>` memory rows,
+        // so the fan-out needs the `AppState`-scoped SAL scan — the
+        // same split `create_memory_postgres` and the bulk lane already
+        // have. Both halves derive the same correlation id from the row
+        // id, so the two lanes name the same wake.
+        crate::write_events::agent_notified_webhook_postgres(
+            &app,
+            &crate::write_events::AgentNotified {
+                recipient_agent_id: &body.target_agent_id,
+                sender_agent_id: &sender,
+                inbox_row_id: &new_id,
+                namespace: &crate::inbox_namespace(&body.target_agent_id),
+                content: &payload,
+            },
+        )
+        .await;
         // Re-fetch the just-written inbox memory so we can hand the full
         // wire-shape (id + metadata + namespace + ts) to the peers via
         // `broadcast_store_quorum`. The trait `notify()` returns only
@@ -167,14 +333,21 @@ pub async fn notify(
         {
             return resp;
         }
+        let namespace = crate::inbox_namespace(&body.target_agent_id);
+        let fallback_tier = resolved_tier.unwrap_or(Tier::Short);
+        let fallback_delivered_at = Utc::now().to_rfc3339();
+        let receipt_mem = fanout_mem.as_ref();
         return (
             StatusCode::CREATED,
-            Json(json!({
-                "id": new_id,
-                (field_names::TARGET_AGENT_ID): body.target_agent_id,
-                "namespace": crate::inbox_namespace(&body.target_agent_id),
-                (field_names::STORAGE_BACKEND): "postgres",
-            })),
+            Json(crate::mcp::notify_receipt(
+                &new_id,
+                &sender,
+                &body.target_agent_id,
+                &namespace,
+                receipt_mem.map_or(&fallback_tier, |m| &m.tier),
+                receipt_mem.map_or(fallback_delivered_at.as_str(), |m| m.created_at.as_str()),
+                &body.title,
+            )),
         )
             .into_response();
     }
@@ -184,38 +357,56 @@ pub async fn notify(
         "title": body.title,
         "payload": payload,
     });
-    if let Some(p) = body.priority {
+    if let Some(p) = priority {
         params["priority"] = json!(p);
     }
     if let Some(t) = body.tier {
         params["tier"] = json!(t);
     }
+    // #2122 — thread the caller's covenant clause-1 rationale through to
+    // the MCP notify handler (parity with the postgres SAL branch above).
+    if let Some(wt) = body.why_trace {
+        params[crate::storage::META_KEY_WHY_TRACE] = json!(wt);
+    }
+    if let Some(k) = idempotency_key.as_deref() {
+        params[crate::notify_dedup::IDEMPOTENCY_KEY_PARAM] = json!(k);
+    }
 
     let lock = app.db.lock().await;
     let resolved_ttl = lock.2.clone();
-    // Route via the MCP handler so the wire contract stays single-sourced.
-    // `mcp_client = Some(&sender)` makes `resolve_agent_id(None, _)` return
-    // the caller-resolved HTTP id — same effective provenance.
-    let mcp_client = sender.clone();
-    let result = crate::mcp::handle_notify(&lock.0, &params, &resolved_ttl, Some(&mcp_client));
+    // #3579: pass the independently resolved HTTP sender directly. The MCP
+    // client-name ladder would synthesize a different principal or select the
+    // daemon's ambient identity. Validation, quota, receipt and write events
+    // remain shared with MCP; the PostgreSQL arm uses the same resolved sender.
+    let db_path = lock.1.clone();
+    let result =
+        crate::mcp::handle_notify_as_sender(&lock.0, &db_path, &params, &resolved_ttl, &sender);
 
     // v0.6.2 (S32): capture the just-inserted notify row and fan it out to
     // peers. Without this, alice's notify on node-1 lands in bob's inbox on
     // node-1 only — when bob polls `/api/v1/inbox` against node-2 he sees
     // nothing. The HTTP wrapper bypassed the `create_memory` fanout path
     // that every other `db::insert` write uses, so we wire it here with the
-    // same posture as `fanout_or_pending`: on quorum miss return 503; on a
-    // network error, swallow (local commit landed, sync-daemon catches up).
+    // same posture as `fanout_or_pending`: on quorum miss return `202 Accepted` +
+    // `quorum_met:false`; on a network error, swallow (local commit landed,
+    // sync-daemon catches up).
+    // #8487 — a dedup hit is answered from the original delivery: it was
+    // already fanned out, so skip the fanout and answer 200, not 201.
+    let dedup_hit = matches!(&result, Ok(v) if v[crate::mcp::DEDUP_HIT_FIELD] == json!(true));
     let fanout_mem = match &result {
-        Ok(v) => v
+        Ok(v) if !dedup_hit => v
             .get("id")
             .and_then(|x| x.as_str())
             .and_then(|id| db::get(&lock.0, id).ok().flatten()),
-        Err(_) => None,
+        Ok(_) | Err(_) => None,
     };
     drop(lock);
 
     match result {
+        Ok(v) if dedup_hit => (StatusCode::OK, Json(v)).into_response(),
+        Err(crate::errors::MemoryError::NotifyIdempotencyConflict { original_id }) => {
+            notify_idempotency_conflict(&original_id)
+        }
         Ok(v) => {
             if let Some(mem) = fanout_mem
                 && let Some(resp) = fanout_or_pending(&app, &mem).await
@@ -224,11 +415,9 @@ pub async fn notify(
             }
             (StatusCode::CREATED, Json(v)).into_response()
         }
-        // Issue #851: `mcp::handle_notify` returns Result<_, String> where
-        // the inner string can include raw rusqlite text from
-        // db::insert(...).map_err(|e| e.to_string()). Sanitize via the
-        // standard bad_request_opaque helper.
-        Err(e) => super::bad_request_opaque("notify handler error", &e),
+        // #851 / #3579: typed helper errors can still contain raw database
+        // text. Keep the existing opaque 400 wire response and unprefixed log.
+        Err(e) => super::bad_request_opaque("notify handler error", &e.message()),
     }
 }
 // --- /api/v1/subscriptions (POST / DELETE / GET) ---------------------------
@@ -238,7 +427,8 @@ pub async fn notify(
 // contract. Scenario S33 uses a lighter shape (`{agent_id, namespace}`) to
 // express "subscribe this agent to a namespace". We accept both: when a
 // namespace is supplied without a URL we synthesize an internal loopback URL
-// (`http://localhost/_ns/<agent_id>/<namespace>`) that passes SSRF validation
+// (`https://localhost/_ns/<agent_id>/<namespace>` — https since #3705: no
+// plaintext URL is accepted anywhere, synthetic or not) that passes validation
 // and sets `agent_filter`/`namespace_filter` accordingly. This lets S33 round-
 // trip without needing a separate subscriptions table.
 
@@ -266,7 +456,7 @@ pub struct SubscribeBody {
 
 pub async fn subscribe(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<SubscribeBody>,
 ) -> impl IntoResponse {
     // #901 (security-high, 2026-05-19) — sibling of #874. The pre-#901
@@ -286,6 +476,32 @@ pub async fn subscribe(
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error": crate::errors::msg::AGENT_ID_BODY_MISMATCH})),
+        )
+            .into_response();
+    }
+    // #3775 — a subscription is a durable OWNER-bound registration: `created_by`
+    // is the caller, and `list` / `unsubscribe` are scoped to the caller
+    // (#870 / #874 / #3407). A per-request `anonymous:req-<uuid8>` principal
+    // is fresh on every request, so an anonymous create would store an owner
+    // that no later request — not even the creator's next one — can resolve:
+    // the webhook could never be listed or removed through the API, while the
+    // #3407 owner gate on DELETE (correctly) refuses everyone. The ONE
+    // predicate (`identity::is_anonymous_request_id`, also behind
+    // `Authority::is_anonymous`) decides here, BEFORE the backend branch, so
+    // sqlite and postgres answer byte-identically. Closed shape: 403
+    // `{error, code: IDENTITY_REQUIRED}` — no row exists yet, so this is not
+    // the `NOT_OWNER` cross-owner refusal (#3426).
+    if crate::identity::is_anonymous_request_id(&caller) {
+        tracing::warn!(
+            target: super::AUTHZ_TRACE_TARGET,
+            "POST /subscriptions 403: no X-Agent-Id asserted (anonymous principal {caller}); a subscription needs a resolvable owner"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": crate::errors::msg::SUBSCRIBE_REQUIRES_IDENTITY,
+                "code": crate::errors::error_codes::IDENTITY_REQUIRED,
+            })),
         )
             .into_response();
     }
@@ -329,11 +545,16 @@ pub async fn subscribe(
             )
                 .into_response();
         };
-        // Synthetic loopback URL — never dispatched (the postgres
-        // persistence path doesn't run the webhook loop), serves only
-        // to round-trip the (agent_id, namespace) pair through the
-        // wire shape. We mark it so the SSRF guard can skip the
-        // loopback rejection — H11's allow_loopback_webhooks knob
+        // Synthetic loopback URL — round-trips the (agent_id, namespace)
+        // pair through the wire shape. It is NOT excluded from dispatch:
+        // the row is stored as an ordinary subscription with no marker,
+        // and `dispatch_event_postgres` matches and enqueues it like any
+        // other. Delivery to `https://localhost/...` is then refused by
+        // the dispatch-time SSRF guard and recorded as a failed delivery
+        // (DLQ reason `DNS_SSRF_REJECTED`), unless the operator enabled
+        // `allow_loopback_webhooks`, in which case a localhost POST is
+        // attempted. We mark it so the REGISTRATION-time SSRF guard can
+        // skip the loopback rejection — H11's allow_loopback_webhooks knob
         // gates real callers, not internally-synthesized stubs.
         // The assignment is unused under default features (the reader
         // is `#[cfg(feature = "sal")]`-gated); allow the unused-assignment
@@ -342,7 +563,7 @@ pub async fn subscribe(
         {
             url_was_synthesized = true;
         }
-        let synthetic = format!("http://localhost/_ns/{caller}/{ns}");
+        let synthetic = format!("https://localhost/_ns/{caller}/{ns}");
         (
             synthetic,
             Some(ns),
@@ -366,9 +587,11 @@ pub async fn subscribe(
     // peer originated the subscription.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        // Skip SSRF validation for synthetic loopback stubs — they are
-        // never dispatched on the postgres path. Real caller-supplied
-        // URLs still go through the H11 SSRF guard.
+        // Skip registration-time SSRF validation for synthetic loopback
+        // stubs (see the note where they are built: they ARE matched by
+        // the dispatcher, and the dispatch-time guard refuses their
+        // delivery by default). Real caller-supplied URLs still go
+        // through the H11 SSRF guard here.
         if !url_was_synthesized && let Err(e) = crate::subscriptions::validate_url(&url) {
             return (
                 StatusCode::BAD_REQUEST,
@@ -437,6 +660,8 @@ pub async fn subscribe(
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
             cid: None,
+            valid_from: None,
+            valid_until: None,
         };
         let ctx = crate::store::CallerContext::for_agent(&caller);
         let stored_id = match app.store.store(&ctx, &mem).await {
@@ -445,7 +670,7 @@ pub async fn subscribe(
         };
         // Fan the freshly-persisted subscription memory out to peers
         // using the same quorum-write contract as `_agents` /
-        // `_inbox` rows. On quorum miss return 503; on a network
+        // `_inbox` rows. On quorum miss return `202 Accepted` + `quorum_met:false`; on a network
         // error, swallow (local commit landed). Mirrors the sqlite
         // branch's `fanout_or_pending` call below.
         if let Some(resp) = fanout_or_pending(&app, &mem).await {
@@ -526,6 +751,7 @@ pub async fn subscribe(
             None,
             None,
             None,
+            None, // #1834 valid_at (no as-of)
         )
         .ok()
         .and_then(|rows| {
@@ -571,9 +797,21 @@ pub struct UnsubscribeQuery {
 
 pub async fn unsubscribe(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<UnsubscribeQuery>,
 ) -> impl IntoResponse {
+    // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
+    // the caller-scoped subscription delete below. Under `enforce`, a
+    // shared-key `Claimed` caller forging `X-Agent-Id: <victim>` cannot delete
+    // the victim's webhook subscriptions. Inert for zero-config deployments.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "unsubscribe",
+    ) {
+        return resp;
+    }
     // v0.7.0 Wave-3 Continuation 5 (Bucket B / S33) — postgres-backed
     // daemons resolve subscriptions through the SAL `_subscriptions/
     // <agent_id>` namespace mirror that `subscribe` / `list_subscriptions`
@@ -655,6 +893,19 @@ pub async fn unsubscribe(
                     Json(json!({"id": id, "removed": false, (field_names::STORAGE_BACKEND): "postgres"})),
                 )
                     .into_response(),
+                // #3407 — another agent's subscription: the ONE closed
+                // refusal shape (403 `NOT_OWNER`), byte-identical to the
+                // sqlite arm below. The SAL gate already logged the owner
+                // to the authz trace; the caller learns that they may not,
+                // never who may. (Pre-#3407 this fell through to the generic
+                // memory-owner text while sqlite answered `200 removed:false`.)
+                Err(crate::store::StoreError::PermissionDenied { .. }) => {
+                    crate::handlers::parity::owner_gate_refusal(
+                        crate::errors::msg::CALLER_DOES_NOT_OWN_SUBSCRIPTION,
+                        Some(caller.as_str()),
+                        crate::handlers::parity::RefusedResource::Subscription(&id),
+                    )
+                }
                 Err(e) => store_err_to_response(e),
             },
             None => (
@@ -694,6 +945,37 @@ pub async fn unsubscribe(
     // and delete it.
     if let Some(id) = q.id.clone() {
         let lock = app.db.lock().await;
+        // #3407 — a row ANOTHER agent created is refused with the ONE closed
+        // shape (403 `NOT_OWNER`) instead of the idempotent `200 removed:
+        // false` that a genuinely absent id still gets: the postgres arm
+        // refuses the same act through the SAL owner gate, and the two
+        // backends must answer with the same class. The creator goes to the
+        // authz trace only; the body names nobody.
+        match crate::subscriptions::owner_of(&lock.0, &id) {
+            Ok(Some(creator)) if creator.as_deref() != Some(caller.as_str()) => {
+                drop(lock);
+                tracing::warn!(
+                    target: super::AUTHZ_TRACE_TARGET,
+                    "DELETE /subscriptions 403: caller {caller} != creator {} (id={id})",
+                    creator.as_deref().unwrap_or("")
+                );
+                return crate::handlers::parity::owner_gate_refusal(
+                    crate::errors::msg::CALLER_DOES_NOT_OWN_SUBSCRIPTION,
+                    Some(caller.as_str()),
+                    crate::handlers::parity::RefusedResource::Subscription(&id),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                drop(lock);
+                tracing::error!("{}", crate::errors::msg::unsubscribe(&e));
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+                )
+                    .into_response();
+            }
+        }
         let outcome = crate::subscriptions::delete(&lock.0, &id, Some(&caller));
         drop(lock);
         return match outcome {
@@ -760,9 +1042,22 @@ pub struct ListSubscriptionsQuery {
 
 pub async fn list_subscriptions(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<ListSubscriptionsQuery>,
 ) -> impl IntoResponse {
+    // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
+    // the caller-scoped subscription listing below. Under `enforce`, a
+    // shared-key `Claimed` caller forging `X-Agent-Id: <victim>` cannot
+    // enumerate the victim's webhook subscriptions (target URLs, secrets
+    // metadata). Inert for zero-config deployments.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "list_subscriptions",
+    ) {
+        return resp;
+    }
     // #872 / #874 (security-high/medium, 2026-05-18) — authenticate
     // the caller via X-Agent-Id header (NOT the `?agent_id=` query
     // string, which is trivially spoofable and was the bypass surface
@@ -940,20 +1235,207 @@ pub async fn dispatch_event_postgres(
     // table seq-scan on EVERY write that scaled with corpus size. The
     // prefix scan lets the planner range-scan the `namespace` index
     // instead, making dispatch O(subscribers) rather than O(corpus).
-    let memories = match app
+    // Fetch LIMIT+1 so an exactly-full population is distinguishable
+    // from a cut (Fable #3242 item 2). A single `LIMIT N` returning N
+    // cannot tell "exactly N" from "N+ more".
+    let fetch_limit = SUBSCRIPTION_DISPATCH_LIMIT.saturating_add(1);
+    // v1.0.0 #7366/#7499/#7500: one inline attempt. A failure is recorded
+    // durably BEFORE any retry (so a cancelled request future or a process
+    // exit never loses the event), then the RETRY_BACKOFFS ladder runs on a
+    // bounded detached task, never on this request future.
+    let first = app
         .store
-        .list_by_namespace_prefix(&ctx, SUBSCRIPTION_NS_PREFIX, SUBSCRIPTION_DISPATCH_LIMIT)
-        .await
-    {
+        .list_by_namespace_prefix(&ctx, SUBSCRIPTION_NS_PREFIX, fetch_limit)
+        .await;
+    let memories = match first {
         Ok(rows) => rows,
         Err(e) => {
-            tracing::warn!(
-                "dispatch_event_postgres: SAL prefix-list failed: {e} — \
-                 no subscribers will fire this tick"
-            );
+            postgres_lookup_failed(app, event, memory_id, namespace, agent_id, details, e).await;
             return;
         }
     };
+    dispatch_scanned_postgres(
+        app, event, memory_id, namespace, agent_id, details, memories,
+    )
+    .await;
+}
+
+/// The first prefix scan failed (#7499, #7500): record the event, then hand
+/// the retry ladder to a bounded detached task.
+#[cfg(feature = "sal")]
+async fn postgres_lookup_failed(
+    app: &AppState,
+    event: &str,
+    memory_id: &str,
+    namespace: &str,
+    agent_id: Option<&str>,
+    details: Option<serde_json::Value>,
+    e: crate::store::StoreError,
+) {
+    use crate::subscriptions::scan_failure as sf;
+    let sqlstate = match &e {
+        crate::store::StoreError::BackendUnavailable { sqlstate, .. } => sqlstate.clone(),
+        _ => None,
+    };
+    let class = sf::classify_sqlstate(sqlstate.as_deref());
+    tracing::warn!(
+        error_class = %class,
+        "dispatch_event_postgres: SAL prefix-list failed: {e}; \
+         recording to the DLQ before the retry ladder (#7499)"
+    );
+    let db_path = {
+        let lock = app.db.lock().await;
+        lock.1.clone()
+    };
+    let owned = sf::OwnedFailure::new(event, memory_id, namespace, agent_id, details);
+    let row = {
+        let (path, owned_c, class_c) = (db_path.clone(), owned.clone(), class.clone());
+        match tokio::task::spawn_blocking(move || {
+            sf::record_scan_failure_first(&path, &owned_c.borrowed(), &class_c)
+        })
+        .await
+        {
+            Ok(r) => r,
+            Err(join) => {
+                tracing::warn!("dispatch_event_postgres: scan-failure record task failed: {join}");
+                None
+            }
+        }
+    };
+    let Some(slot) = sf::take_slot() else {
+        settle_postgres(&db_path, &owned, &class, row, 1).await;
+        return;
+    };
+    let app = app.clone();
+    tokio::spawn(async move {
+        let _slot = slot;
+        let ctx = crate::store::CallerContext::for_admin(
+            crate::identity::sentinels::SUBSCRIPTION_DISPATCH,
+        );
+        let fetch_limit = SUBSCRIPTION_DISPATCH_LIMIT.saturating_add(1);
+        let retried =
+            sf::retry_after_failure_async(crate::subscriptions::RETRY_BACKOFFS, e, || {
+                app.store
+                    .list_by_namespace_prefix(&ctx, SUBSCRIPTION_NS_PREFIX, fetch_limit)
+            })
+            .await;
+        match retried {
+            Ok(rows) => {
+                let f = owned.borrowed();
+                dispatch_scanned_postgres(
+                    &app,
+                    f.event,
+                    f.memory_id,
+                    f.namespace,
+                    f.agent_id,
+                    f.details.cloned(),
+                    rows,
+                )
+                .await;
+                // Dispatched first, then the record goes (#7498).
+                if let Some(id) = row {
+                    let path = db_path.clone();
+                    if let Err(join) =
+                        tokio::task::spawn_blocking(move || sf::clear_scan_failure(&path, id)).await
+                    {
+                        tracing::warn!("dispatch_event_postgres: record-clear task failed: {join}");
+                    }
+                }
+            }
+            Err(_) => {
+                settle_postgres(&db_path, &owned, &class, row, sf::lookup_attempts()).await;
+            }
+        }
+    });
+}
+
+#[cfg(feature = "sal")]
+async fn settle_postgres(
+    db_path: &std::path::Path,
+    owned: &crate::subscriptions::scan_failure::OwnedFailure,
+    class: &str,
+    row: Option<i64>,
+    attempts: usize,
+) {
+    let (path, owned, class) = (db_path.to_path_buf(), owned.clone(), class.to_string());
+    if let Err(join) = tokio::task::spawn_blocking(move || {
+        crate::subscriptions::scan_failure::settle_or_record(
+            &path,
+            &owned.borrowed(),
+            &class,
+            row,
+            attempts,
+        );
+    })
+    .await
+    {
+        tracing::warn!("dispatch_event_postgres: scan-failure settle task failed: {join}");
+    }
+}
+
+/// Everything `dispatch_event_postgres` does once the prefix scan returned.
+#[cfg(feature = "sal")]
+async fn dispatch_scanned_postgres(
+    app: &AppState,
+    event: &str,
+    memory_id: &str,
+    namespace: &str,
+    agent_id: Option<&str>,
+    details: Option<serde_json::Value>,
+    memories: Vec<Memory>,
+) {
+    // v1.0.0 #2592 — the scan came back PAST the ceiling, so it was cut
+    // and an unknown number of subscribers sorting after it were never
+    // consulted. Report BEFORE the filter loop and before the zero-match
+    // early return: the truncated tail may be exactly where the matching
+    // subscribers were, so "matched zero subscribers" is not evidence
+    // that nothing was lost.
+    let truncated = memories.len() > SUBSCRIPTION_DISPATCH_LIMIT;
+    let memories = if truncated {
+        memories
+            .into_iter()
+            .take(SUBSCRIPTION_DISPATCH_LIMIT)
+            .collect()
+    } else {
+        memories
+    };
+    if truncated {
+        let db_path = {
+            let lock = app.db.lock().await;
+            lock.1.clone()
+        };
+        let (event, memory_id, namespace) = (
+            event.to_string(),
+            memory_id.to_string(),
+            namespace.to_string(),
+        );
+        let scanned = SUBSCRIPTION_DISPATCH_LIMIT;
+        // The DLQ write is blocking sqlite; keep it off the executor thread
+        // (this arm only fires in the already-pathological >1000-subscriber
+        // regime, so the extra hop costs nothing in normal operation).
+        // Fable #3242 item 3: do not swallow the join error — a failed
+        // reporter would restore the silent cliff.
+        match tokio::task::spawn_blocking(move || {
+            crate::subscriptions::record_dispatch_scan_truncation(
+                &db_path,
+                &event,
+                &memory_id,
+                &namespace,
+                scanned,
+                SUBSCRIPTION_DISPATCH_LIMIT,
+            );
+        })
+        .await
+        {
+            Ok(()) => {}
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "dispatch_event_postgres: truncation reporter task failed (#2592)"
+                );
+            }
+        }
+    }
 
     let mut matching: Vec<(crate::subscriptions::Subscription, Option<String>)> = Vec::new();
     for m in memories {

@@ -60,12 +60,14 @@
     clippy::doc_markdown
 )]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier, namespace::MemoryScope};
 use ai_memory::store::{CallerContext, Filter, MemoryStore, sqlite::SqliteStore};
 use serde_json::json;
-use tempfile::NamedTempFile;
 
 /// `as_agent` doubles as the namespace prefix for the
 /// `visibility_clause` placeholder binds — the row lives in this exact
@@ -114,8 +116,8 @@ fn make_private(id: &str, owner: &str) -> Memory {
 
 /// Seed alice's `scope=private` row in `NS`, returning a live store and
 /// its backing tempfile (kept alive for the test duration).
-async fn fixture() -> (Arc<dyn MemoryStore>, NamedTempFile, String) {
-    let f = NamedTempFile::new().expect("tempfile");
+async fn fixture() -> (Arc<dyn MemoryStore>, SidecarTempFile, String) {
+    let f = SidecarTempFile::new().expect("tempfile");
     let store: Arc<dyn MemoryStore> =
         Arc::new(SqliteStore::open(f.path()).expect("open SqliteStore"));
     // The seeding ctx is irrelevant to visibility — SqliteStore::store
@@ -141,10 +143,11 @@ fn admin_bypass_ctx(with_as_agent: bool) -> CallerContext {
 }
 
 fn ns_filter() -> Filter {
-    Filter {
-        namespace: Some(NS.to_string()),
-        limit: 100,
-        ..Filter::default()
+    {
+        let mut __f = Filter::new();
+        __f.namespace = Some(NS.to_string());
+        __f.limit = 100;
+        __f
     }
 }
 

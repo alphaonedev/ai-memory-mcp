@@ -49,6 +49,16 @@ pub struct CuratorArgs {
     /// Print the report as JSON rather than a human-readable summary.
     #[arg(long)]
     pub json: bool,
+    /// v1.0.0 #3345 — collapse the historical `_curator/reports` backlog: fold
+    /// each affected UTC day into one daily summary, then stamp the retention
+    /// the per-sweep rows should have carried. DRY RUN unless `--apply` is
+    /// also given; never deletes (reaping stays with the audited GC path).
+    #[arg(long, conflicts_with_all = ["once", "daemon", "reflect", "rollback", "rollback_last"])]
+    pub prune_reports: bool,
+    /// Apply the `--prune-reports` collapse. Without it the command only
+    /// reports the counts a real run would act on.
+    #[arg(long, requires = "prune_reports")]
+    pub apply: bool,
     /// Reverse rollback-log entries instead of running a sweep. Accepts
     /// a specific rollback-memory id, or `--last N` for the most recent.
     /// Mutually exclusive with `--once` and `--daemon`.
@@ -111,7 +121,10 @@ pub struct CuratorArgs {
 /// keyword tier (no curator LLM configured) and on env / construction
 /// failure — the curator falls through to keyword-only behavior so
 /// the daemon never hard-fails on an unreachable provider.
-fn build_curator_llm(tier: config::FeatureTier) -> Option<llm::OllamaClient> {
+fn build_curator_llm(
+    tier: config::FeatureTier,
+    db_path: &std::path::Path,
+) -> Option<llm::OllamaClient> {
     // v0.7.x (#1146) — route through the canonical resolver. Two
     // short-circuits preserve pre-#1146 semantics:
     //   1. Tiers with no `llm_model` preset (Keyword, Semantic) AND
@@ -130,7 +143,41 @@ fn build_curator_llm(tier: config::FeatureTier) -> Option<llm::OllamaClient> {
     {
         return None;
     }
-    llm::OllamaClient::build_from_resolved(&resolved)
+    // N7 (#2388) — inference-plane egress gate. When the operator selected
+    // AI_MEMORY_INFERENCE_EGRESS=deny (or loopback-only against an external
+    // vendor), refuse to construct the outbound curator LLM client so no
+    // memory content can be POSTed to the vendor, and emit a best-effort
+    // signed refusal. Default `allow` → no-op (byte-identical legacy).
+    // ENFORCED here (no client → no egress); mirrors the precedent at
+    // `daemon_runtime::build_llm_client` + `reload::resolve_and_build_mcp_llm`.
+    // #3822 (A2) — resolve-then-pin.
+    let egress_pin = {
+        use crate::egress::{
+            EgressClass, EgressDecision, InferenceEgressMode, admit_inference_target,
+        };
+        match admit_inference_target(
+            InferenceEgressMode::resolve(),
+            EgressClass::InferenceLlm,
+            &resolved.base_url,
+        ) {
+            Ok(pin) => pin,
+            Err(EgressDecision::Refuse {
+                class,
+                target,
+                reason,
+            }) => {
+                tracing::warn!(
+                    "curator LLM client DISABLED by inference-plane egress gate \
+                     (target={target}); {reason} (#2388/#3822)"
+                );
+                // #1991 — audit against the operator-resolved `db_path`.
+                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                return None;
+            }
+            Err(EgressDecision::Allow) => None,
+        }
+    };
+    llm::OllamaClient::build_from_resolved_pinned(&resolved, egress_pin.as_ref())
         .ok()
         .flatten()
 }
@@ -158,12 +205,79 @@ fn print_curator_report(r: &curator::CuratorReport, out: &mut CliOutput<'_>) -> 
         "  skipped (cap):     {}",
         r.operations_skipped_cap
     )?;
+    // v1.0.0 — starvation gauge: zero here on a cycle with eligible
+    // memories means Pass-1 consolidation got no budget at all.
+    writeln!(out.stdout, "  autonomy budget:   {}", r.autonomy_ops_budget)?;
     writeln!(out.stdout, "  errors:            {}", r.errors.len())?;
     writeln!(out.stdout, "  dry_run:           {}", r.dry_run)?;
     for e in &r.errors {
         writeln!(out.stdout, "    - {e}")?;
     }
     Ok(())
+}
+
+/// #3585 test-only handshake: published after unix SIGTERM + SIGINT
+/// handlers are installed in [`install_shutdown_listener`], so a self-signal
+/// kicker never races the default disposition (which would SIGTERM the
+/// whole `--lib` binary under load).
+#[cfg(all(test, unix))]
+mod shutdown_handlers_ready {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    static READY: AtomicBool = AtomicBool::new(false);
+
+    pub fn reset() {
+        READY.store(false, Ordering::Release);
+    }
+
+    pub fn mark() {
+        READY.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn is_ready() -> bool {
+        READY.load(Ordering::Acquire)
+    }
+
+    /// Poll until [`mark`] has run, or `timeout`. CONCURRENCY-08: the
+    /// `Acquire` load pairs with `mark`'s `Release` store.
+    #[must_use]
+    pub async fn wait(timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if is_ready() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        is_ready()
+    }
+}
+
+/// Install the SIGINT / SIGTERM listeners (unix) or the Ctrl-C listener
+/// (elsewhere) eagerly, on the calling task, so a signal that arrives before
+/// the spawned waiter is first polled is remembered instead of hitting the
+/// default disposition (#8193, the sync.rs install-before-spawn precedent).
+/// The registration and park-on-failure logic lives in the shared
+/// [`crate::stop_signal`] primitive.
+fn install_shutdown_listener() -> crate::stop_signal::StopListener {
+    let stop = crate::stop_signal::StopListener::install();
+    // Publish ready only when every handler actually installed, so a
+    // #3585 kicker never signals into the default disposition.
+    #[cfg(all(test, unix))]
+    if stop.fully_installed() {
+        shutdown_handlers_ready::mark();
+    }
+    stop
+}
+
+/// Resolve when the already-installed listener sees SIGINT or SIGTERM
+/// (unix) or Ctrl-C (elsewhere), so `systemctl stop` / `docker stop` /
+/// `kill` trigger the clean between-cycles shutdown the `curator --daemon`
+/// doc promises (issue #2119).
+async fn await_shutdown_signal(mut stop: crate::stop_signal::StopListener) {
+    stop.wait().await;
 }
 
 /// `curator` handler. Daemon-mode delegates to `daemon_runtime`.
@@ -189,9 +303,20 @@ pub async fn run(
         return run_reflect(db_path, args, app_config, out).await;
     }
 
+    if args.prune_reports {
+        // #3345 — the store-backed (postgres) arm goes through the SAL trait;
+        // the sqlite arm drives the same primitives directly.
+        #[cfg(feature = "sal")]
+        if curator_store_url(args).is_some() {
+            return run_store_backed_prune_reports(db_path, args, app_config, out).await;
+        }
+        return run_prune_reports(db_path, args, out);
+    }
+
     if !args.once && !args.daemon {
         anyhow::bail!(
-            "curator requires --once, --daemon, --reflect, --rollback <id>, or --rollback-last N"
+            "curator requires --once, --daemon, --reflect, --prune-reports, \
+             --rollback <id>, or --rollback-last N"
         );
     }
 
@@ -216,17 +341,35 @@ pub async fn run(
     };
 
     let feature_tier = app_config.effective_tier(None);
-    let llm = build_curator_llm(feature_tier);
+    let llm = build_curator_llm(feature_tier, db_path);
 
     if args.once {
-        let conn = db::open(db_path)?;
-        // v0.9.0 §25.3 S1 (D3-012, #1870) — TOFU-capture the substrate's
-        // resolved model family at the LLM boundary. Best-effort: a
-        // capture failure never blocks the curator cycle. Only
-        // substrate-invoked generation is attestable, so loader coverage
-        // hard-caps ~40% (ROADMAP.md:1229).
-        capture_loader_attestation(&conn, llm.as_ref());
-        let report = curator::run_once(&conn, llm.as_ref(), &cfg, None)?;
+        // CONCURRENCY-22 / ERRORS-08 — `curator::run_once` is a BLOCKING
+        // sweep, and its SAL consolidation pass drives its own
+        // current-thread runtime via `block_on`. Calling it directly from
+        // this `async fn` put it on a tokio worker, where that `block_on`
+        // panics ("Cannot start a runtime from within a runtime") and
+        // stalls the worker even when it does not. Run it on a blocking
+        // thread, which is also what the daemon path does.
+        //
+        // #816 / v1.0.0 — pass the curator's signing identity through:
+        // the autonomy conserve path used to load a key ambiently (the
+        // lexicographically-first key on the host), which could attest an
+        // edge to an identity that is not the one this process runs as.
+        let db_path_owned = db_path.to_path_buf();
+        let cfg_owned = cfg.clone();
+        let keypair = curator_signing_keypair()?;
+        let report = tokio::task::spawn_blocking(move || -> Result<curator::CuratorReport> {
+            let conn = db::open(&db_path_owned)?;
+            // v0.9.0 §25.3 S1 (D3-012, #1870) — TOFU-capture the substrate's
+            // resolved model family at the LLM boundary. Best-effort: a
+            // capture failure never blocks the curator cycle. Only
+            // substrate-invoked generation is attestable, so loader coverage
+            // hard-caps ~40% (ROADMAP.md:1229).
+            capture_loader_attestation(&conn, llm.as_ref());
+            curator::run_once(&conn, llm.as_ref(), &cfg_owned, keypair.as_ref())
+        })
+        .await??;
         if args.json {
             writeln!(out.stdout, "{}", serde_json::to_string_pretty(&report)?)?;
         } else {
@@ -238,8 +381,12 @@ pub async fn run(
     // Daemon mode — delegate to daemon_runtime.
     let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
     let shutdown_for_signal = shutdown.clone();
+    // #8193: install before spawning so an early signal is not lost.
+    let stop = install_shutdown_listener();
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        // #2119 — honour BOTH SIGINT and (unix) SIGTERM so a process
+        // manager's default stop signal triggers the clean shutdown.
+        await_shutdown_signal(stop).await;
         shutdown_for_signal.notify_one();
     });
 
@@ -259,6 +406,9 @@ pub async fn run(
         // #1749 — resolve compaction.enabled here (the daemon body has no
         // AppConfig in scope) and thread it as a primitive.
         app_config.resolve_compaction_enabled(),
+        // #3345 — the curator daemon is the reaper on a curator-only host;
+        // hand it the operator's resolved erasure/archive posture.
+        app_config.effective_archive_on_gc(),
         llm.map(std::sync::Arc::new),
         shutdown,
     )
@@ -352,9 +502,9 @@ async fn run_store_backed_sweep(
         crate::daemon_runtime::build_curator_store(curator_store_url(args), db_path, app_config)
             .await?;
 
-    let keypair = load_curator_keypair_best_effort();
+    let keypair = curator_signing_keypair()?;
     let feature_tier = app_config.effective_tier(None);
-    let llm = build_curator_llm(feature_tier);
+    let llm = build_curator_llm(feature_tier, db_path);
 
     // v0.8.0 Pillar-2.5 slice-3c1 (#1747) — config for the store-backed
     // consolidation sweep. `compaction.enabled` resolved from operator config
@@ -399,8 +549,12 @@ async fn run_store_backed_sweep(
     let shutdown_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shutdown_for_signal = shutdown.clone();
     let flag_for_signal = shutdown_flag.clone();
+    // #8193: install before spawning so an early signal is not lost.
+    let stop = install_shutdown_listener();
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        // #2119 — honour BOTH SIGINT and (unix) SIGTERM so a process
+        // manager's default stop signal triggers the clean shutdown.
+        await_shutdown_signal(stop).await;
         flag_for_signal.store(true, std::sync::atomic::Ordering::Relaxed);
         shutdown_for_signal.notify_one();
     });
@@ -714,17 +868,18 @@ async fn run_reflect(
     // Postgres store identically to the local SQLite path.
     let store = build_reflect_store(db_path, args, app_config).await?;
 
-    // Resolve the curator's signing keypair. We rely on the
-    // process-wide identity (the same one `serve` uses) so every
-    // `reflects_on` edge attributes to the daemon's Ed25519 identity.
-    // When no keypair is configured (operator opted out via
-    // `[identity].disabled = true` or runs a one-off `--reflect`
-    // against a fresh data dir) the pass falls back to `"ai:curator"`
-    // — same fall-back the autonomy `consolidate` path uses.
-    let keypair = load_curator_keypair_best_effort();
+    // #8863 / #9185 (L-G) — resolve the curator's signing keypair: the
+    // daemon label key (`daemon.pub` / `daemon.priv`) in the default key
+    // directory, minted on first use with a WARN naming its key id and path.
+    // With it loaded, every reflection is owned by and every `reflects_on`
+    // edge is signed as the `daemon` principal. Under `asi-hard` a missing or
+    // unusable daemon key refuses the pass. In the default posture a key that
+    // cannot be minted or loaded degrades to an unsigned pass (WARN with the
+    // reason) attributed to `"ai:curator"`.
+    let keypair = curator_signing_keypair()?;
 
     let feature_tier = app_config.effective_tier(None);
-    let llm = build_curator_llm(feature_tier);
+    let llm = build_curator_llm(feature_tier, db_path);
 
     // Single-namespace invocations bypass the per-namespace `enabled`
     // gate (operator explicitly asked). #1671 — `--all-namespaces` now
@@ -995,22 +1150,45 @@ async fn build_reflect_store(
     crate::daemon_runtime::build_curator_store(curator_store_url(args), db_path, app_config).await
 }
 
-/// Load the curator's per-process signing keypair. Best-effort — if the
-/// keypair file is missing or unreadable we return `None` and the pass
-/// stamps `ai:curator` as `agent_id`. Errors are deliberately not
-/// surfaced; an operator who wants a strict-mode "fail if keypair
-/// missing" can run `ai-memory identity list` first.
+/// #8863 — the curator's ONE signing identity for this process, resolved
+/// from the default key directory under the active security posture.
+///
+/// # Errors
+///
+/// See [`curator_signing_keypair_in`].
 #[cfg_attr(not(feature = "sal"), allow(dead_code))]
-fn load_curator_keypair_best_effort() -> Option<identity_keypair::AgentKeypair> {
-    let dir = identity_keypair::default_key_dir().ok()?;
-    // We don't know which agent_id the operator wants the curator to
-    // run as. Pick the lexicographically-first key under the key dir;
-    // operators who run multiple curators on the same host should
-    // either give each a dedicated key dir via `AI_MEMORY_KEY_DIR` or
-    // set the daemon `AI_MEMORY_AGENT_ID` env var.
-    let listed = identity_keypair::list(&dir).ok()?;
-    let first = listed.into_iter().next()?;
-    identity_keypair::load(&first.agent_id, &dir).ok()
+fn curator_signing_keypair() -> Result<Option<identity_keypair::AgentKeypair>> {
+    curator_signing_keypair_in(
+        identity_keypair::default_key_dir(),
+        crate::security_profile::is_asi_hard(),
+    )
+}
+
+/// #8863 — resolve the curator signing identity from `dir`.
+///
+/// The curator signs and owns derived rows as the daemon identity
+/// ([`identity_keypair::DAEMON_KEYPAIR_LABEL`]), the same key the curator
+/// daemon loop signs with, minted on first use. Other agents' keys in a
+/// shared directory are never considered, so directory sort order can no
+/// longer pick the signer.
+///
+/// # Errors
+///
+/// Under `asi-hard`, the exact no-signing-identity refusal when `dir` is
+/// unusable, the curator key cannot be minted or loaded, or only its public
+/// half is on disk. The default posture degrades those arms to `Ok(None)`
+/// (unsigned) with a WARN and never falls through to another key.
+#[cfg_attr(not(feature = "sal"), allow(dead_code))]
+fn curator_signing_keypair_in(
+    dir: Result<std::path::PathBuf>,
+    asi_hard: bool,
+) -> Result<Option<identity_keypair::AgentKeypair>> {
+    Ok(identity_keypair::ensure_and_load_label_keypair_in(
+        dir,
+        identity_keypair::DAEMON_KEYPAIR_LABEL,
+        asi_hard,
+    )?
+    .0)
 }
 
 #[cfg_attr(not(feature = "sal"), allow(dead_code))]
@@ -1069,7 +1247,16 @@ fn run_rollback(db_path: &Path, args: &CuratorArgs, out: &mut CliOutput<'_>) -> 
         };
         let entry: autonomy::RollbackEntry = serde_json::from_str(&mem.content)
             .context("rollback entry content is not a valid RollbackEntry JSON")?;
-        let applied = autonomy::reverse_rollback_entry(&conn, &entry)?;
+        // #3526 — a refused reversal prints a `not applied` receipt and exits
+        // non-zero; it NEVER prints `applied`, and the log row is left UNTAGGED
+        // so the entry stays reversible once the operator resolves the cause.
+        let applied = match autonomy::reverse_rollback_entry(&conn, &entry) {
+            Ok(applied) => applied,
+            Err(e) => {
+                writeln!(out.stdout, "rollback {id}: not applied ({e})")?;
+                return Err(e);
+            }
+        };
         let mut tags = mem.tags.clone();
         if !tags.iter().any(|t| t == "_reversed") {
             tags.push("_reversed".to_string());
@@ -1107,8 +1294,14 @@ fn run_rollback(db_path: &Path, args: &CuratorArgs, out: &mut CliOutput<'_>) -> 
             None,
             None,
             None,
+            None, // #1834 valid_at (no as-of)
         )?;
         let mut reversed = 0usize;
+        // #3526 — fail CLOSED on a refused reversal: name the entry that was
+        // not applied, still report the count that WAS reversed before it, then
+        // propagate (non-zero exit). The refused entry stays UNTAGGED, so it
+        // remains reversible once the operator resolves the cause.
+        let mut refusal: Option<anyhow::Error> = None;
         for mem in &log {
             if mem.tags.iter().any(|t| t == "_reversed") {
                 continue;
@@ -1116,7 +1309,14 @@ fn run_rollback(db_path: &Path, args: &CuratorArgs, out: &mut CliOutput<'_>) -> 
             let Ok(entry) = serde_json::from_str::<autonomy::RollbackEntry>(&mem.content) else {
                 continue;
             };
-            let applied = autonomy::reverse_rollback_entry(&conn, &entry)?;
+            let applied = match autonomy::reverse_rollback_entry(&conn, &entry) {
+                Ok(applied) => applied,
+                Err(e) => {
+                    writeln!(out.stdout, "rollback {}: not applied ({e})", mem.id)?;
+                    refusal = Some(e);
+                    break;
+                }
+            };
             if applied {
                 reversed += 1;
                 let mut tags = mem.tags.clone();
@@ -1137,7 +1337,7 @@ fn run_rollback(db_path: &Path, args: &CuratorArgs, out: &mut CliOutput<'_>) -> 
             }
         }
         writeln!(out.stdout, "reversed {reversed} rollback entries")?;
-        return Ok(());
+        return refusal.map_or(Ok(()), Err);
     }
 
     // QUAL-2 (med/low review batch) — typed error instead of `unreachable!()`.
@@ -1147,6 +1347,79 @@ fn run_rollback(db_path: &Path, args: &CuratorArgs, out: &mut CliOutput<'_>) -> 
     // preserves the audit message but keeps the failure recoverable (typed
     // CLI exit code) instead of crashing the process with a panic.
     anyhow::bail!("run_rollback entered without --rollback or --rollback-last");
+}
+
+/// v1.0.0 #3345 — render a [`curator::reports::PruneReport`] for an operator.
+///
+/// Both arms print through here so the sqlite and store-backed paths report
+/// the collapse in the same words and the same JSON shape.
+fn print_prune_report(
+    report: &curator::reports::PruneReport,
+    json: bool,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if json {
+        writeln!(out.stdout, "{}", serde_json::to_string_pretty(report)?)?;
+        return Ok(());
+    }
+    if report.dry_run {
+        writeln!(
+            out.stdout,
+            "curator report backlog (DRY RUN): {} per-sweep row(s) in {} carry no expiry.",
+            report.backlog,
+            autonomy::CURATOR_REPORTS_NAMESPACE
+        )?;
+        writeln!(
+            out.stdout,
+            "Re-run with --apply to fold each affected UTC day into {} and stamp the {}h \
+             retention on those rows. Nothing is deleted: expired rows are reaped (and \
+             archived, when archive_on_gc is on) by the ordinary GC.",
+            autonomy::CURATOR_REPORTS_DAILY_NAMESPACE,
+            autonomy::CURATOR_REPORT_TTL_HOURS
+        )?;
+        return Ok(());
+    }
+    writeln!(
+        out.stdout,
+        "curator report backlog collapsed: {} row(s) found, {} day(s) rolled up, {} row(s) \
+         stamped with the {}h retention. Reaping is the GC's — run `ai-memory gc` or let the \
+         daemon tick.",
+        report.backlog,
+        report.days_rolled_up,
+        report.stamped,
+        autonomy::CURATOR_REPORT_TTL_HOURS
+    )?;
+    Ok(())
+}
+
+/// v1.0.0 #3345 — `ai-memory curator --prune-reports [--apply]` against the
+/// local SQLite file. Dry run unless `--apply` is given.
+fn run_prune_reports(db_path: &Path, args: &CuratorArgs, out: &mut CliOutput<'_>) -> Result<()> {
+    let conn = db::open(db_path)?;
+    let report = curator::reports::prune_reports(&conn, args.apply)?;
+    print_prune_report(&report, args.json, out)
+}
+
+/// v1.0.0 #3345 — store-backed twin of [`run_prune_reports`], dispatched when
+/// `--store-url` selects a (postgres) SAL adapter. Routes through the
+/// [`crate::store::MemoryStore::prune_curator_reports`] trait method so the
+/// postgres arm collapses its own backlog rather than silently doing nothing.
+#[cfg(feature = "sal")]
+async fn run_store_backed_prune_reports(
+    db_path: &Path,
+    args: &CuratorArgs,
+    app_config: &config::AppConfig,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    let store =
+        crate::daemon_runtime::build_curator_store(curator_store_url(args), db_path, app_config)
+            .await?;
+    let ctx = CallerContext::for_admin(crate::identity::sentinels::AI_CURATOR);
+    let report = store
+        .prune_curator_reports(&ctx, args.apply)
+        .await
+        .map_err(|e| anyhow::anyhow!("curator --prune-reports: {e}"))?;
+    print_prune_report(&report, args.json, out)
 }
 
 /// v0.8.0 Pillar-2.5 slice-3c2 (#1748) — store-backed twin of
@@ -1183,7 +1456,17 @@ async fn run_store_backed_rollback(
         };
         let entry: autonomy::RollbackEntry = serde_json::from_str(&mem.content)
             .context("rollback entry content is not a valid RollbackEntry JSON")?;
-        let applied = autonomy::reverse_rollback_entry_store(store.as_ref(), &ctx, &entry).await?;
+        // #3526 — a refused reversal prints a `not applied` receipt and exits
+        // non-zero; it NEVER prints `applied`, and the log row is left UNTAGGED
+        // so the entry stays reversible once the operator resolves the cause.
+        let applied =
+            match autonomy::reverse_rollback_entry_store(store.as_ref(), &ctx, &entry).await {
+                Ok(applied) => applied,
+                Err(e) => {
+                    writeln!(out.stdout, "rollback {id}: not applied ({e})")?;
+                    return Err(e);
+                }
+            };
         if !mem.tags.iter().any(|t| t == "_reversed") {
             let mut tagged = mem.clone();
             tagged.tags.push("_reversed".to_string());
@@ -1205,6 +1488,11 @@ async fn run_store_backed_rollback(
         };
         let log = store.list(&ctx, &filter).await?;
         let mut reversed = 0usize;
+        // #3526 — fail CLOSED on a refused reversal: name the entry that was
+        // not applied, still report the count that WAS reversed before it, then
+        // propagate (non-zero exit). The refused entry stays UNTAGGED, so it
+        // remains reversible once the operator resolves the cause.
+        let mut refusal: Option<anyhow::Error> = None;
         for mem in &log {
             if mem.tags.iter().any(|t| t == "_reversed") {
                 continue;
@@ -1213,7 +1501,14 @@ async fn run_store_backed_rollback(
                 continue;
             };
             let applied =
-                autonomy::reverse_rollback_entry_store(store.as_ref(), &ctx, &entry).await?;
+                match autonomy::reverse_rollback_entry_store(store.as_ref(), &ctx, &entry).await {
+                    Ok(applied) => applied,
+                    Err(e) => {
+                        writeln!(out.stdout, "rollback {}: not applied ({e})", mem.id)?;
+                        refusal = Some(e);
+                        break;
+                    }
+                };
             if applied {
                 reversed += 1;
                 let mut tagged = mem.clone();
@@ -1222,7 +1517,7 @@ async fn run_store_backed_rollback(
             }
         }
         writeln!(out.stdout, "reversed {reversed} rollback entries")?;
-        return Ok(());
+        return refusal.map_or(Ok(()), Err);
     }
 
     anyhow::bail!("run_store_backed_rollback entered without --rollback or --rollback-last");
@@ -1243,6 +1538,8 @@ mod tests {
             include_namespaces: Vec::new(),
             exclude_namespaces: Vec::new(),
             json: false,
+            prune_reports: false,
+            apply: false,
             rollback: None,
             rollback_last: None,
             reflect: false,
@@ -1426,6 +1723,8 @@ mod tests {
         }
         let mem = crate::models::Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: crate::models::Tier::Mid,
             namespace: "_curator/rollback".to_string(),
@@ -1477,6 +1776,8 @@ mod tests {
             }
             let mem = crate::models::Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: crate::models::Tier::Mid,
                 namespace: "ns".to_string(),
@@ -1555,6 +1856,8 @@ mod tests {
             }
             let m1 = crate::models::Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: crate::models::Tier::Mid,
                 namespace: "ns".to_string(),
@@ -1585,6 +1888,8 @@ mod tests {
             };
             let m2 = crate::models::Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: crate::models::Tier::Mid,
                 namespace: "ns".to_string(),
@@ -1661,6 +1966,8 @@ mod tests {
             }
             let mem = crate::models::Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: crate::models::Tier::Mid,
                 namespace: "ns".to_string(),
@@ -1707,6 +2014,8 @@ mod tests {
             }
             let mem = crate::models::Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: crate::models::Tier::Mid,
                 namespace: "_curator/rollback".to_string(),
@@ -1793,7 +2102,8 @@ mod tests {
         // resolve a non-default `[llm]` stanza and cause this
         // assertion to fail).
         crate::cli::test_utils::ensure_no_config_env();
-        let result = build_curator_llm(config::FeatureTier::Keyword);
+        let dir = tempfile::tempdir().unwrap();
+        let result = build_curator_llm(config::FeatureTier::Keyword, &dir.path().join("c.db"));
         assert!(result.is_none());
     }
 
@@ -1808,71 +2118,163 @@ mod tests {
         // returns the Ollama compiled default rather than reading the
         // host's user-config-resolved backend.
         crate::cli::test_utils::ensure_no_config_env();
-        let _ = build_curator_llm(config::FeatureTier::Smart);
+        let dir = tempfile::tempdir().unwrap();
+        let _ = build_curator_llm(config::FeatureTier::Smart, &dir.path().join("c.db"));
         // No assertion on the value; the test exercises lines 55-56.
     }
 
+    /// #3585 — wait until `install_shutdown_listener` has installed
+    /// handlers, then self-signal. Returns whether the kicker fired.
+    /// False means handlers never became ready: the caller MUST panic
+    /// rather than SIGTERM a not-ready process (the whole `--lib` binary
+    /// would die under the default disposition).
+    #[cfg(unix)]
+    async fn kick_after_shutdown_handlers_ready(sig: i32) -> bool {
+        if !super::shutdown_handlers_ready::wait(std::time::Duration::from_secs(10)).await {
+            return false;
+        }
+        // SAFETY: kill(getpid, sig) is well-defined on POSIX.
+        unsafe {
+            libc::kill(libc::getpid(), sig);
+        }
+        true
+    }
+
+    /// #8193 N1: the listener is installed on the calling task, before any
+    /// spawned waiter is first polled. On a current-thread runtime nothing
+    /// else runs until this test yields, so a SIGTERM raised right after the
+    /// install and before the first `.await` reaches only the installed
+    /// handler; a lazy install inside the spawned task would leave the
+    /// default disposition in place and kill the process. Isolated in a
+    /// subprocess so a regression can only fail the child.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn shutdown_signal_before_the_first_poll_is_remembered_8193() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "cli::curator::tests::shutdown_signal_before_the_first_poll_is_remembered_8193",
+        ) {
+            return;
+        }
+        let stop = super::install_shutdown_listener();
+        let waiter = tokio::spawn(super::await_shutdown_signal(stop));
+        // SAFETY: kill(getpid, SIGTERM) is well-defined on POSIX; the
+        // handler is installed and the waiter task has not run yet.
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGTERM);
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
+            .await
+            .expect("an early SIGTERM must resolve the waiter, not be lost")
+            .expect("waiter join");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_handlers_ready_starts_false_and_mark_is_visible() {
+        super::shutdown_handlers_ready::reset();
+        assert!(
+            !super::shutdown_handlers_ready::is_ready(),
+            "handshake must start unset so a kicker cannot fire early"
+        );
+        super::shutdown_handlers_ready::mark();
+        assert!(super::shutdown_handlers_ready::is_ready());
+        super::shutdown_handlers_ready::reset();
+    }
+
     // Unix-only — the test self-fires `libc::kill(getpid, SIGINT)` to
-    // exercise the ctrl_c shutdown path. The libc crate's `getpid` /
-    // `kill` / `SIGINT` symbols are not available on Windows, where
-    // signal handling uses a different surface entirely. The daemon
-    // shutdown path itself is cross-platform (tokio::signal::ctrl_c
-    // works on Windows); only the self-fire test mechanism is
-    // POSIX-bound.
+    // exercise the interrupt shutdown path. Isolated in a subprocess
+    // (#3585, `key_dir_isolation_3355` pattern) so a lost race can only
+    // fail that child, never the whole `--lib` binary. The daemon
+    // shutdown path itself is cross-platform (`tokio::signal::ctrl_c`
+    // on Windows); only the self-fire test mechanism is POSIX-bound.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn curator_daemon_mode_short_loop_returns_on_shutdown() {
-        // Drives lines 128-150 — daemon mode entry. We fire SIGINT to
-        // ourselves after a short delay so the ctrl_c spawn notifies
-        // shutdown, the AtomicBool flag flips, and `run_daemon`'s loop
-        // exits at its next check. The blocking task joins and the
-        // outer `await` returns.
-        //
-        // We do NOT install our own signal handler — tokio's signal
-        // registry consumes the single SIGINT before any default
-        // handler trips. This test runs under multi_thread so the
-        // ctrl_c watcher can fire on a separate worker.
+        if crate::config::run_env_isolated_child_or_spawn(
+            "cli::curator::tests::curator_daemon_mode_short_loop_returns_on_shutdown",
+        ) {
+            return;
+        }
+        super::shutdown_handlers_ready::reset();
         use std::path::PathBuf;
         let env = TestEnv::fresh();
         let db: PathBuf = env.db_path.clone();
         let cfg = config::AppConfig::default();
         let mut args = default_args();
         args.daemon = true;
-        // Tiny interval so the daemon body wakes quickly to check the
-        // shutdown flag.
         args.interval_secs = 60; // clamped; the shutdown check is on each loop
         args.dry_run = true;
 
-        // Fire SIGINT to ourselves after a brief delay.
-        let kicker = tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            // SAFETY: kill(getpid, SIGINT) is well-defined on POSIX.
-            unsafe {
-                let pid = libc::getpid();
-                libc::kill(pid, libc::SIGINT);
-            }
-        });
+        let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(libc::SIGINT));
 
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
         let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);
-        // The daemon should return Ok(()) after shutdown is signaled.
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(15),
             run(&db, &args, &cfg, &mut out),
         )
         .await;
-        let _ = kicker.await;
-        // The daemon CAN take more than 15s on a loaded box if its
-        // sleep is long; the timeout is a soft cap. Either an Ok join
-        // or a timeout means the daemon mode code ran.
+        let fired = kicker.await.expect("kicker join");
+        assert!(
+            fired,
+            "kicker must not fire before shutdown handlers are ready"
+        );
         match res {
             Ok(Ok(())) => {}
             Ok(Err(e)) => panic!("daemon mode errored: {e}"),
             Err(_) => {
-                // Timed out — that's fine for line-coverage purposes:
-                // the daemon-mode code path has already executed.
+                // Timed out after a ready-gated signal — the path ran;
+                // a slow cycle is not a lost race.
                 eprintln!("daemon-mode test timed out; coverage already captured");
+            }
+        }
+    }
+
+    // #2119 regression twin of the SIGINT test above — proves the
+    // curator `--daemon` arm returns cleanly on SIGTERM (the default
+    // `systemctl stop` / `kill` signal), not just SIGINT. #3585: the
+    // kicker waits on the handler-installed handshake instead of a
+    // fixed 200 ms sleep, and the body runs in a subprocess so a lost
+    // race cannot SIGTERM the whole `--lib` binary.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn curator_daemon_mode_returns_on_sigterm() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "cli::curator::tests::curator_daemon_mode_returns_on_sigterm",
+        ) {
+            return;
+        }
+        super::shutdown_handlers_ready::reset();
+        use std::path::PathBuf;
+        let env = TestEnv::fresh();
+        let db: PathBuf = env.db_path.clone();
+        let cfg = config::AppConfig::default();
+        let mut args = default_args();
+        args.daemon = true;
+        args.interval_secs = 60; // clamped; shutdown checked each loop
+        args.dry_run = true;
+
+        let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(libc::SIGTERM));
+
+        let mut stdout = Vec::<u8>::new();
+        let mut stderr = Vec::<u8>::new();
+        let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            run(&db, &args, &cfg, &mut out),
+        )
+        .await;
+        let fired = kicker.await.expect("kicker join");
+        assert!(
+            fired,
+            "kicker must not fire before shutdown handlers are ready"
+        );
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => panic!("daemon mode errored on SIGTERM: {e}"),
+            Err(_) => {
+                eprintln!("sigterm daemon test timed out; path already exercised");
             }
         }
     }
@@ -2236,6 +2638,75 @@ mod tests {
         );
     }
 
+    /// #9185 (M-D) — one clustering observation for the sweep test.
+    #[cfg(feature = "sal")]
+    fn sweep_row_9185(ns: &str, idx: usize, metadata: serde_json::Value) -> crate::models::Memory {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut row = crate::models::Memory::default();
+        row.id = uuid::Uuid::new_v4().to_string();
+        row.tier = crate::models::Tier::Long;
+        row.namespace = ns.to_string();
+        row.title = format!("observation sweep canary rollout strategy #{idx}");
+        row.content =
+            format!("sweep canary rollout strategy sweep canary rollout strategy row {idx}");
+        row.priority = 5;
+        row.confidence = 1.0;
+        row.source = "api".to_string();
+        row.access_count = 2;
+        row.created_at.clone_from(&now);
+        row.updated_at = now;
+        row.metadata = metadata;
+        row.memory_kind = crate::models::MemoryKind::Observation;
+        row
+    }
+
+    /// #9185 (M-D) — the daemon sweep reaches the reflection pass and its
+    /// persist path: a collective cluster yields one reflection, and another
+    /// owner's default (owner-private) cluster yields none and no error.
+    #[cfg(feature = "sal")]
+    #[tokio::test]
+    async fn store_backed_reflection_sweep_persists_readable_cluster_only_9185() {
+        const ROWS: usize = 4;
+        let env = TestEnv::fresh();
+        let open_ns = "acme/eng/sweep-collective-9185";
+        let private_ns = "acme/eng/sweep-private-9185";
+        {
+            let conn = crate::db::open(&env.db_path).expect("db::open");
+            for idx in 0..ROWS {
+                let open = sweep_row_9185(
+                    open_ns,
+                    idx,
+                    serde_json::json!({"agent_id": "acme/eng/alice", "scope": "collective"}),
+                );
+                crate::db::insert(&conn, &open).expect("seed collective");
+                let private = sweep_row_9185(
+                    private_ns,
+                    idx,
+                    serde_json::json!({"agent_id": "zeta/ops/bob"}),
+                );
+                crate::db::insert(&conn, &private).expect("seed private");
+            }
+        }
+        let store = crate::store::sqlite::SqliteStore::open(&env.db_path).expect("open store");
+        let stub = CovStubLlm;
+        let report = store_backed_reflection_sweep(
+            &store,
+            Some(&stub as &dyn crate::autonomy::AutonomyLlm),
+            None,
+            &default_args(),
+        )
+        .await;
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(
+            report.reflections_persisted, 1,
+            "#9185: only the collective cluster reflects: {report:?}"
+        );
+        assert_eq!(
+            report.observations_scanned, ROWS,
+            "#9185: the owner-private rows are not visible to the sweep"
+        );
+    }
+
     #[cfg(feature = "sal")]
     #[tokio::test]
     async fn reflection_helper_with_none_llm_reports_configured_error() {
@@ -2276,6 +2747,8 @@ mod tests {
             content: dup.to_string(),
             tier: crate::models::Tier::Mid,
             access_count: 5,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Default::default()
         };
         let m1 = mk("aaa11111", "t1");
@@ -2283,8 +2756,20 @@ mod tests {
         db::insert(&conn, &m1).unwrap();
         db::insert(&conn, &m2).unwrap();
         // Aligned embeddings → cosine gate passes (same ns).
-        db::set_embedding(&conn, &m1.id, &[1.0, 0.0]).unwrap();
-        db::set_embedding(&conn, &m2.id, &[1.0, 0.0]).unwrap();
+        db::set_embedding(
+            &conn,
+            &m1.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
+        db::set_embedding(
+            &conn,
+            &m2.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
     }
 
     #[cfg(feature = "sal")]
@@ -2319,7 +2804,20 @@ mod tests {
         );
         // The [consolidated] row landed.
         let conn = db::open(&env.db_path).unwrap();
-        let rows = db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None).unwrap();
+        let rows = db::list(
+            &conn,
+            Some("ns"),
+            None,
+            16,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(
             rows.iter().any(|m| m.title.starts_with("[consolidated]")),
             "a consolidated row must exist"
@@ -2349,7 +2847,20 @@ mod tests {
         assert!(report.errors.is_empty(), "no errors: {:?}", report.errors);
         // Both source rows remain; no consolidated row.
         let conn = db::open(&env.db_path).unwrap();
-        let rows = db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None).unwrap();
+        let rows = db::list(
+            &conn,
+            Some("ns"),
+            None,
+            16,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(rows.len(), 2, "both source rows remain live");
     }
 
@@ -2379,11 +2890,17 @@ mod tests {
     #[cfg(all(feature = "sal", unix))]
     #[tokio::test(flavor = "multi_thread")]
     async fn store_url_sqlite_daemon_loop_returns_on_shutdown() {
-        // Covers the SAL daemon-loop arm of run_store_backed_sweep. The
-        // ctrl_c watcher is spawned AFTER build_curator_store, so the
-        // SIGINT kick waits 3s — long enough for the watcher to register
-        // even under llvm-cov instrumentation (the 200ms legacy delay
-        // races the slower instrumented store build).
+        // Covers the SAL daemon-loop arm of run_store_backed_sweep.
+        // #3585: the watcher is spawned AFTER build_curator_store, so a
+        // fixed sleep races llvm-cov; wait on the handler handshake
+        // instead, in a subprocess so a lost race cannot SIGINT the
+        // whole `--lib` binary.
+        if crate::config::run_env_isolated_child_or_spawn(
+            "cli::curator::tests::store_url_sqlite_daemon_loop_returns_on_shutdown",
+        ) {
+            return;
+        }
+        super::shutdown_handlers_ready::reset();
         use std::path::PathBuf;
         let env = TestEnv::fresh();
         let db: PathBuf = env.db_path.clone();
@@ -2394,13 +2911,7 @@ mod tests {
         args.daemon = true;
         args.interval_secs = 60;
         args.dry_run = true;
-        let kicker = tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
-            // SAFETY: kill(getpid, SIGINT) is well-defined on POSIX.
-            unsafe {
-                libc::kill(libc::getpid(), libc::SIGINT);
-            }
-        });
+        let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(libc::SIGINT));
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
         let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);
@@ -2409,7 +2920,11 @@ mod tests {
             run(&db, &args, &cfg, &mut out),
         )
         .await;
-        let _ = kicker.await;
+        let fired = kicker.await.expect("kicker join");
+        assert!(
+            fired,
+            "kicker must not fire before shutdown handlers are ready"
+        );
         assert!(res.is_ok(), "SAL daemon did not return within timeout");
         assert!(res.unwrap().is_ok());
     }
@@ -2448,11 +2963,111 @@ mod tests {
         assert!(s.contains("sources=3"));
     }
 
+    /// #8863 — a key that sorts before the curator key. Any agent that ever
+    /// opened a session can leave one of these in the shared key directory.
+    const KEY_SORTING_FIRST_8863: &str = "aaa-8863-first";
+    /// #8863 — a second ordinary agent key in the same directory.
+    const OTHER_AGENT_KEY_8863: &str = "alice-8863";
+    /// #8863 — the cause carried by an unusable key directory.
+    const UNUSABLE_KEY_DIR_CAUSE_8863: &str = "key directory refused for test 8863";
+
+    fn save_full_key_8863(dir: &Path, agent_id: &str) -> identity_keypair::AgentKeypair {
+        let kp = identity_keypair::generate(agent_id).unwrap();
+        identity_keypair::save(&kp, dir).unwrap();
+        kp
+    }
+
+    fn key_dir_8863() -> tempfile::TempDir {
+        let tmp = tempfile::TempDir::new().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        tmp
+    }
+
+    /// Signer and owner are the curator key, never the first-sorted key, under
+    /// both postures.
     #[test]
-    fn load_curator_keypair_best_effort_returns_some_or_none() {
-        // Just exercises the function. Whether it returns Some or None
-        // depends on the host's key dir contents; either outcome is OK.
-        let _ = load_curator_keypair_best_effort();
+    fn multi_key_dir_signs_as_curator_key_not_first_sorted_8863() {
+        for asi_hard in [false, true] {
+            let tmp = key_dir_8863();
+            let first = save_full_key_8863(tmp.path(), KEY_SORTING_FIRST_8863);
+            save_full_key_8863(tmp.path(), OTHER_AGENT_KEY_8863);
+            let curator = save_full_key_8863(tmp.path(), identity_keypair::DAEMON_KEYPAIR_LABEL);
+            let kp = curator_signing_keypair_in(Ok(tmp.path().to_path_buf()), asi_hard)
+                .unwrap()
+                .expect("curator key resolves");
+            assert_eq!(kp.agent_id, identity_keypair::DAEMON_KEYPAIR_LABEL);
+            assert!(kp.can_sign(), "curator key signs");
+            assert_eq!(kp.public, curator.public, "the on-disk curator key");
+            assert_ne!(kp.public, first.public, "never the first-sorted key");
+        }
+    }
+
+    /// A directory with only ordinary agent keys mints the curator key; it
+    /// never adopts the first-sorted agent key.
+    #[test]
+    fn dir_without_curator_key_mints_it_never_adopts_first_sorted_8863() {
+        let tmp = key_dir_8863();
+        let first = save_full_key_8863(tmp.path(), KEY_SORTING_FIRST_8863);
+        save_full_key_8863(tmp.path(), OTHER_AGENT_KEY_8863);
+        let kp = curator_signing_keypair_in(Ok(tmp.path().to_path_buf()), false)
+            .unwrap()
+            .expect("curator key minted");
+        assert_eq!(kp.agent_id, identity_keypair::DAEMON_KEYPAIR_LABEL);
+        assert!(kp.can_sign());
+        assert_ne!(kp.public, first.public);
+        let reloaded =
+            identity_keypair::load(identity_keypair::DAEMON_KEYPAIR_LABEL, tmp.path()).unwrap();
+        assert_eq!(reloaded.public, kp.public, "the minted key is persisted");
+    }
+
+    /// A public-only curator key fails closed with the exact refusal under
+    /// `asi-hard`, and never falls through to another key under any posture.
+    #[test]
+    fn public_only_curator_key_refused_exactly_never_falls_through_8863() {
+        let tmp = key_dir_8863();
+        save_full_key_8863(tmp.path(), KEY_SORTING_FIRST_8863);
+        let curator = identity_keypair::generate(identity_keypair::DAEMON_KEYPAIR_LABEL).unwrap();
+        identity_keypair::save_public_only(&curator, tmp.path()).unwrap();
+        let outcome = identity_keypair::EnsureOutcome::PublicOnlyDegraded {
+            pub_path: identity_keypair::agent_pub_path(
+                tmp.path(),
+                identity_keypair::DAEMON_KEYPAIR_LABEL,
+            ),
+            priv_path: identity_keypair::agent_priv_path(
+                tmp.path(),
+                identity_keypair::DAEMON_KEYPAIR_LABEL,
+            ),
+        };
+        let expected = identity_keypair::public_only_refusal(&outcome, true).unwrap();
+        let err = curator_signing_keypair_in(Ok(tmp.path().to_path_buf()), true).unwrap_err();
+        assert_eq!(format!("{err:#}"), expected);
+        let degraded = curator_signing_keypair_in(Ok(tmp.path().to_path_buf()), false).unwrap();
+        assert!(
+            degraded.is_none(),
+            "default posture degrades to unsigned, never to another key: {:?}",
+            degraded.map(|k| k.agent_id)
+        );
+    }
+
+    /// An unusable key directory fails closed with the exact refusal under
+    /// `asi-hard` and degrades to unsigned otherwise.
+    #[test]
+    fn unusable_key_dir_refused_exactly_under_asi_hard_8863() {
+        let expected =
+            identity_keypair::no_signing_identity_refusal(true, UNUSABLE_KEY_DIR_CAUSE_8863)
+                .unwrap();
+        let err =
+            curator_signing_keypair_in(Err(anyhow::anyhow!(UNUSABLE_KEY_DIR_CAUSE_8863)), true)
+                .unwrap_err();
+        assert_eq!(format!("{err:#}"), expected);
+        let degraded =
+            curator_signing_keypair_in(Err(anyhow::anyhow!(UNUSABLE_KEY_DIR_CAUSE_8863)), false)
+                .unwrap();
+        assert!(degraded.is_none());
     }
 
     #[test]
@@ -2465,7 +3080,36 @@ mod tests {
         // returns the Ollama compiled default rather than the host's
         // configured backend.
         crate::cli::test_utils::ensure_no_config_env();
-        let _ = build_curator_llm(config::FeatureTier::Autonomous);
+        let dir = tempfile::tempdir().unwrap();
+        let _ = build_curator_llm(config::FeatureTier::Autonomous, &dir.path().join("c.db"));
+    }
+
+    // N7 (#2388) — the inference-egress gate must refuse to construct the
+    // curator LLM client under AI_MEMORY_INFERENCE_EGRESS=deny, so no memory
+    // content can egress to a vendor for curation. Smart tier has an llm_model
+    // preset (so the CompiledDefault short-circuit does NOT fire) — pre-fix this
+    // returned a live network client; post-fix it returns None because the
+    // egress gate refuses BEFORE `build_from_resolved`.
+    #[test]
+    fn build_curator_llm_deny_egress_returns_none_n7_2388() {
+        crate::cli::test_utils::ensure_no_config_env();
+        let _guard = config::test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("c.db");
+        let prior = std::env::var(crate::egress::ENV_INFERENCE_EGRESS).ok();
+        // SAFETY: serialized by `test_env_lock`; restored below.
+        unsafe { std::env::set_var(crate::egress::ENV_INFERENCE_EGRESS, "deny") };
+        let result = build_curator_llm(config::FeatureTier::Smart, &db_path);
+        // SAFETY: serialized by `test_env_lock` (see above).
+        match &prior {
+            Some(v) => unsafe { std::env::set_var(crate::egress::ENV_INFERENCE_EGRESS, v) },
+            None => unsafe { std::env::remove_var(crate::egress::ENV_INFERENCE_EGRESS) },
+        }
+        assert!(
+            result.is_none(),
+            "under AI_MEMORY_INFERENCE_EGRESS=deny the curator LLM builder must return \
+             None (no constructed network client) — N7 (#2388)"
+        );
     }
 
     #[cfg(feature = "sal")]

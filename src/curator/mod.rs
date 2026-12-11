@@ -32,11 +32,22 @@
 //!   `persist_contradiction`).
 //! - `reflection_pass` — empty placeholder for Layer 2 Task L2-1.
 
+#[cfg(all(test, feature = "sal"))]
+mod bench_6043_tests;
 pub(crate) mod candidates;
 pub(crate) mod cluster;
-pub(crate) mod compaction;
+/// #8758 — `ConsolidationPass` and `ConsolidationRunReport` are exposed so
+/// integration tests (e.g. `tests/curator_owner_scope_partition_8758_pg.rs`)
+/// can drive the backend-agnostic compaction pass directly; internal items
+/// stay `pub(crate)`.
+pub mod compaction;
 pub(crate) mod persist;
 pub(crate) mod pipeline;
+/// v1.0.0 #3345 — curator self-report retention: the per-cycle daily rollup
+/// and the `--prune-reports` historical-backlog collapse. Public because the
+/// CLI (`ai-memory curator --prune-reports`) and the regression suites drive
+/// it directly.
+pub mod reports;
 // v0.7.0 L2-1 — `reflection_pass` exposes a small public surface
 // (`ReflectionPassConfig`, `ReflectionPassReport`, `DryRunProposal`,
 // `run_reflection_pass`) consumed by the integration test crate plus
@@ -48,6 +59,9 @@ pub(crate) mod pipeline;
 /// `run_decorrelation_probe` scans the Reflection corpus through the
 /// `MemoryStore` trait. Opt-in via `AI_MEMORY_REFLECT_DECORRELATION_MODE`.
 pub mod decorrelation_probe;
+/// #8758 — partition invariant tests (owner x scope x namespace x backend).
+#[cfg(test)]
+pub(crate) mod issue_8758_tests;
 pub mod reflection_pass;
 /// #1393 sub-unit 2 — curator transcript-classify pass. Entirely
 /// `sal`-gated: it operates exclusively through the `MemoryStore` trait
@@ -71,7 +85,8 @@ use crate::models::Memory;
 use crate::models::Tier;
 
 use candidates::{
-    CandidateBatch, adjacent_memory, collect_candidates, needs_curation, record_truncation,
+    CandidateBatch, adjacent_memory, collect_candidates, namespace_in_scope, needs_curation,
+    record_truncation,
 };
 use persist::{persist_auto_tags, persist_contradiction};
 
@@ -80,6 +95,25 @@ pub const DEFAULT_INTERVAL_SECS: u64 = crate::SECS_PER_HOUR as u64;
 
 /// Default per-cycle operation cap (stops runaway LLM calls).
 pub const DEFAULT_MAX_OPS_PER_CYCLE: usize = 100;
+
+/// v1.0.0 — divisor fixing the autonomy passes' RESERVED share of
+/// [`CuratorConfig::max_ops_per_cycle`].
+///
+/// The auto-tag / contradiction loop and the autonomy passes draw on ONE
+/// cycle budget, and both are fed by the same `needs_curation` predicate.
+/// Without a reservation the loop runs first and can legitimately spend the
+/// entire cap, handing the autonomy passes a budget of exactly zero — and it
+/// does so on EVERY cycle for as long as the untagged backlog stays at or
+/// above the cap, which is permanent whenever those rows keep yielding empty
+/// auto-tags (an empty tag list persists nothing, so the row stays eligible
+/// forever). Consolidation would then never run again on a busy corpus.
+///
+/// Reserving `max_ops_per_cycle / AUTONOMY_OP_RESERVE_DIVISOR` ops for the
+/// passes makes that starvation structurally impossible while keeping
+/// `max_ops_per_cycle` a TRUE hard cap: the reserve is carved OUT of the cap
+/// (the loop's own budget shrinks by the same amount), never added on top of
+/// it, so a cycle can still never exceed the operator's authorised LLM spend.
+pub const AUTONOMY_OP_RESERVE_DIVISOR: usize = 4;
 
 /// Minimum content length before the curator will touch a memory —
 /// matches the synchronous hook threshold in `src/mcp.rs`.
@@ -229,6 +263,19 @@ pub struct CuratorReport {
     /// disabled or no verify failed.
     #[serde(default)]
     pub compaction_pass_rolled_back: usize,
+    /// v1.0.0 — LLM-op budget the autonomy passes were handed this cycle,
+    /// i.e. what was left of `max_ops_per_cycle` after the auto-tag /
+    /// contradiction loop, floored at the
+    /// [`AUTONOMY_OP_RESERVE_DIVISOR`] reserve. This is the operator's
+    /// starvation gauge: a ZERO here on a cycle with a non-zero
+    /// `memories_eligible` means Pass-1 consolidation could not run at all.
+    /// Read it together with `operations_skipped_cap` (auto-tag work
+    /// deferred to the next cycle because the loop's share ran out) —
+    /// sustained non-zero deferrals mean the corpus is growing faster than
+    /// the configured cap can curate it and `max_ops_per_cycle` needs
+    /// raising.
+    #[serde(default)]
+    pub autonomy_ops_budget: usize,
     pub errors: Vec<String>,
     pub dry_run: bool,
 }
@@ -245,6 +292,20 @@ impl CuratorReport {
     }
 }
 
+/// Ops carved out of `max_ops_per_cycle` and held for the autonomy passes.
+///
+/// Returns `max_ops_per_cycle / AUTONOMY_OP_RESERVE_DIVISOR`, floored at one
+/// op so a small-but-splittable cap still reaches Pass 1, and zero when the
+/// cap is `0` or `1` (nothing to split — a one-op cycle can only afford the
+/// auto-tag loop's first op, which is the pre-v1.0.0 behaviour).
+#[must_use]
+fn autonomy_op_reserve(max_ops_per_cycle: usize) -> usize {
+    if max_ops_per_cycle <= 1 {
+        return 0;
+    }
+    (max_ops_per_cycle / AUTONOMY_OP_RESERVE_DIVISOR).max(1)
+}
+
 /// Run one curator cycle. Safe to call repeatedly. Returns a structured
 /// report regardless of outcome — LLM failures are recorded in
 /// `report.errors` rather than propagated.
@@ -254,7 +315,8 @@ impl CuratorReport {
 /// the sweep at the end of the cycle scans freshly-tagged reflections
 /// (rows with `mentioned_entity_id` set, in non-reserved namespaces)
 /// and calls [`crate::persona::PersonaGenerator`] for each entity that
-/// lacks a current persona row. When `None`, the sweep skips entirely
+/// lacks a current persona row, within the operator's configured
+/// namespace scope. When `None`, the sweep skips entirely
 /// — the substrate refuses to emit unsigned persona rows from the
 /// curator path, matching the pre-#816 posture for daemons started
 /// without a keypair on disk.
@@ -297,8 +359,15 @@ pub fn run_once(
         return Ok(report);
     };
 
+    // v1.0.0 — the auto-tag / contradiction loop draws on its SHARE of the
+    // cycle budget, not the whole cap: `autonomy_op_reserve` is withheld for
+    // the autonomy passes below (see `AUTONOMY_OP_RESERVE_DIVISOR`). Deferred
+    // rows are counted in `operations_skipped_cap` and picked up next cycle;
+    // no eligible row is dropped, only postponed.
+    let autonomy_reserve = autonomy_op_reserve(cfg.max_ops_per_cycle);
+    let autotag_op_budget = cfg.max_ops_per_cycle.saturating_sub(autonomy_reserve);
     for mem in eligible {
-        if report.operations_attempted >= cfg.max_ops_per_cycle {
+        if report.operations_attempted >= autotag_op_budget {
             report.operations_skipped_cap += 1;
             continue;
         }
@@ -329,11 +398,24 @@ pub fn run_once(
         // contradict this one. We don't do an N^2 scan — just the nearest
         // sibling by created_at. Broader contradiction analysis remains
         // an explicit `memory_detect_contradiction` call.
-        if let Ok(Some(sibling)) = adjacent_memory(conn, mem) {
+        // ERRORS-19 — a DB failure here must NOT masquerade as "no sibling":
+        // the pre-fix `if let Ok(Some(..))` discarded the `Err` half with no
+        // report entry, so a transient read failure silently skipped
+        // contradiction detection while the cycle report looked clean.
+        let sibling = match adjacent_memory(conn, mem) {
+            Ok(s) => s,
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("adjacent_memory failed for {}: {e}", mem.id));
+                None
+            }
+        };
+        if let Some(sibling) = sibling {
             match llm_client.detect_contradiction(&mem.content, &sibling.content) {
                 Ok(true) => {
                     if !cfg.dry_run
-                        && let Err(e) = persist_contradiction(conn, mem, &sibling.id)
+                        && let Err(e) = persist_contradiction(conn, mem, &sibling)
                     {
                         report
                             .errors
@@ -368,14 +450,48 @@ pub fn run_once(
     // (both run) or zero-consolidation (neither runs). Default false → autonomy
     // Pass-1 runs and the SAL pass is a no-op (production byte-unchanged).
     let compaction_owns_consolidation = cfg.compaction.enabled;
+    // v1.0.0 — `max_ops_per_cycle` is documented as a HARD cap on
+    // LLM-invoking operations per cycle, but the autonomy passes used to
+    // run outside it entirely: Pass 1 issued one `summarize_memories` call
+    // per cluster over a candidate batch capped at `max_ops_per_cycle * 4`,
+    // so a cycle could exceed the operator's authorised LLM budget several
+    // times over. Hand the passes what is LEFT of the cycle budget after
+    // the auto_tag / contradiction loop above, and fold the ops they spend
+    // back into the cycle counters so the persona sweep below sees a true
+    // remaining budget.
+    //
+    // The subtraction below CANNOT reach zero on a cycle with a non-empty
+    // budget: the loop above is bounded by `autotag_op_budget ==
+    // max_ops_per_cycle - autonomy_reserve`, and it is the only writer of
+    // `operations_attempted` before this point, so at least
+    // `autonomy_reserve` ops always survive for the passes. That structural
+    // floor is the fix for the starvation described on
+    // `AUTONOMY_OP_RESERVE_DIVISOR`; `report.autonomy_ops_budget` publishes
+    // the figure so an operator can see it in the cycle report.
+    let remaining_ops = cfg
+        .max_ops_per_cycle
+        .saturating_sub(report.operations_attempted);
+    debug_assert!(
+        remaining_ops >= autonomy_reserve,
+        "autonomy reserve must survive the auto-tag loop"
+    );
+    report.autonomy_ops_budget = remaining_ops;
     let pass_report = crate::autonomy::run_autonomy_passes(
         conn,
         llm_client,
         &autonomy_candidates,
         cfg.dry_run,
         /* skip_consolidation = */ compaction_owns_consolidation,
+        /* llm_op_budget = */ remaining_ops,
+        active_keypair,
     );
     report.errors.extend(pass_report.errors.clone());
+    report.operations_attempted = report
+        .operations_attempted
+        .saturating_add(pass_report.operations_attempted);
+    report.operations_skipped_cap = report
+        .operations_skipped_cap
+        .saturating_add(pass_report.operations_skipped_cap);
     report.autonomy = pass_report;
 
     // SAL `ConsolidationPass`. When `compaction.enabled` it is the LIVE
@@ -430,6 +546,21 @@ pub fn run_once(
         )
     {
         tracing::warn!("self-report persist failed: {e}");
+    }
+
+    // v1.0.0 #3345 — fold TODAY's cycles into ONE daily summary row.
+    //
+    // The per-sweep report now expires after `CURATOR_REPORT_TTL_HOURS`, so
+    // without this the day's detail would simply be reaped. Recomputing the
+    // whole day on every cycle (rather than incrementing) keeps the fold
+    // idempotent and self-healing, and guarantees the last fold of a day runs
+    // while every one of that day's rows is still live — so the frozen summary
+    // is complete. Best-effort, exactly like the self-report above: a rollup
+    // failure degrades the summary, it never fails the cycle.
+    if !cfg.dry_run
+        && let Err(e) = crate::curator::reports::roll_up_today(conn)
+    {
+        tracing::warn!("curator daily rollup failed (#3345): {e}");
     }
 
     crate::metrics::curator_cycle_completed(
@@ -490,13 +621,7 @@ fn run_size_gc_pass(
     let mut namespaces: BTreeSet<&str> = BTreeSet::new();
     for mem in candidates {
         let ns = mem.namespace.as_str();
-        if ns.starts_with('_') {
-            continue;
-        }
-        if !cfg.include_namespaces.is_empty() && !cfg.include_namespaces.iter().any(|n| n == ns) {
-            continue;
-        }
-        if cfg.exclude_namespaces.iter().any(|n| n == ns) {
+        if !namespace_in_scope(ns, cfg) {
             continue;
         }
         namespaces.insert(ns);
@@ -532,12 +657,17 @@ fn run_size_gc_pass(
 /// `clusters_formed`) for parity: autonomy's `clusters_formed` is already
 /// post-reserved-namespace-filter, which is what `eligible_clusters` measures.
 ///
-/// Sync↔async bridge: the curator daemon runs on a `spawn_blocking` OS thread
-/// (no ambient runtime), so a scoped current-thread runtime `block_on` is safe
-/// here — never call this from inside the async `serve` runtime. Best-effort:
-/// store/runtime/sweep errors land in `report.errors`, never aborting the
-/// cycle. In-memory (`:memory:`) connections have no path to re-open and are
-/// skipped. Decision provenance: 5-agent vote `4d3ea1c5` (#1746).
+/// Sync↔async bridge: the curator daemon and CLI `--once` both run
+/// `run_once` on a `spawn_blocking` thread. That thread HAS a tokio
+/// [`Handle`](tokio::runtime::Handle) (1.52 blocking pool `rt.enter()`)
+/// but is NOT driving the runtime (`enter_runtime`), so a nested
+/// current-thread `block_on` is legal — see [`tokio_current_thread_handle_present`]
+/// and #3244. A current-thread worker still degrades to a reported skip
+/// (ERRORS-08) instead of panicking. Best-effort: store/runtime/sweep
+/// errors land in `report.errors`, never aborting the cycle. In-memory
+/// (`:memory:`) connections have no path to re-open and are skipped.
+/// Decision provenance: 5-agent vote `4d3ea1c5` (#1746); skip-probe
+/// correction #3244.
 #[cfg(feature = "sal")]
 fn run_consolidation_pass(
     conn: &Connection,
@@ -547,6 +677,22 @@ fn run_consolidation_pass(
     report: &mut CuratorReport,
 ) {
     if !cfg.compaction.enabled {
+        return;
+    }
+    // ERRORS-08 / CONCURRENCY-22 / #3244 — nested `Runtime::block_on`
+    // panics on a *current-thread* worker (`#[tokio::test]` default).
+    // `Handle::try_current()` is the wrong probe: a `spawn_blocking`
+    // thread also has a Handle (tokio 1.52 `rt.enter()`) and that is
+    // the production shape (daemon + CLI `--once`), so the #3116 guard
+    // skipped every `compaction.enabled` cycle. Skip only the
+    // current-thread Handle (where `block_in_place` itself panics);
+    // multi-thread (production) drives via `block_in_place` so a
+    // worker is parked rather than nested-block_on'd, and a
+    // `spawn_blocking` thread is a no-op then legal `block_on`.
+    if tokio_current_thread_handle_present() {
+        report
+            .errors
+            .push(CONSOLIDATION_PASS_SKIPPED_NESTED_RUNTIME.to_string());
         return;
     }
     let Some(path) = conn.path().map(std::path::PathBuf::from) else {
@@ -568,19 +714,56 @@ fn run_consolidation_pass(
     )
     // #1750 — thread the operator-resolved cosine gate into the clusterer.
     .with_cosine_threshold(cfg.compaction.cosine_threshold);
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
+    let drive_pass = || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("consolidation pass: runtime build failed: {e}"))?;
+        rt.block_on(pass.run(candidates))
+            .map_err(|e| format!("consolidation pass: {e}"))
+    };
+    // Current-thread Handle already skipped. Remaining cases (multi-thread
+    // worker, spawn_blocking, no runtime): `block_in_place` is a no-op
+    // when not entered and parks a multi-thread worker so nested block_on
+    // is legal. CONCURRENCY-22.
+    //
+    // #3283 — PANIC CONTAINMENT (North Star: degrade, never die). The pass
+    // drives an LLM clusterer plus a nested current-thread runtime; a panic in
+    // either (or any callee) would otherwise unwind out of `run_once`, out of
+    // `run_daemon`'s cycle loop, and out of the `spawn_blocking` closure both
+    // daemon drivers await (`daemon_runtime::run_curator_daemon_with_shutdown`
+    // / `_with_primitives`) — where the resulting `JoinError` is converted into
+    // a hard error that TERMINATES the curator daemon. `catch_unwind` contains
+    // the pass so one bad cycle degrades to a logged, reported failure, not a
+    // dead daemon (`panic = "unwind"` is deliberately retained in Cargo.toml
+    // precisely so this boundary works; `catch_unwind` is inert under
+    // `panic = "abort"`). `AssertUnwindSafe` is sound here: on a caught panic we
+    // observe NONE of the state reachable through the closure — we only record
+    // an error string and return; `report` is mutated only AFTER the boundary,
+    // never inside it. The `catch_unwind` `Result` is handled explicitly,
+    // never dropped (ERRORS-19). Dropping the pass's inner current-thread
+    // runtime while unwinding is safe on every remaining case (no-runtime test
+    // thread, spawn_blocking pool thread — both permit blocking); the
+    // would-double-panic current-thread-worker case is already skipped above.
+    let driven = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tokio::task::block_in_place(drive_pass)
+    }));
+    let outcome = match driven {
+        Ok(result) => result,
+        Err(panic) => {
+            let detail = panic_payload_message(panic.as_ref());
+            tracing::error!(
+                slug = CONSOLIDATION_PASS_PANIC_CONTAINED,
+                detail = %detail,
+                "consolidation pass PANIC contained — cycle degraded, curator daemon preserved (#3283)"
+            );
             report
                 .errors
-                .push(format!("consolidation pass: runtime build failed: {e}"));
+                .push(format!("{CONSOLIDATION_PASS_PANIC_CONTAINED}: {detail}"));
             return;
         }
     };
-    match rt.block_on(pass.run(candidates)) {
+    match outcome {
         Ok(out) => {
             // Fold the SAL consolidator's outcome into the autonomy report so
             // the self-report (keyed on AutonomyPassReport fields) is accurate
@@ -593,8 +776,71 @@ fn run_consolidation_pass(
             report.compaction_pass_rolled_back += out.rolled_back;
             report.errors.extend(out.errors);
         }
-        Err(e) => report.errors.push(format!("consolidation pass: {e}")),
+        Err(e) => report.errors.push(e),
     }
+}
+
+/// Operator-visible skip when `run_once` is on a thread that is *driving*
+/// a tokio runtime (`enter_runtime`). `spawn_blocking` is NOT this case
+/// (#3244). Kept as one named const so the production skip and the
+/// `#[tokio::test]` assertion share a single spelling.
+#[cfg(feature = "sal")]
+const CONSOLIDATION_PASS_SKIPPED_NESTED_RUNTIME: &str = "consolidation pass: skipped — curator::run_once was called from inside an async \
+     runtime; wrap the call in tokio::task::spawn_blocking so the pass can drive its \
+     own runtime";
+
+/// True iff this thread currently holds a **current-thread** tokio Handle.
+///
+/// Tokio 1.52 `spawn_blocking` threads inherit the outer runtime's Handle
+/// via `rt.enter()` (so [`Handle::try_current`] is `Ok`) but are not
+/// driving (`enter_runtime`). Nested `Runtime::block_on` is legal there
+/// on a **multi-thread** runtime — the production daemon / CLI `--once`
+/// shape (#3244). A current-thread Handle is the `#[tokio::test]` default
+/// worker, where both nested `block_on` and `block_in_place` panic.
+/// Probing `enter_runtime` by building a nested runtime and
+/// `catch_unwind` is not viable: dropping that runtime on a worker
+/// panics a second time ("Cannot drop a runtime in a context where
+/// blocking is not allowed"). Fail closed (ERRORS-08): any non-multi-thread
+/// Handle is treated as would-panic.
+#[cfg(feature = "sal")]
+#[must_use]
+fn tokio_current_thread_handle_present() -> bool {
+    match tokio::runtime::Handle::try_current() {
+        Err(_) => false,
+        Ok(handle) => !matches!(
+            handle.runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::MultiThread
+        ),
+    }
+}
+
+/// #3283 — stable, greppable marker for a CONTAINED `ConsolidationPass` panic.
+///
+/// A panic in the SAL consolidation pass (LLM clustering, nested runtime, or
+/// any callee) is caught at the `run_consolidation_pass` boundary and recorded
+/// under this prefix instead of unwinding out of the `spawn_blocking` closure
+/// the daemon drivers await — where the `JoinError` would TERMINATE the curator
+/// daemon. One bad cycle degrades to this reported failure, not a dead daemon.
+/// One named const so the production log and the regression assertion share a
+/// single spelling (pm-v3.1 lint-gate).
+#[cfg(feature = "sal")]
+pub(crate) const CONSOLIDATION_PASS_PANIC_CONTAINED: &str =
+    "consolidation pass: PANIC contained (cycle degraded, curator daemon preserved)";
+
+/// Extract a human-readable message from a `catch_unwind` panic payload.
+///
+/// Rust panic payloads are `&str` (from `panic!("literal")`) or `String` (from
+/// `panic!("{}", x)`); anything else is opaque and reported as such. Kept as a
+/// named helper so the `#3283` containment site stays readable and the
+/// downcast logic is unit-reachable.
+#[cfg(feature = "sal")]
+#[must_use]
+fn panic_payload_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&'static str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".to_string())
 }
 
 /// Non-`sal` builds carry no SAL `ConsolidationPass`; the consolidation pass is
@@ -620,6 +866,17 @@ fn run_consolidation_pass(
 /// `active_keypair` as the signer. The resulting persona row lands with
 /// `attest_level='self_signed'` and a 64-byte Ed25519 signature on every
 /// `derived_from` link.
+///
+/// **Namespace scope (v1.0.0)**: every candidate `(entity_id, namespace)`
+/// pair is filtered through [`namespace_in_scope`] — the same predicate
+/// `needs_curation` and the size-GC pass use — so the operator's
+/// `include_namespaces` / `exclude_namespaces` configuration governs this
+/// sweep exactly as it governs the rest of the cycle. Pre-fix the scan
+/// filtered on the reserved `_`-prefix ONLY, so a namespace the operator
+/// had excluded still grew signed persona rows. The predicate is applied
+/// twice on purpose: once pushed into the scan SQL (so out-of-scope rows
+/// cannot consume the `LIMIT` window and starve in-scope entities) and
+/// once per row in the loop (fail-closed backstop).
 ///
 /// **Gating**: skips the entire sweep when `active_keypair` is `None`.
 /// The pre-#816 contract on the curator path was "no auto-generated
@@ -661,18 +918,51 @@ fn persona_sweep(
     // existence check inside the loop short-circuit.
     use std::collections::BTreeSet;
     let limit = (cfg.max_ops_per_cycle.saturating_mul(2)).max(64);
+    // PERF-07 — `limit` is a `usize` derived from operator config; a lossy
+    // `as i64` would WRAP NEGATIVE on a pathological `max_ops_per_cycle`
+    // and turn the LIMIT clause into "no rows" (or worse). Clamp instead.
+    let limit_sql = i64::try_from(limit).unwrap_or(i64::MAX);
+
+    // v1.0.0 — the operator's include / exclude namespace configuration is
+    // pushed into the SCAN, not just applied after it. Filtering only in
+    // the loop would still let out-of-scope rows consume the `LIMIT`
+    // window and starve in-scope entities in a busy corpus, so the
+    // predicate goes into SQL; the loop below re-checks via
+    // `namespace_in_scope` as a fail-closed backstop should this SQL and
+    // the predicate ever drift.
+    let mut sql = String::from(
+        "SELECT mentioned_entity_id, namespace \
+         FROM memories \
+         WHERE memory_kind = 'reflection' \
+           AND mentioned_entity_id IS NOT NULL \
+           AND namespace NOT LIKE '\\_%' ESCAPE '\\'",
+    );
+    let mut binds: Vec<rusqlite::types::Value> =
+        Vec::with_capacity(cfg.include_namespaces.len() + cfg.exclude_namespaces.len() + 1);
+    for (clause, list) in [
+        (" AND namespace IN (", &cfg.include_namespaces),
+        (" AND namespace NOT IN (", &cfg.exclude_namespaces),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        sql.push_str(clause);
+        for (i, ns) in list.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push('?');
+            binds.push(rusqlite::types::Value::Text(ns.clone()));
+        }
+        sql.push(')');
+    }
+    sql.push_str(" ORDER BY created_at DESC LIMIT ?");
+    binds.push(rusqlite::types::Value::Integer(limit_sql));
+
     let mut entity_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     let scan_result = (|| -> Result<()> {
-        let mut stmt = conn.prepare(
-            "SELECT mentioned_entity_id, namespace
-             FROM memories
-             WHERE memory_kind = 'reflection'
-               AND mentioned_entity_id IS NOT NULL
-               AND namespace NOT LIKE '\\_%' ESCAPE '\\'
-             ORDER BY created_at DESC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(rusqlite::params![limit as i64], |r| {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
         for row in rows {
@@ -699,6 +989,12 @@ fn persona_sweep(
     let generator = PersonaGenerator::new(conn, _llm_client, Some(keypair), config);
 
     for (entity_id, namespace) in entity_pairs {
+        // Fail-closed backstop for the SQL scope predicate above: a persona
+        // row is a SIGNED artifact, so it must never land in a namespace
+        // the operator put out of scope, even if the scan drifts.
+        if !namespace_in_scope(&namespace, cfg) {
+            continue;
+        }
         if report.operations_attempted >= cfg.max_ops_per_cycle {
             report.operations_skipped_cap += 1;
             continue;
@@ -766,6 +1062,13 @@ pub fn run_daemon(
     // `daemon_runtime::ensure_and_load_daemon_keypair` resolves this
     // from `DAEMON_KEYPAIR_LABEL` on disk, auto-generating when absent.
     active_keypair: Option<Arc<crate::identity::keypair::AgentKeypair>>,
+    // v1.0.0 #3345 — the operator's resolved `[storage].archive_on_gc`
+    // posture, threaded as a primitive (the daemon body has no `AppConfig`,
+    // exactly like `compaction_enabled`). It is NOT defaulted to `true` here:
+    // an explicit `archive_on_gc = false` is an ERASURE posture (#1775 /
+    // #3272), and archiving rows an operator asked to be destroyed would be a
+    // compliance violation in the opposite direction from data loss.
+    archive_on_gc: bool,
 ) {
     let interval = cfg.interval_secs.clamp(60, crate::SECS_PER_DAY as u64);
     tracing::info!(
@@ -777,23 +1080,62 @@ pub fn run_daemon(
     );
 
     while !shutdown.load(Ordering::Relaxed) {
-        match Connection::open(&db_path) {
+        match crate::storage::open_armed(&db_path) {
             Ok(conn) => {
-                let llm_ref = llm.as_deref();
-                let kp_ref = active_keypair.as_deref();
-                match run_once(&conn, llm_ref, &cfg, kp_ref) {
-                    Ok(report) => tracing::info!(
-                        "curator cycle: scanned={} eligible={} tagged={} contradictions={} personas={} errors={} ({}ms, dry_run={})",
-                        report.memories_scanned,
-                        report.memories_eligible,
-                        report.auto_tagged,
-                        report.contradictions_found,
-                        report.personas_generated,
-                        report.errors.len(),
-                        report.cycle_duration_ms,
-                        report.dry_run
-                    ),
-                    Err(e) => tracing::error!("curator cycle errored: {e}"),
+                // #2445 — this cycle-loop open is off `db::open` so the
+                // daemon does not pay bootstrap + ladder every interval.
+                // Guard schema-ahead immediately (ERRORS-01, ERRORS-19).
+                if let Err(e) =
+                    crate::storage::assert_schema_not_ahead(&conn, &db_path.display().to_string())
+                {
+                    tracing::error!(
+                        "curator refused db {} (schema-ahead): {e}",
+                        db_path.display()
+                    );
+                    // Fall through to the interval sleep; next cycle retries.
+                } else {
+                    let llm_ref = llm.as_deref();
+                    let kp_ref = active_keypair.as_deref();
+                    match run_once(&conn, llm_ref, &cfg, kp_ref) {
+                        // v1.0.0 — `deferred` / `autonomy_budget` are the
+                        // budget-pressure pair. A steady non-zero `deferred` means
+                        // the corpus is growing faster than `max_ops_per_cycle`
+                        // can curate it; an `autonomy_budget` of 0 against a
+                        // non-zero `eligible` means Pass-1 consolidation did not
+                        // run at all this cycle. Neither was visible from the
+                        // daemon log before, which is how the Pass-1 starvation
+                        // this reserve fixes could have run unnoticed for the life
+                        // of a deployment.
+                        Ok(report) => tracing::info!(
+                            "curator cycle: scanned={} eligible={} tagged={} contradictions={} personas={} deferred={} autonomy_budget={} errors={} ({}ms, dry_run={})",
+                            report.memories_scanned,
+                            report.memories_eligible,
+                            report.auto_tagged,
+                            report.contradictions_found,
+                            report.personas_generated,
+                            report.operations_skipped_cap,
+                            report.autonomy_ops_budget,
+                            report.errors.len(),
+                            report.cycle_duration_ms,
+                            report.dry_run
+                        ),
+                        Err(e) => tracing::error!("curator cycle errored: {e}"),
+                    }
+                    // v1.0.0 #3345 — THE MISSING REAPER. Expiry stamps are
+                    // inert without a GC tick, and `spawn_gc_loop*` is pushed
+                    // only from `bootstrap_serve`: a host running nothing but
+                    // `ai-memory curator --daemon` (the measured f1 topology)
+                    // ran NO GC at all, so every TTL in the store — the new
+                    // report TTL included — was a promise nothing kept.
+                    // `gc_if_needed` short-circuits on a bounded EXISTS probe,
+                    // so a store with nothing expired pays one read per cycle.
+                    match crate::storage::gc_if_needed(&conn, archive_on_gc) {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!(
+                            "curator gc: reaped {n} expired memories (archive={archive_on_gc})"
+                        ),
+                        Err(e) => tracing::warn!("curator gc failed: {e}"),
+                    }
                 }
             }
             Err(e) => tracing::error!("curator could not open db {}: {e}", db_path.display()),
@@ -837,9 +1179,11 @@ mod tests {
     fn needs_curation_skips_internal_namespaces() {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "m1".to_string(),
             tier: Tier::Mid,
-            namespace: "_messages/alice".to_string(),
+            namespace: "_inbox/alice".to_string(),
             title: "t".to_string(),
             content: "a".repeat(100),
             tags: vec![],
@@ -872,6 +1216,8 @@ mod tests {
     fn needs_curation_skips_short_content() {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "m1".to_string(),
             tier: Tier::Mid,
             namespace: "app".to_string(),
@@ -907,6 +1253,8 @@ mod tests {
     fn needs_curation_skips_already_tagged() {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "m1".to_string(),
             tier: Tier::Long,
             namespace: "app".to_string(),
@@ -942,6 +1290,8 @@ mod tests {
     fn needs_curation_respects_include_list() {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "m1".to_string(),
             tier: Tier::Long,
             namespace: "app".to_string(),
@@ -983,6 +1333,8 @@ mod tests {
     fn needs_curation_respects_exclude_list() {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "m1".to_string(),
             tier: Tier::Long,
             namespace: "noisy".to_string(),
@@ -1020,7 +1372,7 @@ mod tests {
 
     #[test]
     fn run_once_without_llm_emits_error_but_succeeds() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let cfg = CuratorConfig::default();
         let report = run_once(&conn, None, &cfg, None).unwrap();
@@ -1045,6 +1397,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: ns.to_string(),
@@ -1079,7 +1433,7 @@ mod tests {
     fn persist_auto_tags_writes_metadata() {
         // After persist_auto_tags, the row's metadata.auto_tags reflects the
         // input list and metadata.curated_at is a non-empty string.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_test_memory("curate-test", "anchor", &"a".repeat(120));
         db::insert(&conn, &mem).unwrap();
@@ -1108,7 +1462,7 @@ mod tests {
     fn persist_auto_tags_with_empty_tag_list_still_writes_marker() {
         // Even an empty tag list must persist `auto_tags: []` and
         // `curated_at` so the curator skips the row on the next cycle.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_test_memory("curate-test", "anchor", &"a".repeat(120));
         db::insert(&conn, &mem).unwrap();
@@ -1129,18 +1483,27 @@ mod tests {
     fn persist_contradiction_appends_unique_ids() {
         // Two persist_contradiction calls with different ids → both ids
         // present in the array. A duplicate id is a no-op.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_test_memory("curate-test", "anchor", &"a".repeat(120));
         db::insert(&conn, &mem).unwrap();
 
-        persist_contradiction(&conn, &mem, "id-1").unwrap();
+        // #9300 — the contradicting rows are real rows (their content is
+        // re-checked inside the write txn); their ids are what is recorded.
+        let mut one = make_test_memory("curate-test", "contra-1", &"b".repeat(120));
+        one.id = "id-1".to_string();
+        let mut two = make_test_memory("curate-test", "contra-2", &"c".repeat(120));
+        two.id = "id-2".to_string();
+        db::insert(&conn, &one).unwrap();
+        db::insert(&conn, &two).unwrap();
+
+        persist_contradiction(&conn, &mem, &one).unwrap();
         // Re-read to pick up the now-populated metadata for the second call.
         let mid = db::get(&conn, &mem.id).unwrap().unwrap();
-        persist_contradiction(&conn, &mid, "id-2").unwrap();
+        persist_contradiction(&conn, &mid, &two).unwrap();
         // Duplicate id-1 → no-op (still 2 entries).
         let mid2 = db::get(&conn, &mem.id).unwrap().unwrap();
-        persist_contradiction(&conn, &mid2, "id-1").unwrap();
+        persist_contradiction(&conn, &mid2, &one).unwrap();
 
         let updated = db::get(&conn, &mem.id).unwrap().unwrap();
         let ids = updated
@@ -1161,7 +1524,7 @@ mod tests {
     #[test]
     fn adjacent_memory_returns_none_when_only_self_exists() {
         // Solo namespace → no sibling → Ok(None).
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_test_memory("solo-ns", "only", &"a".repeat(120));
         db::insert(&conn, &mem).unwrap();
@@ -1174,7 +1537,7 @@ mod tests {
     fn adjacent_memory_returns_some_when_sibling_present() {
         // Two memories in the same namespace → adjacent_memory returns the
         // other one (whichever the underlying `db::list` orders first).
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let m1 = make_test_memory("dual-ns", "first", &"a".repeat(120));
         let m2 = make_test_memory("dual-ns", "second", &"b".repeat(120));
@@ -1189,7 +1552,7 @@ mod tests {
     #[test]
     fn adjacent_memory_skips_short_sibling() {
         // Sibling exists but content too short → adjacent_memory returns None.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let m1 = make_test_memory("ns-short", "anchor", &"a".repeat(120));
         let mut m2 = make_test_memory("ns-short", "tiny-sibling", "x");
@@ -1222,7 +1585,7 @@ mod tests {
     fn collect_candidates_returns_eligible_memories() {
         // Long-tier rows with sufficient content are picked up; short-tier
         // rows are excluded by collect_candidates' per-tier sweep.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         for i in 0..3 {
             let mem = make_test_memory("cand-ns", &format!("row-{i}"), &"a".repeat(120));
@@ -1239,7 +1602,7 @@ mod tests {
     fn run_once_with_dry_run_does_not_persist() {
         // dry_run=true with no LLM still runs to completion; the report
         // captures duration and the "no LLM" error path.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_test_memory("dry-ns", "anchor", &"a".repeat(120));
         db::insert(&conn, &mem).unwrap();
@@ -1261,7 +1624,7 @@ mod tests {
         use std::thread;
         use std::time::Duration;
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let db_path = tmp.path().to_path_buf();
         let conn = db::open(&db_path).unwrap();
 
@@ -1270,6 +1633,8 @@ mod tests {
         for i in 0..5 {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: format!("test-mem-{i}"),
                 tier: crate::models::Tier::Mid,
                 namespace: "test".to_string(),
@@ -1324,7 +1689,7 @@ mod tests {
         let daemon_thread = thread::spawn(move || {
             // Record that we're entering the daemon loop.
             *cycle_count_for_test.lock().unwrap() = 1;
-            run_daemon(db_path, None, cfg, shutdown_for_daemon, None);
+            run_daemon(db_path, None, cfg, shutdown_for_daemon, None, true);
             // Record that the daemon exited cleanly.
             *cycle_count_for_test.lock().unwrap() = 2;
         });
@@ -1514,7 +1879,8 @@ mod tests {
                 };
                 (
                     "200 OK",
-                    serde_json::json!({"message": {"content": response}}).to_string(),
+                    serde_json::json!({"message": {"content": response}, "done_reason": "stop"})
+                        .to_string(),
                 )
             }
         } else if method == "POST" && path == "/api/generate" {
@@ -1550,6 +1916,48 @@ mod tests {
         let _ = stream.shutdown(std::net::Shutdown::Write);
     }
 
+    /// v1.0.0 #3140 — outer wall-clock guard for a curator test that drives
+    /// the sync↔async LLM bridge.
+    ///
+    /// `run_once_with_llm_dry_run_skips_writes` is a plain `#[test]`, so every
+    /// `auto_tag` / `detect_contradiction` call reaches the no-runtime arm of
+    /// the sync↔async bridge. That bridge is now bounded structurally
+    /// ([`crate::llm::block_on_local_bounded`]); this is the test-level
+    /// backstop so a future wedge fails in a minute with a message instead of
+    /// burning the whole CI job cap the way #3140 did (72 min on macOS).
+    const HUNG_TEST_GUARD: std::time::Duration = std::time::Duration::from_mins(1);
+
+    /// v1.0.0 #3140 — run `body` on its own thread and give up waiting after
+    /// [`HUNG_TEST_GUARD`].
+    ///
+    /// The thread is deliberately detached (not scoped) on expiry: abandoning
+    /// a wedged worker is what lets the assertion fire at all. A panic inside
+    /// `body` drops the sender, so it is re-raised immediately via `join`
+    /// rather than being misreported as a hang — and re-raised with
+    /// `resume_unwind`, which carries the ORIGINAL payload through, so a failed
+    /// assertion inside `body` is reported by the harness verbatim rather than
+    /// being flattened into this wrapper's message.
+    fn run_under_hung_test_guard<F>(what: &str, body: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let worker = std::thread::spawn(move || {
+            body();
+            let _ = tx.send(());
+        });
+        match rx.recv_timeout(HUNG_TEST_GUARD) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = worker.join() {
+                    std::panic::resume_unwind(payload);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("{what} still running after {HUNG_TEST_GUARD:?} — hung (#3140)")
+            }
+        }
+    }
+
     /// Build an `OllamaClient` pointed at a running fake server.
     fn ollama_for(server: &FakeOllama) -> crate::llm::OllamaClient {
         crate::llm::OllamaClient::new_with_url(&server.url, "fake-model")
@@ -1560,6 +1968,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: ns.to_string(),
@@ -1598,7 +2008,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_eligible_memory("autotag-ns", "anchor");
         db::insert(&conn, &mem).unwrap();
@@ -1627,39 +2037,44 @@ mod tests {
     /// no `_curator/reports` self-report row appears.
     #[test]
     fn run_once_with_llm_dry_run_skips_writes() {
-        let server = FakeOllama::start(FakeOllamaCfg::default());
-        let llm = ollama_for(&server);
+        // #3140 — this test hung for 72 min on a macOS CI runner (the sync↔async
+        // LLM bridge parked with no wall-clock bound). Body runs under a guard.
+        run_under_hung_test_guard("run_once_with_llm_dry_run_skips_writes", || {
+            let server = FakeOllama::start(FakeOllamaCfg::default());
+            let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let conn = db::open(tmp.path()).unwrap();
-        let mem = make_eligible_memory("dry-llm-ns", "anchor");
-        db::insert(&conn, &mem).unwrap();
+            let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+            let conn = db::open(tmp.path()).unwrap();
+            let mem = make_eligible_memory("dry-llm-ns", "anchor");
+            db::insert(&conn, &mem).unwrap();
 
-        let cfg = CuratorConfig {
-            dry_run: true,
-            include_namespaces: vec!["dry-llm-ns".to_string()],
-            ..CuratorConfig::default()
-        };
-        let report = run_once(&conn, Some(&llm), &cfg, None).unwrap();
-        assert!(report.dry_run);
+            let cfg = CuratorConfig {
+                dry_run: true,
+                include_namespaces: vec!["dry-llm-ns".to_string()],
+                ..CuratorConfig::default()
+            };
+            let report = run_once(&conn, Some(&llm), &cfg, None).unwrap();
+            assert!(report.dry_run);
 
-        // No DB writes: original metadata unchanged, no self-report.
-        let after = db::get(&conn, &mem.id).unwrap().unwrap();
-        assert!(after.metadata.get("auto_tags").is_none());
-        let reports = db::list(
-            &conn,
-            Some("_curator/reports"),
-            None,
-            10,
-            0,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(reports.is_empty(), "dry-run must not persist self-report");
+            // No DB writes: original metadata unchanged, no self-report.
+            let after = db::get(&conn, &mem.id).unwrap().unwrap();
+            assert!(after.metadata.get("auto_tags").is_none());
+            let reports = db::list(
+                &conn,
+                Some("_curator/reports"),
+                None,
+                10,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None, // #1834 valid_at (no as-of)
+            )
+            .unwrap();
+            assert!(reports.is_empty(), "dry-run must not persist self-report");
+        });
     }
 
     /// `max_ops_per_cycle` caps how many memories the LLM loop touches.
@@ -1670,7 +2085,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         for i in 0..3 {
             let m = make_eligible_memory("capns", &format!("anchor-{i}"));
@@ -1694,7 +2109,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let inside = make_eligible_memory("included", "in");
         let outside = make_eligible_memory("not-included", "out");
@@ -1720,7 +2135,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let kept = make_eligible_memory("kept", "k");
         let dropped = make_eligible_memory("dropped", "d");
@@ -1747,7 +2162,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let cfg = CuratorConfig::default();
 
@@ -1771,7 +2186,7 @@ mod tests {
         let server = FakeOllama::start(cfg_server);
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let m1 = make_eligible_memory("dual", "first");
         let m2 = make_eligible_memory("dual", "second");
@@ -1798,7 +2213,7 @@ mod tests {
         let server = FakeOllama::start(cfg_server);
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_eligible_memory("fail-ns", "anchor");
         db::insert(&conn, &mem).unwrap();
@@ -1832,7 +2247,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_eligible_memory("report-ns", "anchor");
         db::insert(&conn, &mem).unwrap();
@@ -1854,10 +2269,38 @@ mod tests {
             None,
             None,
             None,
+            None, // #1834 valid_at (no as-of)
         )
         .unwrap();
         assert_eq!(reports.len(), 1);
         assert!(reports[0].content.contains("memories_consolidated"));
+        // v1.0.0 #3345 — the same cycle folds the day into ONE summary row, so
+        // the day's aggregate outlives the 24 h per-sweep detail. This is the
+        // in-module pin that the rollup is actually wired into `run_once`.
+        let daily = db::list(
+            &conn,
+            Some(crate::autonomy::CURATOR_REPORTS_DAILY_NAMESPACE),
+            None,
+            10,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None, // #1834 valid_at (no as-of)
+        )
+        .unwrap();
+        assert_eq!(
+            daily.len(),
+            1,
+            "#3345: every cycle must leave exactly one summary row for today"
+        );
+        assert!(
+            daily[0].content.contains("\"cycles\""),
+            "the summary must carry the folded cycle count: {}",
+            daily[0].content
+        );
     }
 
     /// `run_once` skips already-tagged rows on a re-run — covering the
@@ -1869,7 +2312,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let mem = make_eligible_memory("idem-ns", "anchor");
         db::insert(&conn, &mem).unwrap();
@@ -1909,7 +2352,7 @@ mod tests {
 
     #[test]
     fn run_once_size_gc_evicts_and_increments_counter() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         // Two ~1KB long-tier rows; lower-priority is the eviction victim.
         let low = make_sized_curator_memory("sgc-ns", "low", 1, 1000);
@@ -1945,7 +2388,7 @@ mod tests {
 
     #[test]
     fn run_once_size_gc_none_cap_does_not_evict() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let m = make_sized_curator_memory("sgc-ns", "a", 1, 5000);
         db::insert(&conn, &m).unwrap();
@@ -1963,7 +2406,7 @@ mod tests {
 
     #[test]
     fn run_once_size_gc_dry_run_does_not_evict() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let low = make_sized_curator_memory("sgc-ns", "low", 1, 1000);
         let high = make_sized_curator_memory("sgc-ns", "high", 9, 1000);
@@ -2000,7 +2443,7 @@ mod tests {
     /// operator's compaction opt-in.
     #[test]
     fn run_once_size_gc_cap_without_enabled_does_not_evict() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let low = make_sized_curator_memory("sgc-ns", "low", 1, 1000);
         let high = make_sized_curator_memory("sgc-ns", "high", 9, 1000);
@@ -2036,7 +2479,7 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         for i in 0..3 {
             let m = make_eligible_memory("multi-ns", &format!("anchor-{i}"));
@@ -2063,12 +2506,14 @@ mod tests {
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         // Two near-duplicates (≥0.55 jaccard threshold) in one namespace.
         let now = chrono::Utc::now().to_rfc3339();
         let m_a = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "smart-a".to_string(),
             tier: Tier::Long,
             namespace: "smart".to_string(),
@@ -2107,8 +2552,20 @@ mod tests {
         db::insert(&conn, &m_b).unwrap();
         // #1774 — both sides need a stored embedding to clear the cosine gate;
         // attach aligned vectors (cosine = 1.0) so the dup pair clusters.
-        db::set_embedding(&conn, &m_a.id, &[1.0, 0.0]).unwrap();
-        db::set_embedding(&conn, &m_b.id, &[1.0, 0.0]).unwrap();
+        db::set_embedding(
+            &conn,
+            &m_a.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
+        db::set_embedding(
+            &conn,
+            &m_b.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
 
         let cfg = CuratorConfig {
             include_namespaces: vec!["smart".to_string()],
@@ -2119,6 +2576,120 @@ mod tests {
         assert!(server.chat_calls.load(StdOrdering::Relaxed) >= 3);
         // Autonomy pass found at least the one cluster.
         assert!(report.autonomy.clusters_formed >= 1, "report: {report:?}");
+    }
+
+    /// v1.0.0 REGRESSION — Pass-1 STARVATION.
+    ///
+    /// The auto-tag / contradiction loop and the autonomy passes are fed by
+    /// the SAME `needs_curation` predicate and drew on the same
+    /// `max_ops_per_cycle` budget, loop first. So whenever the eligible
+    /// backlog reached the cap the loop consumed all of it and Pass-1
+    /// consolidation was handed a budget of exactly ZERO — every cycle, and
+    /// permanently whenever those rows keep yielding empty auto-tags (an
+    /// empty tag list persists nothing, so the row stays eligible forever).
+    /// Consolidation would then never run again on a busy corpus, silently:
+    /// the cycle report looked healthy.
+    ///
+    /// Backlog of 5 eligible rows against a cap of 4 (one over the cap even
+    /// before the reserve). The assertions are the two halves of the
+    /// contract: Pass 1 gets a NON-ZERO budget and actually consolidates,
+    /// AND the cycle still never exceeds `max_ops_per_cycle` — the reserve is
+    /// carved out of the cap, never added on top of it.
+    #[test]
+    fn run_once_reserves_autonomy_budget_when_autotag_backlog_fills_cap() {
+        let server = FakeOllama::start(FakeOllamaCfg::default());
+        let llm = ollama_for(&server);
+
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+
+        // One mergeable near-duplicate pair: `make_eligible_memory` gives both
+        // rows identical content (clears the jaccard pre-filter) and aligned
+        // embeddings clear the #1774 cosine gate.
+        for i in 0..2 {
+            let m = make_eligible_memory("starve", &format!("dup-{i}"));
+            db::insert(&conn, &m).unwrap();
+            db::set_embedding(
+                &conn,
+                &m.id,
+                &[1.0, 0.0],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .unwrap();
+        }
+        // Backlog filler: eligible for auto-tag, but NOT mergeable — with no
+        // stored embedding the cosine gate blocks every pair they are in
+        // (#1774), so the only cluster available to Pass 1 is the pair above.
+        for i in 0..3 {
+            let m = make_eligible_memory("starve", &format!("filler-{i}"));
+            db::insert(&conn, &m).unwrap();
+        }
+
+        let cfg = CuratorConfig {
+            max_ops_per_cycle: 4,
+            include_namespaces: vec!["starve".to_string()],
+            ..CuratorConfig::default()
+        };
+        let report = run_once(&conn, Some(&llm), &cfg, None).unwrap();
+
+        assert_eq!(
+            report.memories_eligible, 5,
+            "backlog must exceed the cap for this to be the starving case: {report:?}"
+        );
+        assert!(
+            report.autonomy_ops_budget >= 1,
+            "Pass 1 must get a non-zero budget even with a cap-filling backlog: {report:?}"
+        );
+        assert!(
+            report.autonomy.clusters_formed >= 1,
+            "Pass-1 consolidation must actually run with the reserved budget: {report:?}"
+        );
+        assert!(
+            report.operations_attempted <= cfg.max_ops_per_cycle,
+            "the reserve is carved OUT of max_ops_per_cycle, so the documented \
+             hard cap must still hold: {report:?}"
+        );
+        assert!(
+            report.operations_skipped_cap >= 1,
+            "auto-tag work the reserve deferred must be COUNTED, not dropped: {report:?}"
+        );
+    }
+
+    /// The reserve is a share OF the cap, never an addition to it, and it
+    /// floors at one op so a small-but-splittable cap still reaches Pass 1.
+    /// A cap of 0 or 1 has nothing to split and reserves nothing (a one-op
+    /// cycle can only afford the auto-tag loop's first op).
+    #[test]
+    fn autonomy_op_reserve_is_a_share_of_the_cap_never_an_addition() {
+        assert_eq!(autonomy_op_reserve(0), 0);
+        assert_eq!(autonomy_op_reserve(1), 0);
+        assert_eq!(autonomy_op_reserve(2), 1, "floors at one op");
+        assert_eq!(autonomy_op_reserve(3), 1, "floors at one op");
+        assert_eq!(
+            autonomy_op_reserve(DEFAULT_MAX_OPS_PER_CYCLE),
+            DEFAULT_MAX_OPS_PER_CYCLE / AUTONOMY_OP_RESERVE_DIVISOR
+        );
+        for cap in [
+            0_usize,
+            1,
+            2,
+            3,
+            4,
+            7,
+            99,
+            DEFAULT_MAX_OPS_PER_CYCLE,
+            10_000,
+        ] {
+            let reserve = autonomy_op_reserve(cap);
+            assert!(
+                reserve <= cap,
+                "reserve {reserve} must be carved out of cap {cap}, never added on top"
+            );
+            assert!(
+                cap <= 1 || reserve >= 1,
+                "a splittable cap {cap} must reserve at least one op for Pass 1"
+            );
+        }
     }
 
     /// Issue #816 — auto-persona sweep generates a signed persona row
@@ -2139,10 +2710,11 @@ mod tests {
     ///     `attest_level = "self_signed"`.
     #[test]
     fn run_once_persona_sweep_generates_signed_persona_for_new_entity() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
 
         // Seed an observation in the test namespace; this is what the
@@ -2272,10 +2844,11 @@ mod tests {
     /// dry-run accounting block without invoking the LLM generator.
     #[test]
     fn run_once_persona_sweep_dry_run_counts_without_writing() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let server = FakeOllama::start(FakeOllamaCfg::default());
         let llm = ollama_for(&server);
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
 
         let obs = make_eligible_memory("dry-persona-ns", "observation");
@@ -2323,13 +2896,180 @@ mod tests {
             "dry-run must NOT write a persona row, got: {persona:?}"
         );
     }
+
+    // -----------------------------------------------------------------
+    // v1.0.0 curator correctness regressions (ox-alpha review).
+    // -----------------------------------------------------------------
+
+    /// Insert one reflection carrying `mentioned_entity_id` in `ns` and
+    /// return the entity id. Mirrors the fixture used by the existing
+    /// persona-sweep tests: the column is patched post-insert because the
+    /// public `Memory` struct does not expose it.
+    fn seed_reflection_with_entity(conn: &Connection, ns: &str, entity_id: &str) {
+        let obs = make_eligible_memory(ns, "observation");
+        let obs_id = db::insert(conn, &obs).unwrap();
+        let mut rfl = make_eligible_memory(ns, "reflection-of-obs");
+        rfl.memory_kind = crate::models::MemoryKind::Reflection;
+        rfl.reflection_depth = 1;
+        rfl.content = "This reflection mentions the entity under test.".to_string();
+        let rfl_id = db::insert(conn, &rfl).unwrap();
+        conn.execute(
+            "UPDATE memories SET mentioned_entity_id = ?1 WHERE id = ?2",
+            rusqlite::params![entity_id, &rfl_id],
+        )
+        .unwrap();
+        db::create_link(conn, &rfl_id, &obs_id, "reflects_on").unwrap();
+    }
+
+    /// REGRESSION (ox-alpha #1) — `persona_sweep` must honour the
+    /// operator's `exclude_namespaces`. Pre-fix its scan filtered on the
+    /// reserved `_`-prefix ONLY, so the sweep wrote SIGNED persona rows
+    /// into namespaces the operator had explicitly excluded — while
+    /// `run_size_gc_pass` in the same file filtered correctly. The
+    /// in-scope namespace is asserted too, so a filter that simply
+    /// disabled the sweep could not pass this test.
+    #[test]
+    fn persona_sweep_honours_exclude_namespaces() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
+        let server = FakeOllama::start(FakeOllamaCfg::default());
+        let llm = ollama_for(&server);
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+
+        seed_reflection_with_entity(&conn, "persona-kept", "entity-kept");
+        seed_reflection_with_entity(&conn, "persona-dropped", "entity-dropped");
+
+        let kp = crate::identity::keypair::generate("daemon").unwrap();
+        let cfg = CuratorConfig {
+            exclude_namespaces: vec!["persona-dropped".to_string()],
+            ..CuratorConfig::default()
+        };
+        let report = run_once(&conn, Some(&llm), &cfg, Some(&kp)).unwrap();
+
+        assert!(
+            crate::persona::get_latest_persona(&conn, "entity-kept", "persona-kept")
+                .unwrap()
+                .is_some(),
+            "in-scope namespace must still get a persona, report.errors={:?}",
+            report.errors
+        );
+        assert!(
+            crate::persona::get_latest_persona(&conn, "entity-dropped", "persona-dropped")
+                .unwrap()
+                .is_none(),
+            "excluded namespace must NEVER receive a curator-signed persona row"
+        );
+        assert_eq!(
+            report.personas_generated, 1,
+            "exactly one in-scope persona expected, errors={:?}",
+            report.errors
+        );
+    }
+
+    /// REGRESSION (ox-alpha #1, include half) — with a non-empty
+    /// `include_namespaces`, `persona_sweep` must touch ONLY the listed
+    /// namespaces.
+    #[test]
+    fn persona_sweep_honours_include_namespaces() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
+        let server = FakeOllama::start(FakeOllamaCfg::default());
+        let llm = ollama_for(&server);
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+
+        seed_reflection_with_entity(&conn, "persona-in", "entity-in");
+        seed_reflection_with_entity(&conn, "persona-out", "entity-out");
+
+        let kp = crate::identity::keypair::generate("daemon").unwrap();
+        let cfg = CuratorConfig {
+            include_namespaces: vec!["persona-in".to_string()],
+            ..CuratorConfig::default()
+        };
+        let report = run_once(&conn, Some(&llm), &cfg, Some(&kp)).unwrap();
+
+        assert!(
+            crate::persona::get_latest_persona(&conn, "entity-in", "persona-in")
+                .unwrap()
+                .is_some(),
+            "included namespace must get a persona, report.errors={:?}",
+            report.errors
+        );
+        assert!(
+            crate::persona::get_latest_persona(&conn, "entity-out", "persona-out")
+                .unwrap()
+                .is_none(),
+            "namespace outside include_namespaces must NEVER receive a persona row"
+        );
+    }
+
+    /// The single-source namespace-scope predicate every curator pass
+    /// routes through.
+    #[test]
+    fn namespace_in_scope_predicate() {
+        let mut cfg = CuratorConfig::default();
+        assert!(namespace_in_scope("app", &cfg));
+        assert!(
+            !namespace_in_scope("_curator/reports", &cfg),
+            "reserved namespaces are always out of scope"
+        );
+
+        cfg.include_namespaces = vec!["app".to_string()];
+        assert!(namespace_in_scope("app", &cfg));
+        assert!(!namespace_in_scope("other", &cfg));
+
+        cfg.include_namespaces.clear();
+        cfg.exclude_namespaces = vec!["noisy".to_string()];
+        assert!(namespace_in_scope("app", &cfg));
+        assert!(!namespace_in_scope("noisy", &cfg));
+
+        // Exclude wins over include for the same namespace (fail closed).
+        cfg.include_namespaces = vec!["noisy".to_string()];
+        assert!(!namespace_in_scope("noisy", &cfg));
+    }
+
+    /// REGRESSION (ox-alpha #4) — a row whose `metadata` column holds
+    /// non-object JSON used to make both persist helpers a SILENT no-op:
+    /// they wrote the metadata back unchanged, returned `Ok(())`, and let
+    /// `run_once` increment `auto_tagged` / `contradictions_found`. A lost
+    /// write must be refused loudly, not self-reported as a success.
+    #[test]
+    fn persist_helpers_refuse_non_object_metadata() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+
+        let mut mem = make_eligible_memory("meta-ns", "non-object-metadata");
+        mem.metadata = serde_json::json!([1, 2, 3]);
+        db::insert(&conn, &mem).unwrap();
+
+        let tag_err = persist_auto_tags(&conn, &mem, &["t".to_string()])
+            .expect_err("non-object metadata must be refused, not silently dropped");
+        assert!(
+            tag_err.to_string().contains("auto_tags"),
+            "error must name the refused write: {tag_err}"
+        );
+
+        let other = make_eligible_memory("meta-ns", "contradicting-row");
+        db::insert(&conn, &other).unwrap();
+        let contra_err = persist_contradiction(&conn, &mem, &other)
+            .expect_err("non-object metadata must be refused, not silently dropped");
+        assert!(
+            contra_err.to_string().contains("array"),
+            "error must name the offending metadata shape: {contra_err}"
+        );
+
+        // An object-metadata row on the same path still succeeds.
+        let ok_mem = make_eligible_memory("meta-ns", "object-metadata");
+        db::insert(&conn, &ok_mem).unwrap();
+        persist_auto_tags(&conn, &ok_mem, &["t".to_string()])
+            .expect("object metadata must still persist");
+    }
 }
 
 #[test]
 fn apply_rollback_handles_storage_error() {
     // Test that when persist_auto_tags fails (e.g., DB error),
     // the curator still records the error but continues.
-    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let conn = db::open(tmp.path()).unwrap();
 
     // created_at is `now` so the #1466 tier-default expiry backfill on
@@ -2339,6 +3079,8 @@ fn apply_rollback_handles_storage_error() {
     let now = chrono::Utc::now().to_rfc3339();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: "m1".to_string(),
         tier: Tier::Mid,
         namespace: "test".to_string(),
@@ -2379,7 +3121,8 @@ fn apply_rollback_handles_storage_error() {
     match persist_auto_tags(&conn, &mem, &tags) {
         Ok(_) => {
             // Verify the update succeeded by reading it back
-            let batch = db::list(&conn, None, None, 10, 0, None, None, None, None, None).unwrap();
+            let batch =
+                db::list(&conn, None, None, 10, 0, None, None, None, None, None, None).unwrap();
             let updated = batch.iter().find(|m| m.id == mem.id).unwrap();
             assert!(updated.metadata.get("auto_tags").is_some());
         }
@@ -2395,12 +3138,14 @@ fn consolidate_pair_skips_when_namespaces_disagree() {
     // This is a future test once autonomy::consolidate_pair is available.
     // For now, verify that the adjacent_memory function skips
     // memories in different namespaces.
-    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let conn = db::open(tmp.path()).unwrap();
 
     let now = chrono::Utc::now().to_rfc3339();
     let mem1 = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: "m1".to_string(),
         tier: Tier::Mid,
         namespace: "ns1".to_string(),
@@ -2432,6 +3177,8 @@ fn consolidate_pair_skips_when_namespaces_disagree() {
 
     let mem2 = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: "m2".to_string(),
         tier: Tier::Mid,
         namespace: "ns2".to_string(),
@@ -2504,7 +3251,7 @@ fn priority_feedback_floors_at_priority_1() {
 fn cycle_aborts_on_database_error() {
     // Test that run_once gracefully handles edge cases.
     // We use a valid connection but verify the error path exists.
-    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let conn = db::open(tmp.path()).unwrap();
     let cfg = CuratorConfig::default();
 
@@ -2548,6 +3295,8 @@ mod consolidation_pass_tests_1746 {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: ns.to_string(),
@@ -2589,8 +3338,20 @@ mod consolidation_pass_tests_1746 {
         // #1774 — both sides need a stored embedding to clear the cosine gate;
         // attach aligned vectors (cosine = 1.0) so the dup pair clusters (the
         // un-embedded path no longer merges).
-        crate::db::set_embedding(conn, &m1.id, &[1.0, 0.0]).unwrap();
-        crate::db::set_embedding(conn, &m2.id, &[1.0, 0.0]).unwrap();
+        crate::db::set_embedding(
+            conn,
+            &m1.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
+        crate::db::set_embedding(
+            conn,
+            &m2.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
         vec![m1, m2]
     }
 
@@ -2600,7 +3361,7 @@ mod consolidation_pass_tests_1746 {
         // cycle, the SAL pass is the LIVE consolidator — it summarises, writes
         // the [consolidated] row, hard-deletes the sources, and FOLDS its counts
         // into report.autonomy so the self-report is accurate.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let candidates = seed(&conn);
         let cfg = CuratorConfig {
@@ -2634,7 +3395,20 @@ mod consolidation_pass_tests_1746 {
             *llm.summarize_calls.lock().unwrap() >= 1,
             "real mode summarises via the LLM"
         );
-        let rows = db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None).unwrap();
+        let rows = db::list(
+            &conn,
+            Some("ns"),
+            None,
+            16,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(
             rows.iter().any(|m| m.title.starts_with("[consolidated]")),
             "the live pass writes a consolidated row"
@@ -2651,7 +3425,7 @@ mod consolidation_pass_tests_1746 {
     fn consolidation_pass_dry_run_does_not_write_when_enabled() {
         // compaction.enabled but a --dry-run cycle: simulate-only, no LLM, no
         // write — the pass respects cfg.dry_run.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let candidates = seed(&conn);
         let cfg = CuratorConfig {
@@ -2681,13 +3455,26 @@ mod consolidation_pass_tests_1746 {
             0,
             "dry-run skips the LLM"
         );
-        let rows = db::list(&conn, Some("ns"), None, 16, 0, None, None, None, None, None).unwrap();
+        let rows = db::list(
+            &conn,
+            Some("ns"),
+            None,
+            16,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(rows.len(), 2, "both source rows remain live");
     }
 
     #[test]
     fn consolidation_pass_noop_when_compaction_disabled() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = db::open(tmp.path()).unwrap();
         let candidates = seed(&conn);
         // Default config → compaction.enabled = false.
@@ -2707,6 +3494,212 @@ mod consolidation_pass_tests_1746 {
             report.errors.is_empty(),
             "no errors expected: {:?}",
             report.errors
+        );
+    }
+
+    /// REGRESSION (ox-alpha #8) — `run_once` is a `pub fn` whose SAL
+    /// consolidation pass drives its own runtime via `block_on`. Reached
+    /// from a thread that already has an ambient tokio runtime that call
+    /// PANICS ("Cannot start a runtime from within a runtime"), and the
+    /// only thing standing between a caller and that panic used to be a
+    /// doc comment. The in-runtime case is now detected and DEGRADED to a
+    /// reported skip: the caller gets its report back instead of an
+    /// unwind, and the corpus is untouched either way.
+    #[tokio::test]
+    async fn consolidation_pass_degrades_instead_of_panicking_inside_a_runtime() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+        let candidates = seed(&conn);
+        let cfg = CuratorConfig {
+            compaction: CompactionConfig {
+                enabled: true,
+                ..CompactionConfig::default()
+            },
+            ..CuratorConfig::default()
+        };
+        let llm = CountingStubLlm {
+            summarize_calls: Mutex::new(0),
+        };
+        let mut report = CuratorReport::new(false);
+
+        // Pre-fix: this line panicked and took the test thread with it.
+        run_consolidation_pass(&conn, &candidates, &cfg, &llm, &mut report);
+
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("inside an async runtime")),
+            "the in-runtime skip must be surfaced to the operator, got {:?}",
+            report.errors
+        );
+        assert_eq!(
+            *llm.summarize_calls.lock().unwrap(),
+            0,
+            "a skipped pass must invoke no LLM"
+        );
+        assert_eq!(report.autonomy.memories_consolidated, 0);
+        for m in &candidates {
+            assert!(
+                db::get(&conn, &m.id).unwrap().is_some(),
+                "a skipped pass must leave every source row intact"
+            );
+        }
+    }
+
+    /// #3244 — `Handle::try_current()` is true on a `spawn_blocking` thread
+    /// (tokio 1.52 blocking pool `rt.enter()`) even though that thread is
+    /// not driving the runtime. Both production entrypoints already wrap
+    /// `run_once` in `spawn_blocking` on a **multi-thread** runtime; this
+    /// positive control asserts the SAL pass RAN rather than skipped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn consolidation_pass_runs_under_spawn_blocking() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+        let candidates = seed(&conn);
+        let cfg = CuratorConfig {
+            compaction: CompactionConfig {
+                enabled: true,
+                ..CompactionConfig::default()
+            },
+            ..CuratorConfig::default()
+        };
+        let llm = CountingStubLlm {
+            summarize_calls: Mutex::new(0),
+        };
+
+        let (report, llm) = tokio::task::spawn_blocking(move || {
+            let mut report = CuratorReport::new(false);
+            run_consolidation_pass(&conn, &candidates, &cfg, &llm, &mut report);
+            (report, llm)
+        })
+        .await
+        .expect("spawn_blocking join");
+
+        assert!(
+            report
+                .errors
+                .iter()
+                .all(|e| !e.contains("inside an async runtime")),
+            "must not skip under spawn_blocking, got {:?}",
+            report.errors
+        );
+        assert!(
+            report.compaction_pass_clusters_eligible >= 1,
+            "the dup cluster should be eligible, report: {report:?}"
+        );
+        assert_eq!(
+            report.autonomy.memories_consolidated, 2,
+            "both sources folded into report.autonomy"
+        );
+        assert!(
+            *llm.summarize_calls.lock().unwrap() >= 1,
+            "the pass must invoke the LLM, not skip"
+        );
+    }
+
+    #[test]
+    fn tokio_current_thread_handle_absent_without_a_runtime() {
+        assert!(
+            !tokio_current_thread_handle_present(),
+            "a plain #[test] thread has no tokio Handle"
+        );
+    }
+
+    /// #3283 REGRESSION — a panic inside the SAL `ConsolidationPass` must be
+    /// CONTAINED at the `run_consolidation_pass` boundary, not unwind out and
+    /// (via the daemon drivers' `spawn_blocking` → `JoinError` → hard error)
+    /// kill the curator daemon. Pre-fix `run_consolidation_pass` had no
+    /// `catch_unwind`, so a panicking clusterer/summariser took the caller's
+    /// thread with it. Now the call returns normally, the panic is reported
+    /// under [`CONSOLIDATION_PASS_PANIC_CONTAINED`], the corpus is untouched
+    /// (summarise panics BEFORE any destructive persist), and a subsequent
+    /// pass still consolidates — the stand-in for `run_daemon` proceeding to
+    /// its next cycle rather than dying on the bad one.
+    #[test]
+    fn consolidation_pass_contains_panic_and_survives_3283() {
+        struct PanicSummarizeLlm;
+        impl AutonomyLlm for PanicSummarizeLlm {
+            fn auto_tag(&self, _t: &str, _c: &str) -> anyhow::Result<Vec<String>> {
+                Ok(vec![])
+            }
+            fn detect_contradiction(&self, _a: &str, _b: &str) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+            fn summarize_memories(&self, _m: &[(String, String)]) -> anyhow::Result<String> {
+                panic!("injected clustering/summarise panic (#3283 regression)")
+            }
+        }
+
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+        let candidates = seed(&conn);
+        let cfg = CuratorConfig {
+            compaction: CompactionConfig {
+                enabled: true,
+                ..CompactionConfig::default()
+            },
+            ..CuratorConfig::default()
+        };
+
+        // The pass panics in `summarize_memories`. Pre-fix this unwound and
+        // took the test thread down; reaching the asserts below AT ALL proves
+        // the panic was contained (the process survived).
+        let panic_llm = PanicSummarizeLlm;
+        let mut report = CuratorReport::new(false);
+        run_consolidation_pass(&conn, &candidates, &cfg, &panic_llm, &mut report);
+
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains(CONSOLIDATION_PASS_PANIC_CONTAINED)),
+            "the contained panic must be surfaced to the operator, got {:?}",
+            report.errors
+        );
+        // Data integrity: summarise panics BEFORE persist, so both sources
+        // survive untouched — a contained panic never corrupts the corpus.
+        assert_eq!(report.autonomy.memories_consolidated, 0);
+        for m in &candidates {
+            assert!(
+                db::get(&conn, &m.id).unwrap().is_some(),
+                "a contained-panic cycle must leave every source row intact"
+            );
+        }
+
+        // Daemon survival: a SUBSEQUENT healthy pass still runs to completion
+        // on the same process + db.
+        let good_llm = CountingStubLlm {
+            summarize_calls: Mutex::new(0),
+        };
+        let mut report2 = CuratorReport::new(false);
+        run_consolidation_pass(&conn, &candidates, &cfg, &good_llm, &mut report2);
+        assert_eq!(
+            report2.autonomy.memories_consolidated, 2,
+            "the daemon survives: the next pass consolidates normally"
+        );
+        assert!(
+            *good_llm.summarize_calls.lock().unwrap() >= 1,
+            "the recovery pass invoked the LLM"
+        );
+    }
+
+    #[tokio::test]
+    async fn tokio_current_thread_handle_present_on_an_async_worker() {
+        assert!(
+            tokio_current_thread_handle_present(),
+            "#[tokio::test] default flavor is current-thread"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tokio_current_thread_handle_absent_under_spawn_blocking() {
+        let current_thread = tokio::task::spawn_blocking(tokio_current_thread_handle_present)
+            .await
+            .expect("spawn_blocking join");
+        assert!(
+            !current_thread,
+            "spawn_blocking on a multi-thread runtime inherits a MultiThread Handle"
         );
     }
 }

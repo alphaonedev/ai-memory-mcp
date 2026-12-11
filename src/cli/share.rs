@@ -63,6 +63,13 @@ pub struct ShareArgs {
     #[arg(long = "target-agent", value_name = "AGENT_ID")]
     pub target_agent: String,
 
+    /// Covenant clause-1 rationale override (#2122). The shared copy
+    /// inherits the source's metadata.why_trace when omitted; supply this
+    /// to share a legacy source that predates the covenant under
+    /// AI_MEMORY_REQUIRE_WHY_TRACE=1.
+    #[arg(long = "why-trace", value_name = "TEXT")]
+    pub why_trace: Option<String>,
+
     /// Emit the raw JSON envelope (the same shape MCP / HTTP return)
     /// instead of the human-readable summary line.
     #[arg(long)]
@@ -87,18 +94,31 @@ pub fn cmd_share(
     args: &ShareArgs,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "share", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
 
     // Build the JSON params bag the substrate primitive consumes. The
     // CLI flag names diverge from the MCP wire shape for shell
     // ergonomics (`--memory-id` vs `source_memory_id`) but the shared
     // dispatcher only sees the canonical MCP field names.
-    let params: Value = json!({
+    let mut params: Value = json!({
         (field_names::SOURCE_MEMORY_ID): args.memory_id,
         (field_names::TARGET_AGENT_ID): args.target_agent,
     });
+    // #2122 — thread the caller's covenant clause-1 rationale override
+    // (three-surface parity with the MCP param + HTTP body field).
+    if let Some(wt) = &args.why_trace {
+        params[db::META_KEY_WHY_TRACE] = json!(wt);
+    }
 
-    let envelope = crate::mcp::share::handle_share(&conn, &params)
+    // v1.0.0 #3379 — thread the read-visibility principal into the shared
+    // substrate primitive so the CLI inherits the same caller-owns-source gate
+    // the MCP + HTTP surfaces get. `None` (no `AI_MEMORY_AGENT_ID`) keeps the
+    // single-operator posture this verb has always had.
+    let share_caller = crate::identity::resolve_mcp_read_visibility_caller()?;
+    let envelope = crate::mcp::share::handle_share(&conn, &params, share_caller.as_deref())
         .map_err(|e| anyhow::anyhow!("share: {e}"))?;
 
     if args.json {
@@ -164,6 +184,7 @@ mod tests {
         let args = ShareArgs {
             memory_id: src_id.clone(),
             target_agent: "ai:bob".to_string(),
+            why_trace: None,
             json: true,
         };
         {
@@ -217,6 +238,7 @@ mod tests {
         let args = ShareArgs {
             memory_id: src_id,
             target_agent: "ai:bob".to_string(),
+            why_trace: None,
             json: false,
         };
         {
@@ -240,6 +262,7 @@ mod tests {
         let args = ShareArgs {
             memory_id: uuid::Uuid::new_v4().to_string(),
             target_agent: "ai:bob".to_string(),
+            why_trace: None,
             json: true,
         };
         let mut out = env.output();

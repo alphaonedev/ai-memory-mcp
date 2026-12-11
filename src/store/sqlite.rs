@@ -17,13 +17,18 @@ use tokio::sync::Mutex;
 
 use crate::db;
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
+use crate::storage::execute_owner_8577 as execute_owner;
+
+mod archive_migrate_9946;
 
 use super::{
-    BoxBackendError, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
-    MemoryStore, StoreError, StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport,
-    VerifyReport, is_visible_to_caller,
+    ArchiveImportOutcome, BoxBackendError, CallerContext, Capabilities, CaptureTurnResult,
+    CaptureTurnWrite, Filter, MemoryStore, ReplayTranscriptEntry, StoreError, StoreResult,
+    UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::quotas::{self, QuotaStatus};
+
+// pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
 
 /// SAL adapter over the existing bundled-SQLite storage. Holds an
 /// `Arc<Mutex<Connection>>` matching the HTTP daemon's shared state so
@@ -32,6 +37,43 @@ use crate::quotas::{self, QuotaStatus};
 pub struct SqliteStore {
     state: Arc<Mutex<rusqlite::Connection>>,
     path: PathBuf,
+    /// #1955 R45 — the record-stop registry key, derived ONCE at open from
+    /// the live connection's own reported path (`conn.path()` via
+    /// [`crate::storage::record_stop::conn_key`]) rather than the raw open
+    /// path in [`Self::path`]. The actuator, the `db::` funnel gate, the
+    /// status read and the open-time seed all key the shared
+    /// `SQLITE_FLAGS` registry off `conn.path()`; SQLite's VFS resolves
+    /// symlinks, so on macOS (temp dir under the `/var -> /private/var`
+    /// link) the resolved path differs from the open path. Keying the
+    /// SAL-surface gate off [`Self::path`] instead split the registry and
+    /// let the SAL gate read a stale RUNNING entry while a stop was engaged
+    /// under the resolved key — the SAL 503 refusal silently degraded to
+    /// the deeper `db::` `Backend` refusal (fail-closed was preserved only
+    /// by that backstop). Caching the connection's key here restores a
+    /// single source of truth across every layer at zero hot-path cost.
+    record_stop_key: PathBuf,
+
+    /// v1.0.0 #3196 — a dedicated **read-only** connection used for the
+    /// read-heavy KG path traversal ([`Self::find_paths`]). The traversal is
+    /// now budget-bounded, but even a bounded walk should not contend the
+    /// single writer [`Self::state`] mutex with the write plane: a crafted
+    /// hub graph must never stall concurrent `memory_store` calls (the #3196
+    /// availability property). WAL permits any number of concurrent readers
+    /// alongside the one writer, so `find_paths` runs entirely on THIS
+    /// connection while writes proceed on `state`.
+    ///
+    /// Falls back to an `Arc::clone` of [`Self::state`] when a separate
+    /// reader cannot be opened (an in-memory database has no on-disk file to
+    /// reopen; a read-only open can fail on an exotic VFS). That degrades to
+    /// the pre-#3196 shared-connection behaviour — correct, just not
+    /// de-stalled — which is a fail-SAFE fallback, never a fail-open one.
+    read_state: Arc<Mutex<rusqlite::Connection>>,
+    /// #3344 amendment 2 — per-store amortisation of the `embed_skip`
+    /// stale-marker walk. Must NOT be process-global: two SqliteStore
+    /// instances in one process (tests, dual-open) each own a timer.
+    /// A key rotation is honoured within at most
+    /// [`crate::storage::embed_skip::INVALIDATE_MIN_INTERVAL`].
+    embed_skip_amort: Arc<crate::storage::embed_skip::EmbedSkipAmortisation>,
 }
 
 impl SqliteStore {
@@ -43,11 +85,108 @@ impl SqliteStore {
         // #1955 R45 — seed the per-DB record-stop flag from the audit
         // chain so a stop persisted before this open survives a restart.
         // A read hiccup is non-fatal (leaves the plane RUNNING).
-        let _ = crate::store::record_stop::seed_from_conn(&conn);
+        if let Err(e) = crate::store::record_stop::seed_from_conn(&conn) {
+            // #3877 — do not swallow the open-seed read failure silently. The
+            // per-write gate re-probes FAIL-CLOSED (de-latch), so this is not fatal
+            // to boot, but the operator must see that the persisted state could not
+            // be derived at open.
+            tracing::warn!(
+                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                "record-stop open-seed read failed (the per-write gate re-probes fail-closed): {e}"
+            );
+        }
+        // #1955 R45 — capture the connection's OWN resolved path as the
+        // record-stop registry key so the SAL gate keys the SAME entry the
+        // actuator/db-gate/status/seed use (see the `record_stop_key` field
+        // doc). Derived from the connection SQLite actually opened, so it is
+        // always consistent with those touchpoints regardless of any
+        // VFS-level symlink resolution.
+        let record_stop_key = crate::storage::record_stop::conn_key(&conn);
+        let state = Arc::new(Mutex::new(conn));
+        // #3196 — see the `read_state` field doc. The writer's `db::open`
+        // above already brought the on-disk schema to `CURRENT_SCHEMA_VERSION`
+        // and created the `-wal`/`-shm` files, so a read-only attach is safe.
+        let read_state = Self::open_reader(&path)
+            .map_or_else(|| Arc::clone(&state), |reader| Arc::new(Mutex::new(reader)));
         Ok(Self {
-            state: Arc::new(Mutex::new(conn)),
+            state,
             path,
+            record_stop_key,
+            read_state,
+            embed_skip_amort: Arc::new(crate::storage::embed_skip::EmbedSkipAmortisation::new()),
         })
+    }
+
+    /// v1.0.0 #3435 — open an EXISTING database read-only, for the source
+    /// side of `ai-memory migrate` (and any other verb that only READS a
+    /// store the operator named).
+    ///
+    /// Delegates to [`crate::db::open_existing_read_only`], which is the
+    /// funnel that CANNOT create: a missing path is the typed
+    /// [`crate::db::MISSING_DATABASE_REFUSAL`] instead of `Connection::open`'s
+    /// create-then-migrate, and the connection is `SQLITE_OPEN_READ_ONLY` +
+    /// `PRAGMA query_only = ON`, so no bootstrap DDL, no migration ladder and
+    /// no stray write can touch the source. A source whose schema stamp is
+    /// BEHIND this binary is refused with the typed `SchemaBehindReadOnly`
+    /// (the writer funnel would silently migrate it in place — a migration
+    /// tool must never mutate what it is copying FROM).
+    ///
+    /// # Errors
+    ///
+    /// Every error [`crate::db::open_existing_read_only`] can produce.
+    pub fn open_existing_read_only(path: impl Into<PathBuf>) -> StoreResult<Self> {
+        let path = path.into();
+        let conn = db::open_existing_read_only(&path).map_err(box_err)?;
+        if let Err(e) = crate::store::record_stop::seed_from_conn(&conn) {
+            // #3877 — do not swallow the open-seed read failure silently. The
+            // per-write gate re-probes FAIL-CLOSED (de-latch), so this is not fatal
+            // to boot, but the operator must see that the persisted state could not
+            // be derived at open.
+            tracing::warn!(
+                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                "record-stop open-seed read failed (the per-write gate re-probes fail-closed): {e}"
+            );
+        }
+        let record_stop_key = crate::storage::record_stop::conn_key(&conn);
+        let state = Arc::new(Mutex::new(conn));
+        Ok(Self {
+            // ONE read-only connection serves both roles: there is no writer
+            // to de-stall a traversal from, so a second reader buys nothing.
+            read_state: Arc::clone(&state),
+            state,
+            path,
+            record_stop_key,
+            embed_skip_amort: Arc::new(crate::storage::embed_skip::EmbedSkipAmortisation::new()),
+        })
+    }
+
+    /// #3196 — try to open a dedicated read-only connection for
+    /// [`Self::find_paths`]. Returns `None` (caller shares the writer) when
+    /// the database is in-memory — a second open would attach a FRESH empty
+    /// database rather than the same store — or when the read-only open
+    /// fails for any reason (logged; a missing reader is a de-stall
+    /// optimisation, not a correctness requirement).
+    fn open_reader(path: &std::path::Path) -> Option<rusqlite::Connection> {
+        if Self::is_in_memory(path) {
+            return None;
+        }
+        match crate::db::open_read_only(path) {
+            Ok(conn) => Some(conn),
+            Err(e) => {
+                tracing::warn!(
+                    "SqliteStore: read-only traversal connection unavailable, \
+                     find_paths will share the writer connection: {e}"
+                );
+                None
+            }
+        }
+    }
+
+    /// #3196 — whether `path` names an in-memory SQLite database (which has
+    /// no shared on-disk file a second connection could reopen).
+    fn is_in_memory(path: &std::path::Path) -> bool {
+        let raw = path.to_string_lossy();
+        raw == ":memory:" || raw.contains("mode=memory") || raw.contains(":memory:")
     }
 
     /// Path the adapter opened. Useful for diagnostics and for
@@ -57,18 +196,662 @@ impl SqliteStore {
         &self.path
     }
 
+    /// #9057 — unfiltered by-id read, the twin of
+    /// [`crate::store::postgres::PostgresStore::get_any`]: it returns a
+    /// tombstoned or quarantined row instead of folding it into `None`.
+    /// Reached only through the concrete adapter (`as_any().downcast_ref`),
+    /// never the `MemoryStore` trait, so it is never a caller-facing
+    /// content read; the federated consolidate finalize uses it to read
+    /// back the sources it has just tombstoned.
+    ///
+    /// # Errors
+    ///
+    /// The boxed storage error on SQL failure.
+    pub async fn get_any(&self, id: &str) -> StoreResult<Option<crate::models::Memory>> {
+        let conn = self.state.lock().await;
+        crate::storage::get_any(&conn, id).map_err(box_err)
+    }
+
+    /// #8907 — the stored document bytes of row `id` (`None` when absent
+    /// or not recall-visible). Concrete-adapter only, like [`Self::get_any`].
+    ///
+    /// # Errors
+    ///
+    /// The boxed storage error on SQL or fail-closed decrypt failure.
+    pub async fn read_document_snapshot(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<crate::storage::embed_cas::DocumentSnapshot>> {
+        let conn = self.state.lock().await;
+        crate::storage::embed_cas::read_document(&conn, id)
+            .map(|found| found.map(|(_, snapshot)| snapshot))
+            .map_err(box_err)
+    }
+
+    /// #8907 — the compare-and-set vector write of a re-embed: ONE
+    /// statement that lands only while row `id` still holds `expected`.
+    /// Returns the rows affected (`0` = the document moved on, nothing
+    /// written).
+    ///
+    /// # Errors
+    ///
+    /// The record-stop gate, an empty vector or space, a dimension
+    /// mismatch, or the boxed storage error.
+    pub async fn update_embedding_if_document(
+        &self,
+        id: &str,
+        embedding: &[f32],
+        space: &str,
+        expected: &crate::storage::embed_cas::DocumentSnapshot,
+    ) -> StoreResult<u64> {
+        self.gate_record_stop()?;
+        crate::store::reject_unattributed_space(
+            crate::store::embed_cas::OP_UPDATE_EMBEDDING_IF_DOCUMENT,
+            space,
+        )?;
+        let conn = self.state.lock().await;
+        let rows =
+            crate::storage::embed_cas::write_embedding(&conn, id, embedding, space, Some(expected))
+                .map_err(box_err)?;
+        Ok(u64::try_from(rows).unwrap_or(u64::MAX))
+    }
+
     /// #1955 R45 — SAL write-funnel gate. Returns
     /// [`StoreError::Stopped`] when the record plane is stopped so the
     /// SAL surface refuses with the typed error (503) rather than the
     /// `db::`-layer `Backend`-wrapped one.
     fn gate_record_stop(&self) -> StoreResult<()> {
-        crate::store::record_stop::gate_sqlite_path(&self.path)
+        // Key off `record_stop_key` (the connection's resolved path captured
+        // at open), NOT `self.path` (the raw open path) — see the
+        // `record_stop_key` field doc for why the two can diverge and why
+        // that split silently degraded SAL-layer stop enforcement on macOS.
+        crate::store::record_stop::gate_sqlite_path(&self.record_stop_key)
+    }
+
+    /// The one funnel of [`MemoryStore::archive_purge`] and
+    /// [`MemoryStore::archive_purge_all`] (#9945).
+    ///
+    /// #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
+    /// Same posture as the postgres branch: non-admin callers are
+    /// constrained to rows whose `metadata.agent_id` matches the
+    /// caller (with the inbox-target carve-out); admin callers
+    /// (`ctx.bypass_visibility == true`) bypass the filter. The shared
+    /// admin-role allowlist at `handlers::admin_role::require_admin`
+    /// exclusively controls who reaches the bypass branch.
+    async fn archive_purge_bounded(
+        &self,
+        ctx: &CallerContext,
+        bound: crate::validate::ArchivePurgeBound,
+    ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        if ctx.bypass_visibility {
+            db::purge_archive(&conn, bound).map_err(box_err)
+        } else {
+            db::purge_archive_for_caller(&conn, ctx.effective_principal(), bound).map_err(box_err)
+        }
     }
 }
 
-fn box_err<E: std::fmt::Display>(e: E) -> StoreError {
+/// NOTICE 4c / E-3 — the one verdict for a memory row: its in-row seal
+/// verifies against the owner's anchored key (current or retired within its
+/// validity window, #10111) AND the one completeness verifier
+/// (`row_attest::sqlite::verify_sqlite`) finds no defect in the store and
+/// does not name this id. #10094: a row drift (a live row with no, a stale or
+/// a delete attestation, and a table head those drifts explain) fails only
+/// the rows it names; any store-wide defect makes every row unverified (fail
+/// closed: a broken signature, chain, seal or unexplained head cannot be
+/// pinned on one row). The rule is `Report::memory_verified`.
+///
+/// #10171: any [`crate::identity::session_signer::SealDefect`] (including
+/// `Unanchored`, `UnknownAgent`, `UnknownKey`, `OutOfRange`, `OtherAgent`,
+/// `BadTime`, `MalformedSignature`) is recorded in `findings` so callers see
+/// the exact defect reason rather than a bare `false`.
+fn memory_signature_verdict(
+    conn: &rusqlite::Connection,
+    mem: &Memory,
+    findings: &mut Vec<String>,
+) -> StoreResult<bool> {
+    match crate::identity::session_signer::verify_row_seal(mem) {
+        crate::identity::session_signer::StoredSealCheck::Verified { .. } => {}
+        crate::identity::session_signer::StoredSealCheck::Unsealed => return Ok(false),
+        crate::identity::session_signer::StoredSealCheck::Defect(defect) => {
+            findings.push(defect.to_string());
+            return Ok(false);
+        }
+    }
+    let report = crate::storage::row_attest::sqlite::verify_sqlite(conn).map_err(box_err)?;
+    Ok(report.memory_verified(&mem.id))
+}
+
+fn box_err<E: std::fmt::Display + 'static>(e: E) -> StoreError {
+    if let Some(detail) = schema_ahead_detail(&e) {
+        return StoreError::SchemaAheadOfBinary { detail };
+    }
     StoreError::Backend(BoxBackendError::new(e.to_string()))
 }
+
+/// #8557 / #8790 — the stored-object owner refusal as the ONE
+/// `PermissionDenied` envelope the postgres twin returns; anything else is
+/// a backend error.
+fn owner_refusal_or_backend(e: &anyhow::Error, target: &str) -> StoreError {
+    if crate::identity::object_owner::is_owner_refusal(e) {
+        StoreError::PermissionDenied {
+            action: crate::identity::object_owner::OWNER_GATE_ACTION.to_string(),
+            target: target.to_string(),
+            reason: crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT.to_string(),
+        }
+    } else {
+        box_anyhow_ref(e)
+    }
+}
+
+/// [`box_err`] for a BORROWED `anyhow::Error` (a delegate that first inspects
+/// the chain for its own typed variant): same #5035 schema-ahead recovery.
+fn box_anyhow_ref(e: &anyhow::Error) -> StoreError {
+    match e.downcast_ref::<crate::storage::StorageError>() {
+        Some(crate::storage::StorageError::SchemaAheadOfBinary { detail }) => {
+            StoreError::SchemaAheadOfBinary {
+                detail: detail.clone(),
+            }
+        }
+        _ => StoreError::Backend(BoxBackendError::new(e.to_string())),
+    }
+}
+
+/// v1.0.0 #5035 — recover the lifetime schema-ahead refusal raised by the
+/// shared `db::` write gate (`record_stop::gate_storage_conn`) so the SAL
+/// caller gets the typed [`StoreError::SchemaAheadOfBinary`] (HTTP 503,
+/// `SCHEMA_AHEAD_OF_BINARY`) instead of a flattened backend string — the same
+/// variant the postgres adapter returns. Every delegate funnels through
+/// [`box_err`], so the downcast lives here once rather than at ~200 sites.
+fn schema_ahead_detail(e: &dyn std::any::Any) -> Option<String> {
+    let se = match e.downcast_ref::<anyhow::Error>() {
+        Some(chain) => chain.downcast_ref::<crate::storage::StorageError>(),
+        None => e.downcast_ref::<crate::storage::StorageError>(),
+    }?;
+    match se {
+        crate::storage::StorageError::SchemaAheadOfBinary { detail } => Some(detail.clone()),
+        _ => None,
+    }
+}
+
+/// #7097 - the action label of an archive refusal; the postgres adapter
+/// reports the same string in its `PermissionDenied`.
+const ARCHIVE_ACTION: &str = "archive";
+
+/// #7097 - does a LIVE row with this id exist? (A missing id is skipped by
+/// `archive_by_ids`; a live row the caller may not touch refuses the batch.)
+const SQL_LIVE_ROW_METADATA: &str = "SELECT metadata FROM memories WHERE id = ?1";
+
+fn live_row_metadata(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<Option<serde_json::Value>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<String> = conn
+        .query_row(SQL_LIVE_ROW_METADATA, [id], |r| r.get(0))
+        .optional()?;
+    // A live row whose metadata cannot be parsed has no provable owner: it
+    // is still a live row, so surface it as an empty object (unstamped).
+    Ok(raw.map(|m| serde_json::from_str(&m).unwrap_or_else(|_| serde_json::json!({}))))
+}
+
+/// #7097 / #7596 - the typed refusal for a LIVE row the caller may not
+/// archive, `None` for an absent id (a silent skip). An unstamped row carries
+/// the postgres reason (`REASON_UNSTAMPED_TENANT_ARCHIVE`); a foreign stamped
+/// row carries the bare `CALLER_DOES_NOT_OWN_MEMORY` and the owner goes only
+/// to the AUTHZ trace (#3426), exactly as the postgres twin does.
+fn archive_refusal(
+    conn: &rusqlite::Connection,
+    id: &str,
+    caller: &str,
+) -> rusqlite::Result<Option<StoreError>> {
+    let Some(metadata) = live_row_metadata(conn, id)? else {
+        return Ok(None);
+    };
+    let stamp = crate::identity::owner_stamp::OwnerStamp::of(&metadata);
+    let reason = if stamp.is_unstamped() {
+        crate::errors::msg::REASON_UNSTAMPED_TENANT_ARCHIVE.to_string()
+    } else {
+        let owner = stamp.owner_for_display();
+        tracing::warn!(
+            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            "sal owner-gate refusal on {ARCHIVE_ACTION}: caller {caller} != owner {owner} (id={id})"
+        );
+        crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.to_string()
+    };
+    Ok(Some(StoreError::PermissionDenied {
+        action: ARCHIVE_ACTION.to_string(),
+        target: id.to_string(),
+        reason,
+    }))
+}
+
+/// #7099 / #7111 — map the typed `(title, namespace)` slot refusal a routed
+/// create funnel returns (`insert_inner`, the consolidate destination
+/// admission) onto the SAL `Conflict` the postgres adapter returns. The id is
+/// carried verbatim, so a hidden holder (empty id) is never named; write-clock
+/// refusals (#10403) fall through to [`write_funnel_err`]. It DECIDES nothing:
+/// the admission already ran.
+fn slot_conflict_or_backend(e: anyhow::Error) -> StoreError {
+    match e.downcast_ref::<crate::storage::ConflictError>() {
+        Some(c) => StoreError::Conflict {
+            id: c.existing_id.clone(),
+        },
+        None => write_funnel_err(e),
+    }
+}
+
+/// #10403 / #10407 — a write funnel error: a refused write clock is the ONE
+/// `IntegrityFailed` envelope with the shared reason text the postgres twin
+/// returns (`PgWriteClock`), and a post-redaction secret-screen refusal is
+/// `InvalidInput` matching the postgres twin; anything else stays a backend
+/// detail.
+fn write_funnel_err(e: anyhow::Error) -> StoreError {
+    match e.downcast::<crate::models::write_clock::WriteClockError>() {
+        Ok(refused) => StoreError::IntegrityFailed {
+            detail: refused.to_string(),
+        },
+        Err(other) => match other.downcast::<crate::secret_screen::ResidualRefusal>() {
+            Ok(refused) => StoreError::InvalidInput {
+                detail: refused.to_string(),
+            },
+            Err(rest) => box_err(rest),
+        },
+    }
+}
+
+/// #10403 — an idempotent capture / recover funnel error. These funnels
+/// carry a string error (`<CODE>: <detail>`), so a refused write clock is
+/// recognised by its exact text: the `MEMORY_INSERT_FAILED` envelope around
+/// the very refusal `canonical_memory_clocks` gives for the same memory
+/// (the captured row differs from `memory` only in metadata). Only that
+/// exact string becomes the `IntegrityFailed` envelope the postgres twin
+/// returns; every other failure (a begin, dedup or commit outage) keeps its
+/// own backend detail and is never reported as a clock refusal.
+fn idempotent_write_err(memory: &Memory, e: String) -> StoreError {
+    if let Err(refused) = crate::models::write_clock::canonical_memory_clocks(memory) {
+        let detail = refused.to_string();
+        if e == format!("{}: {detail}", crate::storage::ERR_MEMORY_INSERT) {
+            return StoreError::IntegrityFailed { detail };
+        }
+    }
+    box_err(e)
+}
+/// #4447 — map the typed in-transaction by-id refusal onto the ONE
+/// `PermissionDenied` envelope the postgres adapter returns (error parity);
+/// anything else stays a backend detail.
+fn by_id_refusal(e: anyhow::Error, action: &str) -> StoreError {
+    match e.downcast::<crate::storage::InboundByIdNamespaceRefused>() {
+        Ok(refused) => StoreError::PermissionDenied {
+            action: action.to_string(),
+            target: refused.id.clone(),
+            reason: refused.to_string(),
+        },
+        Err(other) => box_err(other),
+    }
+}
+
+/// #10062 — keep the typed sealed-row export refusal typed across this
+/// adapter: [`StoreError::SealedExportRefused`] (code
+/// `SEALED_EXPORT_REFUSED`, HTTP 409), exactly what the postgres adapter
+/// returns (backend parity). Anything else stays a backend detail.
+fn export_refusal(e: anyhow::Error) -> StoreError {
+    match e.downcast::<crate::export_sealed::SealedExportRefused>() {
+        Ok(refused) => StoreError::SealedExportRefused(refused),
+        Err(other) => box_err(other),
+    }
+}
+
+/// Map the typed coordination-guard refusal onto the SAL error: quota and
+/// validation keep their structural variants (the postgres twin maps
+/// `prepare_action` to `IntegrityFailed` the same way); a driver fault
+/// stays a backend detail, byte-identical to the pre-typed funnel.
+fn memory_guard_err(e: crate::errors::MemoryError) -> StoreError {
+    match e {
+        crate::errors::MemoryError::QuotaExceeded(quota) => StoreError::QuotaExceeded {
+            agent_id: quota.agent_id,
+            namespace: quota.namespace,
+            limit: quota.limit.as_str().to_string(),
+            current: quota.current,
+            max: quota.max,
+        },
+        crate::errors::MemoryError::ValidationFailed(detail) => {
+            StoreError::IntegrityFailed { detail }
+        }
+        crate::errors::MemoryError::AuditTrailUnavailable(reason) => {
+            StoreError::AuditTrailUnavailable { reason }
+        }
+        crate::errors::MemoryError::SchemaAheadOfBinary(detail) => {
+            StoreError::SchemaAheadOfBinary { detail }
+        }
+        other => box_err(other.message()),
+    }
+}
+
+/// v1.0.0 #3474 — SAL-layer `GovernedAction` back to its `models` twin, the
+/// inverse of the `From` impl in `store::mod`. The two enums exist so the
+/// trait surface need not import the models crate at every site; the sqlite
+/// adapter delegates to a `db::` free function that speaks the models form.
+fn models_governed_action(action: super::GovernedAction) -> crate::models::GovernedAction {
+    match action {
+        super::GovernedAction::Store => crate::models::GovernedAction::Store,
+        super::GovernedAction::Delete => crate::models::GovernedAction::Delete,
+        super::GovernedAction::Promote => crate::models::GovernedAction::Promote,
+        super::GovernedAction::Reflect => crate::models::GovernedAction::Reflect,
+    }
+}
+
+/// Preserve the #3464 authorization refusal across the sqlite SAL adapter so
+/// callers receive the same typed 403 as PostgreSQL, never a backend-shaped
+/// 500. Every other storage failure retains the established mapping.
+fn pubkey_bind_err(error: anyhow::Error, agent_id: &str) -> StoreError {
+    use crate::identity::pubkey_bind::{BackfillBoundAtError, BindProofError, StorageAuthRefusal};
+    if let Some(bound_at_err) = error.downcast_ref::<BackfillBoundAtError>().or_else(|| {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<BackfillBoundAtError>())
+    }) {
+        return StoreError::IntegrityFailed {
+            detail: bound_at_err.to_string(),
+        };
+    }
+    if error.downcast_ref::<BindProofError>().is_some()
+        || error.downcast_ref::<StorageAuthRefusal>().is_some()
+    {
+        let reason = error
+            .downcast_ref::<StorageAuthRefusal>()
+            .copied()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<StorageAuthRefusal>().copied())
+            })
+            .map_or(StorageAuthRefusal::AUDIT_UNCLASSIFIED_REFUSAL, |cause| {
+                cause.audit_reason()
+            });
+        StoreError::PermissionDenied {
+            action: crate::handlers::BIND_AGENT_PUBKEY_ACTION.to_string(),
+            target: agent_id.to_string(),
+            reason: reason.to_string(),
+        }
+    } else {
+        box_err(error)
+    }
+}
+
+/// #9466 — the one `delete_link` owner read: the raw `metadata` column of
+/// row `id`, unfiltered by lifecycle (a tombstoned endpoint is still
+/// owner-checked). `None` = no such row. A query error is returned as
+/// `what: <error>`, the same context words the postgres adapter uses.
+const DELETE_LINK_METADATA_SQL: &str = crate::storage::MEMORY_METADATA_BY_ID_SQL;
+
+/// #9466 — the decoded `metadata` of a present endpoint row, or `None` when
+/// the column is not JSON text (never folded to `{}`: that would read the
+/// row as unstamped and could take the legacy-unowned admission).
+fn delete_link_metadata(
+    conn: &rusqlite::Connection,
+    id: &str,
+    what: &str,
+) -> StoreResult<Option<Option<serde_json::Value>>> {
+    let raw: Option<rusqlite::types::Value> = conn
+        .query_row(
+            crate::store::delete_link_owner_sql(id, DELETE_LINK_METADATA_SQL),
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| box_err(format!("{what}: {e}")))?;
+    Ok(raw.map(|value| match value {
+        rusqlite::types::Value::Text(text) => serde_json::from_str(&text).ok(),
+        _ => None,
+    }))
+}
+
+/// Parity finding #4 (2026-08) — SAL-level caller-owns mutation gate for
+/// the sqlite adapter's `update` / `delete`.
+///
+/// Pre-fix this adapter discarded `ctx` entirely: the ownership check
+/// existed ONLY in the sqlite HTTP handler
+/// (`handlers::parity::require_caller_owns_memory`) and the MCP mutate
+/// tools, so any OTHER SAL caller — CLI, internal surfaces, federation,
+/// any future code path — could rewrite or delete another tenant's row by
+/// id. The gate belongs at the SAL layer so every `MemoryStore` trait
+/// caller is owner-checked uniformly, not at handlers each new caller must
+/// remember to re-implement.
+///
+/// SCOPE — this arm covers `MemoryStore` trait callers ONLY, so "every
+/// surface" is not literal: the MCP paths that bypass the trait and mutate
+/// a bare `rusqlite::Connection` never reach it, and their posture is
+/// whatever their own call site applies. `mcp::tools::delete` re-applies
+/// this very same lenient [`crate::visibility::caller_owns_for_mutation`]
+/// predicate before `db::delete`, so it matches this arm exactly. The
+/// `mcp::tools::store::synthesis` merge still bypasses this SAL arm
+/// (bare `rusqlite::Connection`, never a `SqliteStore`) — but #3173
+/// closed the owner-check gap **on that MCP path**: it filters
+/// `db::find_synthesis_candidates` to rows the caller may mutate
+/// before the curator sees them, and re-checks ownership at every
+/// `update`/`delete` verdict (refuse, never silent skip). The
+/// candidate probe itself stays NAMESPACE-scoped; the gate is the
+/// MCP caller, not this adapter. That split is recorded here
+/// deliberately — a SAL gate cannot cover a caller that never
+/// constructs a store — so a future reader does not mistake this arm
+/// for a whole-crate chokepoint.
+///
+/// SEMANTICS — the ONE cross-backend unstamped-row policy (#3124).
+/// This delegates to the canonical, shared
+/// [`crate::visibility::caller_owns_for_mutation`] predicate — the same
+/// one every MCP mutate tool uses (`mcp::tools::{update, delete, promote,
+/// link, kg_invalidate}`) and the twin of the HTTP
+/// `require_caller_owns_memory` gate (src/handlers/parity.rs). An
+/// UNSTAMPED row (no / null / `""` `metadata.agent_id`: legacy /
+/// pre-v0.6.3 / migrated) is decided by `AI_MEMORY_UNSTAMPED_MUTATION`:
+/// admitted with a WARN + counter under `warn` (the default, and this
+/// arm's pre-#3124 outcome — refusing outright would turn today-writable
+/// legacy rows into inaccessible ones, the data-loss mode the #3115 panel
+/// rejected), refused under `refuse`. A MALFORMED (non-string) owner is
+/// never matched. Postgres's own #1412/#1628 funnels keep refusing an
+/// unstamped row in both postures — `warn` never loosens a funnel that
+/// already refused; under `refuse` the two backends agree on every funnel.
+///
+/// `allow_inbox` mirrors the established per-verb convention exactly:
+/// `false` for update/promote (an inbox recipient must not rewrite the
+/// sender's row) and `true` for delete (the recipient MAY delete a message
+/// addressed to it after consuming it).
+///
+/// Admin/operator paths (`bypass_visibility = true`, i.e.
+/// `CallerContext::for_admin`) skip the gate, same as the SAL-level
+/// scope=private read filter. Tenant-facing handlers MUST NOT pass a
+/// bypass context.
+///
+/// Synchronous by design (rust-1.98 CONCURRENCY-24: no `.await` in the
+/// body, and `rusqlite::Connection` is `!Sync`, so an `async fn` holding
+/// `&Connection` would produce a non-`Send` future the `#[async_trait]`
+/// boxing rejects). Callers already hold the connection guard.
+fn assert_caller_owns_for_mutation(
+    conn: &rusqlite::Connection,
+    ctx: &CallerContext,
+    id: &str,
+    action: &str,
+    allow_inbox: bool,
+    funnel: &'static str,
+) -> StoreResult<()> {
+    if ctx.bypass_visibility {
+        return Ok(());
+    }
+    let Some(target) = db::get(conn, id).map_err(box_err)? else {
+        return Err(StoreError::NotFound { id: id.to_string() });
+    };
+    let caller = ctx.effective_principal();
+    if crate::visibility::caller_owns_for_mutation(
+        &target,
+        caller,
+        allow_inbox,
+        crate::identity::owner_stamp::MutationSite::sqlite(funnel),
+    ) {
+        return Ok(());
+    }
+    let stamp = crate::identity::owner_stamp::OwnerStamp::of(&target.metadata);
+    let reason = if stamp.is_unstamped() {
+        // #3124 — `AI_MEMORY_UNSTAMPED_MUTATION=refuse`: the same stable
+        // reason the postgres twin carries for an unstamped row.
+        crate::identity::owner_stamp::REASON_UNSTAMPED_REFUSED.to_string()
+    } else {
+        // #3426 — the refusal reason is the bare SSOT message. Pre-fix it
+        // interpolated the ROW OWNER's agent id, which
+        // `store_err_to_response` renders straight into the 403 body (the
+        // sanitizer only redacts URLs and filesystem paths, not
+        // principals), so a refused cross-tenant caller learned WHO holds
+        // the row. The owner is emitted only to the structured AUTHZ trace
+        // below. Matches the postgres link gate, which already refused
+        // with the bare const.
+        let owner = stamp.owner_for_display();
+        tracing::warn!(
+            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            "sal owner-gate refusal on {action}: caller {caller} != owner {owner} (id={id})"
+        );
+        crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.to_string()
+    };
+    Err(StoreError::PermissionDenied {
+        action: action.to_string(),
+        target: id.to_string(),
+        reason,
+    })
+}
+
+/// #8564 — the owner gate of an approved delete / tier-bump execute: the
+/// row must be stamped and owned by the agent that REQUESTED the action
+/// (the approver only admits it). An unstamped row is refused in every
+/// posture, matching the Postgres arms; the inbox carve-out is off.
+fn execute_owner_gate(
+    conn: &rusqlite::Connection,
+    ctx: &CallerContext,
+    pa: &crate::models::PendingAction,
+    mid: &str,
+    arm: db::ExecuteArm,
+) -> StoreResult<()> {
+    // #8495 r4 Option C, 3-agent vote (6def5ab6): the caller's context
+    // decides. A bypass context (federated decide, after its peer-scope
+    // check; parity doc federation_signing_check.rs:86-112) keeps its
+    // bypass; only a tenant context is gated on the row owner.
+    if ctx.bypass_visibility {
+        return Ok(());
+    }
+    let (action, _) = execute_owner::arm_labels(arm);
+    let Some(target) = db::get(conn, mid).map_err(box_err)? else {
+        return Err(StoreError::NotFound {
+            id: mid.to_string(),
+        });
+    };
+    execute_owner::check_execute_owner(&target, pa.requested_by.as_str(), arm)
+        .map_err(|refusal| owner_refusal_error(&refusal, action, mid))
+}
+
+/// The `PermissionDenied` envelope of an [`execute_owner::ExecuteOwnerRefusal`].
+/// The row owner goes only to the structured AUTHZ trace, never the reason
+/// that `store_err_to_response` renders into the 403 body (#3426).
+fn owner_refusal_error(
+    refusal: &execute_owner::ExecuteOwnerRefusal,
+    action: &str,
+    mid: &str,
+) -> StoreError {
+    if let execute_owner::ExecuteOwnerRefusal::NotOwner { owner } = refusal {
+        tracing::warn!(
+            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            "sal owner-gate refusal on {action}: requester != owner {owner} (id={mid})"
+        );
+    }
+    StoreError::PermissionDenied {
+        action: action.to_string(),
+        target: mid.to_string(),
+        reason: refusal.reason().to_string(),
+    }
+}
+
+/// #8577 — the owner rule as a precondition of the approval vote: run on a
+/// tenant decide entry AFTER the eligibility refusals and BEFORE the vote is
+/// written, so a refusal writes the forensic row and leaves the pending row
+/// `pending`. A missing target is left to the execute step.
+fn approve_owner_precondition(
+    conn: &rusqlite::Connection,
+    pa: &crate::models::PendingAction,
+) -> anyhow::Result<()> {
+    let Some((arm, mid)) = execute_owner::execute_arm_target(pa) else {
+        return Ok(());
+    };
+    let Some(target) = db::get(conn, mid)? else {
+        return Ok(());
+    };
+    if let Err(refusal) = execute_owner::check_execute_owner(&target, pa.requested_by.as_str(), arm)
+    {
+        execute_owner::record_owner_refusal(conn, pa);
+        let (action, _) = execute_owner::arm_labels(arm);
+        return Err(anyhow::Error::new(owner_refusal_error(
+            &refusal, action, mid,
+        )));
+    }
+    Ok(())
+}
+
+/// #8577 — `db::approve_with_approver_type` for a SAL decide entry: a tenant
+/// context runs the owner precondition before the vote, a bypass context
+/// (federation) does not.
+fn approve_for_ctx(
+    conn: &rusqlite::Connection,
+    ctx: &CallerContext,
+    pending_id: &str,
+    approver_agent_id: &str,
+) -> StoreResult<db::ApproveOutcome> {
+    let precondition: Option<db::ApprovePrecondition<'_>> = if ctx.bypass_visibility {
+        None
+    } else {
+        Some(&approve_owner_precondition)
+    };
+    db::approve_with_approver_type_gated(
+        conn,
+        pending_id,
+        approver_agent_id,
+        db::ApproveSurface::Http,
+        precondition,
+    )
+    .map_err(|e| e.downcast::<StoreError>().unwrap_or_else(box_err))
+}
+
+/// #3957 — test-only interleave point between the ownership gate and the
+/// write it authorises. A cell arms it for ONE row id; any other id (a
+/// concurrent test on another row) passes through untouched. Compiled out
+/// of every non-test build.
+#[cfg(test)]
+type OwnerGateHook = Box<dyn FnOnce() + Send>;
+/// Keyed by row id so concurrently running cells never replace each
+/// other's armed hook.
+#[cfg(test)]
+pub(crate) static OWNER_GATE_TEST_HOOK: std::sync::Mutex<
+    Option<std::collections::HashMap<String, OwnerGateHook>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn owner_gate_test_hook(id: &str) {
+    let hook = OWNER_GATE_TEST_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|armed| armed.remove(id));
+    if let Some(f) = hook {
+        f();
+    }
+}
+
+#[cfg(not(test))]
+fn owner_gate_test_hook(_id: &str) {}
+
+#[cfg(test)]
+mod delete_link_owner_9466;
+#[cfg(test)]
+mod owner_gate_txn_3957;
+#[cfg(test)]
+mod reclassify_txn_5084_tests;
 
 // #1709 Pillar 1 — the actions SELECT column list + row mapping live in
 // `crate::actions` (shared with the MCP `memory_action_*` handlers, which hold
@@ -80,8 +863,281 @@ fn box_err<E: std::fmt::Display>(e: E) -> StoreError {
 // `memory_lease_*` handlers, which hold a bare Connection). Referenced below
 // as `crate::actions::{LEASE_SELECT_BY_ID_SQL, row_to_lease, lease_*}`.
 
+/// #7090 — group a batch by `(quota agent, namespace)` and record one quota
+/// increment per group inside the caller's open transaction. Mirrors the
+/// postgres `store_batch` grouping: every input row counts (in-batch
+/// duplicates included, each was a caller-requested write); the agent is the
+/// row's `metadata.agent_id`, else the caller's; bytes are title + content.
+/// Tenant callers get the in-transaction ceiling guard, admin contexts stay
+/// record-only (per ERRORS-15 the typed quota refusal maps to
+/// `StoreError::QuotaExceeded`).
+fn record_batch_quota(
+    conn: &rusqlite::Connection,
+    ctx: &CallerContext,
+    memories: &[Memory],
+) -> StoreResult<()> {
+    let mut groups: std::collections::BTreeMap<(String, String), (i64, i64)> =
+        std::collections::BTreeMap::new();
+    for memory in memories {
+        let owner = match crate::storage::memory_agent_id(memory) {
+            "" => ctx.agent_id.clone(),
+            claimed => claimed.to_string(),
+        };
+        let bytes = crate::quotas::memory_charge_bytes(memory);
+        let entry = groups
+            .entry((owner, memory.namespace.clone()))
+            .or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.saturating_add(bytes);
+    }
+    for ((agent_id, namespace), (count, bytes)) in &groups {
+        quotas::record_memory_batch_in_tx(
+            conn,
+            agent_id,
+            namespace,
+            *count,
+            *bytes,
+            !ctx.bypass_visibility,
+        )
+        .map_err(|e| match e {
+            quotas::QuotaCheckError::Quota(q) => StoreError::QuotaExceeded {
+                agent_id: q.agent_id,
+                namespace: q.namespace,
+                limit: q.limit.as_str().to_string(),
+                current: q.current,
+                max: q.max,
+            },
+            quotas::QuotaCheckError::Sql(e) => box_err(e),
+        })?;
+    }
+    Ok(())
+}
+
+impl SqliteStore {
+    #[allow(clippy::too_many_arguments)]
+    async fn notify_inner(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        // #4338 — refuse an invalid recipient before any quota charge, write
+        // or wake; the shared validator never echoes the value.
+        crate::validate::validate_notify_target(target_agent).map_err(|e| {
+            StoreError::InvalidInput {
+                detail: e.to_string(),
+            }
+        })?;
+        // #8487 — a bad idempotency key is refused before any quota charge or
+        // write; the error never echoes the key.
+        let key = idempotency_key
+            .map(crate::notify_dedup::validate_idempotency_key)
+            .transpose()
+            .map_err(|e| StoreError::InvalidInput {
+                detail: e.to_string(),
+            })?;
+        // Compose the notify memory using the same shape as
+        // `mcp::handle_notify`: a memory in `_inbox/<target_agent>` with
+        // `metadata.target_agent_id` set so subsequent inbox pulls find it.
+        let now = chrono::Utc::now().to_rfc3339();
+        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
+        let priority = priority.unwrap_or(5);
+        // #3639 — unique stored title + verbatim subject (see
+        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
+        let row_id = uuid::Uuid::new_v4().to_string();
+        let stored_title = crate::inbox_stored_title(title, &row_id);
+        let mut metadata = serde_json::json!({
+            "agent_id": &ctx.agent_id,
+            (field_names::TARGET_AGENT_ID): target_agent,
+            "notify": true,
+            (crate::INBOX_SUBJECT_META_KEY): title,
+        });
+        // #2122 — caller-supplied covenant clause-1 rationale (the payload
+        // is verbatim caller content, so the substrate never stamps its own
+        // rationale here; see the trait docs).
+        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
+            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
+        }
+        // #8443: the payload is the sender's content, not the recipient's
+        // (parity with the MCP notify funnel). A note to self is owner content.
+        if ctx.agent_id != target_agent {
+            crate::role_grounding::stamp_content_principal(
+                &mut metadata,
+                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
+            );
+        }
+        let mem = Memory {
+            id: row_id,
+            tier: resolved_tier,
+            namespace: crate::inbox_namespace(target_agent),
+            title: stored_title,
+            content: payload.to_string(),
+            tags: vec!["notify".to_string()],
+            priority,
+            confidence: 1.0,
+            source: "notify".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata,
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+        };
+        let conn = self.state.lock().await;
+        // #3358 — trait-routed SQLite notify must enforce the same sender
+        // quota as MCP/HTTP SQLite and PostgreSQL. The recipient owns the
+        // inbox namespace, but the authenticated sender pays for the write.
+        let payload_bytes =
+            quotas::coordination_payload_bytes(&[&mem.title, &mem.content], &[&mem.metadata]);
+        if let Some(key) = key.as_deref() {
+            // #8487 — keyed delivery: probe, charge, insert and dedup row in
+            // one funnel (`storage::notify_dedup::persist_keyed`).
+            let digest = crate::notify_dedup::content_digest(
+                target_agent,
+                title,
+                payload,
+                crate::models::normalize_priority(i64::from(priority)),
+                &mem.tier,
+            );
+            let delivery = crate::storage::notify_dedup::KeyedDelivery {
+                sender: &ctx.agent_id,
+                target: target_agent,
+                key,
+                digest: &digest,
+            };
+            return match crate::storage::notify_dedup::persist_keyed(
+                &conn,
+                &mem,
+                &delivery,
+                payload_bytes,
+            ) {
+                Ok(crate::storage::notify_dedup::KeyedOutcome::Inserted(new_id)) => {
+                    crate::write_events::agent_notified(
+                        &conn,
+                        &self.path,
+                        &crate::write_events::AgentNotified {
+                            recipient_agent_id: target_agent,
+                            sender_agent_id: &ctx.agent_id,
+                            inbox_row_id: &new_id,
+                            namespace: &mem.namespace,
+                            content: payload,
+                        },
+                    );
+                    Ok(super::NotifyOutcome {
+                        id: new_id,
+                        dedup_hit: false,
+                    })
+                }
+                Ok(crate::storage::notify_dedup::KeyedOutcome::Hit(id)) => {
+                    Ok(super::NotifyOutcome {
+                        id,
+                        dedup_hit: true,
+                    })
+                }
+                Err(crate::storage::notify_dedup::KeyedError::Conflict { original_id }) => {
+                    Err(StoreError::Conflict { id: original_id })
+                }
+                Err(crate::storage::notify_dedup::KeyedError::Quota(
+                    quotas::QuotaCheckError::Quota(q),
+                )) => Err(StoreError::QuotaExceeded {
+                    agent_id: q.agent_id,
+                    namespace: q.namespace,
+                    limit: q.limit.as_str().to_string(),
+                    current: q.current,
+                    max: q.max,
+                }),
+                Err(crate::storage::notify_dedup::KeyedError::Quota(
+                    quotas::QuotaCheckError::Sql(e),
+                )) => Err(box_err(e)),
+                Err(crate::storage::notify_dedup::KeyedError::Db(e)) => Err(box_err(e)),
+            };
+        }
+        // #4359 — also charges the per-sender aggregate row.
+        match quotas::check_and_record_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes) {
+            Ok(()) => {}
+            Err(quotas::QuotaCheckError::Quota(q)) => {
+                return Err(StoreError::QuotaExceeded {
+                    agent_id: q.agent_id,
+                    namespace: q.namespace,
+                    limit: q.limit.as_str().to_string(),
+                    current: q.current,
+                    max: q.max,
+                });
+            }
+            Err(quotas::QuotaCheckError::Sql(e)) => return Err(box_err(e)),
+        }
+        match db::insert_no_overwrite(&conn, &mem) {
+            Ok(new_id) => {
+                // #3465 — the row is durable: wake the recipient on the
+                // in-process bus AND fan the `agent_notified` event to
+                // opted-in webhook subscribers, through the shared
+                // write-event funnel so this adapter cannot drift from the
+                // MCP twin on the event name or the envelope shape. Both
+                // are notify-class and infallible; the id is returned
+                // regardless.
+                crate::write_events::agent_notified(
+                    &conn,
+                    &self.path,
+                    &crate::write_events::AgentNotified {
+                        recipient_agent_id: target_agent,
+                        sender_agent_id: &ctx.agent_id,
+                        inbox_row_id: &new_id,
+                        namespace: &mem.namespace,
+                        content: payload,
+                    },
+                );
+                Ok(super::NotifyOutcome {
+                    id: new_id,
+                    dedup_hit: false,
+                })
+            }
+            Err(e) => {
+                if let Err(refund_err) =
+                    quotas::refund_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes)
+                {
+                    quotas::log_refund_op_failed(&ctx.agent_id, &refund_err);
+                }
+                Err(box_err(e))
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl MemoryStore for SqliteStore {
+    async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
+        let conn = self.state.lock().await;
+        crate::write_receipt::WriteDurability::sqlite(&conn).map_err(box_err)
+    }
+
     fn capabilities(&self) -> Capabilities {
         // #1670 — the two transaction-related bits mean DIFFERENT things;
         // sqlite honestly holds one but not the other:
@@ -109,12 +1165,31 @@ impl MemoryStore for SqliteStore {
             | Capabilities::ATOMIC_MULTI_WRITE
     }
 
+    // #9057 — expose the concrete adapter so the consolidate finalize can
+    // reach the unfiltered `SqliteStore::get_any` (the PostgresStore
+    // precedent, #2587).
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     /// v0.7.0.1 S75 — read `MAX(version)` from the live SQLite
     /// `schema_version` table so `/api/v1/capabilities.db_schema_version`
     /// reflects the actual applied migration ladder rather than a
     /// hard-coded constant. Returns `0` when the table is empty (a
     /// fresh DB that didn't run migrations yet) so the daemon never
     /// 503s the capabilities endpoint on a cold-start race.
+    ///
+    /// #3182 — PROPAGATE a substrate fault. This used to end in
+    /// `.unwrap_or(0)`, so a MISSING or unreadable `schema_version` table
+    /// reported the SAME `0` a genuinely fresh database reports. That is the
+    /// most dangerous benign answer in the codebase: `0` is a
+    /// MIGRATION-LADDER INPUT, so a populated-but-damaged DB could be
+    /// presented as fresh and have the ladder replayed from the beginning over
+    /// live rows. The empty-table case still yields `0` WITHOUT an error —
+    /// `SELECT_SCHEMA_VERSION_SQL` is `COALESCE(MAX(version), 0)`, so it
+    /// returns a non-NULL `0` row on an empty table — which is exactly the
+    /// cold-start race the doc above describes, and exactly what the postgres
+    /// twin does (`v.unwrap_or(0)` on a NULL aggregate, `?` on the query).
     async fn schema_version(&self) -> StoreResult<i64> {
         let conn = self.state.lock().await;
         let v: i64 = conn
@@ -123,7 +1198,7 @@ impl MemoryStore for SqliteStore {
                 [],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
+            .map_err(box_err)?;
         Ok(v)
     }
 
@@ -149,43 +1224,310 @@ impl MemoryStore for SqliteStore {
         crate::store::record_stop::status_sqlite(&conn).map_err(box_err)
     }
 
-    async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
+    async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        // #2110 — TRACT covenant clause 1 authenticated-origin exemption. The
+        // why_trace gate inside `db::insert` keys on PRESENCE, never on the
+        // caller-controlled `memory_kind` (a forgeable exemption an external
+        // caller could set to `reflection`/`persona`). An authenticated SYSTEM
+        // principal (`CallerContext::bypass_visibility` — curator autonomy /
+        // consolidation / rollback re-stores, per env #48; external HTTP/MCP
+        // tenant callers can NEVER set it) records the substrate rationale so
+        // its writes satisfy `AI_MEMORY_REQUIRE_WHY_TRACE` without a bypass.
+        let conn = self.state.lock().await;
+        if ctx.bypass_visibility {
+            let mut stamped = memory.clone();
+            crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
+            db::insert(&conn, &stamped).map_err(write_funnel_err)
+        } else {
+            // #3696 — the admission runs as THIS caller (the read-visibility
+            // identity the SAL read lanes use), so a `(title, namespace)`
+            // holder it cannot read is refused typed and unnamed.
+            // #8443: `content_principal` is server-stamped; a non-substrate
+            // caller's own value is dropped before the row is admitted.
+            let mut ingress = memory.clone();
+            if !ctx.keep_server_principal {
+                crate::role_grounding::strip_content_principal(&mut ingress.metadata);
+            }
+            db::insert_as(&conn, &ingress, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
+        }
+    }
+
+    /// #3181 — REAL `store_batch`. The trait's documented contract says the
+    /// batch "is atomic (all rows commit or none do)" and that "SQLite
+    /// inherits it unchanged"; in fact sqlite had NO override, so it inherited
+    /// the trait DEFAULT — a per-row `self.store(...)` loop in autocommit. A
+    /// mid-batch failure therefore left a COMMITTED PREFIX durable and
+    /// returned only `Err`, with no way for the caller to learn how far the
+    /// batch got, while the postgres twin rolled the whole batch back. The
+    /// documented contract enterprise consumers rely on was simply false on
+    /// the default backend.
+    ///
+    /// One `BEGIN IMMEDIATE` now spans the whole loop, so a failure on row N
+    /// rolls rows 1..N back. Transaction-AWARE, the same precedent
+    /// `db::insert` / `db::delete` / `archive_by_ids` follow: a nested `BEGIN`
+    /// fails with "cannot start a transaction within a transaction", so the tx
+    /// is opened ONLY when this call owns it; when the caller already holds
+    /// one, the rows join the caller's tx and its commit/rollback provides the
+    /// same guarantee.
+    ///
+    /// Everything else is byte-identical to the default loop — the SAME
+    /// `db::insert` funnel per row, in input order — so the #2551 returned-id
+    /// contract (ids never rewritten by the conflict arm; in-batch
+    /// `(title, namespace)` duplicates collapse LAST-WINS) is unchanged.
+    async fn store_batch(
+        &self,
+        ctx: &CallerContext,
+        memories: &[Memory],
+    ) -> StoreResult<Vec<String>> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::insert(&conn, memory).map_err(box_err)
+        // #3163 / Fable #3237 item 6 — RAII `WriteTxn` (not a raw BEGIN
+        // execute_batch). Drop rolls back; a failed COMMIT leaves the
+        // guard armed so Drop cannot leave this shared writer inside an
+        // open tx.
+        let owns_tx = conn.is_autocommit();
+        let write_txn = if owns_tx {
+            Some(crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?)
+        } else {
+            None
+        };
+        let batch = (|| -> StoreResult<Vec<String>> {
+            let mut ids = Vec::with_capacity(memories.len());
+            for memory in memories {
+                // #2110 — same authenticated-origin why_trace stamp `store`
+                // applies, so a batch write and a single write are governed
+                // identically.
+                // #7099 — the slot admission runs as THIS caller (as `store`
+                // does, #3696), so a `(title, namespace)` holder the caller
+                // cannot read is refused instead of overwritten, and the
+                // typed `ConflictError` maps to `StoreError::Conflict`
+                // (empty id for a hidden holder) like the postgres twin
+                // rather than flattening to `Backend`.
+                let inserted = if ctx.bypass_visibility {
+                    let mut stamped = memory.clone();
+                    crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
+                    db::insert(&conn, &stamped)
+                } else {
+                    // #8443: same ingress strip as `store`.
+                    let mut ingress = memory.clone();
+                    if !ctx.keep_server_principal {
+                        crate::role_grounding::strip_content_principal(&mut ingress.metadata);
+                    }
+                    db::insert_as(&conn, &ingress, Some(ctx.agent_id.as_str()))
+                };
+                ids.push(inserted.map_err(slot_conflict_or_backend)?);
+            }
+            // #7090 — record the quota in the SAME transaction, so a batch
+            // that rolls back charges nothing (postgres parity).
+            record_batch_quota(&conn, ctx, memories)?;
+            Ok(ids)
+        })();
+        match batch {
+            Ok(ids) => {
+                if let Some(txn) = write_txn {
+                    txn.commit().map_err(box_err)?;
+                }
+                Ok(ids)
+            }
+            Err(e) => {
+                if let Some(txn) = write_txn {
+                    txn.rollback();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// v1.0.0 #2771 — FAIL-CLOSED create: delegates to the sqlite SSOT
+    /// `db::insert_no_overwrite`, which shares `db::insert`'s exact write
+    /// funnel (record-stop / governance / why-trace / secret-screen / cid /
+    /// vector-clock / seal / #2383 reconcile / valid-time canonicalization)
+    /// but refuses a `(title, namespace)` collision atomically instead of
+    /// upsert-merging. A collision surfaces as the legacy
+    /// `crate::storage::ConflictError`, mapped here to the typed
+    /// [`StoreError::Conflict`] carrying the existing row's id. HTTP create
+    /// still writes the vector out-of-band (`None` here). Fable #3237 item 7
+    /// — a SAL caller that DOES pass a vector gets it persisted via
+    /// `db::set_embedding` (refused without a space stamp). This adapter
+    /// still does NOT implement [`MemoryStore::store_with_embedding`]: that
+    /// method's contract is a single inline write postgres has and sqlite
+    /// does not.
+    async fn store_with_embedding_no_overwrite(
+        &self,
+        ctx: &CallerContext,
+        memory: &Memory,
+        embedding: Option<&[f32]>,
+        space: Option<&str>,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        // #3280 — space is a caller-supplied invariant with no DB
+        // dependency (rust-1.98 ERRORS-09 / PERF-15). Validate it BEFORE
+        // any write so a missing/blank stamp cannot leave an autocommit
+        // orphan that poisons the retry with Conflict. The WriteTxn
+        // below additionally rolls back a set_embedding dim-mismatch
+        // (the same window) so the row+vector land together or not at
+        // all. Fable #3237 item 7 — a SAL caller that DOES pass a
+        // vector still gets it persisted (refused without a space
+        // stamp); HTTP create writes the vector out-of-band (`None`
+        // here).
+        let embedding_vec = embedding.filter(|v| !v.is_empty());
+        let space_stamp = if embedding_vec.is_some() {
+            let stamp =
+                space
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| StoreError::InvalidInput {
+                        detail:
+                            "store_with_embedding_no_overwrite: embedding requires a space stamp"
+                                .into(),
+                    })?;
+            crate::store::reject_unattributed_space("store_with_embedding_no_overwrite", stamp)?;
+            Some(stamp)
+        } else {
+            None
+        };
+        let conn = self.state.lock().await;
+        let map_err = |e: anyhow::Error| match e.downcast_ref::<crate::storage::ConflictError>() {
+            Some(c) => StoreError::Conflict {
+                id: c.existing_id.clone(),
+            },
+            None => write_funnel_err(e),
+        };
+        let owns_tx = conn.is_autocommit();
+        let write_txn = if owns_tx {
+            Some(crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?)
+        } else {
+            None
+        };
+        let written = (|| -> StoreResult<String> {
+            let id = if ctx.bypass_visibility {
+                let mut stamped = memory.clone();
+                crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
+                db::insert_no_overwrite(&conn, &stamped).map_err(map_err)?
+            } else {
+                db::insert_no_overwrite(&conn, memory).map_err(map_err)?
+            };
+            if let (Some(vec), Some(stamp)) = (embedding_vec, space_stamp) {
+                db::set_embedding(&conn, &id, vec, stamp).map_err(map_err)?;
+            }
+            Ok(id)
+        })();
+        match written {
+            Ok(id) => {
+                if let Some(txn) = write_txn {
+                    txn.commit().map_err(box_err)?;
+                }
+                Ok(id)
+            }
+            Err(e) => {
+                if let Some(txn) = write_txn {
+                    txn.rollback();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// v1.0.0 #2887 — RESTORE-SAFE atomic re-store for the reversible rollback
+    /// paths. Delegates to the sqlite SSOT `db::insert_restore_same_id`
+    /// (`INSERT … ON CONFLICT(title, namespace) DO UPDATE … WHERE memories.id =
+    /// excluded.id`): a same-id restore (incl. against a tombstoned row) merges,
+    /// and since #2894 a restore onto a consolidation tombstone re-opens the
+    /// row to the snapshot's visible lifecycle (the ONE re-open predicate),
+    /// so the restored original is recallable;
+    /// a DIFFERENT-id owner is refused with [`StoreError::Conflict`] carrying the
+    /// occupant's id, and the foreign row is never clobbered. Mirrors
+    /// [`Self::store`]'s `bypass_visibility` substrate why_trace stamp so a
+    /// curator/autonomy self-write satisfies `AI_MEMORY_REQUIRE_WHY_TRACE`
+    /// without a bypass; maps the legacy `ConflictError` to the SAL
+    /// `StoreError::Conflict` exactly like
+    /// [`Self::store_with_embedding_no_overwrite`].
+    async fn restore_or_conflict(
+        &self,
+        ctx: &CallerContext,
+        memory: &Memory,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let map_err = |e: anyhow::Error| match e.downcast_ref::<crate::storage::ConflictError>() {
+            Some(c) => StoreError::Conflict {
+                id: c.existing_id.clone(),
+            },
+            None => write_funnel_err(e),
+        };
+        if ctx.bypass_visibility {
+            let mut stamped = memory.clone();
+            crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
+            db::insert_restore_same_id(&conn, &stamped).map_err(map_err)
+        } else {
+            db::insert_restore_same_id(&conn, memory).map_err(map_err)
+        }
     }
 
     /// v0.7.0 #1416 — L4 layered-capture idempotent write. Delegates to
     /// the sqlite SSOT `db::capture_turn_idempotent`, which the MCP
     /// `memory_capture_turn` handler also calls, so the dedup-lookup +
     /// atomic three-row transaction lives in exactly one place.
+    ///
+    /// #2121 — the covenant clause-1 substrate why_trace stamp is keyed on
+    /// `ctx.bypass_visibility` (authenticated internal origin), exactly like
+    /// [`Self::store`] / [`Self::reflect`]: a tenant capture with no
+    /// caller-supplied `metadata.why_trace` is REFUSED under
+    /// `AI_MEMORY_REQUIRE_WHY_TRACE=1`.
     async fn capture_turn_idempotent(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         write: &CaptureTurnWrite,
     ) -> StoreResult<CaptureTurnResult> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::capture_turn_idempotent(&conn, write).map_err(box_err)
+        db::capture_turn_idempotent(&conn, write, ctx.bypass_visibility)
+            .map_err(|e| idempotent_write_err(&write.memory, e))
     }
 
     /// #1693 — L2 transcript-recovery idempotent write. Delegates to the
     /// sqlite SSOT `db::recover_turn_idempotent`, which the sync recover path
     /// also calls, so the dual-dedup lookup + atomic two-row transaction
     /// lives in exactly one place.
+    ///
+    /// #2121 — substrate why_trace stamp keyed on `ctx.bypass_visibility`
+    /// (see [`Self::capture_turn_idempotent`]).
     async fn recover_turn_idempotent(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         write: &crate::models::RecoverTurnWrite,
     ) -> StoreResult<crate::models::RecoverTurnResult> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::recover_turn_idempotent(&conn, write).map_err(box_err)
+        db::recover_turn_idempotent(&conn, write, ctx.bypass_visibility)
+            .map_err(|e| idempotent_write_err(&write.memory, e))
     }
 
     /// #1693 — L2 recovery fast-path watermark (indexed
     /// `MAX(created_at) WHERE agent_id_idx`). Mirrors the inline sqlite query
-    /// the sync `recover_from_transcript` uses.
+    /// the sync `recover_from_transcript` uses. (`agent_id_idx` is the
+    /// generated projection of `metadata.agent_id`, so it selects exactly the
+    /// rows the postgres twin's `metadata->>'agent_id' = $1` selects.)
+    ///
+    /// #3182 — two corrections:
+    ///
+    /// 1. **PROPAGATE.** This used to end in `.unwrap_or(None)`, so a
+    ///    substrate fault answered "this agent has NO watermark" — the same
+    ///    value a brand-new agent produces. A caller reading that re-pulls
+    ///    from zero (or, on a federation catch-up, silently widens its
+    ///    window) believing the substrate answered honestly. The postgres
+    ///    twin propagates.
+    /// 2. **Byte parity with postgres.** postgres stores `TIMESTAMPTZ`
+    ///    (microsecond quantised) and re-renders through chrono, while sqlite
+    ///    returns the raw stored TEXT — which `Utc::now().to_rfc3339()` writes
+    ///    at NANOSECOND precision. The same logical instant therefore produced
+    ///    two DIFFERENT watermark strings per backend. Normalising through
+    ///    `parse → truncate-to-microseconds → to_rfc3339` makes them
+    ///    byte-identical. A value that does not parse as RFC3339 (legacy /
+    ///    hand-written row) is returned VERBATIM rather than dropped: degrade,
+    ///    never discard the durable value. Truncation can only move the
+    ///    watermark EARLIER (by < 1 µs), which makes the recover fast-path
+    ///    marginally more conservative — never skip-happy.
     async fn agent_max_created_at(&self, agent_id: &str) -> StoreResult<Option<String>> {
         let conn = self.state.lock().await;
         let v: Option<String> = conn
@@ -194,8 +1536,13 @@ impl MemoryStore for SqliteStore {
                 rusqlite::params![agent_id],
                 |row| row.get::<_, Option<String>>(0),
             )
-            .unwrap_or(None);
-        Ok(v)
+            .map_err(box_err)?;
+        Ok(v.map(|raw| {
+            chrono::DateTime::parse_from_rfc3339(&raw).map_or(raw, |dt| {
+                crate::storage::truncate_to_microseconds(dt.with_timezone(&chrono::Utc))
+                    .to_rfc3339()
+            })
+        }))
     }
 
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
@@ -207,7 +1554,13 @@ impl MemoryStore for SqliteStore {
                 // existence to callers that lack read permission.
                 // Admin/migrate paths set `bypass_visibility` and read
                 // every row regardless of metadata.scope.
-                if ctx.bypass_visibility || is_visible_to_caller(&mem, ctx.effective_principal()) {
+                if ctx.bypass_visibility
+                    || crate::visibility::is_readable_on_query(
+                        &mem,
+                        Some(ctx.effective_principal()),
+                        Some(mem.namespace.as_str()),
+                    )
+                {
                     Ok(mem)
                 } else {
                     Err(StoreError::NotFound { id: id.to_string() })
@@ -217,68 +1570,237 @@ impl MemoryStore for SqliteStore {
         }
     }
 
-    async fn update(&self, _ctx: &CallerContext, id: &str, patch: UpdatePatch) -> StoreResult<()> {
+    async fn update(&self, ctx: &CallerContext, id: &str, patch: UpdatePatch) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
+        // #3957 — the ownership gate, the content write and the lifecycle
+        // transition run in ONE `BEGIN IMMEDIATE`. The mutex above only
+        // serialises THIS process; other OS processes write the same file
+        // (MCP stdio, `curator`, every CLI invocation), and without the
+        // write lock held from check to write one of them could commit an
+        // ownership change between the gate's read and our UPDATE — a
+        // mutation authorised against a stale owner (the sqlite twin of
+        // #3953). Every early `?` below drops the guard, which rolls back.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        // Parity finding #4 — SAL-level caller-owns gate (postgres parity).
+        // Inbox carve-out DISABLED for update, mirroring the HTTP
+        // `update_memory` / MCP `memory_update` convention.
+        assert_caller_owns_for_mutation(
+            &conn,
+            ctx,
+            id,
+            "update",
+            false,
+            crate::identity::owner_stamp::funnel::UPDATE,
+        )?;
+        owner_gate_test_hook(id);
         // v0.7.0 Provenance Gap 2 (#906) — thread the patch's
         // `source_uri` slot into `update_with_expected_version` so the
         // sqlite SAL adapter honors source_uri rewrites end-to-end.
         // `expected_version=None` preserves the trait's existing
         // last-write-wins contract.
-        let (found, _content_changed) = db::update_with_expected_version(
-            &conn,
-            id,
-            patch.title.as_deref(),
-            patch.content.as_deref(),
-            patch.tier.as_ref(),
-            patch.namespace.as_deref(),
-            patch.tags.as_ref(),
-            patch.priority,
-            patch.confidence,
-            // #1634 — thread the patch's expires_at; the pg trait
-            // update honored it (#1423) while this adapter passed a
-            // literal None, silently dropping the field for any future
-            // sqlite-backed trait caller.
-            patch.expires_at.as_deref(),
-            patch.metadata.as_ref(),
-            patch.source_uri.as_deref(),
-            None,
-        )
-        .map_err(box_err)?;
+        //
+        // #3152 — the patch and the optional lifecycle transition are ONE
+        // write transaction: `update_with_expected_version` and
+        // `set_lifecycle_state` both JOIN the #3957 `BEGIN IMMEDIATE` opened
+        // above (the ownership gate already ran inside it), so an illegal
+        // edge, an error or a crash between them leaves the row exactly as it
+        // was instead of persisting the patch alone.
+        let found = db::in_write_txn(&conn, || {
+            let (found, _content_changed) = db::update_with_expected_version(
+                &conn,
+                id,
+                patch.title.as_deref(),
+                patch.content.as_deref(),
+                patch.tier.as_ref(),
+                patch.namespace.as_deref(),
+                patch.tags.as_ref(),
+                patch.priority,
+                patch.confidence,
+                // #1634 — thread the patch's expires_at; the pg trait
+                // update honored it (#1423) while this adapter passed a
+                // literal None, silently dropping the field for any future
+                // sqlite-backed trait caller.
+                patch.expires_at.as_deref(),
+                patch.metadata.as_ref(),
+                patch.source_uri.as_deref(),
+                None,
+                // v1.0.0 #1834 — thread the patch's valid_until (valid_from immutable).
+                patch.valid_until.as_deref(),
+            )?;
+            #[cfg(test)]
+            crate::recover::in_tx_fault::patched_before_lifecycle(id);
+            // #1726 — apply an optional lifecycle transition through the
+            // self-validating storage primitive (SELECT-current →
+            // can_transition_to → typed InvalidTransition). A request equal
+            // to the stored state is an idempotent no-op; an illegal edge
+            // surfaces as `StoreError::InvalidTransition` → HTTP 409,
+            // byte-parity with the postgres twin.
+            if found && let Some(target) = patch.lifecycle_state {
+                db::set_lifecycle_state(&conn, id, target)?;
+            }
+            Ok(found)
+        })
+        .map_err(|e| {
+            // #10403 — a refused patch `expires_at` is the shared
+            // `IntegrityFailed` envelope (postgres parity).
+            match e.downcast_ref::<crate::storage::InvalidTransition>() {
+                Some(it) => StoreError::InvalidTransition {
+                    detail: it.to_string(),
+                },
+                None => write_funnel_err(e),
+            }
+        })?;
         if !found {
             return Err(StoreError::NotFound { id: id.to_string() });
         }
-        // #1726 — apply an optional lifecycle transition through the
-        // self-validating storage primitive (SELECT-current →
-        // can_transition_to → typed InvalidTransition). A request equal to
-        // the stored state is an idempotent no-op; an illegal edge surfaces
-        // as `StoreError::InvalidTransition` → HTTP 409, byte-parity with the
-        // postgres twin.
-        if let Some(target) = patch.lifecycle_state {
-            db::set_lifecycle_state(&conn, id, target).map_err(|e| {
-                e.downcast_ref::<crate::storage::InvalidTransition>()
-                    .map_or_else(
-                        || box_err(&e),
-                        |it| StoreError::InvalidTransition {
-                            detail: it.to_string(),
-                        },
-                    )
-            })?;
-        }
+        txn.commit().map_err(box_err)?;
         Ok(())
     }
 
     /// v1.0.0 R19/A3 (#1948) — route-OUT dequarantine (delegates to the raw
     /// [`crate::storage::dequarantine`] primitive).
     async fn dequarantine(&self, id: &str) -> StoreResult<bool> {
+        // Wave-2 B5 — route-OUT dequarantine is a record-plane mutation.
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         db::dequarantine(&conn, id).map_err(box_err)
     }
 
-    async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
+    /// #4208 — evidence-bound route-OUT (see the trait doc).
+    async fn dequarantine_verified(
+        &self,
+        id: &str,
+        verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        let removed = db::delete(&conn, id).map_err(box_err)?;
+        db::dequarantine_if_verified_unit(&conn, id, verified_inbound).map_err(box_err)
+    }
+
+    /// v1.0.0 #2402 — the AUDITED operator release. Delegates to the sqlite
+    /// reference free fn [`db::operator_dequarantine`], which carries the
+    /// guarded `UPDATE` out of `quarantined` and the `memory.dequarantined`
+    /// signed-chain row in ONE transaction so the audit can never lag the
+    /// state change (the #1552 parity requirement).
+    async fn operator_dequarantine(&self, ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let mut conn = self.state.lock().await;
+        db::operator_dequarantine(&mut conn, id, &ctx.agent_id).map_err(box_err)
+    }
+
+    async fn operator_dequarantine_with_key(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let mut conn = self.state.lock().await;
+        db::decontaminate::operator_dequarantine_with_key_sqlite(
+            &mut conn,
+            id,
+            &ctx.agent_id,
+            operator_key,
+        )
+        .map_err(box_err)
+    }
+
+    async fn decontaminate_subtree(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        dry_run: bool,
+        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let mut conn = self.state.lock().await;
+        db::decontaminate::decontaminate_subtree_sqlite(
+            &mut conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            dry_run,
+            operator_key,
+        )
+        .map_err(box_err)
+    }
+
+    /// v1.0.0 #2402 — operator quarantine listing (delegates to the raw
+    /// [`crate::storage::list_quarantined`] primitive).
+    async fn list_quarantined(
+        &self,
+        namespace: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
+        let conn = self.state.lock().await;
+        db::list_quarantined(&conn, namespace, limit).map_err(box_err)
+    }
+
+    async fn list_quarantined_by_state(
+        &self,
+        namespace: Option<&str>,
+        state: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
+        let conn = self.state.lock().await;
+        db::list_quarantined_by_state(&conn, namespace, state, limit).map_err(box_err)
+    }
+
+    async fn get_content_for_quarantine_release(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<String>> {
+        let conn = self.state.lock().await;
+        Ok(db::get_any(&conn, id).map_err(box_err)?.map(|m| m.content))
+    }
+
+    async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        // #3957 — gate and delete in ONE `BEGIN IMMEDIATE`, for the reason
+        // spelled out on `update` above (cross-PROCESS interleaving).
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        // #3730 — retention policy by namespace: an inbox message is archived
+        // (`archive_reason = "delete"`), every other row is erased. Looked up
+        // FIRST, through the scalar probe (never the full-row `get`, whose
+        // mapper is pinned fail-closed on an unopenable at-rest envelope — the
+        // #2488 lesson), because the gate below is DERIVED from it.
+        let retains = db::namespace_by_id(&conn, id)
+            .map_err(box_err)?
+            .as_deref()
+            .is_some_and(crate::visibility::inbox_delete_retains);
+        // Parity finding #4 — SAL-level caller-owns gate (postgres parity;
+        // pg enforces the same gate in its trait `delete`).
+        // Inbox carve-out for delete: the addressed recipient may delete a
+        // message sent to it, mirroring HTTP `delete_memory` / MCP
+        // `memory_delete` — but ONLY on the path that archives. Passing a
+        // bare `true` here admitted the recipient for every delete while the
+        // routing below retained only inbox rows, so a non-owner who merely
+        // had a row addressed to it could erase that row — sever, tombstone,
+        // crypto-erase — in any other namespace (pre-dates #3730 on this
+        // adapter; measured 2026-09-15, pinned by
+        // recipient_gate_derived_from_namespace_3730). One predicate governs
+        // both the admission and the disposition.
+        assert_caller_owns_for_mutation(
+            &conn,
+            ctx,
+            id,
+            "delete",
+            retains,
+            crate::identity::owner_stamp::funnel::DELETE,
+        )?;
+        owner_gate_test_hook(id);
+        let removed = if retains {
+            db::delete_archive_first(&conn, id).map_err(box_err)?
+        } else {
+            db::delete(&conn, id).map_err(box_err)?
+        };
+        txn.commit().map_err(box_err)?;
         if removed {
             Ok(())
         } else {
@@ -291,25 +1813,43 @@ impl MemoryStore for SqliteStore {
         let tags_first = filter.tags_any.first().map(String::as_str);
         let since = filter.since.map(|d| d.to_rfc3339());
         let until = filter.until.map(|d| d.to_rfc3339());
-        let rows = db::list(
+        // v1.0.0 #2580 — thread the exact metadata-equality axis into the
+        // SAME `build_list_query` shape (SQL pushdown, not a post-filter) so
+        // sqlite and postgres apply the narrowing at the identical point in
+        // the pipeline: BEFORE the SQL `LIMIT`, hence identical row windows
+        // and identical counts across backends.
+        let metadata_eq = filter
+            .metadata_eq
+            .as_ref()
+            .map(|m| (m.key.as_str(), m.value.as_str()));
+        let rows = db::list_filtered(
             &conn,
             filter.namespace.as_deref(),
             filter.tier.as_ref(),
             // #1877 — clamp to `LIST_MAX_LIMIT` for SAL parity with
             // `PostgresStore::list` (which clamps to the same cap). Without this
             // a caller with `limit > 1000` read a different window per backend.
-            // Paging past the first window rides #1876 (a `Filter` offset).
+            // A single page is <= LIST_MAX_LIMIT by design; #1876 (below) pages
+            // PAST the first window via `filter.offset`.
             if filter.limit == 0 {
                 100
             } else {
                 filter.limit.min(crate::storage::LIST_MAX_LIMIT)
             },
-            0,
+            // #1876 — thread the `Filter` OFFSET (was a hardcoded `0`, which
+            // structurally capped `list` at the first <=1000-row window and
+            // silently truncated every paged consumer — the migrate data-loss
+            // class). `build_list_query`'s stable `id ASC` tiebreak makes
+            // offset paging skip/dup-free over a static source.
+            filter.offset,
             None,
             since.as_deref(),
             until.as_deref(),
             tags_first,
             filter.agent_id.as_deref(),
+            // v1.0.0 #1834 — claim-bitemporal AS-OF from the SAL Filter.
+            filter.valid_at.as_deref(),
+            metadata_eq,
         )
         .map_err(box_err)?;
         // #910 SAL-level scope=private gate (see `is_visible_to_caller`
@@ -325,7 +1865,9 @@ impl MemoryStore for SqliteStore {
         let caller = ctx.effective_principal();
         Ok(rows
             .into_iter()
-            .filter(|m| is_visible_to_caller(m, caller))
+            .filter(|m| {
+                crate::visibility::is_readable_on_query(m, Some(caller), Some(m.namespace.as_str()))
+            })
             .collect())
     }
 
@@ -347,6 +1889,7 @@ impl MemoryStore for SqliteStore {
         loop {
             let rows = db::list(
                 &conn, None, None, PAGE, offset, None, None, None, None, None,
+                None, // #1834 valid_at (no as-of)
             )
             .map_err(box_err)?;
             let page_len = rows.len();
@@ -354,7 +1897,13 @@ impl MemoryStore for SqliteStore {
                 if !m.namespace.starts_with(prefix) {
                     continue;
                 }
-                if !ctx.bypass_visibility && !is_visible_to_caller(&m, &caller) {
+                if !ctx.bypass_visibility
+                    && !crate::visibility::is_readable_on_query(
+                        &m,
+                        Some(&caller),
+                        Some(m.namespace.as_str()),
+                    )
+                {
                     continue;
                 }
                 out.push(m);
@@ -407,7 +1956,12 @@ impl MemoryStore for SqliteStore {
         } else {
             (Some(ctx.effective_principal()), ctx.as_agent.as_deref())
         };
-        let rows = db::search(
+        // #3127 — honour `Filter.source_uri` on the sqlite SAL search
+        // path (HTTP postgres-flagged tests drive this adapter through
+        // the trait). `db::search` is the None-uri wrapper; pass the
+        // Filter axis through the SSOT so a compose `q + source_uri`
+        // cannot silently drop the URI filter.
+        let rows = db::search_with_source_uri(
             &conn,
             query,
             filter.namespace.as_deref(),
@@ -420,6 +1974,7 @@ impl MemoryStore for SqliteStore {
             filter.agent_id.as_deref(),
             vis_as_agent,
             false,
+            filter.source_uri.as_deref(),
             vis_caller,
         )
         .map_err(box_err)?;
@@ -431,19 +1986,39 @@ impl MemoryStore for SqliteStore {
         let caller = ctx.effective_principal();
         Ok(rows
             .into_iter()
-            .filter(|m| is_visible_to_caller(m, caller))
+            .filter(|m| {
+                crate::visibility::is_readable_on_query(m, Some(caller), Some(m.namespace.as_str()))
+            })
             .collect())
     }
 
-    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+    async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
         let conn = self.state.lock().await;
         let Some(mem) = db::get(&conn, id).map_err(box_err)? else {
             return Err(StoreError::NotFound { id: id.to_string() });
         };
+        // #3176 — the #910 SAL-level scope=private gate. Pre-fix this method
+        // DISCARDED `ctx` and read the row through the raw `db::get`, so any
+        // trait-routed caller could confirm the EXISTENCE of another agent's
+        // scope=private memory and read its integrity findings + CID
+        // mismatch — while the postgres twin (which routes through
+        // `self.get(ctx, id)`) folded the same request to `NotFound`. Fold to
+        // `NotFound` here too so the two adapters leak identically (i.e. not
+        // at all). Admin/migrate contexts (`bypass_visibility`) verify every
+        // row, exactly as they read every row.
+        if !ctx.bypass_visibility
+            && !crate::visibility::is_readable_on_query(
+                &mem,
+                Some(ctx.effective_principal()),
+                Some(mem.namespace.as_str()),
+            )
+        {
+            return Err(StoreError::NotFound { id: id.to_string() });
+        }
         // #1624 — shared finding-checks (see `store::integrity_findings`)
         // so sqlite and postgres report identical findings for
         // identical rows. Real signature verification lands with #302.
-        let findings = super::integrity_findings(&mem);
+        let mut findings = super::integrity_findings(&mem);
         // v0.9.0 G8 (#1825) — when the row carries a `cid`, load its
         // storage-internal `cid_genesis` pre-image and verify the BLAKE3
         // address (partial-corruption detection). `None` when unstamped or
@@ -451,13 +2026,12 @@ impl MemoryStore for SqliteStore {
         let genesis = db::read_cid_genesis(&conn, id).map_err(box_err)?;
         let (cid_ok, cid_mismatch) =
             super::cid_verify_fields(mem.cid.as_deref(), genesis.as_deref());
+        let signature_verified = memory_signature_verdict(&conn, &mem, &mut findings)?;
         Ok(VerifyReport {
             memory_id: id.to_string(),
             integrity_ok: findings.is_empty(),
             findings,
-            // v0.6.0 does NOT perform signature verification; real
-            // cryptographic verify lands with Task 1.4. See #302.
-            signature_verified: false,
+            signature_verified,
             cid_ok,
             cid_mismatch,
         })
@@ -466,11 +2040,44 @@ impl MemoryStore for SqliteStore {
     async fn link(&self, _ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::create_link(
+        // #3178 — thread the record's temporal claim
+        // (`created_at`/`valid_from`/`valid_until`) into the funnel. Pre-fix
+        // this passed ONLY the triple, so a federation replay or any caller
+        // supplying explicit stamps had them silently overwritten with
+        // wall-clock `now` while the postgres twin (`link_internal`) honoured
+        // them — the same `MemoryStore::link(link)` produced different durable
+        // rows per backend.
+        db::create_link_signed_with_window(
             &conn,
             &link.source_id,
             &link.target_id,
             link.relation.as_str(),
+            None,
+            crate::storage::LinkClaimWindow::from_link(link),
+        )
+        .map(|_| ())
+        .map_err(box_err)
+    }
+
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        // #10393 — the gates `link` runs (record stop in the gated fn), then
+        // the ONE SQLite link write at the level this destination proves.
+        // #10414 N-2: the link gates check the caller's principal.
+        let conn = self.state.lock().await;
+        crate::portability::link_restore::restore_live_link_gated(
+            &conn,
+            link,
+            ctx.effective_principal(),
+            gates,
+            tally,
+            warnings,
         )
         .map_err(box_err)
     }
@@ -495,6 +2102,113 @@ impl MemoryStore for SqliteStore {
         db::lineage_descendants(&conn, id, max_depth).map_err(box_err)
     }
 
+    async fn list_dependents_of_invalidated(
+        &self,
+        memory_id: &str,
+    ) -> StoreResult<Vec<crate::store::InvalidationDependent>> {
+        let conn = self.state.lock().await;
+        crate::notification::invalidation::list_dependents_of_invalidated(&conn, memory_id)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|d| crate::store::InvalidationDependent {
+                        id: d.id,
+                        namespace: d.namespace,
+                    })
+                    .collect()
+            })
+            .map_err(box_err)
+    }
+
+    async fn list_outbound_reflects_on(
+        &self,
+        memory_id: &str,
+    ) -> StoreResult<Vec<crate::store::OutboundReflectsOn>> {
+        // Twin of `mcp::tools::export_reflection::collect_outbound_reflects_on`.
+        let conn = self.state.lock().await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT target_id, COALESCE(attest_level, ?3), created_at \
+                 FROM memory_links \
+                 WHERE source_id = ?1 AND relation = ?2 \
+                 ORDER BY created_at ASC",
+            )
+            .map_err(box_err)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![
+                    memory_id,
+                    crate::models::MemoryLinkRelation::ReflectsOn.as_str(),
+                    crate::models::AttestLevel::Unsigned.as_str(),
+                ],
+                |row| {
+                    Ok(crate::store::OutboundReflectsOn {
+                        target_id: row.get(0)?,
+                        attest_level: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(box_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(box_err)
+    }
+
+    async fn replay_transcript_union(
+        &self,
+        memory_id: &str,
+        depth: Option<u32>,
+    ) -> StoreResult<Vec<ReplayTranscriptEntry>> {
+        let conn = self.state.lock().await;
+        crate::transcripts::replay::replay_transcript_union(&conn, memory_id, depth)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|e| ReplayTranscriptEntry {
+                        memory_id: e.memory_id,
+                        transcript_id: e.meta.id,
+                        namespace: e.meta.namespace,
+                        created_at: e.meta.created_at,
+                        compressed_size: e.meta.compressed_size,
+                        original_size: e.meta.original_size,
+                        span_start: e.link.span_start,
+                        span_end: e.link.span_end,
+                    })
+                    .collect()
+            })
+            .map_err(box_err)
+    }
+
+    async fn fetch_transcript_content(&self, transcript_id: &str) -> StoreResult<Option<String>> {
+        let conn = self.state.lock().await;
+        crate::transcripts::storage::fetch(&conn, transcript_id).map_err(box_err)
+    }
+
+    async fn store_transcript(
+        &self,
+        namespace: &str,
+        content: &str,
+    ) -> StoreResult<crate::transcripts::storage::Transcript> {
+        let conn = self.state.lock().await;
+        crate::transcripts::storage::store(&conn, namespace, content, None).map_err(box_err)
+    }
+
+    async fn link_memory_transcript(
+        &self,
+        memory_id: &str,
+        transcript_id: &str,
+        span_start: Option<i64>,
+        span_end: Option<i64>,
+    ) -> StoreResult<()> {
+        let conn = self.state.lock().await;
+        crate::transcripts::storage::link_transcript(
+            &conn,
+            memory_id,
+            transcript_id,
+            span_start,
+            span_end,
+        )
+        .map_err(box_err)
+    }
+
     async fn link_signed(
         &self,
         _ctx: &CallerContext,
@@ -508,12 +2222,18 @@ impl MemoryStore for SqliteStore {
         // so the caller-observable wire shape is byte-identical across
         // backends.
         let conn = self.state.lock().await;
-        db::create_link_signed(
+        // #3178 — sign and persist the window the CALLER supplied. Pre-fix the
+        // adapter dropped `created_at`/`valid_from`/`valid_until` on the floor
+        // and the funnel signed `valid_from = now, valid_until = None`, so a
+        // link signed on sqlite could not verify on postgres (and vice versa)
+        // and every caller-supplied claim window was lost.
+        db::create_link_signed_with_window(
             &conn,
             &link.source_id,
             &link.target_id,
             link.relation.as_str(),
             keypair,
+            crate::storage::LinkClaimWindow::from_link(link),
         )
         .map_err(box_err)
     }
@@ -530,6 +2250,58 @@ impl MemoryStore for SqliteStore {
         db::get_links(&conn, anchor_id).map_err(box_err)
     }
 
+    /// FBL-08 (v1.0.0) — thin delegate to the legacy `db::delete_link`
+    /// free-function so the sqlite backend behaviour is byte-identical to
+    /// the pre-trait `DELETE /api/v1/links` handler. The Postgres adapter
+    /// mirrors this over the same `memory_links` table (+ best-effort AGE
+    /// edge unprojection).
+    async fn delete_link(
+        &self,
+        ctx: &CallerContext,
+        source_id: &str,
+        target_id: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        // v1.0.0 #3275 — SAL-side caller-owns gate (defense-in-depth with the
+        // #939 HTTP `delete_link` gate; closes the latent owner-blind funnel a
+        // future SAL caller could reach). Pre-fix this discarded `_ctx` and
+        // let any caller sever any edge in the graph. A non-owner gets
+        // `Ok(false)` — the same "no edge removed" a truly-absent edge gives,
+        // so there is no existence oracle. Endpoint owners are read UNFILTERED
+        // (`db::get_any`) so a tombstoned endpoint is still owner-checked.
+        // Operator lanes (`ctx.bypass_visibility`) skip the gate.
+        // #9466 — the gate reads each endpoint as Absent / present-with-its-
+        // stamps (`delete_link_gate`, the ONE shared predicate): an absent row
+        // is a refusal, never an unstamped row; a failed read is returned as
+        // the store error and deletes nothing. The reads and the DELETE run in
+        // ONE `BEGIN IMMEDIATE` transaction (D-6), so no writer can re-stamp
+        // or remove an endpoint between the decision and the delete.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        if !ctx.bypass_visibility {
+            let source =
+                delete_link_metadata(&conn, source_id, crate::store::DELETE_LINK_SOURCE_LOOKUP)?;
+            let target =
+                delete_link_metadata(&conn, target_id, crate::store::DELETE_LINK_TARGET_LOOKUP)?;
+            if !crate::store::delete_link_gate(
+                crate::store::LinkEndpoint::of_stored(source.as_ref().map(Option::as_ref)),
+                crate::store::LinkEndpoint::of_stored(target.as_ref().map(Option::as_ref)),
+                source_id,
+                ctx.effective_principal(),
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::UNLINK,
+                ),
+            )? {
+                // Nothing was written; the guard's drop rolls back.
+                return Ok(false);
+            }
+        }
+        owner_gate_test_hook(source_id);
+        let removed = db::delete_link(&conn, source_id, target_id).map_err(box_err)?;
+        txn.commit().map_err(box_err)?;
+        Ok(removed)
+    }
+
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
         // F6 Gap 2 (v0.7.0) — surface `memory_links` to the migrate
         // runner. The namespace filter, when set, matches the source
@@ -541,7 +2313,8 @@ impl MemoryStore for SqliteStore {
         let mut stmt = conn
             .prepare(
                 "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
-                        ml.valid_from, ml.valid_until, ml.observed_by, ml.signature
+                        ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
+                        ml.attest_level, ml.source_cid, ml.target_cid
                  FROM memory_links ml
                  WHERE ?1 IS NULL
                     OR EXISTS (SELECT 1 FROM memories m
@@ -566,15 +2339,36 @@ impl MemoryStore for SqliteStore {
                     valid_until: row.get::<_, Option<String>>(5)?,
                     observed_by: row.get::<_, Option<String>>(6)?,
                     signature: row.get::<_, Option<Vec<u8>>>(7)?,
-                    // v0.7.0 #860 — SAL migrate path doesn't surface
-                    // attest_level (the federation wire shape stays
-                    // unchanged). `None` + skip_serializing_if keeps
-                    // pre-v0.7 receivers unaware of the new field.
-                    attest_level: None,
+                    // #10414 F3 — the stored claim and the lineage cid
+                    // mirror, as the PostgreSQL projection already
+                    // returns (#860): migrate hands the claim to the ONE
+                    // restore rule, which stores only what the destination
+                    // proves, and the cids land verbatim. Before #10414
+                    // this projection returned `None` for all three, so a
+                    // migrated signed link always landed `unsigned` and its
+                    // cids were dropped.
+                    attest_level: row.get::<_, Option<String>>(8)?,
+                    source_cid: row.get::<_, Option<String>>(9)?,
+                    target_cid: row.get::<_, Option<String>>(10)?,
                 })
             })
             .map_err(box_err)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(box_err)
+    }
+
+    /// PR-C pg-parity (5-agent vote `4d3ea1c5`) — delegate to the sqlite
+    /// SSOT decorator free-fn, which already resolves the strongest
+    /// incident-edge attestation per id in one batched query. Wrapping it
+    /// on the trait gives the postgres verbose-recall branch a
+    /// backend-blind method to call for the same wire field.
+    async fn latest_link_attest_levels(
+        &self,
+        ids: &[&str],
+    ) -> StoreResult<std::collections::HashMap<String, String>> {
+        let conn = self.state.lock().await;
+        Ok(crate::mcp::recall::latest_link_attest_level_many(
+            &conn, ids,
+        ))
     }
 
     async fn register_agent(
@@ -598,9 +2392,58 @@ impl MemoryStore for SqliteStore {
         _ctx: &CallerContext,
         agent_id: &str,
         pubkey_b64: &str,
+        // v1.0.0 #3464 — the possession witness. Threaded straight through to
+        // the storage funnel, which is where the append-only history is kept.
+        proof: crate::identity::pubkey_bind::PossessionProof,
     ) -> StoreResult<()> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::bind_agent_pubkey(&conn, agent_id, pubkey_b64).map_err(box_err)
+        db::bind_agent_pubkey(&conn, agent_id, pubkey_b64, proof)
+            .map_err(|error| pubkey_bind_err(error, agent_id))
+    }
+
+    async fn issue_pubkey_bind_challenge(
+        &self,
+        _ctx: &CallerContext,
+        agent_id: &str,
+        pubkey_b64: &str,
+        issuer_daemon_id: &str,
+    ) -> StoreResult<crate::identity::pubkey_bind::BindChallenge> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::issue_pubkey_bind_challenge(&conn, agent_id, pubkey_b64, issuer_daemon_id)
+            .map_err(box_err)
+    }
+
+    async fn consume_pubkey_bind_challenge(
+        &self,
+        _ctx: &CallerContext,
+        agent_id: &str,
+        nonce_b64: &str,
+    ) -> StoreResult<Option<crate::identity::pubkey_bind::ConsumedBindChallenge>> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::consume_pubkey_bind_challenge(&conn, agent_id, nonce_b64).map_err(box_err)
+    }
+
+    async fn agent_pubkey_versions(
+        &self,
+        agent_id: &str,
+    ) -> StoreResult<Vec<crate::storage::AgentPubkeyVersion>> {
+        let conn = self.state.lock().await;
+        db::agent_pubkey_versions(&conn, agent_id).map_err(box_err)
+    }
+
+    async fn agent_pubkey_for_attestation_at(
+        &self,
+        agent_id: &str,
+        at_rfc3339: &str,
+    ) -> StoreResult<crate::storage::AttestationPubkeyAt> {
+        // One mutex hold spans BOTH the history probe and the legacy-flat
+        // fallback decision, so a concurrent first bind cannot appear as
+        // "no history" in one read and as a flat key in a later read.
+        let conn = self.state.lock().await;
+        db::agent_pubkey_for_attestation_at(&conn, agent_id, at_rfc3339).map_err(box_err)
     }
 
     async fn agent_pubkey(&self, agent_id: &str) -> StoreResult<Option<String>> {
@@ -608,9 +2451,87 @@ impl MemoryStore for SqliteStore {
         db::agent_pubkey(&conn, agent_id).map_err(box_err)
     }
 
+    /// #3419 — sqlite twin of the durable admit-once attested-write ledger.
+    async fn admit_attested_write(
+        &self,
+        fingerprint: &[u8],
+        agent_id: &str,
+        created_at: &str,
+    ) -> StoreResult<bool> {
+        let fp: [u8; 32] = fingerprint
+            .try_into()
+            .map_err(|_| StoreError::IntegrityFailed {
+                detail: format!(
+                    "attested-write fingerprint must be 32 bytes, got {}",
+                    fingerprint.len()
+                ),
+            })?;
+        let conn = self.state.lock().await;
+        db::admit_attested_write(&conn, &fp, agent_id, created_at).map_err(box_err)
+    }
+
+    /// #9192 — sqlite twin of the durable nonce claim: the same
+    /// `federation_nonce_claims` primitive the handler path runs through
+    /// `app.db`, so every handle on this file agrees.
+    async fn federation_nonce_claim(
+        &self,
+        key: &crate::identity::replay::NonceClaimKey,
+    ) -> StoreResult<crate::identity::replay::NonceClaim> {
+        let conn = self.state.lock().await;
+        crate::identity::replay::claim_nonce_sqlite(&conn, key).map_err(box_err)
+    }
+
     async fn revoke_agent_pubkey(&self, _ctx: &CallerContext, agent_id: &str) -> StoreResult<()> {
         let conn = self.state.lock().await;
         db::revoke_agent_pubkey(&conn, agent_id).map_err(box_err)
+    }
+
+    // ----- #2044 (v1.0.0, #2032-A) — per-agent api-key principal binding ----
+    /// #3535 — delegates to the `crate::storage` SSOT, which reads the
+    /// incumbent owner of the digest and writes inside one `BEGIN IMMEDIATE`,
+    /// so a digest already bound to ANOTHER agent is refused rather than
+    /// silently re-pointed. The guard is dropped before this returns, so no
+    /// blocking guard crosses an unrelated `.await` (CONCURRENCY-20).
+    async fn bind_agent_api_key(
+        &self,
+        _ctx: &CallerContext,
+        agent_id: &str,
+        token_sha256: &str,
+    ) -> StoreResult<crate::storage::BindApiKeyOutcome> {
+        let conn = self.state.lock().await;
+        db::bind_agent_api_key(&conn, agent_id, token_sha256).map_err(box_err)
+    }
+
+    async fn agent_id_for_api_key(&self, token_sha256: &str) -> StoreResult<Option<String>> {
+        let conn = self.state.lock().await;
+        db::agent_id_for_api_key(&conn, token_sha256).map_err(box_err)
+    }
+
+    async fn revoke_agent_api_key(
+        &self,
+        _ctx: &CallerContext,
+        agent_id: &str,
+    ) -> StoreResult<usize> {
+        let conn = self.state.lock().await;
+        db::revoke_agent_api_key(&conn, agent_id).map_err(box_err)
+    }
+
+    /// #3529 — the sqlite guard delegates to the `crate::storage` SSOT, which
+    /// does the count and the DELETE inside one `BEGIN IMMEDIATE`. The guard
+    /// is dropped before this returns, so no blocking guard crosses an
+    /// unrelated `.await` (CONCURRENCY-20).
+    async fn revoke_agent_api_key_unless_last(
+        &self,
+        _ctx: &CallerContext,
+        agent_id: &str,
+    ) -> StoreResult<crate::storage::RevokeUnlessLastOutcome> {
+        let conn = self.state.lock().await;
+        db::revoke_agent_api_key_unless_last(&conn, agent_id).map_err(box_err)
+    }
+
+    async fn list_agent_api_keys(&self) -> StoreResult<Vec<(String, String)>> {
+        let conn = self.state.lock().await;
+        db::list_agent_api_keys(&conn).map_err(box_err)
     }
 
     // ----- v0.9.0 G13 (#1828) — identity lineage ----------------------
@@ -625,8 +2546,10 @@ impl MemoryStore for SqliteStore {
         record: &crate::identity::lineage::LineageRecord,
         signature: &[u8],
     ) -> StoreResult<()> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::append_lineage_record(&conn, agent_id, record, signature).map_err(box_err)
+        db::append_lineage_record(&conn, agent_id, record, signature)
+            .map_err(|error| pubkey_bind_err(error, agent_id))
     }
 
     async fn read_lineage(
@@ -647,6 +2570,21 @@ impl MemoryStore for SqliteStore {
         Ok(db::current_authoritative_key(&conn, agent_id)
             .map_err(box_err)?
             .map(|key| crate::identity::lineage::pubkey_b64(&key)))
+    }
+
+    async fn recover_rebind(
+        &self,
+        _ctx: &CallerContext,
+        anchor_dir: &std::path::Path,
+        req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
+        arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
+    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let checked =
+            crate::storage::recovery_rebind::recovery_preconditions(&conn, anchor_dir, req, arm)
+                .map_err(box_err)?;
+        crate::storage::recovery_rebind::execute_recovery_rebind(&conn, checked).map_err(box_err)
     }
 
     // ----- v0.7.0 Wave-3 Continuation 2 — federation surface ---------
@@ -672,6 +2610,36 @@ impl MemoryStore for SqliteStore {
         db::memories_updated_since(&conn, since, capped).map_err(box_err)
     }
 
+    // #2718 / CB-14 / F7 — same federation catch-up read as above but ALSO
+    // returns the RAW pre-drop SQL row count so the `/sync/since`
+    // tie-group watermark guard is correct. The sqlite path drops
+    // undecryptable rows (#2383), so the post-drop `Vec` length is NOT a
+    // safe truncation signal.
+    async fn list_memories_updated_since_counted(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<(Vec<Memory>, usize)> {
+        let conn = self.state.lock().await;
+        let capped = limit.clamp(1, 10_000);
+        db::memories_updated_since_counted(&conn, since, capped).map_err(box_err)
+    }
+
+    async fn list_memories_after_seq(
+        &self,
+        after_seq: i64,
+        limit: usize,
+    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+        if after_seq < 0 {
+            return Err(StoreError::InvalidInput {
+                detail: crate::storage::sync_seq::negative_after_seq_detail(after_seq),
+            });
+        }
+        let conn = self.state.lock().await;
+        let capped = limit.clamp(1, 10_000);
+        crate::storage::sync_seq::memories_after_seq(&conn, after_seq, capped).map_err(box_err)
+    }
+
     async fn apply_remote_memory(
         &self,
         _ctx: &CallerContext,
@@ -679,16 +2647,57 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<String> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::insert_if_newer(&conn, memory).map_err(box_err)
+        db::insert_if_newer(&conn, memory).map_err(write_funnel_err)
     }
 
-    async fn merge_inbound(&self, _ctx: &CallerContext, inbound: &Memory) -> StoreResult<String> {
+    async fn apply_remote_memory_outcome(
+        &self,
+        _ctx: &CallerContext,
+        memory: &Memory,
+    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::insert_if_newer_outcome(&conn, memory).map_err(write_funnel_err)
+    }
+
+    async fn merge_inbound(
+        &self,
+        _ctx: &CallerContext,
+        inbound: &Memory,
+        receiver_verified: bool,
+    ) -> StoreResult<String> {
         self.gate_record_stop()?;
         // v0.8.0 Pillar-3 (#1709 / #224) — delegate to the sqlite
         // free-fn, which does the atomic read-by-id → `merge_memory` →
-        // full-row write (else `insert_if_newer` fall-through).
+        // full-row write (else `insert_if_newer` fall-through). #2863 — thread
+        // the receiver-verified verdict for the atomic agent_attested re-assert.
         let conn = self.state.lock().await;
-        db::merge_inbound(&conn, inbound).map_err(box_err)
+        db::merge_inbound(&conn, inbound, receiver_verified).map_err(write_funnel_err)
+    }
+
+    async fn merge_inbound_authorized(
+        &self,
+        _ctx: &CallerContext,
+        inbound: &Memory,
+        receiver_verified: bool,
+        authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
+    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        self.gate_record_stop()?;
+        // #4023 — the re-check runs inside the free-fn's BEGIN IMMEDIATE.
+        let conn = self.state.lock().await;
+        db::merge_inbound_authorized(&conn, inbound, receiver_verified, Some(authorize_stored))
+            .map_err(|e| {
+                // Error parity with postgres (5-agent vote (4d3ea1c5), memory
+                // 179cf088): the in-transaction refusal is ONE typed variant.
+                match e.downcast::<crate::storage::InboundStoredNamespaceRefused>() {
+                    Ok(refused) => StoreError::PermissionDenied {
+                        action: crate::store::FEDERATION_MERGE_INBOUND.to_string(),
+                        target: refused.id.clone(),
+                        reason: refused.to_string(),
+                    },
+                    Err(other) => write_funnel_err(other),
+                }
+            })
     }
 
     async fn apply_remote_link(
@@ -702,10 +2711,161 @@ impl MemoryStore for SqliteStore {
         db::create_link_inbound(&conn, link, attest_level).map_err(box_err)
     }
 
+    /// #2488 — scalar namespace projection (`SELECT namespace FROM memories
+    /// WHERE id = ?1`). Overrides the `get`-composing trait default so the
+    /// federation namespace gates never route through `row_to_memory`'s
+    /// fail-closed at-rest decrypt; see the trait doc for why that matters.
+    async fn namespace_by_id(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Option<String>> {
+        let conn = self.state.lock().await;
+        db::namespace_by_id(&conn, id).map_err(box_err)
+    }
+
+    /// `_ctx` is deliberately discarded — see the trait doc on
+    /// [`MemoryStore::apply_remote_deletion`] (#2488).
     async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::delete(&conn, id).map_err(box_err)
+        // #8744 + #9147 — erase the archived copy too and tombstone the id
+        // (recording an unheld-id tombstone when neither live nor archived exists).
+        db::federated_delete(&conn, id).map_err(box_err)
+    }
+
+    /// #4447 — in-transaction peer-scope re-check on the `deletions[]` lane.
+    async fn apply_remote_deletion_authorized(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::delete_authorized(&conn, id, authorize_stored)
+            .map_err(|e| by_id_refusal(e, crate::store::FEDERATION_APPLY_DELETION))
+    }
+
+    /// #4447 — in-transaction peer-scope re-check on the `archives[]` lane.
+    async fn apply_remote_archive_authorized(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::archive_memory_authorized(
+            &conn,
+            id,
+            Some(crate::models::field_names::ARCHIVE_REASON_SYNC_PUSH),
+            authorize_stored,
+        )
+        .map_err(|e| by_id_refusal(e, crate::store::FEDERATION_APPLY_ARCHIVE))
+    }
+
+    /// #4447 — in-transaction peer-scope re-check on the `restores[]` lane. The
+    /// G30 forget-tombstone gate runs first, exactly as `apply_remote_restore`.
+    async fn apply_remote_restore_authorized(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        if db::memory_is_tombstoned(&conn, id).map_err(box_err)? {
+            return Ok(false);
+        }
+        db::restore_archived_authorized(&conn, id, authorize_stored)
+            .map_err(|e| by_id_refusal(e, crate::store::FEDERATION_APPLY_RESTORE))
+    }
+
+    /// #4447 — in-transaction peer-scope re-check on the `links[]` lane.
+    async fn apply_remote_link_authorized(
+        &self,
+        _ctx: &CallerContext,
+        link: &MemoryLink,
+        attest_level: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::create_link_inbound_authorized(&conn, link, attest_level, authorize_stored)
+            .map_err(|e| by_id_refusal(e, crate::store::FEDERATION_APPLY_LINK))
+    }
+
+    /// #3075 — delegates VERBATIM to `db::upsert_pending_action`, the free
+    /// function the sqlite `/sync/push` `pendings[]` loop has always called.
+    /// Owner-BLIND by trait contract: the peer-scope gate (#2478) plus the
+    /// #1920 authorship gate are the authorization on this lane.
+    async fn apply_remote_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        pa: &crate::models::PendingAction,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::upsert_pending_action(&conn, pa).map_err(box_err)
+    }
+
+    /// #3075 / FED-RQ-01 — delegates VERBATIM to
+    /// [`crate::checkpoints::apply_inbound_resolution`], the free function the
+    /// sqlite `/sync/push` `checkpoints[]` loop has always called. The reserved-
+    /// anchor refusal, the pending->resolved CAS and the first-resolution-wins
+    /// classification therefore have exactly ONE sqlite implementation, and the
+    /// receiver never re-signs (the sender's attestation is persisted verbatim).
+    async fn apply_remote_checkpoint_resolution(
+        &self,
+        _ctx: &CallerContext,
+        incoming: &crate::models::Checkpoint,
+    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        crate::checkpoints::apply_inbound_resolution(&conn, incoming)
+            .map_err(|e| box_err(anyhow::Error::from(e)))
+    }
+
+    /// #3075 — the #2447 `restores[]` scope probe, read through the SAME
+    /// unscoped scalar accessor the sqlite receive loop already calls, so the
+    /// trait route and the inline route cannot disagree about what "provably no
+    /// archived row" means. `_ctx` is discarded for the reason the trait doc
+    /// gives on the live twin: this value renders a REFUSAL and is never
+    /// returned to the peer.
+    async fn archived_namespace_by_id(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<String>> {
+        let conn = self.state.lock().await;
+        db::archived_namespace_by_id(&conn, id).map_err(box_err)
+    }
+
+    /// #3075 — federated archive, delegating VERBATIM to the free function the
+    /// sqlite `/sync/push` `archives[]` loop has always called, with the shared
+    /// `sync_push` reason marker. Owner-BLIND by contract (see the trait doc):
+    /// the peer-scope gate is the authorization on this lane, and adding a
+    /// tenant predicate here would make the trait route refuse rows the inline
+    /// receive loop applies.
+    async fn apply_remote_archive(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::archive_memory(
+            &conn,
+            id,
+            Some(crate::models::field_names::ARCHIVE_REASON_SYNC_PUSH),
+        )
+        .map_err(box_err)
+    }
+
+    /// #3075 — federated restore. The #1848 / G30 forget-tombstone gate runs
+    /// FIRST and reports a tombstoned id as the lane's no-op (`Ok(false)`), so a
+    /// peer cannot undo a local forget by pushing a restore; then the owner-BLIND
+    /// `db::restore_archived` (the operator un-forget funnel, #1771) does the
+    /// move. Byte-for-byte the order the inline receive loop uses.
+    async fn apply_remote_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        // #4029 — the tombstone gate and the restore share ONE write
+        // transaction (a separate probe raced a forget on another connection).
+        db::restore_archived_unless_tombstoned(&conn, id).map_err(box_err)
     }
 
     async fn recall_hybrid(
@@ -719,6 +2879,8 @@ impl MemoryStore for SqliteStore {
         let tags_first = filter.tags_any.first().map(String::as_str);
         let since = filter.since.map(|d| d.to_rfc3339());
         let until = filter.until.map(|d| d.to_rfc3339());
+        // v1.0.0 #1834 — claim-bitemporal AS-OF from the SAL Filter.
+        let valid_at = filter.valid_at.as_deref();
         let limit = if filter.limit == 0 { 10 } else { filter.limit };
         let scoring = crate::config::ResolvedScoring::default();
         // v0.8.0 #1720 A3 — owner-keyed scope=private visibility caller
@@ -765,6 +2927,12 @@ impl MemoryStore for SqliteStore {
                 // direct db::recall call.
                 None,
                 vis_caller,
+                // v1.0.0 #2167 §3 — the active embedder fingerprint from
+                // the recall Filter gates every stored vector so recall
+                // never scores a foreign / unverified embedding space.
+                filter.active_embedding_space.as_deref(),
+                // v1.0.0 #1834 — SAL semantic recall now filters by valid-time.
+                valid_at,
             )
             .map_err(box_err)?
             .0
@@ -784,6 +2952,8 @@ impl MemoryStore for SqliteStore {
                 false,
                 None,
                 vis_caller,
+                // v1.0.0 #1834 — SAL keyword recall now filters by valid-time.
+                valid_at,
             )
             .map_err(box_err)?
             .0
@@ -800,7 +2970,13 @@ impl MemoryStore for SqliteStore {
             let caller = ctx.effective_principal();
             results
                 .into_iter()
-                .filter(|(m, _)| is_visible_to_caller(m, caller))
+                .filter(|(m, _)| {
+                    crate::visibility::is_readable_on_query(
+                        m,
+                        Some(caller),
+                        Some(m.namespace.as_str()),
+                    )
+                })
                 .collect()
         };
         // v0.9.0 P0-1 (#1869) — close the SAL-sqlite ledger gap: with
@@ -810,7 +2986,10 @@ impl MemoryStore for SqliteStore {
         // RETURNED set, mirroring the MCP/HTTP/CLI writers; rows are
         // stamped pre-folded under the sync legacy flag via the shared
         // insert-layer stamp. A ledger error never blocks the recall.
-        if crate::observations::table_exists(&conn) {
+        // `skip_access_ledger`: caller will record the post-filter set
+        // itself (HTTP postgres is the production user; sqlite HTTP
+        // still goes through `db::` and records in the handler).
+        if !filter.skip_access_ledger && crate::observations::table_exists(&conn) {
             let recall_id = uuid::Uuid::new_v4().to_string();
             let mode = if query_embedding.is_some() {
                 "hybrid"
@@ -838,6 +3017,14 @@ impl MemoryStore for SqliteStore {
                 tracing::warn!("recall (SAL-sqlite): ledger append failed (non-fatal): {e}");
             }
         }
+        // #3323 + #1953 recall-purity — recall is PURE: it may append only to
+        // the append-only `recall_observations` ledger (above), never mutate
+        // `token_cost_counters`. The prior in-line `record_recall_sqlite` call
+        // here wrote the counter table ON the pure recall transaction, which
+        // violated the recall-purity invariant (#1953) — a recall MUST NOT
+        // mutate durable state except the ledger. RECALL token/cost is now
+        // DERIVED from that ledger at rollup time (see the `crate::cost`
+        // rollups), so the read path performs no durable counter write.
         Ok(results)
     }
 
@@ -866,17 +3053,26 @@ impl MemoryStore for SqliteStore {
         // v0.7.0 #1079 — wrap the per-id decay-touch loop in a single
         // BEGIN/COMMIT pair so each id pays only the UPDATE cost.
         if crate::confidence::decay::decay_enabled() {
-            if let Err(e) = conn.execute_batch(crate::storage::connection::SQL_BEGIN_IMMEDIATE) {
-                tracing::warn!("decay-touch BEGIN failed: {e}");
-            } else {
-                for id in ids {
-                    if let Err(e) = crate::confidence::decay::apply_decay_touch(&conn, id) {
-                        tracing::warn!("confidence decay touch failed for memory {id}: {e}");
+            // #3163 — the RAII guard ends this transaction on EVERY exit,
+            // including a panic unwind out of `apply_decay_touch`. Pre-fix an
+            // unwind here stranded an open write transaction on the SAL
+            // store's own long-lived shared writer connection
+            // (`SqliteStore::state`), which is a second non-poisoning
+            // `tokio::sync::Mutex` with exactly the `Db` hazard.
+            match crate::storage::connection::WriteTxn::begin(&conn) {
+                Err(e) => tracing::warn!("decay-touch BEGIN failed: {e}"),
+                Ok(write_txn) => {
+                    for id in ids {
+                        if let Err(e) = crate::confidence::decay::apply_decay_touch(&conn, id) {
+                            tracing::warn!("confidence decay touch failed for memory {id}: {e}");
+                        }
                     }
-                }
-                if let Err(e) = conn.execute_batch(crate::storage::connection::SQL_COMMIT) {
-                    tracing::warn!("decay-touch COMMIT failed: {e}");
-                    let _ = conn.execute_batch(crate::storage::connection::SQL_ROLLBACK);
+                    // A failed COMMIT leaves the guard armed, so the drop that
+                    // follows rolls the partial decay-touch back rather than
+                    // handing the next SAL caller a mid-transaction connection.
+                    if let Err(e) = write_txn.commit() {
+                        tracing::warn!("decay-touch COMMIT failed: {e}");
+                    }
                 }
             }
         }
@@ -884,6 +3080,8 @@ impl MemoryStore for SqliteStore {
     }
 
     async fn fold_recall_accesses(&self) -> StoreResult<usize> {
+        // Wave-2 B10 — SAL twin of the gated SSOT fold (mid→long promote).
+        self.gate_record_stop()?;
         // v0.9.0 P0-1 (#1869) — delegate to the substrate fold
         // (`db::fold_recall_accesses`) with the same compiled default
         // extend windows the SAL touch verb uses (1h short / 1d mid),
@@ -912,24 +3110,112 @@ impl MemoryStore for SqliteStore {
         db::get_pending_action(&conn, id).map_err(box_err)
     }
 
-    async fn set_namespace_standard(
+    /// v1.0.0 #3474 — thin delegate to the sqlite `pending_actions` INSERT.
+    async fn queue_pending_action(
         &self,
         _ctx: &CallerContext,
+        action: super::GovernedAction,
+        namespace: &str,
+        memory_id: Option<&str>,
+        requested_by: &str,
+        payload: &serde_json::Value,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::queue_pending_action(
+            &conn,
+            models_governed_action(action),
+            namespace,
+            memory_id,
+            requested_by,
+            payload,
+        )
+        .map_err(box_err)
+    }
+
+    async fn set_namespace_standard(
+        &self,
+        ctx: &CallerContext,
         namespace: &str,
         standard_id: &str,
         parent: Option<&str>,
     ) -> StoreResult<()> {
         let conn = self.state.lock().await;
-        db::set_namespace_standard(&conn, namespace, standard_id, parent).map_err(box_err)
+        // #3758 — the REBIND gate: the standard CURRENTLY bound decides, through
+        // the same predicate CLEAR uses. Pre-fix this adapter discarded `ctx`
+        // and any trait-routed caller could replace another tenant's
+        // governance standard. Owner read + upsert in ONE WriteTxn (the #3237
+        // item 5 TOCTOU discipline of the CLEAR twin).
+        let write_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        // #4356 — plus the ancestor-owner gate on a first bind (shared verdict).
+        crate::storage::ns_standard_ancestor::set_admission_conn(
+            &conn,
+            ctx.effective_principal(),
+            ctx.bypass_visibility,
+            namespace,
+        )
+        .map_err(|r| crate::store::set_refusal_to_store_err(r, namespace))?;
+        db::set_namespace_standard(&conn, namespace, standard_id, parent).map_err(|e| {
+            // #4492 — the bind-time chain-depth refusal is typed input, not a
+            // backend fault (byte-identical to the postgres adapter).
+            if crate::storage::bind_chain_depth::is_bind_chain_over_depth(&e) {
+                StoreError::InvalidInput {
+                    detail: crate::governance::bind_chain_depth::BIND_CHAIN_OVER_DEPTH.to_string(),
+                }
+            } else {
+                box_err(e)
+            }
+        })?;
+        write_txn.commit().map_err(box_err)
+    }
+
+    async fn namespace_governing_ancestor(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<crate::ns_standard_ancestor::GoverningAncestor> {
+        let conn = self.state.lock().await;
+        crate::storage::ns_standard_ancestor::governing_ancestor_binding(&conn, namespace)
+            .map_err(box_err)
     }
 
     async fn clear_namespace_standard(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         namespace: &str,
     ) -> StoreResult<bool> {
         let conn = self.state.lock().await;
-        db::clear_namespace_standard(&conn, namespace).map_err(box_err)
+        // #3176 — SAL-level #1777 owner gate + #2545 fail-closed
+        // unresolvable-standard refusal, the sqlite mirror of the postgres
+        // twin. Pre-fix this adapter DISCARDED `ctx` and went straight to the
+        // bare `DELETE FROM namespace_meta`: the gate existed only on the MCP
+        // (`handle_namespace_clear_standard`) and postgres surfaces, so a
+        // trait-routed sqlite caller could DISARM the governance standard
+        // protecting every memory in another tenant's namespace — an
+        // un-bind primitive postgres refuses. Clearing a standard reverts the
+        // namespace to permissive allow-on-silence, so it is gated exactly
+        // like SETTING one.
+        //
+        // The DECISION (and both refusal strings) live in
+        // `crate::store::authorize_clear_namespace_standard`; this adapter
+        // only reads the three-state binding, mirroring the postgres reads
+        // one-for-one so the two cannot classify the same row differently.
+        // `CAST(... AS TEXT)` is the sqlite analogue of postgres' `->>`
+        // (both yield the unquoted scalar as text, NULL-preserving) so a
+        // non-string `agent_id` cannot become a hard decode error on one
+        // backend and a value on the other.
+        // Fable #3237 item 5 — owner read + DELETE in ONE WriteTxn so a
+        // concurrent SET cannot sneak a foreign standard in between the
+        // check and the act (TOCTOU).
+        let write_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        if !ctx.bypass_visibility {
+            // #3758 — the read is the ONE sqlite binding reader, shared with
+            // the SET gate above and the MCP funnel.
+            let binding = db::namespace_standard_binding(&conn, namespace).map_err(box_err)?;
+            crate::store::authorize_clear_namespace_standard(ctx, namespace, &binding)?;
+        }
+        let cleared = db::clear_namespace_standard(&conn, namespace).map_err(box_err)?;
+        write_txn.commit().map_err(box_err)?;
+        Ok(cleared)
     }
 
     async fn get_namespace_standard(
@@ -945,13 +3231,26 @@ impl MemoryStore for SqliteStore {
                 "SELECT standard_id, parent_namespace FROM namespace_meta WHERE namespace = ?1",
             )
             .map_err(box_err)?;
+        // #2503 — `standard_id` is NULLABLE and a SEVERED row (its standard
+        // memory reaped; see `storage::sever_namespace_standards`) holds NULL.
+        // Decoding it as a non-nullable `String` made every severed row a
+        // hard `Err` out of this method — i.e. a 5xx on the HTTP surface for a
+        // state the substrate now creates deliberately. Decode as `Option` and
+        // collapse NULL to "no standard bound", which is what a severed row
+        // means and what the sqlite free-function `db::get_namespace_standard`
+        // already reports; the postgres twin does the same, so the two
+        // backends agree.
         let mut rows = stmt
             .query_map(rusqlite::params![namespace], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
             })
             .map_err(box_err)?;
         match rows.next() {
-            Some(Ok(tuple)) => Ok(Some(tuple)),
+            Some(Ok((Some(standard_id), parent))) => Ok(Some((standard_id, parent))),
+            Some(Ok((None, _))) => Ok(None),
             Some(Err(e)) => Err(box_err(e)),
             None => Ok(None),
         }
@@ -969,6 +3268,7 @@ impl MemoryStore for SqliteStore {
         tier: Option<&Tier>,
         archive: bool,
     ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
         if namespace.is_none() && pattern.is_none() && tier.is_none() {
             return Err(StoreError::InvalidInput {
                 detail: crate::errors::msg::FORGET_FILTER_REQUIRED.to_string(),
@@ -987,9 +3287,15 @@ impl MemoryStore for SqliteStore {
         db::forget_distinct_namespaces(&conn, pattern, tier).map_err(box_err)
     }
 
+    /// #2121 — the covenant clause-1 substrate why_trace stamp on the
+    /// consolidated summary is keyed on `ctx.bypass_visibility`
+    /// (authenticated internal origin — the curator `ConsolidationPass`
+    /// runs `for_admin`), exactly like [`Self::store`] / [`Self::reflect`].
+    /// A tenant consolidate whose merged metadata carries no why_trace is
+    /// REFUSED under `AI_MEMORY_REQUIRE_WHY_TRACE=1`.
     async fn consolidate(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         ids: &[String],
         title: &str,
         summary: &str,
@@ -998,9 +3304,36 @@ impl MemoryStore for SqliteStore {
         source: &str,
         consolidator_agent_id: &str,
     ) -> StoreResult<String> {
+        self.consolidate_with_expected_versions(
+            ctx,
+            ids,
+            title,
+            summary,
+            namespace,
+            tier,
+            source,
+            consolidator_agent_id,
+            None,
+        )
+        .await
+    }
+
+    async fn consolidate_with_expected_versions(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+        title: &str,
+        summary: &str,
+        namespace: &str,
+        tier: &Tier,
+        source: &str,
+        consolidator_agent_id: &str,
+        expected_versions: Option<&[i64]>,
+    ) -> StoreResult<String> {
+        super::validate_consolidation_input(ids, summary, expected_versions)?;
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::consolidate(
+        db::consolidate_with_expected_versions(
             &conn,
             ids,
             title,
@@ -1009,13 +3342,74 @@ impl MemoryStore for SqliteStore {
             tier,
             source,
             consolidator_agent_id,
+            ctx.bypass_visibility,
+            expected_versions,
         )
-        .map_err(box_err)
+        .map_err(|e| {
+            // #7091 — typed refusals, mirroring the postgres twin (ERRORS-15):
+            // a version mismatch, a hidden source (`InvalidTransition`) and a
+            // missing source (`NotFound`) keep their variant instead of
+            // flattening to `Backend`.
+            if let Some(vc) = e.downcast_ref::<crate::storage::VersionConflict>() {
+                return super::consolidation_version_conflict(&vc.id, vc.expected, vc.current);
+            }
+            if let Some(it) = e.downcast_ref::<crate::storage::InvalidTransition>() {
+                return StoreError::InvalidTransition {
+                    detail: it.to_string(),
+                };
+            }
+            if let Some(crate::storage::StorageError::MemoryNotFound { id, .. }) =
+                e.downcast_ref::<crate::storage::StorageError>()
+            {
+                return StoreError::NotFound { id: id.clone() };
+            }
+            // #7111 — a hidden holder of the summary's title slot is the
+            // typed, unnamed conflict (postgres parity), not `Backend`.
+            slot_conflict_or_backend(e)
+        })
+    }
+
+    async fn set_row_metadata(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        metadata_json: &str,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::set_row_metadata(&conn, id, metadata_json).map_err(box_err)
+    }
+
+    async fn raise_link_attestation(
+        &self,
+        _ctx: &CallerContext,
+        req: &crate::storage::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::raise_link_attestation(&conn, req).map_err(|e| match e {
+            crate::storage::RaiseLinkAttestError::NotFound => StoreError::NotFound {
+                id: format!("{}|{}|{}", req.source_id, req.target_id, req.relation),
+            },
+            crate::storage::RaiseLinkAttestError::Conflict(detail) => {
+                StoreError::Conflict { id: detail }
+            }
+            crate::storage::RaiseLinkAttestError::InvalidInput(detail) => {
+                StoreError::InvalidInput { detail }
+            }
+            crate::storage::RaiseLinkAttestError::Database(detail) => {
+                StoreError::BackendUnavailable {
+                    backend: "sqlite".to_string(),
+                    detail,
+                    sqlstate: None,
+                }
+            }
+        })
     }
 
     async fn reflect(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         input: &crate::storage::reflect::ReflectInput,
         signing_key: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> Result<crate::storage::reflect::ReflectOutcome, crate::storage::reflect::ReflectError>
@@ -1023,7 +3417,50 @@ impl MemoryStore for SqliteStore {
         let conn = self.state.lock().await;
         let mut hooks = db::ReflectHooks::empty();
         hooks.active_keypair = signing_key;
-        db::reflect_with_hooks(&conn, input, &hooks)
+        // #2110 — authenticated-origin why_trace stamp on the INTERNAL reflect
+        // path (curator reflection pass runs under `bypass_visibility`). An
+        // EXTERNAL `memory_reflect` caller (tenant ctx) is NOT stamped, so the
+        // reflection funnel's why_trace gate still enforces on it — a caller
+        // can supply `why_trace` via the reflect input metadata.
+        if ctx.bypass_visibility {
+            let mut stamped = input.clone();
+            crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
+            match ctx.as_agent.as_deref() {
+                // #9185 (L-F, I-3) + #9953 F2 — a DERIVED write (admin write context that
+                // names the principal it read as, the curator reflection pass):
+                // re-verify every source under the write transaction + internal attestation bypass.
+                Some(principal) => {
+                    db::reflect_with_hooks_derived_internal(&conn, &stamped, &hooks, principal)
+                }
+                // Admin/substrate context: unscoped source read + internal
+                // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
+                None => db::reflect_with_hooks_internal(&conn, &stamped, &hooks),
+            }
+        } else {
+            // #3014 — a TENANT reflect crosses the attestation posture. The
+            // production tenant reflect surfaces (MCP + HTTP-sqlite) route
+            // through `handle_reflect`, which gates there; this is the
+            // defense-in-depth twin so ANY non-bypass caller of the SAL reflect
+            // surface is fail-closed under global-strict (parity with the
+            // postgres trait twin). No caller signature → refuse; else stamp
+            // `attest_level="claimed"`.
+            let mut stamped = input.clone();
+            crate::identity::attest::gate_unsigned_surface_attestation(&mut stamped.metadata)
+                .map_err(|e| crate::storage::reflect::ReflectError::Validation(e.to_string()))?;
+            // #3176 — TENANT reflect: scope the SOURCE READ to the caller so a
+            // source the caller cannot read folds to `SourceNotFound`, exactly
+            // as the postgres twin does by loading each source through the
+            // #910-gated `MemoryStore::get(ctx, id)`. Pre-fix this ran the raw
+            // unscoped `db::get`, so a tenant could confirm the existence of —
+            // and pull the content of — another agent's `scope=private`
+            // memory into its own reflection.
+            db::reflect_with_hooks_for_caller(
+                &conn,
+                &stamped,
+                &hooks,
+                Some(ctx.effective_principal()),
+            )
+        }
     }
 
     async fn get_reflection_origin(
@@ -1036,6 +3473,7 @@ impl MemoryStore for SqliteStore {
 
     async fn list_recall_observations(
         &self,
+        scope: crate::observations::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
@@ -1043,8 +3481,10 @@ impl MemoryStore for SqliteStore {
         limit: usize,
     ) -> StoreResult<Vec<crate::observations::Observation>> {
         let conn = self.state.lock().await;
-        crate::observations::list_observations(&conn, recall_id, consumed, since, until, limit)
-            .map_err(box_err)
+        crate::observations::list_observations(
+            &conn, scope, recall_id, consumed, since, until, limit,
+        )
+        .map_err(box_err)
     }
 
     async fn record_recall_observation(
@@ -1099,15 +3539,144 @@ impl MemoryStore for SqliteStore {
 
     async fn reown(
         &self,
-        _ctx: &CallerContext,
-        namespace: &str,
+        ctx: &CallerContext,
+        namespace: Option<&str>,
         to_id: &str,
-        claim_unowned: bool,
+        select: crate::storage::ReownSelect,
         dry_run: bool,
     ) -> StoreResult<crate::storage::ReownReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::storage::reown(&conn, namespace, to_id, select, dry_run, &ctx.agent_id)
+            .map_err(box_err)
+    }
+
+    async fn swarm_rewind(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        // Boids item 3 (#3266) — delegates to the existing funnel, which gates
+        // record-stop itself on a real run.
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::storage::swarm_rewind(
+            &conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+        )
+        .map_err(box_err)
+    }
+
+    async fn swarm_rewind_with_auto_freeze(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        auto_freeze_routines: bool,
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::storage::swarm_rewind_with_auto_freeze(
+            &conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            target_kind,
+            freeze_routine_ids,
+            auto_freeze_routines,
+            dry_run,
+        )
+        .map_err(box_err)
+    }
+
+    async fn corroborate_memory(
+        &self,
+        _ctx: &CallerContext,
+        input: &crate::corroboration::CorroborateInput,
+        policy: crate::corroboration::ResolvedCorroborationConfig,
+    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
+    {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        crate::storage::reown(&conn, namespace, to_id, claim_unowned, dry_run).map_err(box_err)
+        crate::corroboration::corroborate_sqlite(&conn, input, policy)
+    }
+
+    async fn inbound_taint_op(
+        &self,
+        op: crate::federation::inbound_taint::InboundTaintOp<'_>,
+    ) -> StoreResult<Option<String>> {
+        if !matches!(
+            op,
+            crate::federation::inbound_taint::InboundTaintOp::FindContaminatedAncestor { .. }
+        ) {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::federation::inbound_taint::inbound_taint_op_sqlite(&conn, op).map_err(box_err)
+    }
+
+    async fn stamp_contaminated_descendants(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let authority = if ctx.bypass_visibility
+            || ctx.effective_principal() == crate::identity::sentinels::DAEMON_PRINCIPAL
+        {
+            crate::storage::StampAuthority::Admin
+        } else {
+            crate::storage::StampAuthority::Caller(ctx.effective_principal())
+        };
+        crate::storage::stamp_contaminated_descendants_as(&conn, root_id, max_depth, authority)
+            .map_err(box_err)
+    }
+
+    async fn swarm_rewind_with_options(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+        options: &crate::storage::SwarmRewindOptions,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::storage::swarm_rewind_with_options(
+            &conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+            options,
+        )
+        .map_err(box_err)
     }
 
     async fn action_create(
@@ -1115,8 +3684,11 @@ impl MemoryStore for SqliteStore {
         _ctx: &CallerContext,
         action: &crate::models::Action,
     ) -> StoreResult<String> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        crate::actions::create(&conn, action).map_err(box_err)
+        crate::actions::create_guarded(&conn, action.clone())
+            .map(|a| a.id)
+            .map_err(memory_guard_err)
     }
 
     async fn action_get(
@@ -1136,6 +3708,7 @@ impl MemoryStore for SqliteStore {
         claimed_by: Option<&str>,
         now: i64,
     ) -> StoreResult<crate::models::Action> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         match crate::actions::transition(&conn, id, to, claimed_by, now).map_err(box_err)? {
             crate::actions::TransitionOutcome::NotFound => {
@@ -1159,8 +3732,23 @@ impl MemoryStore for SqliteStore {
         claimed_by: Option<&str>,
         now: i64,
     ) -> StoreResult<crate::actions::CasOutcome> {
+        // Wave-2 B5 — B2 gated the postgres twin; sqlite CAS was the
+        // remaining backend-parity hole (ERRORS-09).
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::actions::transition_cas(&conn, id, from, to, claimed_by, now).map_err(box_err)
+    }
+
+    async fn action_transition_cas_once(
+        &self,
+        _ctx: &CallerContext,
+        t: &crate::actions::RemoteTransition<'_>,
+    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        // #4024 — the ONE sqlite implementation (the direct-db receive funnel
+        // calls the same free fn), gated like `action_transition_cas`.
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        crate::actions::transition_cas_once(&conn, t).map_err(box_err)
     }
 
     async fn action_list(
@@ -1176,14 +3764,38 @@ impl MemoryStore for SqliteStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
         now: i64,
     ) -> StoreResult<()> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        crate::actions::add_edge(&conn, from_action, to_action, edge_type, now).map_err(box_err)
+        // #8790 — the caller must own both existing endpoints.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        crate::identity::object_owner::authorize_action_edge(
+            &conn,
+            &principal,
+            from_action,
+            to_action,
+        )
+        .map_err(|e| owner_refusal_or_backend(&e, from_action))?;
+        // #3008 — a self-edge / ordering-cycle edge is refused (would wedge the
+        // frontier). The typed outcome is mapped to an integrity error here.
+        match crate::actions::add_edge(&conn, from_action, to_action, edge_type, now)
+            .map_err(box_err)?
+        {
+            crate::actions::AddEdgeOutcome::Added => Ok(()),
+            crate::actions::AddEdgeOutcome::SelfEdge => Err(StoreError::IntegrityFailed {
+                detail: format!("refused self-edge on action {from_action}"),
+            }),
+            crate::actions::AddEdgeOutcome::WouldCycle => Err(StoreError::IntegrityFailed {
+                detail: format!(
+                    "refused edge {from_action} -> {to_action}: would close an ordering cycle"
+                ),
+            }),
+        }
     }
 
     async fn action_edges_for(
@@ -1223,6 +3835,7 @@ impl MemoryStore for SqliteStore {
         now: i64,
         expires_at: i64,
     ) -> StoreResult<crate::models::Lease> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         match crate::actions::lease_acquire(&conn, action_id, holder, now, expires_at)
             .map_err(box_err)?
@@ -1242,6 +3855,7 @@ impl MemoryStore for SqliteStore {
         now: i64,
         expires_at: i64,
     ) -> StoreResult<crate::models::Lease> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::actions::lease_renew(&conn, action_id, holder, now, expires_at)
             .map_err(box_err)?
@@ -1256,6 +3870,7 @@ impl MemoryStore for SqliteStore {
         action_id: &str,
         holder: &str,
     ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::actions::lease_release(&conn, action_id, holder).map_err(box_err)
     }
@@ -1270,8 +3885,28 @@ impl MemoryStore for SqliteStore {
     }
 
     async fn lease_sweep_expired(&self, now: i64) -> StoreResult<usize> {
+        // Wave-2 B9 — pg twin gates; the sqlite SAL path used to skip
+        // `gate_record_stop` and land in the (previously ungated) audited
+        // reclaim. ERRORS-09.
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        crate::actions::sweep_expired_leases(&conn, now).map_err(box_err)
+        // #2371 — emit one coordination-audit `signed_events` row per reclaimed
+        // lease (the FORCED-revocation twin of the voluntary lease-op audit).
+        crate::actions::sweep_expired_leases_audited(&conn, now).map_err(box_err)
+    }
+
+    async fn sweep_pending_action_timeouts(
+        &self,
+        default_secs: i64,
+    ) -> StoreResult<Vec<(String, String)>> {
+        self.gate_record_stop()?;
+        // FBL-22 — thin delegate to the existing rusqlite free fn, which
+        // already SELECTs the candidate `(id, namespace)` pairs, flips them to
+        // `status='expired'` in one transaction, and returns them (the RETURNING
+        // equivalent). The postgres twin is `PostgresStore`'s
+        // `UPDATE ... RETURNING`.
+        let conn = self.state.lock().await;
+        crate::db::sweep_pending_action_timeouts(&conn, default_secs).map_err(box_err)
     }
 
     async fn signal_send(
@@ -1280,6 +3915,14 @@ impl MemoryStore for SqliteStore {
         signal: &crate::models::Signal,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> StoreResult<&'static str> {
+        self.gate_record_stop()?;
+        // #4408 — refuse an invalid recipient before any sign or write; the
+        // shared validator never echoes the value.
+        crate::validate::validate_signal_recipient(signal.to_agent.as_deref()).map_err(|e| {
+            StoreError::InvalidInput {
+                detail: e.to_string(),
+            }
+        })?;
         // #1709 Pillar 1 — mirror `link_signed`: sign a clone when a signing
         // keypair is present, else persist the signal verbatim (unsigned).
         let conn = self.state.lock().await;
@@ -1327,6 +3970,7 @@ impl MemoryStore for SqliteStore {
     }
 
     async fn signal_ack(&self, _ctx: &CallerContext, id: &str, now: i64) -> StoreResult<bool> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::signals::mark_acked(&conn, id, now).map_err(box_err)
     }
@@ -1336,6 +3980,7 @@ impl MemoryStore for SqliteStore {
         _ctx: &CallerContext,
         cp: &crate::models::Checkpoint,
     ) -> StoreResult<String> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::checkpoints::insert(&conn, cp).map_err(box_err)
     }
@@ -1370,7 +4015,8 @@ impl MemoryStore for SqliteStore {
         resolution_note: Option<&str>,
         resolved_at: i64,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> StoreResult<Option<crate::models::Checkpoint>> {
+    ) -> StoreResult<crate::checkpoints::ResolveOutcome> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::checkpoints::resolve(
             &conn,
@@ -1402,6 +4048,7 @@ impl MemoryStore for SqliteStore {
         _ctx: &CallerContext,
         r: &crate::models::Routine,
     ) -> StoreResult<String> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::routines::routine_insert(&conn, r).map_err(box_err)
     }
@@ -1433,8 +4080,33 @@ impl MemoryStore for SqliteStore {
         frozen_at: i64,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> StoreResult<Option<crate::models::Routine>> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::routines::routine_freeze(&conn, id, frozen_at, keypair).map_err(box_err)
+    }
+
+    async fn routine_materialize(
+        &self,
+        ctx: &CallerContext,
+        routine_id: &str,
+        arguments: &serde_json::Value,
+    ) -> StoreResult<Vec<String>> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let routine = crate::routines::routine_get(&conn, routine_id)
+            .map_err(box_err)?
+            .ok_or_else(|| box_err("routine not found"))?;
+        if routine.state != crate::models::RoutineState::Frozen {
+            return Err(box_err(crate::routines::ROUTINE_NOT_FROZEN));
+        }
+        crate::routines::materialization::materialize_template_for_caller(
+            &conn,
+            &routine,
+            arguments,
+            chrono::Utc::now().timestamp(),
+            Some(&ctx.agent_id),
+        )
+        .map_err(box_err)
     }
 
     async fn routine_run_create(
@@ -1442,6 +4114,7 @@ impl MemoryStore for SqliteStore {
         _ctx: &CallerContext,
         run: &crate::models::RoutineRun,
     ) -> StoreResult<String> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::routines::run_insert(&conn, run).map_err(box_err)
     }
@@ -1474,12 +4147,14 @@ impl MemoryStore for SqliteStore {
         created_action_ids: Option<&serde_json::Value>,
         error: Option<&str>,
     ) -> StoreResult<Option<crate::models::RoutineRun>> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         crate::routines::run_set_state(&conn, run_id, state, finished_at, created_action_ids, error)
             .map_err(box_err)
     }
 
     async fn run_gc(&self, archive: bool) -> StoreResult<usize> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         db::gc(&conn, archive).map_err(box_err)
     }
@@ -1490,53 +4165,166 @@ impl MemoryStore for SqliteStore {
         max_corpus_bytes: i64,
         archive: bool,
     ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
         db::size_gc(&conn, namespace, max_corpus_bytes, archive).map_err(box_err)
     }
 
-    async fn archive_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+    async fn archive_restore(&self, ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        // v1.0.0 #3271 (in-class parity) — honour the trait's caller-owns
+        // contract on this adapter too. Pre-fix this method discarded `_ctx`
+        // and called the owner-BLIND `db::restore_archived`, exactly as the
+        // postgres twin did. The HTTP restore handler's sqlite branch has
+        // gated since #940 (it calls `db::restore_archived_for_caller`
+        // directly), so this was a latent landmine rather than a live bypass —
+        // but the trait method is a public SAL surface and the next caller to
+        // reach for it must not silently inherit an owner-blind un-archive.
+        // A non-owner gets `Ok(false)` (→ handler 404), the same disposition a
+        // truly-absent id gives — no existence oracle. Operator lanes
+        // (`ctx.bypass_visibility`) keep the owner-blind funnel, matching
+        // `archive_purge` right above and the postgres twin.
+        self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::restore_archived(&conn, id).map_err(box_err)
+        if ctx.bypass_visibility {
+            db::restore_archived(&conn, id).map_err(box_err)
+        } else {
+            db::restore_archived_for_caller(&conn, id, ctx.effective_principal()).map_err(box_err)
+        }
     }
 
     async fn archive_purge(
         &self,
         ctx: &CallerContext,
-        older_than_days: Option<i64>,
+        older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
-        // #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
-        // Same posture as the postgres branch: non-admin callers are
-        // constrained to rows whose `metadata.agent_id` matches the
-        // caller (with the inbox-target carve-out); admin callers
-        // (`ctx.bypass_visibility == true`) bypass the filter for
-        // the operator full-wipe surface. The shared admin-role
-        // allowlist at `handlers::admin_role::require_admin`
-        // exclusively controls who reaches the bypass branch.
-        let conn = self.state.lock().await;
-        if ctx.bypass_visibility {
-            db::purge_archive(&conn, older_than_days).map_err(box_err)
-        } else {
-            db::purge_archive_for_caller(&conn, ctx.effective_principal(), older_than_days)
-                .map_err(box_err)
-        }
+        self.archive_purge_bounded(
+            ctx,
+            crate::validate::ArchivePurgeBound::OlderThan(older_than),
+        )
+        .await
+    }
+
+    async fn archive_purge_all(&self, ctx: &CallerContext) -> StoreResult<usize> {
+        self.archive_purge_bounded(ctx, crate::validate::ArchivePurgeBound::AllRows)
+            .await
     }
 
     async fn archive_by_ids(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         ids: &[String],
         reason: Option<&str>,
     ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        // #3193 (in-class parity, 2026-08-22) — honour the trait's
+        // caller-owns contract on this adapter too. Pre-fix this method
+        // discarded `_ctx` and called the owner-BLIND `db::archive_memory`,
+        // exactly as the postgres twin did. It is unreachable from the
+        // HTTP archive handler today (that branch calls
+        // `db::archive_memory_for_caller` directly, per #940), so this is a
+        // latent landmine rather than a live bypass — but the trait method
+        // is a public SAL surface and the next caller to reach for it must
+        // not silently inherit an owner-blind bulk soft-delete.
+        //
+        // `archive_memory_for_caller` is sqlite's own #940 gate: it permits
+        // owner, inbox-target, and the legacy-unowned carve-out (#3124),
+        // and reports a refusal as `Ok(false)`. This SAL batch turns a
+        // refusal of a LIVE row into `PermissionDenied` for the whole batch
+        // (#7097, postgres parity). Operator lanes
+        // (`ctx.bypass_visibility`) keep the owner-blind funnel.
         let conn = self.state.lock().await;
-        let mut moved = 0usize;
-        for id in ids {
-            match db::archive_memory(&conn, id, reason) {
-                Ok(true) => moved += 1,
-                Ok(false) => {}
-                Err(e) => return Err(box_err(e)),
+        // Parity finding #2 (2026-08) — ALL-OR-NOTHING batch, matching the
+        // postgres twin (`PostgresStore::archive_by_ids`, ONE `pool.begin()`
+        // spanning every id). Pre-fix this looped `db::archive_memory`, which
+        // opens its OWN `BEGIN IMMEDIATE` PER ID, so a failure part-way
+        // through left a PARTIALLY archived batch committed: the prefix of
+        // ids had their live rows DELETED and moved to `archived_memories`
+        // while the remainder stayed live, and the caller saw only an `Err`
+        // with no way to learn how far the batch got. Replay / DR tooling
+        // could not assume the same post-failure state machine on the two
+        // backends. Wrapping the whole loop in ONE transaction (and calling
+        // the tx-free `archive_memory_no_tx` core inside it) makes a
+        // mid-batch failure roll the ENTIRE batch back, so the batch is
+        // atomic on both backends.
+        //
+        // Transaction-aware for the same reason `update_with_expected_version`
+        // is (a nested `BEGIN` fails with "cannot start a transaction within
+        // a transaction"): open our own tx ONLY when the caller does not
+        // already hold one.
+        //
+        // #3193 — owner gate INSIDE the same tx, before the owner-blind
+        // `archive_memory_no_tx` core. A foreign-owned / unstamped-refused
+        // LIVE id refuses the whole batch with `PermissionDenied` (#7097,
+        // the postgres contract); an id with no live row is `continue` (not
+        // counted), so absent ids are not an existence oracle. Operator lanes
+        // (`ctx.bypass_visibility`) skip the gate. The predicate is the
+        // ONE #3124 owner predicate shared with `db::archive_memory_for_caller`
+        // (`db::caller_may_mutate_live_row`, a plain read) so a nested
+        // `BEGIN` is never opened inside this outer tx.
+        let owns_tx = conn.is_autocommit();
+        let write_txn = if owns_tx {
+            Some(crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?)
+        } else {
+            None
+        };
+        let caller = ctx.effective_principal().to_string();
+        let bypass = ctx.bypass_visibility;
+        let batch = (|| -> StoreResult<usize> {
+            let mut moved = 0usize;
+            for id in ids {
+                if !bypass {
+                    // v1.0.0 #3296 A5 (ERRORS-19) — PROPAGATE the probe's
+                    // Result. Pre-fix this `.unwrap_or(false)` masked a DB
+                    // error as a non-ownership SKIP, silently leaving a row
+                    // live (the caller saw a smaller `moved` count with no
+                    // error), while the postgres twin was hardened the
+                    // opposite way in the same commit — the two adapters
+                    // disagreed on probe-error disposition. The probe maps a
+                    // missing row to `Ok(false)`, so the only `Err` here is a
+                    // genuine backend fault, which must roll the whole batch
+                    // back (the closure returns `StoreResult`).
+                    let owned = db::caller_may_mutate_live_row(
+                        &conn,
+                        id,
+                        &caller,
+                        crate::identity::owner_stamp::funnel::ARCHIVE,
+                    )
+                    .map_err(box_err)?;
+                    if !owned {
+                        // #7097 - postgres parity: a LIVE row the caller may
+                        // not archive refuses the whole batch with
+                        // `PermissionDenied` (the tx rolls back, nothing is
+                        // archived); an id with no live row stays a silent
+                        // skip (the count-delta contract, not an existence
+                        // oracle for absent ids).
+                        if let Some(refusal) =
+                            archive_refusal(&conn, id, &caller).map_err(box_err)?
+                        {
+                            return Err(refusal);
+                        }
+                        continue;
+                    }
+                }
+                if db::archive_memory_no_tx(&conn, id, reason).map_err(box_err)? {
+                    moved += 1;
+                }
+            }
+            Ok(moved)
+        })();
+        match batch {
+            Ok(moved) => {
+                if let Some(txn) = write_txn {
+                    txn.commit().map_err(box_err)?;
+                }
+                Ok(moved)
+            }
+            Err(e) => {
+                if let Some(txn) = write_txn {
+                    txn.rollback();
+                }
+                Err(e)
             }
         }
-        Ok(moved)
     }
 
     async fn export_memories(&self) -> StoreResult<Vec<Memory>> {
@@ -1547,12 +4335,370 @@ impl MemoryStore for SqliteStore {
         // metadata.scope. Admin-only by contract; documented at the
         // trait level.
         let conn = self.state.lock().await;
-        db::export_all(&conn).map_err(box_err)
+        db::export_all(&conn).map_err(export_refusal)
     }
 
     async fn export_links(&self) -> StoreResult<Vec<MemoryLink>> {
         let conn = self.state.lock().await;
-        db::export_links(&conn).map_err(box_err)
+        // #10409 — match `PostgresStore::export_links` (L-1): omit `"unsigned"`
+        // while preserving non-unsigned levels so both backends emit identical
+        // link shapes (`db::export_links` keeps `attest_level: None` for L-8).
+        crate::portability::link_restore::export_links_with_attestation(&conn).map_err(box_err)
+    }
+
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        let conn = self.state.lock().await;
+        crate::portability::atom_columns::read(&conn, ids).map_err(box_err)
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        let conn = self.state.lock().await;
+        // ONE BEGIN IMMEDIATE transaction for the whole sidecar: a refusal
+        // drops the guard (ROLLBACK) and leaves every column as it was.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let applied = crate::portability::atom_columns::apply(&conn, entries, &|_| true)
+            .map_err(|e| super::atom_columns_store_err(&e))?;
+        txn.commit().map_err(box_err)?;
+        Ok(applied)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn import_rows(
+        &self,
+        ctx: &CallerContext,
+        req: super::AdminImportRequest,
+    ) -> StoreResult<super::AdminImportOutcome> {
+        use std::collections::{HashMap, HashSet};
+
+        use crate::models::{GovernanceDecision, field_names};
+        use crate::portability::{atom_columns, link_restore};
+
+        let super::AdminImportRequest {
+            caller,
+            memories,
+            links,
+            atom_entries,
+            agent_lineage,
+            signed_events,
+            quarantine_unverified,
+        } = req;
+        let atom_bundle_ids: HashSet<String> = if atom_entries.is_empty() {
+            HashSet::new()
+        } else {
+            memories.iter().map(|m| m.id.clone()).collect()
+        };
+        if !atom_entries.is_empty() {
+            let view: HashSet<&str> = atom_bundle_ids.iter().map(String::as_str).collect();
+            if let Err(refused) = atom_columns::check_bundle(&atom_entries, &view) {
+                return Err(StoreError::InvalidInput {
+                    detail: refused.reason,
+                });
+            }
+        }
+
+        let conn = self.state.lock().await;
+        let import_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let prior_lineage = if agent_lineage.is_empty() {
+            Vec::new()
+        } else {
+            crate::portability::lineage_rebind::sqlite_prior_lineage_state(&conn, &agent_lineage)
+                .map_err(|e| StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                })?
+        };
+        let claimed_agent_memories: Vec<Memory> = if agent_lineage.is_empty() {
+            Vec::new()
+        } else {
+            memories
+                .iter()
+                .filter(|m| m.namespace == crate::models::AGENTS_NAMESPACE)
+                .cloned()
+                .collect()
+        };
+        let mut imported = 0usize;
+        let mut stored_ids: Vec<String> = Vec::new();
+        let mut atom_written: HashSet<String> = HashSet::new();
+        let mut atom_merged: HashMap<String, String> = HashMap::new();
+        let mut pubkey_bindings_stripped = 0usize;
+        let mut quarantined_unverified = 0usize;
+        let mut errors = Vec::new();
+        let mut pending: Vec<serde_json::Value> = Vec::new();
+
+        for mut mem in memories {
+            let original_claim = super::restamp_imported_agent_id(&mut mem, &caller);
+            if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
+                pubkey_bindings_stripped += 1;
+                errors.push(crate::handlers::errors::import_pubkey_stripped_warning(
+                    &mem.id,
+                ));
+            }
+            let resolved_pubkeys = if let Some(author) =
+                crate::identity::attest::presented_attestation_author_needing_bound_key(
+                    &mem,
+                    original_claim.as_deref(),
+                ) {
+                match db::agent_pubkey_for_attestation_at(&conn, author, &mem.created_at) {
+                    Ok(bound) => Some(bound),
+                    Err(_) => {
+                        errors.push(crate::handlers::errors::import_key_history_unavailable_msg());
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let attest = crate::identity::attest::reconcile_imported_attestation(
+                &mut mem,
+                original_claim.as_deref(),
+                true,
+                resolved_pubkeys.as_ref(),
+            );
+            if let Some(cause) = attest.skipped() {
+                errors.push(crate::handlers::errors::import_attest_refused_msg(&cause));
+                continue;
+            }
+            crate::portability::import::normalise_import_overlay(&mut mem, false);
+            if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
+                errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                continue;
+            }
+            if crate::portability::import::quarantine_if_unverified_import(
+                &mut mem,
+                quarantine_unverified,
+            ) {
+                quarantined_unverified += 1;
+            }
+            let agent_id = mem
+                .metadata
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(caller.as_str());
+            let payload_for_pending =
+                serde_json::to_value(&mem).unwrap_or_else(|_| serde_json::json!({}));
+            if let Err(reason) = crate::mcp::consult_pre_governance_decision_gate(
+                &mem.namespace,
+                "store",
+                agent_id,
+                None,
+            ) {
+                errors.push(crate::handlers::errors::import_pre_governance_refusal_msg(
+                    &mem.id, &reason,
+                ));
+                continue;
+            }
+            match db::enforce_governance(
+                &conn,
+                crate::models::GovernedAction::Store,
+                &mem.namespace,
+                agent_id,
+                None,
+                None,
+                &payload_for_pending,
+                ctx.capability.as_ref(),
+            ) {
+                Ok(GovernanceDecision::Allow) => {}
+                Ok(GovernanceDecision::Deny(refusal)) => {
+                    let mut msg =
+                        String::with_capacity(mem.id.len() + 2 + 50 + refusal.reason.len());
+                    msg.push_str(&mem.id);
+                    msg.push_str(": ");
+                    msg.push_str(&crate::governance::deny_message(
+                        "import",
+                        crate::governance::DenyGate::Governance,
+                        &refusal.reason,
+                    ));
+                    errors.push(msg);
+                    continue;
+                }
+                Ok(GovernanceDecision::Pending(pending_id)) => {
+                    pending.push(serde_json::json!({
+                        "id": mem.id,
+                        "namespace": mem.namespace,
+                        (field_names::PENDING_ID): pending_id,
+                    }));
+                    continue;
+                }
+                Err(e) => {
+                    errors.push(crate::handlers::errors::import_governance_error_msg(
+                        &mem.id, &e,
+                    ));
+                    continue;
+                }
+            }
+            match atom_columns::in_row_savepoint(&conn, || {
+                let before = match db::get(&conn, &mem.id)? {
+                    None => None,
+                    Some(existing) => Some((
+                        !db::imported_row_diverges(&existing, &mem),
+                        atom_columns::columns_all_null(&conn, &mem.id)?,
+                    )),
+                };
+                let stored = db::insert_with_source_clock(&conn, &mem)?;
+                let takes = match before {
+                    None => true,
+                    Some((before_same, before_all_null)) => {
+                        let after_same = db::get(&conn, &mem.id)?
+                            .is_some_and(|after| !db::imported_row_diverges(&after, &mem));
+                        atom_columns::written_row_takes_entry(
+                            before_same,
+                            before_all_null,
+                            after_same,
+                        )
+                    }
+                };
+                Ok((takes, stored))
+            }) {
+                Ok((takes, stored_id)) => {
+                    imported += 1;
+                    if stored_id != mem.id {
+                        atom_merged.insert(mem.id.clone(), stored_id.clone());
+                    } else if takes {
+                        atom_written.insert(stored_id.clone());
+                    }
+                    stored_ids.push(stored_id);
+                }
+                Err(e) => {
+                    errors
+                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                }
+            }
+        }
+
+        let (link_receipt, landed_links) = link_restore::restore_links_on_conn(
+            &conn,
+            links,
+            &caller,
+            crate::handlers::sanitize_bulk_row_error,
+        );
+
+        let mut atoms_absent = None;
+        if !atom_entries.is_empty() {
+            if let Err(refused) = atom_columns::check_merged(&atom_entries, &atom_merged) {
+                drop(import_txn);
+                return Err(StoreError::InvalidInput {
+                    detail: refused.reason,
+                });
+            }
+            let applied =
+                atom_columns::apply(&conn, &atom_entries, &|id| atom_written.contains(id))
+                    .map_err(|e| super::atom_columns_store_err(&e))?;
+            atoms_absent = Some(applied.parents_absent);
+        }
+
+        let (agent_lineage_staged, lineage_rebound, lineage_warnings) = if agent_lineage.is_empty()
+        {
+            (0, 0, Vec::new())
+        } else {
+            let (staged, _, rebound, _, warnings) =
+                crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                    &conn,
+                    &prior_lineage,
+                    &claimed_agent_memories,
+                    &agent_lineage,
+                    &signed_events,
+                )
+                .map_err(|e| StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                })?;
+            (staged, rebound, warnings)
+        };
+        import_txn.commit().map_err(box_err)?;
+        Ok(super::AdminImportOutcome {
+            imported,
+            stored_ids,
+            landed_links,
+            link_receipt,
+            errors,
+            pending,
+            pubkey_bindings_stripped,
+            atoms_absent,
+            agent_lineage_staged,
+            lineage_rebound,
+            lineage_warnings,
+            quarantined_unverified,
+        })
+    }
+
+    async fn import_lineage(
+        &self,
+        _ctx: &CallerContext,
+        req: super::LineageImportRequest,
+    ) -> StoreResult<super::LineageImportOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let import_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let prior = crate::portability::lineage_rebind::sqlite_prior_lineage_state(
+            &conn,
+            &req.agent_lineage,
+        )
+        .map_err(|e| StoreError::IntegrityFailed {
+            detail: e.to_string(),
+        })?;
+        let claimed_memories = req.memories.clone();
+        for mut mem in req.memories {
+            let _ = super::restamp_imported_agent_id(&mut mem, &req.caller);
+            let _ = crate::storage::strip_unproven_agent_pubkey_binding(&mut mem);
+            let exists: i64 = conn
+                .query_row(
+                    crate::storage::SQL_COUNT_MEMORY_BY_NS_TITLE,
+                    rusqlite::params![&mem.namespace, &mem.title],
+                    |r| r.get(0),
+                )
+                .map_err(box_err)?;
+            if exists == 0 {
+                db::insert_with_source_clock(&conn, &mem).map_err(write_funnel_err)?;
+            }
+        }
+        let (agent_lineage_staged, signed_events_staged, rebound, lineage_verdict, warnings) =
+            crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                &conn,
+                &prior,
+                &claimed_memories,
+                &req.agent_lineage,
+                &req.signed_events,
+            )
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })?;
+        import_txn.commit().map_err(box_err)?;
+        Ok(super::LineageImportOutcome {
+            agent_lineage_staged,
+            signed_events_staged,
+            rebound,
+            lineage_verdict,
+            warnings,
+        })
+    }
+
+    async fn export_memories_page(
+        &self,
+        cursor: Option<&crate::export_paging::ExportCursor>,
+        limit: usize,
+        as_of: chrono::DateTime<chrono::Utc>,
+        namespace: Option<&str>,
+    ) -> StoreResult<crate::export_paging::ExportMemoriesPage> {
+        let conn = self.state.lock().await;
+        db::export_page::memories_page(&conn, cursor, limit, as_of, namespace)
+            .map_err(export_refusal)
+    }
+
+    async fn export_links_page(
+        &self,
+        scope: &crate::export_paging::ExportPageScope,
+        survivors: &std::collections::HashSet<String>,
+    ) -> StoreResult<crate::export_paging::ExportLinksPage> {
+        let conn = self.state.lock().await;
+        db::export_page::links_page(&conn, scope, survivors).map_err(box_err)
     }
 
     async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
@@ -1565,12 +4711,21 @@ impl MemoryStore for SqliteStore {
         namespace: &str,
     ) -> StoreResult<Option<crate::models::GovernancePolicy>> {
         let conn = self.state.lock().await;
-        Ok(db::resolve_governance_policy(&conn, namespace))
+        // #4043 — a read fault propagates (postgres parity); it is never `None`.
+        db::resolve_governance_policy(&conn, namespace).map_err(box_err)
+    }
+
+    async fn resolve_require_approval_above_depth(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<Option<u32>> {
+        let conn = self.state.lock().await;
+        db::resolve_require_approval_above_depth(&conn, namespace).map_err(box_err)
     }
 
     async fn governance_approve_with_consensus(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         pending_id: &str,
         approver_agent_id: &str,
     ) -> StoreResult<super::ApproveOutcome> {
@@ -1580,13 +4735,7 @@ impl MemoryStore for SqliteStore {
         // gate UNCONDITIONALLY for behavioural parity with the postgres trait
         // impl (`governance_approve_with_consensus`, #1793). The single-operator
         // opt-in lives only on the MCP/CLI free-fn direct callers.
-        let outcome = db::approve_with_approver_type(
-            &conn,
-            pending_id,
-            approver_agent_id,
-            db::ApproveSurface::Http,
-        )
-        .map_err(box_err)?;
+        let outcome = approve_for_ctx(&conn, ctx, pending_id, approver_agent_id)?;
         // Translate the db-layer ApproveOutcome → SAL ApproveOutcome.
         let sal_outcome = match outcome {
             db::ApproveOutcome::Approved => super::ApproveOutcome::Approved,
@@ -1608,7 +4757,14 @@ impl MemoryStore for SqliteStore {
 
     async fn is_registered_agent(&self, agent_id: &str) -> StoreResult<bool> {
         let conn = self.state.lock().await;
-        Ok(db::is_registered_agent(&conn, agent_id))
+        // #3182 — PROPAGATE. `db::is_registered_agent` used to swallow every
+        // rusqlite error into `false`, so a dropped/locked/corrupt `memories`
+        // table answered "this agent is not registered" — a benign-looking
+        // answer that feeds the governance `Registered` level and the
+        // pending-action approver gates, and that the postgres twin reports as
+        // an error. A substrate fault must not be indistinguishable from a
+        // negative registration lookup.
+        db::is_registered_agent(&conn, agent_id).map_err(box_err)
     }
 
     async fn enforce_governance_action(
@@ -1651,6 +4807,51 @@ impl MemoryStore for SqliteStore {
 
     // -------- v0.7.0 Wave-3 Continuation 6 — quota + verify-link ---------
 
+    /// #3181 — REAL sqlite quota gate. The trait default is a silent no-op
+    /// `Ok(())`, documented as safe because "non-postgres adapters … enforce
+    /// at the handler layer (sqlite)" — true for the HTTP/MCP handlers (which
+    /// call `quotas::check_and_record`) but NOT for a TRAIT-routed caller,
+    /// which got no quota gate at all while the postgres twin enforced one.
+    ///
+    /// Delegates to `quotas::check_memory_quota`, the read-only multi-row twin
+    /// of the postgres arithmetic (day-rolled daily counter, cumulative
+    /// storage bytes, defaults when no row exists yet), and maps the typed
+    /// breach onto the SAME `StoreError::QuotaExceeded` envelope postgres
+    /// returns so the 429 wire shape is byte-identical across backends.
+    ///
+    /// An empty/anonymous principal is UNCHARGED, mirroring both the postgres
+    /// twin and the sqlite handler's skip-on-empty.
+    async fn check_memory_quota(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        additional_count: i64,
+        additional_bytes: i64,
+    ) -> StoreResult<()> {
+        let agent_id = ctx.agent_id.as_str();
+        if agent_id.is_empty() {
+            return Ok(());
+        }
+        let conn = self.state.lock().await;
+        match quotas::check_memory_quota(
+            &conn,
+            agent_id,
+            namespace,
+            additional_count,
+            additional_bytes,
+        ) {
+            Ok(()) => Ok(()),
+            Err(quotas::QuotaCheckError::Quota(q)) => Err(StoreError::QuotaExceeded {
+                agent_id: q.agent_id,
+                namespace: q.namespace,
+                limit: q.limit.as_str().to_string(),
+                current: q.current,
+                max: q.max,
+            }),
+            Err(quotas::QuotaCheckError::Sql(e)) => Err(box_err(e)),
+        }
+    }
+
     async fn quota_status(&self, agent_id: &str) -> StoreResult<QuotaStatus> {
         // v0.7.0 #1156 — SAL trait keeps the legacy single-arg shape;
         // the rollup view is the agent-wide aggregate so postgres-
@@ -1667,6 +4868,38 @@ impl MemoryStore for SqliteStore {
         quotas::get_status(&conn, agent_id, namespace).map_err(box_err)
     }
 
+    /// FBL-12 residual (#2378) — delegate to the existing rusqlite
+    /// `crate::quotas::charge_update_growth` so both backends share
+    /// semantics. (The sqlite HTTP `PUT /memories/{id}` branch already
+    /// charges via the rusqlite conn directly; this trait impl exists for
+    /// cross-adapter completeness so any future trait-routed caller gets
+    /// the same enforcement.) The `QuotaCheckError` variants map to the
+    /// same typed `StoreError` shapes the postgres impl returns.
+    async fn charge_update_growth(
+        &self,
+        _ctx: &CallerContext,
+        owner: &str,
+        ns: &str,
+        old_bytes: i64,
+        new_bytes: i64,
+    ) -> StoreResult<i64> {
+        if owner.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.state.lock().await;
+        match quotas::charge_update_growth(&conn, owner, ns, old_bytes, new_bytes) {
+            Ok(delta) => Ok(delta),
+            Err(quotas::QuotaCheckError::Quota(qe)) => Err(StoreError::QuotaExceeded {
+                agent_id: qe.agent_id,
+                namespace: qe.namespace,
+                limit: qe.limit.as_str().to_string(),
+                current: qe.current,
+                max: qe.max,
+            }),
+            Err(quotas::QuotaCheckError::Sql(e)) => Err(box_err(e)),
+        }
+    }
+
     async fn quota_status_list(&self) -> StoreResult<Vec<QuotaStatus>> {
         let conn = self.state.lock().await;
         quotas::list_status(&conn, None).map_err(box_err)
@@ -1675,6 +4908,30 @@ impl MemoryStore for SqliteStore {
     async fn quota_status_list_ns(&self, namespace: &str) -> StoreResult<Vec<QuotaStatus>> {
         let conn = self.state.lock().await;
         quotas::list_status(&conn, Some(namespace)).map_err(box_err)
+    }
+
+    /// #3064 lane L-PGP family F3 — delegates to the sqlite SSOT
+    /// `crate::confidence::calibrate::calibrate_from_shadow`, so the wire
+    /// bytes on this backend are what `memory_calibrate_confidence` emits
+    /// (bounded-window refusal, two-pass streaming aggregation,
+    /// `recall_outcome` backfill on the admin sweep, and all).
+    ///
+    /// v1.0.0 #3507 — `ctx` selects the audience through the SHARED
+    /// [`CallerContext::calibration_audience`], the same helper the postgres
+    /// adapter calls, so the caller gate cannot drift between backends. An
+    /// unusable principal is refused as `InvalidInput`, never widened.
+    async fn calibrate_confidence_report(
+        &self,
+        ctx: &CallerContext,
+        days: i64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> StoreResult<crate::confidence::calibrate::CalibrationReport> {
+        let audience = ctx
+            .calibration_audience()
+            .map_err(|detail| StoreError::InvalidInput { detail })?;
+        let conn = self.state.lock().await;
+        crate::confidence::calibrate::calibrate_from_shadow(&conn, days, now, &audience)
+            .map_err(box_err)
     }
 
     async fn verify_link(&self, filter: VerifyFilter) -> StoreResult<VerifyLinkReport> {
@@ -1723,12 +4980,13 @@ impl MemoryStore for SqliteStore {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
             Option<Vec<u8>>,
             Option<String>,
         )> = match (target_id.as_deref(), relation_filter.as_deref()) {
             (Some(t), Some(r)) => conn
                 .query_row(
-                    "SELECT source_id, target_id, relation, valid_from, valid_until, \
+                    "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
                             observed_by, signature, attest_level
                      FROM memory_links \
                      WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3 \
@@ -1742,8 +5000,9 @@ impl MemoryStore for SqliteStore {
                             r.get::<_, Option<String>>(3)?,
                             r.get::<_, Option<String>>(4)?,
                             r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<Vec<u8>>>(6)?,
-                            r.get::<_, Option<String>>(7)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, Option<Vec<u8>>>(7)?,
+                            r.get::<_, Option<String>>(8)?,
                         ))
                     },
                 )
@@ -1751,7 +5010,7 @@ impl MemoryStore for SqliteStore {
                 .map_err(box_err)?,
             (Some(t), None) => conn
                 .query_row(
-                    "SELECT source_id, target_id, relation, valid_from, valid_until, \
+                    "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
                             observed_by, signature, attest_level
                      FROM memory_links \
                      WHERE source_id = ?1 AND target_id = ?2 \
@@ -1765,8 +5024,9 @@ impl MemoryStore for SqliteStore {
                             r.get::<_, Option<String>>(3)?,
                             r.get::<_, Option<String>>(4)?,
                             r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<Vec<u8>>>(6)?,
-                            r.get::<_, Option<String>>(7)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, Option<Vec<u8>>>(7)?,
+                            r.get::<_, Option<String>>(8)?,
                         ))
                     },
                 )
@@ -1774,7 +5034,7 @@ impl MemoryStore for SqliteStore {
                 .map_err(box_err)?,
             (None, _) => conn
                 .query_row(
-                    "SELECT source_id, target_id, relation, valid_from, valid_until, \
+                    "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
                             observed_by, signature, attest_level
                      FROM memory_links \
                      WHERE source_id = ?1 \
@@ -1788,8 +5048,9 @@ impl MemoryStore for SqliteStore {
                             r.get::<_, Option<String>>(3)?,
                             r.get::<_, Option<String>>(4)?,
                             r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<Vec<u8>>>(6)?,
-                            r.get::<_, Option<String>>(7)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, Option<Vec<u8>>>(7)?,
+                            r.get::<_, Option<String>>(8)?,
                         ))
                     },
                 )
@@ -1797,7 +5058,7 @@ impl MemoryStore for SqliteStore {
                 .map_err(box_err)?,
         };
 
-        let Some((src, tgt, rel, vf, vu, obs, sig, attest)) = row else {
+        let Some((src, tgt, rel, ca, vf, vu, obs, sig, attest)) = row else {
             return Err(StoreError::NotFound {
                 id: format!(
                     "link {source_id} -> {} {}",
@@ -1835,6 +5096,7 @@ impl MemoryStore for SqliteStore {
                         dst_id: &tgt,
                         relation: &rel,
                         observed_by: obs.as_deref(),
+                        created_at: ca.as_deref(),
                         valid_from: vf.as_deref(),
                         valid_until: vu.as_deref(),
                     };
@@ -1863,6 +5125,11 @@ impl MemoryStore for SqliteStore {
             attest_level,
             signature_present,
             observed_by: obs,
+            signed_at: if verified && signature_present {
+                vf
+            } else {
+                None
+            },
             findings,
         })
     }
@@ -1875,11 +5142,34 @@ impl MemoryStore for SqliteStore {
         max_depth: Option<usize>,
         max_results: Option<usize>,
     ) -> StoreResult<Vec<Vec<String>>> {
-        let conn = self.state.lock().await;
+        // #3196 — run the read-heavy traversal on the dedicated read-only
+        // connection (see the `read_state` field doc) so a bounded-but-
+        // nontrivial walk never contends the writer mutex with the write
+        // plane. CONCURRENCY-04: `find_paths` locks ONLY `read_state` (the
+        // visibility `db::get` below reuses the same guard), and no code path
+        // locks both `read_state` and `state`, so there is no lock-order
+        // cycle. CONCURRENCY-20: the guard is a `tokio::sync::Mutex` and no
+        // `.await` occurs while it is held.
+        let conn = self.read_state.lock().await;
         // SQLite's find_paths defaults to current-view (excludes
         // invalidated edges) — match the trait/HTTP contract.
         let paths = db::find_paths(&conn, source_id, target_id, max_depth, max_results, false)
-            .map_err(box_err)?;
+            // #3196 — preserve the typed budget refusal across the SAL
+            // boundary so the HTTP surface returns 400 TRAVERSAL_BUDGET_EXCEEDED
+            // (byte-parity with the postgres twin), not a generic 500 Backend.
+            // Any other db error keeps the existing `box_err` wrapping.
+            .map_err(|e| {
+                e.downcast_ref::<crate::storage::StorageError>()
+                    .filter(|se| {
+                        matches!(se, crate::storage::StorageError::TraversalBudgetExceeded)
+                    })
+                    .map_or_else(
+                        || box_anyhow_ref(&e),
+                        |_| StoreError::TraversalBudgetExceeded {
+                            detail: crate::storage::find_paths_budget_exceeded_message(),
+                        },
+                    )
+            })?;
         // #910 SAL-level scope=private gate (path-traversal flavour) —
         // any path that walks through a memory the caller cannot see
         // is dropped. Fetch each node's metadata once and cache so
@@ -1887,10 +5177,7 @@ impl MemoryStore for SqliteStore {
         // path-length). Fail-closed: a node that cannot be resolved
         // (deleted mid-traversal, or in a namespace this caller can
         // never read) drops every path that touches it.
-        if ctx.bypass_visibility {
-            return Ok(paths);
-        }
-        let caller = ctx.effective_principal();
+        let caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal());
         let mut visible_cache: std::collections::HashMap<String, bool> =
             std::collections::HashMap::new();
         let mut filtered: Vec<Vec<String>> = Vec::with_capacity(paths.len());
@@ -1898,7 +5185,12 @@ impl MemoryStore for SqliteStore {
             for node in &path {
                 let entry = visible_cache.entry(node.clone()).or_insert_with(|| {
                     match db::get(&conn, node) {
-                        Ok(Some(mem)) => is_visible_to_caller(&mem, caller),
+                        Ok(Some(mem)) => crate::visibility::is_readable_on_query(
+                            &mem,
+                            caller,
+                            (node == source_id || node == target_id)
+                                .then_some(mem.namespace.as_str()),
+                        ),
                         // Fail-closed: missing node ⇒ drop the path.
                         Ok(None) | Err(_) => false,
                     }
@@ -1974,9 +5266,14 @@ impl MemoryStore for SqliteStore {
         new_kind: crate::models::MemoryKind,
     ) -> StoreResult<bool> {
         self.gate_record_stop()?;
-        let mut conn = self.state.lock().await;
-        let tx = conn.transaction().map_err(box_err)?;
-        let old_kind: Option<String> = tx
+        let conn = self.state.lock().await;
+        // BEGIN IMMEDIATE (#5084, the #2250 class): this is a read-then-write
+        // (SELECT memory_kind, then UPDATE + signed-event append); a DEFERRED
+        // upgrade fails with SQLITE_BUSY_SNAPSHOT (not retried by
+        // busy_timeout) when another connection commits in between. Dropping
+        // `tx` on an early return rolls back.
+        let tx = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let old_kind: Option<String> = conn
             .query_row(
                 "SELECT memory_kind FROM memories WHERE id = ?1",
                 rusqlite::params![id],
@@ -1996,9 +5293,9 @@ impl MemoryStore for SqliteStore {
         {
             return Ok(false);
         }
-        let changed = tx
+        let changed = conn
             .execute(
-                "UPDATE memories SET memory_kind = ?1, version = version + 1 \
+                "UPDATE memories SET memory_kind = ?1, version = MIN(version, 9223372036854775806) + 1 \
                  WHERE id = ?2 AND memory_kind NOT IN ('reflection', 'persona')",
                 rusqlite::params![new_kind_str, id],
             )
@@ -2031,8 +5328,9 @@ impl MemoryStore for SqliteStore {
             chrono::Utc::now().to_rfc3339(),
             Some(&cause),
         );
-        crate::signed_events::append_signed_event_no_tx(&tx, &event).map_err(box_err)?;
-        tx.commit().map_err(box_err)?;
+        let anchor =
+            crate::signed_events::append_signed_event_no_tx(&conn, &event).map_err(box_err)?;
+        tx.commit_and_emit(anchor).map_err(box_err)?;
         Ok(true)
     }
 
@@ -2093,26 +5391,139 @@ impl MemoryStore for SqliteStore {
         _ctx: &CallerContext,
         id: &str,
         embedding: Option<&[f32]>,
+        space: &str,
     ) -> StoreResult<()> {
+        // #3085 — refuse an unattributed (empty) space stamp for a REAL
+        // vector with the SAME typed error the pg twin returns (the sqlite
+        // funnel `db::set_embedding` also refuses, but as a boxed backend
+        // error — pin the parity here).
+        if embedding.is_some_and(|v| !v.is_empty()) {
+            crate::store::reject_unattributed_space("update_embedding", space)?;
+        }
         let conn = self.state.lock().await;
         match embedding {
-            Some(vec) => db::set_embedding(&conn, id, vec).map_err(box_err),
-            None => db::set_embedding(&conn, id, &[]).map_err(box_err),
+            // #2167 — vector + space stamped atomically; a cleared embedding
+            // NULLs the space too (empty-vector path in `set_embedding`).
+            Some(vec) => db::set_embedding(&conn, id, vec, space).map_err(box_err),
+            None => db::set_embedding(&conn, id, &[], space).map_err(box_err),
         }
+    }
+
+    /// v1.0.0 #2639 — bounded scan of rows whose `memories.embedding`
+    /// column is NULL, so the `serve`-boot embedding-backfill sweep
+    /// ([`crate::store::run_embedding_backfill_on_store`]) actually covers
+    /// an HTTP-only sqlite daemon.
+    ///
+    /// **Why this override exists.** The trait method used to default to
+    /// `Ok(Vec::new())` and ONLY `PostgresStore` implemented it, on the
+    /// stated assumption that "sqlite side-table embeddings are backfilled
+    /// by the MCP boot path". Sqlite embeddings are NOT in a side table
+    /// (`memories.embedding` is a real column, written by
+    /// [`Self::update_embedding`] → `db::set_embedding`), and the MCP boot
+    /// backfill runs only in the stdio process — so `ai-memory serve --db
+    /// x.db` ran no sweep whatsoever and any row that reached storage
+    /// without a vector was permanently unreachable by semantic / hybrid
+    /// recall while still answering keyword search. Degraded-but-repairable
+    /// became permanent purely because the repair path was a silent default.
+    ///
+    /// Delegates to `db::get_unembedded_ids_batch`, which is the SAME
+    /// bounded scan the MCP-boot backfill drains and which already applies
+    /// the #1779 decrypt-or-skip resolver, so an at-rest-encrypted row whose
+    /// envelope will not open is SKIPPED rather than embedded as its empty
+    /// seal placeholder (embedding the placeholder would overwrite a good
+    /// store-time vector under the replace-semantics writer).
+    async fn list_unembedded(
+        &self,
+        ctx: &CallerContext,
+        limit: usize,
+    ) -> StoreResult<Vec<(String, String, String)>> {
+        // #1586 (SEC) — this returns id+title+content of EVERY unembedded row
+        // regardless of namespace/scope, so it is an admin-only sweep
+        // primitive. Mirrors the `PostgresStore` gate verbatim: a non-admin
+        // context gets an empty result, never cross-tenant private content.
+        // The sole production caller is the serve-boot sweep under
+        // `CallerContext::for_admin`. The `ctx` is load-bearing, not
+        // decorative.
+        if !ctx.bypass_visibility {
+            // #1586 / #3241 — empty here is the documented admin gate
+            // ("you may not see this corpus"), NOT "nothing to embed".
+            // The serve-boot sweep is the sole caller and uses for_admin.
+            // Do not change this to UnsupportedCapability (SUCCESSOR-RULES
+            // §3; pinned by cov_ga2_postgres list_unembedded_refuses_non_admin).
+            return Ok(Vec::new());
+        }
+        let conn = self.state.lock().await;
+        db::get_unembedded_ids_batch_amortised(&conn, limit, &self.embed_skip_amort)
+            .map_err(box_err)
+    }
+
+    /// v1.0.0 #3345 — sqlite arm of the curator-report backlog collapse.
+    /// Delegates to the shared `curator::reports` primitives so the CLI's
+    /// direct-connection path and this SAL path cannot diverge.
+    async fn prune_curator_reports(
+        &self,
+        ctx: &CallerContext,
+        apply: bool,
+    ) -> StoreResult<crate::curator::reports::PruneReport> {
+        // Admin-only: the collapse rewrites substrate rows across every owner.
+        // Unlike `list_unembedded` (whose empty vec is the documented gate)
+        // this refuses LOUDLY — a silent zero-count "success" would tell an
+        // operator their 25k-row backlog was already clean.
+        if !ctx.bypass_visibility {
+            return Err(StoreError::PermissionDenied {
+                action: "prune_curator_reports".to_string(),
+                target: crate::autonomy::CURATOR_REPORTS_NAMESPACE.to_string(),
+                reason: "admin context required".to_string(),
+            });
+        }
+        let conn = self.state.lock().await;
+        crate::curator::reports::prune_reports(&conn, apply).map_err(box_err)
+    }
+
+    /// #3181 — REAL `set_embeddings_batch`. The trait default loops
+    /// `update_embedding` in autocommit and increments `written` UNCONDITIONALLY
+    /// once per entry, so it reported a write for an id that no longer exists
+    /// (a GHOST count — a claims-truth defect: the embedding-backfill logs and
+    /// the caller's progress accounting both consumed that number), and a
+    /// mid-batch fault left a committed prefix. The postgres twin already ran
+    /// one transaction per chunk and counted `rows_affected`.
+    ///
+    /// This delegates to the sqlite SSOT `db::set_embeddings_batch`, which the
+    /// trait doc has always named as the shape to mirror: ONE transaction per
+    /// chunk, per-namespace dim validation, and `changes()`-derived counts, so
+    /// a vanished id contributes 0 and a fault aborts at most one chunk.
+    async fn set_embeddings_batch(
+        &self,
+        _ctx: &CallerContext,
+        entries: &[(String, Vec<f32>)],
+        space: &str,
+    ) -> StoreResult<usize> {
+        let mut conn = self.state.lock().await;
+        db::set_embeddings_batch(&mut conn, entries, space).map_err(box_err)
     }
 
     async fn find_by_title_namespace(
         &self,
         title: &str,
         namespace: &str,
+        viewer: Option<&str>,
     ) -> StoreResult<Option<String>> {
         let conn = self.state.lock().await;
-        db::find_by_title_namespace(&conn, title, namespace).map_err(box_err)
+        db::find_by_title_namespace(&conn, title, namespace, viewer).map_err(box_err)
     }
 
     async fn get_embedding(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Option<Vec<f32>>> {
         let conn = self.state.lock().await;
         db::get_embedding(&conn, id).map_err(box_err)
+    }
+
+    async fn get_embedding_with_space(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
+        let conn = self.state.lock().await;
+        db::get_embedding_with_space(&conn, id).map_err(box_err)
     }
 
     async fn next_versioned_title(&self, base_title: &str, namespace: &str) -> StoreResult<String> {
@@ -2122,7 +5533,10 @@ impl MemoryStore for SqliteStore {
 
     async fn find_contradictions(&self, title: &str, namespace: &str) -> StoreResult<Vec<Memory>> {
         let conn = self.state.lock().await;
-        db::find_contradictions(&conn, title, namespace).map_err(box_err)
+        // #3712 — the trait method carries no caller identity and has no
+        // production caller (both write surfaces call `db::` directly with
+        // their viewer); trust-all here is the documented posture, not a gap.
+        db::find_contradictions(&conn, title, namespace, None).map_err(box_err)
     }
 
     async fn invalidate_link(
@@ -2131,9 +5545,11 @@ impl MemoryStore for SqliteStore {
         target_id: &str,
         relation: &str,
         valid_until: Option<&str>,
+        actor: Option<&str>,
     ) -> StoreResult<crate::store::KgInvalidateRow> {
         let conn = self.state.lock().await;
-        match db::invalidate_link(&conn, source_id, target_id, relation, valid_until)
+        // #3203 — carry the ACTING principal into the audit leaf.
+        match db::invalidate_link(&conn, source_id, target_id, relation, valid_until, actor)
             .map_err(box_err)?
         {
             Some(res) => Ok(crate::store::KgInvalidateRow {
@@ -2169,50 +5585,122 @@ impl MemoryStore for SqliteStore {
         payload: &str,
         priority: Option<i32>,
         tier: Option<&Tier>,
+        why_trace: Option<&str>,
     ) -> StoreResult<String> {
-        // Compose the notify memory using the same shape as
-        // `mcp::handle_notify`: a memory in `_inbox/<target_agent>` with
-        // `metadata.target_agent_id` set so subsequent inbox pulls find it.
-        let now = chrono::Utc::now().to_rfc3339();
-        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
-        let priority = priority.unwrap_or(5);
-        let metadata = serde_json::json!({
-            "agent_id": &ctx.agent_id,
-            (field_names::TARGET_AGENT_ID): target_agent,
-            "notify": true,
-        });
-        let mem = Memory {
-            id: uuid::Uuid::new_v4().to_string(),
-            tier: resolved_tier,
-            namespace: crate::inbox_namespace(target_agent),
-            title: title.to_string(),
-            content: payload.to_string(),
-            tags: vec!["notify".to_string()],
+        self.notify_outcome(
+            ctx,
+            target_agent,
+            title,
+            payload,
             priority,
-            confidence: 1.0,
-            source: "notify".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-            cid: None,
-        };
+            tier,
+            why_trace,
+            None,
+        )
+        .await
+        .map(|o| o.id)
+    }
+
+    async fn a2a_task_insert(
+        &self,
+        task: &crate::storage::a2a_tasks::A2aTaskRow,
+    ) -> StoreResult<()> {
         let conn = self.state.lock().await;
-        db::insert(&conn, &mem).map_err(box_err)
+        crate::storage::a2a_tasks::a2a_task_insert(&conn, task).map_err(box_err)
+    }
+
+    async fn a2a_task_get(
+        &self,
+        agent_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_get(&conn, agent_id, id).map_err(box_err)
+    }
+
+    async fn a2a_task_list(
+        &self,
+        agent_id: &str,
+        filter: &crate::storage::a2a_tasks::A2aTaskFilter,
+    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_list(&conn, agent_id, filter).map_err(box_err)
+    }
+
+    async fn a2a_task_transition(
+        &self,
+        agent_id: &str,
+        id: &str,
+        from_states: &[&str],
+        to_state: &str,
+        update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+    ) -> StoreResult<bool> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_transition(
+            &conn,
+            agent_id,
+            id,
+            from_states,
+            to_state,
+            update,
+        )
+        .map_err(box_err)
+    }
+
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_export(&conn).map_err(box_err)
+    }
+
+    async fn notify_stamped(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> StoreResult<String> {
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            system_metadata,
+            None,
+        )
+        .await
+        .map(|o| o.id)
+    }
+
+    async fn notify_outcome(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+            idempotency_key,
+        )
+        .await
     }
 
     // ------------------------------------------------------------------
@@ -2223,14 +5711,66 @@ impl MemoryStore for SqliteStore {
     /// `execute_pending_action` (which returned `UnsupportedCapability`).
     /// Delegates to the canonical sqlite primitive `db::execute_pending_action`
     /// so the SAL trait is the canonical execute surface across backends.
+    ///
+    /// #8564 — the delete and tier-bump arms run under the REQUESTER's
+    /// owner gate ([`execute_owner_gate`]), the SQLite twin of the
+    /// Postgres arms (f30c81a7f): another agent's row and an unstamped
+    /// row are refused `PermissionDenied` and left untouched.
     async fn execute_pending_action(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         pending_id: &str,
     ) -> StoreResult<Option<String>> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::execute_pending_action(&conn, pending_id).map_err(box_err)
+        let gate = |conn: &rusqlite::Connection,
+                    pa: &crate::models::PendingAction,
+                    mid: &str,
+                    arm: db::ExecuteArm|
+         -> anyhow::Result<()> {
+            execute_owner_gate(conn, ctx, pa, mid, arm).map_err(anyhow::Error::new)
+        };
+        db::execute_pending_action_gated(&conn, pending_id, Some(&gate)).map_err(|e| {
+            if let Some(se) = e.downcast_ref::<db::StorageError>() {
+                match se {
+                    db::StorageError::PendingReplayAdmissionDenied {
+                        pending_id, reason, ..
+                    } => {
+                        return StoreError::PermissionDenied {
+                            action: crate::store::EXECUTE_PENDING_ACTION.to_string(),
+                            target: pending_id.clone(),
+                            reason: reason.clone(),
+                        };
+                    }
+                    db::StorageError::MemoryNotFound { id, .. } => {
+                        return StoreError::NotFound { id: id.clone() };
+                    }
+                    _ => {}
+                }
+            }
+            e.downcast::<StoreError>().unwrap_or_else(box_err)
+        })
+    }
+
+    /// #4025 — the federated approve-then-effect unit (see
+    /// `db::approve_execute_pending_action`): the approval commits only after
+    /// the effect landed. Store-backed surface ⇒ the Http eligibility posture,
+    /// parity with `approve_with_approver_type` above.
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::approve_execute_pending_action(
+            &conn,
+            pending_id,
+            approver_agent_id,
+            db::ApproveSurface::Http,
+        )
+        .map_err(box_err)
     }
 
     /// FX-C2-batch5 — Sqlite override matching the nominal SQLite
@@ -2239,7 +5779,7 @@ impl MemoryStore for SqliteStore {
     /// `governance_approve_with_consensus` for one less indirection).
     async fn approve_with_approver_type(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         pending_id: &str,
         approver_agent_id: &str,
     ) -> StoreResult<super::ApproveOutcome> {
@@ -2248,13 +5788,7 @@ impl MemoryStore for SqliteStore {
         // enforce the Human-arm gate UNCONDITIONALLY for parity with the
         // postgres trait impl (#1793). MCP/CLI single-operator opt-in lives on
         // the free-fn direct callers only.
-        let outcome = db::approve_with_approver_type(
-            &conn,
-            pending_id,
-            approver_agent_id,
-            db::ApproveSurface::Http,
-        )
-        .map_err(box_err)?;
+        let outcome = approve_for_ctx(&conn, ctx, pending_id, approver_agent_id)?;
         let sal = match outcome {
             db::ApproveOutcome::Approved => super::ApproveOutcome::Approved,
             db::ApproveOutcome::Pending { votes, quorum } => {
@@ -2271,6 +5805,39 @@ impl MemoryStore for SqliteStore {
             db::ApproveOutcome::Rejected(reason) => super::ApproveOutcome::Rejected(reason),
         };
         Ok(sal)
+    }
+
+    /// v1.0.0 #3448 — SAL port of the #3388 approver-gated reject. Delegates
+    /// to `db::reject_with_approver_type` with `ApproveSurface::Http`, exactly
+    /// as the `approve_with_approver_type` override above does: this trait
+    /// surface is the store-backed (multi-tenant) daemon, so the gate is
+    /// enforced UNCONDITIONALLY for parity with the postgres impl. The
+    /// single-operator MCP/CLI opt-in lives on the free-fn direct callers only.
+    ///
+    /// `db::RejectOutcome::NotFound` is carried through as
+    /// [`super::RejectOutcome::NotFound`] rather than mapped to
+    /// `StoreError::NotFound` (which is what the approve override does),
+    /// because the reject surfaces render "not found or already decided" as
+    /// their own 404 envelope and that wire text must stay byte-identical.
+    async fn reject_with_approver_type(
+        &self,
+        _ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<super::RejectOutcome> {
+        let conn = self.state.lock().await;
+        let outcome = db::reject_with_approver_type(
+            &conn,
+            pending_id,
+            approver_agent_id,
+            db::ApproveSurface::Http,
+        )
+        .map_err(box_err)?;
+        Ok(match outcome {
+            db::RejectOutcome::Rejected => super::RejectOutcome::Rejected,
+            db::RejectOutcome::Refused(reason) => super::RejectOutcome::Refused(reason),
+            db::RejectOutcome::NotFound => super::RejectOutcome::NotFound,
+        })
     }
 
     /// FX-C2-batch5 — Sqlite override matching the nominal SQLite
@@ -2313,6 +5880,14 @@ impl MemoryStore for SqliteStore {
                 relation: n.relation,
                 depth: n.depth,
                 path: n.path,
+                // #3424 — carry the five display fields the sqlite row ALREADY
+                // has. They were dropped here, which is half of why the two
+                // backends projected different wire shapes.
+                title: n.title,
+                target_namespace: n.target_namespace,
+                valid_from: n.valid_from,
+                valid_until: n.valid_until,
+                observed_by: n.observed_by,
             })
             .collect())
     }
@@ -2348,23 +5923,40 @@ impl MemoryStore for SqliteStore {
     /// `(canonical_name, namespace)`.
     async fn entity_register(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         canonical_name: &str,
         namespace: &str,
         aliases: &[String],
         extra_metadata: &serde_json::Value,
         agent_id: Option<&str>,
     ) -> StoreResult<crate::models::EntityRegistration> {
+        // #8497 - owner = the caller context's verified principal, the same
+        // shared rule the postgres twin applies.
+        let owner = crate::identity::entity_owner::trait_entity_owner(
+            &ctx.agent_id,
+            agent_id,
+            extra_metadata,
+            namespace,
+            canonical_name,
+        )
+        .map_err(|m| StoreError::PermissionDenied {
+            action: crate::identity::entity_owner::OP_ENTITY_REGISTER.to_string(),
+            target: format!("{namespace}/{canonical_name}"),
+            reason: m.to_string(),
+        })?;
         let conn = self.state.lock().await;
-        db::entity_register(
+        // #8557 — the alias merge is owner-gated on the context principal.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        db::entity_register_as(
             &conn,
             canonical_name,
             namespace,
             aliases,
             extra_metadata,
-            agent_id,
+            Some(&owner),
+            &principal,
         )
-        .map_err(box_err)
+        .map_err(|e| owner_refusal_or_backend(&e, namespace))
     }
 
     /// FX-C2-batch5 — list archived memories. Thin delegate to
@@ -2379,6 +5971,30 @@ impl MemoryStore for SqliteStore {
         let conn = self.state.lock().await;
         db::list_archived(&conn, namespace, limit, offset).map_err(box_err)
     }
+
+    async fn export_archived_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+        let conn = self.state.lock().await;
+        archive_migrate_9946::export_archived_page_sqlite(&conn, namespace, limit, offset)
+    }
+
+    async fn import_archived(
+        &self,
+        rows: &[crate::portability::read::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        archive_migrate_9946::import_archived_sqlite(&conn, rows)
+    }
+
+    async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
+        let conn = self.state.lock().await;
+        db::archive_stats(&conn).map_err(box_err)
+    }
 }
 
 // #1643 — the `SqliteTransaction` placeholder (a `Transaction` impl
@@ -2387,7 +6003,7 @@ impl MemoryStore for SqliteStore {
 // `UnsupportedCapability` trait default), but a future override would
 // have handed callers a transaction that doesn't transact — the
 // classic loaded-footgun. When real SAL transactions land, implement
-// them honestly (rusqlite `unchecked_transaction` through the mutex)
+// them honestly (`crate::storage::connection::WriteTxn`, BEGIN IMMEDIATE, through the mutex)
 // rather than resurrecting the no-op.
 
 #[cfg(test)]
@@ -2399,6 +6015,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "sal-test".to_string(),
@@ -2429,49 +6047,269 @@ mod tests {
         }
     }
 
+    // FBL-08 (v1.0.0 pre-ship 3x7) — SqliteStore::delete_link removes the
+    // directional edge from the CONFIGURED store and reports removal
+    // truthfully. This is the trait method the postgres `DELETE
+    // /api/v1/links` handler now routes through instead of running
+    // `db::delete_link` against an unrelated local sqlite file.
+    #[tokio::test]
+    async fn fbl08_delete_link_removes_edge_and_reports_removal() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let store = SqliteStore::open(tmp.path()).expect("open");
+        let ctx = CallerContext::for_agent("alice");
+        let a = test_memory("fbl08-src", "source body");
+        let b = test_memory("fbl08-dst", "target body");
+        let src = store.store(&ctx, &a).await.expect("store a");
+        let dst = store.store(&ctx, &b).await.expect("store b");
+        let link = MemoryLink {
+            source_id: src.clone(),
+            target_id: dst.clone(),
+            relation: crate::models::MemoryLinkRelation::default(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store.link_signed(&ctx, &link, None).await.expect("link");
+        let before = store.get_links_for_anchor(&src).await.expect("links");
+        assert_eq!(before.len(), 1, "edge should exist before delete");
+        // First delete removes it and reports true.
+        let removed = store.delete_link(&ctx, &src, &dst).await.expect("delete");
+        assert!(removed, "delete_link must report the edge was removed");
+        let after = store.get_links_for_anchor(&src).await.expect("links");
+        assert!(
+            after.is_empty(),
+            "edge must be gone from the configured store after delete"
+        );
+        // Re-deleting a gone edge reports false — never a lie.
+        let again = store.delete_link(&ctx, &src, &dst).await.expect("delete");
+        assert!(!again, "re-deleting a gone edge must report false");
+    }
+
     #[tokio::test]
     async fn inherited_trait_defaults_roundtrip_cov() {
-        // Coverage: SqliteStore inherits the trait DEFAULT impls for
-        // store_with_embedding (forwards to store), store_batch (loops
-        // store), list_unembedded (empty), set_embeddings_batch (loops
-        // update_embedding — a no-op on the inline-vector-less sqlite
-        // adapter). Exercise each so the SAL default arms are covered.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        // Coverage: SqliteStore inherits the #2638 `store_with_embedding`
+        // refuse (embeddings are written out-of-band; a success here would
+        // drop the vector). #3181 — `store_batch` and `set_embeddings_batch`
+        // are overrides (atomic batch / actual-row counts), pinned further
+        // by `tests/sal_parity_batch_atomicity_3181.rs`. `list_unembedded`
+        // is implemented (#2639) but admin-gated (#1586): a tenant context
+        // still gets empty.
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
 
-        let m = test_memory("def-emb", "store_with_embedding default forwards to store");
-        let id = store
-            .store_with_embedding(&ctx, &m, Some(&[0.1f32, 0.2, 0.3]))
+        let m = test_memory("def-emb", "store_with_embedding must not drop the vector");
+        match store
+            .store_with_embedding(&ctx, &m, Some(&[0.1f32, 0.2, 0.3]), Some("test#none"))
             .await
-            .expect("store_with_embedding default");
-        assert_eq!(id, m.id);
-        assert!(store.get(&ctx, &m.id).await.expect("get").id == m.id);
+        {
+            Err(StoreError::UnsupportedCapability { capability }) => {
+                assert_eq!(capability, "STORE_WITH_EMBEDDING");
+            }
+            Err(other) => panic!("expected UnsupportedCapability, got: {other}"),
+            Ok(_) => {
+                panic!("store_with_embedding must never report SUCCESS while dropping the vector")
+            }
+        }
+        assert!(
+            store.get(&ctx, &m.id).await.is_err(),
+            "a refused write must not have persisted the row"
+        );
 
         let batch = vec![
             test_memory("def-batch-1", "batch row one body"),
             test_memory("def-batch-2", "batch row two body"),
         ];
-        let ids = store
-            .store_batch(&ctx, &batch)
-            .await
-            .expect("store_batch default");
+        let ids = store.store_batch(&ctx, &batch).await.expect("store_batch");
         assert_eq!(ids.len(), 2);
 
-        // list_unembedded default = empty; update_embedding default =
-        // no-op Ok; set_embeddings_batch default loops it and counts.
+        // A row the remaining assertions can key on.
+        store.store(&ctx, &m).await.expect("store");
+
+        // v1.0.0 #2639 — `list_unembedded` is now IMPLEMENTED on this
+        // adapter, but it is admin-only: a tenant context still gets an
+        // empty result (the #1586 cross-tenant-content gate), never the
+        // corpus. The real scan is covered by
+        // `list_unembedded_scans_null_embedding_rows_for_admin_2639`.
+        // `set_embeddings_batch` counts ROWS ACTUALLY UPDATED (#3181).
         let unembedded = store
             .list_unembedded(&ctx, 10)
             .await
-            .expect("list_unembedded default");
-        assert!(unembedded.is_empty(), "default list_unembedded is empty");
+            .expect("list_unembedded (tenant ctx)");
+        assert!(
+            unembedded.is_empty(),
+            "a non-admin caller must never receive unembedded corpus rows"
+        );
+        // update_embedding writes `memories.embedding`;
+        // set_embeddings_batch default loops it and counts.
         let written = store
-            .set_embeddings_batch(&ctx, &[(m.id.clone(), vec![0.4f32, 0.5])])
+            .set_embeddings_batch(
+                &ctx,
+                &[(m.id.clone(), vec![0.4f32, 0.5])],
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
             .await
-            .expect("set_embeddings_batch default");
+            .expect("set_embeddings_batch");
         assert_eq!(
             written, 1,
-            "default set_embeddings_batch counts the no-op writes"
+            "set_embeddings_batch counts the row it actually updated"
+        );
+    }
+
+    /// v1.0.0 #2639 — `SqliteStore::list_unembedded` REALLY enumerates
+    /// `memories.embedding IS NULL` rows for an admin sweep context, so the
+    /// `serve`-boot backfill covers an HTTP-only sqlite daemon. Pre-#2639
+    /// the adapter inherited the `Ok(Vec::new())` trait default, so the
+    /// sweep read "nothing to embed" on EVERY boot and unembedded rows were
+    /// permanently invisible to semantic + hybrid recall.
+    #[tokio::test]
+    async fn list_unembedded_scans_null_embedding_rows_for_admin_2639() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let store = SqliteStore::open(tmp.path()).expect("open");
+        let tenant = CallerContext::for_agent("alice");
+        let admin = CallerContext::for_admin("test-backfill");
+
+        let a = test_memory("unembedded-a", "alpha body text");
+        let b = test_memory("unembedded-b", "beta body text");
+        store.store(&tenant, &a).await.expect("store a");
+        store.store(&tenant, &b).await.expect("store b");
+
+        let rows = store
+            .list_unembedded(&admin, 10)
+            .await
+            .expect("admin list_unembedded");
+        let ids: Vec<&str> = rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert!(
+            ids.contains(&a.id.as_str()) && ids.contains(&b.id.as_str()),
+            "both NULL-embedding rows must be enumerated, got {ids:?}"
+        );
+
+        // The `limit` is honoured so the boot sweep stays bounded.
+        let one = store
+            .list_unembedded(&admin, 1)
+            .await
+            .expect("bounded scan");
+        assert_eq!(one.len(), 1, "limit must bound the scan");
+
+        // A row that gains a vector leaves the scan set — the sweep is
+        // monotone and terminates.
+        store
+            .update_embedding(
+                &admin,
+                &a.id,
+                Some(&[0.1f32, 0.2, 0.3]),
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
+            .await
+            .expect("update_embedding");
+        let after = store.list_unembedded(&admin, 10).await.expect("rescan");
+        let after_ids: Vec<&str> = after.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert!(
+            !after_ids.contains(&a.id.as_str()),
+            "an embedded row must drop out of the unembedded scan, got {after_ids:?}"
+        );
+        assert!(
+            after_ids.contains(&b.id.as_str()),
+            "the still-unembedded row must remain enumerable"
+        );
+    }
+
+    /// #3344 — an undecryptable sealed row is skipped, remembered in
+    /// `embed_skip`, omitted from a second scan, and retried after the
+    /// stored fingerprint goes stale (healing path).
+    #[tokio::test]
+    async fn list_unembedded_persists_skip_for_undecryptable_3344() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let path = tmp.path().to_path_buf();
+        let store = SqliteStore::open(&path).expect("open");
+        let admin = CallerContext::for_admin("test-3344");
+        let unique = uuid::Uuid::new_v4();
+        let sealed_id = format!("unemb3344-sealed-{unique}");
+        let plain = test_memory("plain-3344", "plain unencrypted body");
+        let plain_id = store.store(&admin, &plain).await.expect("store plain");
+        {
+            let conn = store.state.lock().await;
+            conn.execute(
+                "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, \
+                     confidence, source, created_at, updated_at, metadata, encrypted_envelope) \
+                 VALUES (?1, 'mid', 'sal-test', 'sealed', '', '[]', 5, 1.0, 'test', \
+                     datetime('now'), datetime('now'), '{\"agent_id\":\"ai:sal-test\"}', ?2)",
+                rusqlite::params![&sealed_id, vec![3u8, 0xde, 0xad, 0xbe, 0xef]],
+            )
+            .expect("insert sealed");
+        }
+        let first = store
+            .list_unembedded(&admin, 1_000)
+            .await
+            .expect("first scan");
+        assert!(
+            !first.iter().any(|(id, _, _)| id == &sealed_id),
+            "ALLOWED: undecryptable sealed row must be skipped"
+        );
+        assert!(
+            first
+                .iter()
+                .any(|(id, _, c)| id == &plain_id && c == "plain unencrypted body"),
+            "ALLOWED: plain row is returned verbatim, got {first:?}"
+        );
+        let skip_count: i64 = {
+            let conn = store.state.lock().await;
+            conn.query_row(
+                "SELECT COUNT(*) FROM embed_skip WHERE memory_id = ?1",
+                rusqlite::params![&sealed_id],
+                |r| r.get(0),
+            )
+            .expect("skip count")
+        };
+        assert_eq!(skip_count, 1, "first scan must persist a skip marker");
+
+        let tenant = CallerContext::for_agent("alice");
+        let denied = store
+            .list_unembedded(&tenant, 1_000)
+            .await
+            .expect("DENIED scan");
+        assert!(
+            denied.is_empty(),
+            "DENIED: non-admin list_unembedded must be empty"
+        );
+
+        {
+            let conn = store.state.lock().await;
+            conn.execute(
+                "UPDATE embed_skip SET key_fingerprint = 'stale-fp' WHERE memory_id = ?1",
+                rusqlite::params![&sealed_id],
+            )
+            .expect("stale the skip");
+        }
+        // Planting a stale stored fingerprint is not a live-key change.
+        // A fresh store instance is the amortisation reset (no process-global).
+        drop(store);
+        let store = SqliteStore::open(&path).expect("reopen");
+        let retried = store
+            .list_unembedded(&admin, 1_000)
+            .await
+            .expect("retry scan");
+        assert!(
+            !retried.iter().any(|(id, _, _)| id == &sealed_id),
+            "retry still cannot decrypt, so the row stays omitted"
+        );
+        let fp: String = {
+            let conn = store.state.lock().await;
+            conn.query_row(
+                "SELECT key_fingerprint FROM embed_skip WHERE memory_id = ?1",
+                rusqlite::params![&sealed_id],
+                |r| r.get(0),
+            )
+            .expect("fp after retry")
+        };
+        assert_ne!(
+            fp, "stale-fp",
+            "healing must re-record under the live key fingerprint, got {fp}"
         );
     }
 
@@ -2482,7 +6320,7 @@ mod tests {
         // rows were invisible. Seed 260 high-priority non-matching
         // rows (crossing the 256-row page) + 2 LOW-priority matching
         // rows that sort last; the paged adapter impl must find both.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         for i in 0..260 {
@@ -2514,22 +6352,27 @@ mod tests {
         // #1634 — the sqlite adapter passed a literal None into the
         // expires_at slot (the pg twin honored it per #1423), so any
         // trait caller setting it had the field silently dropped.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let m = test_memory("exp-1634", "expiry-thread fixture body");
         store.store(&ctx, &m).await.expect("store");
-        let want = "2027-01-01T00:00:00+00:00";
+        let caller_input = "2027-01-01T00:00:00+00:00";
         let patch = UpdatePatch {
-            expires_at: Some(want.to_string()),
+            expires_at: Some(caller_input.to_string()),
             ..Default::default()
         };
         store.update(&ctx, &m.id, patch).await.expect("update");
         let got = store.get(&ctx, &m.id).await.expect("get");
+        // #2332 (FBL-02): the update funnel canonicalizes expires_at to the
+        // fixed-UTC rendering, so the row holds the canonical form of the
+        // caller's instant — same instant, canonical bytes.
+        let want = crate::validate::canonicalize_valid_time(caller_input)
+            .expect("caller input is valid RFC3339");
         assert_eq!(
             got.expires_at.as_deref(),
-            Some(want),
-            "#1634: patch.expires_at must reach the row"
+            Some(want.as_str()),
+            "#1634: patch.expires_at must reach the row (canonicalized per #2332)"
         );
     }
 
@@ -2585,7 +6428,7 @@ mod tests {
 
     #[tokio::test]
     async fn roundtrip_store_get() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let mem = test_memory("hello", "world one two three four five six seven");
@@ -2596,7 +6439,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_missing_returns_not_found() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let err = store
@@ -2608,7 +6451,7 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_declare_sqlite_reality() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let caps = store.capabilities();
         assert!(caps.contains(Capabilities::DURABLE));
@@ -2686,15 +6529,33 @@ mod tests {
         );
     }
 
+    /// `verify` flags a row whose `metadata.agent_id` is missing — the
+    /// integrity check `super::integrity_findings` exists for exactly this
+    /// corruption class (direct on-disk tampering / a legacy pre-covenant
+    /// row), so the corrupt state MUST be established via a RAW write.
+    ///
+    /// #2106 (covenant clause 2, PR #2101) closed the omission-erasure hole:
+    /// `update_with_expected_version` now overlays the OLD row's immutable
+    /// provenance keys (`agent_id` / `derived_from` /
+    /// `consolidated_from_agents`) back onto any patch that omits them, so a
+    /// caller `update(metadata: {})` can NO LONGER wipe authorship — erasure
+    /// being strictly worse than the rewrite the clause-2 gate already
+    /// refuses. The former version of this test corrupted agent_id via that
+    /// very `update(metadata: {})` path; post-#2106 that path preserves
+    /// agent_id, so this test now (a) asserts the covenant preservation and
+    /// (b) exercises the real `verify` detection via a raw metadata wipe.
     #[tokio::test]
-    async fn verify_flags_empty_content() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    async fn verify_flags_missing_agent_id_update_preserves_2106() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let mut mem = test_memory("hello", "x content long enough to pass validate");
         mem.content = "nonempty for store".to_string();
         let id = store.store(&ctx, &mem).await.expect("store");
-        // Manually corrupt metadata.agent_id via update.
+
+        // #2106 — a full-object metadata patch that OMITS agent_id must NOT
+        // erase the stored author; the provenance overlay preserves it, so
+        // `verify` still sees a clean row.
         store
             .update(
                 &ctx,
@@ -2706,7 +6567,33 @@ mod tests {
             )
             .await
             .expect("update");
-        let report = store.verify(&ctx, &id).await.expect("verify");
+        let preserved = store.verify(&ctx, &id).await.expect("verify");
+        assert!(
+            preserved.integrity_ok,
+            "#2106: an omitting metadata patch must PRESERVE agent_id, not erase it"
+        );
+
+        // Raw on-disk corruption (bypassing the caller preservation overlay)
+        // wipes agent_id — the tampering class the integrity check detects.
+        // Scope the connection guard so it is released before `verify` re-locks.
+        {
+            let conn = store.state.lock().await;
+            conn.execute(
+                "UPDATE memories SET metadata = '{}' WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .expect("raw metadata wipe");
+        }
+        // #910 / #1624 — tenant verify folds a now-invisible row to
+        // NotFound (empty owner vs named caller). The integrity finding
+        // is an admin/bypass scan; using the tenant ctx here returned
+        // NotFound and the SAL-only gate failed closed on that unwrap.
+        match store.verify(&ctx, &id).await {
+            Err(StoreError::NotFound { .. }) => {}
+            other => panic!("tenant verify after authorship wipe must be NotFound, got {other:?}"),
+        }
+        let admin = CallerContext::for_admin("test-verify-2106");
+        let report = store.verify(&admin, &id).await.expect("admin verify");
         assert!(!report.integrity_ok);
         assert!(
             report
@@ -2724,14 +6611,62 @@ mod tests {
     // ---------------------------------------------------------------------
 
     fn fresh_store() -> SqliteStore {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
-        // Drop the NamedTempFile guard so close() doesn't race the DB
+        // Drop the SidecarTempFile guard so close() doesn't race the DB
         // open; the path leaks but it's under the OS tmp dir which
         // colima/macOS reaps. Tests run hermetically inside a worktree
         // tempdir; no /tmp violation per project rule.
-        std::mem::forget(tmp);
+        crate::test_tmp_retain::retain(tmp);
         SqliteStore::open(&path).expect("open SqliteStore")
+    }
+
+    #[tokio::test]
+    async fn sweep_pending_action_timeouts_delegates_and_returns_pairs_fbl22() {
+        // FBL-22 — the SAL sqlite delegate must flip a stale pending row to
+        // `status='expired'` and return its `(id, namespace)` pair (the free-fn
+        // internals are exhaustively covered in `storage/mod.rs`; this pins the
+        // trait-surface wiring). A non-positive default disables the sweep.
+        let store = fresh_store();
+        {
+            let conn = store.state.lock().await;
+            conn.execute(
+                "INSERT INTO pending_actions
+                     (id, action_type, namespace, payload, requested_by, requested_at,
+                      status, default_timeout_seconds)
+                 VALUES (?1, 'store', ?2, '{}', 'tester', ?3, 'pending', NULL)",
+                rusqlite::params![
+                    "stale-sal-1",
+                    "ns/sal",
+                    (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339()
+                ],
+            )
+            .expect("insert stale pending row");
+        }
+        let expired = store
+            .sweep_pending_action_timeouts(crate::SECS_PER_HOUR)
+            .await
+            .expect("sweep");
+        assert_eq!(
+            expired,
+            vec![("stale-sal-1".to_string(), "ns/sal".to_string())],
+            "the stale pending row is returned as an (id, namespace) pair"
+        );
+        let status: String = {
+            let conn = store.state.lock().await;
+            conn.query_row(
+                "SELECT status FROM pending_actions WHERE id = ?1",
+                rusqlite::params!["stale-sal-1"],
+                |r| r.get(0),
+            )
+            .expect("fetch swept row")
+        };
+        assert_eq!(status, "expired", "row transitioned to expired");
+        let none = store
+            .sweep_pending_action_timeouts(0)
+            .await
+            .expect("sweep disabled");
+        assert!(none.is_empty(), "non-positive default sweeps nothing");
     }
 
     #[tokio::test]
@@ -2869,6 +6804,8 @@ mod tests {
             observed_by: None,
             signature: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         };
         store.link(&ctx, &link).await.expect("link insert");
         let listed = store.list_links(None).await.expect("list_links");
@@ -2930,6 +6867,8 @@ mod tests {
                     observed_by: None,
                     signature: None,
                     attest_level: None,
+                    source_cid: None,
+                    target_cid: None,
                 },
             )
             .await
@@ -2948,6 +6887,8 @@ mod tests {
                     observed_by: None,
                     signature: None,
                     attest_level: None,
+                    source_cid: None,
+                    target_cid: None,
                 },
             )
             .await
@@ -3060,6 +7001,8 @@ mod tests {
             observed_by: None,
             signature: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         };
         let attest = store
             .link_signed(&ctx, &link, None)
@@ -3150,6 +7093,8 @@ mod tests {
             observed_by: None,
             signature: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         };
         // attest_level threads through; "unsigned" is the safe default.
         store
@@ -3194,6 +7139,75 @@ mod tests {
             "recall_hybrid keyword fallback returned nothing"
         );
         assert!(hits[0].1 > 0.0, "score must be positive");
+    }
+
+    #[tokio::test]
+    async fn recall_hybrid_skip_access_ledger_writes_nothing() {
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("alice");
+        let mem = test_memory(
+            "skip-ledger-target",
+            "indigo elephant chess fts5 token skip ledger",
+        );
+        store.store(&ctx, &mem).await.expect("store");
+        let recorded = store
+            .recall_hybrid(
+                &ctx,
+                "elephant",
+                None,
+                &Filter {
+                    limit: 10,
+                    ..Filter::default()
+                },
+            )
+            .await
+            .expect("default recall records the ledger");
+        assert!(!recorded.is_empty(), "default recall must hit the row");
+        let after_default = store
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
+            .await
+            .expect("list after default");
+        assert_eq!(
+            after_default.len(),
+            recorded.len(),
+            "default recall_hybrid writes one observation per returned row"
+        );
+        store
+            .recall_hybrid(
+                &ctx,
+                "elephant",
+                None,
+                &Filter {
+                    limit: 10,
+                    skip_access_ledger: true,
+                    ..Filter::default()
+                },
+            )
+            .await
+            .expect("skipped recall");
+        let after_skip = store
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
+            .await
+            .expect("list after skip");
+        assert_eq!(
+            after_skip.len(),
+            after_default.len(),
+            "skip_access_ledger must not append a second observation set"
+        );
     }
 
     #[tokio::test]
@@ -3248,7 +7262,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_purge_zero_threshold_purges_all() {
+    async fn archive_purge_empty_archive_purges_nothing() {
         let store = fresh_store();
         // Admin context — full owner-blind wipe (the operator path).
         // The non-admin owner-scoped path is exercised by the
@@ -3256,15 +7270,15 @@ mod tests {
         let admin = CallerContext::for_admin("ops:admin");
         // Empty archive ⇒ 0 purged.
         let n = store
-            .archive_purge(&admin, Some(0))
+            .archive_purge(&admin, crate::validate::RetentionDays::new(1).unwrap())
             .await
             .expect("archive_purge");
         assert_eq!(n, 0);
-        // None means "purge all" — still zero on empty archive.
+        // The explicit purge-all (#9945) — still zero on empty archive.
         let n = store
-            .archive_purge(&admin, None)
+            .archive_purge_all(&admin)
             .await
-            .expect("archive_purge all");
+            .expect("archive_purge_all");
         assert_eq!(n, 0);
     }
 
@@ -3292,6 +7306,205 @@ mod tests {
             .await
             .expect("archive_restore missing");
         assert!(!restored);
+    }
+
+    /// v1.0.0 #3271 — the SAL `archive_restore` trait method honours the
+    /// caller-owns contract on THIS adapter too (pre-fix it discarded `_ctx`
+    /// and called the owner-blind `db::restore_archived`). A non-owner gets
+    /// `Ok(false)` — the SAME disposition a missing id gives, so there is no
+    /// enumeration oracle over another tenant's archived ids. The owner can
+    /// still restore.
+    #[tokio::test]
+    async fn archive_restore_refuses_non_owner_3271() {
+        let store = fresh_store();
+        let alice = CallerContext::for_agent("alice");
+        let mut mem = test_memory("owned-by-alice-3271", "secret");
+        mem.metadata = serde_json::json!({ "agent_id": "alice" });
+        let id = store.store(&alice, &mem).await.expect("store");
+        let moved = store
+            .archive_by_ids(&alice, &[id.clone()], None)
+            .await
+            .expect("archive");
+        assert_eq!(moved, 1);
+
+        // A different tenant must NOT restore alice's archived row.
+        let bob = CallerContext::for_agent("bob");
+        let restored = store
+            .archive_restore(&bob, &id)
+            .await
+            .expect("archive_restore bob");
+        assert!(
+            !restored,
+            "a non-owner must not restore another tenant's archived row"
+        );
+
+        // The refusal did not restore it — the owner still can.
+        let restored = store
+            .archive_restore(&alice, &id)
+            .await
+            .expect("archive_restore alice");
+        assert!(restored, "the owner must still be able to restore");
+    }
+
+    /// v1.0.0 #3275 — the SAL `delete_link` funnel is owner-gated (pre-fix it
+    /// discarded `_ctx` and let any caller sever any edge). A non-owner of
+    /// EITHER endpoint gets `Ok(false)` (no edge removed, no oracle); the owner
+    /// severs it for real.
+    #[tokio::test]
+    async fn delete_link_refuses_non_owner_3275() {
+        let store = fresh_store();
+        let alice = CallerContext::for_agent("alice");
+        let mut a = test_memory("link-src-3275", "source");
+        a.metadata = serde_json::json!({ "agent_id": "alice" });
+        let mut b = test_memory("link-dst-3275", "target");
+        b.metadata = serde_json::json!({ "agent_id": "alice" });
+        let src = store.store(&alice, &a).await.expect("store a");
+        let dst = store.store(&alice, &b).await.expect("store b");
+        let link = MemoryLink {
+            source_id: src.clone(),
+            target_id: dst.clone(),
+            relation: crate::models::MemoryLinkRelation::default(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store.link_signed(&alice, &link, None).await.expect("link");
+
+        // A non-owner of both endpoints cannot sever the edge.
+        let bob = CallerContext::for_agent("bob");
+        let removed = store
+            .delete_link(&bob, &src, &dst)
+            .await
+            .expect("delete_link bob");
+        assert!(!removed, "a non-owner must not sever another tenant's edge");
+        assert_eq!(
+            store.get_links_for_anchor(&src).await.expect("links").len(),
+            1,
+            "the edge must survive a non-owner delete attempt"
+        );
+
+        // The owner severs it for real.
+        let removed = store
+            .delete_link(&alice, &src, &dst)
+            .await
+            .expect("delete_link alice");
+        assert!(removed, "the owner must sever the edge");
+    }
+
+    // #2196 (data-integrity archive-parity) — a memory archived in a
+    // non-`open` lifecycle_state must restore in THAT state, not silently
+    // COALESCE to `open`. sqlite has always threaded lifecycle_state; this
+    // test is the sqlite half of the cross-backend parity pair (the pg twin
+    // `archive_lifecycle_state_survives_restore_parity_2196` FAILS on the
+    // pre-fix postgres archive INSERT that omitted lifecycle_state).
+    #[tokio::test]
+    async fn archive_lifecycle_state_survives_restore_parity_2196() {
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("alice");
+        let mut mem = test_memory("lifecycle-roundtrip-2196", "content");
+        mem.lifecycle_state = crate::models::LifecycleState::Blocked;
+        let id = store.store(&ctx, &mem).await.expect("store");
+
+        let moved = store
+            .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
+            .await
+            .expect("archive_by_ids");
+        assert_eq!(moved, 1);
+
+        let restored = store
+            .archive_restore(&ctx, &id)
+            .await
+            .expect("archive_restore");
+        assert!(restored, "restore must succeed");
+
+        let got = store.get(&ctx, &id).await.expect("get restored");
+        assert_eq!(
+            got.lifecycle_state,
+            crate::models::LifecycleState::Blocked,
+            "lifecycle_state must survive the archive->restore round-trip",
+        );
+
+        // #2195 (F1 audit pin) - restore is DELETE-on-restore: the archive copy
+        // must be GONE after a successful restore, so a second restore of the
+        // same id is a no-op (Ok(false)). If restore RETAINED the copy, the copy
+        // would still be present and this second call would surface it (returning
+        // true / erroring on the now-active row) - this pins the delete-on-restore
+        // disposition that no prior test covered.
+        let second = store
+            .archive_restore(&ctx, &id)
+            .await
+            .expect("second restore");
+        assert!(
+            !second,
+            "archive copy must be deleted on restore (second restore is a no-op)",
+        );
+    }
+
+    // #2195 (data-integrity archive-parity) — re-archiving the SAME id whose
+    // payload changed between archivings must be LAST-WINS (sqlite `INSERT OR
+    // REPLACE`). The pg twin `archive_rearchive_is_last_wins_parity_2195`
+    // FAILS on the pre-fix postgres `ON CONFLICT (id) DO UPDATE` that
+    // refreshed only archived_at/archive_reason (first-payload-wins).
+    #[tokio::test]
+    async fn archive_rearchive_is_last_wins_parity_2195() {
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("alice");
+        let m1 = test_memory("rearchive-lastwins-2195", "content-v1");
+        let id = store.store(&ctx, &m1).await.expect("store v1");
+
+        // First archive: cold-storage copy carries content-v1, row deleted.
+        let moved = store
+            .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
+            .await
+            .expect("archive v1");
+        assert_eq!(moved, 1);
+
+        // Re-seed the SAME id into `memories` with changed content through the
+        // LOCAL write path, then re-archive so the archive INSERT hits the ON
+        // CONFLICT (id) path. (#9149: the federation `merge_inbound` funnel now
+        // drops a push of an archived id, so it can no longer re-seed it.)
+        let mut m2 = m1.clone();
+        m2.id = id.clone();
+        m2.content = "content-v2".to_string();
+        m2.updated_at = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+        let reseeded = store.store(&ctx, &m2).await.expect("store v2");
+        assert_eq!(reseeded, id, "the local re-seed keeps the archived id");
+
+        let moved = store
+            .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
+            .await
+            .expect("archive v2");
+        assert_eq!(moved, 1);
+
+        let restored = store
+            .archive_restore(&ctx, &id)
+            .await
+            .expect("archive_restore");
+        assert!(restored, "restore must succeed");
+
+        let got = store.get(&ctx, &id).await.expect("get restored");
+        assert_eq!(
+            got.content, "content-v2",
+            "re-archive must be last-wins (the newest payload), not first-wins",
+        );
+
+        // #2195 (F1 audit pin) - delete-on-restore: the archive copy must be gone
+        // after the restore, so a second restore of the same id is a no-op
+        // (Ok(false)). Retention would leave the copy present and this would not
+        // return false - pins the disposition no prior test covered.
+        let second = store
+            .archive_restore(&ctx, &id)
+            .await
+            .expect("second restore");
+        assert!(
+            !second,
+            "archive copy must be deleted on restore (second restore is a no-op)",
+        );
     }
 
     #[tokio::test]
@@ -3333,6 +7546,14 @@ mod tests {
 
     #[tokio::test]
     async fn enforce_governance_action_allow_on_fresh_db() {
+        // Pin the mode explicitly. The ungoverned-namespace fail-closed fix
+        // makes "no policy in the chain" mode-DEPENDENT (Advisory allows,
+        // Enforce refuses), so a sibling test flipping the process-wide mode
+        // would otherwise make this assertion racy.
+        let _mode = crate::config::lock_permissions_mode_for_test();
+        crate::config::override_active_permissions_mode_for_test(
+            crate::config::PermissionsMode::Advisory,
+        );
         let store = fresh_store();
         let decision = store
             .enforce_governance_action(
@@ -3347,6 +7568,7 @@ mod tests {
             .await
             .expect("enforce_governance_action");
         assert!(matches!(decision, crate::models::GovernanceDecision::Allow));
+        crate::config::clear_permissions_mode_override_for_test();
     }
 
     #[tokio::test]
@@ -3450,6 +7672,8 @@ mod tests {
             observed_by: None,
             signature: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         };
         store.link(&ctx, &link).await.expect("insert link");
         let report = store
@@ -3486,6 +7710,8 @@ mod tests {
             observed_by: None,
             signature: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         };
         store.link(&ctx, &link).await.expect("link");
         let report = store
@@ -3527,12 +7753,112 @@ mod tests {
                 "payload body",
                 None,
                 None,
+                None,
             )
             .await
             .expect("notify");
         let mem = store.get(&ctx, &id).await.expect("get notify");
         assert_eq!(mem.namespace, "_inbox/ai:notify-target");
         assert!(mem.tags.iter().any(|t| t == "notify"));
+        let status = store
+            .quota_status_ns(&ctx.agent_id, &mem.namespace)
+            .await
+            .expect("sender quota status");
+        assert_eq!(status.current_memories_today, 1);
+        assert!(status.current_storage_bytes > 0);
+    }
+
+    #[tokio::test]
+    async fn notify_refuses_sender_over_quota_without_writing_3358() {
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("alice");
+        let target = "ai:notify-quota-target";
+        let namespace = crate::inbox_namespace(target);
+        {
+            let conn = store.state.lock().await;
+            quotas::get_status(&conn, &ctx.agent_id, &namespace).expect("seed quota row");
+            conn.execute(
+                "UPDATE agent_quotas SET max_memories_per_day = 0
+                 WHERE agent_id = ?1 AND namespace = ?2",
+                rusqlite::params![ctx.agent_id, namespace],
+            )
+            .expect("tighten sender quota");
+        }
+
+        let err = store
+            .notify(
+                &ctx,
+                target,
+                "must be refused",
+                "must not reach the inbox",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect_err("notify over quota must fail closed");
+
+        assert!(matches!(
+            err,
+            StoreError::QuotaExceeded {
+                agent_id,
+                namespace: error_namespace,
+                ..
+            } if agent_id == ctx.agent_id && error_namespace == namespace
+        ));
+        let conn = store.state.lock().await;
+        let inbox_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE namespace = ?1",
+                [&namespace],
+                |row| row.get(0),
+            )
+            .expect("count inbox rows");
+        assert_eq!(inbox_rows, 0, "an over-quota notify must not materialise");
+    }
+
+    #[tokio::test]
+    async fn notify_distinct_recipient_flood_is_bound_per_sender_4359() {
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("flooder-4359");
+        {
+            let conn = store.state.lock().await;
+            quotas::get_status(&conn, &ctx.agent_id, quotas::NOTIFY_AGGREGATE_NAMESPACE)
+                .expect("seed aggregate row");
+            conn.execute(
+                "UPDATE agent_quotas SET max_memories_per_day = 3
+                 WHERE agent_id = ?1 AND namespace = ?2",
+                rusqlite::params![ctx.agent_id, quotas::NOTIFY_AGGREGATE_NAMESPACE],
+            )
+            .expect("tighten aggregate");
+        }
+        for index in 0..3 {
+            store
+                .notify(&ctx, &format!("ai:d-{index}"), "t", "p", None, None, None)
+                .await
+                .expect("under the sender ceiling");
+        }
+        let err = store
+            .notify(&ctx, "ai:d-3", "t", "p", None, None, None)
+            .await
+            .expect_err("4th distinct recipient refused");
+        assert!(matches!(
+            err,
+            StoreError::QuotaExceeded { ref namespace, .. }
+                if namespace == quotas::NOTIFY_AGGREGATE_NAMESPACE
+        ));
+        let conn = store.state.lock().await;
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE namespace = '_inbox/ai:d-3'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(rows, 0, "refused notify must not materialise");
+        let agg = quotas::peek_status(&conn, &ctx.agent_id, quotas::NOTIFY_AGGREGATE_NAMESPACE)
+            .expect("aggregate status");
+        assert_eq!(agg.current_memories_today, 3);
     }
 
     #[tokio::test]
@@ -3573,7 +7899,7 @@ mod tests {
         // pin that begin_transaction fails LOUDLY (Unsupported) until
         // a real implementation lands, so no caller can ever hold a
         // transaction handle that doesn't transact.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let err = match store.begin_transaction(&ctx).await {
@@ -3588,7 +7914,7 @@ mod tests {
 
     #[tokio::test]
     async fn store_path_accessor_returns_open_path() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
         let store = SqliteStore::open(&path).expect("open");
         assert_eq!(store.path(), path.as_path());
@@ -3727,7 +8053,10 @@ mod tests {
             .register_agent(&ctx, &agent)
             .await
             .expect("register_agent");
-        let listed = store.list_agents().await.expect("list_agents");
+        let listed = store
+            .list_agents()
+            .await
+            .expect(crate::mcp::error_text::site::LIST_AGENTS);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].agent_id, "ai:tester@host");
         assert_eq!(listed[0].agent_type, "test");
@@ -3738,7 +8067,10 @@ mod tests {
     #[tokio::test]
     async fn list_agents_empty_store_returns_empty_vec() {
         let store = fresh_store();
-        let listed = store.list_agents().await.expect("list_agents");
+        let listed = store
+            .list_agents()
+            .await
+            .expect(crate::mcp::error_text::site::LIST_AGENTS);
         assert!(listed.is_empty());
     }
 
@@ -3898,7 +8230,12 @@ mod tests {
         // first established dim, so a fresh store accepts any dim.
         let vec = vec![0.1_f32, 0.2, 0.3, 0.4];
         store
-            .update_embedding(&ctx, &id, Some(&vec))
+            .update_embedding(
+                &ctx,
+                &id,
+                Some(&vec),
+                &crate::embeddings::embedding_space_fingerprint("test-space"),
+            )
             .await
             .expect("update_embedding");
         // Verify by re-reading the column. We deliberately read via
@@ -3924,7 +8261,7 @@ mod tests {
         let mem = test_memory("conflict-target", "find_by_title body");
         let id = store.store(&ctx, &mem).await.expect("store");
         let found = store
-            .find_by_title_namespace(&mem.title, &mem.namespace)
+            .find_by_title_namespace(&mem.title, &mem.namespace, None)
             .await
             .expect("find_by_title_namespace");
         assert_eq!(found.as_deref(), Some(id.as_str()));
@@ -3934,7 +8271,7 @@ mod tests {
     async fn find_by_title_namespace_returns_none_for_unknown() {
         let store = fresh_store();
         let found = store
-            .find_by_title_namespace("never-stored", "alphaone")
+            .find_by_title_namespace("never-stored", "alphaone", None)
             .await
             .expect("find_by_title_namespace miss");
         assert!(found.is_none());
@@ -4018,10 +8355,18 @@ mod tests {
             valid_from: None,
             valid_until: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         };
         store.link(&ctx, &link).await.expect("create link");
         let row = store
-            .invalidate_link(&src_id, &dst_id, "related_to", Some("2030-01-01T00:00:00Z"))
+            .invalidate_link(
+                &src_id,
+                &dst_id,
+                "related_to",
+                Some("2030-01-01T00:00:00Z"),
+                None,
+            )
             .await
             .expect("invalidate_link");
         assert!(row.found, "link must be marked found");
@@ -4035,7 +8380,7 @@ mod tests {
         // not an error.
         let store = fresh_store();
         let row = store
-            .invalidate_link("nope-src", "nope-dst", "related_to", None)
+            .invalidate_link("nope-src", "nope-dst", "related_to", None, None)
             .await
             .expect("invalidate_link miss");
         assert!(!row.found);
@@ -4145,6 +8490,136 @@ mod tests {
         assert!(matches!(outcome, crate::store::ApproveOutcome::Approved));
     }
 
+    // =================================================================
+    // v1.0.0 #3448 — SAL port of the #3388 approver-gated reject.
+    //
+    // The store trait surface is the multi-tenant daemon, so the gate is
+    // UNCONDITIONAL here (`ApproveSurface::Http`), exactly as the
+    // `approve_with_approver_type` override above. These pin sqlite's half
+    // of the backend parity the postgres suite
+    // (`tests/reject_approver_gate_3448_pg.rs`) pins for the other half.
+    // =================================================================
+
+    /// #3448 DENIED — the requester may not veto their own action through the
+    /// store surface, exactly as `approve_with_approver_type` refuses them.
+    #[tokio::test]
+    async fn reject_with_approver_type_refuses_requester_self_veto_3448() {
+        use crate::models::GovernedAction;
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("alice3448");
+        let pid = {
+            let conn = store.state.lock().await;
+            let pid = db::queue_pending_action(
+                &conn,
+                GovernedAction::Store,
+                "ns-reject-self-3448",
+                None,
+                "alice3448",
+                &serde_json::json!({"title":"t","content":"c"}),
+            )
+            .expect("queue");
+            // Registered, so only the separation-of-duties rule can refuse.
+            db::register_agent(&conn, "alice3448", "ai:generic", &[]).ok();
+            pid
+        };
+        let outcome = store
+            .reject_with_approver_type(&ctx, &pid, "alice3448")
+            .await
+            .expect("reject_with_approver_type");
+        match outcome {
+            crate::store::RejectOutcome::Refused(reason) => assert!(
+                reason.contains("self-approval"),
+                "expected the self-veto refusal, got: {reason}"
+            ),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        let conn = store.state.lock().await;
+        let pa = db::get_pending_action(&conn, &pid)
+            .expect("read")
+            .expect("row present");
+        assert_eq!(pa.status, "pending", "a refused veto must not decide");
+        assert!(pa.decided_by.is_none(), "no decider may be recorded");
+    }
+
+    /// #3448 DENIED — an unregistered non-requester may not veto.
+    #[tokio::test]
+    async fn reject_with_approver_type_refuses_unregistered_approver_3448() {
+        use crate::models::GovernedAction;
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("mallory3448");
+        let pid = {
+            let conn = store.state.lock().await;
+            db::queue_pending_action(
+                &conn,
+                GovernedAction::Store,
+                "ns-reject-unreg-3448",
+                None,
+                "alice3448",
+                &serde_json::json!({"title":"t","content":"c"}),
+            )
+            .expect("queue")
+        };
+        let outcome = store
+            .reject_with_approver_type(&ctx, &pid, "mallory3448")
+            .await
+            .expect("reject_with_approver_type");
+        match outcome {
+            crate::store::RejectOutcome::Refused(reason) => assert!(
+                reason.contains("is not a registered agent"),
+                "expected the unregistered-approver refusal, got: {reason}"
+            ),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        let conn = store.state.lock().await;
+        let pa = db::get_pending_action(&conn, &pid)
+            .expect("read")
+            .expect("row present");
+        assert_eq!(pa.status, "pending", "a refused veto must not decide");
+    }
+
+    /// #3448 ALLOWED — a registered non-requester approver still vetoes, and
+    /// an absent id stays a `NotFound` no-op rather than becoming a refusal.
+    #[tokio::test]
+    async fn reject_with_approver_type_allows_registered_approver_3448() {
+        use crate::models::GovernedAction;
+        let store = fresh_store();
+        let ctx = CallerContext::for_agent("bob3448");
+        let pid = {
+            let conn = store.state.lock().await;
+            let pid = db::queue_pending_action(
+                &conn,
+                GovernedAction::Store,
+                "ns-reject-ok-3448",
+                None,
+                "alice3448",
+                &serde_json::json!({"title":"t","content":"c"}),
+            )
+            .expect("queue");
+            db::register_agent(&conn, "bob3448", "ai:generic", &[]).ok();
+            pid
+        };
+        let outcome = store
+            .reject_with_approver_type(&ctx, &pid, "bob3448")
+            .await
+            .expect("reject_with_approver_type");
+        assert_eq!(outcome, crate::store::RejectOutcome::Rejected);
+        {
+            let conn = store.state.lock().await;
+            let pa = db::get_pending_action(&conn, &pid)
+                .expect("read")
+                .expect("row present");
+            assert_eq!(pa.status, "rejected");
+            assert_eq!(pa.decided_by.as_deref(), Some("bob3448"));
+        }
+        // Second call: already decided collapses to NotFound (the handlers'
+        // existing 404 envelope), never to a refusal.
+        let repeat = store
+            .reject_with_approver_type(&ctx, &pid, "bob3448")
+            .await
+            .expect("reject_with_approver_type second");
+        assert_eq!(repeat, crate::store::RejectOutcome::NotFound);
+    }
+
     #[tokio::test]
     async fn fx_c2_batch5_execute_pending_action_sqlite_override() {
         // Before FX-C2-batch5 the SqliteStore relied on the trait
@@ -4213,6 +8688,8 @@ mod tests {
             observed_by: Some("alice".to_string()),
             attest_level: Some("unsigned".to_string()),
             signature: None,
+            source_cid: None,
+            target_cid: None,
         };
         store.link(&ctx, &link).await.expect("link");
         let rows = store.kg_query(&src, 2, false).await.expect("kg_query");

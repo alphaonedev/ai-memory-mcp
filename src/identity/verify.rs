@@ -169,7 +169,7 @@ pub enum AttestLevel {
 impl AttestLevel {
     /// Stable wire string for the `metadata.attest_level` field.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Claimed => "claimed",
             Self::AgentAttested => "agent_attested",
@@ -193,6 +193,62 @@ impl AttestLevel {
             Self::AgentAttested => 1,
         }
     }
+}
+
+/// #3548 — the CLOSED set of values a memory row's top-level
+/// `metadata.attest_level` may carry. THIS MODULE OWNS IT.
+///
+/// Measured writers (2026-09-14, the whole tree):
+/// - the identity / store paths stamp [`AttestLevel`] (`claimed`,
+///   `agent_attested`): `identity::attest::stamp_attestation` for every
+///   MCP / HTTP / CLI store, `handlers::federation_receive` and
+///   `handlers::consolidate_federation` for federation-applied rows,
+///   `storage::mod` / `store::postgres` re-stamps, `cli::io` import, and
+///   `models::crdt_merge`;
+/// - the L4 capture channel (`mcp::tools::capture_turn`) stamps the two
+///   L4 members of the LINK vocabulary, `self_signed` (the channel attests
+///   itself, no host key) and `signed_by_peer` (a HOST key verified) —
+///   different keys and different assurance from `agent_attested` (the
+///   AGENT's bound key), and the same values its `signed_events` row and
+///   response envelope carry under the #1414 contract, so they are kept
+///   verbatim rather than collapsed.
+///
+/// NOT this field, measured: `operator_signed` is the governance RULES
+/// table's own column; `loader_observed` lives on
+/// `metadata.model_family_attest`; persona snapshots stamp the NESTED
+/// `metadata.persona.attest_level`.
+///
+/// `memory_recall`'s `content_attestation` is a verbatim pass-through of
+/// this field. A fifth value is a contract change: it must be added here,
+/// with its writer, and the exact-set pin in `tests/` and the docs list
+/// bound to this constant both fail until it is. Folding the L4 pair into
+/// one owned enum is #3736 (v1.0.1).
+pub const ATTEST_LEVEL_MEMORY_STAMP_VALUES: [&str; 4] = [
+    AttestLevel::Claimed.as_str(),
+    AttestLevel::AgentAttested.as_str(),
+    crate::models::link::AttestLevel::SelfSigned.as_str(),
+    crate::models::link::AttestLevel::SignedByPeer.as_str(),
+];
+
+/// #3548 — the ONE gate every writer of a memory's top-level
+/// `metadata.attest_level` passes its value through: returns the canonical
+/// `&'static str` for a member of [`ATTEST_LEVEL_MEMORY_STAMP_VALUES`], or
+/// an error naming the value and the owner. A writer cannot stamp a fifth
+/// value by accident; it has to widen the set here, on purpose.
+///
+/// # Errors
+/// The value is not a member of the closed set.
+pub fn memory_stamp_value(candidate: &str) -> Result<&'static str, String> {
+    ATTEST_LEVEL_MEMORY_STAMP_VALUES
+        .iter()
+        .copied()
+        .find(|v| *v == candidate)
+        .ok_or_else(|| {
+            format!(
+                "attest_level {candidate:?} is not in the closed memory stamp set \
+                 {ATTEST_LEVEL_MEMORY_STAMP_VALUES:?} owned by identity::verify (#3548)"
+            )
+        })
 }
 
 /// Reason a store-path write was refused (or could not be attested) by
@@ -225,17 +281,27 @@ impl std::fmt::Display for AttestError {
                  payload or signature bytes do not match what the agent signed",
             ),
             // #1984 — name the concrete remediation paths so a refused user
-            // can self-serve. HTTP direct-writes require attestation by
-            // default (#1985); MCP and CLI do not.
-            Self::AttestationRequired => f.write_str(
-                "agent attestation is required but this write is unsigned or the agent \
-                 has no bound public key. To resolve: sign the write \
-                 (`ai-memory store --sign`, with a keypair bound via \
-                 `ai-memory agents bind-key`), or set \
-                 `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` to restore the permissive \
-                 posture. HTTP direct-writes (POST /api/v1/memories) require \
-                 attestation by default; MCP and CLI writes do not",
-            ),
+            // can self-serve. #3024 — the trailing posture clause is now
+            // conditional on the RESOLVED tri-state: under explicit
+            // global-strict (`=1`/`=true`) attestation is required on EVERY
+            // surface, so the old "MCP and CLI writes do not" clause
+            // contradicted the posture on the very surface it just refused.
+            Self::AttestationRequired => {
+                let base = "agent attestation is required but this write is unsigned or the \
+                     agent has no bound public key. To resolve: sign the write \
+                     (`ai-memory store --sign`, with a keypair bound via \
+                     `ai-memory agents bind-key`), or set \
+                     `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` to restore the permissive \
+                     posture. ";
+                let posture = if crate::identity::attest::global_strict_attestation_enabled() {
+                    "AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 requires attestation on every \
+                         write surface (HTTP, MCP, and CLI)"
+                } else {
+                    "HTTP direct-writes (POST /api/v1/memories) require attestation by \
+                         default; MCP and CLI writes do not"
+                };
+                write!(f, "{base}{posture}")
+            }
             Self::BadBoundKey => f.write_str(
                 "the agent's bound public key is malformed and cannot be used to verify",
             ),
@@ -515,6 +581,12 @@ pub fn verify_routine_freeze(
 ///
 /// In every `None` case the caller should fall back to the
 /// accept-and-flag-as-unsigned posture rather than rejecting the link.
+///
+/// #3229 — this lookup is verify-only: it must never open the sibling
+/// `.priv`. [`keypair::load`] refuses a loose-mode private file (S4-LOW1),
+/// and the previous `.ok()` collapse treated that as *unenrolled*, so a
+/// forged inbound link from that peer landed `unsigned` instead of being
+/// signature-rejected. [`keypair::load_public`] reads only `<id>.pub`.
 #[must_use]
 pub fn lookup_peer_public_key(observed_by: &str) -> Option<VerifyingKey> {
     if observed_by.is_empty() {
@@ -535,15 +607,60 @@ pub fn lookup_peer_public_key_in(observed_by: &str, dir: &Path) -> Option<Verify
     if observed_by.is_empty() {
         return None;
     }
-    keypair::load(observed_by, dir).ok().map(|kp| kp.public)
+    // #3229 — `load_public` never opens `.priv`. A missing `.pub` is the
+    // only silent `None` (unenrolled). Any other load fault is logged so
+    // it is not indistinguishable from "no key enrolled" (#3051).
+    match keypair::load_public(observed_by, dir) {
+        Ok(vk) => Some(vk),
+        Err(e) if keypair::is_key_absent_error(&e) => None,
+        Err(e) => {
+            tracing::warn!(
+                observed_by = %observed_by,
+                error = %e,
+                "peer public key is present but unloadable — not treating as unenrolled (#3229)"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identity::keypair as kp_mod;
+
+    /// #3548 — the memory stamp set is EXACTLY the two identity variants
+    /// plus the two L4 capture values; a fifth writer must add itself here.
+    #[test]
+    fn attest_level_memory_stamp_set_is_exactly_four_3548() {
+        assert_eq!(ATTEST_LEVEL_MEMORY_STAMP_VALUES.len(), 4);
+        let set: std::collections::BTreeSet<&str> =
+            ATTEST_LEVEL_MEMORY_STAMP_VALUES.iter().copied().collect();
+        assert_eq!(set.len(), 4, "no duplicate spellings");
+        for v in [AttestLevel::Claimed, AttestLevel::AgentAttested] {
+            assert!(set.contains(v.as_str()), "{v:?} is an identity stamp");
+            assert_eq!(memory_stamp_value(v.as_str()), Ok(v.as_str()));
+        }
+        for v in [
+            crate::models::link::AttestLevel::SelfSigned,
+            crate::models::link::AttestLevel::SignedByPeer,
+        ] {
+            assert!(set.contains(v.as_str()), "{v:?} is an L4 capture stamp");
+            assert_eq!(memory_stamp_value(v.as_str()), Ok(v.as_str()));
+        }
+        // The rest of the LINK vocabulary is NOT a memory stamp.
+        for v in [
+            "unsigned",
+            "peer_attested",
+            "daemon_signed",
+            "operator_signed",
+            "loader_observed",
+            "",
+        ] {
+            assert!(memory_stamp_value(v).is_err(), "{v:?} must be refused");
+        }
+    }
     use crate::identity::sign;
-    use tempfile::TempDir;
 
     fn link_fixture() -> SignableLink<'static> {
         SignableLink {
@@ -551,6 +668,7 @@ mod tests {
             dst_id: "dst-002",
             relation: "related_to",
             observed_by: Some("alice"),
+            created_at: Some("2026-05-04T12:00:00+00:00"),
             valid_from: Some("2026-05-05T00:00:00+00:00"),
             valid_until: None,
         }
@@ -640,14 +758,14 @@ mod tests {
 
     #[test]
     fn lookup_peer_public_key_in_returns_none_for_unknown() {
-        let dir = TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         // Empty key dir → no enrolled peer.
         assert!(lookup_peer_public_key_in("alice", dir.path()).is_none());
     }
 
     #[test]
     fn lookup_peer_public_key_in_returns_none_for_empty_id() {
-        let dir = TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         assert!(lookup_peer_public_key_in("", dir.path()).is_none());
     }
 
@@ -655,7 +773,7 @@ mod tests {
     fn lookup_peer_public_key_in_finds_enrolled_pubkey() {
         // Mirror an `identity import` for a peer: write only the .pub
         // file under the key dir. lookup must return the same key.
-        let dir = TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         let alice = kp_mod::generate("alice").unwrap();
         let pub_only = kp_mod::AgentKeypair {
             agent_id: "alice".to_string(),
@@ -672,7 +790,7 @@ mod tests {
         // A self-generated agent (with both .pub and .priv on disk) is
         // also a valid lookup target — useful in single-host loopback
         // tests where the same agent both signs and verifies.
-        let dir = TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         let alice = kp_mod::generate("alice").unwrap();
         kp_mod::save(&alice, dir.path()).unwrap();
         let found = lookup_peer_public_key_in("alice", dir.path()).expect("lookup hit");
@@ -681,11 +799,41 @@ mod tests {
 
     #[test]
     fn lookup_peer_public_key_in_skips_invalid_agent_id() {
-        // `keypair::load` validates the agent_id; lookup should not
+        // `keypair::load_public` validates the agent_id; lookup should not
         // panic and should report `None` for invalid input.
-        let dir = TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         assert!(lookup_peer_public_key_in("has space", dir.path()).is_none());
         assert!(lookup_peer_public_key_in("has\0null", dir.path()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forged_link_skipped_when_peer_priv_mode_loose() {
+        // #3229 — a peer whose `.priv` was chmod-loosened after `save`
+        // must still be *enrolled* for verify. Pre-fix `keypair::load`
+        // refused the loose `.priv` and `.ok()` made lookup return None,
+        // so a forged signature landed unsigned instead of Tampered.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::identity::test_key_dir::private_tempdir();
+        let alice = kp_mod::generate("alice").unwrap();
+        kp_mod::save(&alice, dir.path()).unwrap();
+        let priv_path = dir.path().join("alice.priv");
+        std::fs::set_permissions(&priv_path, std::fs::Permissions::from_mode(0o644))
+            .expect("widen priv mode");
+
+        let found = lookup_peer_public_key_in("alice", dir.path())
+            .expect("loose .priv must not unenroll the .pub");
+        assert_eq!(found.to_bytes(), alice.public.to_bytes());
+
+        let link = link_fixture();
+        let mut sig = sign::sign(&alice, &link).unwrap();
+        sig[0] ^= 0x01;
+        let err = verify(&found, &link, &sig).unwrap_err();
+        assert_eq!(
+            err,
+            VerifyError::Tampered,
+            "forged signature against an enrolled (pub-only-loadable) peer must reject, not land unsigned"
+        );
     }
 
     #[test]
@@ -693,7 +841,7 @@ mod tests {
         // Two-host simulation: alice signs on host A; host B has only
         // alice.pub enrolled (no .priv). Host B looks up alice's pubkey
         // and verifies — passes.
-        let host_b_keys = TempDir::new().unwrap();
+        let host_b_keys = crate::identity::test_key_dir::private_tempdir();
         let alice = kp_mod::generate("alice").unwrap();
 
         // Host B operator imports alice's public key.
@@ -719,7 +867,7 @@ mod tests {
         // Host B has no key enrolled for alice → lookup returns None.
         // The caller (federation inbound) is responsible for the
         // accept-and-flag-as-unsigned posture; verify() is not invoked.
-        let host_b_keys = TempDir::new().unwrap();
+        let host_b_keys = crate::identity::test_key_dir::private_tempdir();
         assert!(lookup_peer_public_key_in("alice", host_b_keys.path()).is_none());
     }
 

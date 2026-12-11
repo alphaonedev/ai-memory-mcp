@@ -28,12 +28,14 @@
 //! (a) forged signature → skipped; (b) enrolled peer + allowlist, `from_agent`
 //! OUTSIDE the allowlist → skipped while a co-resident memory in the SAME push
 //! still applies (batch survival); (c) self-relay + allowlisted third-party →
-//! accepted; (d) zero-config (no allowlist) → accepted (faith-based); (e) strict
+//! accepted; (d) explicit namespace/signal opt-outs → accepted; (e) strict
 //! mode → enrolled+valid accepted, unenrolled skipped.
 
 #![allow(clippy::too_many_lines)]
 #![allow(clippy::await_holding_lock)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -60,9 +62,9 @@ fn env_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn setup_router() -> (axum::Router, Db) {
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
-    std::mem::forget(db_tmp);
+    tmp_retain::retain(db_tmp);
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
     let db: Db = Arc::new(Mutex::new((
@@ -87,7 +89,7 @@ fn setup_router() -> (axum::Router, Db) {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -96,26 +98,45 @@ fn setup_router() -> (axum::Router, Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db)
 }
 
 /// Disable the orthogonal federation gates so each test isolates the #1843
 /// signal-authorship behavior: body-signature requirement (#791) and
-/// peer-enrollment requirement (#1789).
+/// peer-enrollment requirement (#1789), and namespace scope (#3582).
 fn relax_orthogonal_gates() {
     unsafe {
+        // #3582: explicit Standard namespace opt-out lets this downstream
+        // control run; the required-scope refusal is pinned in its own suite.
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
         std::env::set_var(REQUIRE_SIG_ENV, "0");
         std::env::set_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0");
     }
@@ -123,6 +144,7 @@ fn relax_orthogonal_gates() {
 
 fn clear_all_env() {
     unsafe {
+        std::env::remove_var(ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
         std::env::remove_var(PEER_ATTESTATION_ENV);
         std::env::remove_var(REQUIRE_SIG_ENV);
         std::env::remove_var(REQUIRE_SIGNAL_SIG_ENV);
@@ -327,10 +349,10 @@ async fn self_relay_and_allowlisted_author_accepted_1843() {
     );
 }
 
-// ---- (d) zero-config (no allowlist) → accepted (faith-based, byte-unchanged) --
+// ---- (d) explicit namespace + signal opt-outs → accepted, byte-unchanged ----
 
 #[tokio::test(flavor = "current_thread")]
-async fn zero_config_accepts_any_author_1843() {
+async fn explicit_namespace_and_signal_opt_out_accepts_any_author_1843() {
     let _g = env_lock();
     clear_all_env();
     relax_orthogonal_gates(); // no PEER_ATTESTATION_ENV → has_allowlist()==false
@@ -357,7 +379,7 @@ async fn zero_config_accepts_any_author_1843() {
     assert_eq!(
         i(&resp, "signals_applied"),
         1,
-        "zero-config MUST keep the faith-based posture (accept signed signal): {resp}"
+        "explicit namespace and signal opt-outs must accept the signed signal: {resp}"
     );
 }
 
@@ -370,7 +392,7 @@ async fn strict_mode_requires_enrolled_author_key_1843() {
     relax_orthogonal_gates();
 
     // Enroll "alice"'s public key in an isolated key dir; "bob" stays unenrolled.
-    let key_dir = tempfile::tempdir().expect("key dir");
+    let key_dir = private_tempdir();
     let alice = ai_memory::identity::keypair::generate("alice").expect("gen alice");
     ai_memory::identity::keypair::save(&alice, key_dir.path()).expect("save alice");
     unsafe {
@@ -405,4 +427,18 @@ async fn strict_mode_requires_enrolled_author_key_1843() {
         i(&resp, "skipped") >= 1,
         "strict mode: the unenrolled author (bob) is skipped: {resp}"
     );
+}
+
+/// #7178 - a key directory must satisfy the #3198 gate whatever the process
+/// umask, so the mode is set on the builder and the directory never exists in a
+/// umask-derived (group-writable) mode.
+fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("keydir-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().expect("private tempdir")
 }

@@ -22,15 +22,17 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -109,7 +111,7 @@ fn build_router_fixture(db_path: &std::path::Path) -> axum::Router {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -118,17 +120,30 @@ fn build_router_fixture(db_path: &std::path::Path) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -151,14 +166,25 @@ async fn delete_as(router: &axum::Router, caller: &str, id: &str) -> (StatusCode
 
 #[tokio::test]
 async fn bob_cannot_delete_alice_memory_937() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_id = seed_memory(tmp.path(), "ai:alice", "delete-gate/test", &json!({}));
     let router = build_router_fixture(tmp.path());
-    let (status, _body) = delete_as(&router, "ai:bob", &alice_id).await;
+    let (status, body) = delete_as(&router, "ai:bob", &alice_id).await;
+    // #3426 / #3339 — was FORBIDDEN. Alice's row carries no `metadata.scope`
+    // key, so it is PRIVATE and bob cannot read it; a 403 here confirmed the
+    // id EXISTS while `GET` answered 404, making the write path an existence
+    // oracle. The refusal is now the read path's own answer, which is what
+    // the postgres branch already returned (its handlers read through a
+    // visibility-scoped `store.get`). The DENIAL itself is unchanged — see
+    // the row-still-exists assertion below.
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
-        "bob must NOT be able to delete alice's memory"
+        StatusCode::NOT_FOUND,
+        "bob must NOT be able to delete alice's memory, and must not learn it exists; body={body}"
+    );
+    assert!(
+        !body.to_string().contains("ai:alice"),
+        "#3426: the refusal must not name the owning agent; body={body}"
     );
 
     // Confirm row still exists after the rejected delete.
@@ -172,7 +198,7 @@ async fn bob_cannot_delete_alice_memory_937() {
 
 #[tokio::test]
 async fn owner_can_delete_own_memory_937() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_id = seed_memory(tmp.path(), "ai:alice", "delete-gate/own", &json!({}));
     let router = build_router_fixture(tmp.path());
     let (status, body) = delete_as(&router, "ai:alice", &alice_id).await;
@@ -181,7 +207,7 @@ async fn owner_can_delete_own_memory_937() {
 
 #[tokio::test]
 async fn inbox_target_can_delete_inbox_message_937() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let inbox_id = seed_memory(
         tmp.path(),
         "ai:alice",

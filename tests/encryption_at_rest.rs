@@ -34,13 +34,17 @@
 //! network dependencies.
 
 use ai_memory::encryption::{
-    Envelope, decrypt, encrypt, encryption_enabled, get_or_create_keypair,
+    Envelope, decrypt, encrypt, encryption_enabled, get_or_create_keypair, set_config_at_rest,
 };
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::storage as db;
 use rusqlite::params;
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
 fn fresh_conn() -> rusqlite::Connection {
+    let _ = key_dir_sandbox::pin();
     db::open(std::path::Path::new(":memory:")).expect("open in-memory db")
 }
 
@@ -280,9 +284,13 @@ fn encryption_gate_consults_config_flag_and_env_var() {
     let prev = std::env::var("AI_MEMORY_ENCRYPT_AT_REST").ok();
     // SAFETY: serialized via ENV_GATE_LOCK; restored at the end.
     unsafe { std::env::remove_var("AI_MEMORY_ENCRYPT_AT_REST") };
+    set_config_at_rest(false);
     assert!(!encryption_enabled(None), "default off");
     assert!(encryption_enabled(Some(true)), "config flag opts in");
     assert!(!encryption_enabled(Some(false)), "explicit false stays off");
+    set_config_at_rest(true);
+    assert!(encryption_enabled(None), "config.toml seed opts in");
+    set_config_at_rest(false);
     unsafe { std::env::set_var("AI_MEMORY_ENCRYPT_AT_REST", "1") };
     assert!(encryption_enabled(None), "env var opts in");
     unsafe { std::env::set_var("AI_MEMORY_ENCRYPT_AT_REST", "no") };
@@ -320,6 +328,14 @@ use std::sync::Mutex;
 /// Serializes every test that toggles `AI_MEMORY_ENCRYPT_AT_REST`.
 static ENV_GATE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Toggle the gate OFF. Only called by a test that holds an `EncryptGate`
+/// (bound as `let _gate = EncryptGate::on();`, never mentioned again), so
+/// `ENV_GATE_LOCK` is held across the write for the whole test (#7347).
+fn toggle_gate_off() {
+    // SAFETY: the calling test holds `ENV_GATE_LOCK` through its `EncryptGate`.
+    unsafe { std::env::remove_var("AI_MEMORY_ENCRYPT_AT_REST") };
+}
+
 /// RAII guard: sets the gate to `on`, restores the prior value on drop.
 struct EncryptGate {
     prev: Option<String>,
@@ -335,20 +351,6 @@ impl EncryptGate {
         // SAFETY: serialized via ENV_GATE_LOCK; restored on Drop.
         unsafe { std::env::set_var("AI_MEMORY_ENCRYPT_AT_REST", "1") };
         Self { prev, _lock: lock }
-    }
-
-    /// Toggle the gate OFF while the guard is still alive (the caller
-    /// keeps `self` in scope, so `ENV_GATE_LOCK` stays held across the
-    /// toggle — no other gate-mutating test can interleave).
-    // `&self` is intentional: requiring the receiver forces the caller to
-    // keep the live `EncryptGate` (and thus the held lock) in scope across
-    // the toggle. The body doesn't read a field, but the contract is the
-    // borrow itself.
-    #[allow(clippy::unused_self)]
-    fn toggle_off(&self) {
-        // SAFETY: the caller still holds this `EncryptGate`, so the inner
-        // `_lock` MutexGuard keeps ENV_GATE_LOCK acquired across this write.
-        unsafe { std::env::remove_var("AI_MEMORY_ENCRYPT_AT_REST") };
     }
 
     /// Acquire the gate lock with encryption forced OFF for the guard's
@@ -461,8 +463,15 @@ fn commit_b_off_path_is_byte_identical() {
     }
 }
 
+/// A WRONG key, not an ABSENT one: the row is sealed to agent A but names
+/// agent B, whose key exists and cannot open it. Renamed under #3718 —
+/// the old name `commit_b_missing_key_fails_closed_on_read` claimed the
+/// absent-key case, which it never covered (a test named for the case it
+/// does not cover retires the question). The absent-key case — read never
+/// mints, typed `KeyAbsent`, no new file, row untouched — is
+/// `tests/encryption_key_absent_3718.rs` (+ `_pg`, `_head`).
 #[test]
-fn commit_b_missing_key_fails_closed_on_read() {
+fn commit_b_wrong_key_fails_closed_on_read() {
     // An encrypted row whose recipient keypair cannot decrypt the
     // envelope (sealed to agent A but the row's metadata.agent_id names
     // agent B) must FAIL the read — never return the empty placeholder
@@ -474,9 +483,13 @@ fn commit_b_missing_key_fails_closed_on_read() {
     let kp = get_or_create_keypair(seal_agent).expect("keypair");
     let envelope = encrypt("secret for seal_agent", &kp.public).expect("encrypt");
     let envelope_bytes = envelope.to_bytes();
+    // #3718 — the WRONG agent must actually OWN a key for this to be the
+    // wrong-key case. Before #3718 the read minted one on the fly, so this
+    // test silently exercised the absent-key path under a wrong-key name.
+    let _wrong_kp = get_or_create_keypair(wrong_agent).expect("wrong agent's own key");
 
     // Row carries the WRONG agent_id, so row_to_memory resolves a
-    // different keypair and decrypt fails.
+    // different (existing) keypair and AEAD authentication fails.
     let mut mem = make_mem("commit-b-fail-closed", "", "global");
     mem.metadata = serde_json::json!({ "agent_id": wrong_agent });
     let id = db::insert(&conn, &mem).expect("insert");
@@ -503,7 +516,7 @@ fn commit_b_toggle_off_still_reads_encrypted_rows() {
     // Write a row under encryption ON, then read it with the gate OFF.
     // Decryption is gated on envelope PRESENCE (not the env var), so the
     // row stays readable — toggling the flag off does not strand data.
-    let gate = EncryptGate::on();
+    let _gate = EncryptGate::on();
     let conn = fresh_conn();
 
     let agent = "commit-b-toggle-agent";
@@ -523,7 +536,7 @@ fn commit_b_toggle_off_still_reads_encrypted_rows() {
     assert!(envelope.is_some(), "row must be stored encrypted");
 
     // Now toggle the gate OFF and read — decrypt still fires on presence.
-    gate.toggle_off();
+    toggle_gate_off();
     let fetched = db::get(&conn, &id).expect("get").expect("exists");
     assert_eq!(
         fetched.content, plaintext,
@@ -574,9 +587,13 @@ fn get_memory_texts_batch_decrypts_encrypted_rows_1779() {
     )
     .expect("persist orphan envelope");
 
-    let rows = db::get_memory_texts_batch(&conn, None, None, 100).expect("texts batch");
+    let scan = db::get_memory_texts_batch(&conn, None, None, 100, None).expect("texts batch");
+    // #2336 — the undecryptable row is COUNTED (not silently omitted) and
+    // the raw cursor still covers it so the sweep can advance past it.
+    assert_eq!(scan.decrypt_skipped, 1, "one decrypt-skip surfaced");
+    assert!(scan.raw_last_id.is_some());
     let by_id: std::collections::HashMap<String, String> =
-        rows.into_iter().map(|(id, _t, c)| (id, c)).collect();
+        scan.rows.into_iter().map(|(id, _t, c)| (id, c)).collect();
 
     assert_eq!(
         by_id.get(&enc_id).map(String::as_str),
@@ -615,7 +632,7 @@ fn federation_merge_seals_content_and_snapshots_1773() {
     let mut inbound = existing.clone();
     inbound.content = "merged via federation".to_string();
     inbound.updated_at = "2026-06-01T00:00:00+00:00".to_string();
-    db::merge_inbound(&conn, &inbound).expect("merge_inbound");
+    db::merge_inbound(&conn, &inbound, false).expect("merge_inbound");
 
     // HIGH: read must return the MERGED content (re-sealed), not stale.
     let fetched = db::get(&conn, &id).expect("get").expect("exists");
@@ -647,4 +664,191 @@ fn federation_merge_seals_content_and_snapshots_1773() {
         snap_count, 1,
         "#1773: federation merge must snapshot the pre-merge row"
     );
+}
+
+#[test]
+fn federation_send_list_updated_since_decrypts_2303() {
+    // #2303 — pin the federation-send-decrypts invariant. At-rest
+    // encryption seals a row's plaintext into `encrypted_envelope` and
+    // leaves `content=""` as a storage SENTINEL, never a real payload
+    // (`encryption::seal_content` returns `None` — no sealing at all —
+    // for empty content, so a live sealed row's `content` column can
+    // ONLY be the empty placeholder). The #2292 `apply_remote_memory`
+    // receive-side sealing is safe ONLY because the federation SEND
+    // path decrypts before shipping: if `memories_updated_since` (which
+    // backs `SqliteStore::list_memories_updated_since`, the peer-pull
+    // `GET /api/v1/sync/since` surface) ever regressed to ship the raw
+    // sealed row instead of decrypted plaintext, a receiving peer's
+    // `apply_remote_memory` would re-seal that EMPTY string under its
+    // own key — content='' + a FRESH (empty-plaintext) envelope, with
+    // no error anywhere in the pipe: unrecoverable, silent content
+    // loss. This test asserts the send-path read returns the DECRYPTED
+    // plaintext, not the placeholder and not raw ciphertext, so any
+    // future change that skips the decrypt fails this test.
+    let _gate = EncryptGate::on();
+    let conn = fresh_conn();
+
+    let agent = "fed-send-2303-agent";
+    let plaintext = "sensitive content that must NOT wire-ship sealed — #2303";
+    let mut mem = make_mem("fed-send-2303", plaintext, "global");
+    mem.metadata = serde_json::json!({ "agent_id": agent });
+    mem.updated_at = "2026-01-01T00:00:00+00:00".to_string();
+    let id = db::insert(&conn, &mem).expect("insert under encryption");
+
+    // Sanity: the on-disk row IS sealed (content='' placeholder, a
+    // non-NULL envelope) — the precondition this test's send-path
+    // assertion below depends on.
+    let (raw_content, envelope): (String, Option<Vec<u8>>) = conn
+        .query_row(
+            "SELECT content, encrypted_envelope FROM memories WHERE id = ?1",
+            params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("raw read");
+    assert_eq!(
+        raw_content, "",
+        "sanity: at-rest row must hold the sealed placeholder before the send-path read"
+    );
+    assert!(
+        envelope.is_some(),
+        "sanity: at-rest row must carry a non-NULL envelope before the send-path read"
+    );
+
+    // The federation SEND path itself.
+    let sent = db::memories_updated_since(&conn, Some("2025-01-01T00:00:00+00:00"), 100)
+        .expect("memories_updated_since");
+    let wire = sent
+        .iter()
+        .find(|m| m.id == id)
+        .expect("row must be present in the send-path result");
+
+    assert_eq!(
+        wire.content, plaintext,
+        "#2303: federation send path must ship DECRYPTED plaintext, not the sealed placeholder"
+    );
+    assert_ne!(
+        wire.content, "",
+        "#2303: federation send path must never ship the empty sealed placeholder"
+    );
+}
+
+// =====================================================================
+// #2301 — storage::consolidate at-rest encryption sealing (SQLite).
+//
+// `db::consolidate` mints the consolidated summary via its OWN raw
+// `INSERT INTO memories (...)` that bypasses the `db::insert`
+// chokepoint. Pre-#2301 that INSERT bound the plaintext `summary` into
+// the `content` column and never called `seal_content`, so a curator
+// consolidation under `AI_MEMORY_ENCRYPT_AT_REST=1` persisted the
+// summary as PLAINTEXT at rest — the SQLite sibling of the Postgres
+// #2292 gap. These tests pin the seal on the consolidate funnel:
+// content-column placeholder + non-NULL envelope + get()-decrypts under
+// the gate; byte-identical plaintext + NULL envelope with the gate off.
+// The on-path test FAILS on pre-fix code (mutation check).
+// =====================================================================
+
+/// Insert two source memories owned by `agent`, returning their ids.
+fn seed_two_sources(conn: &rusqlite::Connection, agent: &str, ns: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for (i, body) in ["source one body", "source two body"].iter().enumerate() {
+        let mut mem = make_mem(&format!("consolidate-src-{i}"), body, ns);
+        mem.metadata = serde_json::json!({ "agent_id": agent });
+        ids.push(db::insert(conn, &mem).expect("insert source"));
+    }
+    ids
+}
+
+#[test]
+fn issue_2301_consolidate_on_path_seals_summary_and_get_decrypts() {
+    let _gate = EncryptGate::on();
+    let conn = fresh_conn();
+
+    let agent = "issue-2301-consolidator";
+    let ns = "global";
+    let ids = seed_two_sources(&conn, agent, ns);
+    let summary = "consolidated at-rest summary — #2301 sqlite seal ON path";
+
+    // substrate_authored=true stamps the substrate why_trace so the
+    // consolidate TRACT gate passes trivially regardless of enforce mode.
+    let new_id = db::consolidate(
+        &conn,
+        &ids,
+        "consolidate-2301-on",
+        summary,
+        ns,
+        &Tier::Long,
+        "consolidation",
+        agent,
+        true,
+    )
+    .expect("consolidate under encryption");
+
+    // Raw row: the consolidated content column holds the empty placeholder,
+    // the ciphertext lives in encrypted_envelope.
+    let (raw_content, envelope): (String, Option<Vec<u8>>) = conn
+        .query_row(
+            "SELECT content, encrypted_envelope FROM memories WHERE id = ?1",
+            params![&new_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("raw read");
+    assert_eq!(
+        raw_content, "",
+        "encryption ON: consolidated content column must hold the empty placeholder (no plaintext at rest)"
+    );
+    assert!(
+        envelope.is_some(),
+        "encryption ON: consolidated row must carry a non-NULL encrypted_envelope"
+    );
+
+    // db::get transparently decrypts back to the original summary.
+    let fetched = db::get(&conn, &new_id).expect("get").expect("exists");
+    assert_eq!(
+        fetched.content, summary,
+        "encryption ON: db::get must recover the consolidated summary plaintext"
+    );
+}
+
+#[test]
+fn issue_2301_consolidate_off_path_is_byte_identical() {
+    // Gate OFF (default): consolidated content stored verbatim, envelope NULL.
+    let _gate = EncryptGate::off();
+    let conn = fresh_conn();
+
+    let agent = "issue-2301-consolidator-off";
+    let ns = "global";
+    let ids = seed_two_sources(&conn, agent, ns);
+    let summary = "consolidated summary, gate OFF — #2301";
+
+    let new_id = db::consolidate(
+        &conn,
+        &ids,
+        "consolidate-2301-off",
+        summary,
+        ns,
+        &Tier::Long,
+        "consolidation",
+        agent,
+        true,
+    )
+    .expect("consolidate without encryption");
+
+    let (raw_content, envelope): (String, Option<Vec<u8>>) = conn
+        .query_row(
+            "SELECT content, encrypted_envelope FROM memories WHERE id = ?1",
+            params![&new_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("raw read");
+    assert_eq!(
+        raw_content, summary,
+        "encryption OFF: consolidated content column must hold the summary verbatim"
+    );
+    assert!(
+        envelope.is_none(),
+        "encryption OFF: consolidated encrypted_envelope must be NULL (byte-identical default)"
+    );
+
+    let fetched = db::get(&conn, &new_id).expect("get").expect("exists");
+    assert_eq!(fetched.content, summary);
 }

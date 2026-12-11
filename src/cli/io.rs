@@ -13,6 +13,13 @@ use clap::{Args, ValueEnum};
 use models::Tier;
 use std::path::{Path, PathBuf};
 
+/// Verb name carried into the #2490 store-guard refusal messages so the
+/// operator is told which command refused. Mirrors `cli::backup`'s
+/// `VERB_BACKUP` / `VERB_RESTORE` consts.
+const VERB_EXPORT: &str = "export";
+/// See [`VERB_EXPORT`].
+const VERB_IMPORT: &str = "import";
+
 /// `--on-conflict <mode>` selector for `import` / `mine` writes (#1780,
 /// 5-agent vote 4d3ea1c5). A `(title, namespace)` collision is the
 /// substrate's silent-clobber footgun: the legacy `db::insert`
@@ -29,10 +36,14 @@ pub enum OnConflict {
     /// idempotent behaviour — opt into it explicitly to re-import a
     /// backup without creating suffixed duplicates.
     Merge,
-    /// Auto-suffix the title (`title (2)`, `title (3)`, …) until a free
-    /// `(title, namespace)` slot is found, then insert a new row.
-    /// Never clobbers; both old and new rows persist. The #1780 default
-    /// — completes the import losslessly and is recoverable.
+    /// A `(title, namespace)` collision with a DIFFERENT existing row is
+    /// auto-suffixed (`title (2)`, `title (3)`, …) into a free slot, then
+    /// inserted — never clobbers; both rows persist. A row whose `id` is
+    /// ALREADY present (re-importing the corpus's own export onto an existing
+    /// corpus) is an IDEMPOTENT no-op: the durable row is kept, never
+    /// re-inserted or overwritten (#2569). The #1780 default — re-importing a
+    /// backup adds the missing rows and keeps the existing ones, without
+    /// duplicating or clobbering; use `merge` to overwrite a diverged row.
     #[default]
     Version,
 }
@@ -47,18 +58,81 @@ impl From<OnConflict> for ConflictMode {
     }
 }
 
+/// v1.0.0 #2006 — arguments for `ai-memory export`.
+#[derive(Args, Default)]
+pub struct ExportArgs {
+    /// Emit the FULL Portability-v2 integrity envelope — every signed record
+    /// class (audit chain, revisions, tombstones, lineage, attestations,
+    /// governance rules + trust anchors) byte-preserved and re-verifiable at
+    /// import, with a computed `conformance_level` (L1/L2/L3) marker. This is
+    /// the integrity portability path. It carries 12 record classes and is
+    /// NOT a full backup: offloaded blobs and the key history are omitted
+    /// (use `ai-memory backup`, #10021). Without `--full`, `export` stays the
+    /// memories+links convenience view.
+    #[arg(long, default_value_t = false)]
+    pub full: bool,
+    /// v1.0.0 #2490 — the configured store, read through the SAME channels
+    /// `serve` uses (`AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` >
+    /// this flag, #1927). `export` acts on a local SQLite database; naming a
+    /// Postgres store here makes the command REFUSE instead of conjuring an
+    /// empty SQLite file and emitting a `count: 0` artifact that exits 0.
+    #[arg(long)]
+    pub store_url: Option<String>,
+    /// v1.0.0 #2490 — acknowledge up to N rows withheld by the export
+    /// confidentiality boundary without failing the command.
+    ///
+    /// A partial export exits [`crate::export_scope::EXIT_EXPORT_INCOMPLETE`]
+    /// so a backup job cannot mistake it for a complete one. On a corpus that
+    /// permanently holds, say, one quarantined row that would pin the job red
+    /// forever — and a forever-red job becomes `|| true`, which silences the
+    /// NEXT withholding too. This is a RATCHET, not a mute: the exit stays 0
+    /// while `withheld <= N` and goes non-zero the moment it EXCEEDS the
+    /// number the operator acknowledged, so a new withholding still alarms.
+    /// The in-band counts are emitted either way.
+    #[arg(long)]
+    pub expect_withheld: Option<usize>,
+}
+
 #[derive(Args)]
 pub struct ImportArgs {
     /// Trust `metadata.agent_id` in imported JSON (default: restamp with caller's id).
     /// Only use this when importing a JSON export you fully trust (e.g., your own backup).
     #[arg(long, default_value_t = false)]
     pub trust_source: bool,
-    /// Disposition on a `(title, namespace)` collision with an existing
-    /// memory: `version` (default — auto-suffix `title (N)`, never
-    /// clobber), `merge` (legacy silent idempotent upsert), or `error`
-    /// (refuse + skip the colliding row, continue the import).
+    /// v1.0.0 #2490 — the configured store, read through the SAME channels
+    /// `serve` uses. `import` WRITES to a local SQLite database; naming a
+    /// Postgres store makes the command REFUSE instead of writing rows into a
+    /// conjured SQLite file the served store never reads. A `sqlite://` URL
+    /// that DISAGREES with `--db` is also refused (never silently redirected)
+    /// — see [`crate::cli::backup::StoreDisagreement`].
+    #[arg(long)]
+    pub store_url: Option<String>,
+    /// Disposition on a `(title, namespace)` collision with a DIFFERENT
+    /// existing memory: `version` (default — auto-suffix `title (N)`, never
+    /// clobber), `merge` (legacy silent upsert — the way to OVERWRITE a
+    /// diverged row on restore), or `error` (refuse + skip the colliding row,
+    /// continue). A row whose `id` already exists is always an idempotent
+    /// no-op under `version`/`error` (kept, never overwritten; #2569).
     #[arg(long, value_enum, default_value_t = OnConflict::Version)]
     pub on_conflict: OnConflict,
+    /// v1.0.0 #3405 — accept a bundle whose `links[]` names an endpoint
+    /// memory the bundle itself does not carry (a DANGLING artifact, e.g. one
+    /// produced before the #3405 exporter fix). Such an edge can NEVER be
+    /// materialised — `memory_links` carries `REFERENCES memories(id)` and
+    /// `db::open` sets `PRAGMA foreign_keys=ON` — so it is always SKIPPED and
+    /// reported per-edge; this flag only decides whether the skip counts
+    /// toward the non-zero exit. Default OFF (fail-closed: a bundle that
+    /// cannot be faithfully reconstructed exits
+    /// [`crate::export_scope::EXIT_EXPORT_INCOMPLETE`]); passing it is the
+    /// operator explicitly accepting the incomplete graph, exactly like
+    /// `export --expect-withheld`. It NEVER relaxes any other refusal.
+    #[arg(long, default_value_t = false)]
+    pub allow_dangling: bool,
+    /// #10646 (`G-16`) — land any imported memory lacking a destination-verified
+    /// Ed25519 agent attestation (`attest_level != "agent_attested"`) as
+    /// `quarantined` with `metadata.quarantine_reason = "import_unverified"`.
+    #[arg(long, default_value_t = false)]
+    pub quarantine_unverified: bool,
 }
 
 #[derive(Args)]
@@ -107,10 +181,82 @@ pub struct MineArgs {
 /// The full integrity-complete exporter defers to v1.x (see
 /// `docs/spec/PORTABILITY-V2.md` §V2-7). The serialization core
 /// (`db::export_all` / `db::export_links`) is deliberately untouched.
-pub fn export(db_path: &Path, out: &mut CliOutput<'_>) -> Result<()> {
+pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     use crate::export_scope;
     use crate::models::field_names;
-    let conn = db::open(db_path)?;
+
+    // v1.0.0 #2490 — resolve (and where necessary REFUSE) the configured
+    // store BEFORE anything is created on disk, exactly as #2444 did for
+    // `backup`. Executed evidence at the parent commit: with
+    // `AI_MEMORY_STORE_URL=postgres://…` and no `--db` file present, `export`
+    // exited 0, CREATED an 802,816-byte SQLite database, and emitted
+    // `{"count":0,"memories":[],"links":[]}` — a successful-looking, EMPTY,
+    // apparently-valid export of a Postgres corpus. `export --full` was
+    // worse: the conjured file bootstraps real default governance rules, so
+    // the v2 envelope carried `db_schema_version: 87` + 4 `governance_rules`
+    // + 1 `trust_anchor` around `memories: []`, and emitted no stderr at all.
+    let source_db = crate::cli::backup::resolve_sqlite_store(
+        db_path,
+        args.store_url.as_deref(),
+        VERB_EXPORT,
+        crate::cli::backup::StoreDisagreement::RedirectWithNote,
+        None,
+        out,
+    )?;
+    // #2444 shape — `db::open` CREATES the file when absent and then runs the
+    // whole migration ladder on it, so the created file is NOT distinguishable
+    // from a real database by any schema probe. Non-existence is the only
+    // honest discriminator, and it is destroyed by the first invocation.
+    if !source_db.exists() {
+        anyhow::bail!(
+            "no SQLite database at {} — refusing to create one and export it. \
+             An export of a database that does not exist would emit a \
+             structurally VALID `count: 0` artifact and exit 0, which is \
+             indistinguishable from a genuinely empty corpus (#2490).",
+            source_db.display()
+        );
+    }
+    let conn = db::open(&source_db)?;
+
+    // v1.0.0 #2006 — the integrity portability path. `--full` emits the full
+    // Portability-v2 envelope (every signed record class byte-preserved +
+    // re-verifiable, spec `docs/spec/PORTABILITY-V2.md`) with a COMPUTED
+    // `conformance_level` marker. This IS the portability path, so it does NOT
+    // emit the scope-limiting stderr WARN the convenience view carries. The
+    // memories are still screened by `build_full_envelope` (same
+    // confidentiality boundary).
+    if args.full {
+        let (mut envelope, ledger) = crate::portability::emit::build_full_envelope_audited(
+            &conn,
+            "ai-memory",
+            &Utc::now().to_rfc3339(),
+        )?;
+        // v1.0.0 #2490 — `portability_complete` was computed ONLY from the
+        // audit-chain re-verify + operator anchor, so it was structurally
+        // blind to the rows the confidentiality boundary withheld: an
+        // artifact could assert `portability_complete: true` over a corpus it
+        // provably did not carry. Make the marker an AND. This is a VALUE
+        // correction to an EXISTING field, so it costs zero cross-version
+        // compatibility — the envelope is parsed with
+        // `#[serde(deny_unknown_fields)]` under `spec_version = "2"`, so
+        // ADDING a field would make every already-shipped binary refuse the
+        // new bundle (5-agent vote 4d3ea1c5, objection O2; D7 = A).
+        if ledger.is_partial() {
+            envelope.portability_complete = false;
+        }
+        writeln!(out.stdout, "{}", serde_json::to_string_pretty(&envelope)?)?;
+        // #10411 F1 (3-agent vote (71472661) A-6) — the v2 envelope is
+        // `deny_unknown_fields`, so it has no receipt key for the export
+        // count; the count goes to stderr, where the stdout JSON stays valid.
+        let carried: Vec<String> = envelope.memories.iter().map(|m| m.id.clone()).collect();
+        let left_out = crate::portability::atom_columns::parents_left_out(
+            &envelope.memory_atom_columns,
+            &carried,
+        );
+        write_parents_left_out(&left_out, out)?;
+        return finish_export_report(&ledger, &source_db, envelope.count, args, out);
+    }
+
     let memories = db::export_all(&conn)?;
     // v1.0.0 Gate-3 (#1838/G28 + #1844) — unify the export confidentiality
     // boundary with the HTTP admin sibling (`handlers::admin::export_memories`).
@@ -125,24 +271,143 @@ pub fn export(db_path: &Path, out: &mut CliOutput<'_>) -> Result<()> {
     // and mask credential VALUES in content/title/tags/metadata); the surviving
     // rows keep the #1944 in-band scope markers below and stdout stays valid
     // JSON.
-    let memories = crate::export_taxonomy::screen_memories_for_export(memories, Some(&conn));
-    let links = db::export_links(&conn)?;
+    let (memories, mut ledger) =
+        crate::export_taxonomy::screen_memories_for_export_audited(memories, Some(&conn));
+    let (quarantined, tombstoned, expired) = db::export_excluded_counts(&conn)?;
+    ledger.quarantined = quarantined;
+    ledger.tombstoned = tombstoned;
+    ledger.expired = expired;
+    // v1.0.0 #3405 — REFERENTIAL INTEGRITY of the emitted bundle. `memories`
+    // above and `links` here are two INDEPENDENT reads: the lifecycle
+    // allow-list + the confidentiality screen withhold rows that
+    // `export_links` (expiry-filtered only) still names. Pre-fix, `export`
+    // emitted edges pointing at memories the artifact does not contain and
+    // exited 0; `import` then could not materialise them (`memory_links`
+    // carries `REFERENCES memories(id)` FKs) and exited
+    // EXIT_EXPORT_INCOMPLETE on the FIRST run and forever after, with no
+    // operator disposition — `export | import` could not round-trip its own
+    // bundle (#3405). The producer is the funnel: never claim an edge this
+    // artifact cannot carry, and REPORT the ones dropped.
+    // #10393 — the links carry their stored attest_level (omitted when
+    // `unsigned`, 3-agent vote (71472661) L-1) so the destination can prove it
+    // again; the federation wire keeps it absent (L-8).
+    let (links, dangling_edges) = export_scope::retain_resolvable_links(
+        &memories,
+        crate::portability::link_restore::export_links_with_attestation(&conn)?,
+    );
+    ledger.dangling_link_edges = dangling_edges;
     // In-band, additive, non-breaking scope markers (critical: the stderr
     // WARN below is invisible to a pipe-to-file consumer).
-    writeln!(
-        out.stdout,
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "memories": memories, "links": links, "count": memories.len(),
-            (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
-            (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
-            (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,
-            (field_names::EXCLUDES): export_scope::OMITTED_SIGNED_CLASSES,
-        }))?
-    )?;
+    //
+    // v1.0.0 #2490 — `withheld` joins them. `count` alone is
+    // self-CONSISTENT (`count == memories.len()` always), so the loss was
+    // unfalsifiable from the bundle: a 3-row corpus whose PEM row the
+    // forbidden-class gate dropped emitted `count: 2` with nothing to
+    // contradict it. COUNTS + a class histogram only — never the withheld
+    // ids, which would publish a precise index into the source corpus's key
+    // material into the very artifact that crosses trust boundaries
+    // (5-agent vote 4d3ea1c5, security objection O3). The ids go to stderr.
+    //
+    // Extra top-level keys are safe on THIS wire form: `import_from_str`
+    // reads only `data["memories"]` / `data["links"]`, and there is no
+    // `spec_version`, so the strict v2 envelope parse is never reached.
+    // Pinned by `tests/export_import_false_success_2490.rs`.
+    let mut bundle = serde_json::json!({
+        "memories": memories, "links": links, "count": memories.len(),
+        // #8444 r2 sec LOW-2: content-free A2A task rows (additive key).
+        "a2a_tasks": crate::storage::a2a_tasks::a2a_task_export(&conn)?,
+        (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
+        (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
+        (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,
+        (field_names::EXCLUDES): export_scope::OMITTED_SIGNED_CLASSES,
+        (field_names::WITHHELD): ledger.in_band_marker(),
+    });
+    // #10029 — the atomisation columns of the screened rows, as an additive
+    // key present only when at least one row carries one (vote A-2), so a
+    // bundle without such a row is byte-identical to the pre-#10029 shape. A
+    // binary older than this key ignores it: the named lossy boundary.
+    let carried_ids: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+    let atom_columns = crate::portability::atom_columns::read(&conn, &carried_ids)?;
+    let left_out = crate::portability::atom_columns::parents_left_out(&atom_columns, &carried_ids);
+    if !atom_columns.is_empty()
+        && let Some(obj) = bundle.as_object_mut()
+    {
+        obj.insert(
+            crate::portability::atom_columns::SIDECAR_KEY.to_string(),
+            serde_json::to_value(&atom_columns)?,
+        );
+    }
+    // #10411 F1 (3-agent vote (71472661) A-6) — the export-time count of
+    // atoms whose parent this bundle leaves out, as additive keys present
+    // only with the sidecar (a bundle without one keeps its earlier shape).
+    if !atom_columns.is_empty() {
+        left_out.insert_into(&mut bundle);
+    }
+    writeln!(out.stdout, "{}", serde_json::to_string_pretty(&bundle)?)?;
     // Prominent WARN to STDERR only, so the stdout JSON stays pipeline-valid.
     writeln!(out.stderr, "{}", export_scope::export_scope_warn())?;
-    Ok(())
+    write_parents_left_out(&left_out, out)?;
+    let exported = memories.len();
+    finish_export_report(&ledger, &source_db, exported, args, out)
+}
+
+/// v1.0.0 #2490 — emit the structured export report and decide the exit code.
+///
+/// Two channels, deliberately:
+/// * ONE structured stderr line under the stable
+///   [`crate::export_scope::EXPORT_REPORT_EVENT`] key, carrying the ids, so a
+///   fleet controller aggregates 10^6 nodes without regexing prose. The
+///   signed refusal row the screen already emits lands in the SOURCE
+///   database — which in a disaster is exactly the artefact the operator no
+///   longer has — so stdout/stderr/exit-code is the ENTIRE signal surface.
+/// * A distinct exit code, so `cmd > out.tmp && mv out.tmp out` can be
+///   branched on rather than collapsing "incomplete but valid" into "crashed".
+///
+/// The artifact is ALWAYS written first: DEGRADE, never withhold what IS
+/// exportable.
+fn finish_export_report(
+    ledger: &crate::export_scope::ExportWithholdLedger,
+    source_db: &Path,
+    exported: usize,
+    args: &ExportArgs,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    // #3405 — a dangling-edge withholding is reported on the SAME structured
+    // line even when the export is not partial (the tombstone/expiry case),
+    // so a graph that arrives smaller than the corpus is never silent.
+    if ledger.is_partial() || ledger.redacted_total() > 0 || ledger.dangling_links_total() > 0 {
+        writeln!(
+            out.stderr,
+            "{}",
+            ledger.stderr_report_line(&source_db.to_string_lossy(), exported)
+        )?;
+    }
+    if !ledger.is_partial() {
+        return Ok(0);
+    }
+    let withheld = ledger.withheld_total() + ledger.quarantined;
+    let acknowledged = args.expect_withheld.unwrap_or(0);
+    if withheld <= acknowledged {
+        writeln!(
+            out.stderr,
+            "note: {withheld} withheld row(s) are within the --expect-withheld {acknowledged} \
+             baseline; exiting 0. This export is NOT a complete copy of the corpus (#2490)."
+        )?;
+        return Ok(0);
+    }
+    writeln!(
+        out.stderr,
+        "ERROR: this export is INCOMPLETE — {withheld} row(s) present in the corpus were \
+         withheld ({} by the export confidentiality boundary, {} quarantined). The artifact \
+         WAS written and is internally valid, but it is not a faithful copy: restoring from \
+         it would silently return fewer memories than exist. Exiting {} so a backup job \
+         cannot mistake it for a complete one. Acknowledge a known steady-state count with \
+         --expect-withheld <N> (#2490).",
+        ledger.withheld_total(),
+        ledger.quarantined,
+        crate::export_scope::EXIT_EXPORT_INCOMPLETE
+    )?;
+    Ok(crate::export_scope::EXIT_EXPORT_INCOMPLETE)
 }
 
 /// `import` handler. Reads JSON from `import_reader` (defaulting to
@@ -153,7 +418,7 @@ pub fn import(
     json_out: bool,
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
-) -> Result<()> {
+) -> Result<i32> {
     let mut buf = String::new();
     use std::io::Read as _;
     std::io::stdin().read_to_string(&mut buf)?;
@@ -162,28 +427,353 @@ pub fn import(
 
 /// Stdin-decoupled half of `import`. Tests call this directly with a
 /// literal payload instead of redirecting the process's stdin.
-pub(crate) fn import_from_str(
+///
+/// # Errors
+///
+/// Returns an error if the JSON payload is malformed, the target database
+/// cannot be opened or written, or a fail-closed v2 integrity check rejects
+/// the bundle.
+#[allow(clippy::too_many_lines)]
+pub fn import_from_str(
     payload: &str,
     db_path: &Path,
     args: &ImportArgs,
     json_out: bool,
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
-) -> Result<()> {
+) -> Result<i32> {
+    // v1.0.0 #2490 — resolve (and where necessary REFUSE) the configured
+    // store BEFORE any row is written. Executed evidence at the parent
+    // commit: with `AI_MEMORY_STORE_URL=postgres://…` and no `--db` file
+    // present, `import` exited 0 reporting `{"imported":1}` — into a
+    // freshly-conjured SQLite file the served Postgres store never reads.
+    // The write is not "diverged", it is simply LOST, at the moment the
+    // operator is told it landed.
+    //
+    // `import` WRITES, so a `sqlite://` URL that disagrees with `--db` is
+    // REFUSED rather than silently redirected — the read-verb redirect would
+    // send a scratch import into the deployment's real database (F5).
+    let target_db = crate::cli::backup::resolve_sqlite_store(
+        db_path,
+        args.store_url.as_deref(),
+        VERB_IMPORT,
+        crate::cli::backup::StoreDisagreement::Refuse,
+        None,
+        out,
+    )?;
+    // Deliberately NO `!exists` refusal here (unlike `export`): importing
+    // into a fresh local database is the documented restore path
+    // (`docs/USER_GUIDE.md` §"Export and Backup"), so creating the file is
+    // the operation, not a false-success.
+    let db_path = target_db.as_path();
     let data: serde_json::Value = serde_json::from_str(payload)?;
+
+    // v1.0.0 #2006 — a v2 integrity envelope carries `spec_version`. Route it
+    // to the full byte-preserving, re-verifying importer. A v1 payload
+    // (memories+links, no `spec_version`) stays on the L1 path below,
+    // UNCHANGED.
+    //
+    // #2210 — the route is FAIL-CLOSED on the envelope itself: the
+    // `spec_version` VALUE must be the supported "2" (a newer spec refuses
+    // loudly instead of deserializing with its new record classes silently
+    // dropped — a v2+ envelope must NEVER fall through to the L1 path, which
+    // would drop the whole signed spine), and the strict
+    // (`deny_unknown_fields`) envelope parse refuses an unrecognized
+    // top-level class array.
+    //
+    // #2211 — `ImportArgs` is honoured on this path exactly like L1: the
+    // default restamps `metadata.agent_id` with the caller's id
+    // (`--trust-source` preserves verbatim), and `--on-conflict` governs
+    // `(title, namespace)` collisions with existing destination rows.
+    if let Some(spec) = data.get("spec_version") {
+        let supported = crate::portability::emit::SPEC_VERSION_V2;
+        if spec.as_str() != Some(supported) {
+            anyhow::bail!(
+                "import REFUSED (fail-closed): unsupported portability spec_version {spec} — \
+                 this node understands spec_version \"{supported}\". The bundle was produced \
+                 by a newer/unknown spec; importing it here could silently drop signed record \
+                 classes. Upgrade this node instead; no rows were applied"
+            );
+        }
+        let envelope: crate::portability::emit::ExportEnvelope = serde_json::from_value(data)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "import REFUSED (fail-closed): the v2 envelope did not parse strictly \
+                     ({e}) — an unrecognized or malformed field means the bundle carries \
+                     content this node would otherwise silently drop; no rows were applied"
+                )
+            })?;
+        let caller_id = identity::resolve_agent_id(cli_agent_id, None)?;
+        let opts = crate::portability::import::ImportOptions {
+            trust_source: args.trust_source,
+            caller_agent_id: caller_id,
+            on_conflict: args.on_conflict.into(),
+            quarantine_unverified: args.quarantine_unverified,
+        };
+        let conn = db::open(db_path)?;
+        let report = crate::portability::import::import_full_envelope(&conn, &envelope, &opts)?;
+        writeln!(out.stdout, "{}", serde_json::to_string_pretty(&report)?)?;
+        if args.trust_source {
+            writeln!(
+                out.stderr,
+                "warning: --trust-source: agent_id from imported JSON was preserved as-is"
+            )?;
+        }
+        write_parents_absent_lines(
+            report.atom_parents_absent,
+            &report.atom_parents_absent_warnings,
+            out,
+        )?;
+        // v1.0.0 #2490 — the v2 importer already counts every per-row
+        // refusal in its report, but returned `Ok(())` unconditionally, so a
+        // bundle whose rows were ALL refused still exited 0. Refusals are a
+        // failure to reconstruct the bundle; the covenant-honoured skips
+        // (a destination forget tombstone, a dest-archived id) are NOT —
+        // they are steady-state on any repeated restore, and an
+        // in-place-edited row lands in `archived_memories` by #1725, so
+        // counting them would pin a re-import forever-red (objection O9).
+        // #2571 — a dual-residency-refused archived row is the inverse
+        // direction of `archived_skipped` (that one skips a LIVE memories[]
+        // entry colliding with a dest-archived id; this one skips an
+        // ARCHIVED entry colliding with a dest-LIVE id) but the same
+        // covenant-protective disposition: steady-state on any repeated
+        // restore, never a reconstruction failure.
+        let covenant = report.tombstoned_skipped
+            + report.archived_skipped
+            + report.tombstones_skipped_live
+            + report.archived_memories_skipped_dual_residency;
+        let mut refused = report.invalid_skipped
+            + report.invalid_links_skipped
+            + report.conflicts_skipped
+            + report.forged_signature_skipped
+            + report.governance_rejected
+            // #10388 — a link skipped for a forged signature is a refusal.
+            + report.links_attest_forged_skipped;
+        // An endpoint-missing link skip is a reconstruction FAILURE only when
+        // no covenant skip fired in this bundle. Otherwise it is the
+        // downstream consequence of an honoured erasure / archival — and
+        // because #1725 puts every in-place-edited row into
+        // `archived_memories`, counting it would pin a repeat restore of an
+        // edited corpus forever-red, which ends as `|| true`. The v2 report
+        // does not attribute WHICH endpoint went missing, so attribute
+        // conservatively rather than manufacture a permanent alarm.
+        if covenant == 0 {
+            // v1.0.0 #3405 — same disposition as the L1 lane: the skip is
+            // always reported per-edge; `--allow-dangling` decides only
+            // whether it counts toward the non-zero exit.
+            refused += account_dangling_links(report.links_skipped_missing_endpoint, args, out)?;
+        }
+        return import_exit_code(refused, out);
+    }
+
     let memories: Vec<models::Memory> =
         serde_json::from_value(data.get("memories").cloned().unwrap_or_default())?;
-    let links: Vec<models::MemoryLink> =
-        serde_json::from_value(data.get("links").cloned().unwrap_or_default()).unwrap_or_default();
+    // v1.0.0 #2490 — PER-ELEMENT link parse.
+    //
+    // The pre-fix line was
+    // `serde_json::from_value::<Vec<MemoryLink>>(..).unwrap_or_default()`,
+    // so a SINGLE edge serde could not deserialize — an unrecognised
+    // `relation` token, a missing field — collapsed the WHOLE array to
+    // empty. Every other edge in the bundle vanished with it, uncounted and
+    // unreported, and the import still exited 0. Parsing element-by-element
+    // confines the failure to the edge that caused it and lets it be
+    // reported like any other refusal.
+    let (links, mut malformed_links) = parse_links_leniently(data.get("links"));
+    // v1.0.0 #3405 — the ids the BUNDLE itself carries, borrowed straight off
+    // the parsed payload (never a per-row `String` clone: a restore of 10^6
+    // rows must not pay a second id heap allocation each). This is the
+    // discriminator the pre-fix importer lacked: an edge endpoint that is
+    // absent at the destination AND absent from this bundle is a DANGLING
+    // ARTIFACT (a producer defect — see `export_scope::retain_resolvable_links`),
+    // whereas an endpoint the bundle DID carry but whose row did not land is a
+    // genuine reconstruction FAILURE. Pre-fix both collapsed into
+    // `links_refused`, so `ai-memory export | ai-memory import` exited
+    // EXIT_EXPORT_INCOMPLETE on its own artifact, on the first run and forever,
+    // with no operator disposition.
+    let bundle_memory_ids: std::collections::HashSet<&str> = data
+        .get("memories")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("id").and_then(serde_json::Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    // #10029 — the atomisation sidecar, checked against the bundle BEFORE the
+    // destination is opened: an entry naming a row the bundle does not carry
+    // refuses the whole import with nothing written (vote A-3).
+    let atom_columns: Vec<crate::portability::dto::AtomColumnsDto> =
+        match data.get(crate::portability::atom_columns::SIDECAR_KEY) {
+            Some(v) => serde_json::from_value(v.clone())?,
+            None => Vec::new(),
+        };
+    crate::portability::atom_columns::check_bundle(&atom_columns, &bundle_memory_ids)?;
 
     let caller_id = identity::resolve_agent_id(cli_agent_id, None)?;
     let conflict_mode: ConflictMode = args.on_conflict.into();
 
     let conn = db::open(db_path)?;
+    // #10029 — rows, links and the sidecar apply in ONE BEGIN IMMEDIATE
+    // transaction (the #5084 precedent below), so a sidecar refusal after
+    // the live inserts rolls every row back. `atom_written` names the rows
+    // THIS import wrote; only those take a sidecar entry.
+    let write_txn = crate::storage::connection::WriteTxn::begin(&conn)?;
+    let mut atom_written: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let atom_entry_ids: std::collections::HashSet<&str> =
+        atom_columns.iter().map(|e| e.id.as_str()).collect();
+    // #10411 F2 — bundle id to the existing row a `--on-conflict merge` landed it on.
+    let mut atom_merged: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut imported = 0usize;
     let mut restamped = 0usize;
+    let mut pubkey_bindings_stripped = 0usize;
+    let mut attestation_downgraded = 0usize;
+    let mut forged_signature_skipped = 0usize;
     let mut errors = Vec::new();
+    // v1.0.0 #2490 — split the per-row dispositions. `errors` used to hold
+    // BOTH kinds and the command exited 0 regardless; the counters below are
+    // what the exit code is computed from.
+    //
+    // `covenant_skipped` = a destination forget tombstone or a GENUINELY
+    // archived id refused re-admission. These are the substrate HONOURING an
+    // erasure / archival decision; they are steady-state on any repeat
+    // restore, so treating them as failures would make a re-import forever-red
+    // and the alarm would be `|| true`-ed away (objection O9). v1.0.0 #2570 —
+    // an `archive_reason='in_place_edit'` snapshot is a backup of a row that
+    // is STILL LIVE (#1725), NOT a genuine archival, so it no longer lands
+    // here: the gate below discriminates via `memory_is_genuinely_archived`
+    // and the live row is admitted (then idempotent-skipped just below).
+    let mut covenant_skipped = 0usize;
+    let mut covenant_skipped_ids: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    // `refused` = the bundle could NOT be faithfully reconstructed here.
+    let mut refused = 0usize;
+    // v1.0.0 #2569 — `idempotent_skipped` = a row whose id is ALREADY LIVE at
+    // the destination (re-importing the corpus's own export onto an existing
+    // corpus). A NO-OP, NOT a failure and NOT counted in `imported` (no write
+    // happened); the durable row is kept, never overwritten. Deliberately
+    // excluded from the exit-code sum so an idempotent restore exits 0.
+    let mut idempotent_skipped = 0usize;
     for mut mem in memories {
+        let original_claim = mem
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        // #2208 re-audit N1 — the v1 wire-form must honour the SAME forget
+        // covenant as the v2 route: stripping `spec_version` from a bundle
+        // must not become a DOWNGRADE BYPASS that resurrects a
+        // dest-forgotten id (the dest tombstone is the durable erasure
+        // receipt; `insert_with_conflict` performs no tombstone check).
+        if db::memory_is_tombstoned(&conn, &mem.id)? {
+            errors.push(format!(
+                "{}: skipped — a destination forget tombstone forbids re-admission",
+                mem.id
+            ));
+            covenant_skipped += 1;
+            covenant_skipped_ids.insert(mem.id.clone());
+            continue;
+        }
+        // #2208 N1 mirror — a dest-ARCHIVED id must not be re-admitted live
+        // (dual residency); the sanctioned way back is memory_archive_restore.
+        //
+        // v1.0.0 #2570 — DISCRIMINATE the archive_reason via the shared
+        // `memory_is_genuinely_archived` predicate (identical to the v2
+        // `portability::import` funnel): skip ONLY a GENUINE archival. #1725
+        // snapshots the prior content of a STILL-LIVE row into
+        // `archived_memories` under `archive_reason='in_place_edit'` on every
+        // in-place edit, so keying on mere presence made an edited-but-live
+        // row fail the re-import of its OWN backup. This admits the
+        // in_place_edit snapshot and blocks only a real archival.
+        if db::memory_is_genuinely_archived(&conn, &mem.id)? {
+            errors.push(format!(
+                "{}: skipped — the id is archived at the destination \
+                 (restore via memory_archive_restore, not import)",
+                mem.id
+            ));
+            covenant_skipped += 1;
+            covenant_skipped_ids.insert(mem.id.clone());
+            continue;
+        }
+        // v1.0.0 #2569 — IDEMPOTENT same-id re-import. A row whose id is
+        // ALREADY LIVE at the destination (re-importing the corpus's own
+        // export onto an existing corpus — the documented restore path) is a
+        // NO-OP, not a `UNIQUE constraint failed: memories.id` refusal (the
+        // default `ConflictMode::Version` reuses the payload id, so it cannot
+        // re-insert an existing id). The durable row is the source of truth
+        // and is NEVER overwritten (mirrors #2878 never-clobber + the v2
+        // idempotent skip). This runs AFTER the forget/archive covenant gates
+        // above, so it can never resurrect a forgotten/archived id (5-agent
+        // vote 4d3ea1c5). A per-row WARNING is surfaced when the incoming
+        // DURABLE content diverges from the stored row (title/content only —
+        // never restamped metadata) so a divergent backup is not silently
+        // swallowed; to overwrite a diverged row the operator opts into
+        // `--on-conflict merge`.
+        if db::memory_exists(&conn, &mem.id)? {
+            let visible = db::get(&conn, &mem.id)?;
+            if let Some(existing) = &visible
+                && db::imported_row_diverges(existing, &mem)
+            {
+                errors.push(format!(
+                    "{}: already present — durable row kept; incoming content \
+                     differs (use --on-conflict merge to overwrite)",
+                    mem.id
+                ));
+            }
+            // #10411 F3a — the shared rule for a row already present.
+            if let Some(existing) = &visible
+                && atom_entry_ids.contains(mem.id.as_str())
+                && crate::portability::atom_columns::present_row_takes_entry(
+                    true,
+                    !db::imported_row_diverges(existing, &mem),
+                    crate::portability::atom_columns::columns_all_null(&conn, &mem.id)?,
+                )
+            {
+                atom_written.insert(mem.id.clone());
+            }
+            idempotent_skipped += 1;
+            continue;
+        }
+        // v1.0.0 #2490 — REDACTION-OVERWRITE REFUSAL.
+        //
+        // `ai-memory export` runs the secret screen over every surviving row
+        // and silently MUTATES `content` / `title` / `tags` / metadata string
+        // leaves, replacing credential values with
+        // `secret_screen::REDACTION_PLACEHOLDER`. Executed at the parent
+        // commit: a row stored as `aws key AKIA… token ghp_…` exported as
+        // `aws key [REDACTED:secret] token [REDACTED:secret]`, and importing
+        // that artifact back PERSISTED the masked string as the durable
+        // content. That is the one path where an export-time confidentiality
+        // control turns into destruction of the source of truth at restore
+        // time — the sharpest possible reading of "never corrupt".
+        //
+        // So: refuse to REPLACE a live, unmasked destination row with a
+        // masked incoming one. A masked row is still admitted when the
+        // destination has no such row (nothing is being destroyed) or when
+        // the destination row is itself already masked (no information is
+        // lost). This is the guard that makes the "report redaction, exit 0"
+        // export disposition safe (5-agent vote 4d3ea1c5, objection O7).
+        if let Some(reason) = redaction_would_clobber(&conn, &mem) {
+            errors.push(format!("{}: refused — {reason}", mem.id));
+            refused += 1;
+            continue;
+        }
+        // v1.0.0 #3464 — sanitize the complete `_agents` registration
+        // projection BEFORE the legacy v1 metadata-only ownership restamp.
+        // If that older block removes `metadata.agent_pubkey` first, the
+        // shared sanitizer can no longer tell that a parseable `content`
+        // mirror's signature/attestation became stale. Running the
+        // two-projection funnel first keeps metadata + content consistent and
+        // makes the attempted trust import operator-visible under both source
+        // trust postures.
+        if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
+            pubkey_bindings_stripped += 1;
+            errors.push(format!(
+                "{}: warning — imported agent_pubkey binding stripped; bind with a persisted \
+                 proof-of-possession challenge or verified lineage succession",
+                mem.id
+            ));
+        }
         if !args.trust_source {
             let original = mem
                 .metadata
@@ -191,6 +781,8 @@ pub(crate) fn import_from_str(
                 .and_then(serde_json::Value::as_str)
                 .map(ToString::to_string);
             if let Some(obj) = mem.metadata.as_object_mut() {
+                use crate::models::field_names;
+
                 obj.insert(
                     "agent_id".to_string(),
                     serde_json::Value::String(caller_id.clone()),
@@ -204,49 +796,314 @@ pub(crate) fn import_from_str(
                     );
                     restamped += 1;
                 }
+
+                // #8443 (arXiv 2610.38209) - an untrusted import never keeps
+                // a claimed `content_principal` (it could claim "owner"); the
+                // row is the exporter's content unless it is the caller's own.
+                crate::role_grounding::restamp_untrusted_import(
+                    obj,
+                    original.as_deref(),
+                    caller_id.as_str(),
+                );
+
+                // #2264 — the v1 wire form is unauthenticated under the
+                // default posture. Never let an imported `_agents` row seed
+                // the destination's enrolled-key lookup, and never preserve
+                // an attestation/signature after changing its bound agent id.
+                obj.remove(field_names::AGENT_PUBKEY);
+                let carried_attestation = obj.remove(field_names::ATTEST_LEVEL).is_some();
+                let carried_signature = obj.remove(field_names::WRITE_SIGNATURE).is_some();
+                if carried_attestation || carried_signature {
+                    obj.insert(
+                        field_names::ATTEST_LEVEL.to_string(),
+                        serde_json::Value::String(
+                            crate::identity::verify::AttestLevel::Claimed
+                                .as_str()
+                                .to_string(),
+                        ),
+                    );
+                }
             }
         }
-        if let Err(e) = validate::validate_memory(&mem) {
-            errors.push(format!("{}: {}", mem.id, e));
+        // #3625 — TAIL GUARANTEE: the `!trust_source` block above restamps to
+        // the caller (import provenance hygiene); this closes the gap where a
+        // trust-source row with no agent_id landed UNSTAMPED (Applied). A present
+        // author is Kept; non-object metadata is left UNTOUCHED (NotAnObject) so
+        // the metadata-shape validation below still refuses it (#2264). ONE
+        // predicate, shared with the v2 importer and receive.
+        crate::identity::owner_stamp::ensure_stamped(&mut mem.metadata, &caller_id);
+        // #3464 — this CLI import is a per-row apply (each row under its own
+        // savepoint inside the #10029 import transaction). Resolve
+        // the authoritative historical key only after stripping transported
+        // trust fields and immediately before verification; never freeze a key
+        // that a later rotation makes invalid for this signed timestamp.
+        let resolved_pubkeys = if let Some(author) =
+            crate::identity::attest::presented_attestation_author_needing_bound_key(
+                &mem,
+                original_claim.as_deref(),
+            ) {
+            match db::agent_pubkey_for_attestation_at(&conn, author, &mem.created_at) {
+                Ok(resolved) => Some(resolved),
+                Err(e) => {
+                    tracing::warn!(
+                        memory_id = %mem.id,
+                        "import: signed row refused because destination key-history resolution failed: {e}"
+                    );
+                    errors.push(format!(
+                        "{}: refused — destination key history unavailable",
+                        mem.id
+                    ));
+                    refused += 1;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let attest = crate::identity::attest::reconcile_imported_attestation(
+            &mut mem,
+            original_claim.as_deref(),
+            false,
+            resolved_pubkeys.as_ref(),
+        );
+        if let Some(cause) = attest.skipped() {
+            forged_signature_skipped += 1;
+            refused += 1;
+            errors.push(format!(
+                "{}: skipped — presented write_signature is malformed or forged: {cause}",
+                mem.id
+            ));
             continue;
         }
+        if let Some(cause) = attest.downgraded() {
+            attestation_downgraded += 1;
+            errors.push(format!(
+                "{}: warning — wire attestation downgraded to claimed: {cause}",
+                mem.id
+            ));
+        }
+        crate::portability::import::normalise_import_overlay(&mut mem, args.trust_source);
+        if let Err(e) = validate::validate_memory(&mem) {
+            errors.push(format!("{}: {}", mem.id, e));
+            refused += 1;
+            continue;
+        }
+        crate::portability::import::quarantine_if_unverified_import(
+            &mut mem,
+            args.quarantine_unverified,
+        );
         // #1780 — honour the operator's collision disposition instead
         // of the legacy silent merge. A Version "no free suffix" error
         // or an Error-mode collision is reported per-row and the loop
         // continues; the whole import is never aborted on one row.
-        match db::insert_with_conflict(&conn, &mem, conflict_mode) {
-            Ok(_) => imported += 1,
-            Err(e) => errors.push(format!("{}: {}", mem.id, e)),
+        match crate::portability::atom_columns::in_row_savepoint(&conn, || {
+            db::insert_with_conflict_source_clock(&conn, &mem, conflict_mode)
+        }) {
+            Ok(id) => {
+                if id == mem.id {
+                    atom_written.insert(id);
+                } else {
+                    atom_merged.insert(mem.id.clone(), id);
+                }
+                imported += 1;
+            }
+            Err(e) => {
+                errors.push(format!("{}: {}", mem.id, e));
+                refused += 1;
+            }
         }
+    }
+    // v1.0.0 #2490 — LINKS WERE TOTALLY SILENT. The pre-fix loop was
+    // `if validate_link(..).is_err() { continue; }` followed by
+    // `let _ = db::create_link(..)`, and links were never counted in the
+    // report at all. Executed at the parent commit: importing a bundle whose
+    // link has a missing endpoint reported `{"imported":1,"errors":[]}`,
+    // exit 0, EMPTY stderr — and zero links landed. Same for an unrecognised
+    // relation. A restore whose entire graph vanished reported success.
+    let mut links_imported = 0usize;
+    let mut links_refused = 0usize;
+    let mut links_skipped_by_covenant = 0usize;
+    // v1.0.0 #3405 — edges the BUNDLE cannot resolve (see `bundle_memory_ids`).
+    let mut links_skipped_dangling = 0usize;
+    // #10393 — the attestation tally and its per-link warnings, in bundle order.
+    let mut link_tally = crate::portability::link_restore::LinkAdmission::default();
+    let mut link_warnings: Vec<String> = Vec::new();
+    for reason in malformed_links.drain(..) {
+        errors.push(reason);
+        links_refused += 1;
     }
     for link in links {
-        if validate::validate_link(&link.source_id, &link.target_id, link.relation.as_str())
-            .is_err()
+        if let Err(e) =
+            validate::validate_link(&link.source_id, &link.target_id, link.relation.as_str())
         {
+            errors.push(format!(
+                "link {}->{}: refused — failed validation: {e}",
+                link.source_id, link.target_id
+            ));
+            links_refused += 1;
             continue;
         }
-        let _ = db::create_link(
-            &conn,
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        );
+        // An edge whose endpoint was withheld by the forget/archive covenant
+        // above is a DOWNSTREAM consequence of an honoured erasure, not a
+        // reconstruction failure — count it separately so a repeat restore of
+        // an edited corpus does not go red (objection O9).
+        if covenant_skipped_ids.contains(&link.source_id)
+            || covenant_skipped_ids.contains(&link.target_id)
+        {
+            errors.push(format!(
+                "link {}->{}: skipped — an endpoint was withheld by the destination \
+                 forget/archive covenant",
+                link.source_id, link.target_id
+            ));
+            links_skipped_by_covenant += 1;
+            continue;
+        }
+        // v1.0.0 #3405 — ENDPOINT-PRESENCE gate, split by ATTRIBUTION.
+        //
+        // `create_link` refuses an absent endpoint with `MemoryNotFound`, and
+        // pre-fix every such refusal was counted as a reconstruction failure —
+        // including the ones the exporter itself manufactured by emitting an
+        // edge to a row it withheld. Probe the STAGED state (the memories loop
+        // above already ran on this connection) and attribute:
+        //   * endpoint absent here AND never carried by the bundle → the
+        //     artifact is DANGLING. Skipped + reported; counted toward the exit
+        //     unless the operator passed `--allow-dangling`.
+        //   * endpoint carried by the bundle but not landed → its row was
+        //     refused earlier in THIS import, which IS a reconstruction
+        //     failure. Counted, exactly as before.
+        let source_missing = !db::memory_exists(&conn, &link.source_id)?;
+        let target_missing = !db::memory_exists(&conn, &link.target_id)?;
+        if source_missing || target_missing {
+            let endpoint_was_in_bundle = (source_missing
+                && bundle_memory_ids.contains(link.source_id.as_str()))
+                || (target_missing && bundle_memory_ids.contains(link.target_id.as_str()));
+            if endpoint_was_in_bundle {
+                errors.push(format!(
+                    "link {}->{}: refused — an endpoint memory WAS carried by this bundle but \
+                     did not land at the destination (see its per-row reason above)",
+                    link.source_id, link.target_id
+                ));
+                links_refused += 1;
+            } else {
+                errors.push(format!(
+                    "link {}->{}: skipped — the bundle names an endpoint memory it does not \
+                     itself carry (DANGLING artifact). The destination cannot invent the row; \
+                     re-export from a binary carrying the #3405 producer fix, or pass \
+                     --allow-dangling to accept the incomplete graph",
+                    link.source_id, link.target_id
+                ));
+                links_skipped_dangling += 1;
+            }
+            continue;
+        }
+        // #10393 — the ONE link write and the ONE attestation rule
+        // (`portability::link_restore`), behind the gates `create_link` ran.
+        // valid_from, valid_until, observed_by, signature and both cids land
+        // verbatim; the level is the one this destination proves. An
+        // already-present edge counts as imported, as `create_link`'s
+        // `INSERT OR IGNORE` did; a forged one is counted and refused.
+        // #10414: an edge already present counts as imported only when the
+        // stored row equals the bundle row; a different stored row is kept
+        // and counted in `links_conflict_kept` (V-1). The gates check the
+        // resolved caller (N-2). Wrapped in `in_row_savepoint` (#10029) so a
+        // refused link rolls back cleanly inside the import transaction.
+        match crate::portability::atom_columns::in_row_savepoint(&conn, || {
+            crate::portability::link_restore::restore_live_link_gated(
+                &conn,
+                &link,
+                &caller_id,
+                crate::portability::link_restore::LinkRestoreGates::Import,
+                &mut link_tally,
+                &mut link_warnings,
+            )
+        }) {
+            Ok(
+                crate::portability::link_restore::LinkRestoreOutcome::Written
+                | crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent,
+            ) => links_imported += 1,
+            Ok(
+                crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped
+                | crate::portability::link_restore::LinkRestoreOutcome::ConflictKept,
+            ) => {}
+            Ok(crate::portability::link_restore::LinkRestoreOutcome::Suppressed) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {}",
+                    link.source_id,
+                    link.target_id,
+                    crate::portability::link_restore::LINK_SUPPRESSED
+                ));
+                links_refused += 1;
+            }
+            Ok(crate::portability::link_restore::LinkRestoreOutcome::Refused(reason)) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {reason}",
+                    link.source_id, link.target_id
+                ));
+                links_refused += 1;
+            }
+            Err(e) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {e}",
+                    link.source_id, link.target_id
+                ));
+                links_refused += 1;
+            }
+        }
     }
+    // #10029 — after every live insert and link, inside the same
+    // transaction; a refusal drops `write_txn` (ROLLBACK) on the `?`.
+    // #10411 F2 — an entry whose row merged into another row refuses the import.
+    crate::portability::atom_columns::check_merged(&atom_columns, &atom_merged)?;
+    let atoms = crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| {
+        atom_written.contains(id)
+    })?;
+    write_txn.commit()?;
     if json_out {
-        writeln!(
-            out.stdout,
-            "{}",
-            serde_json::json!({
-                "imported": imported,
-                "restamped": restamped,
-                "trusted_source": args.trust_source,
-                "errors": errors
-            })
-        )?;
+        let mut receipt = serde_json::json!({
+            "imported": imported,
+            "restamped": restamped,
+            "trusted_source": args.trust_source,
+            // #2490 — links are now REPORTED. `links_imported` is the
+            // count that actually landed; the two skip counters carry the
+            // reason so a restore can be audited from the report alone.
+            "links_imported": links_imported,
+            "links_refused": links_refused,
+            "links_skipped_by_covenant": links_skipped_by_covenant,
+            // #3405 — edges the BUNDLE could not resolve. Reported
+            // separately from `links_refused` so an operator can tell a
+            // producer defect (re-export) from a destination refusal.
+            "links_skipped_dangling": links_skipped_dangling,
+            "allow_dangling": args.allow_dangling,
+            "refused": refused,
+            "skipped_by_covenant": covenant_skipped,
+            // v1.0.0 #2569 — rows whose id was ALREADY present (idempotent
+            // re-import onto an existing corpus). A success, NOT a refusal:
+            // excluded from the exit-code sum so a restore of an unchanged
+            // corpus exits 0.
+            "idempotent_skipped": idempotent_skipped,
+            (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
+            (models::field_names::ATTESTATION_DOWNGRADED): attestation_downgraded,
+            (models::field_names::FORGED_SIGNATURE_SKIPPED): forged_signature_skipped,
+            // #10393 — links stored `unsigned` below their claim, links
+            // skipped for a forged signature, and one line naming each.
+            "links_attest_lowered": link_tally.lowered,
+            "links_attest_forged_skipped": link_tally.forged_skipped,
+            // #10414 — additive: claims the proof replaced, and stored
+            // rows kept because they differ from the bundle row.
+            "links_attest_relabeled": link_tally.relabeled,
+            "links_conflict_kept": link_tally.conflict_kept,
+            "link_warnings": crate::portability::link_restore::cap_link_warnings(&link_warnings),
+            "errors": errors
+        });
+        // #10411 F1 (3-agent vote (71472661)) — atoms restored with atom_of
+        // NULL: the exact total and the capped, named list.
+        atoms.parents_absent.insert_into(&mut receipt);
+        writeln!(out.stdout, "{receipt}")?;
     } else {
         writeln!(
             out.stdout,
-            "imported: {imported} (restamped agent_id on {restamped})"
+            "imported: {imported} (restamped agent_id on {restamped}, \
+             already-present {idempotent_skipped}), links: {links_imported}"
         )?;
         if args.trust_source {
             writeln!(
@@ -254,13 +1111,262 @@ pub(crate) fn import_from_str(
                 "warning: --trust-source: agent_id from imported JSON was preserved as-is"
             )?;
         }
+        if pubkey_bindings_stripped > 0 {
+            writeln!(
+                out.stderr,
+                "warning: stripped {pubkey_bindings_stripped} imported agent public-key \
+                 binding(s); use the persisted proof-of-possession or lineage bind flow"
+            )?;
+        }
+        if attestation_downgraded > 0 || forged_signature_skipped > 0 {
+            writeln!(
+                out.stderr,
+                "warning: import attestation re-verification downgraded {attestation_downgraded} row(s) and skipped {forged_signature_skipped} forged/malformed row(s)"
+            )?;
+        }
         if !errors.is_empty() {
             for e in &errors {
                 writeln!(out.stderr, "  {e}")?;
             }
         }
+        for w in &link_warnings {
+            writeln!(out.stderr, "warning: {w}")?;
+        }
+        write_parents_absent(&atoms.parents_absent, out)?;
+    }
+    let dangling_counted = account_dangling_links(links_skipped_dangling, args, out)?;
+    import_exit_code(
+        refused + links_refused + link_tally.forged_skipped + dangling_counted,
+        out,
+    )
+}
+
+/// #10411 F1 (3-agent vote (71472661)) — the text-receipt rows for the atoms
+/// an import restored with `atom_of` NULL: one count line and the capped,
+/// named list, on stderr. Nothing is written when there are none.
+fn write_parents_absent(
+    absent: &crate::portability::atom_columns::AtomParentsAbsent,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    write_parents_absent_lines(absent.total(), &absent.warnings(), out)
+}
+
+fn write_parents_absent_lines(
+    total: usize,
+    warnings: &[String],
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if total == 0 {
+        return Ok(());
+    }
+    writeln!(
+        out.stderr,
+        "warning: {total} atom(s) restored with atom_of NULL because the parent is absent"
+    )?;
+    for w in warnings {
+        writeln!(out.stderr, "  {w}")?;
     }
     Ok(())
+}
+
+/// #10411 F1 (vote A-6) — the one stderr line an export prints when its
+/// sidecar names parents the export does not carry. Nothing is written when
+/// there are none.
+fn write_parents_left_out(
+    left_out: &crate::portability::atom_columns::AtomParentsAbsent,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if left_out.total() > 0 {
+        writeln!(
+            out.stderr,
+            "{}",
+            crate::portability::atom_columns::export_warning_line(left_out)
+        )?;
+    }
+    Ok(())
+}
+
+/// v1.0.0 #3405 — report the edges a bundle named but does not carry, and
+/// return how many of them count toward the non-zero exit.
+///
+/// The skip itself is NOT optional and NOT silenceable: a dangling edge can
+/// never be materialised (`memory_links` carries `REFERENCES memories(id)`
+/// and `db::open` sets `PRAGMA foreign_keys=ON`), and it is always written to
+/// the operator channel. `--allow-dangling` decides ONLY the exit code, the
+/// same ratchet shape as `export --expect-withheld` (#2490): the default is
+/// fail-closed, and the acknowledgement is an explicit operator act recorded
+/// in the report rather than a mute that also hides the NEXT defect.
+fn account_dangling_links(
+    dangling: usize,
+    args: &ImportArgs,
+    out: &mut CliOutput<'_>,
+) -> Result<usize> {
+    if dangling == 0 {
+        return Ok(0);
+    }
+    if args.allow_dangling {
+        writeln!(
+            out.stderr,
+            "note: {dangling} edge(s) in this bundle name an endpoint memory the bundle does \
+             not itself carry; --allow-dangling was passed, so they were SKIPPED and are NOT \
+             counted against the exit code. Every other row and edge was applied. The stored \
+             graph is smaller than the bundle claims (#3405)."
+        )?;
+        return Ok(0);
+    }
+    writeln!(
+        out.stderr,
+        "ERROR: {dangling} edge(s) in this bundle name an endpoint memory the bundle does not \
+         itself carry — a DANGLING artifact. `memory_links` carries `REFERENCES memories(id)`, \
+         so the destination cannot materialise them and cannot invent the missing rows; they \
+         were SKIPPED and every other row and edge was applied. Re-export from a binary \
+         carrying the #3405 producer fix (an export no longer emits edges it withheld the \
+         endpoint of), or pass --allow-dangling to accept the incomplete graph."
+    )?;
+    Ok(dangling)
+}
+
+/// v1.0.0 #2490 — decide the `import` exit code from the count of rows /
+/// edges the destination could NOT faithfully reconstruct.
+///
+/// Pre-fix, `import` returned `Ok(())` unconditionally: a bundle in which
+/// every memory was refused and every link silently vanished still reported
+/// success. That is the #2444 false-success class on the RESTORE side, which
+/// is strictly worse than on the backup side — it is the moment the operator
+/// has already lost the original.
+///
+/// Covenant-honoured skips are deliberately NOT counted by the caller (see
+/// the call sites): a destination forget tombstone and a dest-archived id are
+/// the substrate doing its job, and they recur on every repeat restore.
+fn import_exit_code(refused: usize, out: &mut CliOutput<'_>) -> Result<i32> {
+    if refused == 0 {
+        return Ok(0);
+    }
+    writeln!(
+        out.stderr,
+        "ERROR: this import was INCOMPLETE — {refused} row(s)/edge(s) in the bundle could not \
+         be applied (see the per-row reasons above). The destination does NOT hold a faithful \
+         copy of the bundle. Exiting {} so a restore job cannot mistake it for a complete one \
+         (#2490).",
+        crate::export_scope::EXIT_EXPORT_INCOMPLETE
+    )?;
+    Ok(crate::export_scope::EXIT_EXPORT_INCOMPLETE)
+}
+
+/// v1.0.0 #2490 — deserialize the `links` array ELEMENT BY ELEMENT.
+///
+/// Returns the edges that parsed plus one operator-facing reason per edge
+/// that did not. The pre-fix whole-array `unwrap_or_default()` meant one
+/// bad edge silently discarded every good one; confining the failure keeps
+/// the rest of the graph and makes the loss reportable.
+fn parse_links_leniently(
+    raw: Option<&serde_json::Value>,
+) -> (Vec<models::MemoryLink>, Vec<String>) {
+    let mut parsed = Vec::new();
+    let mut malformed = Vec::new();
+    let Some(serde_json::Value::Array(items)) = raw else {
+        return (parsed, malformed);
+    };
+    for (idx, item) in items.iter().enumerate() {
+        match serde_json::from_value::<models::MemoryLink>(item.clone()) {
+            Ok(link) => parsed.push(link),
+            Err(e) => malformed.push(format!(
+                "link[{idx}] {}->{}: refused — the bundle entry did not parse ({e}); \
+                 the rest of the graph was still applied (#2490)",
+                item.get("source_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("<absent>"),
+                item.get("target_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("<absent>"),
+            )),
+        }
+    }
+    (parsed, malformed)
+}
+
+/// v1.0.0 #2490 — would applying `incoming` REPLACE a live, unmasked
+/// destination row with a secret-screen-masked one?
+///
+/// Returns the operator-facing reason when the write would destroy readable
+/// content, `None` when it is safe.
+///
+/// The check is deliberately narrow: masking is only a problem when it
+/// OVERWRITES something better. A masked row landing where the destination
+/// has nothing loses no information (the artifact is all that survives), and
+/// a masked row landing on an already-masked row is a no-op. Both are
+/// admitted.
+///
+/// # The probe NEVER aborts the import
+///
+/// `db::get` is pinned to [`crate::storage::DecryptFailurePolicy::FailClosed`]
+/// (env #146), so a destination row whose at-rest envelope will not open
+/// returns `Err`. Propagating that would let ONE poisoned destination row
+/// abort the whole restore — the #2497 lesson about building a gate on a
+/// full-row read. The probe therefore returns a PER-ROW refusal instead:
+/// when the destination cannot be inspected we cannot prove the overwrite is
+/// safe, so the masked incoming row is refused (fail-closed on the one row)
+/// while every other row in the bundle still applies.
+fn redaction_would_clobber(
+    conn: &rusqlite::Connection,
+    incoming: &models::Memory,
+) -> Option<String> {
+    let placeholder = crate::secret_screen::REDACTION_PLACEHOLDER;
+    if !incoming.content.contains(placeholder) && !incoming.title.contains(placeholder) {
+        return None;
+    }
+    // The destination row this write would land on: same id first (the
+    // ConflictMode::Merge upsert keys on `(title, namespace)`, but an id
+    // collision is the more direct clobber).
+    let by_id = match db::get(conn, &incoming.id) {
+        Ok(row) => row,
+        Err(e) => {
+            return Some(format!(
+                "the incoming row carries the secret-screen placeholder `{placeholder}`, and \
+                 the destination row with the same id could not be read to check whether it \
+                 holds unmasked content ({e}). Refusing this ONE row rather than risk \
+                 persisting the mask over readable data; the rest of the bundle still \
+                 applies (#2490)"
+            ));
+        }
+    };
+    let existing = match by_id {
+        Some(row) => Some(row),
+        None => match db::find_by_title_namespace(conn, &incoming.title, &incoming.namespace, None)
+        {
+            Ok(Some(id)) => match db::get(conn, &id) {
+                Ok(row) => row,
+                Err(e) => {
+                    return Some(format!(
+                        "the incoming row carries the secret-screen placeholder \
+                         `{placeholder}`, and the colliding destination row {id} could not be \
+                         read to check whether it holds unmasked content ({e}). Refusing this \
+                         ONE row; the rest of the bundle still applies (#2490)"
+                    ));
+                }
+            },
+            Ok(None) => None,
+            Err(e) => {
+                return Some(format!(
+                    "the incoming row carries the secret-screen placeholder `{placeholder}` \
+                     and the destination collision probe failed ({e}). Refusing this ONE row; \
+                     the rest of the bundle still applies (#2490)"
+                ));
+            }
+        },
+    };
+    let existing = existing?;
+    if existing.content.contains(placeholder) {
+        return None;
+    }
+    Some(format!(
+        "the incoming row's content carries the secret-screen placeholder `{placeholder}` \
+         but the destination row {} holds unmasked content. Applying it would persist the \
+         mask as the durable source of truth, destroying readable data that this import \
+         cannot restore. Re-export from the source with AI_MEMORY_SECRET_SCREEN_MODE=off, \
+         or delete the destination row first if the mask is intended (#2490)",
+        existing.id
+    ))
 }
 
 /// `mine` handler.
@@ -281,8 +1387,9 @@ pub fn mine(
             args.format
         )
     })?;
-    let tier = Tier::from_str(&args.tier)
-        .ok_or_else(|| anyhow::anyhow!("invalid tier: {} (use short, mid, long)", args.tier))?;
+    // v1.0.0 #3130 — already fail-closed; routed through the shared
+    // `Tier::parse_strict` so the refusal wording is single-sourced.
+    let tier = Tier::parse_strict(&args.tier).map_err(|e| anyhow::anyhow!(e))?;
     let namespace = args.namespace.unwrap_or_else(|| match format {
         mine::Format::Claude => "claude-export".to_string(),
         mine::Format::ChatGpt => "chatgpt-export".to_string(),
@@ -360,15 +1467,33 @@ pub fn mine(
         return Ok(());
     }
 
+    // v1.0.0 #2572 — REFUSE on a Postgres store BEFORE the local sqlite write
+    // path (the dry-run above only reads the on-disk export and never opens the
+    // DB, so it is intentionally not guarded).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "mine", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
-    let _ = db::gc_if_needed(&conn, app_config.effective_archive_on_gc());
+    crate::cli::helpers::opportunistic_gc(&conn, app_config.effective_archive_on_gc());
     let now = Utc::now();
 
     let mut imported = 0usize;
     let mut skipped = 0usize;
     let mut errors = 0usize;
 
-    conn.execute_batch("BEGIN")?;
+    // #3163 — RAII: an early `?` return (or a panic) inside the import loop
+    // below now rolls the in-flight chunk back instead of leaving an open
+    // transaction on the connection.
+    //
+    // BEGIN IMMEDIATE (#5084, the #2250 class): every `db::insert_with_conflict`
+    // reads the title slot before it writes, so a DEFERRED chunk fails with
+    // SQLITE_BUSY_SNAPSHOT (never retried by busy_timeout) when the daemon
+    // commits to the same file between the first read and the first write.
+    // This supersedes the #3163 rationale that DEFERRED was correct here because
+    // the importer owns a process-private connection: the daemon is a second
+    // writer on the same file, and the first-write lock upgrade is not retried
+    // by busy_timeout. The chunk takes the write lock at BEGIN, where contention
+    // is retried (#5462). The trade is a write lock held for the whole chunk.
+    let mut write_txn = crate::storage::connection::WriteTxn::begin(&conn)?;
 
     for conv in &filtered {
         let Some(mined) = mine::conversation_to_memory(conv, format) else {
@@ -392,8 +1517,17 @@ pub fn mine(
                 serde_json::Value::String(format.source_tag().to_string()),
             );
         }
+        // #8443 (arXiv 2610.38209) - a mined transcript carries role labels
+        // ("user:", "assistant:") the miner did not author; the speaker is
+        // not provably the owner, so the row is stamped unknown (fail-visible).
+        crate::role_grounding::stamp_content_principal(
+            &mut metadata,
+            &crate::role_grounding::ContentPrincipal::unknown(),
+        );
         let mem = models::Memory {
             cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: tier.clone(),
             namespace: namespace.clone(),
@@ -447,12 +1581,15 @@ pub fn mine(
         }
 
         if imported.is_multiple_of(100) && imported > 0 {
-            conn.execute_batch(crate::storage::connection::SQL_COMMIT)?;
-            conn.execute_batch("BEGIN")?;
+            // Close the chunk and open the next one. `commit` consumes the
+            // guard, so the reassignment is what keeps the loop guarded. The
+            // next chunk is IMMEDIATE for the same #5084 reason as the first.
+            write_txn.commit()?;
+            write_txn = crate::storage::connection::WriteTxn::begin(&conn)?;
         }
     }
 
-    conn.execute_batch(crate::storage::connection::SQL_COMMIT)?;
+    write_txn.commit()?;
 
     if json_out {
         writeln!(
@@ -497,7 +1634,7 @@ mod tests {
         let _ = seed_memory(&db, "ns-init", "init", "init");
         {
             let mut out = env.output();
-            export(&db, &mut out).unwrap();
+            export(&db, &ExportArgs::default(), &mut out).unwrap();
         }
         let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
         assert!(v["memories"].is_array());
@@ -519,7 +1656,7 @@ mod tests {
         drop(conn);
         {
             let mut out = env.output();
-            export(&db, &mut out).unwrap();
+            export(&db, &ExportArgs::default(), &mut out).unwrap();
         }
         let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
         let mems = v["memories"].as_array().unwrap();
@@ -535,7 +1672,7 @@ mod tests {
         let _ = seed_memory(&db, "ns", "x", "y");
         {
             let mut out = env.output();
-            export(&db, &mut out).unwrap();
+            export(&db, &ExportArgs::default(), &mut out).unwrap();
         }
         // Pretty-printed JSON has at least one newline + 2-space indent.
         let s = env.stdout_str();
@@ -549,7 +1686,7 @@ mod tests {
         let mut buf = Vec::<u8>::new();
         let mut errbuf = Vec::<u8>::new();
         let mut out = CliOutput::from_std(&mut buf, &mut errbuf);
-        export(db_path, &mut out).unwrap();
+        export(db_path, &ExportArgs::default(), &mut out).unwrap();
         String::from_utf8(buf).unwrap()
     }
 
@@ -572,7 +1709,10 @@ mod tests {
         let mut dst = TestEnv::fresh();
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -602,6 +1742,278 @@ mod tests {
     }
 
     #[test]
+    fn test_v1_default_import_cannot_plant_agent_pubkey_2264() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let id = seed_memory(&src_db, "seed", "seed", "seed");
+        let conn = db::open(&src_db).unwrap();
+        let mut planted = db::get(&conn, &id).unwrap().unwrap();
+        let planted_agent = "ai:planted-v1-key";
+        planted.namespace = crate::models::AGENTS_NAMESPACE.to_string();
+        planted.title = crate::models::agent_registration_title(planted_agent);
+        planted.expires_at = Some("2099-01-01T00:00:00Z".into());
+        planted.metadata = serde_json::json!({
+            "agent_id": planted_agent,
+            (crate::models::field_names::AGENT_PUBKEY): "attacker-controlled-key",
+            (crate::models::field_names::ATTEST_LEVEL): "agent_attested",
+            (crate::models::field_names::WRITE_SIGNATURE): "forged-signature"
+        });
+        planted.content = serde_json::json!({
+            "agent_id": planted_agent,
+            (crate::models::field_names::AGENT_PUBKEY): "attacker-controlled-key",
+            (crate::models::field_names::PUBKEY_BOUND_AT): "2099-01-01T00:00:00Z",
+            (crate::models::field_names::ATTEST_LEVEL): "agent_attested",
+            (crate::models::field_names::WRITE_SIGNATURE): "forged-signature"
+        })
+        .to_string();
+        let payload = serde_json::json!({"memories": [planted], "links": []}).to_string();
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        {
+            let mut out = dst.output();
+            import_from_str(
+                &payload,
+                &dst_db,
+                &args,
+                true,
+                Some("caller-agent"),
+                &mut out,
+            )
+            .unwrap();
+        }
+
+        let conn = db::open(&dst_db).unwrap();
+        assert_eq!(
+            db::agent_pubkey(&conn, planted_agent).unwrap(),
+            None,
+            "untrusted v1 import must not seed the enrolled-key surface"
+        );
+        let imported = db::get(&conn, &id).unwrap().unwrap();
+        assert!(
+            imported
+                .metadata
+                .get(crate::models::field_names::AGENT_PUBKEY)
+                .is_none()
+        );
+        assert!(
+            imported
+                .metadata
+                .get(crate::models::field_names::WRITE_SIGNATURE)
+                .is_none()
+        );
+        assert_eq!(
+            imported
+                .metadata
+                .get(crate::models::field_names::ATTEST_LEVEL)
+                .and_then(serde_json::Value::as_str),
+            Some(crate::identity::verify::AttestLevel::Claimed.as_str())
+        );
+        let mirrored: serde_json::Value =
+            serde_json::from_str(&imported.content).expect("parse registration mirror");
+        assert!(
+            mirrored
+                .get(crate::models::field_names::AGENT_PUBKEY)
+                .is_none()
+        );
+        assert!(
+            mirrored
+                .get(crate::models::field_names::PUBKEY_BOUND_AT)
+                .is_none()
+        );
+        assert!(
+            mirrored
+                .get(crate::models::field_names::WRITE_SIGNATURE)
+                .is_none()
+        );
+        assert_eq!(
+            mirrored
+                .get(crate::models::field_names::ATTEST_LEVEL)
+                .and_then(serde_json::Value::as_str),
+            Some(crate::identity::verify::AttestLevel::Claimed.as_str())
+        );
+    }
+
+    #[test]
+    fn v1_trust_source_preserves_agent_id_but_never_bootstraps_key_3464() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let id = seed_memory(&src_db, "seed", "seed-posture", "seed");
+        let conn = db::open(&src_db).unwrap();
+        let mut registration = db::get(&conn, &id).unwrap().unwrap();
+        let agent = "ai:v1-posture-agent";
+        let wire_key = "operator-trusted-wire-key";
+        registration.namespace = crate::models::AGENTS_NAMESPACE.to_string();
+        registration.title = crate::models::agent_registration_title(agent);
+        registration.expires_at = Some("2099-01-01T00:00:00Z".into());
+        registration.metadata = serde_json::json!({
+            "agent_id": agent,
+            (crate::models::field_names::AGENT_PUBKEY): wire_key
+        });
+        let payload = serde_json::json!({"memories": [registration], "links": []}).to_string();
+
+        let mut default_dst = TestEnv::fresh();
+        let default_db = default_dst.db_path.clone();
+        {
+            let mut out = default_dst.output();
+            import_from_str(
+                &payload,
+                &default_db,
+                &ImportArgs {
+                    allow_dangling: false,
+                    quarantine_unverified: false,
+                    trust_source: false,
+                    store_url: None,
+                    on_conflict: OnConflict::Version,
+                },
+                true,
+                Some(agent),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let conn = db::open(&default_db).unwrap();
+        assert_eq!(db::agent_pubkey(&conn, agent).unwrap(), None);
+        let default_row = db::get(&conn, &id).unwrap().unwrap();
+        assert!(
+            default_row
+                .metadata
+                .get(crate::models::field_names::AGENT_PUBKEY)
+                .is_none()
+        );
+
+        let mut trusted_dst = TestEnv::fresh();
+        let trusted_db = trusted_dst.db_path.clone();
+        {
+            let mut out = trusted_dst.output();
+            import_from_str(
+                &payload,
+                &trusted_db,
+                &ImportArgs {
+                    allow_dangling: false,
+                    quarantine_unverified: false,
+                    trust_source: true,
+                    store_url: None,
+                    on_conflict: OnConflict::Version,
+                },
+                true,
+                Some(agent),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let conn = db::open(&trusted_db).unwrap();
+        assert_eq!(
+            db::agent_pubkey(&conn, agent).unwrap(),
+            None,
+            "--trust-source is not proof of target-agent key possession"
+        );
+        let trusted_row = db::get(&conn, &id).unwrap().unwrap();
+        assert!(
+            trusted_row
+                .metadata
+                .get(crate::models::field_names::AGENT_PUBKEY)
+                .is_none(),
+            "the flat key must not land even under explicit source trust"
+        );
+        let report: serde_json::Value =
+            serde_json::from_str(trusted_dst.stdout_str().trim()).expect("JSON import report");
+        assert_eq!(report["pubkey_bindings_stripped"], 1);
+        assert!(
+            report["errors"]
+                .as_array()
+                .is_some_and(|errors| errors.iter().any(|e| e
+                    .as_str()
+                    .is_some_and(|s| s.contains("agent_pubkey binding stripped"))))
+        );
+        assert_eq!(
+            trusted_row
+                .metadata
+                .get(crate::META_KEY_AGENT_ID)
+                .and_then(serde_json::Value::as_str),
+            Some(agent),
+            "--trust-source still preserves the ordinary authorship claim"
+        );
+    }
+
+    fn v1_payload_3625(id: &str, metadata: serde_json::Value) -> String {
+        serde_json::json!({
+            "memories": [{
+                "id": id, "tier": Tier::Mid.as_str(), "namespace": "ns-3625",
+                "title": "t", "content": "c", "tags": [], "priority": 5,
+                "confidence": 1.0, "source": "import", "access_count": 0,
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+                "last_accessed_at": null, "expires_at": null,
+                "metadata": metadata,
+            }],
+            "links": [], "count": 1, "exported_at": "2026-01-01T00:00:00+00:00"
+        })
+        .to_string()
+    }
+
+    fn v1_import_read_3625(id: &str, metadata: serde_json::Value) -> models::Memory {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: true, // the #3625 defect surfaces UNDER trust-source
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        {
+            let mut out = env.output();
+            import_from_str(
+                &v1_payload_3625(id, metadata),
+                &db,
+                &args,
+                false,
+                Some("ai:caller"),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let conn = db::open(&db).unwrap();
+        db::get(&conn, id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn v1_import_trust_source_keeps_present_author_3625() {
+        // (a) object WITH agent_id -> Kept (control; passes both sides).
+        let m = v1_import_read_3625(
+            "10000000-0000-0000-0000-000000000001",
+            serde_json::json!({"agent_id": "src-author"}),
+        );
+        assert_eq!(
+            m.metadata.get("agent_id").and_then(|v| v.as_str()),
+            Some("src-author")
+        );
+    }
+
+    #[test]
+    fn v1_import_stamps_authorless_even_under_trust_source_3625() {
+        // (b) object WITHOUT agent_id -> Applied. RED pre-wire: trust-source left it unstamped.
+        let m = v1_import_read_3625(
+            "10000000-0000-0000-0000-000000000002",
+            serde_json::json!({}),
+        );
+        assert_eq!(
+            m.metadata.get("agent_id").and_then(|v| v.as_str()),
+            Some("ai:caller"),
+            "metadata={}",
+            m.metadata
+        );
+    }
+
+    #[test]
     fn test_import_trust_source_preserves_agent_id() {
         let src = TestEnv::fresh();
         let src_db = src.db_path.clone();
@@ -619,7 +2031,10 @@ mod tests {
         let mut dst = TestEnv::fresh();
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -633,6 +2048,663 @@ mod tests {
             Some("preserved-agent")
         );
         assert!(dst.stderr_str().contains("trust-source"));
+    }
+
+    /// ★ #2208 re-audit N1 — the v1 wire-form (no `spec_version`) honours
+    /// the SAME forget covenant as the v2 route: a dest-forgotten id in a
+    /// v1-form payload is refused/skipped, and a dest-archived id is not
+    /// re-admitted live. Fails on pre-N1 code (stripping `spec_version`
+    /// was a downgrade bypass — `insert_with_conflict` performed no
+    /// tombstone/archive check, so the forgotten row resurrected under its
+    /// original id).
+    #[test]
+    fn v1_form_import_does_not_resurrect_dest_forgotten_or_archived_2208() {
+        // Source carries two rows in DISTINCT namespaces so the dest can
+        // forget one (namespace-filtered) and archive the other.
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let id_forget = seed_memory(&src_db, "ns-forget", "f-title", "f-content");
+        let id_archive = seed_memory(&src_db, "ns-archive", "a-title", "a-content");
+        let payload = export_payload_at(&src_db);
+        assert!(
+            !payload.contains("spec_version"),
+            "fixture: the payload is the v1 wire form"
+        );
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        {
+            let mut out = dst.output();
+            import_from_str(&payload, &dst_db, &args, true, Some("caller"), &mut out).unwrap();
+        }
+        {
+            let conn = db::open(&dst_db).unwrap();
+            assert!(db::get(&conn, &id_forget).unwrap().is_some());
+            // Dest operator forgets one row + archives the other.
+            assert_eq!(
+                db::forget(&conn, Some("ns-forget"), None, None, false).unwrap(),
+                1,
+                "dest forgot the row"
+            );
+            assert!(
+                db::archive_memory(&conn, &id_archive, Some("test")).unwrap(),
+                "dest archived the row"
+            );
+        }
+
+        // Re-import the SAME v1-form payload: neither id may come back live.
+        {
+            let mut out = dst.output();
+            import_from_str(&payload, &dst_db, &args, true, Some("caller"), &mut out).unwrap();
+        }
+        let conn = db::open(&dst_db).unwrap();
+        assert!(
+            db::get(&conn, &id_forget).unwrap().is_none(),
+            "the dest-forgotten memory must NOT resurrect via the v1 wire form"
+        );
+        assert!(
+            db::memory_is_tombstoned(&conn, &id_forget).unwrap(),
+            "the tombstone survives"
+        );
+        assert!(
+            db::get(&conn, &id_archive).unwrap().is_none(),
+            "the dest-archived memory must NOT be re-admitted live"
+        );
+        assert!(
+            db::memory_is_archived(&conn, &id_archive).unwrap(),
+            "the archived row is untouched"
+        );
+        // The per-row skips are surfaced in the JSON errors array.
+        let v: serde_json::Value =
+            serde_json::from_str(dst.stdout_str().lines().last().unwrap()).unwrap();
+        let errs = v["errors"].as_array().unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.as_str().unwrap_or_default().contains("tombstone")),
+            "the tombstone skip is reported, got: {errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.as_str().unwrap_or_default().contains("archived")),
+            "the archive skip is reported, got: {errs:?}"
+        );
+    }
+
+    /// ★ #2569 — the DEFAULT `--on-conflict version` re-imports the corpus's
+    /// own export onto an EXISTING corpus idempotently (pre-fix every row was
+    /// `refused` with `UNIQUE constraint failed: memories.id`).
+    #[test]
+    fn v1_reimport_onto_existing_corpus_is_idempotent_2569() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let _ = seed_memory(&src_db, "ns", "a-title", "a-content");
+        let _ = seed_memory(&src_db, "ns", "b-title", "b-content");
+        let payload = export_payload_at(&src_db);
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        // First import lands both rows.
+        {
+            let mut out = dst.output();
+            import_from_str(&payload, &dst_db, &args, true, Some("caller"), &mut out).unwrap();
+        }
+        // Re-import the SAME payload onto the now-existing corpus.
+        let code = {
+            let mut out = dst.output();
+            import_from_str(&payload, &dst_db, &args, true, Some("caller"), &mut out).unwrap()
+        };
+        assert_eq!(
+            code, 0,
+            "#2569: an idempotent re-import exits 0, not incomplete"
+        );
+
+        let v: serde_json::Value =
+            serde_json::from_str(dst.stdout_str().lines().last().unwrap()).unwrap();
+        assert_eq!(v["imported"], 0, "nothing was newly written");
+        assert_eq!(v["refused"], 0, "#2569: no UNIQUE-id refusal");
+        assert_eq!(
+            v["idempotent_skipped"], 2,
+            "both already-present rows are no-ops"
+        );
+        assert_eq!(
+            v["skipped_by_covenant"], 0,
+            "neither row hit a covenant gate"
+        );
+
+        // No duplicates manufactured under suffixed titles.
+        let conn = db::open(&dst_db).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "#2569: an idempotent re-import creates zero new rows");
+    }
+
+    /// ★ #2570 — an EDITED (still-live) row's in_place_edit snapshot must NOT
+    /// make the row's own backup covenant-skipped; the re-import is idempotent.
+    #[test]
+    fn v1_reimport_of_edited_corpus_is_idempotent_2570() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let id = seed_memory(&src_db, "ns", "edit-me", "v1-content");
+        let _ = seed_memory(&src_db, "ns", "stable", "stable-content");
+        let payload1 = export_payload_at(&src_db);
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        {
+            let mut out = dst.output();
+            import_from_str(&payload1, &dst_db, &args, true, Some("caller"), &mut out).unwrap();
+        }
+        // Edit the row IN PLACE at the destination → #1725 in_place_edit snapshot.
+        {
+            let conn = db::open(&dst_db).unwrap();
+            let (changed, _) = db::update(
+                &conn,
+                &id,
+                None,
+                Some("v2-content"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(changed, "the in-place edit landed");
+            assert!(
+                db::memory_is_archived(&conn, &id).unwrap(),
+                "precondition: the edit created an in_place_edit snapshot",
+            );
+        }
+        // Re-export the (edited) destination and re-import onto itself.
+        let payload2 = export_payload_at(&dst_db);
+        let code = {
+            let mut out = dst.output();
+            import_from_str(&payload2, &dst_db, &args, true, Some("caller"), &mut out).unwrap()
+        };
+        assert_eq!(
+            code, 0,
+            "#2570: the edited corpus re-imports its own backup cleanly"
+        );
+
+        let v: serde_json::Value =
+            serde_json::from_str(dst.stdout_str().lines().last().unwrap()).unwrap();
+        assert_eq!(
+            v["skipped_by_covenant"], 0,
+            "#2570: the edited-but-live row is NOT covenant-skipped as archived",
+        );
+        assert_eq!(
+            v["idempotent_skipped"], 2,
+            "both live rows are idempotent no-ops"
+        );
+        assert_eq!(v["refused"], 0);
+
+        // The durable edited row survives (never clobbered).
+        let conn = db::open(&dst_db).unwrap();
+        assert_eq!(
+            db::get(&conn, &id).unwrap().unwrap().content,
+            "v2-content",
+            "#2878: the durable live row is never clobbered on re-import",
+        );
+    }
+
+    /// ★ #2569 — a same-id re-import whose DURABLE content diverges from the
+    /// live row is still an idempotent no-op (never a clobber), but surfaces a
+    /// per-row WARNING so the divergent backup is not silently swallowed
+    /// (5-agent vote 4d3ea1c5, A-with-reporting).
+    #[test]
+    fn v1_divergent_same_id_reimport_warns_and_never_clobbers_2569() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let id = seed_memory(&src_db, "ns", "z-title", "OLD backup content");
+        let payload_old = export_payload_at(&src_db); // carries the OLD content
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        {
+            let mut out = dst.output();
+            import_from_str(&payload_old, &dst_db, &args, true, Some("caller"), &mut out).unwrap();
+        }
+        // The live row drifts (edited after the backup was taken).
+        {
+            let conn = db::open(&dst_db).unwrap();
+            db::update(
+                &conn,
+                &id,
+                None,
+                Some("LIVE newer content"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        // Re-import the OLD backup: same id, DIFFERENT content.
+        {
+            let mut out = dst.output();
+            import_from_str(&payload_old, &dst_db, &args, true, Some("caller"), &mut out).unwrap();
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(dst.stdout_str().lines().last().unwrap()).unwrap();
+        assert_eq!(
+            v["idempotent_skipped"], 1,
+            "#2569: a diverged same-id row is still a no-op"
+        );
+        assert_eq!(v["refused"], 0);
+        let errs = v["errors"].as_array().unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.as_str().unwrap_or_default().contains("content differs")),
+            "#2569: a divergent backup must warn, got: {errs:?}",
+        );
+
+        // The durable NEWER live row is never overwritten by the OLD backup.
+        let conn = db::open(&dst_db).unwrap();
+        assert_eq!(
+            db::get(&conn, &id).unwrap().unwrap().content,
+            "LIVE newer content",
+            "#2878: the older backup never clobbers the durable live row",
+        );
+    }
+
+    /// The FULL Portability-v2 envelope payload (the `--full` wire form).
+    fn export_full_payload_at(db_path: &Path) -> String {
+        let mut buf = Vec::<u8>::new();
+        let mut errbuf = Vec::<u8>::new();
+        let mut out = CliOutput::from_std(&mut buf, &mut errbuf);
+        export(
+            db_path,
+            &ExportArgs {
+                full: true,
+                store_url: None,
+                expect_withheld: None,
+            },
+            &mut out,
+        )
+        .unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn v1_and_v2_skip_non_object_metadata_but_import_valid_sibling_2264() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let bad_id = seed_memory(&src_db, "metadata-shape", "bad", "bad metadata");
+        let good_id = seed_memory(&src_db, "metadata-shape", "good", "valid sibling");
+
+        let mut v1: serde_json::Value = serde_json::from_str(&export_payload_at(&src_db)).unwrap();
+        let bad_v1 = v1["memories"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|memory| memory["id"] == bad_id)
+            .expect("bad v1 fixture row");
+        bad_v1["metadata"] = serde_json::Value::Null;
+
+        let mut v1_dst = TestEnv::fresh();
+        let v1_db = v1_dst.db_path.clone();
+        {
+            let mut out = v1_dst.output();
+            import_from_str(
+                &v1.to_string(),
+                &v1_db,
+                &ImportArgs {
+                    allow_dangling: false,
+                    quarantine_unverified: false,
+                    trust_source: false,
+                    store_url: None,
+                    on_conflict: OnConflict::Version,
+                },
+                true,
+                Some("ai:metadata-importer"),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let v1_report: serde_json::Value =
+            serde_json::from_str(v1_dst.stdout_str().lines().last().unwrap()).unwrap();
+        assert_eq!(v1_report["imported"], 1);
+        assert_eq!(v1_report["errors"].as_array().unwrap().len(), 1);
+        assert!(
+            v1_report["errors"][0]
+                .as_str()
+                .is_some_and(|error| error.contains(&bad_id) && error.contains("metadata")),
+            "malformed v1 metadata must be reported: {v1_report}"
+        );
+        let conn = db::open(&v1_db).unwrap();
+        assert!(db::get(&conn, &bad_id).unwrap().is_none());
+        assert!(db::get(&conn, &good_id).unwrap().is_some());
+
+        let mut v2: serde_json::Value =
+            serde_json::from_str(&export_full_payload_at(&src_db)).unwrap();
+        let bad_v2 = v2["memories"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|memory| memory["id"] == bad_id)
+            .expect("bad v2 fixture row");
+        bad_v2["metadata"] = serde_json::Value::Null;
+
+        let mut v2_dst = TestEnv::fresh();
+        let v2_db = v2_dst.db_path.clone();
+        {
+            let mut out = v2_dst.output();
+            import_from_str(
+                &v2.to_string(),
+                &v2_db,
+                &ImportArgs {
+                    allow_dangling: false,
+                    quarantine_unverified: false,
+                    trust_source: false,
+                    store_url: None,
+                    on_conflict: OnConflict::Version,
+                },
+                true,
+                Some("ai:metadata-importer"),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let v2_report: serde_json::Value =
+            serde_json::from_str(v2_dst.stdout_str().trim()).unwrap();
+        assert_eq!(v2_report["memories"], 1);
+        assert_eq!(v2_report["invalid_skipped"], 1);
+        assert!(
+            v2_report["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning.as_str().is_some_and(|warning| {
+                    warning.contains(&bad_id) && warning.contains("metadata")
+                })),
+            "malformed v2 metadata must be reported: {v2_report}"
+        );
+        let conn = db::open(&v2_db).unwrap();
+        assert!(db::get(&conn, &bad_id).unwrap().is_none());
+        assert!(db::get(&conn, &good_id).unwrap().is_some());
+    }
+
+    /// #3625/#2264 interaction pin: null (non-object) metadata stays REFUSED
+    /// under BOTH trust-source postures — `ensure_stamped` must not materialise
+    /// an object that smuggles the row past the shape refusal — and the valid
+    /// sibling still imports AND is left with a #3124 owner stamp.
+    #[test]
+    fn null_metadata_refused_under_both_trust_postures_and_sibling_stamped_3625() {
+        for trust_source in [false, true] {
+            let src = TestEnv::fresh();
+            let src_db = src.db_path.clone();
+            let bad_id = seed_memory(&src_db, "metadata-shape", "bad", "bad metadata");
+            let good_id = seed_memory(&src_db, "metadata-shape", "good", "valid sibling");
+
+            // v1
+            let mut v1: serde_json::Value =
+                serde_json::from_str(&export_payload_at(&src_db)).unwrap();
+            v1["memories"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|memory| memory["id"] == bad_id)
+                .expect("bad v1 row")["metadata"] = serde_json::Value::Null;
+            let mut v1_dst = TestEnv::fresh();
+            let v1_db = v1_dst.db_path.clone();
+            {
+                let mut out = v1_dst.output();
+                import_from_str(
+                    &v1.to_string(),
+                    &v1_db,
+                    &ImportArgs {
+                        allow_dangling: false,
+                        quarantine_unverified: false,
+                        trust_source,
+                        store_url: None,
+                        on_conflict: OnConflict::Version,
+                    },
+                    true,
+                    Some("ai:metadata-importer"),
+                    &mut out,
+                )
+                .unwrap();
+            }
+            let v1_conn = db::open(&v1_db).unwrap();
+            assert!(
+                db::get(&v1_conn, &bad_id).unwrap().is_none(),
+                "v1 null metadata must be refused (trust_source={trust_source})"
+            );
+            let v1_good = db::get(&v1_conn, &good_id)
+                .unwrap()
+                .expect("v1 valid sibling imports");
+            assert!(
+                v1_good
+                    .metadata
+                    .get("agent_id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|author| !author.is_empty()),
+                "v1 valid sibling must be stamped (trust_source={trust_source}): {}",
+                v1_good.metadata
+            );
+
+            // v2
+            let mut v2: serde_json::Value =
+                serde_json::from_str(&export_full_payload_at(&src_db)).unwrap();
+            v2["memories"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|memory| memory["id"] == bad_id)
+                .expect("bad v2 row")["metadata"] = serde_json::Value::Null;
+            let mut v2_dst = TestEnv::fresh();
+            let v2_db = v2_dst.db_path.clone();
+            {
+                let mut out = v2_dst.output();
+                import_from_str(
+                    &v2.to_string(),
+                    &v2_db,
+                    &ImportArgs {
+                        allow_dangling: false,
+                        quarantine_unverified: false,
+                        trust_source,
+                        store_url: None,
+                        on_conflict: OnConflict::Version,
+                    },
+                    true,
+                    Some("ai:metadata-importer"),
+                    &mut out,
+                )
+                .unwrap();
+            }
+            let v2_conn = db::open(&v2_db).unwrap();
+            assert!(
+                db::get(&v2_conn, &bad_id).unwrap().is_none(),
+                "v2 null metadata must be refused (trust_source={trust_source})"
+            );
+            let v2_good = db::get(&v2_conn, &good_id)
+                .unwrap()
+                .expect("v2 valid sibling imports");
+            assert!(
+                v2_good
+                    .metadata
+                    .get("agent_id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|author| !author.is_empty()),
+                "v2 valid sibling must be stamped (trust_source={trust_source}): {}",
+                v2_good.metadata
+            );
+        }
+    }
+
+    /// ★ #2210 — the v2 route validates the `spec_version` VALUE: a
+    /// spec_version-"3" payload must refuse loudly, and must NOT fall
+    /// through to the L1 path (which would silently drop the signed spine).
+    /// Fails on pre-#2210 code (only key PRESENCE was checked, so the value
+    /// was never validated and the envelope parsed permissively).
+    #[test]
+    fn v2_route_refuses_unsupported_spec_version_2210() {
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let payload = serde_json::json!({
+            "spec_version": "3",
+            "db_schema_version": 1,
+            "memories": [],
+            "links": [],
+            "portability_complete": false,
+            "conformance_level": "L1",
+            "conformance_by_class": {},
+            "count": 0
+        })
+        .to_string();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        let err = {
+            let mut out = dst.output();
+            import_from_str(&payload, &dst_db, &args, false, Some("caller"), &mut out)
+                .expect_err("a spec_version-3 payload must refuse")
+        };
+        assert!(err.to_string().contains("spec_version"), "got: {err}");
+    }
+
+    /// ★ #2210 — the v2 route's strict envelope parse refuses an unknown
+    /// top-level record class instead of silently dropping it. Fails on
+    /// pre-#2210 code (no `deny_unknown_fields` — the array vanished and the
+    /// import "succeeded").
+    #[test]
+    fn v2_route_refuses_unknown_record_class_2210() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let _ = seed_memory(&src_db, "ns", "t2210", "c2210");
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&export_full_payload_at(&src_db)).unwrap();
+        payload
+            .as_object_mut()
+            .unwrap()
+            .insert("future_class".into(), serde_json::json!([{"sig": "x"}]));
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        let err = {
+            let mut out = dst.output();
+            import_from_str(
+                &payload.to_string(),
+                &dst_db,
+                &args,
+                false,
+                Some("caller"),
+                &mut out,
+            )
+            .expect_err("an unknown top-level class must refuse")
+        };
+        assert!(err.to_string().contains("fail-closed"), "got: {err}");
+        // ZERO rows landed.
+        let conn = db::open(&dst_db).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "a refused v2 import applies zero rows");
+    }
+
+    /// ★ #2211 — the v2 route honours `ImportArgs` exactly like L1: a
+    /// spine-less v2 bundle's forged `agent_id` is RESTAMPED with the
+    /// caller's id by default. Fails on pre-#2211 code (the v2 route ignored
+    /// `ImportArgs` and preserved the forged identity verbatim).
+    #[test]
+    fn v2_route_restamps_agent_id_by_default_2211() {
+        let src = TestEnv::fresh();
+        let src_db = src.db_path.clone();
+        let id = seed_memory(&src_db, "ns", "v2-restamp", "v2-content");
+        {
+            let conn = db::open(&src_db).unwrap();
+            conn.execute(
+                "UPDATE memories SET metadata = json_set(metadata, '$.agent_id', 'forged-agent') WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        }
+        let payload = export_full_payload_at(&src_db);
+        assert!(
+            payload.contains("spec_version"),
+            "fixture: the payload routes to the v2 importer"
+        );
+
+        let mut dst = TestEnv::fresh();
+        let dst_db = dst.db_path.clone();
+        let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
+            trust_source: false,
+            store_url: None,
+            on_conflict: OnConflict::Version,
+        };
+        {
+            let mut out = dst.output();
+            import_from_str(
+                &payload,
+                &dst_db,
+                &args,
+                false,
+                Some("caller-agent"),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let conn = db::open(&dst_db).unwrap();
+        let mem = db::get(&conn, &id).unwrap().unwrap();
+        assert_eq!(
+            mem.metadata.get("agent_id").and_then(|v| v.as_str()),
+            Some("caller-agent"),
+            "the v2 route restamps by default, exactly like L1"
+        );
+        assert_eq!(
+            mem.metadata
+                .get("imported_from_agent_id")
+                .and_then(|v| v.as_str()),
+            Some("forged-agent"),
+            "the original claim is preserved as provenance"
+        );
     }
 
     #[test]
@@ -683,7 +2755,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -715,7 +2790,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -741,7 +2819,10 @@ mod tests {
         let mut dst = TestEnv::fresh();
         let dst_db = dst.db_path.clone();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Merge,
         };
         {
@@ -804,7 +2885,10 @@ mod tests {
             "INCOMING-content",
         );
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -821,7 +2905,7 @@ mod tests {
         assert_eq!(original.title, "clash-title");
         assert_eq!(original.content, "ORIGINAL-content");
         // Incoming landed under the `(2)` suffix with its own content.
-        let suffixed_id = db::find_by_title_namespace(&conn, "clash-title (2)", "clash-ns")
+        let suffixed_id = db::find_by_title_namespace(&conn, "clash-title (2)", "clash-ns", None)
             .unwrap()
             .expect("a `clash-title (2)` suffixed sibling row must exist");
         let suffixed = db::get(&conn, &suffixed_id).unwrap().unwrap();
@@ -846,7 +2930,10 @@ mod tests {
             "REJECTED-content",
         );
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Error,
         };
         {
@@ -1176,7 +3263,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -1220,7 +3310,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -1257,7 +3350,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: true,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -1302,7 +3398,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {
@@ -1346,7 +3445,10 @@ mod tests {
         })
         .to_string();
         let args = ImportArgs {
+            allow_dangling: false,
+            quarantine_unverified: false,
             trust_source: false,
+            store_url: None,
             on_conflict: OnConflict::Version,
         };
         {

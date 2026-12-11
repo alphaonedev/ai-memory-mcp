@@ -67,28 +67,35 @@
 //! `"api"` (an LLM-agnostic role any frontier-model AI NHI writing
 //! through the substrate would naturally occupy).
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 
 // ---------------------------------------------------------------------------
-// Subprocess timing
+// Subprocess timing (#2525)
 //
-// 10s mirrors `tests/mcp_integration.rs::READ_TIMEOUT`. The `initialize`
-// handshake is the load-bearing latency — a cold cargo-bin spawn under
-// release+thin-LTO compile pressure can run 2-3s on the first call;
-// every subsequent `tools/call` is sub-100ms. 10s leaves comfortable
-// headroom for both.
+// The `initialize` handshake is the load-bearing latency — a cold
+// cargo-bin spawn plus schema bootstrap runs 2-3s on the first call;
+// every subsequent `tools/call` is sub-100ms. This file used to bound
+// that with a FIXED 10s `READ_TIMEOUT`, which a loaded ubuntu-latest
+// runner blew through on PR #2522 (issue #2525) —
+// `cli_mcp_subprocess_reflect_empty_metadata_preserves_canonical_shape`
+// panicked at 10.21s while its sibling in the same binary passed and a
+// full re-run was green. The bound now comes from the shared elastic
+// helper; see `tests/common/mcp_wait.rs` for why that is not merely a
+// bigger constant.
 // ---------------------------------------------------------------------------
 
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -114,6 +121,18 @@ const NS_BACKCOMPAT: &str = "issue-1317-cli-bc";
 struct McpChild {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    stderr: Option<child_stdin_report::StderrCapture>,
+}
+
+impl McpChild {
+    /// Write one request line; a failed write reaps the child and fails with
+    /// its exit status and stderr (#8734).
+    fn write_line(&mut self, what: &str, line: &str) {
+        let (Some(stdin), Some(child)) = (self.stdin.as_mut(), self.child.as_mut()) else {
+            panic!("{what}: the MCP child is already closed");
+        };
+        child_stdin_report::write_line_or_report(stdin, child, self.stderr.as_ref(), what, line);
+    }
 }
 
 impl Drop for McpChild {
@@ -132,8 +151,16 @@ impl Drop for McpChild {
 /// receiver fed by the child's stdout. Caller pops responses with a
 /// bounded `recv_timeout` so a hung response surfaces as a test
 /// failure rather than a CI hang.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         // `--tier keyword` is the cheapest tier that doesn't try to
         // load embedder / reranker models; `--profile full` exposes
@@ -155,18 +182,10 @@ fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
 
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    // Drain stderr so the child doesn't block writing to it.
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            let mut s = stderr;
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-    }
+    let stderr = child
+        .stderr
+        .take()
+        .map(child_stdin_report::StderrCapture::drain);
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -188,21 +207,19 @@ fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
         McpChild {
             child: Some(child),
             stdin: Some(stdin),
+            stderr,
         },
         rx,
     )
 }
 
-/// Send a JSON-RPC request line to the MCP child's stdin, then wait up
-/// to `READ_TIMEOUT` for the next response line. Panics with a clear
-/// signature on timeout (mirrors `tests/mcp_integration.rs`).
-fn send_and_recv(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>, payload: &Value) -> Value {
+/// Send a JSON-RPC request line to the MCP child's stdin, then wait for
+/// the next response line against the shared elastic budget (#2525).
+fn send_and_recv(stdin: &mut McpChild, rx: &mpsc::Receiver<String>, payload: &Value) -> Value {
     let line = serde_json::to_string(payload).unwrap();
-    writeln!(stdin, "{line}").expect("write to mcp stdin");
-    stdin.flush().expect("flush mcp stdin");
-    let resp = rx
-        .recv_timeout(READ_TIMEOUT)
-        .expect("mcp response did not arrive within READ_TIMEOUT");
+    let ctx = payload["method"].as_str().unwrap_or("<unknown method>");
+    stdin.write_line("MCP request", &line);
+    let resp = mcp_wait::recv_mcp_response(rx, ctx);
     serde_json::from_str(&resp).unwrap_or_else(|e| panic!("parse mcp response: {e}: {resp}"))
 }
 
@@ -210,7 +227,7 @@ fn send_and_recv(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>, payload: &
 /// `tools/call` will be accepted — the dispatcher refuses requests
 /// from unhandshaked clients. Mirrors the same shape `tests/mcp_integration.rs`
 /// uses.
-fn initialize(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>) {
+fn initialize(stdin: &mut McpChild, rx: &mpsc::Receiver<String>) {
     let resp = send_and_recv(
         stdin,
         rx,
@@ -219,7 +236,7 @@ fn initialize(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>) {
             "id": 0,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "issue-1317-cli-test", "version": "1.0"}
             }
@@ -247,6 +264,8 @@ fn seed_observation(db_path: &std::path::Path, namespace: &str, title: &str) -> 
     let now = Utc::now().to_rfc3339();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: namespace.to_string(),
@@ -339,7 +358,7 @@ fn cli_mcp_subprocess_reflect_preserves_caller_supplied_entity_id_and_probe() {
     let src_id = seed_observation(&db, NS_PASSTHROUGH, "src-observation-1317-cli");
 
     let (mut guard, rx) = spawn_mcp(&db);
-    let stdin = guard.stdin.as_mut().expect("mcp stdin");
+    let stdin = &mut guard;
     initialize(stdin, &rx);
 
     let resp = send_and_recv(
@@ -434,7 +453,7 @@ fn cli_mcp_subprocess_reflect_empty_metadata_preserves_canonical_shape() {
     let src_id = seed_observation(&db, NS_BACKCOMPAT, "src-observation-1317-cli-bc");
 
     let (mut guard, rx) = spawn_mcp(&db);
-    let stdin = guard.stdin.as_mut().expect("mcp stdin");
+    let stdin = &mut guard;
     initialize(stdin, &rx);
 
     let resp = send_and_recv(

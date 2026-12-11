@@ -1,0 +1,35 @@
+# PENDING-FIX ledger for scripts/check-sdk-route-paths.sh
+# (3x7 claims register 3.3.2 — C-19 and C-20).
+#
+# FORMAT, one entry per line, whitespace-separated, everything from the
+# first `#` is commentary:
+#
+#     <sdk-file> <normalised-path> #<issue> <note>
+#
+# `<normalised-path>` is the gate's own normalised form, with every
+# path-parameter segment collapsed to `{}` — so ONE entry covers the
+# method, its docstring, and its README row without pinning line
+# numbers that the correcting lane will move.
+#
+# A MALFORMED entry HARD-FAILS. A STALE entry (one that suppresses
+# nothing) is a loud NOTICE and NOT a failure — the
+# `dual-trigger-cancel-allow.txt` rationale: it can only suppress a
+# violation that no longer happens, and failing on it would red
+# whichever PR lost the race to the lane that deleted the method.
+#
+# ---------------------------------------------------------------------
+# WHY THIS LEDGER EXISTS (2026-08-01) AND ITS CURRENT STATE (#4543).
+#
+# It held 18 entries for SHIPPED SDK methods and README rows that called
+# routes the server does not register (the defect the gate was built to
+# catch, present at `03bbd556`), pending the SDK-correction lane:
+#
+#   C-19  grant / revoke / cluster — DELETED from both SDKs and both
+#         READMEs (register 3.2 group E: no server-side plan for them).
+#   C-20  unsubscribe — repointed at `DELETE /api/v1/subscriptions?id=<id>`
+#         (`src/handlers/subscriptions.rs`).
+#
+# That lane merged; every entry became a NOTICE and was deleted in #4543.
+# The ledger is now empty except this header, so the gate is
+# unconditional. Add an entry only for a violation that already ships.
+# ---------------------------------------------------------------------

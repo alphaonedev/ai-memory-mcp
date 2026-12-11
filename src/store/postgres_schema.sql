@@ -45,9 +45,33 @@ $$;
 -- Idempotent: if the table exists, the migration runner skips schema
 -- setup steps already applied.
 -- ─────────────────────────────────────────────────────────────────────
+-- v1.0.0 #2555 — the `version <= 100000` CHECK bounds the stamp so an
+-- unconstrained fleet kill-switch write (`INSERT ... VALUES (2147483647)`) by
+-- any co-tenant with DML on this SHARED cluster is rejected at the boundary.
+-- The literal MUST equal `MAX_SCHEMA_VERSION`. UPPER-BOUND ONLY on purpose:
+-- the low end (0 / negative / deleted) is #2564's read-time domain. Existing
+-- clusters are retrofitted by `PostgresStore::migrate_v92` (ADD CONSTRAINT).
 CREATE TABLE IF NOT EXISTS schema_version (
     version    INTEGER PRIMARY KEY,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT schema_version_bounded CHECK (version <= 100000)
+);
+
+-- ─────────────────────────────────────────────────────────────────────
+-- lineage_integrity_watermark — v1.0.0 (#3172) durable high-water marks
+-- for the SCHEMA-masks-DATA-LOSS gate. Postgres replays this bootstrap DDL
+-- (CREATE TABLE IF NOT EXISTS) on EVERY connect, which silently re-creates a
+-- DROPPED append-only relation (e.g. `agent_lineage`) EMPTY. This side table
+-- records the max row count ever observed for each such relation so
+-- `PostgresStore::enforce_lineage_watermarks` can FAIL CLOSED on a regression
+-- instead of proceeding over an empty chain. A DERIVED integrity artifact
+-- (regenerable by re-observation), never the durable truth. SQLite twin:
+-- src/storage/migrations.rs SCHEMA const + schema_integrity.rs.
+-- ─────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS lineage_integrity_watermark (
+    relation    TEXT   PRIMARY KEY,
+    high_water  BIGINT NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- ─────────────────────────────────────────────────────────────────────
@@ -223,6 +247,12 @@ CREATE TABLE IF NOT EXISTS memories (
     -- migrate_v79().
     valid_from            TEXT,
     valid_until           TEXT,
+    -- v1.0.0 (#2167, schema v84) — embedding vector-space provenance token
+    -- (`<canonical_model_id>#<prefix_scheme>`; NULL = legacy/unverified). The
+    -- recall SQL predicate `AND embedding_space = $fp` on every `<=>` site
+    -- excludes a vector from a different embedding space. Existing schemas
+    -- pick it up via migrate_v84(). Mirrors `models::Memory` provenance.
+    embedding_space       TEXT,
     -- v0.7.0 perf #1579 B2 (schema v57) — stored generated tsvector.
     -- Computed once per WRITE so the search/recall shapes can both
     -- match (`tsv @@ tsquery`) and rank (`ts_rank(tsv, …)`) without
@@ -231,8 +261,20 @@ CREATE TABLE IF NOT EXISTS memories (
     -- column (`memories_tsv_gin`) lives in migrate_v57() per the #797
     -- convention (see the index-block comment below); existing schemas
     -- pick the column up via the same arm's ALTER TABLE.
+    -- v1.0.0 #2392 (schema v89) — folds `tags` into the tsvector so this
+    -- FTS surface indexes title+content+tags, mirroring the SQLite
+    -- `memories_fts(title, content, tags)` scope (a tag-only-hit search /
+    -- recall / contradiction matched on SQLite but not here pre-v89). A
+    -- GENERATED column bars set-returning fns, so the fold is
+    -- `coalesce(tags::text, '')`: the immutable jsonb->text cast, whose
+    -- JSON punctuation tokenizes away, leaving the array elements as
+    -- lexemes under the same 'english' config. migrate_v89() DROP+ADDs this
+    -- column on existing schemas (PG16 has no ALTER COLUMN SET EXPRESSION).
     tsv                   tsvector GENERATED ALWAYS AS (
-        to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content, ''))
+        to_tsvector(
+            'english',
+            coalesce(title, '') || ' ' || coalesce(content, '') || ' ' || coalesce(tags::text, '')
+        )
     ) STORED
 );
 
@@ -240,6 +282,13 @@ CREATE TABLE IF NOT EXISTS memories (
 -- SQLite enforces this with `CREATE UNIQUE INDEX idx_memories_title_ns`
 -- (crate::storage (schema bootstrap)); Postgres matches here so both adapters agree on
 -- upsert semantics.
+-- v100 (#3690): the SHIPPED index is PARTIAL (`WHERE lifecycle_state <>
+-- 'tombstoned'`, `models::TITLE_SLOT_INDEX_PREDICATE`), rebuilt by
+-- `migrate_v100` — NOT here, because `lifecycle_state` is a ladder-added
+-- column (v64) and a bootstrap index referencing it would crash the open of a
+-- legacy database (guardrail-D rule (f), the #2424 class; see the v94 note
+-- below). This full form is what a fresh database gets until the ladder,
+-- which runs on every connect, rebuilds it under the same name.
 CREATE UNIQUE INDEX IF NOT EXISTS memories_title_ns_uidx
     ON memories (title, namespace);
 
@@ -257,20 +306,25 @@ CREATE INDEX IF NOT EXISTS memories_scope_idx_idx ON memories (scope_idx);
 -- v0.6.0 / Ultrareview #342 — agent_id_idx (generated column) + created_at.
 CREATE INDEX IF NOT EXISTS idx_memories_agent_id ON memories (agent_id_idx);
 CREATE INDEX IF NOT EXISTS idx_memories_created_at ON memories (created_at);
--- v0.8.0 #1720 A1 — target_agent_id_idx (generated column) for the A2
--- owner-keyed `private` visibility clause. Mirrors SQLite migration v67.
-CREATE INDEX IF NOT EXISTS idx_memories_target_agent_id ON memories (target_agent_id_idx);
--- v0.6.3.1 P2 / G4 — partial index on embedding_dim for hot-spot doctor
--- queries and the per-namespace "first write establishes dim" check.
-CREATE INDEX IF NOT EXISTS idx_memories_embedding_dim
-    ON memories (embedding_dim)
-    WHERE embedding_dim IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_memories_ns_dim
-    ON memories (namespace, embedding_dim)
-    WHERE embedding_dim IS NOT NULL;
--- v0.9.0 G8 (schema v74, #1825) — content-address lookup on the additive
--- `cid` column (postgres mirror of the sqlite idx_memories_cid arm).
-CREATE INDEX IF NOT EXISTS idx_memories_cid ON memories (cid);
+-- NB (#3324 v94): `idx_memories_lifecycle_state` is DELIBERATELY NOT created
+-- here. `lifecycle_state` is a ladder-added column (v64), and guardrail-D
+-- rule (f) forbids a bootstrap CREATE INDEX on a ladder-added column: a fresh
+-- install enters the ladder at version 0 and executes every arm, so the v94
+-- `PostgresStore::migrate_v94` arm (CREATE INDEX IF NOT EXISTS) is the single
+-- owner of that index and bootstrap(fresh) stays equivalent to ladder(v0->tip).
+-- #2424 (v1.0.0 GA blocker) — the following `memories` indexes are
+-- DELIBERATELY NOT created here; each references a column the migrate LADDER
+-- adds via `ALTER TABLE memories ADD COLUMN`, and this bootstrap replays over
+-- LEGACY databases BEFORE the ladder runs (see the rule block below). They are
+-- LADDER-OWNED, and fresh installs still get every one because a fresh DB
+-- enters the ladder at version 0 and executes every arm:
+--   * idx_memories_target_agent_id  (`target_agent_id_idx`, v67 #1720 A1) — migrate_v67
+--   * idx_memories_embedding_dim    (`embedding_dim`, v0.6.3.1 P2/G4)     — migrate_v18
+--   * idx_memories_ns_dim           (`embedding_dim`, v0.6.3.1 P2/G4)     — migrate_v18
+--   * idx_memories_cid              (`cid`, v74 #1825 G8)                 — migrate_v74
+--   * idx_memories_embedding_space  (`embedding_space`, v84 #2167)        — migrate_v84
+-- Two live pre-v84 postgres deployments could not start v1.0.0 before this
+-- removal: v67–v73 died on `cid`, v74–v83 on `embedding_space`.
 -- Partial indexes that reference columns ALTER-added by the migrate
 -- ladder (`atom_of` / `atomised_into` v35 postgres ↔ v36 sqlite;
 -- `entity_id` v36 ↔ v37; `source_uri` v37 ↔ v38; `confidence_source`
@@ -286,13 +340,35 @@ CREATE INDEX IF NOT EXISTS idx_memories_cid ON memories (cid);
 -- `ALTER TABLE memories ADD COLUMN IF NOT EXISTS` that adds the
 -- referenced column.
 --
--- `PostgresStore::connect` applies this bootstrap before `migrate`, so
--- any `CREATE INDEX` here referencing a v35+ column would crash on a
--- legacy DB whose pre-existing `memories` table makes the `CREATE TABLE
--- IF NOT EXISTS` above a no-op (the new columns never land). Fresh
--- installs are unaffected: the `CREATE TABLE` above carries every
--- v41-era column, then every `if current_version < N` arm runs its
--- (idempotent) .sql file to attach the partial index.
+-- ─────────────────────────────────────────────────────────────────────
+-- THE RULE (whole-file scope, mechanically enforced — do not re-derive it
+-- table by table). #797 stated it for `memories`; #1861 restated it on
+-- sqlite; #2424 proved it is a CLASS, not a per-table caveat, after a
+-- narrower reading let three new violations land at v67 / v74 / v84 and
+-- bricked two live deployments.
+--
+--   NO `CREATE INDEX` ANYWHERE IN THIS FILE MAY REFERENCE A COLUMN THAT
+--   THE MIGRATE LADDER ADDS VIA `ALTER TABLE … ADD COLUMN`.
+--
+-- Why: `PostgresStore::connect` executes this ENTIRE bootstrap on EVERY
+-- open — fresh AND legacy — and always BEFORE `migrate`. On a legacy DB
+-- the pre-existing table makes `CREATE TABLE IF NOT EXISTS` a no-op, so
+-- the ladder-added column is simply absent when the inline `CREATE INDEX`
+-- runs, and `connect()` dies. `IF NOT EXISTS` on the index does NOT save
+-- you: it is keyed on the INDEX NAME, so a legacy DB sitting below the arm
+-- that would have created it takes the CREATE path and errors on the
+-- missing column. The blast radius is total — the deployment cannot start.
+--
+-- Where such an index belongs: EXCLUSIVELY in the `migrate_vN` arm (or its
+-- migration .sql) that adds the column, which on a legacy DB runs AFTER the
+-- ALTER. Fresh installs lose nothing — `migrate_locked` reads
+-- `current_version = 0` on a fresh DB and executes EVERY arm, so
+-- `bootstrap(fresh)` and `ladder(v0 → tip)` converge on the same schema.
+-- That equivalence is the invariant; `scripts/check-migration-ladder.sh`
+-- rule (f) + `tests/migration_ladder_integrity.rs` enforce it statically on
+-- both adapters, and `tests/postgres_ladder_replay.rs` proves it against a
+-- live postgres by replaying populated legacy shapes up to the tip.
+-- ─────────────────────────────────────────────────────────────────────
 
 -- v0.7.0 Form 5 — per-recall shadow-mode telemetry. Populated when
 -- AI_MEMORY_CONFIDENCE_SHADOW=1 and sampled at
@@ -325,7 +401,8 @@ CREATE INDEX IF NOT EXISTS idx_shadow_obs_memory
 -- `migrations/postgres/0022_v07_shadow_retention.sql` (see #797
 -- comment block above).
 
--- Full-text search (English stemming; matches the SQLite FTS5 setup):
+-- Full-text search (English stemming; matches the SQLite FTS5 setup —
+-- title + content + tags, the tags fold added at schema v89 / #2392):
 -- served by the `memories_tsv_gin` GIN index on the stored generated
 -- `tsv` column (schema v57, #1579 B2). The index CREATE lives in
 -- `migrate_v57()` per the #797 convention — this bootstrap runs BEFORE
@@ -409,15 +486,13 @@ CREATE INDEX IF NOT EXISTS memory_links_target_idx ON memory_links (target_id);
 -- pre-exists WITHOUT the v75 cid columns — an index on the missing column
 -- would crash `connect()` on every legacy upgrade. `migrate_v75` owns the
 -- index on BOTH paths (fresh installs run the full ladder from 0).
-CREATE INDEX IF NOT EXISTS idx_links_temporal_src
-    ON memory_links (source_id, valid_from, valid_until);
-CREATE INDEX IF NOT EXISTS idx_links_temporal_tgt
-    ON memory_links (target_id, valid_from, valid_until);
-CREATE INDEX IF NOT EXISTS idx_links_relation
-    ON memory_links (relation, valid_from);
--- v0.7.0 H4 — `memory_verify` listing path probes by attest_level.
-CREATE INDEX IF NOT EXISTS idx_memory_links_attest_level
-    ON memory_links (attest_level, created_at);
+-- #2424 — same rule, same reason: `valid_from` / `valid_until` /
+-- `attest_level` are ladder-ALTER-added onto `memory_links`, so these four
+-- indexes are LADDER-OWNED and must NOT be inlined here:
+--   * idx_links_temporal_src / _tgt / idx_links_relation (v15) — migrate_v15
+--     + migrations/postgres/{0010_v063_hierarchy_kg,0029_v07_links_temporal_columns}.sql
+--   * idx_memory_links_attest_level (v23, #H4)           — migrate_v23
+--     + migrations/postgres/0029_v07_links_temporal_columns.sql
 
 -- ─────────────────────────────────────────────────────────────────────
 -- entity_aliases — alias→entity_id resolution (v0.6.3 Stream B/C).
@@ -490,7 +565,25 @@ CREATE TABLE IF NOT EXISTS archived_memories (
     -- archiving an encrypted memory carries the ciphertext into the
     -- archive and archive → restore round-trips it losslessly. Nullable;
     -- NULL until at-rest encryption is wired into the write paths.
-    encrypted_envelope    BYTEA
+    encrypted_envelope    BYTEA,
+    -- v1.0.0 (#2167, schema v84) — embedding-space provenance mirror so
+    -- archive → restore preserves the stamp within one space and NULLs a
+    -- foreign-space vector on cross-space restore (§8). Nullable.
+    embedding_space       TEXT,
+    -- v1.0.0 (#2035, schema v85) — #1834 claim-bitemporal VALID-time mirror
+    -- (RFC3339 TEXT, matching memories.valid_from/valid_until) so archiving a
+    -- memory and later restoring it no longer DROPS the claim-validity
+    -- interval. Nullable on legacy archived rows (archived pre-v85).
+    valid_from            TEXT,
+    valid_until           TEXT,
+    -- v1.0.0 (#2385, schema v90) — the v74/#1825 GENESIS content-id pair
+    -- mirrored onto the archive so archive->restore CARRIES the row's BLAKE3
+    -- address instead of RE-MINTING it from six reconstructed inputs (a
+    -- re-mint that drifts silently re-addresses the durable row and dangles
+    -- every memory_links.source_cid / target_cid mirror). Nullable on legacy
+    -- rows archived pre-v90, which keep the re-mint fallback.
+    cid                   TEXT,
+    cid_genesis           BYTEA
 );
 
 CREATE INDEX IF NOT EXISTS archived_memories_namespace_idx  ON archived_memories (namespace);
@@ -502,9 +595,11 @@ CREATE INDEX IF NOT EXISTS archived_memories_archived_at_idx ON archived_memorie
 -- FK (it is an archive table, like archived_memories itself) plus an
 -- `archived_at` stamp. The explicit/recovery-expected delete paths
 -- snapshot a memory's edges here BEFORE the cascade DELETE so restore can
--- re-insert them. SQLite wires snapshot/restore this commit; the postgres
--- snapshot/restore wiring is a tracked follow-up — this table is created
--- on both backends now for adapter-schema consistency. Fresh installs get
+-- re-insert them. BOTH backends wire snapshot/restore: `PostgresStore::forget`
+-- and `archive_by_ids` snapshot, `archive_restore` re-inserts, pinned by
+-- `archive_restore_preserves_links_pg_1771`. (#2318 truth-fix — this comment
+-- long called the postgres wiring "a tracked follow-up" after it had
+-- shipped.) The table is created on both backends. Fresh installs get
 -- it inline here; upgraded installs via PostgresStore::migrate_v70.
 -- ─────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS archived_memory_links (
@@ -518,6 +613,9 @@ CREATE TABLE IF NOT EXISTS archived_memory_links (
     signature    BYTEA,
     attest_level TEXT,
     archived_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- v91 (#3250) — lineage-DAG cid pins carried through archive→restore.
+    source_cid   TEXT,
+    target_cid   TEXT,
     PRIMARY KEY (source_id, target_id, relation)
 );
 CREATE INDEX IF NOT EXISTS archived_memory_links_source_idx ON archived_memory_links (source_id);
@@ -566,7 +664,11 @@ CREATE TABLE IF NOT EXISTS pending_actions (
     -- (NULL → cluster default) and the stamp set when the sweep
     -- transitions a stale row to status='expired'.
     default_timeout_seconds  BIGINT,
-    expired_at               TIMESTAMPTZ
+    expired_at               TIMESTAMPTZ,
+    -- v1.0.0 #8542 (v109) — at-rest daemon signature over the stored decision
+    -- (`pending_id`, `status`, `decided_by`, `decided_at`, `approvals`).
+    decision_sig             BYTEA,
+    decision_sig_version     INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS pending_actions_status_idx    ON pending_actions (status);
@@ -613,8 +715,9 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 
 CREATE INDEX IF NOT EXISTS subscriptions_url_idx ON subscriptions (url);
-CREATE INDEX IF NOT EXISTS idx_subscriptions_event_types
-    ON subscriptions (event_types);
+-- #2424 — `idx_subscriptions_event_types` is LADDER-OWNED (migrate_v19): it
+-- indexes the v19 ALTER-added `subscriptions.event_types` column, so inlining
+-- it here would crash `connect()` on any pre-v19 database.
 
 -- ─────────────────────────────────────────────────────────────────────
 -- audit_log — capability-expansion audit (v0.6.4-009, NHI guardrails
@@ -676,12 +779,12 @@ CREATE TABLE IF NOT EXISTS memory_transcripts (
 
 CREATE INDEX IF NOT EXISTS idx_memory_transcripts_namespace_created
     ON memory_transcripts (namespace, created_at);
--- v0.7.0 I3 — partial index on archived rows so the prune-phase scan
--- stays O(archived) rather than O(total transcripts) on busy
--- namespaces. Mirrors SQLite migration 0019_v07_transcript_lifecycle.
-CREATE INDEX IF NOT EXISTS idx_memory_transcripts_archived_at
-    ON memory_transcripts (archived_at)
-    WHERE archived_at IS NOT NULL;
+-- v0.7.0 I3 — the archived-rows partial index that keeps the prune-phase
+-- scan O(archived) rather than O(total transcripts)
+-- (`idx_memory_transcripts_archived_at`) is LADDER-OWNED (migrate_v25): it
+-- indexes the v25 ALTER-added `memory_transcripts.archived_at` column, so
+-- inlining it here would crash `connect()` on any pre-v25 database (#2424).
+-- Mirrors SQLite migration 0019_v07_transcript_lifecycle.
 
 -- ─────────────────────────────────────────────────────────────────────
 -- memory_transcript_links — m:n join between memories and transcripts
@@ -746,7 +849,10 @@ CREATE TABLE IF NOT EXISTS signed_events (
 CREATE INDEX IF NOT EXISTS idx_signed_events_agent     ON signed_events (agent_id);
 CREATE INDEX IF NOT EXISTS idx_signed_events_type      ON signed_events (event_type);
 CREATE INDEX IF NOT EXISTS idx_signed_events_timestamp ON signed_events (timestamp);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_signed_events_sequence ON signed_events (sequence);
+-- #2424 — the V-4 chain uniqueness index `idx_signed_events_sequence` is
+-- LADDER-OWNED (migrate_v33 / migrations/postgres/0015_v07_signed_events_chain.sql):
+-- it indexes the v33 ALTER-added `signed_events.sequence` column, so inlining
+-- it here would crash `connect()` on any pre-v33 database.
 
 -- ─────────────────────────────────────────────────────────────────────
 -- agent_lineage — identity-lineage succession chain
@@ -819,10 +925,24 @@ CREATE INDEX IF NOT EXISTS idx_model_attestations_family
 -- root's Ed25519 over those bytes; `revoked` is the additive revocation
 -- flag (FALSE = live). The principal-ROOT pubkey is deliberately NOT
 -- stored (the enrolled key is the sole trust authority; stage-3 verify
--- fetches it from the agent binding). Unlike sqlite, postgres carries the
--- lookup index inline (the bootstrap schema is applied only at fresh
--- schema-init, never replayed over a legacy DB, so the #1861 sqlite
--- crash-on-legacy-open hazard does not apply — cf. idx_memories_cid).
+-- fetches it from the agent binding).
+--
+-- #2424 — this block used to claim "the bootstrap schema is applied only at
+-- fresh schema-init, never replayed over a legacy DB, so the #1861 sqlite
+-- crash-on-legacy-open hazard does not apply". That was FALSE:
+-- `PostgresStore::connect` replays this whole file on EVERY open (see THE
+-- RULE above), and the belief is what armed the v67 / v74 / v84 inline
+-- indexes that bricked two live deployments. The claim is deleted; do not
+-- reintroduce it in any form.
+--
+-- `idx_agent_subkey_certs_instance` below is nonetheless legal under THE
+-- RULE, for a reason that has nothing to do with that false claim:
+-- `instance_key_id` is a column of the `CREATE TABLE` immediately below and
+-- is NEVER `ALTER`-added by any ladder arm. A pre-v79 database has no
+-- `agent_subkey_certs` relation at all, so the `CREATE TABLE IF NOT EXISTS`
+-- actually creates it — columns and all — and the index then has its column.
+-- The hazard is exclusively "index on a column the ladder ALTER-adds to a
+-- table that may PRE-EXIST"; a wholly-new table is not that shape.
 -- ─────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS agent_subkey_certs (
     id                 TEXT NOT NULL PRIMARY KEY,
@@ -840,13 +960,102 @@ CREATE INDEX IF NOT EXISTS idx_agent_subkey_certs_instance
     ON agent_subkey_certs(instance_key_id);
 
 -- ─────────────────────────────────────────────────────────────────────
+-- agent_pubkey_history — append-only agent key ledger
+-- (v1.0.0 #3464, schema v97; mirrors
+-- migrations/postgres/0054_v97_agent_pubkey_history.sql).
+--
+-- One row per (agent, dense 1-based key version). The composite PRIMARY KEY
+-- is the anti-equivocation constraint (a duplicate version is refused by the
+-- DATABASE — the `agent_lineage (agent_id, epoch)` precedent).
+-- `[bound_at, superseded_at)` is the key's half-open validity window; rows are
+-- never deleted and `pubkey_b64` is never rewritten, so rebinding a key can no
+-- longer destroy the anchor the `agent_attested` rows it already signed are
+-- verified against. `bind_authority` records which authority admitted the
+-- binding ('possession_proof' / 'lineage_succession' / 'guardian_recovery' /
+-- 'legacy_unproven').
+--
+-- `idx_agent_pubkey_history_agent_bound` below is legal under THE RULE for the
+-- same reason as `idx_agent_subkey_certs_instance` above: both its columns
+-- belong to the `CREATE TABLE` immediately preceding and are NEVER
+-- `ALTER`-added by any ladder arm, so a pre-v97 database has no such relation
+-- at all and the `CREATE TABLE IF NOT EXISTS` creates it columns-and-all.
+-- ─────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS agent_pubkey_history (
+    agent_id       TEXT   NOT NULL,
+    version        BIGINT NOT NULL,
+    pubkey_b64     TEXT   NOT NULL CONSTRAINT agent_pubkey_history_pubkey_canonical
+        CHECK (length(pubkey_b64) = 43 AND pubkey_b64 ~ '^[A-Za-z0-9_-]{43}$'
+               AND right(pubkey_b64, 1) IN
+                   ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')),
+    bind_authority TEXT   NOT NULL,
+    proof_nonce    TEXT,
+    bound_at       TEXT   NOT NULL,
+    superseded_at  TEXT,
+    PRIMARY KEY (agent_id, version)
+);
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM agent_pubkey_history
+         GROUP BY agent_id, pubkey_b64 HAVING COUNT(*) > 1
+    ) THEN
+        RAISE EXCEPTION 'v97 pubkey history corruption: a retired key appears in multiple versions; refusing bootstrap rather than deduplicating trust history';
+    END IF;
+END
+$$;
+CREATE INDEX IF NOT EXISTS idx_agent_pubkey_history_agent_bound
+    ON agent_pubkey_history(agent_id, bound_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_pubkey_history_one_open
+    ON agent_pubkey_history(agent_id) WHERE superseded_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_pubkey_history_key_once
+    ON agent_pubkey_history(agent_id, pubkey_b64);
+
+-- IMPORTANT: the authoritative projection function/trigger is deliberately
+-- NOT installed by this replayed bootstrap file. `INIT_SCHEMA` runs before the
+-- migration ladder on every connect. Installing the trigger here on a pre-v97
+-- database would expose an empty history table before v97 acquires its table
+-- lock and backfills legacy flat keys; an old daemon's legitimate registration
+-- refresh in that window would therefore have its key stripped. Migration
+-- 0054 owns function/trigger installation after its SHARE ROW EXCLUSIVE lock
+-- and backfill. A greenfield database also runs that ladder arm, so it still
+-- receives the same authoritative projection before bootstrap completes.
+
+-- ─────────────────────────────────────────────────────────────────────
+-- agent_pubkey_challenges — durable proof-of-possession bind challenges
+-- (v1.0.0 #3464, schema v97; mirrors
+-- migrations/postgres/0054_v97_agent_pubkey_history.sql).
+--
+-- Durable rather than in-process because THIS tier supports several daemons on
+-- one shared store, so challenge-on-replica-A / bind-on-replica-B is a
+-- supported shape. `pubkey_b64` is issuer-pinned (it rides inside the signed
+-- transcript). Single use is the `consumed_at IS NULL` predicate of the
+-- consuming `UPDATE ... RETURNING`. Expired rows are reaped by `gc`.
+-- ─────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS agent_pubkey_challenges (
+    challenge_id     TEXT NOT NULL PRIMARY KEY,
+    agent_id         TEXT NOT NULL,
+    pubkey_b64       TEXT NOT NULL CHECK (
+        length(pubkey_b64) = 43 AND pubkey_b64 ~ '^[A-Za-z0-9_-]{43}$'
+        AND right(pubkey_b64, 1) IN
+            ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')
+    ),
+    nonce            TEXT NOT NULL UNIQUE,
+    issued_at        TEXT NOT NULL,
+    expires_at       TEXT NOT NULL,
+    consumed_at      TEXT,
+    issuer_daemon_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_pubkey_challenges_expires
+    ON agent_pubkey_challenges(expires_at);
+
+-- ─────────────────────────────────────────────────────────────────────
 -- signed_events_dlq — deferred-audit drainer dead-letter queue
 -- (v0.7.0 Cluster-C SEC-3, issue #767, schema v39 Postgres / v40 SQLite).
 --
 -- Mirrors `migrations/postgres/0021_v07_signed_events_dlq.sql`. See
 -- the SQLite migration in `migrations/sqlite/0034_v07_signed_events_dlq.sql`
--- for the design rationale (failure-split between race-on-UNIQUE
--- requeue and DLQ-land; non-append-only invariant carve-out).
+-- for the design rationale (bounded same-call sequence-race retry,
+-- followed by a DLQ attempt; non-append-only schema carve-out).
 
 -- v0.7.0 #1044 (Agent-3 #9) — `timestamp` and `failed_at` are
 -- intentionally TEXT (not TIMESTAMPTZ) to match the SQLite-shape
@@ -865,10 +1074,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_subkey_certs_instance
 -- and the per-query cast cost is dominated by the cardinality of
 -- the DLQ itself.
 --
--- A future v0.8 ALTER COLUMN migration may convert these to
--- TIMESTAMPTZ with `USING ... ::TIMESTAMPTZ`; deferred from v0.7.0
--- to avoid bumping CURRENT_SCHEMA_VERSION for a cosmetic
--- column-type change. Tracking under follow-up; sister table
+-- Converting these columns to TIMESTAMPTZ would require an explicit
+-- compatibility migration with `USING ... ::TIMESTAMPTZ`; v1.0.0
+-- intentionally retains the cross-backend TEXT contract. The sister table
 -- `federation_push_dlq` (line ~625 below) uses TIMESTAMPTZ because
 -- that path was authored directly on the postgres side at v48 and
 -- never carried the sqlite-shape compatibility constraint.
@@ -979,8 +1187,9 @@ CREATE TABLE IF NOT EXISTS subscription_events (
     delivery_status TEXT NOT NULL DEFAULT 'pending'
 );
 
-CREATE INDEX IF NOT EXISTS idx_subscription_events_correlation
-    ON subscription_events (correlation_id);
+-- #2424 — `idx_subscription_events_correlation` is LADDER-OWNED
+-- (migrate_v27): it indexes the v27 ALTER-added
+-- `subscription_events.correlation_id` column.
 CREATE INDEX IF NOT EXISTS idx_subscription_events_subscription
     ON subscription_events (subscription_id, delivered_at);
 
@@ -1074,10 +1283,10 @@ CREATE INDEX IF NOT EXISTS idx_recall_observations_memory_id
     ON recall_observations(memory_id);
 CREATE INDEX IF NOT EXISTS idx_recall_observations_observed_at
     ON recall_observations(observed_at);
-CREATE INDEX IF NOT EXISTS idx_recall_observations_agent_id
-    ON recall_observations(agent_id);
-CREATE INDEX IF NOT EXISTS idx_recall_observations_namespace
-    ON recall_observations(namespace);
+-- #2424 — `idx_recall_observations_agent_id` + `_namespace` are LADDER-OWNED
+-- (migrate_v58): they index the v58 (#1705) ALTER-added `agent_id` /
+-- `namespace` columns, so inlining them here would crash `connect()` on any
+-- pre-v58 database.
 -- v77 (#1869) — the partial unfolded index
 -- (`idx_recall_observations_unfolded ON recall_observations(memory_id)
 -- WHERE NOT folded`) is LADDER-OWNED (migrate_v77 / the 0036 file),
@@ -1346,3 +1555,97 @@ CREATE TABLE IF NOT EXISTS routine_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_routine_runs_routine ON routine_runs(routine_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_routine_runs_ns_state ON routine_runs(namespace, state);
+
+-- v83 (#2044, v1.0.0) — per-agent api-key principal binding (H1 IDOR + M1
+-- admin spoof). sha256(token) -> agent_id; the raw token is never stored.
+CREATE TABLE IF NOT EXISTS agent_api_keys (
+    token_sha256 TEXT PRIMARY KEY,
+    agent_id     TEXT NOT NULL,
+    bound_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_api_keys_agent ON agent_api_keys(agent_id);
+
+-- v93 (#3323, v1.0.0) — PER-LINEAGE + PER-NAMESPACE TOKEN/COST ACCOUNTING.
+-- Advisory, disposable, best-effort counter relation so a runaway
+-- atomisation/reflection cascade shows a dollar figure. 'namespace' rows
+-- hold per-namespace token spend; 'lineage' rows hold each memory node's own
+-- tokens so a per-lineage-root rollup sums a root plus its derives_from
+-- descendants at report time. Mirrors migrations/postgres/0050_v93_token_cost_counters.sql.
+CREATE TABLE IF NOT EXISTS token_cost_counters (
+    scope_kind      TEXT        NOT NULL,
+    scope_key       TEXT        NOT NULL,
+    tokens_written  BIGINT      NOT NULL DEFAULT 0,
+    tokens_recalled BIGINT      NOT NULL DEFAULT 0,
+    write_events    BIGINT      NOT NULL DEFAULT 0,
+    recall_events   BIGINT      NOT NULL DEFAULT 0,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (scope_kind, scope_key),
+    CONSTRAINT token_cost_counters_scope_kind_ck
+        CHECK (scope_kind IN ('namespace', 'lineage')),
+    CONSTRAINT token_cost_counters_tokens_written_ck  CHECK (tokens_written  >= 0),
+    CONSTRAINT token_cost_counters_tokens_recalled_ck CHECK (tokens_recalled >= 0),
+    CONSTRAINT token_cost_counters_write_events_ck    CHECK (write_events    >= 0),
+    CONSTRAINT token_cost_counters_recall_events_ck   CHECK (recall_events   >= 0)
+);
+
+-- v95 (#3419, v1.0.0) — ATTESTED-WRITE REPLAY LEDGER. One row per
+-- caller-presented Ed25519 write envelope this node has already accepted, so a
+-- captured `POST /api/v1/memories` body cannot be re-submitted inside the
+-- ±ATTEST_CREATED_AT_SKEW_SECS freshness window to mint duplicate rows or
+-- resurrect a deleted memory as `agent_attested`. `fingerprint` (SHA-256 over
+-- the length-prefixed (agent_id, created_at, signature) triple) is the PRIMARY
+-- KEY, so the admit-once decision IS the uniqueness constraint — two concurrent
+-- submissions of the same body can never both be admitted. `seen_at` is unix
+-- epoch SECONDS so the bounded-retention prune is a numeric comparison
+-- identical on both backends; retention equals the replay window the freshness
+-- gate already enforces, so the table is bounded by the attested-write RATE and
+-- never by history. Mirrors migrations/postgres/0052_v95_attested_write_ledger.sql.
+CREATE TABLE IF NOT EXISTS attested_write_ledger (
+    fingerprint BYTEA  NOT NULL PRIMARY KEY,
+    agent_id    TEXT   NOT NULL,
+    created_at  TEXT   NOT NULL,
+    seen_at     BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attested_write_ledger_seen_at
+    ON attested_write_ledger(seen_at);
+
+-- v103 (#9187, v1.0.0) — FEDERATION NONCE CLAIMS. Shape: key_fp BYTEA (the
+-- push's signing-key fingerprint), nonce_fp BYTEA (its nonce fingerprint),
+-- accepted_at TIMESTAMPTZ, PRIMARY KEY (key_fp, nonce_fp). The PRIMARY KEY is
+-- the atomic arbiter: the first INSERT of a pair wins at every daemon over this
+-- store, any later one is a replay. It is the only index. Rows are never
+-- pruned: the replay window is the signing-key lifetime, because the signed
+-- nonce carries no time (see #9234). Ladder-owned by `migrate_v103`
+-- (migrations/postgres/0059_v103_federation_nonce_claims.sql); this bootstrap
+-- copy is the same idempotent CREATE TABLE IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS federation_nonce_claims (
+    key_fp      BYTEA       NOT NULL,
+    nonce_fp    BYTEA       NOT NULL,
+    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (key_fp, nonce_fp)
+);
+
+-- v96 (#3344, v1.0.0) — DURABLE EMBED SKIP LIST. Derived cache of rows that
+-- cannot be embedded under the current key material (undecryptable envelope)
+-- or that exceed the embed byte cap. Boot/backfill skip them without a
+-- re-read / re-WARN; restoring the key changes the fingerprint and the
+-- next scan retries (healing path). Mirrors
+-- migrations/postgres/0053_v96_embed_skip.sql. A standalone table (not an
+-- index on a ladder-added memories column), so bootstrap is safe.
+CREATE TABLE IF NOT EXISTS embed_skip (
+    memory_id        TEXT        NOT NULL PRIMARY KEY,
+    agent_id         TEXT        NOT NULL DEFAULT '',
+    key_fingerprint  TEXT        NOT NULL,
+    reason           TEXT        NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT embed_skip_reason_ck CHECK (reason IN ('undecryptable', 'oversize'))
+);
+CREATE INDEX IF NOT EXISTS idx_embed_skip_fp
+    ON embed_skip(key_fingerprint);
+
+-- #3493 — the function + memories trigger are ladder-owned at v96. Bootstrap
+-- runs before the ladder on every connect, including against pre-v96 table
+-- shapes. Replaying the trigger here either takes an ACCESS EXCLUSIVE lock
+-- (`DROP TRIGGER`) before the bounded blocking-DDL arm can emit its canonical
+-- refusal, or names columns an older table does not have. Fresh databases still
+-- install the pair through migrations/postgres/0053_v96_embed_skip.sql.

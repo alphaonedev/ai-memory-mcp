@@ -22,13 +22,15 @@
 //! Env-mutating cases serialise on [`ENV_LOCK`]; edition-2024 requires the
 //! `unsafe` env mutators.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -39,8 +41,8 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db};
 /// test in this binary that reads `AI_MEMORY_REQUIRE_AGENT_ATTESTATION`.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn build_test_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
-    let f = NamedTempFile::new().expect("tempfile");
+fn build_test_router() -> (axum::Router, SidecarTempFile, std::path::PathBuf) {
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -67,7 +69,7 @@ fn build_test_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -76,17 +78,30 @@ fn build_test_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f, db_path)
@@ -95,10 +110,16 @@ fn build_test_router() -> (axum::Router, NamedTempFile, std::path::PathBuf) {
 /// Register `agent_id` and bind `kp`'s public key through a fresh
 /// connection on the daemon's db file so the gate's `db::agent_pubkey`
 /// lookup resolves it.
-fn provision_agent(db_path: &std::path::Path, agent_id: &str, pubkey_b64: &str) {
+fn provision_agent(
+    db_path: &std::path::Path,
+    agent_id: &str,
+    kp: &ai_memory::identity::keypair::AgentKeypair,
+) {
     let conn = ai_memory::db::open(db_path).expect("reopen for provision");
     ai_memory::storage::register_agent(&conn, agent_id, "nhi", &[]).expect("register");
-    ai_memory::storage::bind_agent_pubkey(&conn, agent_id, pubkey_b64).expect("bind");
+    // #3464 — the bind funnel demands proof of possession; the helper holds the
+    // private half, so it runs the real challenge-response handshake.
+    ai_memory::storage::bind_agent_pubkey_with_keypair(&conn, agent_id, kp).expect("bind");
 }
 
 /// Standard-base64 Ed25519 signature over the canonical store envelope.
@@ -140,15 +161,114 @@ async fn post_memory(router: &axum::Router, agent_id: &str, body: Value) -> (Sta
     (status, parsed)
 }
 
+async fn put_update(
+    router: &axum::Router,
+    agent_id: &str,
+    id: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/memories/{id}"))
+        .header("content-type", "application/json")
+        .header("x-agent-id", agent_id)
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+/// #3015/#3018 (5) — a signed write lands `agent_attested`, and a SUBSEQUENT
+/// `memory_update` (whole-object metadata REPLACE that does not re-supply
+/// `attest_level`) MUST NOT silently DOWNGRADE it to `claimed`. The guard is
+/// `identity::preserve_update_provenance_keys` (#3015 `UPDATE_PRESERVED_ATTESTATION_KEYS`),
+/// wired into the HTTP `PUT /memories/{id}` funnel — the minimal correct fix
+/// is the update-funnel GUARD, NOT adding `attest_level` to
+/// `IMMUTABLE_PROVENANCE_KEYS` (that would break the store/dedup path's
+/// intended signed re-store upgrade `claimed`→`agent_attested`).
+#[tokio::test]
+async fn http_metadata_update_does_not_downgrade_agent_attested_3015() {
+    let (router, _f, db_path) = build_test_router();
+    let kp = ai_memory::identity::keypair::generate("ai:carol").expect("keypair");
+    provision_agent(&db_path, "ai:carol", &kp);
+
+    let title = "downgrade-guard";
+    let content = "Body prose for the attestation-downgrade regression, sufficiently long.";
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
+    let sig_b64 = sign_envelope(&kp, "ai:carol", "attest-it", title, content, &created_at);
+
+    let (status, resp) = post_memory(
+        &router,
+        "ai:carol",
+        json!({
+            "title": title,
+            "content": content,
+            "namespace": "attest-it",
+            "tier": "mid",
+            "signature": sig_b64,
+            "created_at": created_at,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "signed store must 201; got {resp}"
+    );
+    let id = resp["id"].as_str().expect("id in response").to_string();
+
+    // A metadata-only update that does NOT re-supply attest_level.
+    let (ustatus, uresp) = put_update(
+        &router,
+        "ai:carol",
+        &id,
+        json!({ "metadata": { "note": "operator annotation" } }),
+    )
+    .await;
+    assert_eq!(
+        ustatus,
+        StatusCode::OK,
+        "metadata update must 200; got {uresp}"
+    );
+
+    let conn = ai_memory::db::open(&db_path).expect("reopen for read");
+    let stored = ai_memory::db::get(&conn, &id).expect("get").expect("row");
+    assert_eq!(
+        stored.metadata["attest_level"].as_str(),
+        Some("agent_attested"),
+        "a subsequent metadata update must NOT downgrade agent_attested->claimed \
+         (preserve_update_provenance_keys, #3015); full metadata = {}",
+        stored.metadata
+    );
+    assert_eq!(
+        stored.metadata.get("note").and_then(Value::as_str),
+        Some("operator annotation"),
+        "the caller's new metadata key must still land"
+    );
+}
+
 #[tokio::test]
 async fn http_signed_store_stamps_agent_attested_and_adopts_created_at() {
     let (router, _f, db_path) = build_test_router();
     let kp = ai_memory::identity::keypair::generate("ai:alice").expect("keypair");
-    provision_agent(&db_path, "ai:alice", &kp.public_base64());
+    provision_agent(&db_path, "ai:alice", &kp);
 
     let title = "http-signed";
     let content = "This is the body of http-signed, long enough to be meaningful prose.";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     let sig_b64 = sign_envelope(&kp, "ai:alice", "attest-it", title, content, &created_at);
 
     let (status, resp) = post_memory(
@@ -189,11 +309,15 @@ async fn http_forged_signature_is_rejected_403() {
     let (router, _f, db_path) = build_test_router();
     let bound = ai_memory::identity::keypair::generate("ai:alice").expect("kp1");
     let attacker = ai_memory::identity::keypair::generate("ai:alice").expect("kp2");
-    provision_agent(&db_path, "ai:alice", &bound.public_base64());
+    provision_agent(&db_path, "ai:alice", &bound);
 
     let title = "http-forged";
     let content = "This is the body of http-forged, long enough to be meaningful prose.";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     // Sign with the attacker key — does NOT match the bound key.
     let sig_b64 = sign_envelope(
         &attacker,
@@ -311,7 +435,7 @@ fn mcp_require_attestation_rejects_unsigned_store() {
     // SAFETY: edition-2024 env mutation; serialised by ENV_LOCK above.
     unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "1") };
 
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
     let ttl = ResolvedTtl::default();
@@ -358,12 +482,21 @@ fn mcp_require_attestation_rejects_unsigned_store() {
 /// scoped to the child, so no in-process reader anywhere can observe
 /// it. No `ENV_LOCK` needed for the same reason.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_require_attestation_rejects_unsigned_store() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cli-attest.db");
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").expect("cargo_bin");
     let assert = cmd
         .env_clear()
+        .env("HOME", dir.path())
+        .env(
+            "AI_MEMORY_KEY_DIR",
+            ai_memory::identity::test_key_dir::install(),
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "1")
         .env("AI_MEMORY_AGENT_ID", "ai:attest-cli-1609")
@@ -391,17 +524,27 @@ fn cli_require_attestation_rejects_unsigned_store() {
 /// #1985 (v1.0) — the CLI surface is operator-as-actor, so the COMPILED
 /// DEFAULT (with `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` entirely ABSENT from
 /// the child env) is PERMISSIVE: an unsigned `ai-memory store` SUCCEEDS and
-/// lands as a bare `claimed`-level write (no `attest_level` stamp — the
-/// same no-stamp path as the explicit `=0` opt-out). This corrects the
+/// lands as a `claimed`-level write (#3018 — now an EXPLICIT
+/// `attest_level="claimed"` stamp so an attestation census is truthful; the
+/// same claimed path as the explicit `=0` opt-out). This corrects the
 /// v0.9.0 #1751 require-everywhere default (the #1981 break). A regression
 /// that reinstated require-by-default on the CLI surface surfaces here,
 /// independent of the parse-ladder pins in `tests/config_precedence.rs`.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_default_permissive_lands_unsigned_store_claimed_1985() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cli-attest-default.db");
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").expect("cargo_bin");
     cmd.env_clear()
+        .env("HOME", dir.path())
+        .env(
+            "AI_MEMORY_KEY_DIR",
+            ai_memory::identity::test_key_dir::install(),
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_AGENT_ID", "ai:attest-cli-1985")
         .args([
@@ -433,15 +576,16 @@ fn cli_default_permissive_lands_unsigned_store_claimed_1985() {
     );
     assert_eq!(
         level.as_deref(),
-        None,
-        "an unsigned CLI write under the permissive default takes the no-stamp claimed path"
+        Some("claimed"),
+        "#3018 — an unsigned CLI write under the permissive default now lands an \
+         EXPLICIT attest_level=\"claimed\" so an attestation census is truthful"
     );
 }
 
 /// #1985 (v1.0) — the MCP surface is operator-as-actor: with
 /// `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` ABSENT (the compiled default), an
-/// unsigned `memory_store` is ACCEPTED and lands as a bare `claimed`-level
-/// write (no `attest_level` stamp), byte-identical to the `=0` opt-out
+/// unsigned `memory_store` is ACCEPTED and lands as a `claimed`-level write
+/// (#3018 — now an EXPLICIT `attest_level="claimed"` stamp), like the `=0` opt-out
 /// path. Guards on [`ENV_LOCK`] and defensively clears the var so a sibling
 /// env-mutating test cannot flip the gate closed mid-run.
 #[test]
@@ -454,7 +598,7 @@ fn mcp_default_permissive_lands_unsigned_store_claimed_1985() {
     // surface-scoped default lives in the ABSENCE of the var.
     unsafe { std::env::remove_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION") };
 
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
     let ttl = ResolvedTtl::default();
@@ -489,8 +633,9 @@ fn mcp_default_permissive_lands_unsigned_store_claimed_1985() {
     );
     assert_eq!(
         level.as_deref(),
-        None,
-        "an unsigned MCP write under the permissive default takes the no-stamp claimed path"
+        Some("claimed"),
+        "#3018 — an unsigned MCP write under the permissive default now lands an \
+         EXPLICIT attest_level=\"claimed\" so an attestation census is truthful"
     );
 }
 
@@ -548,18 +693,22 @@ fn mcp_forged_signature_rejected_under_permissive_default_1985() {
     // SAFETY: edition-2024 env mutation; serialised by ENV_LOCK.
     unsafe { std::env::remove_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION") };
 
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
 
     let bound = ai_memory::identity::keypair::generate("ai:alice").expect("kp1");
     let attacker = ai_memory::identity::keypair::generate("ai:alice").expect("kp2");
-    provision_agent(&db_path, "ai:alice", &bound.public_base64());
+    provision_agent(&db_path, "ai:alice", &bound);
 
     let title = "mcp-forged";
     let content = "Body of the forged MCP write, long enough to read as real prose.";
     let namespace = "attest-mcp-forged";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     // Sign with the attacker key — does NOT match the bound key.
     let sig_b64 = sign_envelope(
         &attacker,
@@ -606,11 +755,20 @@ fn mcp_forged_signature_rejected_under_permissive_default_1985() {
 /// in the child env, the write lands `attest_level = "claimed"` (the
 /// documented pre-v0.9 permissive posture).
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_opt_out_zero_lands_unsigned_store_claimed_1751() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cli-attest-optout.db");
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").expect("cargo_bin");
     cmd.env_clear()
+        .env("HOME", dir.path())
+        .env(
+            "AI_MEMORY_KEY_DIR",
+            ai_memory::identity::test_key_dir::install(),
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .env("AI_MEMORY_AGENT_ID", "ai:attest-cli-1751")
@@ -640,8 +798,9 @@ fn cli_opt_out_zero_lands_unsigned_store_claimed_1751() {
     assert_eq!(count, 1, "opt-out write must persist exactly one row");
     assert_eq!(
         level.as_deref(),
-        None,
-        "an opt-out unsigned write takes the legacy no-stamp path (no attest_level key)"
+        Some("claimed"),
+        "#3018 — an opt-out (=0) unsigned write now lands an EXPLICIT \
+         attest_level=\"claimed\" so an attestation census is truthful"
     );
 }
 
@@ -654,17 +813,21 @@ fn cli_opt_out_zero_lands_unsigned_store_claimed_1751() {
 /// unsigned/require tests never reach. No env mutation, so no `ENV_LOCK`.
 #[test]
 fn mcp_signed_store_upgrades_to_agent_attested() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
 
     let kp = ai_memory::identity::keypair::generate("ai:alice").expect("keypair");
-    provision_agent(&db_path, "ai:alice", &kp.public_base64());
+    provision_agent(&db_path, "ai:alice", &kp);
 
     let title = "mcp-signed";
     let content = "Body of the signed MCP write, long enough to read as real prose.";
     let namespace = "attest-mcp-signed";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     let sig_b64 = sign_envelope(&kp, "ai:alice", namespace, title, content, &created_at);
 
     let ttl = ResolvedTtl::default();

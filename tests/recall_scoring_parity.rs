@@ -16,6 +16,8 @@
 #![cfg(all(feature = "sal", feature = "sal-postgres"))]
 #![allow(clippy::needless_update)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;
@@ -142,7 +144,7 @@ async fn recall_scoring_parity_top_10_within_2_swaps() {
     let corpus = make_corpus(&ns);
 
     // Seed both backends.
-    let src_tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let src_tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let sqlite = SqliteStore::open(src_tmp.path()).expect("open sqlite");
     let pg = PostgresStore::connect(&pg_url).await.expect("connect pg");
 
@@ -151,10 +153,11 @@ async fn recall_scoring_parity_top_10_within_2_swaps() {
         pg.store(&ctx(), mem).await.expect("seed pg");
     }
 
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 50,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 50;
+        __f
     };
 
     let sqlite_hits = sqlite

@@ -15,8 +15,15 @@
 //! - the `asi-hard` env template selects the real
 //!   [`ai_memory::security_profile::SecurityPosture::AsiHard`] posture and a
 //!   NON-`allow` [`ai_memory::egress::InferenceEgressMode`].
+//!
+//! v1.0.0 §5.3 (3x7 cutline ruling, 2026-08-01) adds the
+//! `enterprise-federation.env` checked-in profile — the ruling's own
+//! "ship as a checked-in profile" requirement — pinned below to the
+//! same `SecurityPosture::AsiHard` selection PLUS the opt-in
+//! [`ai_memory::enterprise_federation_posture::ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`]
+//! boot-refusing gate.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use ai_memory::egress::InferenceEgressMode;
@@ -62,6 +69,96 @@ fn all_templates_exist_and_parse() {
     assert!(!env.is_empty(), "asi-hard.env must set at least one var");
     // README documents the set.
     assert!(read("README.md").contains("asi-hard"));
+    // v1.0.0 §5.3 — the enterprise-federation checked-in profile exists
+    // and parses.
+    let ef_env = parse_env("enterprise-federation.env");
+    assert!(
+        !ef_env.is_empty(),
+        "enterprise-federation.env must set at least one var"
+    );
+}
+
+#[test]
+fn enterprise_federation_env_selects_asi_hard_and_requires_the_posture_gate() {
+    let env = parse_env("enterprise-federation.env");
+
+    // Selects the real asi-hard posture — the certification is a
+    // SUPERSET of asi-hard, never a replacement for it.
+    let profile = env
+        .get("AI_MEMORY_SECURITY_PROFILE")
+        .expect("enterprise-federation.env must set AI_MEMORY_SECURITY_PROFILE");
+    assert_eq!(
+        SecurityPosture::parse(profile).expect("posture token must parse"),
+        SecurityPosture::AsiHard,
+        "enterprise-federation.env must select the asi-hard posture"
+    );
+    assert!(
+        !pinned_knobs().is_empty(),
+        "asi-hard posture must pin a non-empty knob set"
+    );
+
+    // Engages the opt-in boot-refusing enterprise-federation gate.
+    let required = env
+        .get(ai_memory::enterprise_federation_posture::ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
+        .expect("enterprise-federation.env must set the posture-required gate");
+    assert!(
+        matches!(required.as_str(), "1" | "true" | "TRUE" | "yes" | "on"),
+        "the posture-required gate must be set truthy: {required:?}"
+    );
+
+    // #2911 item 2 — the FED-RQ-03 stale-policy hatch must not ship
+    // explicitly off in the certified template (unset would also pass
+    // the default-ON reader; the template names the certified value
+    // so the boot banner echoes it).
+    let policy_current = env
+        .get(ai_memory::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV)
+        .expect("enterprise-federation.env must set AI_MEMORY_FED_REQUIRE_POLICY_CURRENT");
+    assert!(
+        matches!(
+            policy_current.as_str(),
+            "1" | "true" | "TRUE" | "yes" | "on"
+        ),
+        "POLICY_CURRENT must ship truthy in the certified template: {policy_current:?}"
+    );
+
+    // #2954 check #19 — the append-only audit spine must ship ARMED in the
+    // certified template (else a federation newer-wins supersede leaf is never
+    // written / is unsigned). The signing-key half is deployment-provisioned
+    // (a key file, not an env value), documented in the template's audit-custody
+    // section — it cannot be pinned here.
+    let append_only = env
+        .get(ai_memory::config::ENV_APPEND_ONLY)
+        .expect("enterprise-federation.env must set AI_MEMORY_APPEND_ONLY (#2954 check #19)");
+    assert!(
+        matches!(append_only.as_str(), "1" | "true" | "TRUE" | "yes" | "on"),
+        "AI_MEMORY_APPEND_ONLY must ship truthy in the certified template: {append_only:?}"
+    );
+
+    // Never ships the plaintext-peer hatch open, never ships either
+    // must-be-UNSET federation trust bypass truthy.
+    for env_name in [
+        "AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS",
+        ai_memory::federation::peer_attestation::SYNC_TRUST_PEER_ENV,
+        ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
+    ] {
+        if let Some(v) = env.get(env_name) {
+            assert!(
+                !matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+                "{env_name} must never ship truthy in the certified template: {v:?}"
+            );
+        }
+    }
+
+    // Inference-plane egress is hardened (mirrors the asi-hard.env check).
+    let egress = env
+        .get("AI_MEMORY_INFERENCE_EGRESS")
+        .expect("enterprise-federation.env must set AI_MEMORY_INFERENCE_EGRESS");
+    let mode = InferenceEgressMode::parse(egress).expect("egress token must parse");
+    assert_ne!(
+        mode,
+        InferenceEgressMode::Allow,
+        "enterprise-federation.env must NOT leave inference egress at the permissive default"
+    );
 }
 
 #[test]
@@ -134,6 +231,46 @@ fn asi_hard_config_pins_the_pe1_knobs() {
             .and_then(toml::Value::as_bool),
         Some(true),
         "asi-hard must pin governance.require_operator_pubkey=true"
+    );
+}
+
+/// #3113 — `docs/deploy/asi-hard.env` is the operator-facing enumeration of
+/// the hardened posture, and `ARCHITECTURE_REFERENCE.md`'s env-table row #130 states it "names
+/// all N correctly". NOTHING enforced that claim: the template names the
+/// knobs in PROSE (comment lines), so a knob added to `KNOBS` left the
+/// template silently one short while every assertion here still passed —
+/// `!pinned_knobs().is_empty()` is true for any non-empty set. A deploy
+/// template that under-states the pinned set is a procurement document
+/// describing a weaker posture than the binary actually enforces.
+///
+/// TOKENISED membership, deliberately NOT `str::contains`:
+/// `AI_MEMORY_FED_REQUIRE_SIG` is a strict prefix of
+/// `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG`, so a substring search would report the
+/// shorter knob as documented purely because the longer one is present — the
+/// fail-open shape this test exists to close. The un-prefixed short form is
+/// accepted because the template's prose legitimately uses it (e.g.
+/// `FED_REQUIRE_SERVER_VERIFY / MIGRATION_REQUIRE_CORE_TABLES = 1;`).
+#[test]
+fn asi_hard_env_names_every_pinned_knob() {
+    let text = read("asi-hard.env");
+    let tokens: HashSet<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let missing: Vec<&str> = pinned_knobs()
+        .iter()
+        .map(|&(env, _)| env)
+        .filter(|&env| {
+            let short = env.strip_prefix("AI_MEMORY_").unwrap_or(env);
+            !tokens.contains(env) && !tokens.contains(short)
+        })
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "docs/deploy/asi-hard.env must name every knob `asi-hard` pins (SSOT \
+         `security_profile::KNOBS`); undocumented: {missing:?}"
     );
 }
 

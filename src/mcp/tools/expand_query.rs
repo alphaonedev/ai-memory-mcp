@@ -24,7 +24,9 @@ pub fn handle_expand_query(llm: Option<&OllamaClient>, params: &Value) -> Result
     // is tested at ≥95% via wiremock-driven success / error / shape
     // cases below; real-LLM behaviour is validated end-to-end via
     // the LongMemEval benchmark (see `benchmarks/longmemeval/`).
-    let terms = llm.expand_query(query).map_err(|e| e.to_string())?;
+    let terms = llm.expand_query(query).map_err(|e| {
+        crate::mcp::error_text::mcp_foreign_err("expand_query", crate::mcp::error_text::llm(e))
+    })?;
     Ok(json!({"original": query, (crate::models::field_names::EXPANDED_TERMS): terms}))
 }
 
@@ -175,7 +177,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "alpha\nbeta\ngamma\n"},
+                "message": {"content": "alpha\nbeta\ngamma\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -196,31 +198,34 @@ mod tests {
         assert_eq!(terms[2], "gamma");
     }
 
-    /// Envelope (5/N): LLM returns an empty body — the envelope still
-    /// completes; `expanded_terms` is an empty array. This is the
-    /// "no-op" / LLM-returns-nothing path called out in the playbook.
+    /// Envelope (5/N): LLM returns a blank-only body (normal stop, no
+    /// content). #8963 — an empty reply is not an answer: the envelope
+    /// refuses with the typed `ERR_REPLY_EMPTY` reason instead of
+    /// reporting "no expansions" as if the model had said so.
     #[tokio::test(flavor = "multi_thread")]
-    async fn success_with_empty_response_yields_no_terms() {
+    async fn blank_response_is_refused_not_empty_terms_8963() {
         let server = MockServer::start().await;
         mount_tags_ok(&server).await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "\n\n   \n"},
+                "message": {"content": "\n\n   \n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
 
         let uri = server.uri();
-        let value = tokio::task::spawn_blocking(move || {
+        let err = tokio::task::spawn_blocking(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             handle_expand_query(Some(&client), &json!({"query": "x"}))
         })
         .await
         .unwrap()
-        .expect("handler should succeed");
-        let terms = value["expanded_terms"].as_array().unwrap();
-        assert!(terms.is_empty(), "blank-only response collapses to []");
+        .expect_err("a blank-only reply must be refused (#8963)");
+        assert!(
+            err.starts_with(crate::llm::ERR_REPLY_EMPTY),
+            "expected the typed empty-reply refusal, got: {err}"
+        );
     }
 
     /// Envelope (6/N): LLM 500 → error surfaces through the `?` ladder

@@ -3,6 +3,7 @@
 
 //! MCP subscription management handlers.
 
+use crate::errors::MemoryError;
 use crate::mcp::param_names;
 use crate::mcp::registry::McpTool;
 use crate::models::field_names;
@@ -97,13 +98,28 @@ pub fn handle_subscribe(
     params: &Value,
     mcp_client: Option<&str>,
 ) -> Result<Value, String> {
-    let url = params["url"].as_str().ok_or("url is required")?;
+    let created_by =
+        crate::identity::resolve_agent_id(None, mcp_client).map_err(|e| e.to_string())?;
+    handle_subscribe_as_created_by(conn, params, &created_by)
+        .map_err(|e| crate::mcp::error_text::mcp_error_text(&e))
+}
+
+/// #3433: CLI has already resolved the caller via the global `--agent-id`
+/// ladder. Never feed it through the MCP client-name / ambient-identity
+/// ladder (that is how FX-C3 stamped `host:<hostname>` and evaluated the
+/// registration gate against the wrong principal).
+pub(crate) fn handle_subscribe_as_created_by(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    created_by: &str,
+) -> Result<Value, MemoryError> {
+    let url = params["url"]
+        .as_str()
+        .ok_or_else(|| MemoryError::ValidationFailed("url is required".into()))?;
     let events = params["events"].as_str().unwrap_or("*");
     let secret = params["secret"].as_str();
     let namespace_filter = params[param_names::NAMESPACE_FILTER].as_str();
     let agent_filter = params[param_names::AGENT_FILTER].as_str();
-    let created_by =
-        crate::identity::resolve_agent_id(None, mcp_client).map_err(|e| e.to_string())?;
 
     // R3-S1.HMAC (v0.7.0 fix campaign 2026-05-13): refuse subscription
     // registration when neither a per-subscription `secret` nor a
@@ -111,14 +127,14 @@ pub fn handle_subscribe(
     // Mirrors the HTTP subscribe handler — see
     // `crate::handlers::subscribe` for the rationale.
     if secret.is_none_or(str::is_empty) && crate::config::active_hooks_hmac_secret().is_none() {
-        return Err(
+        return Err(MemoryError::ValidationFailed(
             "HMAC secret required: configure per-subscription `hmac_secret` or \
              server-wide `[security] hmac_secret`. Pass `secret: <value>` in the \
              tool call, OR set [hooks.subscription] hmac_secret in the daemon \
              config. Unsigned subscription dispatch was disabled in v0.7.0 \
              (fix campaign R3-S1.HMAC, 2026-05-13)."
-                .to_string(),
-        );
+                .into(),
+        ));
     }
 
     // P5 (G9): optional structured per-event-type opt-in. Callers pass
@@ -140,16 +156,19 @@ pub fn handle_subscribe(
     // subscribers closes the "any MCP client owns the webhook fleet"
     // hole flagged by the v0.6.0 security review.
     let registered = crate::db::list_agents(conn)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            crate::mcp::error_text::log_foreign(crate::mcp::error_text::site::LIST_AGENTS, e)
+        })?
         .into_iter()
         .any(|a| a.agent_id == created_by);
     if !registered {
-        return Err(format!(
+        return Err(MemoryError::ValidationFailed(format!(
             "agent {created_by:?} is not registered; call memory_agent_register before memory_subscribe"
-        ));
+        )));
     }
 
-    crate::subscriptions::validate_url(url).map_err(|e| e.to_string())?;
+    crate::subscriptions::validate_url(url)
+        .map_err(|e| MemoryError::ValidationFailed(e.to_string()))?;
 
     let id = crate::subscriptions::insert(
         conn,
@@ -159,11 +178,11 @@ pub fn handle_subscribe(
             secret,
             namespace_filter,
             agent_filter,
-            created_by: Some(&created_by),
+            created_by: Some(created_by),
             event_types: event_types.as_deref(),
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::mcp::error_text::log_foreign("subscription_insert", e))?;
 
     let mut response = json!({
         "id": id,
@@ -184,17 +203,28 @@ pub fn handle_unsubscribe(
     params: &Value,
     mcp_client: Option<&str>,
 ) -> Result<Value, String> {
-    let id = params["id"]
-        .as_str()
-        .ok_or(crate::errors::msg::ID_REQUIRED)?;
     // Cross-tenant authorization (#870, security-high, 2026-05-18):
     // scope the DELETE to the caller's resolved agent_id. Without this
     // any tenant could enumerate ids (via lucky guess or by exfiltrating
     // another tenant's list output) and remove the other tenant's
     // webhook fleet. The resolution chain matches `handle_subscribe`.
     let caller = crate::identity::resolve_agent_id(None, mcp_client).map_err(|e| e.to_string())?;
-    let removed =
-        crate::subscriptions::delete(conn, id, Some(&caller)).map_err(|e| e.to_string())?;
+    handle_unsubscribe_as_caller(conn, params, &caller)
+        .map_err(|e| crate::mcp::error_text::mcp_error_text(&e))
+}
+
+/// #3433: CLI has already resolved the caller. See
+/// [`handle_subscribe_as_created_by`].
+pub(crate) fn handle_unsubscribe_as_caller(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    caller: &str,
+) -> Result<Value, MemoryError> {
+    let id = params["id"]
+        .as_str()
+        .ok_or_else(|| MemoryError::ValidationFailed(crate::errors::msg::ID_REQUIRED.into()))?;
+    let removed = crate::subscriptions::delete(conn, id, Some(caller))
+        .map_err(|e| crate::mcp::error_text::log_foreign("delete", e))?;
     Ok(json!({"id": id, "removed": removed}))
 }
 
@@ -206,7 +236,18 @@ pub fn handle_list_subscriptions(
     // only return subscriptions owned by the caller. Pre-fix this
     // returned every tenant's rows.
     let caller = crate::identity::resolve_agent_id(None, mcp_client).map_err(|e| e.to_string())?;
-    let subs = crate::subscriptions::list(conn, Some(&caller)).map_err(|e| e.to_string())?;
+    handle_list_subscriptions_as_caller(conn, &caller)
+        .map_err(|e| crate::mcp::error_text::mcp_error_text(&e))
+}
+
+/// #3433: CLI has already resolved the caller. See
+/// [`handle_subscribe_as_created_by`].
+pub(crate) fn handle_list_subscriptions_as_caller(
+    conn: &rusqlite::Connection,
+    caller: &str,
+) -> Result<Value, MemoryError> {
+    let subs = crate::subscriptions::list(conn, Some(caller))
+        .map_err(|e| crate::mcp::error_text::log_foreign("list", e))?;
     Ok(json!({"count": subs.len(), (field_names::SUBSCRIPTIONS): subs}))
 }
 
@@ -225,6 +266,12 @@ pub fn handle_subscription_replay(
     let since = params["since"]
         .as_str()
         .ok_or("since is required (RFC3339)")?;
+    // v1.0.0 #3366 — `delivered_at >= ?2` is a TEXT compare; a unix-epoch
+    // digit string or other non-RFC3339 cutoff silently mis-filters.
+    // After refuse, bind the fixed-width UTC form so `+05:00` of the
+    // same instant matches `+00:00` / `Z`.
+    crate::validate::validate_rfc3339_timestamp("since", since).map_err(|e| e.to_string())?;
+    let since = crate::validate::canonical_rfc3339(since);
     // v0.7.0 #1115 (SR-1 #5, HIGH) — caller-ownership gate. Pre-#1115
     // any MCP caller could pass an arbitrary `subscription_id` and
     // replay every event_payload that subscription received, including
@@ -234,8 +281,8 @@ pub fn handle_subscription_replay(
     // wire shape as a non-existent subscription so the existence of
     // the id is not leaked.
     let caller = crate::identity::resolve_agent_id(None, mcp_client).map_err(|e| e.to_string())?;
-    let owner =
-        crate::subscriptions::get_owner(conn, subscription_id).map_err(|e| e.to_string())?;
+    let owner = crate::subscriptions::get_owner(conn, subscription_id)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("resolve_agent_id", e))?;
     let owner_matches = owner.as_deref() == Some(caller.as_str());
     if !owner_matches {
         // Identical envelope shape to "subscription found but no
@@ -249,8 +296,8 @@ pub fn handle_subscription_replay(
             "events": Vec::<Value>::new(),
         }));
     }
-    crate::subscriptions::memory_subscription_replay(conn, subscription_id, since)
-        .map_err(|e| e.to_string())
+    crate::subscriptions::memory_subscription_replay(conn, subscription_id, &since)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("memory_subscription_replay", e))
 }
 
 // --- D1.5 (#986): per-tool McpTool impls for the in-scope subscribe tools ---
@@ -316,7 +363,11 @@ impl McpTool for SubscriptionReplayTool {
         "Replay subscription_events since an RFC3339 timestamp."
     }
     fn docs() -> &'static str {
-        "K7: replay events ordered by delivered_at asc."
+        "K7: replay events ordered by delivered_at asc. Each event carries delivery_status: \
+         ack | failed are terminal; pending means NO terminal status was recorded, which \
+         includes a delivery that settled but whose terminal status write FAILED (#3659) — \
+         so pending alone cannot distinguish in-flight from lost; a row still pending past \
+         the 60 s settle window is the lost case (doctor warns; reliable write is #3735)."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<SubscriptionReplayRequest>()
@@ -524,12 +575,120 @@ mod tests {
         assert!(err.contains("since"), "got: {err}");
     }
 
+    #[test]
+    fn subscription_replay_unix_epoch_digits_refused_3366() {
+        let conn = fresh_conn();
+        for malformed in ["garbage", "not-a-date", "1725000000"] {
+            let err = crate::subscriptions::replay_subscription_events(&conn, "sub-1", malformed)
+                .unwrap_err();
+            assert!(err.to_string().contains("RFC3339"));
+        }
+        let err = handle_subscription_replay(
+            &conn,
+            &json!({"subscription_id": "sub-1", "since": "1725000000"}),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("RFC3339"), "got: {err}");
+    }
+
+    #[test]
+    fn subscription_replay_valid_since_filters_events_3366() {
+        crate::config::set_active_hooks_hmac_secret(None);
+        let conn = fresh_conn();
+        let agent_id = register_agent(&conn);
+        let sid = crate::subscriptions::insert(
+            &conn,
+            &crate::subscriptions::NewSubscription {
+                url: "https://example.com/hook",
+                events: "memory_store",
+                secret: Some("sek"),
+                namespace_filter: None,
+                agent_filter: None,
+                created_by: Some(&agent_id),
+                event_types: None,
+            },
+        )
+        .expect("insert sub");
+        conn.execute(
+            "INSERT INTO subscription_events \
+             (subscription_id, correlation_id, event_type, payload, delivered_at, delivery_status) \
+             VALUES (?1, 'c-old', 'memory_store', '{}', '2026-01-01T00:00:00Z', 'ack')",
+            rusqlite::params![sid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subscription_events \
+             (subscription_id, correlation_id, event_type, payload, delivered_at, delivery_status) \
+             VALUES (?1, 'c-new', 'memory_store', '{}', '2026-05-05T00:00:00Z', 'ack')",
+            rusqlite::params![sid],
+        )
+        .unwrap();
+        let resp = handle_subscription_replay(
+            &conn,
+            &json!({"subscription_id": sid, "since": "2026-03-01T00:00:00Z"}),
+            None,
+        )
+        .expect("ok");
+        assert_eq!(resp["count"].as_u64(), Some(1));
+        assert_eq!(resp["events"][0]["correlation_id"], "c-new");
+    }
+
+    #[test]
+    fn subscription_replay_offset_since_matches_utc_instant_3366() {
+        crate::config::set_active_hooks_hmac_secret(None);
+        let conn = fresh_conn();
+        let agent_id = register_agent(&conn);
+        let sid = crate::subscriptions::insert(
+            &conn,
+            &crate::subscriptions::NewSubscription {
+                url: "https://example.com/hook",
+                events: "memory_store",
+                secret: Some("sek"),
+                namespace_filter: None,
+                agent_filter: None,
+                created_by: Some(&agent_id),
+                event_types: None,
+            },
+        )
+        .expect("insert sub");
+        conn.execute(
+            "INSERT INTO subscription_events \
+             (subscription_id, correlation_id, event_type, payload, delivered_at, delivery_status) \
+             VALUES (?1, 'c-old', 'memory_store', '{}', '2026-01-01T00:00:00Z', 'ack')",
+            rusqlite::params![sid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subscription_events \
+             (subscription_id, correlation_id, event_type, payload, delivered_at, delivery_status) \
+             VALUES (?1, 'c-new', 'memory_store', '{}', '2026-05-05T00:00:00Z', 'ack')",
+            rusqlite::params![sid],
+        )
+        .unwrap();
+        let resp = handle_subscription_replay(
+            &conn,
+            &json!({"subscription_id": sid, "since": "2026-03-01T05:00:00+05:00"}),
+            None,
+        )
+        .expect("ok");
+        assert_eq!(resp["count"].as_u64(), Some(1));
+        assert_eq!(resp["events"][0]["correlation_id"], "c-new");
+    }
+
     // #1115 (SR-1 #5, HIGH) — cross-tenant replay is refused. Alice
     // owns the subscription; bob calls replay with that id and
     // receives the not-found envelope (count=0). Bob cannot
     // distinguish this from "id doesn't exist".
     #[test]
     fn subscription_replay_cross_tenant_returns_not_found_1115() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
         crate::config::set_active_hooks_hmac_secret(None);
         let conn = fresh_conn();
         // Seed alice's subscription with explicit created_by.

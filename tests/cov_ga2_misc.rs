@@ -55,6 +55,8 @@
 #![allow(deprecated)]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::config::{AppConfig, FeatureTier};
 use ai_memory::models::{Memory, Tier};
 use ai_memory::reranker::{
@@ -430,18 +432,24 @@ async fn daemon_build_embedder_invalid_override_falls_back() {
 /// returns `None`; `true` against an empty DB returns an empty index.
 #[test]
 fn daemon_build_vector_index_present_and_absent() {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(tmp.path()).expect("open db");
 
     // No embedder → no index.
     assert!(
-        ai_memory::daemon_runtime::build_vector_index(&conn, false).is_none(),
+        ai_memory::daemon_runtime::build_vector_index(&conn, None, 3).is_none(),
         "keyword-only deployment needs no vector index"
     );
 
     // Embedder present, empty DB → empty (but Some) index.
-    let idx = ai_memory::daemon_runtime::build_vector_index(&conn, true)
-        .expect("embedder-present empty DB yields an empty index");
+    let idx = ai_memory::daemon_runtime::build_vector_index(
+        &conn,
+        Some(&ai_memory::embeddings::embedding_space_fingerprint(
+            "test-space",
+        )),
+        3,
+    )
+    .expect("embedder-present empty DB yields an empty index");
     assert_eq!(idx.len(), 0, "fresh DB → empty index");
 }
 
@@ -468,7 +476,7 @@ async fn daemon_cmd_bench_scale_path_runs() {
     ])
     .expect("parse bench cli");
     let cfg = AppConfig::default();
-    let res = run(cli, &cfg).await;
+    let res = run(cli, &cfg, None).await;
     // The function ran to completion (either verdict). A panic / dispatch
     // miss would surface as something other than these two shapes.
     match res {
@@ -495,7 +503,7 @@ async fn schema_init_sqlite_enumerates_and_reports() {
     use ai_memory::cli::CliOutput;
     use ai_memory::cli::schema_init::{SchemaInitArgs, run};
 
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let url = sqlite_url(tmp.path());
 
     let mut stdout = Vec::<u8>::new();
@@ -503,7 +511,7 @@ async fn schema_init_sqlite_enumerates_and_reports() {
     let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
 
     let args = SchemaInitArgs {
-        store_url: url.clone(),
+        store_url: Some(url.clone()),
         json: true,
         embedding_dim: Some(768),
         force_reembed: false,
@@ -542,7 +550,7 @@ async fn schema_init_sqlite_human_render() {
     use ai_memory::cli::CliOutput;
     use ai_memory::cli::schema_init::{SchemaInitArgs, run};
 
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let url = sqlite_url(tmp.path());
 
     let mut stdout = Vec::<u8>::new();
@@ -550,7 +558,7 @@ async fn schema_init_sqlite_human_render() {
     let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
 
     let args = SchemaInitArgs {
-        store_url: url,
+        store_url: Some(url),
         json: false,
         embedding_dim: Some(384),
         force_reembed: false,
@@ -582,7 +590,7 @@ async fn schema_init_unrecognised_scheme_bails() {
     let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
 
     let args = SchemaInitArgs {
-        store_url: "nosql://nope".to_string(),
+        store_url: Some("nosql://nope".to_string()),
         json: false,
         embedding_dim: Some(384),
         force_reembed: false,
@@ -621,7 +629,7 @@ async fn schema_init_postgres_enumerates_live_catalog() {
     let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
 
     let args = SchemaInitArgs {
-        store_url: url.clone(),
+        store_url: Some(url.clone()),
         json: true,
         embedding_dim: Some(384),
         force_reembed: false,
@@ -671,7 +679,7 @@ async fn curator_store_url_postgres_once_builds_store_handle() {
     };
 
     // `--db` is left at a throwaway temp path; `--store-url` takes over.
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let cfg = AppConfig::default();
 
     let args = CuratorArgs {
@@ -683,6 +691,8 @@ async fn curator_store_url_postgres_once_builds_store_handle() {
         include_namespaces: Vec::new(),
         exclude_namespaces: Vec::new(),
         json: true,
+        prune_reports: false,
+        apply: false,
         rollback: None,
         rollback_last: None,
         reflect: false,

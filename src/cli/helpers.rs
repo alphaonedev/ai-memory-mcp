@@ -21,6 +21,14 @@
 
 use chrono::Utc;
 
+/// #7776 (ERRORS-19): opportunistic GC on a CLI entry path; a sweep error is
+/// observed, never dropped.
+pub(crate) fn opportunistic_gc(conn: &rusqlite::Connection, archive_on_gc: bool) {
+    if let Err(e) = crate::storage::gc_if_needed(conn, archive_on_gc) {
+        tracing::warn!(target: "gc", "opportunistic gc skipped: {e}");
+    }
+}
+
 /// Truncate an ID to the first 8 bytes, snapping back to the nearest
 /// UTF-8 char boundary so multi-byte chars never split.
 ///
@@ -57,6 +65,10 @@ pub fn resolve_namespace(explicit: Option<String>) -> String {
 /// 1. `git remote get-url origin` — repo name (strip trailing `.git`)
 /// 2. `current_dir`'s file_name component
 /// 3. The literal "global" fallback
+#[expect(
+    clippy::disallowed_methods,
+    reason = "audited #1937 spawn of the system tool git, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 pub fn auto_namespace() -> String {
     // #1937 V08-PE-3 — route the production `git` spawn through the audited
     // chokepoint so it emits a signed `process.spawn_audited` row (argv0 +

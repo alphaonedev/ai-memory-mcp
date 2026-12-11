@@ -22,10 +22,11 @@
 //! v0.7.0 WT-1-D — auto-atomisation `pre_store` hook acceptance suite.
 //!
 //! Seven acceptance tests pinned to the WT-1-D brief. Every test
-//! installs a deterministic `MockCurator` so the suite never burns
-//! an LLM round-trip; the dispatch slot is process-wide so the suite
-//! serialises via a shared `Mutex<()>` and re-uses the `Atomiser`
-//! across tests by swapping the curator response queue per-test.
+//! injects a deterministic `MockCurator` through the EXPLICIT
+//! `AtomiseWiring` (#2983 abolished the process-global dispatch slot),
+//! so the suite never burns an LLM round-trip. The mock RESPONSE QUEUE
+//! is still shared, so the suite keeps its `Mutex<()>` serialisation for
+//! that reason alone — not because any wiring is process-wide.
 
 use ai_memory::models::ConfidenceSource;
 use std::path::PathBuf;
@@ -34,10 +35,13 @@ use std::time::Duration;
 
 use ai_memory::atomisation::curator::{Atom, Curator, CuratorError};
 use ai_memory::atomisation::{Atomiser, AtomiserConfig};
+use ai_memory::background::atomise_worker::{
+    ATOMISE_QUEUE_CAPACITY_DEFAULT, AtomiseQueue, resolve_queue_capacity,
+};
 use ai_memory::config::FeatureTier;
+use ai_memory::hooks::pre_store::auto_atomise::OUTCOME_SKIPPED_POLICY_DISABLED;
 use ai_memory::hooks::pre_store::{
-    AutoAtomisationDispatch, AutoAtomisationOutcome, install_auto_atomise_dispatch,
-    maybe_enqueue_auto_atomise,
+    AtomiseWiring, AutoAtomisationOutcome, maybe_enqueue_auto_atomise,
 };
 use ai_memory::models::{
     ApproverType, AtomisationPolicy, CorePolicy, GovernanceLevel, GovernancePolicy, Memory,
@@ -47,6 +51,13 @@ use ai_memory::storage as db;
 
 use chrono::Utc;
 use rusqlite::Connection;
+
+// #8687 / #7215: the single shared gate helper. The worker's per-job atomiser
+// resolution parks on it (`park`) BEFORE any curator call, so a closed gate
+// holds the consumer at the very top of a job.
+#[path = "../common/atomise_gate.rs"]
+mod atomise_gate;
+use atomise_gate::AtomiseGate;
 
 // ---------------------------------------------------------------------------
 // MockCurator — programmable, deterministic.
@@ -67,17 +78,21 @@ struct MockState {
     /// Total `decompose` invocations (used by the test asserting
     /// "no atomisation happened").
     calls: usize,
+    /// `max_atom_tokens` of the most recent `decompose` call (#7215 r3
+    /// F-4): lets a cell assert the budget the deferred job carried.
+    last_max_atom_tokens: Option<u32>,
 }
 
 impl Curator for MockCurator {
     fn decompose(
         &self,
         _body: &str,
-        _max_atom_tokens: u32,
+        max_atom_tokens: u32,
         _max_retries: u32,
     ) -> Result<Vec<Atom>, CuratorError> {
         let mut s = self.state.lock().unwrap();
         s.calls += 1;
+        s.last_max_atom_tokens = Some(max_atom_tokens);
         if s.responses.is_empty() {
             return Err(CuratorError::MalformedResponse(
                 "mock: response queue exhausted".into(),
@@ -87,17 +102,6 @@ impl Curator for MockCurator {
     }
 }
 
-fn shared_state() -> Arc<Mutex<MockState>> {
-    static SLOT: OnceLock<Arc<Mutex<MockState>>> = OnceLock::new();
-    SLOT.get_or_init(|| {
-        Arc::new(Mutex::new(MockState {
-            responses: Vec::new(),
-            calls: 0,
-        }))
-    })
-    .clone()
-}
-
 /// Serialise tests. The dispatch is process-wide and the mock state
 /// is shared; only one test may drive at a time.
 fn test_serial() -> &'static Mutex<()> {
@@ -105,10 +109,72 @@ fn test_serial() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-/// Push a canned curator response onto the queue.
-fn enqueue_atoms(texts: &[&str]) {
-    let arc = shared_state();
-    let mut s = arc.lock().unwrap();
+/// v1.0.0 #3523 — INSTALL-FIRST fixture for the store-side governance hook.
+///
+/// # The defect this closes
+///
+/// `db::GOVERNANCE_PRE_WRITE` is a process-wide `OnceLock`: the FIRST `set`
+/// in the binary wins and every later one is a silent no-op. Before #3523
+/// the refusal case installed the hook inside its own body and then
+/// SOFT-SKIPPED its assertions when the insert succeeded, on the theory that
+/// "a prior test installed an Allow-all hook". That made the load-bearing
+/// half of the case — `a refused write must never reach the auto-atomise
+/// funnel` — conditional on TEST ORDERING, which libtest does not promise.
+/// Today no other case in this binary installs a hook, so the skip branch is
+/// dead; but nothing said so, and a case that can quietly stop asserting is
+/// the `#2444` shape (reports success while doing nothing).
+///
+/// # Why install-first rather than an own binary
+///
+/// Every case in this binary already funnels through [`test_serial`], so
+/// arming the hook HERE makes it a precondition of running at all: whichever
+/// case libtest schedules first installs it, and the refusal leg is then
+/// unconditional in every ordering. Moving the case to its own binary would
+/// buy the same determinism at the cost of duplicating the whole private
+/// worker + seeded-policy fixture.
+///
+/// The hook is DISCRIMINATING — it refuses only titles prefixed `refused-`
+/// and allows everything else — so installing it for the whole binary
+/// changes no other case's behaviour.
+fn install_refusal_governance_hook() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let installed = db::GOVERNANCE_PRE_WRITE
+            .set(Box::new(|mem: &Memory| {
+                if mem.title.starts_with("refused-") {
+                    Err("test-policy: refused".to_string())
+                } else {
+                    Ok(())
+                }
+            }))
+            .is_ok();
+        assert!(
+            installed,
+            "#3523: `GOVERNANCE_PRE_WRITE` was already set by something else in \
+             this binary, so the refusal case cannot make its write be refused. \
+             The hook is a process-wide one-shot: route every installer in this \
+             binary through `install_refusal_governance_hook` (or move the case \
+             to its own test binary) rather than restoring the soft-skip, which \
+             is how the assertion silently stopped running."
+        );
+    });
+}
+
+/// The one entry gate every case in this binary takes: install the
+/// governance hook (idempotent, first call wins) and THEN serialise.
+///
+/// Acquiring the lock second is deliberate — the install is idempotent and
+/// `OnceLock`-serialised in its own right, so holding the test mutex across
+/// it would buy nothing and only widen the critical section.
+fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    install_refusal_governance_hook();
+    test_serial().lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Push a canned curator response onto an EXPLICIT mock state — the
+/// suite-wide one, or a case-private one (see [`private_worker`]).
+fn enqueue_atoms_into(state: &Arc<Mutex<MockState>>, texts: &[&str]) {
+    let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
     s.responses.push(Ok(texts
         .iter()
         .map(|t| Atom {
@@ -117,56 +183,121 @@ fn enqueue_atoms(texts: &[&str]) {
         .collect()));
 }
 
-/// Reset the mock call counter + clear pending responses.
-fn reset_mock() {
-    let arc = shared_state();
-    let mut s = arc.lock().unwrap();
-    s.responses.clear();
-    s.calls = 0;
-}
-
-/// Read the current mock call count.
-fn mock_call_count() -> usize {
-    let arc = shared_state();
-    let n = arc.lock().unwrap().calls;
-    n
-}
-
 // ---------------------------------------------------------------------------
 // Dispatch install
 // ---------------------------------------------------------------------------
 
-/// Install the dispatch once (process-wide). Subsequent calls are
-/// no-ops because `install_auto_atomise_dispatch` is one-shot.
-/// The dispatch's `db_path` points at this test's temp DB; the
-/// MockCurator lives in the shared state so every test inherits the
-/// same curator instance.
-fn ensure_dispatch_installed(db_path: PathBuf) {
-    static INSTALLED: OnceLock<()> = OnceLock::new();
-    let _ = INSTALLED.get_or_init(|| {
-        let curator: Box<dyn Curator> = Box::new(MockCurator {
-            state: shared_state(),
-        });
-        let atomiser = Arc::new(Atomiser::new(
-            curator,
-            None,
-            AtomiserConfig::default(),
-            FeatureTier::Smart,
-        ));
-        let dispatch = AutoAtomisationDispatch {
-            db_path: db_path.clone(),
-            atomiser,
-        };
-        // Best-effort install. If a prior test already installed,
-        // `install_auto_atomise_dispatch` returns Err — that's fine,
-        // we use the existing dispatch.
-        let _ = install_auto_atomise_dispatch(dispatch);
-    });
-    // The dispatch is one-shot. After the OnceLock fires, subsequent
-    // tests with different db_paths must reuse the original dispatch
-    // (which points at the first installer's path). We mitigate by
-    // pointing every test's db at a *shared* file under TMPDIR
-    // — see `fresh_shared_db` below.
+// v1.0.0 #2983 — the process-global `AUTO_ATOMISE_DISPATCH` slot this
+// suite used to install is GONE. The wiring is threaded explicitly, and
+// since #3509 every case owns a private curator + worker (below); the
+// suite-wide mock and queue that could not be awaited are removed.
+
+/// v1.0.0 #3509 — a CASE-PRIVATE curator + bounded worker, handed back
+/// with the consumer's `JoinHandle` so the case can await quiescence
+/// **deterministically**.
+///
+/// # Why this exists
+///
+/// The suite-wide queue this replaced was a process-lifetime `OnceLock`:
+/// its in-flight jobs could never be awaited, only guessed at. A drain
+/// helper guessed by watching the suite-wide call counter hold still for
+/// a wall-clock window — so on a saturated host a previous case's jobs
+/// were still running when that window expired, and their curator calls
+/// landed AFTER the next case's `reset_mock()`. That is the #3509 flake verbatim:
+/// `curator must not fire when the originating insert was refused —
+/// left: 2, right: 0`, where the 2 were another case's leftovers.
+///
+/// `spawn_joinable` is the substrate's own quiescence signal (#2986):
+/// dropping the last [`AtomiseQueue`] closes the channel, the consumer's
+/// `recv()` returns `Err` only AFTER every buffered job has drained, so
+/// `handle.join()` is "await full drain" with no deadline to lose under
+/// load. Pairing it with a private curator also makes the observed call
+/// count ATTRIBUTABLE to this case — nothing else in the binary can
+/// reach this counter.
+fn private_worker() -> (
+    Arc<Mutex<MockState>>,
+    Arc<Atomiser>,
+    AtomiseQueue,
+    std::thread::JoinHandle<()>,
+) {
+    private_worker_gated(None)
+}
+
+/// Close the producer side and await full drain of the private worker.
+/// `drop(queue)` closes the channel; the consumer exits only after every
+/// buffered job has run, so completion does not depend on host speed.
+/// The 120 s bound is a hang guard, never the correctness condition.
+fn await_worker_drain(queue: AtomiseQueue, worker: std::thread::JoinHandle<()>) {
+    drop(queue);
+    let start = std::time::Instant::now();
+    while !worker.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "private atomise worker did not drain (hang guard)"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    worker.join().expect("private atomise worker joins");
+}
+
+/// [`private_worker`] with an optional [`AtomiseGate`] the worker waits
+/// on before it resolves the atomiser for each job.
+fn private_worker_gated(
+    gate: Option<AtomiseGate>,
+) -> (
+    Arc<Mutex<MockState>>,
+    Arc<Atomiser>,
+    AtomiseQueue,
+    std::thread::JoinHandle<()>,
+) {
+    let state = Arc::new(Mutex::new(MockState {
+        responses: Vec::new(),
+        calls: 0,
+        last_max_atom_tokens: None,
+    }));
+    let atomiser = Arc::new(Atomiser::new(
+        Box::new(MockCurator {
+            state: Arc::clone(&state),
+        }),
+        None,
+        AtomiserConfig::default(),
+        FeatureTier::Smart,
+    ));
+    // The provider captures ONLY the atomiser — never anything that
+    // transitively owns the queue, or the sender would keep itself
+    // alive and the join below would hang forever (the `spawn_joinable`
+    // contract).
+    let provider = Arc::clone(&atomiser);
+    let (queue, handle) =
+        ai_memory::background::atomise_worker::spawn_joinable(Arc::new(move || {
+            if let Some(gate) = &gate {
+                gate.park();
+            }
+            Some(Arc::clone(&provider))
+        }))
+        .expect("private atomise worker spawns");
+    (state, atomiser, queue, handle)
+}
+
+/// The PRODUCTION caller's sequence, in one place: commit the durable
+/// row FIRST, then — and only then — offer the committed id to the
+/// auto-atomise funnel.
+///
+/// Returns `None` when the substrate REFUSED the write, else the
+/// COMMITTED primary key (never the caller-supplied one) paired with
+/// the funnel's outcome. The `?` on `db::insert(..).ok()` is the point
+/// of the helper: for a refused write the funnel below is unreachable
+/// **by construction**, not because a test politely declined to call
+/// it. Inverting these two statements in a production write path is
+/// exactly the defect this case pins.
+fn store_then_maybe_enqueue(
+    conn: &Connection,
+    mem: &Memory,
+    wiring: AtomiseWiring<'_>,
+) -> Option<(String, AutoAtomisationOutcome)> {
+    let id = db::insert(conn, mem).ok()?;
+    let outcome = maybe_enqueue_auto_atomise(conn, shared_db_path(), mem, &id, "ai:test", wiring);
+    Some((id, outcome))
 }
 
 /// The dispatch's `db_path` is fixed at install time. Every test must
@@ -186,7 +317,9 @@ fn shared_db_path() -> &'static PathBuf {
             });
         // Ensure parent exists.
         std::fs::create_dir_all(&tmp).ok();
-        tmp.join(format!("wt1d-auto-atomise-{}.db", uuid::Uuid::new_v4()))
+        let p = tmp.join(format!("wt1d-auto-atomise-{}.db", uuid::Uuid::new_v4()));
+        crate::tmp_retain::retain(crate::tmp_retain::DbFiles::new(p.clone()));
+        p
     })
 }
 
@@ -279,13 +412,17 @@ fn long_body(target_tokens: usize) -> String {
     unit.repeat(n)
 }
 
-fn insert_memory(conn: &Connection, ns: &str, content: &str) -> Memory {
+/// Build (but do NOT insert) a Mid-tier memory. `title` is load-bearing
+/// for the #3509 case: the governance hook it installs refuses exactly
+/// the titles prefixed `refused-`, so the same builder produces both the
+/// allowed control write and the refused write.
+fn build_memory(ns: &str, title: &str, content: &str) -> Memory {
     let now = Utc::now().to_rfc3339();
-    let mem = Memory {
+    Memory {
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
-        title: format!("payload-{}", uuid::Uuid::new_v4().simple()),
+        title: title.to_string(),
         content: content.to_string(),
         tags: vec![],
         priority: 5,
@@ -309,7 +446,15 @@ fn insert_memory(conn: &Connection, ns: &str, content: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         ..Memory::default()
-    };
+    }
+}
+
+fn insert_memory(conn: &Connection, ns: &str, content: &str) -> Memory {
+    let mem = build_memory(
+        ns,
+        &format!("payload-{}", uuid::Uuid::new_v4().simple()),
+        content,
+    );
     let id = db::insert(conn, &mem).expect("insert");
     Memory { id, ..mem }
 }
@@ -324,53 +469,19 @@ fn read_atomised_into(conn: &Connection, id: &str) -> Option<i64> {
     .unwrap_or(None)
 }
 
-/// Wait up to `timeout` for the predicate to return true. Poll
-/// interval 25ms. Returns whether the predicate became true within
-/// the budget.
-fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
-        if predicate() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    predicate()
-}
-
-/// Drain inflight worker threads by waiting for the mock call count
-/// to stabilise. Prior tests may have spawned threads that are still
-/// chewing through the worker `100ms` sleep + curator call when the
-/// next test starts — those workers would consume the next test's
-/// queued responses and corrupt its assertions. We wait until the
-/// call count has been stable for `stable_for`.
-fn drain_workers(stable_for: Duration, total_timeout: Duration) {
-    let start = std::time::Instant::now();
-    let mut last = mock_call_count();
-    let mut stable_since = std::time::Instant::now();
-    while start.elapsed() < total_timeout {
-        std::thread::sleep(Duration::from_millis(50));
-        let now = mock_call_count();
-        if now != last {
-            last = now;
-            stable_since = std::time::Instant::now();
-        } else if stable_since.elapsed() >= stable_for {
-            return;
-        }
-    }
-}
-
 // ===========================================================================
 // Test 1 — auto_atomise disabled does nothing
 // ===========================================================================
 
 #[test]
 fn test_auto_atomise_disabled_does_nothing() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+    let _g = test_guard();
     let db_path = shared_db_path().clone();
     let conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    reset_mock();
+    let _ = &db_path;
+    // #3509: private curator + worker, so the "never fired" observation
+    // is attributable and is read after full drain, not after a sleep.
+    let (curator_state, atomiser, queue, worker) = private_worker();
 
     let ns = format!("wt1d/disabled-{}", uuid::Uuid::new_v4().simple());
     seed_policy(&conn, &ns, opt_out_policy());
@@ -378,18 +489,29 @@ fn test_auto_atomise_disabled_does_nothing() {
     let body = long_body(1000); // well over default threshold
     let mem = insert_memory(&conn, &ns, &body);
 
-    let outcome = maybe_enqueue_auto_atomise(&conn, &mem, &mem.id, "ai:test");
+    let outcome = maybe_enqueue_auto_atomise(
+        &conn,
+        shared_db_path(),
+        &mem,
+        &mem.id,
+        "ai:test",
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
     match outcome {
         AutoAtomisationOutcome::Skipped { reason } => {
-            assert_eq!(reason, "policy_disabled", "expected policy_disabled skip");
+            assert_eq!(
+                reason, OUTCOME_SKIPPED_POLICY_DISABLED,
+                "expected the policy-disabled skip"
+            );
         }
         other => panic!("expected Skipped(policy_disabled), got {other:?}"),
     }
 
-    // Spin a bit to prove no background work fires.
-    std::thread::sleep(Duration::from_millis(300));
+    // Await full drain of the private worker (any job the hook had
+    // handed over has run by the join), then prove no curator call.
+    await_worker_drain(queue, worker);
     assert_eq!(
-        mock_call_count(),
+        curator_state.lock().unwrap().calls,
         0,
         "curator must not have been called when policy is disabled"
     );
@@ -403,11 +525,11 @@ fn test_auto_atomise_disabled_does_nothing() {
 
 #[test]
 fn test_auto_atomise_below_threshold_does_nothing() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+    let _g = test_guard();
     let db_path = shared_db_path().clone();
     let conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    reset_mock();
+    let _ = &db_path;
+    let (curator_state, atomiser, queue, worker) = private_worker();
 
     let ns = format!("wt1d/below-{}", uuid::Uuid::new_v4().simple());
     // Threshold = 500. Body below ~400 tokens.
@@ -422,7 +544,14 @@ fn test_auto_atomise_below_threshold_does_nothing() {
     );
     let mem = insert_memory(&conn, &ns, &body);
 
-    let outcome = maybe_enqueue_auto_atomise(&conn, &mem, &mem.id, "ai:test");
+    let outcome = maybe_enqueue_auto_atomise(
+        &conn,
+        shared_db_path(),
+        &mem,
+        &mem.id,
+        "ai:test",
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
     match outcome {
         AutoAtomisationOutcome::UnderThreshold {
             tokens: t,
@@ -433,8 +562,8 @@ fn test_auto_atomise_below_threshold_does_nothing() {
         }
         other => panic!("expected UnderThreshold, got {other:?}"),
     }
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(mock_call_count(), 0);
+    await_worker_drain(queue, worker);
+    assert_eq!(curator_state.lock().unwrap().calls, 0);
     assert!(read_atomised_into(&conn, &mem.id).is_none());
 }
 
@@ -444,30 +573,42 @@ fn test_auto_atomise_below_threshold_does_nothing() {
 
 #[test]
 fn test_auto_atomise_above_threshold_triggers() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
-    let db_path = shared_db_path().clone();
+    let _g = test_guard();
     let conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    drain_workers(Duration::from_millis(300), Duration::from_secs(3));
-    reset_mock();
 
     let ns = format!("wt1d/above-{}", uuid::Uuid::new_v4().simple());
     seed_policy(&conn, &ns, opt_in_policy(500, 200));
 
+    // #7268 - the one cell that exercises the real background worker to
+    // completion. A case-private worker is drained by `join` (the
+    // substrate's own quiescence signal), so completion does not depend
+    // on host speed.
+    let (curator_state, atomiser, queue, worker) = private_worker();
+
     // Queue 5 atoms for the curator (matches the WT-1-B
     // [min=2, max=10] envelope).
-    enqueue_atoms(&[
-        "Atom one: canary instances must health-check before traffic shifts.",
-        "Atom two: pod readiness probes gate deploy rollout.",
-        "Atom three: failures roll back deployment within 30 seconds.",
-        "Atom four: operator dashboards track replica counts.",
-        "Atom five: operator dashboards track error rates.",
-    ]);
+    enqueue_atoms_into(
+        &curator_state,
+        &[
+            "Atom one: canary instances must health-check before traffic shifts.",
+            "Atom two: pod readiness probes gate deploy rollout.",
+            "Atom three: failures roll back deployment within 30 seconds.",
+            "Atom four: operator dashboards track replica counts.",
+            "Atom five: operator dashboards track error rates.",
+        ],
+    );
 
     let body = long_body(800);
     let mem = insert_memory(&conn, &ns, &body);
 
-    let outcome = maybe_enqueue_auto_atomise(&conn, &mem, &mem.id, "ai:test");
+    let outcome = maybe_enqueue_auto_atomise(
+        &conn,
+        shared_db_path(),
+        &mem,
+        &mem.id,
+        "ai:test",
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
     match outcome {
         AutoAtomisationOutcome::Enqueued { ref memory_id, .. } => {
             assert_eq!(memory_id, &mem.id);
@@ -475,23 +616,17 @@ fn test_auto_atomise_above_threshold_triggers() {
         other => panic!("expected Enqueued, got {other:?}"),
     }
 
-    // Wait up to 3s for the worker thread to land (100ms initial
-    // sleep + DB open + curator + per-atom write).
-    let ok = wait_until(Duration::from_secs(3), || {
-        read_atomised_into(&conn, &mem.id)
-            .map(|n| n > 0)
-            .unwrap_or(false)
-    });
-    assert!(
-        ok,
-        "expected source memory's atomised_into to be > 0 within 3s"
-    );
+    await_worker_drain(queue, worker);
     let atom_count = read_atomised_into(&conn, &mem.id).unwrap_or(0);
     assert!(
         atom_count >= 2,
         "expected at least 2 atoms minted (got {atom_count})"
     );
-    assert_eq!(mock_call_count(), 1, "curator must have been called once");
+    assert_eq!(
+        curator_state.lock().unwrap().calls,
+        1,
+        "curator must have been called once"
+    );
 }
 
 // ===========================================================================
@@ -500,52 +635,109 @@ fn test_auto_atomise_above_threshold_triggers() {
 
 #[test]
 fn test_auto_atomise_does_not_block_store_response() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
-    let db_path = shared_db_path().clone();
+    let _g = test_guard();
     let conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    reset_mock();
 
-    // Namespace WITHOUT a policy → hook short-circuits.
+    // Namespace WITHOUT a policy -> hook short-circuits.
     let ns_off = format!("wt1d/lat-off-{}", uuid::Uuid::new_v4().simple());
-    // Namespace WITH opt-in policy → hook fires + enqueues.
+    // Namespace WITH opt-in policy -> hook fires + enqueues.
     let ns_on = format!("wt1d/lat-on-{}", uuid::Uuid::new_v4().simple());
     seed_policy(&conn, &ns_on, opt_in_policy(500, 200));
 
-    // Pre-queue several curator responses so the worker thread has
-    // something to do (we don't want to count empty-queue rejections
-    // toward the latency comparison).
-    for _ in 0..5 {
-        enqueue_atoms(&[
-            "Atom alpha: lorem ipsum.",
-            "Atom beta: dolor sit amet.",
-            "Atom gamma: consectetur adipiscing.",
-        ]);
+    // #7215 - blocking-independence proof, no wall-clock budget. A
+    // case-private worker is held CLOSED (its per-job atomiser
+    // resolution parks on the gate) for every on-path call, so a hook
+    // that waited on the worker or the curator could never return. Every
+    // call returning `Enqueued` while the gate is closed is the
+    // contract; it holds under any host load.
+    //
+    // Requirement: the resolved queue capacity
+    // (`resolve_queue_capacity`, env `AI_MEMORY_ATOMISE_QUEUE_CAPACITY`)
+    // must be >= CALLS - 1 while the gate is closed, because the parked
+    // worker holds one job and the queue buffer holds the rest. Unset, 0
+    // or garbage resolves to `ATOMISE_QUEUE_CAPACITY_DEFAULT` (256), which
+    // always satisfies it. A smaller capacity makes the hook report
+    // `skipped_queue_full`, a different contract, so the cell skips (the
+    // line shows under `--nocapture`). #7215 r3 F-5: the production
+    // resolver is the single source of truth, not a re-implementation.
+    const CALLS: usize = 5;
+    let capacity = resolve_queue_capacity();
+    if capacity < CALLS - 1 {
+        eprintln!(
+            "skipping #7215 cell: resolved queue capacity {capacity} is below CALLS - 1 ({}) \
+             needed while the worker gate is closed (default {ATOMISE_QUEUE_CAPACITY_DEFAULT})",
+            CALLS - 1
+        );
+        return;
     }
+    let gate = AtomiseGate::closed();
+    let _release = gate.release_on_drop();
+    let (curator_state, atomiser, queue, worker) = private_worker_gated(Some(gate.clone()));
+    for _ in 0..CALLS {
+        enqueue_atoms_into(
+            &curator_state,
+            &[
+                "Atom alpha: lorem ipsum.",
+                "Atom beta: dolor sit amet.",
+                "Atom gamma: consectetur adipiscing.",
+            ],
+        );
+    }
+    let private = AtomiseWiring::new(Some(&atomiser), Some(&queue));
 
     let body = long_body(800);
 
     // Warm-up to load the cl100k BPE table.
     let _ = db::count_tokens_cl100k(&body);
 
-    // Measure the "off" path: insert + hook (which short-circuits
-    // because no policy is configured).
+    // Off path: insert + hook (short-circuits because no policy is
+    // configured).
     let mut samples_off: Vec<Duration> = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..CALLS {
         let m = insert_memory(&conn, &ns_off, &body);
         let t0 = std::time::Instant::now();
-        let _ = maybe_enqueue_auto_atomise(&conn, &m, &m.id, "ai:test");
+        let _ = maybe_enqueue_auto_atomise(&conn, shared_db_path(), &m, &m.id, "ai:test", private);
         samples_off.push(t0.elapsed());
     }
 
-    // Measure the "on" path: insert + hook (which spawns a worker
-    // thread but MUST return synchronously).
+    // On path: insert + hook, with the worker gate CLOSED throughout.
+    // Loose hang guard only: a true stall fails fast instead of hanging
+    // CI. It is not a latency budget.
+    let loop_start = std::time::Instant::now();
     let mut samples_on: Vec<Duration> = Vec::new();
-    for _ in 0..5 {
+    let mut queued_ids: Vec<String> = Vec::new();
+    let mut queued_calls = 0usize;
+    for _ in 0..CALLS {
         let m = insert_memory(&conn, &ns_on, &body);
         let t0 = std::time::Instant::now();
-        let _ = maybe_enqueue_auto_atomise(&conn, &m, &m.id, "ai:test");
+        let outcome =
+            maybe_enqueue_auto_atomise(&conn, shared_db_path(), &m, &m.id, "ai:test", private);
         samples_on.push(t0.elapsed());
+        assert!(
+            matches!(outcome, AutoAtomisationOutcome::Enqueued { .. }),
+            "hook must hand the job to the worker and return while the worker is closed \
+             (needs AI_MEMORY_ATOMISE_QUEUE_CAPACITY >= CALLS - 1 while the gate is closed), got {outcome:?}"
+        );
+        queued_ids.push(m.id);
+        queued_calls += 1;
+        assert!(
+            loop_start.elapsed() < Duration::from_secs(5),
+            "on-path hook loop hung while the worker was closed"
+        );
+    }
+    // The worker has done NOTHING: every call returned without it.
+    assert_eq!(queued_calls, CALLS, "queued count must equal call count");
+    assert_eq!(
+        curator_state.lock().unwrap().calls,
+        0,
+        "no curator call may happen on the hook path while the worker is closed"
+    );
+    for id in &queued_ids {
+        assert_eq!(
+            read_atomised_into(&conn, id).unwrap_or(0),
+            0,
+            "no row may be atomised while the worker is closed"
+        );
     }
 
     fn median(xs: &mut [Duration]) -> Duration {
@@ -556,28 +748,10 @@ fn test_auto_atomise_does_not_block_store_response() {
     let m_off = median(&mut samples_off);
     let m_on = median(&mut samples_on);
 
-    // The brief specifies "within 5% of each other". CI hardware is
-    // noisy; we use a generous tolerance ceiling. The actual contract
-    // is "non-blocking" — the hook must return in the same order of
-    // magnitude regardless of whether it spawned a worker.
-    //
-    // We assert the on-path median is at most 10x the off-path
-    // median AND under 50ms absolute. Either condition would catch
-    // a regression where the hook accidentally blocks on the curator.
-    assert!(
-        m_on < Duration::from_millis(50),
-        "on-path median should be sub-50ms (was {m_on:?})"
-    );
-    // Both medians sub-millisecond is the expected steady state.
-    // Cluster-F PERF-1 eliminated the per-hook `db::open` round-trip,
-    // so the off-path median (no policy seeded → short-circuit) often
-    // lands at tens-of-microseconds while the on-path still has to
-    // resolve the namespace policy + spawn a worker thread. The 10x
-    // ratio bound only makes sense when the off-path is in the same
-    // order of magnitude as a worker-spawn (≥1ms); below that the
-    // ratio is dominated by sub-millisecond jitter, not by the hook's
-    // own work. The 50ms absolute ceiling above remains the
-    // load-bearing "non-blocking" assertion.
+    // Two in-process medians compared against each other: the ratio is
+    // load-independent. Below 1 ms the off path is dominated by
+    // sub-millisecond jitter (Cluster-F PERF-1 removed the per-hook
+    // `db::open`), so the ratio only applies above that.
     if m_off > Duration::from_millis(1) {
         let overhead_ratio_pct = m_on.as_nanos() * 100 / m_off.as_nanos().max(1);
         assert!(
@@ -586,10 +760,21 @@ fn test_auto_atomise_does_not_block_store_response() {
         );
     }
 
-    // Drain inflight worker threads so subsequent tests start from a
-    // quiet state — otherwise the 5 workers we just spawned would
-    // consume the next test's queued curator responses.
-    drain_workers(Duration::from_millis(500), Duration::from_secs(5));
+    // Open the gate: the worker now lands every queued job. Draining by
+    // join is deterministic, no deadline to lose under load.
+    gate.open();
+    await_worker_drain(queue, worker);
+    assert_eq!(
+        curator_state.lock().unwrap().calls,
+        CALLS,
+        "the worker must run the curator once per queued job after the gate opens"
+    );
+    for id in &queued_ids {
+        assert!(
+            read_atomised_into(&conn, id).unwrap_or(0) > 0,
+            "queued memory {id} must be atomised once the worker runs"
+        );
+    }
 }
 
 // ===========================================================================
@@ -598,41 +783,78 @@ fn test_auto_atomise_does_not_block_store_response() {
 
 #[test]
 fn test_auto_atomise_inheritance() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
-    let db_path = shared_db_path().clone();
+    let _g = test_guard();
     let conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    drain_workers(Duration::from_millis(300), Duration::from_secs(3));
-    reset_mock();
 
     let parent = format!("wt1d-inh-{}", uuid::Uuid::new_v4().simple());
     let child = format!("{parent}/team");
 
     // Parent has opt-in policy; child has NO standard. The
-    // resolver walks leaf → root and picks up the parent's policy.
-    seed_policy(&conn, &parent, opt_in_policy(500, 200));
+    // resolver walks leaf -> root and picks up the parent's policy.
+    // Non-default budget (compiled default is 200) so the inherited value
+    // is observable.
+    seed_policy(&conn, &parent, opt_in_policy(500, 150));
 
-    enqueue_atoms(&[
-        "Inh atom one: parent policy resolved via ancestor walk.",
-        "Inh atom two: child writes inherit auto_atomise.",
-        "Inh atom three: leaf-first wins on conflict.",
-    ]);
+    // #7268 - completion, not the clock. The enqueued job lands through
+    // the real case-private worker and the cell waits on the worker's
+    // join, never on the clock. The job's own inherited budget (150)
+    // drives the split, and the row the hook named must be the row that
+    // is atomised.
+    let (curator_state, atomiser, queue, worker) = private_worker_gated(None);
+    enqueue_atoms_into(
+        &curator_state,
+        &[
+            "Inh atom one: parent policy resolved via ancestor walk.",
+            "Inh atom two: child writes inherit auto_atomise.",
+            "Inh atom three: leaf-first wins on conflict.",
+        ],
+    );
 
     let body = long_body(800);
     let mem = insert_memory(&conn, &child, &body);
 
-    let outcome = maybe_enqueue_auto_atomise(&conn, &mem, &mem.id, "ai:test");
+    let outcome = maybe_enqueue_auto_atomise(
+        &conn,
+        shared_db_path(),
+        &mem,
+        &mem.id,
+        "ai:test",
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
     assert!(
         matches!(outcome, AutoAtomisationOutcome::Enqueued { .. }),
         "expected Enqueued via ancestor inheritance, got {outcome:?}"
     );
 
-    let ok = wait_until(Duration::from_secs(3), || {
-        read_atomised_into(&conn, &mem.id)
-            .map(|n| n > 0)
-            .unwrap_or(false)
-    });
-    assert!(ok, "expected child memory to be atomised via parent policy");
+    // The child inherits the parent's resolved policy, including the
+    // non-default atom token budget the job carries.
+    let resolved = db::resolve_governance_policy_for_optional_feature(&conn, &child);
+    assert!(resolved.effective_auto_atomise());
+    assert_eq!(
+        resolved.effective_auto_atomise_max_atom_tokens(),
+        150,
+        "child must inherit the parent's non-default atom budget"
+    );
+
+    // Land the enqueued job through the real worker; join is the
+    // completion condition.
+    await_worker_drain(queue, worker);
+    assert!(
+        read_atomised_into(&conn, &mem.id).unwrap_or(0) > 0,
+        "expected child memory to be atomised via parent policy"
+    );
+    assert_eq!(
+        curator_state.lock().unwrap().calls,
+        1,
+        "curator must have been called once"
+    );
+    // #7215 r3 F-4: the budget the DEFERRED JOB carried reached the
+    // curator; the resolver assertion above proves only the resolver.
+    assert_eq!(
+        curator_state.lock().unwrap().last_max_atom_tokens,
+        Some(150),
+        "#7215/F-4: the enqueued job must carry the inherited atom budget (150) to the curator"
+    );
 }
 
 // ===========================================================================
@@ -641,11 +863,11 @@ fn test_auto_atomise_inheritance() {
 
 #[test]
 fn test_auto_atomise_child_override() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+    let _g = test_guard();
     let db_path = shared_db_path().clone();
     let conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    reset_mock();
+    let _ = &db_path;
+    let (curator_state, atomiser, queue, worker) = private_worker();
 
     let parent = format!("wt1d-ovr-{}", uuid::Uuid::new_v4().simple());
     let child = format!("{parent}/restricted");
@@ -657,15 +879,22 @@ fn test_auto_atomise_child_override() {
     let body = long_body(900);
     let mem = insert_memory(&conn, &child, &body);
 
-    let outcome = maybe_enqueue_auto_atomise(&conn, &mem, &mem.id, "ai:test");
+    let outcome = maybe_enqueue_auto_atomise(
+        &conn,
+        shared_db_path(),
+        &mem,
+        &mem.id,
+        "ai:test",
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
     match outcome {
         AutoAtomisationOutcome::Skipped { reason } => {
-            assert_eq!(reason, "policy_disabled");
+            assert_eq!(reason, OUTCOME_SKIPPED_POLICY_DISABLED);
         }
         other => panic!("expected Skipped(policy_disabled) on child override, got {other:?}"),
     }
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(mock_call_count(), 0);
+    await_worker_drain(queue, worker);
+    assert_eq!(curator_state.lock().unwrap().calls, 0);
     assert!(read_atomised_into(&conn, &mem.id).is_none());
 }
 
@@ -673,114 +902,148 @@ fn test_auto_atomise_child_override() {
 // Test 7 — governance-refused memory must not enqueue atomisation
 // ===========================================================================
 
+/// A refused write must never reach the auto-atomise funnel.
+///
+/// # #3509 — why this case owns a private worker
+///
+/// This assertion used to read the SUITE-WIDE `mock_call_count()` after
+/// a 300 ms sleep. Both halves were wrong on a loaded host: the counter
+/// is incremented by every case in the binary (via one process-lifetime
+/// worker whose in-flight jobs cannot be awaited), and the sleep is a
+/// guess, not a synchronisation. On the 2026-09-05 gate host it read
+/// `left: 2, right: 0` — two of ANOTHER case's queued jobs completing
+/// after this case's `reset_mock()`.
+///
+/// The case now owns a private curator and a private
+/// [`spawn_joinable`](ai_memory::background::atomise_worker::spawn_joinable)
+/// worker, so:
+///
+/// * the observed call count is ATTRIBUTABLE — no other case can reach
+///   this counter; and
+/// * quiescence is a `drop(queue)` + `join()`, the substrate's own
+///   "every buffered job has drained" signal — no sleep, no poll, no
+///   wall-clock deadline that host load can blow through.
+///
+/// A POSITIVE CONTROL runs first through the same wiring, so the
+/// negative leg cannot pass vacuously: a harness that could never
+/// observe a curator fire would prove nothing by observing none.
 #[test]
 fn test_auto_atomise_refused_memory_not_atomised() {
-    let _g = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+    let _g = test_guard();
     let db_path = shared_db_path().clone();
-    let _conn = shared_db_conn();
-    ensure_dispatch_installed(db_path);
-    reset_mock();
-
-    // The substrate guarantees that when `db::insert` returns Err
-    // (governance refusal), the post-insert path that would call
-    // `maybe_enqueue_auto_atomise` is never reached. We model that
-    // contract directly by NOT calling the hook when the insert
-    // failed.
-    //
-    // Direct exercise: build a memory but never insert it; the hook
-    // is not called because the upstream contract pins "post-commit
-    // only". Verify the curator never fires.
-    let ns = format!("wt1d-refused-{}", uuid::Uuid::new_v4().simple());
-    // Even with an opt-in policy, the hook only runs after a
-    // successful insert. We open a separate connection, install a
-    // refusing GOVERNANCE_PRE_WRITE hook, attempt the insert, and
-    // verify that no atomisation work fires.
-    //
-    // The store-side governance hook is one-shot (`OnceLock::set`).
-    // If a prior test already installed it, this set will be a
-    // no-op — that's fine; we still verify the no-insert ⇒
-    // no-enqueue contract directly.
-    let _ = db::GOVERNANCE_PRE_WRITE.set(Box::new(|mem: &Memory| {
-        if mem.title.starts_with("refused-") {
-            Err("test-policy: refused".to_string())
-        } else {
-            Ok(())
-        }
-    }));
-
     let conn = shared_db_conn();
+    let _ = &db_path;
+
+    // #3523: the discriminating `GOVERNANCE_PRE_WRITE` hook is installed by
+    // `test_guard()` — the entry gate EVERY case in this binary takes — so it
+    // is in force whichever case libtest schedules first, and the refusal leg
+    // below is unconditional. It is NOT installed here: `OnceLock::set` is a
+    // one-shot, so an in-body `let _ = ...set(...)` silently no-ops whenever
+    // another case got there first — which is precisely how the assertion
+    // used to stop running.
+    let (curator_state, atomiser, queue, worker) = private_worker();
+    let ns = format!("wt1d-refused-{}", uuid::Uuid::new_v4().simple());
     seed_policy(&conn, &ns, opt_in_policy(500, 200));
-
     let body = long_body(900);
-    let now = Utc::now().to_rfc3339();
-    let mem = Memory {
-        id: uuid::Uuid::new_v4().to_string(),
-        tier: Tier::Mid,
-        namespace: ns.clone(),
-        title: format!("refused-{}", uuid::Uuid::new_v4().simple()),
-        content: body,
-        tags: vec![],
-        priority: 5,
-        confidence: 1.0,
-        source: "test".to_string(),
-        access_count: 0,
-        created_at: now.clone(),
-        updated_at: now,
-        last_accessed_at: None,
-        expires_at: None,
-        metadata: serde_json::json!({"agent_id": "ai:test"}),
-        reflection_depth: 0,
-        memory_kind: MemoryKind::Observation,
-        entity_id: None,
-        persona_version: None,
-        citations: Vec::new(),
-        source_uri: None,
-        source_span: None,
-        confidence_source: ConfidenceSource::CallerProvided,
-        confidence_signals: None,
-        confidence_decayed_at: None,
-        version: 1,
-        ..Memory::default()
-    };
 
-    let insert_result = db::insert(&conn, &mem);
-    // The governance hook is process-wide one-shot; another test
-    // may have installed an Allow-all hook earlier in this binary's
-    // lifetime. In that case the insert succeeds; we treat that as
-    // a soft-skip (the contract being tested is the
-    // refusal-no-enqueue invariant, not the install ordering).
-    let inserted = insert_result.is_ok();
+    // --- Positive control: an ALLOWED write DOES reach the funnel ----
+    enqueue_atoms_into(
+        &curator_state,
+        &[
+            "Atom one: canary instances health-check before traffic shifts.",
+            "Atom two: failures roll back the deployment within 30 seconds.",
+        ],
+    );
+    let allowed = build_memory(
+        &ns,
+        &format!("allowed-{}", uuid::Uuid::new_v4().simple()),
+        &body,
+    );
+    let control = store_then_maybe_enqueue(
+        &conn,
+        &allowed,
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
+    let (control_id, control_outcome) = control.expect("positive control write must commit");
+    assert!(
+        matches!(control_outcome, AutoAtomisationOutcome::Enqueued { .. }),
+        "positive control must enqueue through the private wiring, got {control_outcome:?}"
+    );
 
-    if !inserted {
-        // The substrate refused the write. The MCP store handler at
-        // `src/mcp/tools/store.rs` short-circuits in this case
-        // BEFORE reaching `maybe_enqueue_auto_atomise`, so the hook
-        // never runs. We assert that contract by NOT calling the
-        // hook and verifying no atom rows exist for this id.
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            mock_call_count(),
-            0,
-            "curator must not fire when the originating insert was refused"
-        );
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM memories WHERE atom_of = ?1",
-                rusqlite::params![mem.id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        assert_eq!(count, 0, "no atoms should exist for a refused memory");
-    } else {
-        // Allow-all hook was already installed: the insert
-        // succeeded. We still verify the negative contract by
-        // checking that calling `maybe_enqueue_auto_atomise` ONLY
-        // happens when the caller (MCP / HTTP / CLI handler)
-        // chooses to invoke it. The contract is one of caller
-        // discipline; this test documents and pins it.
-        eprintln!(
-            "test_auto_atomise_refused_memory_not_atomised: skipping refusal assertion — \
-             prior test installed Allow-all GOVERNANCE_PRE_WRITE hook"
-        );
+    // --- Negative leg: a REFUSED write must not reach the funnel -----
+    let refused = build_memory(
+        &ns,
+        &format!("refused-{}", uuid::Uuid::new_v4().simple()),
+        &body,
+    );
+    let outcome = store_then_maybe_enqueue(
+        &conn,
+        &refused,
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
+
+    // DETERMINISTIC QUIESCENCE (#3509). Dropping the only sender closes
+    // the channel; the consumer's `recv()` returns `Err` only after
+    // every buffered job has been drained, so this join is "await full
+    // drain" — it cannot be raced by host load the way a sleep can.
+    drop(queue);
+    worker.join().expect("private atomise worker joins");
+    let calls = curator_state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .calls;
+
+    // The control fired and its atoms landed — proving this harness CAN
+    // observe a curator fire, which is what makes the `== 1` below a
+    // real negative result rather than a vacuous one.
+    let control_atoms = read_atomised_into(&conn, &control_id).unwrap_or(0);
+    assert!(
+        control_atoms >= 2,
+        "positive control must have minted atoms by the time the worker joined (got {control_atoms})"
+    );
+
+    match outcome {
+        None => {
+            // The substrate refused the write. `store_then_maybe_enqueue`
+            // short-circuited, so the funnel was never offered the row.
+            assert_eq!(
+                calls, 1,
+                "curator must not fire when the originating insert was refused \
+                 (1 = the positive control, and nothing else)"
+            );
+            // Refusal ledger: the durable row does not exist at all …
+            let rows: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM memories WHERE id = ?1",
+                    rusqlite::params![refused.id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(-1);
+            assert_eq!(rows, 0, "a refused write must leave no durable row");
+            // … and therefore no atoms were derived from it.
+            let atoms: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM memories WHERE atom_of = ?1",
+                    rusqlite::params![refused.id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(-1);
+            assert_eq!(atoms, 0, "no atoms should exist for a refused memory");
+        }
+        Some(_) => {
+            // #3523: UNCONDITIONAL. `store_then_maybe_enqueue` returns `Some`
+            // only when `db::insert` COMMITTED, so reaching this arm means a
+            // `refused-`-prefixed write was allowed — i.e. the discriminating
+            // hook `test_guard()` installs is not the one in force. That is the
+            // defect, not a reason to skip: the pre-#3523 code soft-skipped
+            // here, which made the load-bearing half of this case conditional
+            // on test ordering that libtest does not promise.
+            panic!(
+                "#3523: the governance hook installed by `test_guard()` must REFUSE a \
+                 `refused-`-prefixed write, but the insert committed. The process-wide \
+                 `GOVERNANCE_PRE_WRITE` one-shot was claimed by a different hook, so the \
+                 no-enqueue invariant this case exists to prove would be asserting nothing."
+            );
+        }
     }
 }

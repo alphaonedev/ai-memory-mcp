@@ -60,8 +60,23 @@ pub fn run(
     if let Some(ref a) = args.as_agent {
         validate::validate_namespace(a)?;
     }
+    // v1.0.0 #3130 — FAIL CLOSED on an unrecognised `--tier` (was
+    // `.and_then(Tier::from_str)`, which dropped the filter and returned
+    // UNFILTERED results — wrong results, not fewer). Validated with the
+    // other argument checks, before the DB is opened.
+    let tier = Tier::parse_optional(args.tier.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
+    // #3366 — reject malformed bounds before opening the store.
+    for (field, value) in [
+        ("since", args.since.as_deref()),
+        ("until", args.until.as_deref()),
+    ] {
+        if let Some(value) = value {
+            validate::validate_rfc3339_timestamp(field, value)?;
+        }
+    }
+    let since = args.since.as_deref().map(validate::canonical_rfc3339);
+    let until = args.until.as_deref().map(validate::canonical_rfc3339);
     let conn = db::open(db_path)?;
-    let tier = args.tier.as_deref().and_then(Tier::from_str);
     // v0.8.0 #1720 A3 — owner-keyed scope=private SQL caller. CLI is
     // single-tenant operator-as-actor: `resolve_read_visibility_caller`
     // returns the agent_id when `AI_MEMORY_AGENT_ID` is set, else `None`
@@ -74,14 +89,30 @@ pub fn run(
         tier.as_ref(),
         args.limit,
         None,
-        args.since.as_deref(),
-        args.until.as_deref(),
+        since.as_deref(),
+        until.as_deref(),
         args.tags.as_deref(),
         args.agent_id.as_deref(),
         args.as_agent.as_deref(),
         args.include_archived,
         vis_caller.as_deref(),
     )?;
+    // v1.0.0 #3348 — the visibility SSOT. `db::search`'s SQL `visibility_clause`
+    // short-circuits to "all visible" when `--as-agent` is absent (the common
+    // CLI case), so on a shared store an unscoped keyword search returned other
+    // agents' `_messages/*` inbox mail and `_agents` registry rows as ordinary
+    // results. Substrate namespaces now require the request to name them.
+    let results: Vec<crate::models::Memory> = results
+        .into_iter()
+        .filter(|m| {
+            crate::visibility::is_readable_on_query_with_scope(
+                m,
+                vis_caller.as_deref(),
+                args.namespace.as_deref(),
+                args.as_agent.as_deref(),
+            )
+        })
+        .collect();
     if json_out {
         writeln!(
             out.stdout,
@@ -130,6 +161,57 @@ mod tests {
             agent_id: None,
             as_agent: None,
             include_archived: false,
+        }
+    }
+
+    #[test]
+    fn search_malformed_bounds_refused_3366() {
+        for (since, until) in [(Some("garbage"), None), (None, Some("not-a-date"))] {
+            let mut env = TestEnv::fresh();
+            let db = env.db_path.clone();
+            let mut args = default_args();
+            args.since = since.map(str::to_string);
+            args.until = until.map(str::to_string);
+            let err = run(&db, &args, true, &mut env.output()).unwrap_err();
+            assert!(err.to_string().contains("RFC3339"));
+            assert!(env.stdout_str().is_empty());
+        }
+    }
+
+    #[test]
+    fn search_offset_bounds_match_utc_3366() {
+        for (since, until) in [
+            ("2026-03-01T00:00:00+00:00", "2026-06-01T00:00:00+00:00"),
+            ("2026-03-01T05:00:00+05:00", "2026-06-01T05:00:00+05:00"),
+        ] {
+            let mut env = TestEnv::fresh();
+            let db = env.db_path.clone();
+            seed_memory(&db, "test", "needle old", "needle");
+            seed_memory(&db, "test", "needle new", "needle");
+            seed_memory(&db, "test", "needle future", "needle");
+            let conn = db::open(&db).unwrap();
+            conn.execute(
+                "UPDATE memories SET created_at = ?1 WHERE title = ?2",
+                rusqlite::params!["2026-01-01T00:00:00.000000Z", "needle old"],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE memories SET created_at = ?1 WHERE title = ?2",
+                rusqlite::params!["2026-03-01T02:00:00.000000Z", "needle new"],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE memories SET created_at = ?1 WHERE title = ?2",
+                rusqlite::params!["2026-06-01T02:00:00.000000Z", "needle future"],
+            )
+            .unwrap();
+            let mut args = default_args();
+            args.since = Some(since.to_string());
+            args.until = Some(until.to_string());
+            run(&db, &args, true, &mut env.output()).unwrap();
+            let value: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+            assert_eq!(value["count"], 1);
+            assert_eq!(value["results"][0]["title"], "needle new");
         }
     }
 

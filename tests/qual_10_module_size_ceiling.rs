@@ -25,6 +25,9 @@
 //! should drop in the same PR so the discipline ratchets toward
 //! the longer-term re-split goal.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::fs;
 
 /// Per-file ceiling. `(path, max_lines)` rows. A file's actual LOC
@@ -34,6 +37,16 @@ use std::fs;
 /// Calibrated at FX-C4-batch2 (SHA 54713024d + this batch's
 /// additions). Bump in lockstep with growth.
 const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
+    // #8674: exact ceilings for the scanner extraction and its cost guards.
+    ("src/logging.rs", 3265),
+    ("src/logging/credential_scan.rs", 214),
+    ("src/logging/url_scan.rs", 121),
+    ("src/logging/url_run_tests.rs", 148),
+    ("src/logging/masking_cost_tests.rs", 74),
+    ("src/logging/scan_work_tests.rs", 148),
+    ("src/logging/scan_charge.rs", 55),
+    ("src/logging/bare_target_scan.rs", 75),
+    ("src/logging/scan_timing_tests.rs", 150),
     // The five 3000+ LOC offenders from QUAL-10.
     //
     // 2026-06-01 — bumped 16_000 → 16_100 by the v0.7.0 release QC of
@@ -314,7 +327,176 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // (mint_recovery_record + prepare_recovery_challenge + append_recovery)
     // + the recovery-branch in append_lineage_record + the persisted-recovery
     // ceremony test land storage/mod.rs at 24_421; ceiling 24_500 (+79).
-    ("src/storage/mod.rs", 24_500),
+    // 2026-07-15 (#2059/#2060, TRACT covenant clauses 1+2): the write-gate
+    // helpers (`consult_why_trace_gate` / `require_why_trace_enabled` /
+    // `why_trace_present`) + the authorship-immutability gate
+    // (`consult_authorship_immutable_gate` / `require_immutable_authorship_enabled`)
+    // wired into `insert` / `update_with_expected_version` /
+    // `update_with_archive_on_supersede`, plus their in-module regression
+    // tests, land storage/mod.rs at 24_948; ceiling 25_050 (+102).
+    // 2026-07-17 (#2167 S3): the embedding_space provenance stamp on the
+    // shared embedding-UPDATE + set_embedding/batch/reembed signatures + the
+    // in-module test-call threading land storage/mod.rs at 25_133; ceiling
+    // 25_150 (+17 headroom). Additive per-row provenance write path.
+    // 2026-07-17 (#2167 S4+S5): the recall-core space gate (comparator
+    // threading on 3 sqlite sites + FTS/linear-scan/HNSW SELECT columns +
+    // space/unverified counters + aggregated WARN) + the §5 boot adoption /
+    // §6 census / embedding_space_boot_maintenance helpers land
+    // storage/mod.rs at 25_504; ceiling 25_650 (+146 headroom).
+    // 2026-07-18 combined (#2181 embedding-space gating + #2165 test-isolation):
+    // the `get_embedding_with_space` helper + `proactive_conflict_check`
+    // `embedding_space` predicate (#2181, #2167 residual) PLUS the
+    // ck_trigger_* / a3-fed permissions-race test comments (#2165) land
+    // storage/mod.rs at 25_738; ceiling 25_650 -> 25_850. Then #2035 v85
+    // archive->restore valid_from/valid_until column threading + round-trip
+    // unit test added ~65 LOC on top of the merge.
+    //
+    // 2026-07-18 (#1834 claim-bitemporal residual, PR #2204): threading
+    // valid_from/valid_until through row_to_memory + insert/insert_if_newer +
+    // update_with_expected_version + build_list_query/list + recall +
+    // recall_hybrid FTS/semantic phases (valid_at AS-OF predicate) + the #2207
+    // merge-lane overwrite_full_row_by_id VALID-time columns lands the merged
+    // file at 26_029; ceiling 25_900 -> 26_100.
+    //
+    // 2026-07-19 — #2064 (erasure cold tier) merged on top of #2204: the
+    // purge funnels journal destruction intent + collect/remove bundle ids,
+    // the two restore funnels gain reconstruct-on-read + stale-bundle removal
+    // (F1/R1). Combined with the #2204 claim-bitemporal threading above the
+    // merged file lands at 26_155; ceiling 26_100 -> 26_250. Growth justified:
+    // wiring on existing funnels only — the erasure subsystem itself lives in
+    // the new src/erasure/ modules.
+    // 2026-07-18 (TRACT anchors port, #1832/#1863/#1864): the ForgetReceipt
+    // read-only projection (get_forget_tombstone / verify_forget_receipt +
+    // round-trip tests) + the g10_3_* promotion-court and g10_4_*
+    // namespace-boundary characterization tests land storage/mod.rs at
+    // 26_650; ceiling 26_750 (+100 headroom). Read-only projections +
+    // honesty machine-checks — no new write path.
+    // 2026-07-21 (#2266/#2267, PR #2274): VALID-time comparison preserves
+    // signed offset bytes while the SQLite UDF/query paths compare instants;
+    // focused boundary, read-only-open, malformed-value, signature, and
+    // round-trip regressions land storage/mod.rs at 27_035. The 5-agent
+    // crossroads vote chose the policy-prescribed lockstep bump over a
+    // release-train module split. Ceiling 26_750 -> 27_100 (+65 headroom).
+    //
+    // 2026-07-21 (#1802 R-05 S1, folded onto release HEAD) — REDUCED
+    // 27_100 → 26_450: the doctor / observability probe region (698 LOC:
+    // is_namespace_standard .. doctor_reflection_totals_by_namespace, incl.
+    // sweep_pending_action_timeouts + the capability-expansion ledger) moved
+    // verbatim to the new src/storage/doctor.rs submodule (itemized
+    // re-export shim keeps every `crate::storage::*` / `crate::db::*` path
+    // stable). After the fold onto the #2266/#2267 27_035 file the extract
+    // lands mod.rs at 26_362; ceiling 26_450 (+88). Per the QUAL-10 shrink
+    // rule: "when a file's LOC SHRINKS (a refactor split), the ceiling falls".
+    // 2026-07-23 (STORAGE-CHAIN lane #2331-#2339) — bumped 26_450 →
+    // 26_750 by the fable-3x7 data-integrity fixes: the #1626 tier→long
+    // expiry coupling (#2331), expires_at rendering canonicalization at
+    // all five write funnels (#2332), the v87 archived kind_provenance
+    // carry through 8 archive + 2 restore column lists (#2333), the
+    // federation expiry extension-floor lattice join (#2335), stats
+    // live/expired_pending_gc (#2334), the EmbeddableScan raw-cursor
+    // struct (#2336), the G7 soft-loser recall penalty (#2338), and the
+    // access-priority ceiling on the touch/fold ladders (#2339).
+    // Measured 26_675; ceiling 26_750 (+75 headroom).
+    // 2026-07-24 (#2383 N1 encrypt-at-rest upsert key) — the
+    // `DecryptFailurePolicy` split row-mapper (fail-closed targeted reads vs
+    // skip-with-WARN discovery scans) + the `AI_MEMORY_STRICT_DECRYPT_READS`
+    // knob + the seal-to-RETAINED-identity helpers
+    // (`retained_agent_id_for_upsert` / `seal_content_for_upsert` /
+    // `reconcile_envelope_owner`) and the atomic seal/upsert/reconcile tx
+    // wrappers on `insert_inner` + `insert_if_newer` land the file at
+    // 27_132. Ceiling 26_750 -> 27_250 (+118 headroom).
+    // 2026-07-28 (#2418 L-EXPIRY-CANON) — `expires_at` canonicalization at
+    // the THREE #1596 TTL-extension write funnels (`touch` / `touch_many` /
+    // `fold_recall_accesses`, which bound a bare `to_rfc3339()` `+00:00` /
+    // AutoSi-fraction rendering straight into `expires_at = MAX(...)`) plus
+    // the `canonical_archived_expiry` helper that heals a legacy
+    // `original_expires_at` on BOTH `restore_archived*` funnels. Lands the
+    // file at 27_251 — ONE line over. Ceiling 27_250 -> 27_400 (+149).
+    // 2026-07-30 (#2503 delete-governance-strip, L2 SECURITY CONFINEMENT) —
+    // the unqualified `DELETE FROM namespace_meta WHERE standard_id = ?1` on
+    // all FOUR reap funnels (`delete` / `archive_memory_no_tx` /
+    // `archive_memory_for_caller` / `size_gc`) becomes the audited
+    // `sever_namespace_standards` primitive (name-then-sever + WARN + signed
+    // `substrate.namespace_standard_severed` event + canonical signable
+    // bytes), the gc dangling sweep becomes a HEAL, and the resolver gains the
+    // severed tri-state (`NamespaceLevel` + `read_namespace_level` +
+    // `read_policy_from_standard` extraction + the floor-tracking walk). The
+    // bulk is the WHY comments: this is a fail-open→fail-closed posture flip
+    // on a security boundary, so each site states what it prevents and what it
+    // deliberately does not claim. MEASURED post-change: 27_609.
+    // Ceiling 27_400 -> 27_700 (+91 headroom). Bumped in LOCKSTEP with the
+    // postgres.rs entry below (same commit, same issue).
+    //
+    // 2026-07-31 (#2580) — `build_list_query` gains the exact
+    // metadata-equality axis (the GIN/`json_each` pushdown that stops
+    // `memory_load_family` materialising 1000 rows to return 0) and `list`
+    // splits into the historical 11-arg shape plus `list_filtered`, so the
+    // ~30 existing `db::list` call sites stay untouched. The bulk is the
+    // WHY comment: the predicate rides the SHARED builder precisely so the
+    // #1948 lifecycle allow-list, the expiry guard, the #1579 sargable
+    // namespace arm, the #1834 AS-OF window and the #2383 undecryptable-row
+    // skip all keep applying — a bespoke query would have to re-derive
+    // every one of them. MEASURED post-change: 27_746.
+    // Ceiling 27_700 -> 27_820 (+74 headroom).
+    // 2026-07-31 (#2579 liveness-probe O(corpus)) — `health_check` ran a full
+    // FTS5 `'integrity-check'` (which re-tokenizes the whole corpus AND is
+    // prepared as a WRITER) plus a `COUNT(*)` on EVERY `/health` request. It
+    // splits into `ping` + `fts_probe` (both O(1), both SELECTs) and the deep
+    // `fts_integrity_check`, which now has exactly two callers: the paced
+    // `background::fts_integrity` loop and `ai-memory doctor`. The line count
+    // is mostly the WHY: this is a posture change on a control, so each
+    // function states what it proves, what it deliberately does NOT prove,
+    // and where the signal it dropped now lives. MEASURED post-change:
+    // 27_755. Ceiling 27_700 -> 27_820 (+65 headroom).
+    // 2026-07-31 MERGE (#2580 + #2579) — both lanes bumped this ceiling to
+    // 27_820 independently, from DIFFERENT pre-merge measurements (27_746 and
+    // 27_755). Both sets of lines are now in the file, so neither figure is
+    // the merged truth and the coincidentally-equal ceiling is NOT evidence
+    // the merge fits. Re-MEASURED on the merged file: 27_828.
+    // Ceiling 27_820 -> 27_900 (+72 headroom).
+    // 2026-08-01 (#2538) — the named-approver (`ApproverType::Agent`) arm of
+    // `approve_with_approver_type` gains the self-approval refusal + the
+    // registered-approver check it never had (the Human arm above it and the
+    // Consensus arm below it both already carried them), the surface-keyed
+    // predicate is hoisted out of the Human arm into the shared
+    // `enforce_approver_identity_gate`, and two in-module regression tests
+    // (the CWE-863 proof + the LocalOperator no-self-lock liveness leg) land
+    // alongside a governance-standard seeding helper. Most of the added lines
+    // are the WHY: this is an authorization posture change, so the arm states
+    // what it now refuses, why the disposition is surface-keyed rather than
+    // unconditional (3x3 vote 7-2), and which residual is deliberate.
+    // MEASURED post-change: 28_047. Ceiling 27_900 -> 28_120 (+73 headroom).
+    // 2026-09-03 (#3476, second fleet bump) — 32_990 -> 33_600: #3420 #3345 #3382 #3464 each carry a
+    // lockstep bump of this entry with different values and conflict pairwise at merge. One fleet
+    // value; branches take this line on rebase and drop their own.
+    // 2026-09-03 (#3476, fourth fleet bump) — 33_600 -> 34_000: the wave stacks #3463 (+122) #3464 #3382 (+182)
+    // #3345 on this module; one fleet value with headroom for all of them.
+    // 2026-09-10 (#3587 U5a, swarm anti-drift scaffolding): 34_000 -> 35_200 so
+    // U1 `archive_as_superseded` (four-funnel write path + in-module tests) and
+    // U2 line-file `transcript_line_dedup` consumers can land without a ceiling
+    // fight. This unit has no behaviour change. MEASURED 33_848 at U5a land
+    // (152 headroom under 34_000 — audit-C F12). #3297 re-MEASURED 34_014
+    // on 1880b1cc (`wc -l`; ceiling 35_200 unchanged, 1_186 headroom).
+    // Never lower. Ceiling 34_000 -> 35_200
+    // (+1_352 headroom for the remaining #3587 units, lockstep).
+    // 2026-09-17 (#3758 SET-namespace-standard rebind gate): the shared
+    // `namespace_standard_binding` reader (the ONE read both the SET and the
+    // CLEAR admission consult, so the two ops cannot drift on what "currently
+    // bound" means) + its dated comment add 41 lines; on the chain-8 landing
+    // tip 8b56f33e6 (35_180 after the six landed commits) that crosses the
+    // ceiling. MEASURED 35_221 on the assembled tree. Never lower.
+    // Ceiling 35_200 -> 35_300 (+79 headroom, lockstep — the crossing commit
+    // bumps).
+    ("src/storage/mod.rs", 35_400), /* 2026-09-29 (#4133 envelope column-type fail-closed): the `EnvelopeColumn` enum + `read_envelope_column` (NULL / absent-column vs BLOB vs a non-BLOB TEXT/INTEGER/REAL cell) + `malformed_envelope_detail`, the rewired `row_to_memory_with_policy` decrypt branch that routes a non-BLOB envelope through the SAME error/omit disposition as an undecryptable one (the old `.unwrap_or(None)` returned the plaintext column), and the undo-snapshot twin grow this file to MEASURED 35_309. They land inline because they are the row mapper's own decode step. Ceiling 35_300 -> 35_400 (+91 headroom, lockstep, never lower). PRIOR: 2026-09-01 (#3388 pending_reject approver gate): the shared `evaluate_approver_eligibility` predicate + `ApproverEligibility` / `RejectOutcome` enums + `reject_with_approver_type` — the ONE eligibility gate `approve_with_approver_type` and the new reject twin both call, so the veto path can no longer lack (or drift from) the self-approval / named-approver / registered-agent rules approve enforces — plus their dated comments, net of the four per-arm blocks they replace, grow this file to MEASURED 32_887. Never lower the 30_680 floor. Ceiling 32_790 -> 32_990 (+103 headroom, lockstep). PRIOR: 2026-08-31 (#3327 GA-review polish batch g4): the fail-closed hardening of three storage funnels — Sec-F2 (`sever_namespace_standards` now PROPAGATES the `SUBSTRATE_NAMESPACE_STANDARD_SEVERED` audit-append error, matching the #3290 pg twin, so a governance-binding sever cannot commit without its tamper-evident row), Sec-F4 (`swarm_rewind`'s already-Contaminated root branch now checks its in-place marker CAS row count and rolls back on 0, mirroring the sibling `contaminate_row`/`Vanished` fail-closed path so a concurrent state-move can no longer commit a signed rewind whose idempotency marker never persisted), and Sec-F6 (`swarm_rewind_audit_payload` returns `Result` and propagates the serialization error instead of `.unwrap_or_default()`, so a bad payload aborts rather than committing a wrong-hash audit row) — plus their dated comments grow this file to MEASURED 32_691. Never lower the 30_680 floor. Ceiling 32_685 -> 32_790 (+99 headroom, lockstep). PRIOR: 2026-08-31 (#3281 invalidate_link audit hash parity): the shared `canonicalize_valid_until_stamp` helper — the ONE canonical µs-RFC3339 form BOTH the sqlite and postgres invalidation paths stamp + hash into the `memory_link.invalidated` audit-leaf pre-image (was: raw wire string on sqlite vs a chrono re-render on pg → divergent leaf hash) — grows this file to MEASURED 32_585. Never lower the 30_680 floor. Ceiling 32_550 -> 32_685 (+100 headroom, lockstep). PRIOR: 2026-08-31 (#3322 #3266 MVG memory_swarm_rewind): the atomic/resumable/reversible `swarm_rewind` orchestration (root+cascade contamination via the extracted shared `contaminate_row` helper, operator routine-freeze, signed `swarm.rewind` audit append inside the one transaction, #3323 lineage cost report) plus the `SwarmRewindReport` / `SwarmRewindCost` structs land storage/mod.rs at MEASURED 32_448. Never lower the 30_680 floor. Ceiling 32_100 -> 32_550 (+102 headroom, lockstep). PRIOR: 2026-08-30 (#3324 #3266 MVG contaminated lifecycle auto-propagation): the transactional auto-stamp `stamp_contaminated_descendants` (+ `ContaminationStampReport` + `CONTAMINATION_METADATA_KEY`) that promotes the read-only transitive-suspect walk to a bounded/cycle-safe/idempotent/reversible WRITE tainting derives_from descendants on invalidate, rebased onto #3323 (which took v93 + touched this file), grows it to MEASURED 31_998. Never lower the 30_680 floor. Ceiling 31_900 -> 32_100 (+102 headroom). PRIOR: 2026-08-30 (#3188 namespace governance parity): the fail-closed rewrite of auto_detect_parent (direct standard_id-IS-NOT-NULL probe replacing the fault-swallowing get_namespace_standard().ok().flatten()) plus four #3188 sqlite regression tests (auto_detect happy/none/fail-closed + parent=None inferred-parent bind) grow this file to MEASURED 31_829. Never lower the 30_680 floor. Ceiling 31_800 -> 31_900 (+71 headroom). PRIOR: 2026-08-30 (#3279 since/until instant parity): the CREATED_AT_INSTANT_FMT const + created_at_instant_window helper and the strftime-both-sides rewrite of the five Filter/recall-driven created_at since/until predicates (build_list_query, search_with_source_uri, recall, recall_hybrid FTS + semantic) plus bound canonicalization grow this file to MEASURED 31_711. Never lower the 30_680 floor. Ceiling 31_700 -> 31_800 (+89 headroom). PRIOR: 2026-08-30 (#3196 find_paths traversal budget): the bounded level-by-level BFS engine (FindPathsTraversal + build_undirected_adjacency + fetch_frontier_edges) replacing the recursive CTE, plus six 3196 regression tests, grow this file to MEASURED 31_640. Never lower the 30_680 floor. Ceiling 31_300 -> 31_700 (+60 headroom). PRIOR: 2026-08-27 (#3272/#3286 erasure primitives): C-1 unconditional SEVER hoisted in delete_inner, C-2 restore-only forget-tombstone clear in insert_inner, C-3 DLQ/dedup purge moved into the shared tombstone_and_erase primitive, plus four sqlite regression tests, grow this file to MEASURED 31_134. Never lower the 30_680 floor. Ceiling 31_000 -> 31_300 (+166 headroom). PRIOR: 2026-08-27 (#3235 rebase onto 19892abf / #3267): auto-merge of boot-health cluster onto #3267+#3240+#3237 MEASURED 30_882. Never lower the 30_680 floor from #3237. Ceiling 30_680 -> 31_000 (+118 headroom). PRIOR (release): 2026-08-26 (#3237 rebase onto #3242): measured 30_619 after #3178 windowed link + #3176 evaluate_level Result + #3203 fence + #3204 µs stamp stacked on the 30_380 floor. Never lower. Ceiling 30_380 -> 30_680 (+61 headroom, lockstep). PRIOR: 2026-08-25 (#3253 rebase onto #3255): never lower the #3224 floor 30_380. PRIOR (PR): 2026-08-26 (#3235 rebase onto e9bf9dea): never lower. Take max(release 30_380 from #3253, PR 30_640 from #2402/#2614/#2606/#2626). PRIOR: 2026-08-25 (#3235 rebase onto 6187e189): MEASURED 30_555; ceiling 30_380 -> 30_640 (+85 headroom). */
+    // 2026-07-21 (#1802 R-05 S1) — NEW submodule extracted from
+    // storage/mod.rs (doctor / observability probes). Measured 698;
+    // ceiling 800 (+102). 2026-09-12 (#3655 sync watermark probe): the
+    // `SyncPeerWatermark` / `SyncWatermarks` types + `doctor_sync_peer_watermarks`
+    // (propagates the query failure, counts + names malformed rows, ages the
+    // three cursors against the probe time) replace the 24-line
+    // `doctor_max_sync_skew_secs`; MEASURED 816. Never lower the 800 floor.
+    // Ceiling 800 -> 900 (+84 headroom, lockstep).
+    ("src/storage/doctor.rs", 1_000),
     // 2026-06-10 (#1579 B6/F5.6, storage lane) — the embed-backfill
     // sweep converted from whole-backlog materialisation to a bounded
     // drain loop over `get_unembedded_ids_batch` (+ the no-progress
@@ -373,7 +555,30 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // mandatory-hook-presence enforcement gate (PreEventEnforceGate + install +
     // consult_pre_event_gate + test installer) + consult wiring in the
     // eligible pre-event dispatchers landed the file at 15_482; +48 headroom.
-    ("src/mcp/mod.rs", 15_650), /* 2026-07-12 #1963 inference-egress gate at 2 MCP init sites (15_541) */
+    // 2026-09-02 (#3476) — 17_150 -> 17_400, ONE fleet bump for the v1.0.0 fix wave: the tip sat at
+    // 17147/17_150 after #3356 and every branch adding a dispatch arm (#3357, #3379-#3383, ...)
+    // was bumping it privately with conflicting values. Branches take this line on rebase and drop
+    // their own. The module split is tracked separately.
+    // 2026-09-14 (#3393) — 17_400 -> 17_447, MEASURED on this branch (43dd2d959, `wc -l`): the
+    // observe_capture_nag_keys_on_caller_not_body_claimed_agent_id_3393 pin (+89 over the head's
+    // 17_358) lands in the in-module test block, and the branch's own gate was RED at 17_447 —
+    // approved once without running the gate that bounds the file (Conductor comment
+    // 5662252639), so this bump is exact-to-actual, zero headroom by design: new pins for this
+    // module go in their own tests/ files (#3373 / #3392 / #3730 already do). RESOLVED-TREE NOTE:
+    // the merge queue stacks #3373 (+40) on this branch (+89) on a shared +28 — three additive
+    // deltas, measured by the Conductor at 17_515 on the resolved order — so whoever merges LAST
+    // re-measures this file on the resolved tree and re-cuts to that actual; 17_447 is the
+    // branch truth, not the chain's. Never lower.
+    ("src/mcp/mod.rs", 17_600), /* #3393-v2 QUAL-6 fix: `dispatch_memory_capture_turn` renders the now anyhow-typed `handle_capture_turn_mcp` into the legacy String envelope at the dispatch boundary (+1 `.map_err` line, +2 comment lines); MEASURED 17_450, ceiling 17_447 -> 17_450 exact, lockstep, never lower. PRIOR: #3297 re-MEASURED 17_345 on 1880b1cc (`wc -l`; ceiling 17_400 unchanged, 55 headroom). PRIOR: 2026-08-31 #3329 QUAL-10: the non-blocking boot embedding backfill — the `backfill_on_boot` dispatch in `run_mcp_server`, `run_embedding_backfill_bounded` + `BackfillProgress` + `BOOT_BACKFILL_BLOCKING_BUDGET` + `spawn_boot_backfill`, plus the bounded/background backfill regression tests — lands mcp/mod.rs at MEASURED 17_073. Ceiling 16_890 -> 17_150 (+77 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 16_809 after Wave-2 B6 MCP fail-closed allowlist. Ceiling 16_760 -> 16_890 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-24 (#3220 rebase onto 72e4c100): MEASURED 16_683. Ceiling 16_680 -> 16_760 (+77 headroom). PRIOR: 2026-08-22 (#3171/#3204): tools/call envelope pins (non-object `arguments` → -32602; absent `arguments` still means `{}`; reserved-sentinel `agent_id` cannot stamp the audit actor) land the file at 16_564+~70; ceiling 16_580 -> 16_680 (+headroom, lockstep). PRIOR: 2026-08-16 #2983-#2987 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise worker wiring in `run_mcp_server` (the drain-time atomiser cell + its reload re-seed + the #2985 curator-less boot WARN), the `atomise_queue` field on `ToolDispatchCtx` + `handle_request`, the `AtomiseWiring` forward in `dispatch_memory_store`, and the `handle_store_with_atomise_for_tests` injection entry point land the file at 16_495; ceiling 16_400 -> 16_580 (+85 headroom, lockstep). PRIOR: 2026-08-04 #2544 (CB-15): the namespace-standard lifecycle/expiry
+                                guard in lookup_namespace_standard (a non-live standard is no longer
+                                served into recall/session_start) + the inject_namespace_standard_skips_non_live_standard_2544
+                                regression test landed the file at 16_361; ceiling 16_300 -> 16_400. PRIOR: 2026-07-30 #2537 (5-agent vote 4d3ea1c5): the namespace-standard read leak fix — the StandardLookup tri-state enum, the caller-threaded lookup_namespace_standard, the H2-d decorated-standard reuse, and the doc blocks recording WHY the chain-carve-out alternative was rejected — landed the file at 16_254; ceiling 16_150 -> 16_300. PRIOR: 2026-07-18 campaign/docs-disclosure-bundle (#1868): B7-STREAM disposition comment block + initialize_advertises_no_streaming_capability_1868 regression test landed the file at 15_753 (was 15_700, #2172). Then #1834 claim-bitemporal residual (PR #2204): valid_at recall/list dispatch + valid_until update threading + Memory struct-literal valid_from/valid_until fanout landed the merged file at 15_861; ceiling 15_800 -> 15_900. Then #2356 (W1A6-03 PE-1): consult_pre_governance_decision_gate dispatch helper + doc block landed the file at 15_914; ceiling 15_900 -> 15_950. Then #2390 (N9, 2026-07-24): the pre-event
+                                gate gained a substrate-resolved `namespaces` parameter plus the per-event
+                                namespace resolvers (`pre_event_gate_installed`, `namespaces_for_ids`,
+                                `arg_id_list`, `pre_event_namespaces_for_arg_ids`, `push_ns`,
+                                `consolidate_pre_event_namespaces`, `reflect_pre_event_namespaces`) so a
+                                namespace-scoped hook actually fires; landed the file at 16_117; ceiling
+                                15_950 -> 16_150 */
     // postgres.rs bumped 13_000 → 15_200 by FX-D2 to accommodate
     // FX-C2-batch{1..5} ARCH-2 SAL trait method implementations
     // (fdfa69dd9 / 1d2b9553f / 6c8283cdf / dca98bd6b / 5d7f083e4 —
@@ -722,7 +927,229 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // attested-CANDIDATE set (uncapped COUNT(*) + marker-scoped query) to fix
     // the enforce-bypass; +~30 lines land postgres.rs at 26_603; ceiling
     // 26_650 (+47).
-    ("src/store/postgres.rs", 26_650),
+    // 2026-07-15 (#2032 security-hardening tranche): the LM1 forget-LIKE
+    // escape + L4 build_find_paths self-guard + release-active assert_age_id
+    // wiring land postgres.rs at 26_653; ceiling 26_750 (+97).
+    // 2026-07-15 (#2059/#2060, TRACT covenant clauses 1+2): the postgres
+    // twins `consult_why_trace_gate_pg` / `consult_authorship_immutable_gate_pg`
+    // (thin downcast-and-map wrappers over the shared `crate::storage` gate,
+    // mirroring `consult_governance_pre_write_pg`) wired into `store` /
+    // `update_with_expected_version_once`, plus their in-module regression
+    // tests, land postgres.rs at 26_816; ceiling 26_900 (+84).
+    // 2026-07-16 (#2113 + every-funnel audit): the why_trace/authorship/inbound
+    // + substrate-stamp wiring across the remaining pg funnels — reflect_with_hooks
+    // (#2113), capture_turn / recover_turn / consolidate stamps, archive_restore
+    // inbound, and the last un-gated create funnel `update_with_archive_on_supersede`
+    // — lands postgres.rs at 26_901; ceiling 26_980 (+79).
+    // 2026-07-16 (#2101 rebase onto release @ #2088): the covenant pg
+    // funnel-audit wiring (26_980) MERGED with #2044's agent_api_keys SAL
+    // impls (#2088, was 26_850 on release) lands the combined postgres.rs at
+    // 27_054; ceiling 27_150 (+96).
+    // 2026-07-16 (#2124 + #2141) — bumped 27_150 → 27_250: the #2124
+    // stamp-then-gate provenance parity on the three store-family funnels
+    // (+~54) plus the #2141 GOVERNANCE_PRE_WRITE gate on the DEFAULT
+    // (no-If-Match) trait `update` funnel (+~48, the #1451 evasion class
+    // closed on the last un-gated pg update surface) land the file at
+    // 27_152. Growth is two security gates on existing write paths, not new
+    // surface. 27_250 = 27_152 + 98 headroom; far under the 1.5x cap.
+    // 2026-07-17 (#2178 + #2179) — bumped 27_250 → 27_600: the pg
+    // embedding-space provenance parity fixes — `store_with_embedding` now
+    // stamps `embedding_space` atomically on the INSERT + DO-UPDATE arm
+    // (#2178, closes the lying-stamp cross-space score path), the dim-
+    // migration NULL path clears the stamp with the vector, and the §5/§6 pg
+    // adoption/census/heal twins (`adopt_legacy_embedding_space` +
+    // `distinct_embedding_spaces` + `embedding_space_boot_maintenance`,
+    // #2179) close the postgres silent-recall-outage. All are data-integrity
+    // parity with the proven sqlite path, not new surface. File lands at
+    // 27_501; 27_600 = 27_501 + 99 headroom; far under the 1.5x cap.
+    // 2026-07-18 #2035 v85 migrate_v85 + MIGRATION_V85 const + archive/restore
+    // valid_from/valid_until threading land it at 27_639; ceiling 27_700.
+    // 2026-07-18 (#1873): the pg verify_audit_trail twin's audit-head hash-anchor
+    // recompute (signed_events head-row canonical hash + memory_revisions
+    // head-row recompute + parse-dual + fold, K3 parity with sqlite) lands
+    // postgres.rs at 27_762; ceiling 27_820 (+58 headroom).
+    // 2026-07-18 (#1834 claim-bitemporal residual + #2207 merge-lane fix,
+    // PR #2204 merged onto the #1873 tree): pg valid_from/valid_until reads +
+    // store/store_batch/apply_remote_memory persistence (LWW) + both update
+    // funnels ($12/$14 valid_until COALESCE) + recall FTS/semantic/list
+    // valid_at AS-OF predicates + the merge_inbound full-row writer carrying
+    // the two VALID-time columns ($29/$30) land the merged file at 27_903;
+    // ceiling 27_820 -> 28_000 (+97 headroom).
+    // 2026-07-18 (#2195/#2196 data-integrity archive-parity, merged onto the
+    // #2207 tree): threading lifecycle_state through the 3 pg archive INSERT
+    // sites (forget/run_gc/archive_by_ids) + the shared
+    // SQL_ARCHIVE_ON_CONFLICT_LAST_WINS clause (last-wins re-archive parity)
+    // + two live-PG parity tests (each with the F1 delete-on-restore pin).
+    // Combined with the #2207 VALID-time reads, the merged file lands above
+    // 28_000; ceiling bumped 28_000 -> 28_200 to hold both additions.
+    // 2026-07-19 (#1834 pre-ship 3x7): the v86 valid-time canonicalization
+    // migration (migrate_v86 + funnel canonicalization comments) lands
+    // postgres.rs at 28_203; ceiling bumped 28_200 -> 28_300.
+    // 2026-07-21 (#2267, PR #2274): the two-column VALID-time persistence /
+    // conflict policy plus live-Postgres parity and NULL-retention regressions
+    // land postgres.rs at 28_387. The 5-agent crossroads vote chose the
+    // policy-prescribed lockstep bump over a release-train module split.
+    // Ceiling 28_300 -> 28_400 (+13 headroom).
+    // 2026-07-21 (#2280): the store_batch upsert-merge arm gains the #1834
+    // claim-bitemporal valid_from/valid_until parity arms (the one write
+    // funnel that omitted them) + a live-PG store_batch conflict/NULL-retention
+    // regression test. Lands postgres.rs at 28_490; ceiling 28_400 -> 28_520.
+    // 2026-07-21 (#2288 + #2289, folded onto the #2280/#2284 valid-time arms):
+    // store_batch also seals content into encrypted_envelope (at-rest
+    // encryption bulk parity) + persists kind_provenance + routes the seal
+    // error through the shared at_rest_seal_err helper — the per-row seal
+    // block, two added INSERT columns + binds, and two more ON CONFLICT arms
+    // (encrypted_envelope + kind_provenance, adjacent to #2280's valid-time
+    // arms) land the merged file at 28_569. Ceiling 28_520 -> 28_600 (+31).
+    // 2026-07-21 (#2292): route the remaining EIGHT postgres content-write
+    // funnels (store_with_embedding / capture_turn / recover_turn /
+    // apply_remote_memory / consolidate / reflect_with_hooks / the supersede
+    // twin / merge_inbound) through the shared `seal_content_for_insert`
+    // at-rest seal helper — the helper + per-funnel seal block, the added
+    // `encrypted_envelope` INSERT column + bind, and each upsert funnel's ON
+    // CONFLICT arm land the file at 28_736. Ceiling 28_600 -> 28_800 (+64).
+    // 2026-07-21 (#2303): pin the federation-send-decrypts invariant —
+    // load-bearing comments on `row_to_memory`'s decrypt branch and the
+    // `list_memories_updated_since` federation-send-path section header
+    // (see tests/store_parity_gaps.rs::pg_list_memories_updated_since_decrypts_for_send_2303)
+    // land the file at 28_810. Ceiling 28_800 -> 28_900 (+90 headroom).
+    // 2026-07-23 (FBL-08 3x7): add the `PostgresStore::delete_link` SAL trait
+    // impl (relational DELETE + best-effort same-tx AGE edge unprojection
+    // under a SAVEPOINT) + the `unproject_link_from_age` edge-delete helper
+    // so `DELETE /api/v1/links` hits the configured store on a postgres
+    // daemon (was silently mutating a local sqlite file); land the file at
+    // 28_926. Ceiling 28_900 -> 29_020 (+94 headroom).
+    // 2026-07-24 (fix/postgres-parity-chain) — the 8 parity fixes
+    // (#2310-#2318) + the v87 anchor merge + the FBL-20/33/03 pg mirrors
+    // land the file at 29_869. Ceiling 29_020 -> 29_900 (+31 headroom).
+    // The module-split relief remains tracked under #650-class follow-ups.
+    // 2026-07-24 (#2371 lease-sweep-audit) — `lease_sweep_expired` gains a
+    // `DELETE ... RETURNING` + per-pair emit loop, the
+    // `emit_lease_sweep_reclaim_audit` helper, and the sal-postgres
+    // `lease_sweep_expired_emits_coordination_audit_2371` regression test;
+    // land the file at 29_997. Ceiling 29_900 -> 30_040 (+43 headroom).
+    // 2026-07-24 (fix/age-deferred-cluster #2375/#2376/#2377) — three AGE
+    // deferred-projection-mode correctness fixes: `kg_invalidate_cypher`
+    // MATCH-miss fall-through to the relational CTE (#2375), `delete_link`
+    // unconditional-on-Age unproject (#2376), and threading
+    // `valid_from`/`valid_until` through `project_link_into_age` + its 5 call
+    // sites with the deferred-drainer re-read (#2377); landed the file at
+    // 30_150. Ceiling 30_040 -> 30_150 (+47 headroom).
+    // 2026-07-24 (#2382 pg pending-action-timeout sweep) — the
+    // `PostgresStore::sweep_pending_action_timeouts` SAL trait impl + its
+    // sal-postgres coverage landed the file at 30_256. Ceiling 30_150 -> 30_320.
+    // 2026-07-24 (#2378 FBL-12 residual pg PUT-quota) — the
+    // `PostgresStore::charge_update_growth` SAL trait impl (ensure-row + ONE
+    // TOCTOU-free conditional agent_quotas UPDATE + typed QuotaExceeded re-read)
+    // + the `refund_update_growth` compensating-decrement helper, so the
+    // postgres `PUT /memories/{id}` branch charges storage-growth quota (was
+    // ZERO-charge), stack on top of the #2382 merge and land the file at
+    // 30_377. Ceiling 30_320 -> 30_440 (+63 headroom). Module-split relief
+    // tracked under #650-class follow-ups.
+    // 2026-07-24 (#2383 N1 encrypt-at-rest upsert key) — the postgres twins
+    // of the sqlite #2383 work: `UpsertSeal` + `retained_agent_id_for_upsert`
+    // + `seal_content_for_upsert(_batch)` + `reconcile_envelope_owner(_known)`,
+    // the `DecryptFailurePolicy` split row-mapper, and the seal/reconcile
+    // wiring across all 10 vulnerable write arms (incl. the new
+    // `apply_remote_memory` transaction). Rebased ON TOP OF the #2378 merge:
+    // MAX-WINS over the two candidate ceilings (release 30_440 vs that
+    // branch's pre-rebase 30_900) is 30_900, but the #2378 pg PUT-quota impl
+    // (+121) STACKS on the #2383 +518, so the rebased file MEASURED 30_906 —
+    // above BOTH candidates. Bumped to the real size, not the max candidate.
+    // Ceiling 30_440 -> 31_050 (+144 headroom).
+    // 2026-07-24 (#2393 N12 + #2397 N17 pg write-funnel parity) — the
+    // `kind_provenance` column + `extract_kind_provenance` bind (+ the
+    // upsert-arm COALESCE) on the six postgres funnels that dropped the
+    // v79/#1945 epistemic-typing provenance sqlite persists
+    // (store_with_embedding / capture_turn / recover_turn / supersede /
+    // reflect / apply_remote_memory), plus the #2397 same-tx
+    // `unproject_memory_from_age` on the supersede hard-delete, stack on the
+    // #2383 merge. Growth is documentation-heavy (each arm carries the
+    // divergence rationale); the production SQL/bind delta is ~20 LOC.
+    //
+    // Ceiling 31_050 -> 31_200 = the MEASURED post-rebase 30_998 + 202
+    // headroom. THIRD consecutive rebase of this one entry, and the lesson
+    // the #2383 note above learned the hard way is now doctrine: MAX-WINS
+    // ACROSS CANDIDATE CEILINGS IS NOT SUFFICIENT — concurrent lanes' line
+    // additions STACK, so the merged file routinely exceeds every candidate
+    // number visible in either branch. ALWAYS `wc -l` the file AFTER
+    // resolving and set the ceiling from that measurement. (This lane's own
+    // prior 30_900 was itself a borrowed max-candidate and would have gone
+    // red here.) Real relief is the #650-class module split.
+    // 2026-07-28 (#2419 lease-expiry requeue) — `lease_sweep_expired` gains the
+    // same-transaction `claimed -> pending` requeue of actions its lease delete
+    // strands (a `begin()` + a set-based `UPDATE ... WHERE id = ANY($2) AND
+    // state = 'claimed' RETURNING id` + the per-id audit fan-out), the #2371
+    // audit helper is generalised to take an `event_type` (rename, no size
+    // change), and the live-PG regression
+    // `lease_sweep_expired_requeues_stranded_claimed_action_2419` lands. The
+    // pg test MUST live inline: it reads the private `store.pool` for the
+    // `signed_events` assertion, exactly as its #2371 sibling does.
+    // MEASURED post-change: 31_199 — i.e. the prior 31_200 left ONE line of
+    // headroom on a file THREE concurrent lanes touch. Per this entry's own
+    // doctrine (measure after resolving; concurrent lanes STACK), bumped
+    // 31_200 -> 31_320 = 31_199 + 121 headroom. Real relief is the #650-class
+    // module split.
+    // 2026-07-30 (#2511 AGE cypher reads never executed) — the five
+    // `age_params_literal` call sites move to the `Agtype` typed-Param bind,
+    // `kg_query`'s Cypher body drops the AGE-unparseable `ALL(...)` /
+    // `reduce(...)` / `length(r)` constructs in favour of
+    // `nodes(p)`/`relationships(p)`, and the semantics they carried are
+    // re-derived Rust-side (four new free fns: `age_decode_entity_list`,
+    // `age_vertex_ids`, `age_path_edges_all_current`,
+    // `age_last_edge_relation`) plus the #1948 lifecycle allow-list
+    // re-derivation on the AGE branch and the fallback-honesty classifier
+    // (`is_age_adapter_statement_defect` + its signature table + the second
+    // WARN arm in both `warn_age_fallback*`). Roughly half the delta is
+    // documentation: the postmortem on the three independent causes lives in
+    // the `Agtype` / `build_kg_query_current_view_cypher` rustdoc so the next
+    // agent does not re-derive it from a live AGE probe, and
+    // `build_find_paths_current_view_cypher` gains the KNOWN-DEFECT note for
+    // the residual. Four new inline unit tests (classifier both directions,
+    // the valid_until guard incl. fail-closed, the entity-list decoder, the
+    // last-edge relation) replace the deleted `age_params_literal` test.
+    // `lineage_cypher` additionally drops AGE's unimplemented
+    // relationship-type ALTERNATION for an untyped pattern plus a Rust-side
+    // provenance-subset filter (`age_edge_is_lineage_relation`), and every
+    // agtype RESULT cell moves onto the `age_cell_text` reader (the
+    // `try_get::<String, _>`-on-agtype decode was latently broken from
+    // v0.7.0 and only became reachable once the statements executed).
+    // The #2511 follow-up (coverage-gate regression) adds the NULL-tolerant
+    // agtype cell reader split (`age_cell_text_opt` / `age_cell_text_required`
+    // — an ABSENT AGE property arrives as SQL NULL, which the pre-fix REQUIRED
+    // read turned into a silent CTE fallback) plus the `$4::TIMESTAMPTZ` cast
+    // on the `kg_invalidate_cypher` relational mirror, each with its
+    // postmortem comment, and one new inline unit test.
+    // MEASURED post-change: 32_080. Per this entry's own doctrine (measure
+    // after the change; concurrent lanes STACK) bumped 31_320 -> 32_200 =
+    // 32_080 + 120 headroom. Real relief is the #650-class module split.
+    // 2026-07-30 (#2503, LOCKSTEP with the storage/mod.rs bump above) — the
+    // postgres half of the governance-binding severance: SEVER/HEAL consts,
+    // `PostgresStore::delete` converted, the sever ADDED to the two #2493 arms
+    // that omitted it entirely (`apply_remote_deletion` — the
+    // attacker-reachable federated lane — and `archive_by_ids`), the NULL
+    // `standard_id` decode repaired in `get_namespace_standard` (it was a hard
+    // `ColumnDecode` error, i.e. a 5xx on a state the substrate now creates),
+    // and the severed floor threaded through BOTH pg governance walks
+    // (`resolve_governance_policy` + the in-tx walk inside
+    // `enforce_governance_action`). MEASURED post-change: 32_196.
+    // Ceiling 32_200 -> 32_300 (+104 headroom).
+    // 2026-08-05 #2718 (CB-14) — bumped 33_050 → 33_150 (+94): the
+    // `list_memories_updated_since_counted` SAL override + its raw-count
+    // read land ~31 lines here on top of the merged tip's CB-18 additions.
+    // RE-MEASURED on the rebased tree at 33_056 (the #2627 lesson: a ceiling
+    // that arrives through a clean auto-merge is UNVERIFIED — always
+    // re-measure the merged file), so 33_150 carries the same modest headroom
+    // as the neighbouring bumps.
+    // 2026-09-03 (#3476, second fleet bump) — 40_800 -> 41_200: #3420 #3345 #3382 #3464 each carry a
+    // lockstep bump of this entry with different values and conflict pairwise at merge. One fleet
+    // value; branches take this line on rebase and drop their own.
+    // 2026-09-03 (#3476, fourth fleet bump) — 41_200 -> 41_600: the wave stacks #3463 (+122) #3464 #3382 (+182)
+    // #3345 on this module; one fleet value with headroom for all of them.
+    // 2026-09-14 (#3718 review follow-up) — 42_500 -> 42_600: the seal-path sealed-rows guard
+    // (`seal_content_guarded` + the connection-taking `seal_content_for_insert` / `UpsertSeal::seal`)
+    // lands +58 net on this module; MEASURED 42_503 on ed23a3709, ceiling 42_600.
+    ("src/store/postgres.rs", 43_400), /* 2026-09-23 (#3883/#3882 AGE orphaned-graph structural classification, 5-agent vote 4d3ea1c5 option A): the orphan reason/prefix/signature consts + `is_age_graph_orphan` + the two `ag_catalog.ag_graph` registry probes (tx-savepoint-wrapped + pool) + the shared `record_failed_age_projection` absorb helper + the A2 orphan probe in `project_link_into_age` + the A4 third-reason arms on `warn_age_fallback`/`_pair` + the A3 drainer self-heal + the A6/#3882 `ensure_memory_graph` boot orphan WARN + the #2511 orphan assertion + the sqlite-free classifier unit test bring this file to MEASURED 43_164 on the REBASED tree (carrier eee7bf2e2, `wc -l` = `content.lines().count()`, the qual_10 gate instrument). RE-MEASURED after the rebase per the #2627/#3520 no-carried-ceiling lesson: the pre-rebase base 5a9b50731 measured 43_195, but Boids items 1+2 shrank the carrier ~31 lines, so the rebased figure is 43_164 -- a ceiling carried across a rebase is UNVERIFIED until re-measured. At 43_164 the file FITS under the 43_400 ceiling with 236 headroom -- the additions did NOT overflow it. The #3883 drainer-gate follow-up (gate_record_stop at the top of drain_kg_projection_outbox + the interval-loop record-stop warn-suppression, #3883/#3942) brings this file to 43_199, still under 43_400 with 201 headroom. They land inline because each reads the enclosing tx/loop state (the projection savepoints, the create_graph error branch, the per-edge ids) and cannot be extracted without threading the transaction out of this file. The bump 43_200 -> 43_400 RESTORES the ceiling's headroom policy (+236 over the rebased measure 43_164, lockstep, never lower), it does not react to an overflow. PRIOR: 2026-09-15 (Consolidation Unit 1 #3690 #3695 #3691 #3693 #3626 #3699, RE-CUT onto the corrected tree 23d414b17, which had taken the merger bump 42_600 -> 42_700 at MEASURED 42_623): the branch alone measured 42_981 on 1ec64196b and asked for 43_100; the STACKED tree measures 43_063 — 37 lines of headroom, below the ~70 this file keeps so the next unrelated line cannot red a branch that did nothing wrong. Ceiling 43_100 -> 43_200 (+137 headroom, lockstep, never lower). The branch-alone measurement: the title-slot admission helpers (`pg_title_slot_holder` / `pg_same_id_hidden_row_under_key` / `pg_title_slot_admission`), the `TITLE_SLOT_CONFLICT_TARGET` + merge-backstop rewrite of the eight `ON CONFLICT (title, namespace)` literals (now `format!`-built), the by-id tombstone restore arm, the guarded consolidation tombstone UPDATE, the visible-only `find_contradictions` / `find_by_title_namespace`, the #3626 owner-drop suffix on every arm, `migrate_v100`, and the #3699 cross-id merge WARN grow this file to MEASURED 42_981 on this branch alone. A merger bump to 42_700 was taken on the corrected #3654/#3655 tree (measured 42_623 there); the two stack, so the fleet value must be re-measured on the combined tip. Never lower. Ceiling 42_600 -> 43_100 (+119 headroom, lockstep). PRIOR: #3297 re-MEASURED 42_414 on 1880b1cc (`wc -l` after the AGE-1.8.0 comment rewrite; ceiling 42_500 unchanged, 86 headroom). PRIOR: 2026-09-08 (#3423 reflect owner + `reflects_on` edge attestation parity, REBASED onto release/v1.0.0 02580a51): the postgres `reflect_with_hooks` `memory_links` INSERT now SIGNS each `reflects_on` edge with `hooks.active_keypair` over the same `SignableLink` CBOR the sqlite twin signs (pre-image + `attest_level`/`observed_by` binds, stamped once through #3422 `canonical_created_at_stamp`), +61 lines that cannot live in a submodule: the block signs INSIDE the open `tx` and reads the per-edge `src_id` of the enclosing loop, so extracting it would have to thread the transaction out of this file. BUMPED ONLY BY THE REBASE, and that is the whole point of re-measuring: on its own base (70c20c8d) this file was 40_584 and the branch landed 40_645 under the then-ceiling 40_680, needing NO bump — the tip has since grown to 42_344 with only 56 headroom under 42_400, so the identical +61 now overflows by 5. A ceiling carried across a rebase is UNVERIFIED until re-measured (the #2627 / #3520 lesson). MEASURED 42_405 on the rebased tree. Ceiling 42_400 -> 42_500 (+95 headroom, lockstep, never lower). PRIOR: 2026-09-07 (#3520 pg deadlock retry + bootstrap catalog pre-check, REBASED onto integration/f1 5fef2eb8): the six destructive-funnel bodies (`size_gc` / `run_gc` / `forget` / `archive_restore` / `archive_by_ids` / `delete`) rewrapped in the shared `tx_retry::TxRetry` loop with their data-integrity rationale, the bootstrap catalog pre-check wiring in `connect_with_dim`, the two new submodule declarations and the `PG_BOOTSTRAP_TEST_LOCK` cfg(test) guard land this file at MEASURED 42_311 on the rebased tree. RE-DERIVED after the rebase rather than carried forward: the pre-rebase branch measured 42_419 and asked for 42_500, but #3527 moved 161 lines of chain-append allocation OUT into `src/store/postgres/chain_append.rs`, so the merged file needs far less — the #2627 lesson that a ceiling arriving through a merge is UNVERIFIED until re-measured, applied to a rebase. The retry driver and the DDL filter themselves live in NEW modules (`src/store/postgres/tx_retry.rs`, `src/store/postgres/bootstrap_ddl.rs`) per the submodule-over-bump rule; what lands here is only the per-funnel wrapping that cannot live elsewhere. Never lower. Ceiling 42_250 -> 42_400 (+89 headroom, lockstep). PRIOR: 2026-09-06 (#3525 pg connect-lock probe ladder): the probe schedule moved OUT of this file into the new `src/store/pg_migration_lock.rs` (MIGRATION_LOCK_POLL_BASE_MS / _MAX_MS and the MigrationLockProbeLadder that walks them), so this file NETS SMALLER at MEASURED 42_183. Ceiling deliberately left at 42_250 rather than tightened: the shrink is a module extraction, not headroom earned by this file, and re-tightening would only have to be undone by the next pg change. PRIOR: 2026-09-06 (#3519 pg bootstrap/migrate advisory-lock wait): the poll-based `acquire_migration_advisory_lock` helper (bounded doubling `pg_try_advisory_lock` backoff, progress logging, fail-closed refusal), its five budget/cadence consts, the shared `prepare_migration_lock_connection` / `release_migration_advisory_lock` pair (which also closes the #3074 leak on the acquire-failure exits), the two rewired lock sites, the `the_lock_wait_budget_tracks_the_index_build_budget_3519` unit test and the widened CIC design note grow this file to MEASURED 42_187. Never lower. Ceiling 42_000 -> 42_250 (+63 headroom, lockstep). PRIOR: 2026-09-06 (Master lockstep on the COMBINED tip 486db24f = 87f86a0a + #3345 + integration/f1 (#3064 #3075 …) + #3516): MEASURED 41_904 on the merged tree. Each lane measured on its own base (#3075 saw 41_729; the #3345 amendment reverted to 41_800 after its rollup rewrite) but the growth STACKS across the merge, so the fleet value is taken on the combined tip at the final gate. Ceiling 41_800 -> 42_000 (+96 headroom, lockstep, never lower). PRIOR: 2026-09-05 (#3424 kg/query wire-shape parity): the bounded `hydrate_kg_query_rows` step (targets via ANY, last-hop edges via UNNEST on the full (source_id,target_id,relation) key) in both AGE and CTE traversals grows this file to MEASURED 41_676. Never lower the 39_350 floor. Ceiling 41_600 -> 41_800 (+124 headroom, lockstep). PRIOR: 2026-09-02 (#3419 attested-write replay ledger): the v95 `MIGRATION_V95_ATTESTED_WRITE_LEDGER` include + `migrate_v95` + its dispatch arm, the settled-arm literal-94 stamp fix on `migrate_v94`, and the `admit_attested_write` SAL impl (the admit-once `INSERT ... ON CONFLICT DO NOTHING` whose PRIMARY KEY IS the decision, plus the bounded-retention prune) grow this file to MEASURED 40_692. Never lower the 39_350 floor. Ceiling 40_680 -> 40_800 (+108 headroom, lockstep). PRIOR: 2026-08-31 (#3041 pg-twin equal-instant acyclicity): the postgres structural equal-instant cycle guard `lineage_would_close_cycle_pg` (a lean id-only recursive-CTE ancestor walk to the fail-CLOSED `LINEAGE_CYCLE_CHECK_MAX_DEPTH` ceiling) + the rewired three-arm EQUAL branch in `validate_link_pre_create_pg` Pass 0 (closing the pg fail-OPEN twin of the sqlite #3041 fix, plus the >5-hop completeness gap) grow this file to MEASURED 40_575. Never lower the 39_350 floor. Ceiling 40_500 -> 40_680 (+105 headroom, lockstep). PRIOR: 2026-08-31 (#3259 pg promote to_namespace clone): the decide-only destination-STORE gate twin (`pg_refuse_unapproved_destination_store`), the pool ns-owner resolver (`pg_resolve_namespace_owner`), the cross-namespace clone (`pg_promote_to_namespace`) calling the SHARED storage helpers, and the rewired `execute_pending_action` promote arm grow this file to MEASURED 40_362. Never lower the 39_350 floor. Ceiling 40_200 -> 40_500 (+138 headroom, lockstep). PRIOR: 2026-08-30 (#3323 per-lineage token/cost accounting): `migrate_v93` (token_cost_counters DDL retrofit) + the v93 dispatch arm + the two `store`-family write hooks (`record_write_pg`) + the `recall_hybrid` hook (`record_recall_pg`) + the settled v91/v92 literal-stamp fixes grow this file to MEASURED 40_049. Never lower the 39_350 floor. Ceiling 40_050 -> 40_200 (+151 headroom, lockstep). PRIOR: 2026-08-30 (#2555 schema_version poison guard): the poison pre-check in the bootstrap downgrade guard + `migrate_v92` (pg CHECK retrofit: pg_constraint probe, out-of-band pre-flight, ADD CONSTRAINT doc-twin) + the v92 dispatch arm + the `MIGRATION_V92_SCHEMA_BOUND` const grow this file to MEASURED 39_925. Never lower the 39_350 floor. Ceiling 39_850 -> 40_050 (+125 headroom, lockstep). PRIOR: 2026-08-30 (#3172 schema-masks-data-loss gate): the postgres twin `enforce_lineage_watermarks` + `record_lineage_watermark_pg` methods and their connect-bootstrap call grow this file to MEASURED 39_753. Never lower the 39_350 floor. Ceiling 39_650 -> 39_850 (+97 headroom, lockstep). PRIOR: 2026-08-29 (B17 #3230/#3231/#3250): effective-tier expires_at CASE on both update funnels, capture_turn in-tx advisory-lock re-probe, v91 archived_memory_links CID columns + migrate_v91, grow this file to MEASURED 39_517. Never lower the 39_350 floor. Ceiling 39_500 -> 39_650 (+133 headroom). PRIOR: 2026-08-27 (#3291 SignableLink created_at): attest memory_links.created_at in the link pre-image — truncate-before-sign+INSERT in link_internal (HALT R1b S52), SELECT created_at on kg_invalidate prior-row + verify_link (all three SELECT variants), grow this file to MEASURED 39_351. Never lower the 39_350 floor. Ceiling 39_350 -> 39_500 (+149 headroom). PRIOR: 2026-08-27 (#3272/#3286 erasure primitives): C-1 unconditional namespace_meta SEVER in pg_hard_delete_in_tx, C-2 restore-only forget-tombstone clear in store_with_embedding_inner, C-3 shared pg_purge_dlq_dedup_in_tx routed from delete/evict/forget, plus three live-PG regression tests, grow this file to MEASURED 39_218. Never lower the 38_800 floor. Ceiling 39_000 -> 39_350 (+132 headroom). PRIOR: 2026-08-27 (#3270/#3271/#3275/#3296 authz cluster): the SAL caller-owns fixes add archive_restore owner predicate + delete_link owner gate + archive_by_ids rows_affected/sort + three pg regression tests, growing this file to MEASURED 38_907. Never lower the 38_800 floor from the #3235 rebase. Ceiling 38_800 -> 39_000 (+93 headroom). PRIOR (#3235 rebase onto 19892abf / #3267): postgres.rs auto-merged (boot-health cluster + pgvector preflight + SAL-parity). MEASURED 38_654 (wc -l on the resolved tree; a clean auto-merge is UNVERIFIED — always re-measure). Never lower the 37_850 floor from #3267×#3240. Ceiling 37_850 -> 38_800 (+146 headroom). PRIOR (release, #3267 x #3240): 2026-08-26 (#3267 x #3240 cross-merge re-measure): release/v1.0.0 moved again under PR #3267 — Grok's #3240 (pg SAL-parity cluster) grew this file to 36_999 on the release side while the #3267 review-fix wave grew it to 37_168 on the branch side; the merge of c3344757 x 0782e6ce auto-merges postgres.rs cleanly and MEASURES 37_766. Ceiling max(37_080, 37_400) -> 37_850 (+84 headroom over the merged measure). Never lower the 36_600 floor. PRIOR (PR, #3235): 2026-08-26 (#3235 rebase onto e9bf9dea): never lower. Take max(release 36_600 from #3243, PR 37_110 from #2614/#2402/#2626). PRIOR: 2026-08-25 (#3235 rebase onto 6187e189): MEASURED 37_030; ceiling 36_200 -> 37_110 (+80 headroom). */
     // 2026-06-10 (#1579 B7) — bumped 9_000 → 9_150: the
     // `db_mmap_size_bytes` knob (ENV_DB_MMAP_SIZE const +
     // StorageSection/ResolvedStorage fields + the resolve_storage env >
@@ -864,7 +1291,29 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // `load_capability_config` owner auto-enroll + one-shot boot note, the
     // `load_owner_issuer_config` free fn, and the two R9 regression tests
     // pushed config.rs from 12_401 to 12_614. 12_700 = 12_614 + 86 headroom.
-    ("src/config.rs", 12_700),
+    // 2026-07-15 (#2032 M3): the resolve_default_max_inflight_requests
+    // CPU-scaled tri-state default + env_tristate_usize + the M2 TLS-bind
+    // resolvers (allow_plaintext_nonloopback / require_tls) land config.rs at
+    // 12_742; ceiling 12_850 (+108).
+    // 2026-07-17 (#2166): the validate-before-swap `AppConfig::try_load` +
+    // `try_load_from` Result-returning loaders (the hot-swap reload path
+    // that PROPAGATES parse/validate errors instead of swallowing them to
+    // default()) land config.rs at 12_897; ceiling 12_850 -> 12_950 (+53).
+    // 2026-07-23 FBL-13/FBL-30/FBL-31 config-defaults-lie honesty fixes
+    // (max_memory_mb inert WARN + doc-correct, auto_extract reserved doc,
+    // audit schema_version/hash_chain/attestation doc + resolve/warn helper +
+    // regression test) land config.rs at 12_969; ceiling 12_950 -> 13_020
+    // (+51 headroom, lockstep).
+    // 2026-08-11 #2400/#2401 (v1.0.0 cert truthfulness): #2400 adds
+    // `CapabilityCompaction::shipped` + the report-only `COMPACTION_ENABLED`
+    // atomic (`set_compaction_enabled`/`compaction_enabled`) so
+    // `memory_capabilities` reports compaction shipped-not-planned; #2401 adds
+    // the `AuditComplianceConfig::unenforced_claims` compliance-defaults-lie
+    // detector + `UnenforcedComplianceClaim` struct + truthful field docs.
+    // Measured 13_158; ceiling 13_020 -> 13_220 (+62 headroom, lockstep).
+    // #7192 NO_CONFIG boot-writer guard + its pin land config.rs at 15_608; ceiling 15_600 -> 15_700 (+92).
+    ("src/config.rs", 15_700), /* 2026-09-21 #3811: MEASURED 15_504; ceiling 15_500 -> 15_600 (+96 headroom, lockstep). Growth is test coverage for a credential-mis-delivery fix: +102 test lines and -27 resolver lines, net +75 from base 15_429. Preserve the regression coverage; Master authorized this bump at 18:06Z. PRIOR: #3297 re-MEASURED 15_213 on 1880b1cc (`wc -l`; ceiling 15_500 unchanged, 287 headroom). PRIOR: 2026-09-10 (#3587 U5a, swarm anti-drift scaffolding): 15_120 -> 15_500 so U3's two `[curator]` keys (`stale_ruling_days`, `stale_ruling_notify_min_interval_secs`, 20–40-line field docs each) and U1's `[autonomy] supersede_on_contradiction = "propose"` section can land without a ceiling fight. This unit has no behaviour change. MEASURED 15_028 (92 headroom under 15_120 — audit-C F12). Never lower. Ceiling 15_120 -> 15_500 (+472 headroom, lockstep). PRIOR: 2026-09-06 (#3523 ONE $HOME mutex): splitting `test_env_lock` into the acquirer + the `test_env_mutex` OWNER — the single process-env `Mutex<()>` that `crate::test_support::env_lock()` now delegates to, ending the FOURTH instance of the per-module-mutex defect $HOME suffered at #1998 -> #2115 -> #2127 — plus the doc block recording why the raw mutex (not just a guard) is exposed (so the singleton can be proven by OBSERVATION: hold one wrapper, a probe thread must fail `try_lock` on the other) lands config.rs at MEASURED 15_016; ceiling 15_000 -> 15_120 (+104 headroom, lockstep, never lower). PRIOR: 2026-09-05 (#3385 archive_on_gc v2 key): the `DEFAULT_ARCHIVE_ON_GC` const + the `warn_deprecated_flat_archive_on_gc` one-shot deprecation WARN + the v2-aware `effective_archive_on_gc` / `archive_on_gc_source` resolver pair (and their precedence/data-loss docs) land config.rs at MEASURED 14_914; ceiling 14_880 -> 15_000 (+86 headroom, lockstep, never lower). PRIOR: 2026-09-02 (#3467 EPIC #3466 wake-hub core): the `[wake_hub]` config block (`WakeHubConfig` + allowlist + parity test) lands config.rs at 14_773; ceiling 14_880 (+107 headroom). Prior: */
+    /* 2026-08-31 #3329 QUAL-10: the `BackfillOnBoot` enum + `resolve_embed_backfill_on_boot` resolver + `ENV_EMBED_BACKFILL_ON_BOOT`, the macOS config-path resolver (`resolve_config_path_choice` + `ConfigPathChoice`/`ConfigPathWarning` + the two macOS shadow/only WARN helpers), plus the #3329 unit-test matrix (config-path + backfill-on-boot) land config.rs at MEASURED 14_640. Ceiling 14_140 -> 14_720 (+80 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 14_062 after Wave-2 B3 config-seed. Ceiling 14_040 -> 14_140 (+78 headroom, lockstep, never lower). PRIOR: 2026-08-25 (#3235 rebase onto 6187e189): MEASURED 13_960 after #2626 AI_MEMORY_EMBED_DIM stacked on #3205's 13_880 floor; never lower. Ceiling 13_880 -> 14_040 (+80 headroom). PRIOR: 2026-08-23 #3205 QUAL-10: api_key_file single-handle TOCTOU (`enforce_api_key_file_perms` takes `&File`) lands config.rs at 13_802; ceiling 13_800 -> 13_880 (+78 headroom, lockstep). PRIOR: 2026-08-22 #3166/#3167/#3002 QUAL-10: the fail-closed boot config resolver (`EX_CONFIG` const, the shared `skip_config()` truthy-grammar helper, `load_for_boot` / `try_load_from_optional` / the extracted `from_toml_contents` parse+validate tail, the `ErrorKind::NotFound` split in `load_from`) plus its four path-explicit regression tests, AND the #3002 migration-safety guard on `config_path()` (`LEGACY_CONFIG_DIR` + `warn_legacy_config_root_once` + the two legacy/XDG resolution tests) land config.rs at 13_715; ceiling 13_360 -> 13_800 (+85 headroom, lockstep). PRIOR: 2026-08-11 #2905 §5.3 CI-fix QUAL-10: added the `run_env_isolated_child_or_spawn` subprocess env-isolation test helper (+ `TEST_ENV_ISOLATION_ROLE_ENV`) so the §5.3 posture tests' process-global `set_var`s stop leaking into concurrent http_create handler tests (memory 2905-posture-test-env-leak). Measured 13_267; ceiling 13_220 -> 13_340 (+73 headroom). 2026-08-18 #3002: config_path() XDG-awareness doc + the `config_path_honors_xdg_config_home` regression test push config.rs to 13_350; ceiling 13_340 -> 13_360 (+10 headroom). */
     // daemon_runtime.rs bumped 7_000 → 7_100 by FX-F1 to accommodate
     // the +446-line coverage closure on `apply_anonymize_default` /
     // `resolve_admin_agent_ids` / the `build_llm_client` ladder (the
@@ -1022,9 +1471,59 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // + `url_has_userinfo_password` + their #1927 adversarial tests), the #1926
     // log-redaction fix, and the #1924 HTTP pre-event enforcement-gate install
     // in `serve` landed the file at 9_854; +96 headroom.
-    ("src/daemon_runtime.rs", 10_100), /* 2026-07-12 #1963 inference-egress gate at build_llm_client/build_embedder (9_999) */
-    ("src/subscriptions.rs", 4_500),
-    ("src/cli/install.rs", 3_500),
+    // 2026-07-15 (#2032 M2): the store_url_from_file lax-perms + the
+    // allow_plaintext_nonloopback / require_tls bind-guard resolver stubs land
+    // daemon_runtime.rs at 10_118; ceiling 10_200 (+82).
+    // 2026-07-15 (#2032 tranche 3, M2): wiring the `tls_bind_guard` (pure
+    // consuming guard + doc + 5 unit tests) into `bootstrap_serve` lands
+    // daemon_runtime.rs at 10_265; ceiling 10_200 → 10_400 (+135 headroom).
+    // 2026-07-15 (#2045 L6): the `cert_peer_binding_boot_warnings` helper
+    // (inert-posture + open-L6-window boot WARNs) + 3 unit tests + serve
+    // wiring land daemon_runtime.rs at 10_409; ceiling 10_400 → 10_500 (+91).
+    // 2026-07-15 (#2095): route agents bind/revoke-api-key verbs through the SAL
+    // store (build_store_handle) so postgres enrollment works, + 5 dispatch
+    // coverage tests (bind/revoke × json/non-json + empty-token error) to clear
+    // the daemon_runtime.rs per-module COVERAGE floor. Combined with #2045 L6
+    // this lands daemon_runtime.rs at 10_676; ceiling 10_500 → 10_750.
+    // 2026-09-03 (#3476, third fleet bump) — 13_820 -> 14_300: #3418 (13_960) and #3354 (14_150) carry
+    // conflicting lockstep bumps of this entry. One fleet value; branches take this line on rebase.
+    /* 2026-09-12 chain 12 (Conductor lockstep): #3646 wires the monitoring
+     * AccessState + two routes through boot, measuring 14_564. Raised to the
+     * EXACT actual, not a padded value, so the ceiling keeps ratcheting. */
+    /* 2026-09-13 (Conductor, revising this morning's own decision): these two were
+     * set to their EXACT actuals earlier today to keep the ratchet tight. That was a
+     * mistake in degree — zero headroom turns a ratchet into a TRIPWIRE, and it
+     * red-lined a full gate cycle for two legitimate test improvements (the #3648
+     * redaction guards in llm.rs and the #3582 ordering comment in daemon_runtime).
+     * Modest headroom still catches unbounded growth, which is what the gate is for,
+     * without charging a gate cycle for every ordinary edit. Both remain well under
+     * their pre-2026-09 values and #3678 tracks the overdue llm.rs split. */
+    ("src/daemon_runtime.rs", 15_000), /* 2026-09-13 (#3705/#3709 only-encrypted-transit): `resolve_tls_material` (zero-config local CA, declared-shape rule), `TlsMaterial`, the daily renewal task, the plaintext-branch removal and the migrated in-module TLS tests land daemon_runtime.rs at MEASURED 14_826 (`wc -l`); ceiling 14_700 -> 14_900 (+74 headroom, lockstep, never lower). PRIOR: 2026-09-13 (#3700 deployment-shape gates): the second-statement `config::shape::detector::enforce_pre_open` gate + its boot line in `bootstrap_serve`, the sync-daemon gate, and the post-open agent-registry fold (`enforce_post_open`, read from the real store on both backends) land daemon_runtime.rs at MEASURED 14_644 (`wc -l`); ceiling 14_550 -> 14_700 (+56 headroom, lockstep, never lower). PRIOR: #3297 re-MEASURED 14_536 on 1880b1cc (`wc -l`; ceiling 14_550 unchanged, 14 headroom). PRIOR: 2026-09-09 (#3539 crate-wide passphrase window, REBASED onto ce88d3e3 by the Conductor): the eleven `bootstrap_serve` lib tests each enter `test_support::no_passphrase_guard()` with a three-line rationale comment, and the `--db-passphrase-file` test takes the `PassphraseEnvIsolation` window in place of its two hand-rolled `remove_var` calls; the tip had only 17 lines of headroom (14_433 under 14_450), so the +45 lands this file at MEASURED 14_478 on the chain ce88d3e3 + #3539 + #3423 + #3498. A ceiling carried across a rebase is UNVERIFIED until re-measured (the #2627 / #3520 lesson; the f1 battery for this lane never reached the structural family). Test-only growth that cannot live elsewhere: the guards must sit in the test bodies they serialise. Never lower. Ceiling 14_450 -> 14_550 (+72 headroom, lockstep). PRIOR: 2026-09-06 (#3521 per-module coverage floors): the boot-DEGRADE arm pins (`cov_boot_degrade_arms_3521`: unopenable-DB boot index, lax passphrase-file posture, URL-shaped `--db` credential redaction, curator store-handle build) and the graph-surface CLI dispatch pins (`cov_cli_dispatch_arms_3521`: find-paths / kg-invalidate / swarm-rewind over an empty corpus) are TEST-ONLY additions that land daemon_runtime.rs at MEASURED 14_369. Ceiling 14_300 -> 14_450 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-31 (#3322 #3266 MVG memory_swarm_rewind): the `SwarmRewind` Command enum variant + its `run()` dispatch arm + write-class classification (post-run WAL checkpoint) for the `ai-memory swarm-rewind` CLI verb land daemon_runtime.rs at MEASURED 13_728. Ceiling 13_720 -> 13_820 (+92 headroom, lockstep). PRIOR: 2026-08-30 #3142 QUAL-10: the `--db` / AI_MEMORY_DB URL-scheme fail-closed guard — `reject_url_shaped_db_path` (refuses any `://`-shaped value in the `run` dispatch funnel, before `effective_db`/any `db::open`, with a credential-redacted message; NOT a clap value_parser, which would echo the raw credential via clap's `invalid value '<raw>'` wrapper) wired at the top of `run` + its `reject_url_shaped_db_path_3142` unit test and `run_refuses_url_shaped_db_3142` wiring test — lands daemon_runtime.rs at 13_685; ceiling 13_600 -> 13_720 (+35 headroom, lockstep). PRIOR: 2026-08-25 (#3235 rebase onto 6187e189): MEASURED 13_518 after #2402 Quarantine command + #2630/#2606/#2626 boot wiring stacked on #3223's 13_420 floor; never lower. Ceiling 13_420 -> 13_600 (+82 headroom). PRIOR: 2026-08-25 (#3223 rebase onto ecce0a86): measured 13_355 after #2908/#2972/#3085 stacked on #3147/#3155; floor never falls so 13_220 -> 13_420 (+65 headroom). PRIOR: 2026-08-23 #3147/#3155 QUAL-10: identity-failclosed boot wiring (`public_only_refusal` + `inert_enforce_boot_reason`) lands daemon_runtime.rs at 13_141 on top of merged #3217; ceiling 13_140 -> 13_220 (+79 headroom, lockstep). PRIOR: 2026-08-23 #3205/#3213 QUAL-10: passphrase_from_file single-handle TOCTOU + process-private OnceLock (no `set_var`) land daemon_runtime.rs at 13_078; ceiling 13_060 -> 13_140 (+62 headroom, lockstep). PRIOR: 2026-08-21 #2991 QUAL-10 (Wave-2 approval chokepoint): the L1-6 Decision::Escalate PRODUCER wiring — `route_or_block_escalated_write` (single-use CID-bound exemption consume → keyless fail-closed guardrail → `route_escalation_to_approval_gate` then block) + `escalate_producer_2991_tests` — lands daemon_runtime.rs at 12_994; ceiling 12_820 -> 13_060 (+66 headroom, lockstep). PRIOR: 2026-08-20 #3065 QUAL-10 (Wave-2 Cluster B, Per-Module Coverage remediation): extracting the ADMIN_HEADER_TRUST boot-gate wiring out of `run()` into `enforce_admin_header_trust_boot_gate` (so the input-resolution + refusal path is unit-testable) plus the two isolated `admin_header_trust_boot_gate_{refuses_dangerous,permits_safe}_topologies_3065` wiring tests land daemon_runtime.rs at 12_770; ceiling 12_620 -> 12_820 (+50 headroom, lockstep). PRIOR: 2026-08-16 #2984/#2986 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise-worker spawn in `bootstrap_serve` — sqlite-gated, with a drain-time provider closure over the swappable LLM so a revoked vendor is structurally unreachable after an `[llm]` reload — lands the file at 12_541; ceiling 12_520 -> 12_620 (+79 headroom, lockstep). PRIOR: 2026-08-16 #2963 QUAL-10 (L10 relevance-at-scale harness): the `--relevance` / `--k` `BenchArgs` flags + the `cmd_bench_relevance` dispatch arm land daemon_runtime.rs at 12_477; ceiling 12_440 -> 12_520 (+43 headroom, lockstep). PRIOR: 2026-08-11 v1.0.0 §5.3 cutline ruling B2 fix (Fable review): the enterprise-federation boot banner (PASS/FAIL row logging + the ENGAGED summary, `run()`, gated on `enterprise_federation_posture_required()`) lands the file at 12_362; ceiling 12_360 -> 12_440 (+78 headroom). PRIOR: 2026-08-11 #2567-rebased-onto-#2401 QUAL-10 (v1.0.0 cert, 5-agent vote 4d3ea1c5): the #2567 embedder-availability threading (`embedder_available: bool` through `build_store_handle`) landed on top of the merged #2401 compliance boot-refusal, combined measured 12_284; ceiling 12_280 -> 12_360 (+76 headroom, lockstep). PRIOR: 2026-08-11 #2401 (v1.0.0 cert truthfulness, 5-agent vote 4d3ea1c5): the compliance-preset unenforced-claim boot WARN + the #2400 report-only compaction-enabled boot seed land in the common `run()` boot funnel. Measured 12_205; ceiling 12_200 -> 12_280 (+75 headroom, lockstep). PRIOR: 2026-08-09 pg-parity PR-B QUAL-10 (v1.0.0, 5-agent vote 4d3ea1c5): `verify-audit-trail --store-url` postgres dispatch — `run_verify_audit_trail` + `sqlite_store_url_to_path` + the feature-gated `verify_audit_trail_postgres` twin/refuse arm reuse the `serve`/`curator` `--store-url` connect precedent to reach `PostgresStore::verify_audit_trail`, PLUS the in-process dispatch unit tests (Per-Module Coverage: subprocess/ignored-pg exec is not counted by llvm-cov). Measured 12_127; ceiling 11_950 -> 12_200 (+73 headroom). PRIOR: 2026-08-07 #2637+#2621 QUAL-10 (v1.0.0 cert drain, combined): #2621 routes the corpus-size gauge refresher through the active backend (postgres via `memories_gauge::spawn_sal`) AND #2637 installs the curator pre-event enforcement gate in the `Command::Curator` arm (mirrors #1885/#1924) so the wired `PreCompaction` consult in `ConsolidationPass::run` actually fires in the curator process. COMBINED measured 11_916 (both landed together); ceiling 11_880 -> 11_950 (+34 headroom). PRIOR: 2026-08-04 #2718/CB-14 QUAL-10: pull-cursor poisoning guard (`validate_pull_cursor` + `PULL_CURSOR_FUTURE_SKEW_SECS` + the validated advance-to resolution in `sync_cycle_once`) + its 5 unit tests. Measured 11_811; ceiling 11_720 -> 11_880 (+69 headroom). PRIOR: 2026-08-04 #2446/#2673 QUAL-10: erasure-outbox drain spawn + boot marker wiring in bootstrap_serve. Measured 11_665; ceiling 11_660 -> 11_720 (+55 headroom). PRIOR: 2026-08-03 #2679/#2680 QUAL-10: extracted store-URL helpers + unit tests to `src/store_url.rs`. Measured 11610; ceiling 11_860 -> 11_660 (+50 headroom). PRIOR: 2026-07-31 #2579/#2583 — two paced background loops are wired into `bootstrap_serve` (the FTS5 integrity checker whose cached verdict `/health` renders, and the corpus-size gauge refresher that takes `db::stats` off the /metrics scrape path), plus the sqlite-backend gate on each. The gate is a CORRECTNESS condition, not an optimisation — `db_path`/`db_state` name the local sqlite file, which on a `--store-url postgres://…` daemon is a near-empty sidecar, so an ungated checker would assert integrity over a database nobody reads (the #2444 shape). The spawn-count pin in `test_bootstrap_serve_keyword_tier_no_embedder` moves 8 -> 10 in lockstep and its comment now enumerates the members instead of restating a total that had already drifted (it read "Nine" while asserting 8). Lands the file at 11_793; ceiling 11_780 -> 11_860 (+67 headroom). */
+    ("src/store_url.rs", 410), /* 2026-09-20 #3813 QUAL-10: the `STORE_URL_FILE_ALLOW_LAX_PERMS_ENV` pub const export + its doc-comment (the store-url secret-file lax-perms escape hatch, now a PERMISSIVE-shaped `asi-hard` KNOBS pin) land store_url.rs at MEASURED 406 (`wc -l`); ceiling 403 -> 410 (+4 headroom, lockstep, never lower). PRIOR: 2026-08-03 #2679/#2680 QUAL-10: new module extracted from daemon_runtime (scheme sniff + #1927 channels + #2679 fail-closed refuse + unit tests). Measured 363; ceiling 403 (+40 headroom). */
+    ("src/enterprise_federation_posture.rs", 2_250), /* 2026-09-13 (#3705): the DSN sslmode parser is shared with `transit_encryption::dsn_pins_sslmode_verify_full` (one definition) and the pg at-rest row cites the #3705 floor; MEASURED 2_183; ceiling 2_180 -> 2_250 (+67 headroom, lockstep, never lower). PRIOR: 2026-08-22 #3003 QUAL-10 (lockstep): the corrected boot-refusal remediation (it now states the `doctor --posture` diagnostic BYPASSES the armed gate and names the contracted exit codes) plus its two assertions land the file at 2_104; ceiling 2_100 -> 2_180 (+76 headroom). PRIOR: 2026-08-20 (#3061 GA Wave-2 Cluster A): check #15 is now BACKEND-AWARE — resolved from the store URL, keeping the byte-identical sqlcipher predicate on sqlite and swapping to a COMPENSATING pg at-rest control (DSN sslmode=verify-full machine-check + AI_MEMORY_PG_AT_REST_ATTESTED operator vouch) on a postgres:// backend so the count reaches full and the #17 boot gate can arm a pg node. Adds ENV_PG_AT_REST_ATTESTED, the dsn_pins_sslmode_verify_full parser + its unit test, store-URL test-isolation, and 3 pg-backend posture tests (compensating-pass / no-attestation-fail / weak-TLS-fail). Measured 1_985; ceiling 1_820 -> 2_100 (+115 headroom). PRIOR: 2026-08-20 (#2954 GA Wave-2): check #19 (append-only-audit-spine-armed pairing — append-only spine ON AND the daemon audit signing key armed) added to evaluate(), ENTERPRISE_FEDERATION_CHECK_COUNT 18 -> 19, set_fully_hardened_env arms AI_MEMORY_APPEND_ONLY + installs a daemon audit key (POSTURE_AUDIT_DIR static), 2 negative tests (append_only_disarmed / audit_signing_disarmed), and the module-doc THREE-beyond-ruling update. Measured 1_737 post-fmt; ceiling 1_650 -> 1_820 (+83 headroom). PRIOR: 2026-08-13 #2923 QUAL-10: the `asi-hard pinned knobs` row no longer renders a VACUOUS all-at-floor PASS under a non-`asi-hard` profile (`asi_hard_below_floor()` is empty there by construction — its own docs say to pair it with `is_asi_hard`), so the row now FAILS with an honest `floor was not evaluated` actual + a profile-specific fix, plus the `resolved_security_profile_label` helper and 3 subprocess-isolated posture-shape tests (standard / hardened / unrecognised). Measured 1_581 post-fmt; ceiling 1_480 -> 1_650 (+69 headroom). PRIOR: 2026-08-12 #2911 items 1-2 QUAL-10: check #17 (boot-refusal env self-attested) + check #18 (FED-RQ-03 POLICY_CURRENT) + 3 subprocess-isolated tests. Measured 1_406 post-fmt; ceiling 1_320 -> 1_480 (+74 headroom). PRIOR: 2026-08-11 #2905 §5.3 CI-fix QUAL-10: the 23 env-mutating posture tests each gained a `run_env_isolated_child_or_spawn` subprocess-isolation guard (deferred_audit precedent) so their `set_var`s cannot leak to concurrent http_create handler tests. Measured 1_239 post-fmt; ceiling 1_150 -> 1_320 (+81 headroom). PRIOR: 2026-08-11 v1.0.0 §5.3 cutline ruling QUAL-10: new module — the certified enterprise-federation posture `evaluate` + boot-refusing gate + doctor dispatch, shared SSOT for `ai-memory doctor --posture enterprise-federation` and `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`, plus the Fable-review B1/NB1 real-reader-reuse fixes and their exhaustive per-requirement test suite. Measured 1_059; ceiling 1_150 (+91 headroom). */
+    /* 2026-07-31 #2490 (follow-up) `test_run_dispatch_export_command` asserted the phantom-DB defect as expected behaviour (it dispatched `export` at a TestEnv path where no database was ever created and unwrapped the success); it is split into a refusal cell asserting the REASON plus a CONTROL proving a real corpus still exports with exit 0 and a non-empty artifact, landing the file at 11_719; ceiling 11_700 -> 11_780 (+61 headroom, lockstep). 2026-07-31 #2490 export/import return an exit code so a PARTIAL export or an incomplete import cannot present as success; the two dispatch arms grow from a bare tail-call to the `match ... { 0 => Ok(()), code => exit(code) }` shape the `Command::Config` precedent already uses, landing the file at 11_647; ceiling 11_640 -> 11_700 (+53 headroom, lockstep). */
+    /* 2026-07-17 #2167 extract run_sqlite_embedding_space_boot_maintenance helper + both-open-arms unit test to cover the boot-open Err arm (10_783). 2026-07-19 #2064 erasure gc-tick wiring stacked on the #2205 export --full + #1860 vectorlite serve/mcp boot funnels lands the merged file at 10_853; ceiling 10_850 -> 10_900 (lockstep). 2026-07-19 pre-ship 3x7: erasure sweep moved OFF the handler mutex (detached spawn_blocking arm + shared log helper) lands the file at 10_931; ceiling 10_900 -> 10_950 (lockstep). 2026-07-19 merged with the #2233/#2235 lineage boot-seed (+26) -> 10_957; ceiling 10_950 -> 11_000 (lockstep). 2026-07-19 #2271 consultation-posture mutation seam + behavior pin lands at 11_032; ceiling 11_000 -> 11_050 (lockstep). 2026-07-20 #2271 shutdown lifecycle hardening tracks every writer, bounds plain/TLS quiescence, drains deferred audit, and makes final witness/WAL certification fail closed; production plus regression coverage lands at 11_326, ceiling 11_050 -> 11_400 (+74 headroom, lockstep). 2026-07-21 #2290 sign the sync_cycle_once /sync/since pull GET (load daemon signing key + attach X-Memory-Sig/X-Memory-Nonce) lands the file at 11_406; ceiling 11_400 -> 11_450 (+44 headroom, lockstep). 2026-07-23 FBL-22 postgres serve maintenance loop (spawn_postgres_maintenance_loop_if_enabled gc + archive-purge + lease-sweep pg twin + bootstrap wiring + 2 spawn/skip unit tests) lands the file at 11_573; ceiling 11_450 -> 11_640 (+67 headroom, lockstep). */
+    // 2026-09-14 (#3711 rebased over #3705, resolved tree) — 4_950 -> 5_050: BOTH branches asked
+    // for 4_950 on their own bases (#3705 +TLS floor, #3711 +dlq_reason/origin-only sinks) and
+    // the two growths STACK on the resolved tree; MEASURED 4_962 by `wc -l` here (the Conductor's
+    // rule: take the maximum, then set the ceiling from the measured actual, never carry either
+    // branch's number). Ceiling 5_050 (+88 headroom, lockstep, never lower).
+    ("src/subscriptions.rs", 5_340), /* 2026-12-02 (#8119 k6 dispatch test polls the ack to a deadline, synced over #8287/#8288): the deadline-poll helper, its rationale doc, and the #8128-#8134/#8153 review-round pins stacked on #8288 land this file at MEASURED 5_327 (`wc -l`). Ceiling 5_320 -> 5_340 (+13 headroom, lockstep, never lower). PRIOR: 2026-10-29 (#8287 + #8288, PR #8294) bumped 5_260 to 5_320 (lockstep): DLQ-overflow and doctor timeout test hardening added 40 LOC inside cfg(test) mod tests; measured 5_296 by wc -l; +24 headroom. PRIOR: 2026-09-24 (#3941 snapshot the server-wide HMAC secret at dispatch): capturing `active_hooks_hmac_secret()` once on the caller thread before `rt.spawn` (so a sibling flip cannot reach a queued worker's lazy read) + its rationale doc + the current_thread red-first pin's src side grow the file to MEASURED 5_200 on the branch (5_188 on the base 2d959cab2 / c1a0ca59a). The PRIOR +89 (5_050 -> 5_200 at #3744, MEASURED 5_111) had already been consumed to 5_188 by landings between, leaving only +12, so this is a due lockstep bump not a fresh one. Ceiling 5_200 -> 5_260 (+60 headroom, lockstep, never lower). PRIOR: 2026-09-15 (#3744 userinfo strip): `authority_without_userinfo` — the ONE authority-bounding helper both SSRF guards now take their host from, so `https://a:b@169.254.169.254/` can no longer read its "host" as the username and walk past the private-range / loopback checks at registration — plus its three unit pins beside the existing SSRF cells (registration refusals naming the real host incl. IPv6 / link-local / percent-encoded userinfo; the DNS guard's second line stated explicitly; the helper's own contract) and the doc comments that carry the reasoning grow this file to MEASURED 5_111 on the branch alone (4_991 on the base 1ec64196b; identical on the wave-2 stack — a branch-level lockstep bump, not a merger bump). Never lower. Ceiling 5_050 -> 5_200 (+89 headroom, lockstep). PRIOR: 2026-09-13 (#3705): `validate_url_with` refuses every http:// target first (loopback included), the dispatcher trusts an operator-installed root (`install_dispatch_root_certificate` / `dispatch_root_certificate`, `[subscriptions].ca_cert`), and the eleven dispatch tests moved from a plaintext wiremock to an in-process TLS receiver; MEASURED 4_891; ceiling 4_850 -> 4_950 (+59 headroom, lockstep, never lower). PRIOR: 2026-09-05 #3465 QUAL-10 (agent-facing notify push): the `agent_notified` webhook-event const + its `WEBHOOK_EVENT_TYPES` entry + the `AgentNotifiedEventDetails` details struct (recipient / correlation id / sha256 content digest — never the body), plus the `webhook_event_consts_appear_in_array` unit test the `webhook_events` module doc has claimed since v0.7 but which did not exist anywhere in the tree (it parses `mod webhook_events` out of this file, so it cannot drift the way a restated list would), land the file at MEASURED 4_786 on the 9cc9cf1b base; ceiling 4_700 -> 4_850 (+64 headroom, lockstep, never lower). PRIOR: 2026-08-30 #3191 QUAL-10 (coordination-plane atomicity): F-4 atomic conditional DLQ INSERT (`INSERT ... SELECT ... WHERE (count) < cap`) replacing the two-statement probe-then-insert, and F-5 fail-closed audit-failure DLQ routing in the dispatch worker (route to DLQ + refuse to dispatch when the per-delivery audit write fails), plus their rationale docs, land the file at MEASURED 4_637; ceiling 4_600 -> 4_700 (+63 headroom, lockstep, never lower). PRIOR: 2026-08-22 #2592 QUAL-10 (silent-default cluster): `DISPATCH_SCAN_TRUNCATED_SUB_ID` + `record_dispatch_scan_truncation` (WARN + metric + durable subscription_dlq row for a subscriber scan cut at SUBSCRIPTION_DISPATCH_LIMIT) and their rationale docs land the file at 4_585; ceiling 4_520 -> 4_600 (+15 headroom, lockstep). PRIOR: 2026-07-31 #2445 — 2-line disposition note on the ordering-covered raw open; measured 4_502 PRIOR (rebased #3711 over #3705, same 4_950 asked by both): 2026-09-13 #3684/#3724 QUAL-10 (credential-to-sink family): the `dlq_reason` closed-vocabulary module (nine consts with their rationale), the origin-only `target` rendering in `send()` and the two SSRF validators, and the per-failure operator-log lines that keep the receiver's raw text OUT of the stored `subscription_dlq.last_error` land the file at MEASURED 4_881 (`wc -l`). The vocabulary lives here because `send()` is the ONE producer of the stored reason and the consts must sit beside it; the renderer and the transport classifier themselves live in the NEW `src/url_display.rs` (submodule-over-bump). Never lower. Ceiling 4_850 -> 4_950 (+69 headroom, lockstep). PRIOR: 2026-09-05 #3465 QUAL-10 (agent-facing notify push): the `agent_notified` webhook-event const + its `WEBHOOK_EVENT_TYPES` entry + the `AgentNotifiedEventDetails` details struct (recipient / correlation id / sha256 content digest — never the body), plus the `webhook_event_consts_appear_in_array` unit test the `webhook_events` module doc has claimed since v0.7 but which did not exist anywhere in the tree (it parses `mod webhook_events` out of this file, so it cannot drift the way a restated list would), land the file at MEASURED 4_786 on the 9cc9cf1b base; ceiling 4_700 -> 4_850 (+64 headroom, lockstep, never lower). PRIOR: 2026-08-30 #3191 QUAL-10 (coordination-plane atomicity): F-4 atomic conditional DLQ INSERT (`INSERT ... SELECT ... WHERE (count) < cap`) replacing the two-statement probe-then-insert, and F-5 fail-closed audit-failure DLQ routing in the dispatch worker (route to DLQ + refuse to dispatch when the per-delivery audit write fails), plus their rationale docs, land the file at MEASURED 4_637; ceiling 4_600 -> 4_700 (+63 headroom, lockstep, never lower). PRIOR: 2026-08-22 #2592 QUAL-10 (silent-default cluster): `DISPATCH_SCAN_TRUNCATED_SUB_ID` + `record_dispatch_scan_truncation` (WARN + metric + durable subscription_dlq row for a subscriber scan cut at SUBSCRIPTION_DISPATCH_LIMIT) and their rationale docs land the file at 4_585; ceiling 4_520 -> 4_600 (+15 headroom, lockstep). PRIOR: 2026-07-31 #2445 — 2-line disposition note on the ordering-covered raw open; measured 4_502 */
+    /* 2026-09-10 (#3587 U5a, swarm anti-drift scaffolding): 3_600 -> 3_900
+     * so U4 `install claude-code --hook capture` (Stop entry builder +
+     * command fn + apply/remove pair + docs; audit-B ≈ 90–140 LOC) and the
+     * operator-ruled Codex capture leg can land without a ceiling fight.
+     * This unit has no behaviour change. MEASURED 3_558 at U5a land
+     * (42 headroom under 3_600 — audit-C F12). #3297 re-MEASURED 3_715
+     * on 1880b1cc (`wc -l`; ceiling 3_900 unchanged, 185 headroom).
+     * Never lower. Ceiling 3_600 -> 3_900 (+342
+     * headroom, lockstep). PRIOR: 2026-09-02 (#3432) QUAL-10 lockstep: the two dry-run-diff redaction
+     * regression tests (a client config whose `mcpServers.<x>.env` block
+     * holds an API key must not have it printed, and `--apply` must still
+     * write the REAL key, not the mask) plus their fixture land the file at
+     * MEASURED 3_558; ceiling 3_500 -> 3_600 (+42 headroom, lockstep, never
+     * lowered). */
+    ("src/cli/install.rs", 3_900),
     // 2026-06-05 — bumped 3_500 → 3_700 by the #1508 v0.6.4→v0.7.0
     // migration-capability work: the operator-directed in-process
     // pre-migration DB snapshot (`snapshot_before_migration` +
@@ -1110,7 +1609,14 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // migration, zero speculative surface.
     // 2026-07-11 (#1949 merged): v80 lineage custody/revocation sqlite arm
     // lands the file at 5_300; ceiling 5_360 (+60 headroom).
-    ("src/storage/migrations.rs", 5_360),
+    // 2026-07-15 (#2024): v82 skill retire/delete migration arm lands the
+    // file at 5_372; ceiling 5_400 (+28 headroom). Additive migration only.
+    // 2026-07-17 (#2167 S1): the v84 embedding_space migration arm + SCHEMA
+    // column doc land migrations.rs at 5_446; ceiling 5_450 (+4 headroom).
+    // Additive ALTER-ADD-COLUMN migration only.
+    ("src/storage/migrations.rs", 7_400), /* 2026-09-13 (#3655 review rework, v99 `sync_peer_contact`): the v99 include_str const, `migrate_v99`, the literalised v98 arm plus the new tip arm land migrations.rs at MEASURED 7_309 (`wc -l` after `cargo fmt`). Ceiling 7_300 -> 7_400 (+91 headroom, lockstep, never lower). PRIOR: */
+    /* 2026-09-03 (#3344 v96 embed_skip rung merged onto the #3419 v95 rung): the merge result lands migrations.rs at 7_007 — neither side alone breached 6_930; 7_300 leaves room for the #3464 v97 rung. Prior: */
+    /* 2026-09-02 (#3419 attested-write replay ledger): the v95 `MIGRATION_V95_SQLITE` include + the `attested_write_ledger` bootstrap-SCHEMA table + index + the v95 ladder arm (and the literalisation of the settled v94 arm) grow this file to MEASURED 6_828. Ceiling 6_780 -> 6_930 (+102 headroom, lockstep, never lower). PRIOR: 2026-08-30 (#2555 schema_version poison guard): the `MAX_SCHEMA_VERSION` const + `max_schema_version()` accessor, the bootstrap-SCHEMA CHECK, the poison pre-check in `migrate()`, the v92 rebuild arm + `MIGRATION_V92_SQLITE` const, and the `schema_version_ceiling_ssot_2555` / `fresh_schema_version_is_bounded_2555` unit tests grow this file to MEASURED 6_690. Ceiling 6_640 -> 6_780 (+90 headroom, lockstep, never lower). PRIOR: 2026-08-30 (#3172 schema-masks-data-loss gate): the `lineage_integrity_watermark` bootstrap SCHEMA table grows this file to MEASURED 6_541 (the enforce gate itself lives in db::open/connection.rs + schema_integrity.rs, not here). Ceiling 6_540 -> 6_640 (+99 headroom, lockstep, never lower). PRIOR: 2026-08-25 (#3221 rebase onto 5cb2dc31): MEASURED 6_463. Ceiling 6_400 -> 6_540 (+77 headroom). Never lower a floor. */
     // llm.rs bumped 3_500 → 5_200 by FX-D2 to accommodate PERF-9
     // (36e2573a3 — `OllamaClient` blocking → async `reqwest::Client`
     // conversion) and the #1361 med/low findings batch fold-in.
@@ -1139,19 +1645,78 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // method + 8 wiremock/unit tool-calling tests (file grew to 6_012);
     // 6_060 = 48 headroom. Refactor-split into `src/llm/{…}.rs` remains the
     // tracked post-ship ARCH cleanup.
-    ("src/llm.rs", 6_060),
+    // 2026-07-31 (#2577): 6_060 -> 6_080. +15 LOC for the recall-scoped
+    // embed budget primitives (`embed_text_with_budget` /
+    // `embed_text_async_with_budget`) — the read path needs a bound the
+    // 30 s `GENERATE_TIMEOUT` does not give it, and the budget must live
+    // beside the client that owns the cancellable future. Bumped in
+    // lockstep per the QUAL-10 contract; thresholds rise, never fall.
+    // 2026-08-15 (F-L1 contradiction-detector hardening): 6_080 -> 6_360.
+    // The bare "yes/no" contradiction prompt lets a WEAK local model cry wolf
+    // on temporal supersessions + different-subject pairs (spurious
+    // `contradicts` edges). Added the deterministic `shares_subject_token` /
+    // `subject_tokens` subject-overlap pre-check + `CONTRADICTION_STOPWORDS` /
+    // `MIN_SUBJECT_TOKEN_LEN` consts that GATE the LLM call, the two
+    // discriminator clauses on `CONTRADICTION_PROMPT`, and 9 pre-check/gate
+    // tests (pure + wiremock), growing the file to 6_344; 6_360 = 16 headroom.
+    // Refactor-split into `src/llm/{…}.rs` remains the tracked post-ship
+    // ARCH cleanup.
+    // 2026-08-22 (#3140 sync↔async bridge bound): 6_360 -> 6_780. The
+    // unbounded `block_on_local` was RETIRED and replaced by
+    // `block_on_local_bounded`, which wraps all three runtime-flavor arms in
+    // `tokio::time::timeout` and adds a driver-independent OS-thread alarm
+    // (`spawn_wallclock_alarm` + `WallclockAlarmGuard` + the
+    // `BRIDGE_ALARM_GRACE`/`BRIDGE_ALARM_POLL` consts) on the multi-thread
+    // arm, whose timer belongs to a runtime this thread does not drive. Adds
+    // the four derived budget constants (`BRIDGE_BUDGET_FACTOR`,
+    // `BRIDGE_{GENERATE,HEALTH,PULL}_BUDGET`), `bridge_embed_batch_budget`,
+    // `EPHEMERAL_RUNTIME_BUILD_MSG`, the `bridge_budget_tests_3140` module
+    // (6 tests incl. a deterministic starved-time-driver reproduction), and
+    // the wiremock-test `bridge_call` / `bounded_test_client` guards. Growth
+    // is bound-and-proof, not feature surface: a bridge with no wall-clock
+    // ceiling burned a full 80-minute macOS CI job. Measured 6_714; ceiling
+    // 6_780 (+66 headroom). Refactor-split into `src/llm/{…}.rs` remains the
+    // tracked post-ship ARCH cleanup.
+    /* 2026-09-12 chain 12 (Conductor lockstep): #3648 replaces free-text
+     * provider errors with the bounded `ProviderError`/`ProviderFailure`
+     * types and deletes `read_capped_text`, measuring 6_874. Raised to the
+     * EXACT actual. The standing refactor-split into `src/llm/{…}.rs` is
+     * now overdue and is tracked separately. */
+    //
+    // 2026-09-19 (#3627 re-cut on the rehearsal tip e179825c8) — re-MEASURED
+    // 6_917 (`wc -l`); ceiling 7_050 UNCHANGED (rule f: ceilings are not
+    // bumped). The rehearsal tip already carried the retired-alias removal
+    // with the refusal gate living HERE (325ab154f, 6_971); the re-cut moves
+    // that gate to `src/config.rs` beside the resolver mirror tables it
+    // guards (`RECOGNIZED_LLM_BACKENDS` / `is_recognized_llm_backend` /
+    // `unrecognized_llm_backend_error`), so this file goes DOWN by 54 and only
+    // the per-funnel wrapping that cannot live elsewhere stays. Submodule-
+    // over-bump, the `src/store/postgres.rs` shape, applied to a file whose
+    // refactor-split is still the tracked post-ship ARCH cleanup.
+    // 2026-09-23 (#3822 internal-only inference egress, 5-agent vote 4d3ea1c5):
+    // the seven `*_pinned` reqwest-client constructors + `apply_internal_egress_pin`
+    // + their docs (resolve-then-pin for the InternalOnly posture: resolve_to_addrs
+    // + redirect Policy::none + no_proxy) land llm.rs at MEASURED 7_128 (`wc -l`,
+    // up from 6_923 at base aff5748f0, +205). Ceiling 7_050 -> 7_200 (+72 headroom,
+    // lockstep, never lower). Pinned-constructor family is the new inference-egress
+    // pin surface and cannot live elsewhere (it wraps the LlmClient builders).
+    ("src/llm.rs", 7_200),
 ];
+
+/// A ceiling-table path resolved against the crate root (not the cwd).
+fn manifest_path(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
 
 #[test]
 fn qual_10_no_module_exceeds_size_ceiling() {
     let mut violations: Vec<String> = Vec::new();
     for (path, ceiling) in MODULE_SIZE_CEILINGS {
-        let Ok(content) = fs::read_to_string(path) else {
-            // Missing files imply a refactor split — that's OK,
-            // remove the row from the table on the next contributor's
-            // pass. Don't error here.
-            continue;
-        };
+        // A row whose file is gone is a red (#7260): a moved or split module
+        // must drop or rename its row in the same change, never silently
+        // lose its ceiling. `pin_file` panics naming the missing path.
+        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
+            .unwrap_or_else(|e| panic!("read {path}: {e}"));
         let line_count = content.lines().count();
         if line_count > *ceiling {
             violations.push(format!(
@@ -1177,9 +1742,8 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
     // gets tightened on every refactor.
     let mut weak_ceilings: Vec<String> = Vec::new();
     for (path, ceiling) in MODULE_SIZE_CEILINGS {
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
+        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
+            .unwrap_or_else(|e| panic!("read {path}: {e}"));
         let line_count = content.lines().count();
         // Headroom ratio: ceiling / actual. Tighten when > 1.50
         // (i.e. ceiling > 1.5 * actual). Use integer math to keep

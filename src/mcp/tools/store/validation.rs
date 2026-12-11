@@ -77,6 +77,34 @@ pub(super) fn default_on_conflict_for_client(mcp_client: Option<&str>) -> OnConf
     OnConflict::Merge
 }
 
+/// v1.0.0 #2878 — the ONE builder for the typed `CONFLICT:` string a
+/// `(title, namespace)` collision returns on the MCP `memory_store`
+/// `on_conflict=error` path, whether the collision is PROBE-detected (an
+/// existing row seen up front, in [`parse_and_build_memory`]) or WRITE-detected
+/// (the fail-closed `db::insert_no_overwrite` refused a racer, in
+/// `super::handle_store`). Single-sources the wire shape — the message literal
+/// lives at exactly one site — so a race-detected conflict is byte-identical to
+/// a probe-detected one.
+///
+/// #3695 / #3696 — an EMPTY `existing_id` is the Refused rendering: the slot
+/// is held by a row this caller cannot read (hidden lifecycle, or another
+/// agent's private row). The merge hint would be a lie there — no
+/// `on_conflict` mode writes into a row the caller cannot read — so the
+/// remedy offered is the only one that exists: another title (or `version`,
+/// which suffixes to a free slot).
+pub(super) fn conflict_error_message(title: &str, namespace: &str, existing_id: &str) -> String {
+    let remedy = if existing_id.is_empty() {
+        "The slot is held by a row not readable by this caller; choose another title \
+         or pass on_conflict='version' to suffix it."
+    } else {
+        "Pass on_conflict='merge' to update in place or 'version' to suffix the title."
+    };
+    format!(
+        "CONFLICT: memory with title '{title}' already exists in namespace \
+         '{namespace}' (existing id: {existing_id}). {remedy}"
+    )
+}
+
 /// #881 — input-parse + validation + memory-construction extracted
 /// from the monolithic `handle_store`. Returns the parsed
 /// `(memory, on_conflict, agent_id, explicit_scope)` tuple ready for
@@ -164,6 +192,11 @@ pub(super) fn parse_and_build_memory(
     validate::validate_title(title).map_err(|e| e.to_string())?;
     validate::validate_content(content).map_err(|e| e.to_string())?;
     validate::validate_namespace(&namespace).map_err(|e| e.to_string())?;
+    // #2357 (W1A4-08) — the MCP store path validates inline (it does not
+    // route through `validate::validate_create`), so the R22 reserved
+    // write-namespace refusal must be consulted here explicitly or the
+    // HTTP-only funnel leaves this surface open.
+    validate::reject_reserved_write_namespace(&namespace).map_err(|e| e.to_string())?;
     validate::validate_source(&source).map_err(|e| e.to_string())?;
     validate::validate_tags(&tags).map_err(|e| e.to_string())?;
     validate::validate_priority(priority).map_err(|e| e.to_string())?;
@@ -174,6 +207,9 @@ pub(super) fn parse_and_build_memory(
     } else {
         serde_json::json!({})
     };
+    // #8443: `content_principal` is server-stamped. A caller-supplied value
+    // (for example a claimed owner) is dropped before anything reads it.
+    crate::role_grounding::strip_content_principal(&mut metadata);
     // Resolve agent_id via the NHI-hardened precedence chain and merge into
     // metadata. Explicit values win in this order:
     //   1. top-level `agent_id` param
@@ -185,8 +221,16 @@ pub(super) fn parse_and_build_memory(
             .get(param_names::AGENT_ID)
             .and_then(serde_json::Value::as_str)
     });
-    let agent_id = crate::identity::resolve_agent_id(explicit_agent_id, mcp_client)
-        .map_err(|e| e.to_string())?;
+    // #3171 — this id is not mere attribution: it is stamped as
+    // `metadata.agent_id` (the OWNER every later owner gate compares against),
+    // and it is the permission subject, the capability-token binding and the
+    // QUOTA KEY. Both channels above are self-asserted, so under the
+    // multi-tenant posture a caller could stamp another principal as the owner
+    // of a row it wrote (and charge that principal's quota). Bind the subject
+    // to the enforced-read caller; single-operator default unchanged.
+    let agent_id =
+        crate::identity::resolve_governance_subject(explicit_agent_id, mcp_client, "store")
+            .map_err(|e| e.to_string())?;
     if let Some(obj) = metadata.as_object_mut() {
         obj.insert(
             "agent_id".to_string(),
@@ -221,20 +265,22 @@ pub(super) fn parse_and_build_memory(
     // exists; `Merge` defers to the legacy code path below.
     let resolved_title = match on_conflict {
         OnConflict::Error => {
+            // #3696 — probe as the ENFORCED-read caller: an occupant this
+            // caller cannot read (another agent's private row, or a hidden
+            // one) is never named here; the write's own admission refuses it
+            // typed and unnamed.
+            let viewer = crate::identity::resolve_read_visibility_caller();
             if let Some(existing_id) =
-                db::find_by_title_namespace(conn, title, &namespace).map_err(|e| e.to_string())?
+                db::find_by_title_namespace(conn, title, &namespace, viewer.as_deref()).map_err(
+                    |e| crate::mcp::error_text::mcp_foreign_err("find_by_title_namespace", e),
+                )?
             {
-                return Err(format!(
-                    "CONFLICT: memory with title '{title}' already exists in namespace \
-                     '{namespace}' (existing id: {existing_id}). Pass \
-                     on_conflict='merge' to update in place or 'version' to suffix the title."
-                ));
+                return Err(conflict_error_message(title, &namespace, &existing_id));
             }
             title.to_string()
         }
-        OnConflict::Version => {
-            db::next_versioned_title(conn, title, &namespace).map_err(|e| e.to_string())?
-        }
+        OnConflict::Version => db::next_versioned_title(conn, title, &namespace)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("next_versioned_title", e))?,
         OnConflict::Merge => title.to_string(),
     };
 
@@ -308,8 +354,33 @@ pub(super) fn parse_and_build_memory(
         crate::validate::validate_source_span(span).map_err(|e| e.to_string())?;
     }
 
+    // #2258 / #1834 — caller-supplied claim-bitemporal VALID-time bounds.
+    // Both are optional RFC3339 timestamps validated up front (a non-RFC3339
+    // value is compared lexicographically against the stored bounds at
+    // `valid_at` recall time, so it must be rejected here, not stored). The
+    // persist layer stamps `valid_from` at create and preserves it immutably
+    // on upsert (`db::insert` ON CONFLICT keeps the stored value); `valid_until`
+    // COALESCEs so a caller can also set it here (it stays updatable via
+    // `memory_update`).
+    let valid_from = match params[param_names::VALID_FROM].as_str().map(str::trim) {
+        Some(s) if !s.is_empty() => {
+            crate::validate::validate_valid_at(s).map_err(|e| e.to_string())?;
+            Some(s.to_string())
+        }
+        _ => None,
+    };
+    let valid_until = match params[param_names::VALID_UNTIL].as_str().map(str::trim) {
+        Some(s) if !s.is_empty() => {
+            crate::validate::validate_valid_at(s).map_err(|e| e.to_string())?;
+            Some(s.to_string())
+        }
+        _ => None,
+    };
+
     let mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+        valid_from,
+        valid_until,
         id: uuid::Uuid::new_v4().to_string(),
         tier,
         namespace,
@@ -361,6 +432,53 @@ mod tests {
         assert_eq!(OnConflict::parse("merge").unwrap(), OnConflict::Merge);
         assert_eq!(OnConflict::parse("version").unwrap(), OnConflict::Version);
         assert!(OnConflict::parse("nope").is_err());
+    }
+
+    /// #2357 (W1A4-08) — the MCP store path must refuse the write-reserved
+    /// `_peer_head_entanglement` namespace exactly as the HTTP
+    /// `validate_create` funnel does (missed-surface enforcement parity).
+    #[test]
+    fn issue_2357_store_rejects_reserved_write_namespace() {
+        use crate::config::ResolvedTtl;
+        use crate::storage as db;
+        use serde_json::json;
+
+        let conn = db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
+        let ttl = ResolvedTtl::default();
+        let params = json!({
+            "title": "issue-2357-reserved-ns",
+            "content": "memory body",
+            "namespace": crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE,
+        });
+        let err = parse_and_build_memory(&params, None, &ttl, &conn)
+            .expect_err("reserved namespace must be refused on the MCP store surface");
+        assert!(err.contains("reserved"), "got: {err}");
+    }
+
+    /// #3362 — the MCP store parser refuses every system-prefixed namespace,
+    /// including the two attacker-controlled identity/message targets from the
+    /// validation sweep.
+    #[test]
+    fn issue_3362_store_rejects_messages_and_agents_namespaces() {
+        use crate::config::ResolvedTtl;
+        use crate::storage as db;
+        use serde_json::json;
+
+        let conn = db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
+        let ttl = ResolvedTtl::default();
+        for namespace in ["_messages/ai:victim", "_agents"] {
+            let params = json!({
+                "title": "forged system row",
+                "content": "attacker-controlled body",
+                "namespace": namespace,
+            });
+            let err = parse_and_build_memory(&params, Some("ai:mallory"), &ttl, &conn)
+                .expect_err("system namespace must be refused on the MCP store surface");
+            assert!(
+                err.contains("reserved for substrate-internal records"),
+                "unexpected refusal for {namespace}: {err}"
+            );
+        }
     }
 
     #[test]

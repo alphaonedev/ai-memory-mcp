@@ -22,9 +22,12 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc, clippy::too_many_lines)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::db;
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
@@ -34,7 +37,7 @@ use ai_memory::models::{
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::json;
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 fn local_runs_root() -> PathBuf {
@@ -140,7 +143,7 @@ fn build_router(db_path: &Path) -> axum::Router {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -149,17 +152,30 @@ fn build_router(db_path: &Path) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec!["ai:operator-admin".to_string()]),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -181,7 +197,7 @@ async fn forget_as_admin(router: axum::Router, body: serde_json::Value) -> Statu
 #[tokio::test]
 async fn http_admin_namespace_none_forget_refused_on_governed_ns_1849() {
     let _dir = fresh_dir();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
 
     let id_held = {
@@ -217,7 +233,7 @@ async fn http_admin_namespace_none_forget_refused_on_governed_ns_1849() {
 #[tokio::test]
 async fn http_admin_namespace_none_forget_allows_ungoverned_1849() {
     let _dir = fresh_dir();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
 
     let id_open = {
@@ -247,7 +263,7 @@ async fn http_admin_namespace_none_forget_allows_ungoverned_1849() {
 #[tokio::test]
 async fn http_admin_namespace_some_forget_unchanged_1849() {
     let _dir = fresh_dir();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
 
     {

@@ -28,7 +28,7 @@
 //! connection. `:memory:` databases are connection-private — the
 //! spawned thread would be unable to find any subscriptions and the
 //! tests would silently pass without exercising the HTTP path. We use
-//! a `NamedTempFile` so the spawned dispatch thread shares the same
+//! a `SidecarTempFile` so the spawned dispatch thread shares the same
 //! WAL-mode `SQLite` file the foreground request used.
 //!
 //! ## Why a tiny `tokio::time::sleep`
@@ -39,19 +39,21 @@
 //! than picking an arbitrary fixed sleep — keeps the suite fast while
 //! tolerating slow CI.
 
+use common::tmp_retain;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod common;
+use common::tls_receiver::{Recorded, Respond, TlsReceiver};
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
@@ -64,10 +66,12 @@ use ai_memory::subscriptions::{self, NewSubscription};
 /// the `Connection::open` reopen and first-call cold root-cert TLS init
 /// can take several seconds — still observes the POST within it. A
 /// genuine dispatch-drop never reaches the sink and still trips this
-/// deadline, so detection power is preserved. Mirrors the #1477
-/// `SINK_POLL_DEADLINE` / #1475 `DRAIN_DEADLINE` convention (the prior
-/// inline 5s budget was too tight and flaked under full-suite
-/// saturation; the stale "within 2s" panic strings predated even that).
+/// deadline, so detection power is preserved. Mirrors the #1475
+/// `DRAIN_DEADLINE` convention (the prior inline 5s budget was too
+/// tight and flaked under full-suite saturation; the stale "within 2s"
+/// panic strings predated even that). #3589 retired the sibling
+/// `SINK_POLL_DEADLINE` 30 s receipt window on
+/// `postgres_subscription_dispatch` in favour of `wait_dispatch_idle`.
 const WEBHOOK_RECEIPT_DEADLINE: Duration = Duration::from_secs(30);
 
 /// #1478 — poll cadence while waiting for the dispatched POST to arrive.
@@ -80,12 +84,12 @@ const WEBHOOK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 struct HttpHarness {
     router: axum::Router,
     db_path: std::path::PathBuf,
-    _tempfile: NamedTempFile,
+    _tempfile: SidecarTempFile,
 }
 
 impl HttpHarness {
     fn new() -> Self {
-        let f = NamedTempFile::new().expect("tempfile");
+        let f = SidecarTempFile::new().expect("tempfile");
         let db_path = f.path().to_path_buf();
         // Open + run all migrations.
         let _ = ai_memory::db::open(&db_path).expect("db::open");
@@ -116,7 +120,7 @@ impl HttpHarness {
             storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
             #[cfg(feature = "sal")]
             store,
-            llm: Arc::new(None),
+            llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
             auto_tag_model: Arc::new(None),
             llm_call_timeout: std::time::Duration::from_secs(30),
             replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -126,17 +130,30 @@ impl HttpHarness {
                 ai_memory::identity::replay::FederationNonceCache::default(),
             ),
             autonomous_hooks: false,
+            auto_tag_queue: None,
+            atomise_queue: None,
             recall_scope: Arc::new(None),
             deferred_audit_queue: Arc::new(None),
             admin_agent_ids: Arc::new(Vec::new()),
             rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-            resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+            resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+                ai_memory::config::ResolvedModels::default(),
+            )),
             runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
             max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
         };
         let api_key_state = ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         };
         let router = ai_memory::build_router(api_key_state, app_state);
 
@@ -208,11 +225,11 @@ fn subscribe_all(db_path: &Path, mock_url: &str) -> String {
 /// UUID path + the dedicated listener pin in `fresh_mock` together
 /// ensure stragglers cannot pollute the count.
 async fn wait_for_event(
-    mock: &MockServer,
+    mock: &TlsReceiver,
     expected_event: &str,
     expected_path: &str,
     total: Duration,
-) -> Option<wiremock::Request> {
+) -> Option<Recorded> {
     let deadline = std::time::Instant::now() + total;
     loop {
         let received = mock.received_requests().await.unwrap_or_default();
@@ -233,37 +250,15 @@ async fn wait_for_event(
     }
 }
 
-/// Stand up a wiremock that always returns 200 OK on POST `/hook/<uuid>`.
-///
-/// #1201 — every test gets a dedicated `TcpListener` (bypassing the
-/// `MOCK_SERVER_POOL`) AND a unique per-test path. Both layers
-/// independently prevent the cross-test bleed surfaced under
-/// full-suite parallel-binary load.
-fn fresh_mock_listener() -> std::net::TcpListener {
-    // bind retries on EADDRINUSE (5 attempts, 50 ms backoff).
-    let mut last_err = None;
-    for _ in 0..5 {
-        match std::net::TcpListener::bind("127.0.0.1:0") {
-            Ok(l) => return l,
-            Err(e) => {
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-    panic!("#1201: failed to bind ephemeral port for mock after 5 attempts: {last_err:?}");
-}
-
-async fn fresh_mock() -> (MockServer, String, String) {
-    let listener = fresh_mock_listener();
-    let mock = MockServer::builder().listener(listener).start().await;
+/// Stand up a TLS receiver (#3705 — every `http://` webhook target is
+/// refused, loopback included) that always returns 200 OK, on a
+/// per-test UUID path (`/hook/<uuid>`, #1201) so a foreign POST cannot be
+/// mis-counted as this test's event.
+async fn fresh_mock() -> (TlsReceiver, String, String) {
+    let tls = common::tls_receiver::dispatch_tls(&std::env::temp_dir());
+    let mock = TlsReceiver::start(tls, Respond::ok()).await;
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let path_str = format!("/hook/{unique}");
-    Mock::given(method("POST"))
-        .and(path(path_str.clone()))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&mock)
-        .await;
     let url = format!("{}{}", mock.uri(), path_str);
     (mock, path_str, url)
 }
@@ -278,8 +273,17 @@ fn seed_memory(db_path: &Path, title: &str, namespace: &str) -> String {
     conn.execute(
         "INSERT INTO memories (id, title, content, tier, namespace, tags, priority, \
          confidence, source, metadata, created_at, updated_at, access_count) \
-         VALUES (?1, ?2, ?3, 'mid', ?4, '[]', 5, 1.0, 'cli', '{}', ?5, ?5, 0)",
-        rusqlite::params![id, title, "test content", namespace, now],
+         VALUES (?1, ?2, ?3, 'mid', ?4, '[]', 5, 1.0, 'cli', ?6, ?5, ?5, 0)",
+        // These anonymous webhook fixtures need readable, unowned sources
+        // for the current link and consolidation read gates (#3498/#3380).
+        rusqlite::params![
+            id,
+            title,
+            "test content",
+            namespace,
+            now,
+            json!({"scope": "collective"}).to_string()
+        ],
     )
     .expect("insert memory");
     id

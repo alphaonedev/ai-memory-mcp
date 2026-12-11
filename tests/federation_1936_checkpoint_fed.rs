@@ -29,6 +29,8 @@
 //! the strict/permissive knob, and the peer-enrollment posture from the
 //! process-global environment, so every case runs under one async mutex.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,6 +49,50 @@ use ai_memory::identity::keypair as kp_mod;
 /// Process-global async mutex — the funnel reads env vars this test mutates.
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
+/// #3582: authorize only this fixture's peer and namespace. The caller holds
+/// ENV_LOCK until after this guard drops, including during panic unwinding.
+struct NamespaceScopeGuard([(&'static str, Option<std::ffi::OsString>); 2]);
+
+impl NamespaceScopeGuard {
+    fn new(peer: &str, namespace: &str) -> Self {
+        use ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV;
+        use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+        let guard = Self([
+            (PEER_ATTESTATION_ENV, std::env::var_os(PEER_ATTESTATION_ENV)),
+            (
+                REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                std::env::var_os(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV),
+            ),
+        ]);
+        let allowlist = json!({peer: {
+            "allowed_sender_agent_ids": [peer],
+            "allowed_namespaces": [namespace],
+        }});
+        // SAFETY: every caller holds ENV_LOCK; Drop restores both variables
+        // before that async mutex guard is released.
+        unsafe {
+            std::env::set_var(PEER_ATTESTATION_ENV, allowlist.to_string());
+            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
+        }
+        guard
+    }
+}
+
+impl Drop for NamespaceScopeGuard {
+    fn drop(&mut self) {
+        // SAFETY: the enclosing test still holds ENV_LOCK.
+        for (key, previous) in &self.0 {
+            unsafe {
+                if let Some(value) = previous {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
+}
+
 const RESOLVER_ENROLLED: &str = "ai:epoch-operator-1936";
 const RESOLVER_GHOST: &str = "ai:ghost-resolver-1936";
 const CHECKPOINT_SIG_ENV: &str = "AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG";
@@ -60,7 +106,7 @@ fn enrolled_key_dir() -> (&'static std::path::Path, kp_mod::AgentKeypair) {
     let (p, kp) = DIR.get_or_init(|| {
         let tmp = tempfile::TempDir::new().expect("key tempdir");
         let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp); // leak: keep the dir for the whole test binary
+        tmp_retain::retain(tmp); // leak: keep the dir for the whole test binary
         let kp = kp_mod::generate(RESOLVER_ENROLLED).expect("generate resolver");
         let pub_only = kp_mod::AgentKeypair {
             agent_id: RESOLVER_ENROLLED.to_string(),
@@ -77,7 +123,8 @@ fn enrolled_key_dir() -> (&'static std::path::Path, kp_mod::AgentKeypair) {
 /// v0.8 strict peer-enrollment default would 401 an unenrolled push before the
 /// funnel; opt to the permissive posture like `tests/g_issue_238`). Held under
 /// `ENV_LOCK` by every caller.
-fn reset_env(require_checkpoint_sig: Option<&str>) {
+fn reset_env(require_checkpoint_sig: Option<&str>) -> NamespaceScopeGuard {
+    let scope = NamespaceScopeGuard::new("peer-1936", "_epoch");
     let (dir, _) = enrolled_key_dir();
     unsafe {
         std::env::set_var(kp_mod::KEY_DIR_ENV, dir);
@@ -88,6 +135,7 @@ fn reset_env(require_checkpoint_sig: Option<&str>) {
             None => std::env::remove_var(CHECKPOINT_SIG_ENV),
         }
     }
+    scope
 }
 
 fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
@@ -99,9 +147,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         true,
     )));
     let store: Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"))
     };
     let app_state = ai_memory::handlers::AppState {
@@ -117,7 +165,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -126,17 +174,30 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db)
 }
@@ -217,7 +278,7 @@ async fn count_resolved(db: &ai_memory::handlers::Db, id: &str) -> Option<String
 #[tokio::test]
 async fn epoch_advance_resolution_round_trips_strict() {
     let _guard = ENV_LOCK.lock().await;
-    reset_env(None); // knob unset → default fail-closed
+    let _scope = reset_env(None); // knob unset → default fail-closed
     let (_dir, resolver_kp) = enrolled_key_dir();
     let (router, db) = build_router_with_db();
     let cp = resolved_epoch_checkpoint("cp-epoch-rt", RESOLVER_ENROLLED, "deadbeef", &resolver_kp);
@@ -249,7 +310,7 @@ async fn epoch_advance_resolution_round_trips_strict() {
 #[tokio::test]
 async fn strict_refuses_unenrolled_resolver() {
     let _guard = ENV_LOCK.lock().await;
-    reset_env(Some("1")); // explicit fail-closed
+    let _scope = reset_env(Some("1")); // explicit fail-closed
     // A resolver with NO enrolled key on the receiver, signed by its own key.
     let ghost_kp = kp_mod::generate(RESOLVER_GHOST).unwrap();
     let (router, db) = build_router_with_db();
@@ -264,7 +325,7 @@ async fn strict_refuses_unenrolled_resolver() {
 #[tokio::test]
 async fn escape_hatch_permissive_applies_unenrolled() {
     let _guard = ENV_LOCK.lock().await;
-    reset_env(Some("0")); // operator opt-out
+    let _scope = reset_env(Some("0")); // operator opt-out
     let ghost_kp = kp_mod::generate(RESOLVER_GHOST).unwrap();
     let (router, db) = build_router_with_db();
     let cp = resolved_epoch_checkpoint("cp-permissive", RESOLVER_GHOST, "allowed", &ghost_kp);
@@ -285,7 +346,7 @@ async fn escape_hatch_permissive_applies_unenrolled() {
 #[tokio::test]
 async fn forged_signature_rejected_even_permissive() {
     let _guard = ENV_LOCK.lock().await;
-    reset_env(Some("0")); // permissive — forged still refused
+    let _scope = reset_env(Some("0")); // permissive — forged still refused
     // Sign with mallory's key but attribute to the ENROLLED resolver: the
     // signature will not verify against the resolver's enrolled key.
     let mallory = kp_mod::generate("ai:mallory-1936").unwrap();
@@ -309,7 +370,7 @@ async fn forged_signature_rejected_even_permissive() {
 #[tokio::test]
 async fn idempotent_replay_is_noop() {
     let _guard = ENV_LOCK.lock().await;
-    reset_env(None);
+    let _scope = reset_env(None);
     let (_dir, resolver_kp) = enrolled_key_dir();
     let (router1, db) = build_router_with_db();
     let cp = resolved_epoch_checkpoint("cp-replay", RESOLVER_ENROLLED, "once", &resolver_kp);
@@ -340,7 +401,7 @@ async fn idempotent_replay_is_noop() {
 #[tokio::test]
 async fn divergent_resolution_conflicts_first_wins() {
     let _guard = ENV_LOCK.lock().await;
-    reset_env(None);
+    let _scope = reset_env(None);
     let (_dir, resolver_kp) = enrolled_key_dir();
     let (router, db) = build_router_with_db();
 
@@ -368,9 +429,9 @@ async fn divergent_resolution_conflicts_first_wins() {
 /// sequence lands against one substrate).
 fn router_sharing_db(db: &ai_memory::handlers::Db) -> axum::Router {
     let store: Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"))
     };
     let app_state = ai_memory::handlers::AppState {
@@ -386,7 +447,7 @@ fn router_sharing_db(db: &ai_memory::handlers::Db) -> axum::Router {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -395,18 +456,31 @@ fn router_sharing_db(db: &ai_memory::handlers::Db) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     ai_memory::build_router(
         ai_memory::handlers::ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         },
         app_state,
     )
@@ -436,6 +510,8 @@ async fn broadcast_includes_checkpoint_in_push_body() {
         axum::serve(listener, app).await.ok();
     });
 
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let cfg = ai_memory::federation::FederationConfig {
         policy: ai_memory::replication::QuorumPolicy::new(
             2,
@@ -447,6 +523,8 @@ async fn broadcast_includes_checkpoint_in_push_body() {
         peers: vec![ai_memory::federation::PeerEndpoint {
             id: "peer-cap".to_string(),
             sync_push_url: format!("http://{addr}/api/v1/sync/push"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(2))

@@ -22,7 +22,7 @@
 
 use serde_json::{Value, json};
 
-use crate::governance::agent_action::{AgentAction, action_kinds as ak, check_agent_action};
+use crate::governance::agent_action::{AgentAction, action_kinds as ak};
 use crate::mcp::param_names;
 
 /// Default `agent_id` echoed back when the caller (MCP or CLI) does
@@ -56,11 +56,28 @@ pub fn handle_check_agent_action(
         .and_then(Value::as_str)
         .ok_or_else(|| "kind is required".to_string())?;
     let action = build_action(kind, arguments)?;
-    let agent_id = arguments
+    // #3363 — `agent_id` is the SUBJECT the rules engine judges (and the
+    // identity the `governance_audit` decision row is written against), so it
+    // may not be self-asserted. Pre-#3363 the wire value was taken verbatim,
+    // never even reaching `validate_agent_id`: `{"agent_id": "../../etc"}` was
+    // accepted and `AI_MEMORY_AGENT_ID=ai:realcaller` could have its actions
+    // judged under any other principal's rules. A PRESENT value is now
+    // wire-validated and bound to the enforced caller (fail-closed on
+    // disagreement); an ABSENT one takes the enforced caller when the
+    // multi-tenant posture is engaged, else the documented
+    // [`DEFAULT_AGENT_ID`] fallback — so the single-operator default and the
+    // CLI-symmetric wire string are byte-identical to pre-#3363.
+    let requested = arguments
         .get(param_names::AGENT_ID)
         .and_then(Value::as_str)
-        .unwrap_or(DEFAULT_AGENT_ID)
-        .to_string();
+        .filter(|s| !s.is_empty());
+    let agent_id = if requested.is_some() {
+        crate::identity::resolve_governance_subject(requested, None, "check agent actions")
+            .map_err(|e| e.to_string())?
+    } else {
+        crate::identity::resolve_read_visibility_caller()
+            .unwrap_or_else(|| DEFAULT_AGENT_ID.to_string())
+    };
     run_check(conn, &agent_id, kind, &action)
 }
 
@@ -85,6 +102,23 @@ pub fn run_check(
     kind: &str,
     action: &AgentAction,
 ) -> Result<Value, String> {
+    run_check_attributed(conn, agent_id, kind, action).map(|(envelope, _)| envelope)
+}
+
+/// #4044 — [`run_check`] that also returns the governance policy version
+/// that EVALUATED the verdict (read in the same snapshot as the rules). A
+/// caller that signs a further artefact about the verdict (the CLI stopper
+/// enforcement anchor) binds THIS version instead of re-reading it.
+///
+/// # Errors
+///
+/// Same as [`run_check`].
+pub fn run_check_attributed(
+    conn: &rusqlite::Connection,
+    agent_id: &str,
+    kind: &str,
+    action: &AgentAction,
+) -> Result<(Value, crate::governance::policy_version::PolicyVersion), String> {
     // v0.7.0 #1023 (Agent-1 #9) — MCP-side `memory_check_agent_action`
     // intentionally uses the un-cached entry point. The MCP server
     // runs as a SEPARATE process from the HTTP daemon (stdio
@@ -106,12 +140,26 @@ pub fn run_check(
     // to `ToolDispatchCtx` would let this entry point switch to
     // `check_agent_action_cached(conn, Some(&cache), agent_id, action)`
     // with no other call-site change. Tracked as follow-up to #1023.
-    let decision = check_agent_action(conn, agent_id, action).map_err(|e| e.to_string())?;
-    Ok(json!({
-        "decision": decision,
-        "kind": kind,
-        "agent_id": agent_id,
-    }))
+    // #2356 (W1A6-03) — `memory_check_agent_action` is the explicit
+    // governance-decision surface; consult the `pre_governance_decision`
+    // mandatory-hook-presence gate BEFORE the rules engine dispatches.
+    // Agent-action rules are not namespace-scoped, so the context
+    // namespace is empty. Inert when no gate is installed (also covers
+    // the CLI `governance check-action` reuse of this funnel — the CLI
+    // process never installs the gate).
+    crate::mcp::consult_pre_governance_decision_gate("", kind, agent_id, None)?;
+    let (decision, policy) = crate::governance::agent_action::check_agent_action_attributed(
+        conn, None, agent_id, action,
+    )
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("check_agent_action", e))?;
+    Ok((
+        json!({
+            "decision": decision,
+            "kind": kind,
+            "agent_id": agent_id,
+        }),
+        policy,
+    ))
 }
 
 /// Build an [`AgentAction`] from the MCP/CLI JSON arg-bag for the
@@ -121,8 +169,9 @@ pub fn run_check(
 /// # Errors
 ///
 /// Returns a `String` error when `kind` is not one of the five
-/// canonical kinds or when the required per-kind fields are missing
-/// (`command` for bash, `path` for filesystem_write, etc.).
+/// canonical kinds, when the required per-kind fields are missing
+/// (`command` for bash, `path` for filesystem_write, etc.), or when
+/// `byte_estimate` is present and negative (#3171).
 pub fn build_action(kind: &str, arguments: &Value) -> Result<AgentAction, String> {
     use std::path::PathBuf;
 
@@ -145,9 +194,14 @@ pub fn build_action(kind: &str, arguments: &Value) -> Result<AgentAction, String
                 .and_then(Value::as_str)
                 .ok_or_else(|| "filesystem_write kind requires `path`".to_string())?
                 .to_string();
-            let byte_estimate = arguments
-                .get(param_names::BYTE_ESTIMATE)
-                .and_then(Value::as_u64);
+            // #3171 — `byte_estimate` is declared `integer` (i64) but read
+            // via `as_u64`, so a NEGATIVE read as `None` and the write-size
+            // policy check silently evaluated as if no size had been declared
+            // (fail-open on a governance input). Refuse the negative.
+            let byte_estimate = crate::mcp::param_guard::optional_non_negative_u64(
+                arguments,
+                param_names::BYTE_ESTIMATE,
+            )?;
             Ok(AgentAction::FilesystemWrite {
                 path: PathBuf::from(path),
                 byte_estimate,
@@ -265,6 +319,11 @@ pub struct CheckAgentActionRequest {
     /// Caller id (audit).
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    /// #3171 — legacy alias for `custom_kind` (kind=custom). Honoured but
+    /// undeclared until the tool-contract audit; prefer `custom_kind`.
+    #[serde(default)]
+    pub kind_inner: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_check_agent_action`.
@@ -636,6 +695,10 @@ mod tests {
     // Agent_id provided in arguments — echoed in response.
     #[test]
     fn agent_id_echoed_in_response() {
+        // #3363 — the supplied subject is now BOUND to `AI_MEMORY_AGENT_ID`
+        // when set, so this env-sensitive assertion must run with the var
+        // unset (single-operator posture), serialised crate-wide.
+        let _env = crate::identity::agent_id_env_unset_guard();
         let _forensic = forensic_lock();
         let conn = fresh_conn();
         let resp = handle_check_agent_action(
@@ -653,6 +716,10 @@ mod tests {
     // Default agent_id ("anonymous:mcp") used when omitted.
     #[test]
     fn default_agent_id_when_omitted() {
+        // #3363 — the ABSENT-value fallback is the enforced caller when
+        // `AI_MEMORY_AGENT_ID` is set; pin the documented single-operator
+        // default by holding the var unset for the assertion.
+        let _env = crate::identity::agent_id_env_unset_guard();
         let _forensic = forensic_lock();
         let conn = fresh_conn();
         let resp = handle_check_agent_action(&conn, &json!({"kind": "bash", "command": "ls"}))
@@ -784,6 +851,29 @@ mod tests {
             "#1023 + #1114: the documentation block above the substrate \
              read must describe either the un-cached operator path or the \
              cache-served hook path — neither marker found"
+        );
+    }
+
+    /// #3171 — `byte_estimate` is declared `integer` (i64) but was read
+    /// via `as_u64`, so a NEGATIVE read as ABSENT and the write-size
+    /// policy evaluated as if no size had been declared: fail-open on a
+    /// governance input. Refuse the negative at the boundary.
+    #[test]
+    fn build_action_refuses_negative_byte_estimate_3171() {
+        let e = build_action(
+            "filesystem_write",
+            &json!({ "path": "/tmp/x", "byte_estimate": -1 }),
+        )
+        .expect_err("negative refused");
+        assert_eq!(e, "byte_estimate must be a non-negative integer");
+        // CONTROL: absent and non-negative both still work.
+        assert!(build_action("filesystem_write", &json!({ "path": "/tmp/x" })).is_ok());
+        assert!(
+            build_action(
+                "filesystem_write",
+                &json!({ "path": "/tmp/x", "byte_estimate": 4096 })
+            )
+            .is_ok()
         );
     }
 }

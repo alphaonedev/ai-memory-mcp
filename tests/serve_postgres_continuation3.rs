@@ -68,7 +68,7 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -78,6 +78,8 @@ async fn build_postgres_app_state(url: &str) -> AppState {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // #957 (security-critical, 2026-05-20) — `/api/v1/export`
@@ -88,9 +90,15 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         // covered by `tests/export_memories_admin_gate_957.rs`.
         admin_agent_ids: Arc::new(vec!["ai:cont3-test".to_string()]),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -106,6 +114,11 @@ async fn spawn_daemon(
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = build_postgres_app_state(url).await;
     let shutdown = Arc::new(Notify::new());
@@ -373,7 +386,14 @@ async fn notify_lands_in_target_inbox_via_sal() {
         .expect("notify");
     assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
     let v: Value = resp.json().await.expect("body");
-    assert_eq!(v["target_agent_id"], target);
+    // #3401 unified the notify receipt across backends to the canonical
+    // `{id, from, to, namespace, tier, delivered_at}` envelope
+    // (`mcp::notify_receipt`); the pre-#3401 postgres-only `target_agent_id`
+    // key is gone on purpose (the SDK fixtures and
+    // `federation_postgres_fanout` assert `to`). This suite is
+    // sal-postgres-gated, so it never ran in the #3401 lane gate; fixed on
+    // the final-tip live gate (2026-09-06).
+    assert_eq!(v["to"], target);
     assert_eq!(v["namespace"], format!("_inbox/{target}"));
     shutdown.notify_one();
     let _ = handle.await;
@@ -420,14 +440,23 @@ async fn export_returns_full_envelope_via_sal() {
     let client = pg_test_client("ai:cont3-test");
     let ns = format!("export-{}", uuid::Uuid::new_v4());
     store_memory(&client, &base, &ns, "exportable-1").await;
+    // #3288 — the pg suite shares one database, so this corpus can exceed the
+    // unpaged ceiling (`max_page_size`), where the unpaged export is now
+    // REFUSED (413) instead of materialised whole. Ask for one bounded page:
+    // the envelope contract this test pins is the same on every page.
     let resp = client
-        .get(format!("{base}/api/v1/export"))
+        .get(format!("{base}/api/v1/export?limit=10"))
         .send()
         .await
         .expect("export");
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let v: Value = resp.json().await.expect("body");
     assert!(v["memories"].is_array());
+    assert!(v["memories"].as_array().is_some_and(|m| m.len() <= 10));
+    assert!(
+        v.get("next_cursor").is_some(),
+        "paged body carries next_cursor"
+    );
     assert!(v["links"].is_array());
     assert!(v["exported_at"].is_string());
     assert_eq!(v["storage_backend"], "postgres");
@@ -626,7 +655,10 @@ fn sign_approval(secret: &str, timestamp: &str, pending_id: &str, body: &str) ->
         format!("{:x}", outer.finalize())
     }
     let key_hash = sha256_hex(secret);
-    let canonical = format!("{timestamp}.POST.{pending_id}.{body}");
+    let canonical = format!(
+        "{timestamp}.POST.{}.{body}",
+        ai_memory::handlers::agent_api_key::approval_subject(pending_id, "approver-alice")
+    );
     let sig = hmac_sha256_hex(&key_hash, &canonical);
     format!("sha256={sig}")
 }

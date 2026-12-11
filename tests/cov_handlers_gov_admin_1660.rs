@@ -26,13 +26,14 @@
 #![allow(clippy::await_holding_lock)]
 #![cfg(feature = "sal")]
 
+use common::tmp_retain;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
@@ -50,7 +51,7 @@ static HMAC_LOCK: StdMutex<()> = StdMutex::new(());
 
 const TEST_SECRET: &str = "cov-gov-1660-secret";
 
-fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
+fn build_router(backend: StorageBackend) -> (axum::Router, SidecarTempFile, Db) {
     // The admin-gate (#1570) treats a self-asserted `X-Agent-Id` naming
     // an admin id as trusted ONLY when the daemon has request
     // authentication configured (or the header-trust escape hatch is
@@ -59,7 +60,7 @@ fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
     // `test_app_state` scaffold establishes via
     // `install_security_bypass_for_legacy_tests`.
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
     let db: Db = Arc::new(Mutex::new((
@@ -83,7 +84,7 @@ fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: backend,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -92,6 +93,8 @@ fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // Integration tests link the library WITHOUT `cfg(test)`, so the
@@ -100,14 +103,25 @@ fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
         // caller ids these tests assert against instead.
         admin_agent_ids: Arc::new(vec!["admin-caller".to_string(), "lister".to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let router = ai_memory::build_router(
         ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         },
         app_state,
     );
@@ -137,6 +151,8 @@ async fn seed_delete_pending(db: &Db, namespace: &str, requested_by: &str) -> St
         source: "test".into(),
         confidence: 1.0,
         priority: 5,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     let mem_id = ai_memory::db::insert(&lock.0, &mem).expect("insert memory");
@@ -169,7 +185,9 @@ async fn signed_post(
     pending_id: &str,
     agent_id: &str,
 ) -> (StatusCode, Value) {
-    let (ts, sig) = sign_approve(TEST_SECRET, "POST", pending_id, b"");
+    // #8495 layout v2: the decider is inside the signed subject.
+    let subject = ai_memory::handlers::agent_api_key::approval_subject(pending_id, agent_id);
+    let (ts, sig) = sign_approve(TEST_SECRET, "POST", &subject, b"");
     let req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -222,7 +240,17 @@ async fn reject_pending_marks_rejected_and_returns_200() {
     let _guard = HMAC_LOCK.lock().unwrap();
     ai_memory::config::set_active_hooks_hmac_secret(Some(TEST_SECRET.to_string()));
     let (router, _f, db) = build_router(StorageBackend::Sqlite);
-    let pending_id = seed_delete_pending(&db, "cov-gov-reject", "rejecter").await;
+    // v1.0.0 #3448 — the HTTP REJECT surface now enforces the SAME approver
+    // eligibility the approve surface does (`ApproveSurface::Http`,
+    // unconditional): the decider must be a REGISTERED agent and must NOT be
+    // the requester. Queue as a distinct "requester-1660" and register the
+    // "rejecter" id the signed POST decides as, mirroring the approve test
+    // above. Pre-#3448 this vetoed as the requester itself.
+    let pending_id = seed_delete_pending(&db, "cov-gov-reject", "requester-1660").await;
+    {
+        let lock = db.lock().await;
+        ai_memory::db::register_agent(&lock.0, "rejecter", "ai:generic", &[]).ok();
+    }
     let (status, v) = signed_post(
         &router,
         &format!("/api/v1/pending/{pending_id}/reject"),
@@ -268,7 +296,8 @@ async fn approve_pending_invalid_id_format_returns_400() {
     ai_memory::config::set_active_hooks_hmac_secret(Some(TEST_SECRET.to_string()));
     let (router, _f, _db) = build_router(StorageBackend::Sqlite);
     let bad = "not a valid id!!";
-    let (ts, sig) = sign_approve(TEST_SECRET, "POST", bad, b"");
+    let subject = ai_memory::handlers::agent_api_key::approval_subject(bad, "approver");
+    let (ts, sig) = sign_approve(TEST_SECRET, "POST", &subject, b"");
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/pending/not%20a%20valid%20id%21%21/approve")
@@ -288,6 +317,8 @@ async fn approve_pending_invalid_id_format_returns_400() {
 
 #[tokio::test]
 async fn capture_turn_fake_pg_sal_path_creates_then_dedups() {
+    // #3406: this unsigned routing fixture explicitly opts out of attestation.
+    let _attestation = common::EnvVarGuard::set("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0".into());
     // storage_backend=Postgres with an SqliteStore handle drives the
     // `#[cfg(feature="sal")]` SAL `capture_turn_idempotent` arm.
     let (router, _f, _db) = build_router(StorageBackend::Postgres);

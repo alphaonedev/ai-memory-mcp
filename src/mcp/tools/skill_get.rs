@@ -31,15 +31,18 @@ use serde_json::{Value, json};
 ///
 /// Returns the `{event_id, recorded_at}` envelope surfaced on the wire
 /// under [`field_names::INVOCATION_RECORD`].
+///
+/// `caller` is the ALREADY-RESOLVED actor: #3363 moved the resolution to the
+/// handler ingress so a wire-asserted `agent_id` that disagrees with the
+/// enforced caller refuses the whole activation BEFORE any read, instead of
+/// silently stamping a forged principal onto this append-only event row.
 fn record_skill_invocation(
     conn: &Connection,
     skill_id: &str,
     namespace: &str,
     name: &str,
-    params: &Value,
+    caller: String,
 ) -> Value {
-    let caller = crate::identity::resolve_agent_id(params["agent_id"].as_str(), None)
-        .unwrap_or_else(|_| crate::identity::sentinels::ANONYMOUS_INVALID.to_string());
     let payload = json!({
         "skill_id": skill_id,
         "namespace": namespace,
@@ -58,7 +61,16 @@ fn record_skill_invocation(
         timestamp: recorded_at.clone(),
         ..crate::signed_events::SignedEvent::default()
     };
-    let _ = crate::signed_events::append_signed_event(conn, &event); // best-effort
+    // #3818 (5-agent vote 4d3ea1c5) — gate the SKILL_INVOKED audit append at the
+    // CALL SITE: under record-stop, skip it. A read must not mutate the audit
+    // chain while stopped (record-stop = no record-plane mutation, reads stay
+    // live). NOT inside `append_signed_event`: the record-stop RESUME actuator
+    // appends through it (`append_attestation_sqlite`, B7-allowlisted), so gating
+    // the primitive would wedge the stop unreleasable. The best-effort `let _ =`
+    // already absorbs the skip.
+    if crate::storage::record_stop::gate_storage_conn_rusqlite(conn).is_ok() {
+        let _ = crate::signed_events::append_signed_event(conn, &event); // best-effort
+    }
     json!({
         "event_id": event_id,
         "recorded_at": recorded_at,
@@ -72,146 +84,107 @@ fn record_skill_invocation(
 /// `GET /api/v1/skill/{id}` route can dispatch into the same
 /// implementation.
 ///
+/// #8832 — `read_caller` is the resolved read principal (MCP:
+/// `Authority::read_caller`; CLI: the process identity). `None` is the
+/// single-operator / admin-gated posture and reads every skill.
+///
 /// # Errors
 /// Returns a substrate error string when `skill_id` is missing/invalid,
-/// the skill is not found, or zstd body decompression fails.
-pub fn handle_skill_get(conn: &Connection, params: &Value) -> Result<Value, String> {
+/// the skill is not found (or not visible to the caller, #8832), its
+/// digest or signature does not verify (#8834), or zstd body
+/// decompression fails.
+pub fn handle_skill_get(
+    conn: &Connection,
+    params: &Value,
+    read_caller: Option<&str>,
+) -> Result<Value, String> {
     let skill_id = params["skill_id"]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("memory_skill_get requires 'skill_id'")?;
 
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-        Vec<u8>,
-        Vec<u8>,
-        Option<Vec<u8>>,
-        Option<String>,
-        i64,
-        Option<String>,
-    )> = conn
-        .query_row(
-            "SELECT id, namespace, name, description, license, compatibility, \
-                    allowed_tools, metadata, body_blob, digest, signature, \
-                    signing_agent, created_at, superseded_by \
-             FROM skills WHERE id = ?1",
-            [skill_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                    row.get(12)?,
-                    row.get(13)?,
-                ))
-            },
-        )
-        .ok();
+    // #3363 — resolve (and BIND to the enforced caller) the invocation-record
+    // actor at ingress, before any read: a wire `agent_id` that disagrees with
+    // `AI_MEMORY_AGENT_ID` refuses rather than forging the `SKILL_INVOKED`
+    // signed-event principal.
+    let caller = crate::identity::resolve_governance_subject(
+        params["agent_id"].as_str(),
+        None,
+        "activate skills",
+    )
+    .map_err(|e| e.to_string())?;
 
-    let Some((
-        id,
-        namespace,
-        name,
-        description,
-        license,
-        compatibility,
-        allowed_tools,
-        metadata,
-        body_blob,
-        digest_bytes,
-        _signature,
-        signing_agent,
-        created_at,
-        superseded_by,
-    )) = row
-    else {
-        return Err(crate::errors::msg::skill_not_found(skill_id));
-    };
-
-    // Decompress body.
-    let body_bytes = zstd::decode_all(body_blob.as_slice())
-        .map_err(|e| crate::errors::msg::zstd_decompress_body(e))?;
-    let body = String::from_utf8_lossy(&body_bytes).into_owned();
-
-    let digest_hex: String = digest_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    // #8832 / #8834 — the single verified read path: scope binding, resource
+    // digests, skill digest and signature, all before anything is served or
+    // the invocation is recorded. The body decode is bounded (#3171/#1933).
+    let skill = super::skill_integrity::load_verified_skill(conn, skill_id, read_caller)?;
+    let body = String::from_utf8_lossy(&skill.body).into_owned();
+    let digest_hex: String = skill.digest.iter().map(|b| format!("{b:02x}")).collect();
 
     let mut response = json!({
-        "id": id,
-        "namespace": namespace,
-        "name": name,
-        (field_names::DESCRIPTION): description,
+        "id": skill.id,
+        "namespace": skill.namespace,
+        "name": skill.name,
+        (field_names::DESCRIPTION): skill.description,
         "digest": digest_hex,
-        (field_names::CREATED_AT): created_at,
+        (field_names::CREATED_AT): skill.created_at,
         "body": body,
-        "current": superseded_by.is_none(),
+        "current": skill.superseded_by.is_none(),
+        // #2024 — symmetric with `current`: retire is discovery-hide +
+        // re-register-block; it does NOT hard-block activation-by-id
+        // (consistent with superseded-stays-addressable), it just
+        // surfaces the flag so a by-id caller can honor the retirement.
+        (field_names::RETIRED): skill.retired_at.is_some(),
+        // #8834 — `true` only when a stored signature verified on this read.
+        (field_names::SIGNATURE_VERIFIED): skill.signature_verified,
     });
 
-    if let Some(lic) = license {
-        response["license"] = json!(lic);
-    }
-    if let Some(compat) = compatibility {
-        response[field_names::COMPATIBILITY] = json!(compat);
-    }
-    if let Some(tools_json) = allowed_tools {
-        if let Ok(v) = serde_json::from_str::<Value>(&tools_json) {
-            response[field_names::ALLOWED_TOOLS] = v;
+    if let Some(ts) = skill.retired_at {
+        response[field_names::RETIRED_AT] = json!(ts);
+        if let Some(by) = &skill.retired_by {
+            response[field_names::RETIRED_BY] = json!(by);
+        }
+        if let Some(reason) = &skill.retire_reason {
+            response[field_names::RETIRE_REASON] = json!(reason);
         }
     }
-    if let Some(agent) = signing_agent {
+
+    if let Some(lic) = &skill.license {
+        response["license"] = json!(lic);
+    }
+    if let Some(compat) = &skill.compatibility {
+        response[field_names::COMPATIBILITY] = json!(compat);
+    }
+    if let Some(tools) = &skill.allowed_tools {
+        response[field_names::ALLOWED_TOOLS] = json!(tools);
+    }
+    if let Some(agent) = &skill.signing_agent {
         response[field_names::SIGNING_AGENT] = json!(agent);
     }
-    if let Some(sup_id) = superseded_by {
-        response["superseded_by"] = json!(sup_id);
+    if let Some(sup_id) = &skill.superseded_by {
+        response[field_names::SUPERSEDED_BY] = json!(sup_id);
     }
-    if let Ok(meta_val) = serde_json::from_str::<Value>(&metadata) {
-        response["metadata"] = meta_val;
-    }
+    response["metadata"] = skill.metadata.clone();
 
     // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain position
     // (pure read-side derivation over the existing `superseded_by` chain,
     // see `skill_register::compute_skill_version`; no schema migration).
-    response["version"] = json!(super::skill_register::compute_skill_version(conn, &id));
+    response["version"] = json!(super::skill_register::compute_skill_version(
+        conn, &skill.id
+    ));
 
     // v0.9.0 §11.5 B7-SKILL (#1865) — capture the invocation record.
     // Best-effort; never fails an otherwise-successful activation fetch.
     response[field_names::INVOCATION_RECORD] =
-        record_skill_invocation(conn, &id, &namespace, &name, params);
+        record_skill_invocation(conn, &skill.id, &skill.namespace, &skill.name, caller);
 
-    // Include resource list (paths only — content via memory_skill_resource).
-    let mut res_stmt = conn
-        .prepare(
-            "SELECT resource_path, resource_kind FROM skill_resources \
-             WHERE skill_id = ?1 ORDER BY resource_path",
-        )
-        .map_err(|e| format!("resources prepare: {e}"))?;
-
-    let resources: Vec<Value> = res_stmt
-        .query_map([&id], |row| {
-            Ok(json!({
-                "path": row.get::<_, String>(0)?,
-                "kind": row.get::<_, String>(1)?,
-            }))
-        })
-        .map_err(|e| format!("resources query: {e}"))?
-        .filter_map(|r| r.ok())
+    // Resource list (paths only — content via memory_skill_resource), from
+    // the verified rows, ordered by path.
+    let resources: Vec<Value> = skill
+        .resources
+        .iter()
+        .map(|r| json!({"path": r.path, "kind": r.kind}))
         .collect();
-
     response["resources"] = json!(resources);
 
     Ok(response)
@@ -229,6 +202,11 @@ use serde::Deserialize;
 pub struct SkillGetRequest {
     /// Skill UUID.
     pub skill_id: String,
+
+    /// #3171 — the actor recorded on the `skill.invoked` audit row this
+    /// fetch appends (see the tool docs: every activation fetch writes one).
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_skill_get`.
@@ -243,7 +221,11 @@ impl McpTool for SkillGetTool {
         "Get full skill activation payload (metadata + body)."
     }
     fn docs() -> &'static str {
-        "L1-5: metadata + decompressed body (<5000 tok). Old version ids stay addressable."
+        "L1-5: metadata + decompressed body. Old version ids stay addressable. #3171: the \
+         <5000-token body size is an authoring GUIDELINE, not an enforced ceiling — the only \
+         hard limit is the anti-decompression-bomb cap on the stored blob. Every fetch \
+         APPENDS a `skill.invoked` signed_events row (returned as `invocation_record`): this \
+         read is audited and is not side-effect free."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<SkillGetRequest>()
@@ -292,7 +274,7 @@ mod tests {
         let conn = crate::db::open(&path).expect("db::open");
         // Keep the tempdir alive by leaking it for the lifetime of this
         // test process (each test runs in its own DB).
-        std::mem::forget(dir);
+        crate::test_tmp_retain::retain(dir);
         conn
     }
 
@@ -314,14 +296,21 @@ mod tests {
             params![id, ns, name, body_blob, digest, now],
         )
         .unwrap();
+        // #8834 — the read path verifies the digest, so seal the fixture.
+        crate::mcp::reseal_skill_digest_for_tests(conn, id).expect("reseal");
         digest
+    }
+
+    /// #8834 — reseal a hand-inserted fixture row so its digest verifies.
+    fn reseal(conn: &rusqlite::Connection, id: &str) {
+        crate::mcp::reseal_skill_digest_for_tests(conn, id).expect("reseal");
     }
 
     #[test]
     fn rejects_missing_skill_id() {
         let conn = open_db();
         let params = json!({});
-        let err = handle_skill_get(&conn, &params).unwrap_err();
+        let err = handle_skill_get(&conn, &params, None).unwrap_err();
         assert!(err.contains("requires 'skill_id'"), "got: {err}");
     }
 
@@ -329,7 +318,7 @@ mod tests {
     fn rejects_empty_skill_id() {
         let conn = open_db();
         let params = json!({"skill_id": ""});
-        let err = handle_skill_get(&conn, &params).unwrap_err();
+        let err = handle_skill_get(&conn, &params, None).unwrap_err();
         assert!(err.contains("requires 'skill_id'"), "got: {err}");
     }
 
@@ -337,7 +326,7 @@ mod tests {
     fn rejects_nonstring_skill_id() {
         let conn = open_db();
         let params = json!({"skill_id": 42});
-        let err = handle_skill_get(&conn, &params).unwrap_err();
+        let err = handle_skill_get(&conn, &params, None).unwrap_err();
         assert!(err.contains("requires 'skill_id'"), "got: {err}");
     }
 
@@ -345,7 +334,7 @@ mod tests {
     fn returns_not_found_for_missing_id() {
         let conn = open_db();
         let params = json!({"skill_id": "no-such-skill"});
-        let err = handle_skill_get(&conn, &params).unwrap_err();
+        let err = handle_skill_get(&conn, &params, None).unwrap_err();
         assert!(err.contains("skill not found"), "got: {err}");
         assert!(err.contains("no-such-skill"), "got: {err}");
     }
@@ -356,7 +345,7 @@ mod tests {
         let id = "11111111-1111-1111-1111-111111111111";
         insert_min_skill(&conn, id, "ns-1", "hello", "# Hello\nbody.");
 
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
+        let v = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
         assert_eq!(v["id"], json!(id));
         assert_eq!(v["namespace"], json!("ns-1"));
         assert_eq!(v["name"], json!("hello"));
@@ -381,29 +370,33 @@ mod tests {
         let allowed_tools_json = serde_json::to_string(&vec!["tool_a", "tool_b"]).unwrap();
         conn.execute(
             "INSERT INTO skills (id, namespace, name, description, license, compatibility, \
-                                  allowed_tools, metadata, body_blob, digest, signing_agent, \
+                                  allowed_tools, metadata, body_blob, digest, \
                                   created_at) \
-             VALUES (?1, 'ns', 'sk', 'D', 'MIT', 'v1', ?2, ?3, ?4, ?5, 'agent:alice', 0)",
+             VALUES (?1, 'ns', 'sk', 'D', 'MIT', 'v1', ?2, ?3, ?4, ?5, 0)",
             params![id, allowed_tools_json, metadata, body_blob, digest],
         )
         .unwrap();
+        reseal(&conn, id);
 
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
+        let v = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
         assert_eq!(v["license"], json!("MIT"));
         assert_eq!(v["compatibility"], json!("v1"));
-        assert_eq!(v["signing_agent"], json!("agent:alice"));
+        // #8834: an unsigned row never carries a signer on the wire; the
+        // signed path is pinned in tests/skill_scope_integrity_8832_8834.rs.
+        assert!(v.get("signing_agent").is_none(), "{v}");
         assert_eq!(v["allowed_tools"], json!(["tool_a", "tool_b"]));
         assert_eq!(v["metadata"]["author"], json!("alice"));
         assert_eq!(v["metadata"]["version"], json!("1.0"));
     }
 
     #[test]
-    fn ignores_malformed_allowed_tools_json() {
+    fn refuses_malformed_allowed_tools_json_8834() {
         let conn = open_db();
         let id = "33333333-3333-3333-3333-333333333333";
         let body_blob = zstd::encode_all(b"body".as_slice(), 3).unwrap();
         let digest = vec![0u8; 32];
-        // Malformed allowed_tools — handler must not propagate the error.
+        // #8834 — allowed_tools is inside the digest, so a column that does
+        // not parse can only be a tampered row: refused, never served.
         conn.execute(
             "INSERT INTO skills (id, namespace, name, description, allowed_tools, metadata, \
                                   body_blob, digest, created_at) \
@@ -412,9 +405,9 @@ mod tests {
         )
         .unwrap();
 
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
-        // allowed_tools should NOT appear in the response when parse fails.
-        assert!(v.get("allowed_tools").is_none());
+        reseal(&conn, id);
+        let err = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap_err();
+        assert_eq!(err, crate::errors::msg::skill_digest_mismatch(id));
     }
 
     #[test]
@@ -430,10 +423,10 @@ mod tests {
         )
         .unwrap();
 
-        let r1 = handle_skill_get(&conn, &json!({"skill_id": v1})).unwrap();
+        let r1 = handle_skill_get(&conn, &json!({"skill_id": v1}), None).unwrap();
         assert_eq!(r1["current"], json!(false));
         assert_eq!(r1["superseded_by"], json!(v2));
-        let r2 = handle_skill_get(&conn, &json!({"skill_id": v2})).unwrap();
+        let r2 = handle_skill_get(&conn, &json!({"skill_id": v2}), None).unwrap();
         assert_eq!(r2["current"], json!(true));
         assert!(r2.get("superseded_by").is_none());
     }
@@ -457,8 +450,9 @@ mod tests {
             params![id, rblob, rdig],
         )
         .unwrap();
+        reseal(&conn, id);
 
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
+        let v = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
         let resources = v["resources"].as_array().unwrap();
         assert_eq!(resources.len(), 2);
         // Sorted alphabetically by path.
@@ -480,8 +474,8 @@ mod tests {
             params![id, bogus_blob, digest],
         )
         .unwrap();
-        let err = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap_err();
-        assert!(err.contains("zstd decompress body"), "got: {err}");
+        let err = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap_err();
+        assert_eq!(err, crate::errors::msg::SKILL_BODY_UNDECODABLE);
     }
 
     // -----------------------------------------------------------------
@@ -494,7 +488,7 @@ mod tests {
         let conn = open_db();
         let id = "77777777-7777-7777-7777-777777777777";
         insert_min_skill(&conn, id, "ns", "versioned", "body");
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
+        let v = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
         assert_eq!(v["version"], json!(1));
     }
 
@@ -510,9 +504,9 @@ mod tests {
             params![v2, v1],
         )
         .unwrap();
-        let r1 = handle_skill_get(&conn, &json!({"skill_id": v1})).unwrap();
+        let r1 = handle_skill_get(&conn, &json!({"skill_id": v1}), None).unwrap();
         assert_eq!(r1["version"], json!(1));
-        let r2 = handle_skill_get(&conn, &json!({"skill_id": v2})).unwrap();
+        let r2 = handle_skill_get(&conn, &json!({"skill_id": v2}), None).unwrap();
         assert_eq!(r2["version"], json!(2));
     }
 
@@ -526,7 +520,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM signed_events", [], |r| r.get(0))
             .unwrap();
 
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
+        let v = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
         let record = &v["invocation_record"];
         assert!(record["event_id"].as_str().is_some(), "{v}");
         assert!(record["recorded_at"].as_str().is_some(), "{v}");
@@ -553,8 +547,8 @@ mod tests {
         let id = "99999999-9999-9999-9999-999999999999";
         insert_min_skill(&conn, id, "ns", "multi-invoke", "body");
 
-        let v1 = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
-        let v2 = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
+        let v1 = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
+        let v2 = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap();
         assert_ne!(
             v1["invocation_record"]["event_id"], v2["invocation_record"]["event_id"],
             "each activation must mint a distinct invocation record"
@@ -571,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_metadata_string_skipped() {
+    fn refuses_malformed_metadata_string_8834() {
         let conn = open_db();
         let id = "66666666-6666-6666-6666-666666666666";
         let body_blob = zstd::encode_all(b"body".as_slice(), 3).unwrap();
@@ -583,8 +577,46 @@ mod tests {
             params![id, body_blob, digest],
         )
         .unwrap();
-        let v = handle_skill_get(&conn, &json!({"skill_id": id})).unwrap();
-        // metadata key should NOT be present in response (parse failure).
-        assert!(v.get("metadata").is_none());
+        // #8834 — metadata carries the scope binding and is inside the
+        // digest; a column that does not parse is refused, never served.
+        let err = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap_err();
+        assert_eq!(err, crate::errors::msg::skill_digest_mismatch(id));
+    }
+
+    /// #3171 / #1933 — the skill BODY decode is bounded, matching the
+    /// three sibling skill decode sites. A tiny compressed blob that
+    /// decodes past `MAX_DECOMPRESSED_BYTES` is REFUSED instead of
+    /// materialised (decompression-bomb defence); pre-fix this lone site
+    /// used the unbounded `zstd::decode_all` and would OOM the daemon on
+    /// an activation fetch.
+    #[test]
+    fn refuses_body_decompression_bomb_3171() {
+        let conn = open_db();
+        let id = "bbbbbbbb-0000-0000-0000-00000000bomb";
+        let cap = crate::transcripts::storage::MAX_DECOMPRESSED_BYTES;
+        let bomb_plain = vec![0u8; cap + 1024];
+        let blob = zstd::encode_all(bomb_plain.as_slice(), 19).unwrap();
+        assert!(
+            blob.len() < cap,
+            "precondition: the blob is tiny compressed"
+        );
+        let digest = vec![0u8; 32];
+        conn.execute(
+            "INSERT INTO skills (id, namespace, name, description, metadata, body_blob, digest, created_at) \
+             VALUES (?1, 'ns', 'sk', 'D', '{}', ?2, ?3, 0)",
+            params![id, blob, digest],
+        )
+        .unwrap();
+        // The bounded decoder is what refuses the bomb ...
+        let decoder = crate::mcp::skill_zstd::decode_all_bounded(blob.as_slice())
+            .expect_err("the bounded decoder refuses the bomb");
+        assert!(
+            decoder.to_string().contains("decompression-bomb defence"),
+            "the bomb must be refused by the bounded decoder, got: {decoder}"
+        );
+        // ... and #9174 R2: the read renders the fixed text, the decoder
+        // message stays on the operator log.
+        let err = handle_skill_get(&conn, &json!({"skill_id": id}), None).unwrap_err();
+        assert_eq!(err, crate::errors::msg::SKILL_BODY_UNDECODABLE);
     }
 }

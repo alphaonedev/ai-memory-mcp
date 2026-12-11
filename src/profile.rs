@@ -5,9 +5,10 @@
 //!
 //! A profile is a set of tool *families* (`Family`) that the MCP server
 //! advertises in its `tools/list` response. v0.6.4 collapses the default
-//! surface from 43 tools (full) to 5 (core) so eager-loading harnesses
+//! surface from the `full` profile to `core` (`Family::Core.tool_names()`,
+//! 7 tools at v1.0.0) so eager-loading harnesses
 //! stop pre-paying ~6,000 input tokens of tool schemas per request. The
-//! 38 tools outside `core` remain reachable via runtime expansion through
+//! tools outside `core` remain reachable via runtime expansion through
 //! `memory_capabilities --include-schema family=<name>` (Track C —
 //! v0.6.4-006), so no functionality is lost; only the eager prefix cost
 //! goes away.
@@ -27,15 +28,25 @@
 //! - `core` — 7 tools, the new v0.6.4 default (v0.7 B1 added
 //!   `memory_load_family`; v0.7 B2 added `memory_smart_load`).
 //!   Always loaded.
-//! - `graph` — adds the 11 KG/entity/replay/verify/find_paths tools. ~18 tools.
-//! - `admin` — adds lifecycle (6) + governance (8). ~21 tools.
-//! - `power` — adds the 8 LLM-augmented + operator tools (consolidate,
-//!   auto_tag, …, plus the v0.7 K7 subscription-reliability pair).
-//!   ~15 tools.
-//! - `full` — every family. **74 advertised entries at v0.7.0**
-//!   (73 callable "memory tools" + the always-on `memory_capabilities`
-//!   bootstrap; `Profile::full().expected_tool_count()` is the
-//!   canonical assertion).
+//! - `graph` — adds the `Family::Graph` KG / entity / replay / verify /
+//!   find_paths / lineage tools.
+//! - `admin` — adds `Family::Lifecycle` + `Family::Governance`.
+//! - `power` — adds the `Family::Power` LLM-augmented + operator +
+//!   coordination tools (consolidate, auto_tag, the v0.7 K7
+//!   subscription-reliability pair, the v0.8.0 #1709 action / lease /
+//!   signal / checkpoint / routine surfaces, …).
+//! - `full` — every family. Its advertised-entry count (callable
+//!   "memory tools" + the always-on `memory_capabilities` bootstrap)
+//!   is whatever `Profile::full().expected_tool_count()` returns —
+//!   that accessor, derived from the per-family `tool_names` slices,
+//!   is the canonical SSOT.
+//!
+//! Per-profile totals are deliberately NOT restated as literals here:
+//! `Profile::<name>().expected_tool_count()` is the only count that
+//! cannot drift. (The pre-#2782 form hardcoded `~18` / `~21` / `~15`
+//! and `74 advertised entries at v0.7.0`; by v1.0.0 the live values
+//! were 19 / 21 / 57 and 104 — the literals rotted, the accessor did
+//! not.)
 //! - `custom` — comma-separated family list (`core,graph,archive` …).
 //!   `core` is implicitly added if missing — there's no profile that
 //!   ships *less than* the 7 core tools at v0.7.0 (the original 5 +
@@ -230,6 +241,13 @@ impl Family {
             // facing inspector for the per-reflection dependent set
             // that gets notified on Reflection→Reflection supersedes.
             | tn::MEMORY_DEPENDENTS_OF_INVALIDATED
+            // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind
+            // (operator-facing governance op, Family::Power).
+            | tn::MEMORY_SWARM_REWIND
+            // #10646 G-03b — multi-writer corroboration gate (Family::Power).
+            | tn::MEMORY_CORROBORATE
+            // v1.0.0 #3323 (G-12) — read-only live cost observability.
+            | tn::MEMORY_COST
             // v0.7.0 (issue #691) — substrate-level agent-action rules
             // engine. Both tools live in Family::Power (governance /
             // operator-facing, not data-plane). Mutation tools are
@@ -310,9 +328,10 @@ impl Family {
             | tn::MEMORY_ARCHIVE_PURGE
             | tn::MEMORY_ARCHIVE_RESTORE
             | tn::MEMORY_ARCHIVE_STATS => Some(Self::Archive),
-            // other (9 — 2 baseline + v0.7.0 L1-5 5 skill tools +
+            // other (11 — 2 baseline + v0.7.0 L1-5 5 skill tools +
             // v0.7.0 L2-6 memory_skill_promote_from_reflection (#671) +
-            // v0.7.0 L2-7 memory_skill_compositional_context (#672))
+            // v0.7.0 L2-7 memory_skill_compositional_context (#672) +
+            // #2024 memory_skill_retire + memory_skill_delete)
             tn::MEMORY_LIST_SUBSCRIPTIONS
             | tn::MEMORY_NOTIFY
             | tn::MEMORY_SKILL_REGISTER
@@ -320,6 +339,8 @@ impl Family {
             | tn::MEMORY_SKILL_GET
             | tn::MEMORY_SKILL_RESOURCE
             | tn::MEMORY_SKILL_EXPORT
+            | tn::MEMORY_SKILL_RETIRE
+            | tn::MEMORY_SKILL_DELETE
             | tn::MEMORY_SKILL_PROMOTE_FROM_REFLECTION
             | tn::MEMORY_SKILL_COMPOSITIONAL_CONTEXT => Some(Self::Other),
             _ => None,
@@ -484,6 +505,14 @@ impl Family {
                 // read-side inspector. Lists dependents flagged by
                 // the walker on Reflection→Reflection supersedes.
                 tn::MEMORY_DEPENDENTS_OF_INVALIDATED,
+                // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind:
+                // invalidate root + contaminate the derived swarm + freeze
+                // affected routines + signed rewind event + lineage cost.
+                tn::MEMORY_SWARM_REWIND,
+                // #10646 G-03b — multi-writer corroboration gate.
+                tn::MEMORY_CORROBORATE,
+                // v1.0.0 #3323 (G-12) — read-only live cost observability.
+                tn::MEMORY_COST,
                 // v0.7.0 (issue #691) — substrate-level agent-action
                 // rules engine. Read-side surface; mutation tools are
                 // NOT registered over MCP (operator uses CLI / HTTP).
@@ -590,6 +619,10 @@ impl Family {
                 tn::MEMORY_SKILL_GET,
                 tn::MEMORY_SKILL_RESOURCE,
                 tn::MEMORY_SKILL_EXPORT,
+                // #2024 — operator-authorized skill retire/unretire lifecycle.
+                tn::MEMORY_SKILL_RETIRE,
+                // #2024 — hard-delete/purge (irreversible, retire-first gated).
+                tn::MEMORY_SKILL_DELETE,
                 // v0.7.0 L2-6 (issue #671) — closing the recursive-learning loop.
                 tn::MEMORY_SKILL_PROMOTE_FROM_REFLECTION,
                 // v0.7.0 L2-7 (issue #672) — reflection-skill composition.
@@ -650,10 +683,11 @@ impl Profile {
         }
     }
 
-    /// `graph` — core + graph. 18 tools (v0.7.0 I4 added `memory_replay`;
-    /// v0.7 H4 added `memory_verify`; v0.7 B1 added `memory_load_family`
-    /// to core; v0.7 B2 added `memory_smart_load` to core; v0.7 J7
-    /// added `memory_find_paths`).
+    /// `graph` — core + graph. The loaded-tool count is
+    /// `Profile::graph().expected_tool_count()` (core 7 + the
+    /// `Family::Graph` slice); **19** at v1.0.0 — the pre-#2782
+    /// docstring still said 18, having missed the v0.9.0 G13-mem
+    /// (#1859) `memory_lineage` addition.
     #[must_use]
     pub fn graph() -> Self {
         Self {
@@ -661,7 +695,8 @@ impl Profile {
         }
     }
 
-    /// `admin` — core + lifecycle + governance. 21 tools
+    /// `admin` — core + lifecycle + governance. The loaded-tool count is
+    /// `Profile::admin().expected_tool_count()`; **21** at v1.0.0
     /// (core 7 + lifecycle 6 + governance 8; v0.7 B1 added
     /// `memory_load_family` to core; v0.7 B2 added
     /// `memory_smart_load` to core; #1389 L4 added
@@ -673,10 +708,15 @@ impl Profile {
         }
     }
 
-    /// `power` — core + power. 30 tools (core 7 + power 23; v0.7 B1
-    /// added `memory_load_family` to core; v0.7 B2 added `memory_smart_load`
-    /// to core; v0.7 K7 added the two subscription-reliability tools
-    /// to `Family::Power`).
+    /// `power` — core + power. The loaded-tool count is
+    /// `Profile::power().expected_tool_count()` — the SSOT, derived from
+    /// `Family::Core.tool_names()` + `Family::Power.tool_names()` and
+    /// pinned by `profile_power_loads_core_plus_power`. At v1.0.0 that
+    /// is **59** (core 7 + the 52-entry `Family::Power` slice); the
+    /// figure is stated with its release anchor because the slice keeps
+    /// growing (v0.7 K7 added the two subscription-reliability tools,
+    /// v0.8.0 #1709 added the action / lease / signal / checkpoint /
+    /// routine coordination surfaces). Do not re-derive it by hand.
     #[must_use]
     pub fn power() -> Self {
         Self {
@@ -1176,6 +1216,10 @@ mod tests {
             "memory_skill_get",
             "memory_skill_resource",
             "memory_skill_export",
+            // other (#2024 — operator-authorized skill retire/unretire)
+            "memory_skill_retire",
+            // other (#2024 — hard-delete/purge, retire-first gated)
+            "memory_skill_delete",
             // other (v0.7.0 L2-6 — issue #671: reflections become skills)
             "memory_skill_promote_from_reflection",
             // v0.7.0 L2-7 (issue #672) — reflection-skill composition.
@@ -1199,7 +1243,7 @@ mod tests {
         ];
         assert_eq!(
             baseline.len(),
-            66,
+            68,
             "baseline list = 43 (v0.6.3.1) + 1 (v0.7.0 I4 memory_replay) + \
              1 (v0.7 H4 memory_verify) + 1 (v0.7 B1 memory_load_family) + \
              1 (v0.7 B2 memory_smart_load) + \
@@ -1214,7 +1258,8 @@ mod tests {
              1 (v0.7.0 WT-1-C memory_atomise) + \
              1 (v0.7.0 Form 3 memory_ingest_multistep) + \
              1 (v0.7.0 Form 5 memory_calibrate_confidence) + \
-             1 (v0.7.0 issues #224 + #311 memory_share) = 66"
+             1 (v0.7.0 issues #224 + #311 memory_share) + \
+             2 (#2024 memory_skill_retire + memory_skill_delete) = 68"
         );
         for name in baseline {
             assert!(
@@ -1275,5 +1320,66 @@ mod tests {
                 assert!(p.loads(name), "{name} must load in every profile");
             }
         }
+    }
+
+    /// #7276 — SSOT gate: a `N tools` total written in a doc comment of
+    /// this file must equal a count the code itself computes (a family's
+    /// `tool_names().len()` or a profile's `expected_tool_count()`), so
+    /// prose such as "from 43 tools (full) to 5 (core)" cannot rot.
+    #[test]
+    fn doc_comment_tool_totals_match_ssot_7276() {
+        let mut allowed: Vec<usize> = Family::all().iter().map(|f| f.tool_names().len()).collect();
+        for p in [
+            Profile::core(),
+            Profile::graph(),
+            Profile::admin(),
+            Profile::power(),
+            Profile::full(),
+        ] {
+            allowed.push(p.expected_tool_count());
+        }
+        // Production half of the file only: the tests below quote stale
+        // totals on purpose.
+        let src = include_str!("profile.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let mut stale: Vec<String> = Vec::new();
+        let profile_names = ["core", "graph", "admin", "power", "full"];
+        for (idx, line) in prod.lines().enumerate() {
+            let t = line.trim_start();
+            if !(t.starts_with("//!") || t.starts_with("///")) {
+                continue;
+            }
+            let words: Vec<&str> = t.split_whitespace().collect();
+            let bare = |w: &str| {
+                w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                    .to_owned()
+            };
+            for (i, word) in words.iter().enumerate() {
+                // A total is `N tools`, or a number tied to a profile name:
+                // `N (core)` (the #7276 drifted form) or `**N** at core`.
+                let next = words.get(i + 1).map_or_else(String::new, |w| bare(w));
+                let after = words.get(i + 2).map_or_else(String::new, |w| bare(w));
+                let tied = words.get(i + 1).is_some_and(|w| w.starts_with("tools"))
+                    || profile_names.contains(&next.as_str())
+                    || (next == "at" && profile_names.contains(&after.as_str()));
+                let num = bare(word);
+                if !tied || num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(n) = num.parse::<usize>()
+                    && !allowed.contains(&n)
+                {
+                    let profile = if next == "at" { &after } else { &next };
+                    stale.push(format!(
+                        "src/profile.rs:{}: `{n}` tied to `{profile}`",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+        assert!(
+            stale.is_empty(),
+            "doc comments carry tool totals that match no Family/Profile count {allowed:?}: {stale:?}"
+        );
     }
 }

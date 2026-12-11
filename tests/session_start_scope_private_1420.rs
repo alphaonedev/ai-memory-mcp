@@ -29,15 +29,17 @@
 //! - **Body/header agreement** — supplying both with mismatch returns
 //!   400 (mirrors `#910` write-surface norm).
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -57,7 +59,29 @@ fn seed_memory(
     let id = uuid::Uuid::new_v4().to_string();
     let mut metadata = json!({ "agent_id": owner });
     if scope_public && let Some(obj) = metadata.as_object_mut() {
-        obj.insert("scope".to_string(), json!("public"));
+        // #2633 — this fixture used to seed the literal `"public"`, which is
+        // NOT a `MemoryScope` and which `validate::validate_scope` REFUSES on
+        // every write surface (asserted by `validate::tests::test_invalid_scope`,
+        // `assert!(validate_scope("public").is_err())`). It reached the DB only
+        // because `seed_memory` calls `db::insert` directly, bypassing that
+        // validator, and it read as world-visible only because the pre-#2633
+        // read path treated ANY unrecognised token as world-readable.
+        //
+        // Enumerating `"public"` as a broadly-visible legacy alias was
+        // considered and rejected: it would leave the substrate REFUSING to let
+        // an operator write `public` while treating any row that carries it as
+        // world-readable — the precise write/read incoherence #2633 removes.
+        // `shared` is genuinely grandfathered because five PRODUCTION sites
+        // still write it (the `_standard:<ns>` governance placeholders) and it
+        // is the documented #948/#978 federation shape; `public` is written by
+        // no production code and appears zero times in the live corpus.
+        //
+        // `collective` is the real world-readable scope this fixture always
+        // meant, and it is accepted by `validate_scope`.
+        obj.insert(
+            "scope".to_string(),
+            json!(ai_memory::models::namespace::MemoryScope::Collective.as_str()),
+        );
     }
     let mem = Memory {
         id: id.clone(),
@@ -117,7 +141,7 @@ fn build_router(db_path: &std::path::Path) -> axum::Router {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -126,17 +150,30 @@ fn build_router(db_path: &std::path::Path) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -173,7 +210,7 @@ async fn post_json_with_header(
 
 #[tokio::test]
 async fn http_session_start_does_not_leak_alice_private_row_to_bob() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let _alice_row = seed_memory(tmp.path(), "alice", "ns-1420-leak", "alice-private", false);
 
     let router = build_router(tmp.path());
@@ -195,7 +232,7 @@ async fn http_session_start_does_not_leak_alice_private_row_to_bob() {
 
 #[tokio::test]
 async fn http_session_start_owner_sees_own_row() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let _row = seed_memory(tmp.path(), "alice", "ns-1420-owner", "alice-private", false);
 
     let router = build_router(tmp.path());
@@ -234,7 +271,7 @@ async fn http_session_start_owner_sees_own_row() {
 
 #[tokio::test]
 async fn http_session_start_public_row_visible_to_anyone() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let _row = seed_memory(tmp.path(), "alice", "ns-1420-pub", "alice-public", true);
 
     let router = build_router(tmp.path());
@@ -257,7 +294,7 @@ async fn http_session_start_public_row_visible_to_anyone() {
 
 #[tokio::test]
 async fn http_session_start_body_header_mismatch_returns_400() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let router = build_router(tmp.path());
     let (status, resp) = post_json_with_header(
         &router,
@@ -281,7 +318,7 @@ async fn http_session_start_body_agent_id_acts_as_caller_when_no_header() {
     // Pre-#1420 contract: agent_id can come from body OR header. When
     // body is the sole source (no header), it acts as the caller for
     // the post-list visibility filter.
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let _row = seed_memory(
         tmp.path(),
         "alice",

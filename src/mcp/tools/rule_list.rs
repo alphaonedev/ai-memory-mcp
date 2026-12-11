@@ -39,11 +39,27 @@ use crate::mcp::param_names;
 /// }
 /// ```
 pub fn handle_rule_list(conn: &rusqlite::Connection, arguments: &Value) -> Result<Value, String> {
-    let kind_filter = arguments.get(param_names::KIND).and_then(Value::as_str);
-    let enabled_only = arguments
-        .get("enabled_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // #3374 — both filters FAILED OPEN by widening the result set. A
+    // present-but-non-string `kind` was dropped by `and_then(Value::as_str)`,
+    // and a present-but-non-boolean `enabled_only` (`"true"` — the shape an LLM
+    // caller emits most often) fell back to `false`: BOTH answered "every
+    // governance rule in the substrate" to an operator who had asked for one
+    // kind, or for only the rules the engine actually enforces. On a governance
+    // read surface that is the worst direction to be wrong in. Refuse the
+    // contradictory filter; an ABSENT filter still means "all".
+    //
+    // `kind` is free-form (rule kinds are not a closed set — `matcher_key_schema`
+    // returns `None` for kinds it does not model), so the `optional_enum` parser
+    // here only rejects a blank string; an unknown-but-well-formed kind still
+    // legitimately returns zero rows.
+    let kind_filter: Option<String> =
+        crate::mcp::param_guard::optional_enum(arguments, param_names::KIND, |s| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        })?;
+    let kind_filter = kind_filter.as_deref();
+    let enabled_only =
+        crate::mcp::param_guard::optional_bool(arguments, "enabled_only")?.unwrap_or(false);
 
     // v0.7.0 #1041 (Agent-6 #4) — `enabled_only=true` previously
     // post-filtered the `list(conn)` result with `r.enabled` only.
@@ -65,7 +81,7 @@ pub fn handle_rule_list(conn: &rusqlite::Connection, arguments: &Value) -> Resul
     let rules: Vec<Rule> = if let Some(kind) = kind_filter {
         if enabled_only {
             rules_store::list_enabled_by_kind(conn, kind)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("list_enabled_by_kind", e))?
                 .into_iter()
                 .filter(|r| rules_store::enforced_rule_passes(r, operator_pubkey.as_ref()))
                 .collect()
@@ -75,19 +91,19 @@ pub fn handle_rule_list(conn: &rusqlite::Connection, arguments: &Value) -> Resul
             // governance_rules table is operator-scale (typical
             // deployment <100 rows) so the scan is fine.
             rules_store::list(conn)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("list", e))?
                 .into_iter()
                 .filter(|r| r.kind == kind)
                 .collect()
         }
     } else if enabled_only {
         rules_store::list(conn)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("list", e))?
             .into_iter()
             .filter(|r| r.enabled && rules_store::enforced_rule_passes(r, operator_pubkey.as_ref()))
             .collect()
     } else {
-        rules_store::list(conn).map_err(|e| e.to_string())?
+        rules_store::list(conn).map_err(|e| crate::mcp::error_text::mcp_foreign_err("list", e))?
     };
 
     let mut out = Vec::with_capacity(rules.len());
@@ -96,6 +112,8 @@ pub fn handle_rule_list(conn: &rusqlite::Connection, arguments: &Value) -> Resul
             .signature
             .as_ref()
             .map(|b| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b));
+        // #3430 — one verify per row, reused by both projected fields.
+        let enforcement = rules_store::enforcement_state(r, operator_pubkey.as_ref());
         out.push(json!({
             "id": r.id,
             "kind": r.kind,
@@ -108,6 +126,23 @@ pub fn handle_rule_list(conn: &rusqlite::Connection, arguments: &Value) -> Resul
             "enabled": r.enabled,
             "signature_b64": sig_b64,
             (field_names::ATTEST_LEVEL): r.attest_level,
+            // v1.0.0 #3031 — `true` when this rule's matcher can never fire
+            // for ANY action of its kind (malformed JSON, no recognised key,
+            // or a recognised key the engine's typed reader would reject).
+            // Such a rule enforces NOTHING. The CLI `rules list` projects the
+            // SAME flag from the SAME predicate; an agent inspecting policy
+            // through MCP must not be told a broken rule is healthy while the
+            // operator's CLI shows it as inert (the #3027 divergence class).
+            "inert": crate::governance::agent_action::rule_matcher_is_inert(r),
+            // v1.0.0 #3430 — the REAL enforcement verdict for this row,
+            // from the SAME predicate the engine applies at load time.
+            // `enabled` alone lies once an operator pubkey is resolved:
+            // a signed row whose signature no longer verifies (the
+            // `install-defaults` raw-UPDATE shape) reads `enabled: true`
+            // while the engine silently drops it. The CLI `rules list`
+            // projects the SAME two fields.
+            "enforced": enforcement.is_enforced(),
+            "enforcement_state": enforcement.as_str(),
         }));
     }
     Ok(json!({
@@ -223,6 +258,47 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// v1.0.0 #3031 — the MCP projection must carry the SAME `inert` flag the
+    /// CLI `rules list` shows, from the same predicate. An agent told a broken
+    /// `refuse` rule is healthy while the operator's CLI flags it inert is the
+    /// exact cross-surface divergence class #3027 documents.
+    #[test]
+    fn projects_the_inert_flag_3031() {
+        let conn = fresh_conn();
+        // The shared `insert` helper writes `{"k":"v"}` — no key any kind
+        // recognises, so it is inert (and, being `refuse` + enabled, would now
+        // fail closed in the engine).
+        insert(&conn, "R-inert", "bash", true);
+        rules_store::insert(
+            &conn,
+            &Rule {
+                id: "R-healthy".into(),
+                kind: "bash".into(),
+                matcher: r#"{"command_substring":"rm -rf"}"#.into(),
+                severity: "refuse".into(),
+                reason: "r".into(),
+                namespace: "_global".into(),
+                created_by: "test".into(),
+                created_at: 0,
+                enabled: true,
+                signature: None,
+                attest_level: "unsigned".into(),
+            },
+        )
+        .unwrap();
+        let r = handle_rule_list(&conn, &json!({})).unwrap();
+        let rules = r["rules"].as_array().expect("rules array");
+        let by_id = |id: &str| {
+            rules
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap_or_else(|| panic!("{id} listed"))
+                .clone()
+        };
+        assert_eq!(by_id("R-inert")["inert"], json!(true));
+        assert_eq!(by_id("R-healthy")["inert"], json!(false));
     }
 
     #[test]

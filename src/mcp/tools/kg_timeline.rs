@@ -64,19 +64,22 @@ pub fn handle_kg_timeline(
         .ok_or(crate::errors::msg::SOURCE_ID_REQUIRED)?;
     validate::validate_id(source_id).map_err(|e| e.to_string())?;
 
-    // #1800 — mirror the #944 HTTP caller-vs-source-owner gate onto the
-    // MCP surface. When a visibility caller is resolved (operator opted
-    // in via AI_MEMORY_AGENT_ID), gate on the SOURCE memory's ownership:
-    // if the source row exists and is not visible to the caller, refuse
-    // rather than leak its outbound link-event timeline (target title /
-    // namespace / relation / valid_from). A `None` caller (single-tenant
-    // trust-all) or a missing source row proceeds unchanged. Gates on
-    // source_id only, matching the HTTP twin.
-    if let Some(caller) = caller
-        && let Ok(Some(mem)) = db::get(conn, source_id)
-        && !crate::visibility::is_visible_to_caller(&mem, caller)
+    // #3498: naming an anchor explicitly requests its namespace.
+    // Use the unfiltered row so hidden lifecycle states
+    // cannot skip the source check (#3270); lookup failures fail closed.
     {
-        return Err(crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER.to_string());
+        match db::get_any(conn, source_id) {
+            Ok(Some(mem))
+                if !crate::visibility::is_readable_on_query(&mem, caller, Some(&mem.namespace)) =>
+            {
+                return Err(crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER.to_string());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!("handle_kg_timeline: source ownership lookup failed: {e}");
+                return Err(crate::errors::msg::INTERNAL_SERVER_ERROR.to_string());
+            }
+        }
     }
     let since = params["since"]
         .as_str()
@@ -96,23 +99,17 @@ pub fn handle_kg_timeline(
         .as_u64()
         .and_then(|n| usize::try_from(n).ok());
 
-    let mut events =
-        db::kg_timeline(conn, source_id, since, until, limit).map_err(|e| e.to_string())?;
+    let mut events = db::kg_timeline(conn, source_id, since, until, limit)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("kg_timeline", e))?;
 
-    // #1804 (SECURITY) — per-TARGET visibility filter. The source-owner gate
-    // above guards WHO can query a timeline, but the events disclose each
-    // linked TARGET's title + namespace; without this a caller could leak a
-    // victim's `scope=private` memory metadata by rooting a link at it and
-    // reading the timeline. Drop any event whose target memory is not visible
-    // to the caller (mirrors `get_links` / postgres `find_paths` per-row
-    // filtering). `None` caller = single-tenant trust-all (unchanged); a
-    // missing target row has no metadata to leak so it is retained.
-    if let Some(caller) = caller {
-        events.retain(|e| {
-            db::get(conn, &e.target_id)
-                .ok()
-                .flatten()
-                .is_none_or(|m| crate::visibility::is_visible_to_caller(&m, caller))
+    // #3498/#3270: apply the same rule to every returned target, including
+    // hidden lifecycle states. A lookup error drops the event; a genuinely
+    // absent target retains the historical dangling-edge behavior.
+    {
+        events.retain(|e| match db::get_any(conn, &e.target_id) {
+            Ok(Some(m)) => crate::visibility::is_readable_on_query(&m, caller, None),
+            Ok(None) => true,
+            Err(_) => false,
         });
     }
 
@@ -157,5 +154,39 @@ mod d1_4_985_tests {
     fn memory_kg_timeline_tool_metadata_985() {
         assert_eq!(KgTimelineTool::name(), "memory_kg_timeline");
         assert_eq!(KgTimelineTool::family(), "graph");
+    }
+
+    /// v1.0.0 #3270 — the source-owner gate is TOTAL over a HIDDEN source. A
+    /// non-owner must be refused before the outbound link-event timeline even
+    /// when the source row is tombstoned (which #3235 made `db::get` hide,
+    /// silently skipping the pre-fix gate).
+    #[test]
+    fn memory_kg_timeline_hidden_source_refuses_non_owner() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let source_id = "66666666-6666-4666-8666-666666666666";
+        let mut src = crate::models::Memory {
+            id: source_id.to_string(),
+            title: "private source".to_string(),
+            content: "secret".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            ..Default::default()
+        };
+        src.metadata = json!({ "agent_id": "alice" });
+        db::insert(&conn, &src).unwrap();
+        conn.execute(
+            "UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = ?1",
+            rusqlite::params![source_id],
+        )
+        .unwrap();
+
+        let err =
+            handle_kg_timeline(&conn, &json!({ "source_id": source_id }), Some("bob")).unwrap_err();
+        assert_eq!(err, crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER);
+
+        // Owner still proceeds (empty timeline, not an authz refusal).
+        let out =
+            handle_kg_timeline(&conn, &json!({ "source_id": source_id }), Some("alice")).unwrap();
+        assert_eq!(out["count"], 0);
     }
 }

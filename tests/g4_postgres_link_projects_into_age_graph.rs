@@ -39,8 +39,10 @@
 //!
 //! `link_internal` only writes to the `memory_links` SQL table — it
 //! does not run the Cypher MERGE that registers the node/edge in the
-//! AGE graph. With an empty projection, `find_paths_cypher` returns
-//! zero rows even when the SQL link table holds the chain.
+//! AGE graph. With an empty projection, the AGE Cypher readers
+//! (`kg_query`/`kg_timeline`) return zero rows even when the SQL link
+//! table holds the chain. (`find_paths` reads `memory_links` via the
+//! CTE and is unaffected — its AGE reader was deleted in #2613.)
 //!
 //! ## Gating
 //!
@@ -96,7 +98,7 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -106,13 +108,21 @@ async fn build_postgres_app_state(url: &str) -> AppState {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -128,6 +138,11 @@ async fn spawn_daemon(
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = build_postgres_app_state(url).await;
     let shutdown = Arc::new(Notify::new());
@@ -281,7 +296,8 @@ async fn g4_postgres_link_projects_memories_into_age_graph() {
     drop(store);
 
     let (base, shutdown, handle) = spawn_daemon(&url).await;
-    let client = reqwest::Client::new();
+    // v1.0.0 #3140 — bounded: `reqwest::Client::new()` has no request timeout.
+    let client = common::bounded_test_client();
 
     // Per-test namespace so concurrent runs against a shared scratch DB
     // don't reuse memory ids.

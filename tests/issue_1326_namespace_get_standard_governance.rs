@@ -106,7 +106,8 @@ fn issue_1326_require_approval_above_depth_round_trips() {
     );
 
     let get_resp =
-        handle_namespace_get_standard(&conn, &json!({"namespace": "ns-1326-leaf"})).expect("get");
+        handle_namespace_get_standard(&conn, &json!({"namespace": "ns-1326-leaf"}), None)
+            .expect("get");
     let gov = &get_resp["governance"];
     assert!(
         gov.is_object(),
@@ -119,6 +120,7 @@ fn issue_1326_require_approval_above_depth_round_trips() {
 
     // Sanity: the substrate's resolver also sees the value.
     let resolved = db::resolve_require_approval_above_depth(&conn, "ns-1326-leaf")
+        .expect("#4043: governance policy read")
         .expect("resolver returns Some");
     assert_eq!(resolved, 2, "substrate resolver must agree with get-side");
 }
@@ -162,6 +164,7 @@ fn issue_1326_off_struct_fields_survive_inherit_chain() {
     let get_resp = handle_namespace_get_standard(
         &conn,
         &json!({"namespace": "ns-1326-leaf-2", "inherit": true}),
+        None,
     )
     .expect("inherit-chain get must succeed");
     let standards = get_resp["standards"]
@@ -213,8 +216,9 @@ fn issue_1326_typed_defaults_still_populate_alongside_off_struct() {
     )
     .expect("set");
 
-    let get_resp = handle_namespace_get_standard(&conn, &json!({"namespace": "ns-1326-defaults"}))
-        .expect("get");
+    let get_resp =
+        handle_namespace_get_standard(&conn, &json!({"namespace": "ns-1326-defaults"}), None)
+            .expect("get");
     let gov = &get_resp["governance"];
     // Off-struct field survived.
     assert_eq!(gov["require_approval_above_depth"], 3, "off-struct field");

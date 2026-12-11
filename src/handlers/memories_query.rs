@@ -11,43 +11,34 @@
 
 #![allow(clippy::too_many_lines)]
 
-use crate::models::ConfidenceSource;
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
-use chrono::Utc;
 use serde_json::json;
-use std::sync::Arc;
-use uuid::Uuid;
 
 use crate::db;
-use crate::models::{CreateMemory, ForgetQuery, ListQuery, Memory, SearchQuery};
+use crate::models::{ForgetQuery, ListQuery, Memory, SearchQuery};
 use crate::validate;
 
 use super::AppState;
-use super::BULK_FANOUT_CONCURRENCY;
 #[cfg(feature = "sal")]
 use super::StorageBackend;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
 
-/// #951 (Track A QC sweep, 2026-05-20) — replaced the local
-/// duplicate of `is_visible_to_caller` with a re-export of the
-/// canonical helper at [`crate::visibility::is_visible_to_caller`].
-/// The local copy was missing the `metadata.target_agent_id` inbox
-/// carve-out that the canonical SAL version had — the drift would
-/// have silently blocked recipients from seeing their own private-
-/// scope inbox messages on list/kg-query paths. Single source now;
-/// both `sal` and non-sal builds share the same predicate.
-use crate::visibility::is_visible_to_caller;
+// #3348 — every tenant-facing HTTP list/search branch (SAL and direct SQLite)
+// applies the same ambient-substrate + owner/inbox visibility predicate.
+use crate::visibility::is_readable_on_query;
 
 pub async fn list_memories(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<ListQuery>,
 ) -> impl IntoResponse {
     // #197: validate agent_id filter values
@@ -70,19 +61,46 @@ pub async fn list_memories(
     // agents by listing their namespace. Header-only authentication
     // (no body field on this GET path); anonymous callers get a
     // per-request `anonymous:req-…` id and see only non-private rows.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
+
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate on the BULK read
+    // surface: under `enforce` a shared-key `Claimed` caller acting as a named
+    // principal cannot enumerate the victim's scope=private rows via the
+    // `is_visible_to_caller` filter below.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        &caller,
+        "list_memories",
+    ) {
+        return resp;
+    }
+
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
+
+    // Keep the request's namespace across the direct-SQLite closure move.
+    let requested_namespace = p.namespace.clone();
+
+    // v1.0.0 #1834 — RFC3339-validate the claim-bitemporal AS-OF at the entry
+    // surface. `valid_at` is compared lexicographically against stored bounds,
+    // so a malformed value would silently mis-filter — reject it as a 400
+    // instead. Covers both the SAL (postgres) and direct (sqlite) branches.
+    if let Some(v) = p.valid_at.as_deref()
+        && let Err(e) = crate::validate::validate_valid_at(v)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": crate::errors::msg::invalid("valid_at", e)})),
+        )
+            .into_response();
+    }
 
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
     // SAL trait. The trait's `Filter` shape carries
@@ -131,7 +149,24 @@ pub async fn list_memories(
             agent_id: p.agent_id.clone(),
             since,
             until,
+            // v1.0.0 #1834 — claim-bitemporal AS-OF from the list DTO (RFC3339
+            // validated at the entry guard above).
+            valid_at: p.valid_at.clone(),
             limit,
+            // #1876 — list DTO paging: this surface serves the first window
+            // (no offset param wired yet); the migrate paginator is the
+            // OFFSET consumer.
+            offset: 0,
+            // #2167 — list/search never runs the recall space gate.
+            active_embedding_space: None,
+            // #2580 — metadata-equality pushdown axis unused on this path.
+            metadata_eq: None,
+            // #3185/#3127 — keyword-search-only axis; list ignores it.
+            source_uri: None,
+            // Recall-hybrid only; list ignores it (default false).
+            skip_access_ledger: false,
+
+            ..Default::default()
         };
         let ctx = crate::store::CallerContext::for_agent(&caller);
         return match app.store.list(&ctx, &filter).await {
@@ -145,7 +180,9 @@ pub async fn list_memories(
                 // the result-set sizes that fit the trait's `limit`.
                 let visible: Vec<Memory> = mems
                     .into_iter()
-                    .filter(|m| is_visible_to_caller(m, &caller))
+                    .filter(|m| {
+                        is_readable_on_query(m, Some(&caller), requested_namespace.as_deref())
+                    })
                     .collect();
                 Json(json!({"memories": &visible, "count": visible.len()})).into_response()
             }
@@ -166,21 +203,25 @@ pub async fn list_memories(
     // the closure (its fields are only read by `db::list`); the
     // visibility post-filter is pure CPU on the owned rows and stays
     // outside the pool connection.
-    let listed = super::read_pool::db_read_op(app.db.clone(), move |conn| {
-        db::list(
-            conn,
-            p.namespace.as_deref(),
-            p.tier.as_ref(),
-            limit,
-            p.offset.unwrap_or(0),
-            p.min_priority,
-            p.since.as_deref(),
-            p.until.as_deref(),
-            p.tags.as_deref(),
-            p.agent_id.as_deref(),
-        )
-    })
-    .await;
+    let listed = super::transport::flatten_db_op(
+        super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            db::list(
+                conn,
+                p.namespace.as_deref(),
+                p.tier.as_ref(),
+                limit,
+                p.offset.unwrap_or(0),
+                p.min_priority,
+                p.since.as_deref(),
+                p.until.as_deref(),
+                p.tags.as_deref(),
+                p.agent_id.as_deref(),
+                // v1.0.0 #1834 — claim-bitemporal AS-OF (validated at entry).
+                p.valid_at.as_deref(),
+            )
+        })
+        .await,
+    );
     match listed {
         Ok(mems) => {
             // #910 — see postgres branch comment above. `db::list` does
@@ -192,7 +233,7 @@ pub async fn list_memories(
             // the same `visibility_clause` helper as the search path.
             let visible: Vec<Memory> = mems
                 .into_iter()
-                .filter(|m| is_visible_to_caller(m, &caller))
+                .filter(|m| is_readable_on_query(m, Some(&caller), requested_namespace.as_deref()))
                 .collect();
             Json(json!({"memories": &visible, "count": visible.len()})).into_response()
         }
@@ -202,8 +243,8 @@ pub async fn list_memories(
 
 pub async fn search_memories(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
-    Query(p): Query<SearchQuery>,
+    headers: IdentityHeaders,
+    Query(mut p): Query<SearchQuery>,
 ) -> impl IntoResponse {
     // #891: source_uri-only queries are valid (Gap 6 #889 reciprocal
     // queries). Reject only when BOTH q and source_uri are empty.
@@ -235,6 +276,20 @@ pub async fn search_memories(
         )
             .into_response();
     }
+    // #3366 — reject before either backend can drop or bind a malformed bound.
+    // Canonical UTC text also makes valid offset spellings compare identically.
+    for (field, value) in [("since", &mut p.since), ("until", &mut p.until)] {
+        if let Some(value) = value {
+            if let Err(error) = validate::validate_rfc3339_timestamp(field, value) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": crate::errors::msg::invalid(field, error)})),
+                )
+                    .into_response();
+            }
+            *value = validate::canonical_rfc3339(value);
+        }
+    }
     // #1579 B4 — negotiate the response format BEFORE doing any work
     // (json default | toon | toon_compact; invalid → 400 with the
     // SSOT message). Mirrors the recall handlers.
@@ -256,11 +311,10 @@ pub async fn search_memories(
     // MUST equal the header-resolved caller id, else 403. This fails
     // closed for anonymous callers too (a synthesized `anonymous:req-…`
     // id never matches an attacker-chosen namespace).
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let resolved_caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+    let resolved_caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     if let Some(claimed) = p.as_agent.as_deref()
         && claimed != resolved_caller
     {
@@ -276,11 +330,32 @@ pub async fn search_memories(
             .into_response();
     }
 
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate on the SEARCH
+    // surface (same `visibility_clause`/private-row exposure as list).
+    if let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        &resolved_caller,
+        "search_memories",
+    ) {
+        return resp;
+    }
+
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
+
+    // #3348 — exact request namespace is the only opt-in to substrate rows.
+    // Retain it independently of the backend-specific filter ownership.
+    let requested_namespace = p.namespace.clone();
+
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
-    // SAL trait. The Postgres adapter's `search` runs the same
-    // text-search projection as SQLite's FTS5 path with the trait's
-    // `Filter` carried verbatim; result wire-shape matches the
-    // legacy `db::search` envelope.
+    // SAL trait. #3185/#3127: `PostgresStore::search` is a thin wrapper
+    // over `search_with_source_uri`, so `Filter.since`/`until`/`source_uri`
+    // actually bind (the pre-fix trait method dropped them — fail-open
+    // widening). Result wire-shape matches the legacy `db::search` envelope.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         let limit = p.limit.unwrap_or(20).min(app.max_page_size);
@@ -294,6 +369,26 @@ pub async fn search_memories(
             .as_deref()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|d| d.with_timezone(&chrono::Utc));
+        // #3127 — `?source_uri=` was parsed only on the sqlite branch
+        // (below); the postgres early-return dispatched `app.store.search`
+        // and DROPPED the filter, returning rows from every source.
+        // Validate here so a bad scheme is 400 on both backends, then
+        // thread the URI through `Filter.source_uri` into the SSOT
+        // (`PostgresStore::search` → `search_with_source_uri`).
+        let source_uri = p
+            .source_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(uri) = source_uri
+            && let Err(e) = validate::validate_source_uri(uri)
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("invalid source_uri filter: {e}")})),
+            )
+                .into_response();
+        }
         let filter = crate::store::Filter {
             namespace: p.namespace.clone(),
             tier: p.tier.clone(),
@@ -308,7 +403,24 @@ pub async fn search_memories(
             agent_id: p.agent_id.clone(),
             since,
             until,
+            // v1.0.0 #1834 — the claim-bitemporal AS-OF is scoped to the
+            // recall + list surfaces (design 591608d4); the keyword-search
+            // surface does not expose it, so no as-of filter applies here.
+            valid_at: None,
             limit,
+            // #1876 — keyword-search surface serves the first window only.
+            offset: 0,
+            // #2167 — list/search never runs the recall space gate.
+            active_embedding_space: None,
+            // #2580 — metadata-equality pushdown axis unused on this path.
+            metadata_eq: None,
+            // #3185/#3127 — compose `q + source_uri + since` lands on
+            // the keyword-search SSOT. None = no URI narrowing.
+            source_uri: source_uri.map(str::to_string),
+            // Recall-hybrid only; search ignores it (default false).
+            skip_access_ledger: false,
+
+            ..Default::default()
         };
         // #942 SECURITY-high (Track A QC sweep, 2026-05-20) — replace
         // the hardcoded `"ai:http"` principal with the header-resolved
@@ -317,27 +429,40 @@ pub async fn search_memories(
         // as the same synthetic principal, so the visibility filter
         // only filtered out rows owned by other-than-"ai:http" —
         // effectively no filter for tenant-facing reads.
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+        let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
+        };
         let ctx = crate::store::CallerContext {
             agent_id: caller,
             as_agent: p.as_agent.clone(),
             request_id: None,
             // #910 — tenant-facing path; never bypass the visibility filter.
             bypass_visibility: false,
+            keep_server_principal: false,
             // v0.9.0 G10.1 (#1827) — read-only search path; no
             // governance gate runs here, so no token is carried.
             capability: None,
         };
         return match app.store.search(&ctx, &p.q, &filter).await {
-            // #1579 B4 — serialize per the negotiated format.
-            Ok(r) => crate::handlers::wire_format::search_response(
-                format,
-                json!({"results": r, "count": r.len(), "query": p.q}),
-            ),
+            Ok(r) => {
+                let r: Vec<Memory> = r
+                    .into_iter()
+                    .filter(|m| {
+                        crate::visibility::is_readable_on_query_with_scope(
+                            m,
+                            Some(&resolved_caller),
+                            requested_namespace.as_deref(),
+                            p.as_agent.as_deref(),
+                        )
+                    })
+                    .collect();
+                crate::handlers::wire_format::search_response(
+                    format,
+                    json!({"results": r, "count": r.len(), "query": p.q}),
+                    Some(resolved_caller.as_str()),
+                )
+            }
             Err(e) => store_err_to_response(e),
         };
     }
@@ -351,13 +476,14 @@ pub async fn search_memories(
     // (agent_id IS the agent's namespace prefix per
     // src/identity/mod.rs); `compute_visibility_prefixes` walks
     // ancestors from there.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let effective_as_agent: Option<String> = p
-        .as_agent
-        .clone()
-        .or_else(|| crate::identity::resolve_http_agent_id(None, header_agent_id).ok());
+    // #9616 — ONE resolution of the header-side caller; an unusable header
+    // is the named 400, never "no caller".
+    let header_caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
+    let effective_as_agent: Option<String> =
+        p.as_agent.clone().or_else(|| Some(header_caller.clone()));
 
     // v0.8.0 #1720 A3 — owner-keyed scope=private visibility caller for
     // the sqlite `db::search` / `db::list_by_source_uri` paths. This is
@@ -366,8 +492,7 @@ pub async fn search_memories(
     // team/unit/org subtree arms). Threaded to the owner-keyed
     // `visibility_clause` private arm. `None` would be fail-closed, but
     // the header resolver always synthesizes a principal here.
-    let visibility_caller: Option<String> =
-        crate::identity::resolve_http_agent_id(None, header_agent_id).ok();
+    let visibility_caller: Option<String> = Some(header_caller);
 
     // v0.6.2 (S40): mirror the `list_memories` ceiling raise so search
     // over a bulk-populated namespace isn't also capped at 200.
@@ -406,23 +531,38 @@ pub async fn search_memories(
             let ns = p.namespace.clone();
             let eaa = effective_as_agent.clone();
             let vc = visibility_caller.clone();
-            let listed = super::read_pool::db_read_op(app.db.clone(), move |conn| {
-                db::list_by_source_uri(
-                    conn,
-                    &uri_owned,
-                    ns.as_deref(),
-                    Some(limit),
-                    eaa.as_deref(),
-                    vc.as_deref(),
-                )
-            })
-            .await;
+            let listed = super::transport::flatten_db_op(
+                super::read_pool::db_read_op(app.db.clone(), move |conn| {
+                    db::list_by_source_uri(
+                        conn,
+                        &uri_owned,
+                        ns.as_deref(),
+                        Some(limit),
+                        eaa.as_deref(),
+                        vc.as_deref(),
+                    )
+                })
+                .await,
+            );
             return match listed {
-                // #1579 B4 — serialize per the negotiated format.
-                Ok(r) => crate::handlers::wire_format::search_response(
-                    format,
-                    json!({"results": r, "count": r.len(), (field_names::SOURCE_URI): uri}),
-                ),
+                Ok(r) => {
+                    let r: Vec<Memory> = r
+                        .into_iter()
+                        .filter(|m| {
+                            crate::visibility::is_readable_on_query_with_scope(
+                                m,
+                                Some(&resolved_caller),
+                                requested_namespace.as_deref(),
+                                p.as_agent.as_deref(),
+                            )
+                        })
+                        .collect();
+                    crate::handlers::wire_format::search_response(
+                        format,
+                        json!({"results": r, "count": r.len(), (field_names::SOURCE_URI): uri}),
+                        Some(resolved_caller.as_str()),
+                    )
+                }
                 Err(e) => crate::handlers::errors::handler_error_500(&e),
             };
         }
@@ -438,38 +578,100 @@ pub async fn search_memories(
     let eaa = effective_as_agent.clone();
     let su_owned: Option<String> = source_uri.map(str::to_string);
     let vc = visibility_caller.clone();
-    let searched = super::read_pool::db_read_op(app.db.clone(), move |conn| {
-        db::search_with_source_uri(
-            conn,
-            &q,
-            ns.as_deref(),
-            tier.as_ref(),
-            limit,
-            min_priority,
-            since.as_deref(),
-            until.as_deref(),
-            tags.as_deref(),
-            agent_id.as_deref(),
-            eaa.as_deref(),
-            false,
-            su_owned.as_deref(),
-            vc.as_deref(),
-        )
-    })
-    .await;
+    let searched = super::transport::flatten_db_op(
+        super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            db::search_with_source_uri(
+                conn,
+                &q,
+                ns.as_deref(),
+                tier.as_ref(),
+                limit,
+                min_priority,
+                since.as_deref(),
+                until.as_deref(),
+                tags.as_deref(),
+                agent_id.as_deref(),
+                eaa.as_deref(),
+                false,
+                su_owned.as_deref(),
+                vc.as_deref(),
+            )
+        })
+        .await,
+    );
     match searched {
-        // #1579 B4 — serialize per the negotiated format.
-        Ok(r) => crate::handlers::wire_format::search_response(
-            format,
-            json!({"results": r, "count": r.len(), "query": p.q}),
-        ),
+        Ok(r) => {
+            let r: Vec<Memory> = r
+                .into_iter()
+                .filter(|m| {
+                    crate::visibility::is_readable_on_query_with_scope(
+                        m,
+                        Some(&resolved_caller),
+                        requested_namespace.as_deref(),
+                        p.as_agent.as_deref(),
+                    )
+                })
+                .collect();
+            crate::handlers::wire_format::search_response(
+                format,
+                json!({"results": r, "count": r.len(), "query": p.q}),
+                Some(resolved_caller.as_str()),
+            )
+        }
         Err(e) => crate::handlers::errors::handler_error_500(&e),
     }
 }
 
+/// #9023 — detail on the `quorum_not_met` 202 when the forget committed but
+/// the exact erased id set could not be established, so no tombstone was
+/// sent (a guessed set could delete rows the origin kept).
+const FORGET_IDS_UNAVAILABLE: &str = "FORGET_IDS_UNAVAILABLE";
+
+/// #9023 — run the SAL forget and return `(count, erased ids)`. The
+/// PostgreSQL store returns its exact `DELETE .. RETURNING id` set through
+/// the concrete-type hatch (#2587 precedent); any other store returns the
+/// count with `None` (ids unknown), which the caller reports as the exact
+/// 202 when federation is on.
+#[cfg(feature = "sal")]
+async fn store_forget_ids(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    body: &ForgetQuery,
+    archive: bool,
+) -> crate::store::StoreResult<(usize, Option<Vec<(String, String)>>)> {
+    #[cfg(feature = "sal-postgres")]
+    if let Some(pg) = app
+        .store
+        .as_any()
+        .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        let ids = pg
+            .forget_returning_ids(
+                ctx,
+                body.namespace.as_deref(),
+                body.pattern.as_deref(),
+                body.tier.as_ref(),
+                archive,
+            )
+            .await?;
+        return Ok((ids.len(), Some(ids)));
+    }
+    let n = app
+        .store
+        .forget(
+            ctx,
+            body.namespace.as_deref(),
+            body.pattern.as_deref(),
+            body.tier.as_ref(),
+            archive,
+        )
+        .await?;
+    Ok((n, None))
+}
+
 pub async fn forget_memories(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<ForgetQuery>,
 ) -> impl IntoResponse {
     // #942 SECURITY-high (Track A QC sweep, 2026-05-20) — admin-only
@@ -483,6 +685,19 @@ pub async fn forget_memories(
     if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "forget_memories")
     {
         return resp;
+    }
+    // #3171 — REFUSE a destructive pattern the sanitiser would silently WIDEN,
+    // at the request boundary so BOTH backends get the identical contract. The
+    // sqlite lane reaches the same check through `forget_fts_query`; postgres
+    // builds a `plainto_tsquery` and would otherwise accept an over-cap /
+    // operator-bearing / empty-after-sanitisation pattern that drops narrowing
+    // AND-conjuncts. A bulk DELETE that is wider than the pattern the caller
+    // wrote is unrecoverable data loss, and a refusal that depends on which
+    // backend is configured is the #2312 cross-backend-divergence class.
+    if let Some(pattern) = body.pattern.as_deref()
+        && let Err(reason) = crate::storage::strict_forget_tokens(pattern)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": reason }))).into_response();
     }
     // #1849 (CWE-862) — admin bulk forget with the namespace OMITTED spans
     // EVERY namespace, so the per-namespace delete-governance gate (the
@@ -512,21 +727,32 @@ pub async fn forget_memories(
         {
             Ok(ns) => ns,
             Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response();
+                // #3707 — a `StoreError` Display carries sqlx server text.
+                tracing::error!(error = %e, "forget_distinct_namespaces failed");
+                return crate::handlers::postgres_gate::store_err_to_response(e);
             }
         };
         for ns in &matched {
-            let governed = app
-                .store
-                .resolve_governance_policy(ns)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|p| !matches!(p.core.delete, crate::models::GovernanceLevel::Any));
+            // #3227 — a policy-probe Err is 503, never "ungoverned". `.ok()`
+            // mapped a DB fault onto the ungoverned arm and the forget
+            // proceeded (ERRORS-19 fail-open delete).
+            let governed = match app.store.resolve_governance_policy(ns).await {
+                Ok(policy) => policy
+                    .is_some_and(|p| !matches!(p.core.delete, crate::models::GovernanceLevel::Any)),
+                Err(e) => {
+                    // #3227 — 503, not "ungoverned". A probe that could not
+                    // run is not evidence the namespace is ungoverned.
+                    // Route through `store_err_to_response` (same as #3225
+                    // capture_turn) so the literal is not triplicated and
+                    // the status mapping stays typed (ERRORS-02).
+                    tracing::error!(
+                        error = %e,
+                        namespace = %ns,
+                        "forget governance policy probe failed; refusing (#3227)"
+                    );
+                    return store_err_to_response(e);
+                }
+            };
             if governed {
                 return (
                     StatusCode::FORBIDDEN,
@@ -554,19 +780,46 @@ pub async fn forget_memories(
         // hardcoded `for_agent("http")` would have let any caller
         // delete memories that matched the namespace/pattern filter
         // regardless of ownership — a destructive privacy bug.
-        let ctx = crate::handlers::parity::http_caller_ctx(&headers, None);
-        return match app
-            .store
-            .forget(
-                &ctx,
-                body.namespace.as_deref(),
-                body.pattern.as_deref(),
-                body.tier.as_ref(),
-                archive_flag,
-            )
-            .await
-        {
-            Ok(n) => Json(json!({"deleted": n})).into_response(),
+        let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
+            Ok(ctx) => ctx,
+            Err(refusal) => return refusal,
+        };
+        return match store_forget_ids(&app, &ctx, &body, archive_flag).await {
+            Ok((n, erased)) => {
+                // #9996 — split the erased (id, namespace) pairs: the ids
+                // travel, the namespaces admit each peer's outbound scope.
+                let erased = erased.map(|pairs| {
+                    let mut ns = crate::federation::outbound_scope::ItemNamespaces::new();
+                    for (id, namespace) in &pairs {
+                        ns.insert(id, namespace);
+                    }
+                    (
+                        pairs.into_iter().map(|(id, _)| id).collect::<Vec<String>>(),
+                        ns,
+                    )
+                });
+                // #9023 (p2-siblings-06) — the erasure travels to the peers
+                // as chunked tombstones through the bulk funnel before the
+                // response (pre-fix the PG forget never fanned out).
+                let mut receipt = json!({"deleted": n});
+                let fanned = match erased {
+                    Some((ids, ns)) => {
+                        super::fed_fanout::fanout_bulk_into(
+                            &app,
+                            super::fed_fanout::BulkEffect::Delete,
+                            &ids,
+                            &ns,
+                            &mut receipt,
+                        )
+                        .await
+                    }
+                    None => super::fed_fanout::readback_failed(&app, FORGET_IDS_UNAVAILABLE),
+                };
+                if let Err(resp) = fanned {
+                    return resp;
+                }
+                Json(receipt).into_response()
+            }
             Err(e) => store_err_to_response(e),
         };
     }
@@ -581,15 +834,27 @@ pub async fn forget_memories(
     // and the forget, so no concurrent writer can diverge it. (postgres uses
     // pgvector / DB-side ANN, so its recall drops the row on DELETE — no
     // in-memory eviction needed there.)
-    let victim_ids: Vec<String> = db::forget_matches(
+    // #9023 — a failed match collect is kept (not flattened to empty) so the
+    // federation fan-out below can refuse a silent success.
+    let victims = db::forget_matches(
         &lock.0,
         body.namespace.as_deref(),
         body.pattern.as_deref(),
         body.tier.as_ref(),
         usize::MAX,
     )
-    .map(|rows| rows.into_iter().map(|m| m.id).collect())
-    .unwrap_or_default();
+    .map(|rows| {
+        // #9996 — each victim's namespace, so the erasure is admitted
+        // against each peer's outbound scope.
+        let mut ns = crate::federation::outbound_scope::ItemNamespaces::new();
+        for m in &rows {
+            ns.insert(&m.id, &m.namespace);
+        }
+        (rows.into_iter().map(|m| m.id).collect::<Vec<String>>(), ns)
+    });
+    let victim_ids: Vec<String> = victims
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |(ids, _)| ids.clone());
     let forget_result = db::forget(
         &lock.0,
         body.namespace.as_deref(),
@@ -597,6 +862,18 @@ pub async fn forget_memories(
         body.tier.as_ref(),
         lock.3, // archive_on_gc
     );
+    // #9023 — peers apply exactly what the origin applied: under the same
+    // lock, keep only the victims the forget actually removed (an
+    // unfiltered by-id read that still finds a row means it was not
+    // erased). Any read fault makes the erased set unknown.
+    // #8741 round 1 (sec-F1) — one chunked id-only `IN` probe per
+    // FORGET_SURVIVOR_PROBE_CHUNK victims instead of a full-row read per id.
+    let erased: Option<Vec<String>> = match (&forget_result, &victims) {
+        (Ok(_), Ok((ids, _))) => erased_ids(&lock.0, ids)
+            .inspect_err(|e| tracing::warn!("forget: survivor probe failed: {e}"))
+            .ok(),
+        _ => None,
+    };
     // Drop the DB lock BEFORE taking the vector-index lock (the locking
     // discipline pinned at handlers/memories.rs — never hold both).
     drop(lock);
@@ -610,13 +887,43 @@ pub async fn forget_memories(
                     }
                 }
             }
-            Json(json!({"deleted": n})).into_response()
+            // #9023 (p2-siblings-06) — the erasure travels to the peers as
+            // chunked tombstones through the bulk funnel (pre-fix the HTTP
+            // forget never fanned out on either backend).
+            let mut receipt = json!({"deleted": n});
+            let victim_ns = victims.map(|(_, ns)| ns).unwrap_or_default();
+            let fanned = match erased {
+                Some(ids) => {
+                    super::fed_fanout::fanout_bulk_into(
+                        &app,
+                        super::fed_fanout::BulkEffect::Delete,
+                        &ids,
+                        &victim_ns,
+                        &mut receipt,
+                    )
+                    .await
+                }
+                None => super::fed_fanout::readback_failed(&app, FORGET_IDS_UNAVAILABLE),
+            };
+            if let Err(resp) = fanned {
+                return resp;
+            }
+            Json(receipt).into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        // #3707 — `db::forget` mixes TWO error populations on one arm, and my
+        // first cut flattened both. `StorageError::InvalidArgument` is OUR OWN
+        // typed 400 envelope (#962, `FORGET_FILTER_REQUIRED`) and must keep its
+        // status AND its message; anything else is rusqlite/anyhow text naming
+        // tables and columns, which is logged and returned opaque.
+        Err(e) => match e.downcast_ref::<crate::storage::StorageError>() {
+            Some(crate::storage::StorageError::InvalidArgument { reason }) => {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": reason }))).into_response()
+            }
+            _ => {
+                tracing::error!(error = %e, "forget failed");
+                crate::handlers::errors::handler_error_500(&e)
+            }
+        },
     }
 }
 
@@ -667,673 +974,12 @@ pub async fn forget_memories(
 // post-filter on `metadata.family` in-memory because that field is not
 // yet a first-class SAL filter axis.
 
-pub async fn bulk_create(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Json(bodies): Json<Vec<CreateMemory>>,
-) -> impl IntoResponse {
-    if bodies.len() > app.max_page_size {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({"error": format!("bulk operations limited to {} items", app.max_page_size)}),
-            ),
-        )
-            .into_response();
-    }
-    let now = Utc::now();
-
-    // #910 SAL-level — resolve the caller so the per-row metadata
-    // stamp matches the authenticated principal. Pre-#910 the bulk
-    // path stored `body.metadata` verbatim, so rows landed with no
-    // agent_id and the subsequent list/get round-trip via the
-    // scope=private filter dropped every one of them. Header-only
-    // authentication; anonymous callers stamp `anonymous:req-<uuid>`.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| crate::identity::anonymous_request_id());
-
-    // #1919 (CWE-288 / CWE-345) — bulk_create MUST enforce the SAME
-    // required-agent-attestation gate (#1751) that single-create
-    // (`create_memory`) enforces. Pre-fix bulk bypassed it entirely: a
-    // low-privilege caller could POST /memories/bulk with a self-asserted
-    // `X-Agent-Id` and UNSIGNED bodies and land unattested rows attributed
-    // to ANY agent — the exact cross-tenant identity forgery the #1751
-    // attestation-require default was built to prevent. Fail the WHOLE
-    // batch (403 ATTESTATION_FAILED, BEFORE any persistence or fanout) when
-    // required-attestation is on and ANY row is unsigned, matching the
-    // single-create contract. Per-row signature VERIFICATION (forged /
-    // unverifiable → row rejected) is applied inside each backend loop
-    // below via `stamp_attestation_*`.
-    // #1985 — `/memories/bulk` is an HTTP direct-write endpoint, so it
-    // classifies as `WriteSurface::HttpDirect`: required by default, the same
-    // fail-closed posture as single-create above.
-    let require_attest = crate::identity::attest::require_agent_attestation_for(
-        crate::identity::attest::WriteSurface::HttpDirect,
-    );
-    if require_attest
-        && bodies.iter().any(|b| {
-            b.signature
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .is_empty()
-        })
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                "error": "bulk_create requires every row to carry an agent-attestation \
-                          signature when AI_MEMORY_REQUIRE_AGENT_ATTESTATION is set",
-            })),
-        )
-            .into_response();
-    }
-
-    // v0.7.0 Wave-3 Continuation — postgres-backed daemons stream each
-    // row through `app.store.store(...)`. Federation fanout below stays
-    // sqlite-only because the federation transport assumes the
-    // SQLite-on-disk model; postgres deployments use the postgres replica
-    // mechanism for cross-node visibility, not HTTP fanout. The wire
-    // shape (created+errors counts) matches the sqlite path exactly.
-    #[cfg(feature = "sal")]
-    if matches!(app.storage_backend, StorageBackend::Postgres) {
-        // QC P1 fix (2026-05-20): bulk_create now uses the already-
-        // resolved `caller` from headers (line 491 above) instead of
-        // the hardcoded "daemon" sentinel. The stored rows still get
-        // their `metadata.agent_id` stamped from the request body /
-        // X-Agent-Id header inside `app.store.store(...)`; the ctx
-        // here is for visibility-filter purposes (e.g., the
-        // `governance_pending_create` precondition lookup the SAL
-        // path runs internally).
-        // v0.9.0 G10.1 (#1827) — edge-parse the optional
-        // `X-AI-Memory-Capability` header ONCE into the caller context;
-        // inert unless `[capabilities].enabled`. The same token gates
-        // every row in the batch.
-        let ctx = crate::store::CallerContext::for_agent(caller.clone())
-            .with_capability(crate::handlers::capability_from_headers(&headers, &caller));
-        let mut errors: Vec<String> = Vec::new();
-        let mut pending: Vec<serde_json::Value> = Vec::new();
-        // #1481 — collect the governance-Allowed rows and persist them in
-        // ONE multi-row INSERT via `store_batch`, instead of streaming a
-        // `store()` round-trip per row. Validation / Deny / Pending still
-        // accumulate per row exactly as before; only the persistence of
-        // the surviving rows is batched.
-        let mut allowed: Vec<Memory> = Vec::new();
-        // #1911 — mirror the sqlite bulk_create tier-default TTL fallback
-        // on the postgres branch too. Pre-#1911 this loop resolved
-        // `expires_at` from `body.expires_at`/`body.ttl_secs` only,
-        // omitting the `.or(ResolvedTtl::ttl_for_tier)` fallback the
-        // sqlite loop applies below — so a tiered row with a configured
-        // default TTL but no explicit expiry landed immortal on postgres
-        // yet expired on sqlite. `ResolvedTtl` lives in the `app.db`
-        // mutex tuple (populated on both backends); snapshot it ONCE
-        // before the loop rather than re-locking per row.
-        let resolved_ttl = app.db.lock().await.2.clone();
-        for body in bodies {
-            // #1919 — capture the per-row attestation fields before `body`
-            // is partial-moved into the `Memory` literal below.
-            let row_sig = body.signature.clone();
-            let row_created_at = body.created_at.clone();
-            if let Err(e) = validate::RequestValidator::validate_create(&body) {
-                // Issue #851: do not echo the caller's title back paired
-                // with the raw error — both are caller-influenced, and
-                // the combo can be used to verify presence/shape of
-                // server-side fields. Sanitize and log instead.
-                tracing::warn!("bulk_create(postgres): validate_create failed: {e}");
-                errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                continue;
-            }
-            let expires_at = crate::handlers::parity::resolve_create_expires_at(
-                now,
-                body.expires_at.clone(),
-                body.ttl_secs,
-                resolved_ttl.ttl_for_tier(&body.tier),
-            );
-            // #910 — stamp metadata.agent_id from the resolved caller
-            // so the SAL visibility filter recognises the row as
-            // owned by the writer on later get/list/recall.
-            let mut metadata_stamped = body.metadata;
-            if let Some(obj) = metadata_stamped.as_object_mut() {
-                obj.insert(
-                    "agent_id".to_string(),
-                    serde_json::Value::String(caller.clone()),
-                );
-            }
-            // v0.7.0 #1422 — sister to #1385 (kind) + #1411 (Form-4)
-            // single-create fixes. Pre-fix the bulk_create postgres
-            // branch validated these fields via RequestValidator above
-            // but hardcoded defaults on insert. Resolve here so the
-            // struct literal threads the validated values through.
-            let memory_kind = body
-                .kind
-                .as_deref()
-                .and_then(crate::models::MemoryKind::from_str)
-                .unwrap_or_default();
-            let citations = body.citations;
-            let source_uri = body.source_uri;
-            let source_span = body.source_span;
-            // #1919 — mutable so the per-row attestation below can stamp
-            // `attest_level` / adopt the signed `created_at`.
-            let mut mem = Memory {
-                id: Uuid::new_v4().to_string(),
-                tier: body.tier,
-                namespace: body.namespace,
-                title: body.title,
-                content: body.content,
-                tags: body.tags,
-                priority: body.priority.clamp(1, 10),
-                // #1591 — omitted confidence resolves to the compiled
-                // default with truthful provenance (see below).
-                confidence: body
-                    .confidence
-                    .unwrap_or(crate::models::DEFAULT_CONFIDENCE)
-                    .clamp(0.0, 1.0),
-                source: body.source,
-                access_count: 0,
-                created_at: now.to_rfc3339(),
-                updated_at: now.to_rfc3339(),
-                last_accessed_at: None,
-                expires_at,
-                metadata: metadata_stamped,
-                reflection_depth: 0,
-                memory_kind,
-                entity_id: None,
-                persona_version: None,
-                citations,
-                source_uri,
-                source_span,
-                confidence_source: if body.confidence.is_some() {
-                    ConfidenceSource::CallerProvided
-                } else {
-                    ConfidenceSource::Default
-                },
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-                cid: None,
-            };
-
-            // #1919 (CWE-288) — per-row agent attestation, mirroring the
-            // single-create postgres gate (`create.rs` #626 Layer-3). Verify
-            // a presented signature against the caller's bound key and stamp
-            // `attest_level`; a forged / unverifiable signature (or, under
-            // required-attestation, an unsigned row — already batch-rejected
-            // above, kept here as a fail-closed backstop) REJECTS the row into
-            // `errors[]` so it is never persisted or fanned out.
-            if let Some(sig_b64) = row_sig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                match crate::identity::attest::prepare_signed_store(
-                    sig_b64,
-                    row_created_at.as_deref(),
-                ) {
-                    Ok((sig_bytes, signed_created_at)) => {
-                        mem.created_at = signed_created_at.to_string();
-                        // #1801→#1954 item 4 — redact to storage form BEFORE the
-                        // gate verifies (and before EMIT) so the signed bytes
-                        // equal the persisted bytes; the SAL store re-redacts
-                        // idempotently.
-                        crate::identity::attest::redact_before_sign(&mut mem);
-                        if let Err(e) = crate::identity::attest::stamp_attestation_async(
-                            app.store.as_ref(),
-                            &mut mem,
-                            &caller,
-                            Some(&sig_bytes),
-                            crate::identity::attest::WriteSurface::HttpDirect,
-                        )
-                        .await
-                        {
-                            tracing::warn!("bulk_create(postgres): attestation failed: {e}");
-                            errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                            continue;
-                        }
-                        // #1801→#1954 item 2 — sender EMIT: persist the author's
-                        // presented signature so it propagates verbatim across
-                        // federation relay hops. Bulk is a HttpDirect signed-store
-                        // authoring path with quorum fanout (Stage 2 below), same
-                        // as single-create — without this, bulk-authored content
-                        // fails multi-hop third-party relay under the strict flip.
-                        crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
-                    }
-                    Err(msg) => {
-                        errors.push(super::sanitize_bulk_row_error(&msg).to_string());
-                        continue;
-                    }
-                }
-            } else if require_attest
-                && let Err(e) = crate::identity::attest::stamp_attestation_async(
-                    app.store.as_ref(),
-                    &mut mem,
-                    &caller,
-                    None,
-                    crate::identity::attest::WriteSurface::HttpDirect,
-                )
-                .await
-            {
-                tracing::warn!(
-                    "bulk_create(postgres): required attestation rejected unsigned: {e}"
-                );
-                errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                continue;
-            }
-
-            // F-A2A1.5 (#705) — governance enforcement on the postgres
-            // bulk_create path. Mirrors F-A2A1.2 delete/promote and the
-            // Wave-3 Continuation 3 create_memory gate. Each row is a
-            // Store action against its own namespace, so the standard's
-            // `write=` rule must be consulted per row. Deny rows
-            // accumulate into `errors`; Pending rows accumulate into
-            // `pending` with their pending_id. Without this gate,
-            // postgres-backed daemons silently bypassed namespace
-            // governance on the bulk-create surface (same A2A bypass
-            // cluster fold-A2A1.2 closed on delete/promote/create
-            // paths).
-            use crate::models::GovernanceDecision;
-            let agent_id = mem
-                .metadata
-                .get("agent_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
-            let payload_for_pending = serde_json::to_value(&mem).unwrap_or_else(|_| json!({}));
-            match app
-                .store
-                .enforce_governance_action(
-                    crate::store::GovernedAction::Store,
-                    &mem.namespace,
-                    agent_id,
-                    None,
-                    None,
-                    &payload_for_pending,
-                    ctx.capability.as_ref(),
-                )
-                .await
-            {
-                Ok(GovernanceDecision::Allow) => {}
-                Ok(GovernanceDecision::Deny(refusal)) => {
-                    errors.push(format!(
-                        "{}: bulk_create denied by governance: {reason}",
-                        mem.title,
-                        reason = refusal.reason,
-                    ));
-                    continue;
-                }
-                Ok(GovernanceDecision::Pending(pending_id)) => {
-                    pending.push(json!({
-                        "title": mem.title,
-                        "namespace": mem.namespace,
-                        (field_names::PENDING_ID): pending_id,
-                    }));
-                    continue;
-                }
-                Err(e) => {
-                    errors.push(format!("{}: governance error: {e}", mem.title));
-                    continue;
-                }
-            }
-
-            // #1795 (5-agent vote 4d3ea1c5) — enforce the per-agent daily write
-            // quota on the postgres bulk path with PARTIAL-FILL parity to the
-            // sqlite branch (#1788). `check_memory_quota` is a pure read (the
-            // batched `store_batch` records later), so the cumulative count is
-            // `already-allowed + this row`: passing `allowed.len()+1` tests
-            // current+k <= max; once the cap is hit, this + every subsequent row
-            // goes to errors[] and is not persisted. Exempt paths never reach here.
-            let row_quota_bytes = i64::try_from(
-                mem.title.len()
-                    + mem.content.len()
-                    + serde_json::to_string(&mem.metadata)
-                        .map(|s| s.len())
-                        .unwrap_or(0),
-            )
-            .unwrap_or(i64::MAX);
-            let pending_count = i64::try_from(allowed.len())
-                .unwrap_or(i64::MAX)
-                .saturating_add(1);
-            if let Err(e) = app
-                .store
-                .check_memory_quota(&ctx, &mem.namespace, pending_count, row_quota_bytes)
-                .await
-            {
-                errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                continue;
-            }
-
-            allowed.push(mem);
-        }
-
-        // #1481 — single batched upsert for every Allowed row. The batch
-        // is atomic: on success each row counts as `created` (matching
-        // the prior per-row semantics, including upserts); on failure the
-        // whole batch rolled back, so all Allowed rows report one
-        // sanitized error rather than partially-applied state.
-        let created: usize = if allowed.is_empty() {
-            0
-        } else {
-            match app.store.store_batch(&ctx, &allowed).await {
-                Ok(ids) => ids.len(),
-                Err(e) => {
-                    // Issue #851: SAL store errors can carry raw sqlx
-                    // text. Sanitize before echoing.
-                    tracing::warn!("bulk_create(postgres): store_batch failed: {e}");
-                    errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                    0
-                }
-            }
-        };
-        return Json(json!({
-            "created": created,
-            "errors": errors,
-            "pending": pending,
-        }))
-        .into_response();
-    }
-
-    // Stage 1 — validate + insert locally. Collect the successfully-inserted
-    // `Memory` values so we can fanout each one after we release the DB lock
-    // (peers POST to our /sync/push and we'd deadlock on the Mutex if we
-    // held it across the network call).
-    let mut created_mems: Vec<Memory> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    {
-        let lock = app.db.lock().await;
-        for body in bodies {
-            // #1919 — capture the per-row attestation fields before `body`
-            // is partial-moved into the `Memory` literal below.
-            let row_sig = body.signature.clone();
-            let row_created_at = body.created_at.clone();
-            if let Err(e) = validate::RequestValidator::validate_create(&body) {
-                // Issue #851: do not echo the caller's title back paired
-                // with the raw error. Sanitize and log instead.
-                tracing::warn!("bulk_create: validate_create failed: {e}");
-                errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                continue;
-            }
-            // #1911 — shared SSOT with the postgres bulk branch above.
-            let expires_at = crate::handlers::parity::resolve_create_expires_at(
-                now,
-                body.expires_at.clone(),
-                body.ttl_secs,
-                lock.2.ttl_for_tier(&body.tier),
-            );
-            // #910 — stamp metadata.agent_id from the resolved caller
-            // (sqlite branch mirror of the postgres branch above).
-            let mut metadata_stamped = body.metadata;
-            if let Some(obj) = metadata_stamped.as_object_mut() {
-                obj.insert(
-                    "agent_id".to_string(),
-                    serde_json::Value::String(caller.clone()),
-                );
-            }
-            // v0.7.0 #1422 — sister to #1385 + #1411 fix on the sqlite
-            // bulk_create branch. Resolve before the struct literal so
-            // body's owned fields aren't partial-moved before the kind
-            // parse runs.
-            let memory_kind = body
-                .kind
-                .as_deref()
-                .and_then(crate::models::MemoryKind::from_str)
-                .unwrap_or_default();
-            let citations = body.citations;
-            let source_uri = body.source_uri;
-            let source_span = body.source_span;
-            // #1919 — mutable so the per-row attestation below can stamp
-            // `attest_level` / adopt the signed `created_at`.
-            let mut mem = Memory {
-                cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
-                id: Uuid::new_v4().to_string(),
-                tier: body.tier,
-                namespace: body.namespace,
-                title: body.title,
-                content: body.content,
-                tags: body.tags,
-                priority: body.priority.clamp(1, 10),
-                // #1591 — omitted confidence resolves to the compiled
-                // default with truthful provenance (see below).
-                confidence: body
-                    .confidence
-                    .unwrap_or(crate::models::DEFAULT_CONFIDENCE)
-                    .clamp(0.0, 1.0),
-                source: body.source,
-                access_count: 0,
-                created_at: now.to_rfc3339(),
-                updated_at: now.to_rfc3339(),
-                last_accessed_at: None,
-                expires_at,
-                metadata: metadata_stamped,
-                reflection_depth: 0,
-                memory_kind,
-                entity_id: None,
-                persona_version: None,
-                citations,
-                source_uri,
-                source_span,
-                confidence_source: if body.confidence.is_some() {
-                    ConfidenceSource::CallerProvided
-                } else {
-                    ConfidenceSource::Default
-                },
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-            };
-            // #1919 (CWE-288) — per-row agent attestation, mirroring the
-            // single-create sqlite gate (`create.rs` #626 Layer-3). Verify a
-            // presented signature against the caller's bound key and stamp
-            // `attest_level`; a forged / unverifiable signature (or, under
-            // required-attestation, an unsigned row — already batch-rejected
-            // above, kept here as a fail-closed backstop) REJECTS the row into
-            // `errors[]` so it is never persisted or fanned out.
-            if let Some(sig_b64) = row_sig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                match crate::identity::attest::prepare_signed_store(
-                    sig_b64,
-                    row_created_at.as_deref(),
-                ) {
-                    Ok((sig_bytes, signed_created_at)) => {
-                        mem.created_at = signed_created_at.to_string();
-                        // #1801→#1954 item 4 — redact to storage form BEFORE the
-                        // gate verifies (and before EMIT) so the signed bytes
-                        // equal the persisted bytes; `db::insert` re-redacts
-                        // idempotently.
-                        crate::identity::attest::redact_before_sign(&mut mem);
-                        if let Err(e) = crate::identity::attest::stamp_attestation_sync(
-                            &lock.0,
-                            &mut mem,
-                            &caller,
-                            Some(&sig_bytes),
-                            crate::identity::attest::WriteSurface::HttpDirect,
-                        ) {
-                            tracing::warn!("bulk_create: attestation failed: {e}");
-                            errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                            continue;
-                        }
-                        // #1801→#1954 item 2 — sender EMIT: persist the author's
-                        // presented signature so it propagates verbatim across
-                        // federation relay hops. Bulk is a HttpDirect signed-store
-                        // authoring path with quorum fanout (Stage 2 below), same
-                        // as single-create — without this, bulk-authored content
-                        // fails multi-hop third-party relay under the strict flip.
-                        crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
-                    }
-                    Err(msg) => {
-                        errors.push(super::sanitize_bulk_row_error(&msg).to_string());
-                        continue;
-                    }
-                }
-            } else if require_attest
-                && let Err(e) = crate::identity::attest::stamp_attestation_sync(
-                    &lock.0,
-                    &mut mem,
-                    &caller,
-                    None,
-                    crate::identity::attest::WriteSurface::HttpDirect,
-                )
-            {
-                tracing::warn!("bulk_create: required attestation rejected unsigned: {e}");
-                errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                continue;
-            }
-            // #1788 (5-agent vote 4d3ea1c5) — charge the per-agent daily write
-            // quota PER ROW, mirroring the single-write create handler so the
-            // bulk surface is no longer a quota-bypass amplifier. A row that
-            // would exceed the cap is rejected into `errors[]` and skipped
-            // (partial-fill — consistent with this handler's existing per-row
-            // validation/governance error semantics); it is NOT persisted.
-            // Skip empty principals exactly like the single-write path.
-            let bulk_quota_op = crate::quotas::QuotaOp::Memory {
-                bytes: i64::try_from(
-                    mem.title.len()
-                        + mem.content.len()
-                        + serde_json::to_string(&mem.metadata)
-                            .map(|s| s.len())
-                            .unwrap_or(0),
-                )
-                .unwrap_or(i64::MAX),
-            };
-            if !caller.is_empty() {
-                if let Err(e) =
-                    crate::quotas::check_and_record(&lock.0, &caller, &mem.namespace, bulk_quota_op)
-                {
-                    match e {
-                        crate::quotas::QuotaCheckError::Quota(qe) => {
-                            errors
-                                .push(super::sanitize_bulk_row_error(&qe.to_string()).to_string());
-                        }
-                        crate::quotas::QuotaCheckError::Sql(se) => {
-                            tracing::error!("bulk_create: quota substrate error: {se}");
-                            errors.push(crate::errors::msg::QUOTA_CHECK_FAILED.to_string());
-                        }
-                    }
-                    continue;
-                }
-            }
-            match db::insert(&lock.0, &mem) {
-                Ok(_) => created_mems.push(mem),
-                Err(e) => {
-                    // Issue #851: db::insert errors include raw rusqlite
-                    // text (constraint names, SQL fragments). Sanitize.
-                    tracing::warn!("bulk_create: db::insert failed: {e}");
-                    errors.push(super::sanitize_bulk_row_error(&e.to_string()).to_string());
-                    // #1788 — refund the quota charge since the insert failed
-                    // (mirrors the single-write refund_op path). Best-effort.
-                    if !caller.is_empty() {
-                        if let Err(re) = crate::quotas::refund_op(
-                            &lock.0,
-                            &caller,
-                            &mem.namespace,
-                            bulk_quota_op,
-                        ) {
-                            crate::quotas::log_refund_op_failed(&caller, &re);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Stage 2 — federation fanout, once per successfully-inserted row.
-    //
-    // v0.6.2 (S40): we run each row's `broadcast_store_quorum` *concurrently*
-    // via `tokio::task::JoinSet`, bounded by a semaphore so we never have
-    // more than `BULK_FANOUT_CONCURRENCY` in-flight fanouts at a time. The
-    // prior form looped sequentially and paid one full ack-round-trip per
-    // row — 500 rows × ~100ms = 50s, dwarfing the scenario's 20s settle
-    // window so peers only received the first ~200 writes in time.
-    //
-    // Why a bound instead of unbounded? Unbounded (`JoinSet.spawn` for
-    // each row at once) fires N × peers concurrent reqwest POSTs. At N=500
-    // × 3 peers = 1500 concurrent TCP connects this exhausts ephemeral
-    // ports and the reqwest client's connection pool, manifesting as
-    // `network: error sending request` on most rows. A bound of 32
-    // concurrent fanouts still pipelines the ack round-trip (100ms per
-    // row × 500 / 32 ≈ 1.6s wall), well inside the 20s scenario budget.
-    //
-    // Each row's broadcast still uses the full quorum contract (local +
-    // W-1 peer acks or 503). The semaphore only limits concurrency; it
-    // does NOT weaken any single row's guarantees. Non-quorum errors
-    // land in `errors` with the row id prefix, exactly as before. On a
-    // quorum miss we keep going — a single row's miss must not abort the
-    // other 499 the caller just paid for (bulk semantics, deliberately
-    // weaker than `create_memory`'s 503 short-circuit).
-    // Concurrency bound balances:
-    //   - Speedup over sequential: N / bound × ack — need bound ≥ a few to
-    //     clear 500 rows × 100ms ack inside the scenario's 20s settle.
-    //   - Peer-side contention: every concurrent fanout lands a sync_push
-    //     POST on the same SQLite Mutex on each peer. Too many in-flight
-    //     serialize at the peer's DB lock and either timeout the quorum
-    //     window or hit reqwest connection-pool / ephemeral-port limits
-    //     on the leader side.
-    //
-    // 8 is a conservative compromise: 500 × 100ms / 8 ≈ 6.2s wall, comfortably
-    // under the scenario's 20s budget while keeping the peer's per-writer
-    // queue short enough to avoid timeouts under typical testbook load.
-    // Tuned via the `BULK_FANOUT_CONCURRENCY` module constant.
-    if let Some(fed) = app.federation.as_ref() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(BULK_FANOUT_CONCURRENCY));
-        let mut joins: tokio::task::JoinSet<(String, Result<(), String>)> =
-            tokio::task::JoinSet::new();
-        for mem in &created_mems {
-            let fed = fed.clone();
-            let mem = mem.clone();
-            let sem = sem.clone();
-            joins.spawn(async move {
-                // `acquire_owned` + a semaphore the task owns a clone of
-                // means the permit lives for the task's lifetime — it's
-                // released only when the task completes. A closed
-                // semaphore would be a bug; surface it via the error
-                // channel and keep going.
-                let Ok(_permit) = sem.acquire_owned().await else {
-                    return (mem.id.clone(), Err("fanout semaphore closed".to_string()));
-                };
-                let id = mem.id.clone();
-                let outcome = match crate::federation::broadcast_store_quorum(&fed, &mem).await {
-                    Ok(tracker) => match crate::federation::finalise_quorum(&tracker) {
-                        Ok(_) => Ok(()),
-                        Err(err) => Err(err.to_string()),
-                    },
-                    Err(e) => {
-                        tracing::warn!(
-                            "bulk_create: fanout for {id} failed (local committed): {e:?}"
-                        );
-                        Ok(())
-                    }
-                };
-                (id, outcome)
-            });
-        }
-        while let Some(res) = joins.join_next().await {
-            match res {
-                Ok((id, Err(err))) => errors.push(format!("{id}: {err}")),
-                Ok((_, Ok(()))) => {}
-                Err(e) => tracing::warn!("bulk_create: fanout task join error: {e:?}"),
-            }
-        }
-
-        // v0.6.2 Patch 2 (S40): terminal catchup batch. Per-row quorum
-        // met above, but the post-quorum detach path — even with
-        // retry-once in `post_and_classify` — can still leave a peer
-        // one row behind under sustained SQLite-mutex contention (v3r26
-        // hermes-tls 499/500 and v3r27 ironclaw-off 499/500 both tripped
-        // the scenario despite the retry). A single batched `sync_push`
-        // per peer with every committed row closes the gap: peer's
-        // `insert_if_newer` no-ops rows it already has and applies the
-        // missing one. O(1) extra POST per peer vs O(N) per-row retries.
-        //
-        // Errors are logged and folded into the response `errors` array
-        // but do NOT fail the bulk write — quorum was already met, so
-        // the HTTP contract is satisfied. The catchup only strengthens
-        // eventual consistency within the scenario settle window.
-        if !created_mems.is_empty() {
-            let catchup_errors = crate::federation::bulk_catchup_push(fed, &created_mems).await;
-            for (peer_id, err) in catchup_errors {
-                errors.push(format!("catchup to {peer_id}: {err}"));
-            }
-        }
-    }
-    Json(json!({"created": created_mems.len(), "errors": errors})).into_response()
-}
+// #2550/#2551/#2552/#2588/#2594 — `bulk_create` MOVED to
+// [`crate::handlers::bulk`]. It had re-implemented the single-create funnel
+// instead of calling it; the five issues above were five stages that
+// re-implementation omitted. It now shares
+// `create::{resolve_create_metadata, build_create_memory}` with
+// `POST /api/v1/memories` and carries a truthful per-row outcome ledger.
 
 // ===========================================================================
 // #868 — inline tests for `handlers/http.rs`.
@@ -1351,3 +997,32 @@ pub async fn bulk_create(
 //   - validate_create early-return (1) empty title ⇒ 400
 //   - GovernanceRefusal downcast (1) → 403 + GOVERNANCE_REFUSED code
 // ===========================================================================
+
+/// #8741 round 1 (sec-F1) — victims per survivor probe statement (well under
+/// SQLite's bound-parameter limit).
+const FORGET_SURVIVOR_PROBE_CHUNK: usize = 500;
+
+/// #9023 / #8741 round 1 — the victims the forget actually removed: every
+/// id of `victims` that no longer has a `memories` row (an unfiltered
+/// id-only probe, so a row the forget kept for any reason is not reported
+/// as erased). One `SELECT id ... WHERE id IN (..)` per
+/// [`FORGET_SURVIVOR_PROBE_CHUNK`] ids. Any probe error is an error: the
+/// erased set is then unknown and the caller refuses a silent success.
+fn erased_ids(conn: &rusqlite::Connection, victims: &[String]) -> rusqlite::Result<Vec<String>> {
+    let mut survivors = std::collections::HashSet::new();
+    for chunk in victims.chunks(FORGET_SURVIVOR_PROBE_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let mut stmt = conn.prepare(&format!("SELECT id FROM memories WHERE id IN ({marks})"))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            r.get::<_, String>(0)
+        })?;
+        for row in rows {
+            survivors.insert(row?);
+        }
+    }
+    Ok(victims
+        .iter()
+        .filter(|id| !survivors.contains(id.as_str()))
+        .cloned()
+        .collect())
+}

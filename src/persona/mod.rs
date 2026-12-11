@@ -6,7 +6,7 @@
 //! A **Persona** is a curator-generated Markdown profile of an entity,
 //! synthesised from a cluster of `MemoryKind::Reflection` rows that
 //! reference that entity. Personas are the substrate-native expression
-//! of Tencent's L3 pattern (PersonaMem 48% → 76%): the substrate
+//! of System Y's L3 pattern (PersonaMem 48% → 76%): the substrate
 //! distils the agent's reflections about a subject into a stable,
 //! recallable artefact so the agent can re-load "what we know about
 //! Alice" with a single recall hit instead of paging through dozens of
@@ -203,6 +203,10 @@ pub struct PersonaGenerator<'a> {
     llm: &'a dyn AutonomyLlm,
     signer: Option<&'a AgentKeypair>,
     config: PersonaConfig,
+    /// #8754 — the read caller whose `memory_get` visibility bounds the
+    /// source pool. `None` (the [`Self::new`] default) is the trusted
+    /// operator / curator posture.
+    reader: Option<&'a str>,
 }
 
 impl<'a> PersonaGenerator<'a> {
@@ -218,7 +222,20 @@ impl<'a> PersonaGenerator<'a> {
             llm,
             signer,
             config,
+            reader: None,
         }
+    }
+
+    /// #8754 — bind the generator to a request caller: only reflections
+    /// [`crate::visibility::admit_derived_source`] admits for `reader` (the
+    /// `memory_get` read decision) reach the LLM prompt, the footnotes or the
+    /// returned persona. A pool with nothing admitted refuses with the same
+    /// [`PersonaError::NoReflections`] an unknown entity gets. Hidden rows do
+    /// not count against `max_reflection_sources`.
+    #[must_use]
+    pub fn reading_as(mut self, reader: Option<&'a str>) -> Self {
+        self.reader = reader;
+        self
     }
 
     /// Resolve the curator agent_id stamped on every persona this
@@ -313,11 +330,13 @@ impl<'a> PersonaGenerator<'a> {
                 entity_id,
                 ns,
                 self.config.max_reflection_sources,
+                self.reader,
             )?,
             PersonaScope::AnyTargeting(_) => load_reflections_for_entity_any_namespace(
                 self.conn,
                 entity_id,
                 self.config.max_reflection_sources,
+                self.reader,
             )?,
         };
         if sources.is_empty() {
@@ -337,18 +356,36 @@ impl<'a> PersonaGenerator<'a> {
         // narrow LLM trait every other curator pass already uses; mock
         // implementations in `llm::test_support` keep tests
         // deterministic without spinning up Ollama.
-        let llm_input: Vec<(String, String)> = sources
-            .iter()
-            .map(|m| (m.title.clone(), m.content.clone()))
-            .collect();
+        // #8443 — a persona is by definition "what the owner prefers", so it
+        // is the surface where a foreign quoted preference must never fold in.
+        // The persona is written under the curator id (the author of record),
+        // but the owner hint is the NAMESPACE OWNER, never the writer (code M1):
+        // an owner-authored source set is owner content, a foreign author is
+        // labelled and stamped. A read fault is no owner (fail closed).
+        let writer = self.agent_id();
+        let ns_owner = crate::role_grounding::substrate_owner_hint(
+            match crate::storage::namespace_owner(self.conn, namespace) {
+                Ok(owner) => owner,
+                Err(e) => {
+                    crate::role_grounding::warn_owner_lookup_failed(namespace, &e);
+                    None
+                }
+            },
+            namespace,
+        );
+        let (grounded_owner, llm_input) = crate::role_grounding::summary_inputs_with(
+            &sources,
+            ns_owner.as_deref(),
+            Some(&writer),
+        );
         let body_md_raw = self
             .llm
-            .summarize_memories(&llm_input)
+            .summarize_memories_grounded(grounded_owner.as_deref(), &llm_input)
             .map_err(|e| PersonaError::Llm(e.to_string()))?;
         let body_md = render_body_with_footnotes(&body_md_raw, &sources);
 
         let now = Utc::now().to_rfc3339();
-        let agent_id = self.agent_id();
+        let agent_id = writer;
         let title = persona_title(entity_id, version);
         let source_ids: Vec<String> = sources.iter().map(|m| m.id.clone()).collect();
 
@@ -371,9 +408,18 @@ impl<'a> PersonaGenerator<'a> {
                 (field_names::GENERATED_AT): now,
             }
         });
+        // #8443 — the persona inherits the folded principal of its sources.
+        crate::role_grounding::stamp_folded_with(
+            &mut metadata,
+            &sources,
+            ns_owner.as_deref(),
+            Some(&agent_id),
+        );
 
-        let persona_mem = Memory {
+        let mut persona_mem = Memory {
             cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+            valid_from: None,
+            valid_until: None,
             id: persona_id_local.clone(),
             tier: self.config.tier.clone(),
             namespace: namespace.to_string(),
@@ -416,14 +462,21 @@ impl<'a> PersonaGenerator<'a> {
         // mid-sequence failure left an orphaned / mis-attested persona row.
         // Wrap the memory insert + N derived_from links + the metadata patch
         // (none of which use an inner transaction) in one unit; the guard rolls
-        // back on any early `?` (Transaction's Drop default). `generate()` is a
+        // back on any early `?` (`WriteTxn`'s Drop issues ROLLBACK). `generate()` is a
         // top-level call so there is no nesting. The signed_events emit is
         // committed-after (it self-transacts via append_signed_event).
-        let persona_tx = self
-            .conn
-            .unchecked_transaction()
+        //
+        // BEGIN IMMEDIATE (#5084, the #2250 class): `db::insert` reads the
+        // title slot before it writes, so a DEFERRED upgrade could fail with
+        // SQLITE_BUSY_SNAPSHOT (not retried by busy_timeout).
+        let persona_tx = crate::storage::connection::WriteTxn::begin(self.conn)
             .context("begin persona write transaction")?;
 
+        // #2110 — persona rows are substrate-generated (the QW-2 generator
+        // authored this artifact), reached via a direct `db::insert` that
+        // bypasses the SAL authenticated-origin exemption; record the substrate
+        // why_trace so the persona write satisfies AI_MEMORY_REQUIRE_WHY_TRACE.
+        crate::storage::stamp_substrate_why_trace(&mut persona_mem.metadata);
         let persona_id = db::insert(self.conn, &persona_mem)
             .with_context(|| format!("inserting persona for {entity_id} v{version}"))?;
 
@@ -704,8 +757,11 @@ fn load_reflections_for_entity(
     entity_id: &str,
     namespace: &str,
     limit: usize,
+    reader: Option<&str>,
 ) -> Result<Vec<Memory>> {
-    let mut stmt = conn.prepare(
+    // #3693 — a quarantined / contaminated / tombstoned reflection is never
+    // source material for a generated persona (fail-closed allow-list).
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, tier, namespace, title, content, tags, priority, confidence, source,
                 access_count, created_at, updated_at, last_accessed_at, expires_at,
                 metadata, COALESCE(reflection_depth, 0), COALESCE(memory_kind, 'observation'),
@@ -714,22 +770,16 @@ fn load_reflections_for_entity(
          WHERE namespace = ?1
            AND memory_kind = 'reflection'
            AND mentioned_entity_id = ?2
+           {lifecycle_vis}
          ORDER BY priority DESC, created_at DESC
          LIMIT ?3",
-    )?;
+        lifecycle_vis = crate::models::lifecycle_visible_clause(""),
+    ))?;
     let rows = stmt.query_map(
-        rusqlite::params![
-            namespace,
-            entity_id,
-            i64::try_from(limit).unwrap_or(i64::MAX)
-        ],
+        rusqlite::params![namespace, entity_id, sql_row_cap(limit, reader)],
         crate::storage::row_to_memory,
     )?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    collect_admitted(rows, limit, reader)
 }
 
 /// v0.7.0 issue #848 — cross-namespace reflection loader. Identical
@@ -742,8 +792,10 @@ fn load_reflections_for_entity_any_namespace(
     conn: &Connection,
     entity_id: &str,
     limit: usize,
+    reader: Option<&str>,
 ) -> Result<Vec<Memory>> {
-    let mut stmt = conn.prepare(
+    // #3693 — same fail-closed allow-list as the namespaced loader above.
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, tier, namespace, title, content, tags, priority, confidence, source,
                 access_count, created_at, updated_at, last_accessed_at, expires_at,
                 metadata, COALESCE(reflection_depth, 0), COALESCE(memory_kind, 'observation'),
@@ -751,16 +803,53 @@ fn load_reflections_for_entity_any_namespace(
          FROM memories
          WHERE memory_kind = 'reflection'
            AND mentioned_entity_id = ?1
+           {lifecycle_vis}
          ORDER BY priority DESC, created_at DESC
          LIMIT ?2",
-    )?;
+        lifecycle_vis = crate::models::lifecycle_visible_clause(""),
+    ))?;
     let rows = stmt.query_map(
-        rusqlite::params![entity_id, i64::try_from(limit).unwrap_or(i64::MAX)],
+        rusqlite::params![entity_id, sql_row_cap(limit, reader)],
         crate::storage::row_to_memory,
     )?;
+    collect_admitted(rows, limit, reader)
+}
+
+/// #8754 — the SQL `LIMIT` for a reflection-pool query. The trusted pass
+/// (`reader == None`) keeps the `limit`-row cap; a caller-bound pass streams
+/// the entity's (index-backed) rows so hidden ones cannot starve visible ones,
+/// and [`collect_admitted`] stops at `limit` ADMITTED rows.
+fn sql_row_cap(limit: usize, reader: Option<&str>) -> i64 {
+    match reader {
+        None => i64::try_from(limit).unwrap_or(i64::MAX),
+        Some(_) => i64::MAX,
+    }
+}
+
+/// #8754 — keep only the rows `memory_get` would show `reader`
+/// ([`crate::visibility::admit_derived_source`], read use), in query order,
+/// stopping after `limit` admitted rows. One pass, no buffering of hidden
+/// rows: a hidden body never leaves this function.
+fn collect_admitted(
+    rows: impl Iterator<Item = rusqlite::Result<Memory>>,
+    limit: usize,
+    reader: Option<&str>,
+) -> Result<Vec<Memory>> {
     let mut out = Vec::new();
     for row in rows {
-        out.push(row?);
+        if out.len() >= limit {
+            break;
+        }
+        let mem = row?;
+        if crate::visibility::admit_derived_source(
+            &mem,
+            reader,
+            crate::visibility::DerivedSourceUse::Read,
+        )
+        .is_ok()
+        {
+            out.push(mem);
+        }
     }
     Ok(out)
 }
@@ -831,14 +920,31 @@ fn emit_persona_generated_event(
 /// persona alongside reflections from the same directory tree.
 #[must_use]
 pub fn render_persona_md(persona: &Persona) -> String {
+    use crate::yaml_frontmatter::{YamlScalarKind, yaml_scalar};
     let mut out = String::with_capacity(persona.body_md.len() + 256);
     out.push_str("---\n");
-    out.push_str(&format!("memory_id: {}\n", persona.id));
-    out.push_str(&format!("entity_id: {}\n", persona.entity_id));
-    out.push_str(&format!("namespace: {}\n", persona.namespace));
+    // #8493: every string site goes through the shared YAML scalar encoder.
+    out.push_str(&format!(
+        "memory_id: {}\n",
+        yaml_scalar(&persona.id, YamlScalarKind::StoredString)
+    ));
+    out.push_str(&format!(
+        "entity_id: {}\n",
+        yaml_scalar(&persona.entity_id, YamlScalarKind::StoredString)
+    ));
+    out.push_str(&format!(
+        "namespace: {}\n",
+        yaml_scalar(&persona.namespace, YamlScalarKind::StoredString)
+    ));
     out.push_str(&format!("persona_version: {}\n", persona.version));
-    out.push_str(&format!("generated_at: {}\n", persona.generated_at));
-    out.push_str(&format!("attest_level: {}\n", persona.attest_level));
+    out.push_str(&format!(
+        "generated_at: {}\n",
+        yaml_scalar(&persona.generated_at, YamlScalarKind::Timestamp)
+    ));
+    out.push_str(&format!(
+        "attest_level: {}\n",
+        yaml_scalar(&persona.attest_level, YamlScalarKind::StoredString)
+    ));
     out.push_str(&format!("sources: {}\n", persona.sources.len()));
     out.push_str("---\n\n");
     out.push_str(&persona.body_md);
@@ -945,6 +1051,8 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: namespace.to_string(),
@@ -976,6 +1084,31 @@ mod tests {
         db::insert(conn, &mem).unwrap()
     }
 
+    /// #5084 / #5243 — `generate_in_scope` opens its write transaction
+    /// `BEGIN IMMEDIATE`: a second writer cannot commit inside its
+    /// read-then-write window, and the lock upgrade does not fail with
+    /// `SQLITE_BUSY_SNAPSHOT`.
+    #[test]
+    fn generate_in_scope_is_immediate_5084() {
+        use crate::storage::txn_immediate_5084_tests::{arm_interleaved_writer_5084, disarm_5084};
+        let (mut conn, dir) = fresh_db();
+        seed_two_alice_reflections(&conn, "team/alpha");
+        let committed = arm_interleaved_writer_5084(&mut conn, &dir.path().join("ai-memory.db"));
+        let llm = StubLlm {
+            canned: "Alice is methodical.".into(),
+        };
+        let out = {
+            let generator = PersonaGenerator::new(&conn, &llm, None, PersonaConfig::default());
+            generator.generate("alice", "team/alpha")
+        };
+        assert!(disarm_5084(&mut conn), "interleaving hook never fired");
+        assert!(out.is_ok(), "#5084 generate_in_scope failed: {out:?}");
+        assert!(
+            !committed.get(),
+            "#5084 generate_in_scope: a concurrent writer committed inside the window"
+        );
+    }
+
     #[test]
     fn validate_entity_id_rejects_empty() {
         assert!(matches!(
@@ -1001,6 +1134,90 @@ mod tests {
     fn validate_entity_id_accepts_normal_ids() {
         assert!(validate_entity_id("alice").is_ok());
         assert!(validate_entity_id("entity-42").is_ok());
+    }
+
+    /// #8443 code M1: records the owner and inputs the persona summariser sees.
+    struct GroundingProbe {
+        seen: std::sync::Mutex<Vec<(Option<String>, Vec<(String, String)>)>>,
+    }
+
+    impl AutonomyLlm for GroundingProbe {
+        fn auto_tag(&self, _title: &str, _content: &str) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn detect_contradiction(&self, _a: &str, _b: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn summarize_memories(&self, _memories: &[(String, String)]) -> anyhow::Result<String> {
+            Ok("probe persona".to_string())
+        }
+        fn summarize_memories_grounded(
+            &self,
+            owner: Option<&str>,
+            memories: &[(String, String)],
+        ) -> anyhow::Result<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((owner.map(str::to_string), memories.to_vec()));
+            Ok("probe persona".to_string())
+        }
+    }
+
+    /// Seed the alice reflections authored by `authors`, make `ai:owner` the
+    /// namespace owner, generate and return the persona row's principal plus
+    /// what the summariser was handed.
+    fn persona_under_owner_standard(
+        authors: &[&str],
+    ) -> (Option<String>, (Option<String>, Vec<(String, String)>)) {
+        let (conn, _dir) = fresh_db();
+        let std_id = seed_reflection(&conn, "team/alpha", "namespace standard", "the standard");
+        conn.execute(
+            "UPDATE memories SET metadata = json(?1) WHERE id = ?2",
+            rusqlite::params![r#"{"agent_id":"ai:owner"}"#, std_id],
+        )
+        .unwrap();
+        db::set_namespace_standard(&conn, "team/alpha", &std_id, None).unwrap();
+        let ids = seed_two_alice_reflections(&conn, "team/alpha");
+        for (id, author) in ids.iter().zip(authors) {
+            let meta = serde_json::json!({"agent_id": author, "entity_id": "alice"});
+            conn.execute(
+                "UPDATE memories SET metadata = json(?1) WHERE id = ?2",
+                rusqlite::params![meta.to_string(), id],
+            )
+            .unwrap();
+        }
+        let llm = GroundingProbe {
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let persona = PersonaGenerator::new(&conn, &llm, None, PersonaConfig::default())
+            .generate("alice", "team/alpha")
+            .expect("generate");
+        let row = db::get(&conn, &persona.id).unwrap().expect("persona row");
+        let seen = llm.seen.lock().unwrap().first().cloned().expect("ran");
+        (
+            crate::role_grounding::content_principal(&row.metadata).map(str::to_string),
+            seen,
+        )
+    }
+
+    #[test]
+    fn persona_owner_authored_sources_stay_owner_content_8443() {
+        let (principal, (owner, inputs)) = persona_under_owner_standard(&["ai:owner", "ai:owner"]);
+        assert_eq!(principal, None, "owner-authored sources are not stamped");
+        assert_eq!(owner.as_deref(), Some("ai:owner"));
+        assert!(
+            inputs.iter().all(|(_, c)| !c.contains("source principal")),
+            "owner content must not be labelled foreign: {inputs:?}"
+        );
+        let (principal, (_, inputs)) = persona_under_owner_standard(&["ai:eve", "ai:eve"]);
+        assert_eq!(principal.as_deref(), Some("ai:eve"));
+        assert!(
+            inputs.iter().all(|(_, c)| c.contains("ai:eve")),
+            "foreign content stays labelled: {inputs:?}"
+        );
+        let (principal, _) = persona_under_owner_standard(&["ai:owner", "ai:eve"]);
+        assert_eq!(principal.as_deref(), Some("mixed"));
     }
 
     #[test]
@@ -1037,6 +1254,8 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "team/alpha".into(),
@@ -1178,6 +1397,8 @@ mod tests {
             let now = Utc::now().to_rfc3339();
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
                 namespace: namespace.to_string(),
@@ -1462,5 +1683,174 @@ mod tests {
         assert_eq!(sigs[0].len(), 64);
         assert_eq!(sigs[1].len(), 64);
         assert_ne!(sigs[0], sigs[1], "v1 + v2 signatures must differ");
+    }
+
+    // ---- #8493: persona frontmatter goes through the shared YAML scalar encoder ----
+
+    fn persona_8493(id: &str, entity: &str, ns: &str, generated_at: &str, attest: &str) -> Persona {
+        Persona {
+            id: id.into(),
+            entity_id: entity.into(),
+            namespace: ns.into(),
+            body_md: "body".into(),
+            sources: vec!["s1".into()],
+            generated_at: generated_at.into(),
+            version: 1,
+            attest_level: attest.into(),
+        }
+    }
+
+    fn frontmatter_8493(md: &str) -> &str {
+        md.strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .map(|(header, _)| header)
+            .expect("frontmatter block")
+    }
+
+    fn scalar_line_8493<'a>(header: &'a str, prefix: &str) -> &'a str {
+        header
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .expect("frontmatter key present")
+    }
+
+    #[test]
+    fn persona_frontmatter_8493_clean_values_stay_byte_identical() {
+        let md = render_persona_md(&persona_8493(
+            "p1",
+            "alice",
+            "team/alpha",
+            "2026-05-15T00:00:00Z",
+            "unsigned",
+        ));
+        assert_eq!(
+            md,
+            "---\nmemory_id: p1\nentity_id: alice\nnamespace: team/alpha\npersona_version: 1\n\
+             generated_at: 2026-05-15T00:00:00Z\nattest_level: unsigned\nsources: 1\n---\n\nbody\n"
+        );
+        let peer = render_persona_md(&persona_8493(
+            "p1",
+            "alice",
+            "team/alpha",
+            "2026-05-15T00:00:00Z",
+            "peer_attested",
+        ));
+        assert!(peer.contains("attest_level: peer_attested\n"));
+    }
+
+    #[test]
+    fn persona_frontmatter_8493_entity_id_line_break_cannot_inject_a_key() {
+        let md = render_persona_md(&persona_8493(
+            "p1",
+            "alice\nnamespace: evil",
+            "team/alpha",
+            "2026-05-15T00:00:00Z",
+            "unsigned",
+        ));
+        let header = frontmatter_8493(&md);
+        assert_eq!(
+            scalar_line_8493(header, "entity_id: "),
+            "\"alice\\nnamespace: evil\""
+        );
+        assert_eq!(
+            header
+                .lines()
+                .filter(|line| line.starts_with("namespace:"))
+                .count(),
+            1,
+            "exactly one namespace key: {header:?}"
+        );
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(header).expect("valid yaml");
+        assert_eq!(parsed["namespace"].as_str(), Some("team/alpha"));
+        assert_eq!(parsed["entity_id"].as_str(), Some("alice\nnamespace: evil"));
+    }
+
+    #[test]
+    fn persona_frontmatter_8493_namespaces_follow_the_export_policy() {
+        for ns in [
+            "[x]",
+            "*a",
+            "true",
+            "y",
+            "n",
+            "0b101",
+            "1_000",
+            "1:30",
+            "123e4567-e89b-42d3-a456-426614174000",
+        ] {
+            let md = render_persona_md(&persona_8493(
+                ns,
+                "alice",
+                ns,
+                "2026-05-15T00:00:00Z",
+                "unsigned",
+            ));
+            let header = frontmatter_8493(&md);
+            let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(header).expect("yaml");
+            assert_eq!(parsed["namespace"].as_str(), Some(ns), "namespace {ns:?}");
+            assert_eq!(parsed["memory_id"].as_str(), Some(ns), "memory_id {ns:?}");
+            let is_uuid = ns.contains('-');
+            assert_eq!(
+                scalar_line_8493(header, "namespace: ").starts_with('"'),
+                !is_uuid,
+                "namespace quoting {ns:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn persona_frontmatter_8493_format_controls_are_escaped() {
+        let md = render_persona_md(&persona_8493(
+            "p1",
+            "a\u{2028}b\u{feff}c",
+            "team/alpha",
+            "2026-05-15T00:00:00Z",
+            "unsigned",
+        ));
+        let header = frontmatter_8493(&md);
+        assert_eq!(
+            scalar_line_8493(header, "entity_id: "),
+            "\"a\\u2028b\\ufeffc\""
+        );
+        assert!(!md.contains('\u{2028}') && !md.contains('\u{feff}'));
+    }
+
+    #[test]
+    fn persona_frontmatter_8493_shared_table_at_every_string_site() {
+        use crate::yaml_frontmatter::YAML_SCHEMA_FORMS_8605_R7;
+        let mut failures = Vec::new();
+        for &(value, plain_string, timestamp) in YAML_SCHEMA_FORMS_8605_R7 {
+            let md = render_persona_md(&persona_8493(value, value, value, value, value));
+            let header = frontmatter_8493(&md);
+            // The YAML 1.1 proof consumes these exact renderer bytes.
+            println!(
+                "YAML_ORACLE_8493 {}",
+                serde_json::json!({
+                    "value": value, "plain_string": plain_string,
+                    "timestamp": timestamp, "header": header,
+                })
+            );
+            let Ok(parsed) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(header) else {
+                failures.push(format!("parser rejected {value:?}"));
+                continue;
+            };
+            for (key, timestamp_site) in [
+                ("memory_id", false),
+                ("entity_id", false),
+                ("namespace", false),
+                ("generated_at", true),
+                ("attest_level", false),
+            ] {
+                let scalar = scalar_line_8493(header, &format!("{key}: "));
+                let expected_plain = plain_string || (timestamp && timestamp_site);
+                if parsed[key].as_str() != Some(value) || scalar.starts_with('"') == expected_plain
+                {
+                    failures.push(format!("{key}: {value:?}"));
+                }
+            }
+            assert_eq!(parsed["persona_version"].as_i64(), Some(1));
+            assert_eq!(parsed["sources"].as_i64(), Some(1));
+        }
+        assert!(failures.is_empty(), "persona YAML table: {failures:?}");
     }
 }

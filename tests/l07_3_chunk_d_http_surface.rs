@@ -33,12 +33,14 @@
 #![allow(clippy::await_holding_lock)]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -79,6 +81,12 @@ fn lock_hmac() -> std::sync::MutexGuard<'static, ()> {
 static FED_LEGACY_BYPASS_INIT: std::sync::Once = std::sync::Once::new();
 fn install_federation_legacy_bypass() {
     FED_LEGACY_BYPASS_INIT.call_once(|| unsafe {
+        // #3582: explicit Standard namespace opt-out lets this downstream
+        // control run; the required-scope refusal is pinned in its own suite.
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
         std::env::set_var("AI_MEMORY_FED_TRUST_BODY_AGENT_ID", "1");
         std::env::set_var("AI_MEMORY_FED_SYNC_TRUST_PEER", "1");
         // #1789 — v0.8 flipped peer enrollment to the secure default
@@ -100,7 +108,7 @@ fn permissive_attestation_for_tests() {
     // the process lifetime, set before the caller issues any gated store.
     ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
 }
-fn build_router_fixture() -> (axum::Router, NamedTempFile) {
+fn build_router_fixture() -> (axum::Router, SidecarTempFile) {
     permissive_attestation_for_tests();
     // #1570 — these tests model an AUTHENTICATED deployment (api_key
     // configured at boot), the pre-#1570 implicit posture, so the admin
@@ -108,7 +116,7 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
     // default (bare X-Agent-Id on an UNAUTHENTICATED deployment -> 403)
     // is pinned by tests/admin_header_trust_1570.rs in its own process.
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
-    build_router_fixture_with_llm(Arc::new(None))
+    build_router_fixture_with_llm(Arc::new(ai_memory::reload::SwappableLlm::new(None)))
 }
 
 /// #1445 — variant injecting a (mock-backed) LLM so the success-path
@@ -116,8 +124,8 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
 /// can be pinned for three-surface envelope parity. The default
 /// [`build_router_fixture`] delegates here with `Arc::new(None)`.
 fn build_router_fixture_with_llm(
-    llm: Arc<Option<ai_memory::llm::OllamaClient>>,
-) -> (axum::Router, NamedTempFile) {
+    llm: Arc<ai_memory::reload::SwappableLlm>,
+) -> (axum::Router, SidecarTempFile) {
     permissive_attestation_for_tests();
     // #1570 — these tests model an AUTHENTICATED deployment (api_key
     // configured at boot), the pre-#1570 implicit posture, so the admin
@@ -126,7 +134,7 @@ fn build_router_fixture_with_llm(
     // is pinned by tests/admin_header_trust_1570.rs in its own process.
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
     install_federation_legacy_bypass();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -162,6 +170,8 @@ fn build_router_fixture_with_llm(
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // #976 (2026-05-20) — admin allowlist needed so the surface
@@ -181,13 +191,24 @@ fn build_router_fixture_with_llm(
         // admin-gated GETs via [`get_uri_as_admin`].
         admin_agent_ids: Arc::new(vec![TEST_ADMIN_ID.to_string()]),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f)
@@ -202,7 +223,7 @@ fn build_router_fixture_with_llm(
 /// tests build their own router with this helper so the rejection
 /// contract on `/export` and `/import` stays exercised at the same
 /// fixture grain (no separate test binary needed).
-fn build_router_fixture_no_admin() -> (axum::Router, NamedTempFile) {
+fn build_router_fixture_no_admin() -> (axum::Router, SidecarTempFile) {
     permissive_attestation_for_tests();
     // #1570 — these tests model an AUTHENTICATED deployment (api_key
     // configured at boot), the pre-#1570 implicit posture, so the admin
@@ -211,7 +232,7 @@ fn build_router_fixture_no_admin() -> (axum::Router, NamedTempFile) {
     // is pinned by tests/admin_header_trust_1570.rs in its own process.
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
     install_federation_legacy_bypass();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -238,7 +259,7 @@ fn build_router_fixture_no_admin() -> (axum::Router, NamedTempFile) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -247,18 +268,31 @@ fn build_router_fixture_no_admin() -> (axum::Router, NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // Empty allowlist — the v0.7.0 safe-by-default posture.
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f)
@@ -536,7 +570,7 @@ async fn http_create_memory_happy_path() {
     let (router, _f) = build_router_fixture();
     let (status, id) = create_basic(&router, "chunk-d/happy", "hello").await;
     assert_eq!(status, StatusCode::CREATED);
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 }
 
 #[tokio::test]
@@ -641,8 +675,15 @@ async fn http_create_memory_on_conflict_version_rewrites_title() {
 
 #[tokio::test]
 async fn http_create_memory_on_conflict_merge_upserts() {
+    // #3690 / #3696 — the merge is by the SAME caller that owns the row.
+    // `create_basic` stamps the occupant `ai:test`; the merge presents the
+    // same identity, so the occupant is VISIBLE to it and the Merge arm
+    // proceeds (the matrix's "live visible holder → Proceed" cell). Before
+    // Unit 1 this cell merged WITHOUT an identity, i.e. as a fresh
+    // `anonymous:req-*` principal that could not read the row it was
+    // overwriting — the #3695/#3696 defect encoded as a requirement.
     let (router, _f) = build_router_fixture();
-    let (s1, _) = create_basic(&router, "chunk-d/merge", "merge-mem").await;
+    let (s1, id) = create_basic(&router, "chunk-d/merge", "merge-mem").await;
     assert_eq!(s1, StatusCode::CREATED);
     let body = json!({
         "tier": "long",
@@ -655,9 +696,73 @@ async fn http_create_memory_on_conflict_merge_upserts() {
         "source": "api",
         "metadata": {},
         "on_conflict": "merge",
+        "agent_id": "ai:test",
     });
-    let (status, _payload) = post_json(&router, "/api/v1/memories", body).await;
-    assert_eq!(status, StatusCode::CREATED);
+    let (status, payload) = post_json(&router, "/api/v1/memories", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{payload}");
+    // It merged INTO the occupant: same id, not a second row.
+    assert_eq!(
+        payload.get("id").and_then(|v| v.as_str()),
+        Some(id.as_str())
+    );
+}
+
+/// #3690 / #3696 — the invariant is *cannot read ⇒ cannot merge*, pinned as
+/// a PAIR on one caller: an identity-less second writer (a fresh
+/// `anonymous:req-*` principal) cannot `GET` the `ai:test`-owned private row
+/// (404), and its `on_conflict=merge` into that row is refused UNNAMED
+/// (409 with an EMPTY `existing_id`, so the refusal does not disclose the
+/// id of a row the caller cannot see). Asserting either half alone would
+/// pass for an unrelated reason — a 409 from an ordinary named conflict, or
+/// a 404 from a row that never existed — so both halves sit in one cell.
+#[tokio::test]
+async fn http_create_memory_on_conflict_merge_refuses_unnamed_when_the_caller_cannot_read_the_occupant_3696()
+ {
+    let (router, _f) = build_router_fixture();
+    let (s1, id) = create_basic(&router, "chunk-d/merge-hidden", "merge-mem").await;
+    assert_eq!(s1, StatusCode::CREATED);
+
+    // The same identity-less caller shape for BOTH halves: no body agent_id,
+    // no x-agent-id header.
+    let read = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/memories/{id}"))
+        .body(Body::empty())
+        .unwrap();
+    let read_status = router.clone().oneshot(read).await.unwrap().status();
+    assert_eq!(
+        read_status,
+        StatusCode::NOT_FOUND,
+        "an identity-less caller must not be able to read the ai:test-owned row"
+    );
+
+    let body = json!({
+        "tier": "long",
+        "namespace": "chunk-d/merge-hidden",
+        "title": "merge-mem",
+        "content": "merged content",
+        "tags": [],
+        "priority": 5,
+        "confidence": 1.0,
+        "source": "api",
+        "metadata": {},
+        "on_conflict": "merge",
+    });
+    let (status, payload) = post_json(&router, "/api/v1/memories", body).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "cannot read ⇒ cannot merge: {payload}"
+    );
+    assert_eq!(
+        payload.get("existing_id").and_then(|v| v.as_str()),
+        Some(""),
+        "the refusal must be UNNAMED — it must not disclose the hidden occupant's id: {payload}"
+    );
+    assert!(
+        !payload.to_string().contains(&id),
+        "the hidden occupant's id leaked into the refusal body: {payload}"
+    );
 }
 
 #[tokio::test]
@@ -713,7 +818,7 @@ async fn http_get_memory_by_id_and_prefix() {
     let (router, _f) = build_router_fixture();
     let (s, id) = create_basic(&router, "chunk-d/get", "get-mem").await;
     assert_eq!(s, StatusCode::CREATED);
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     // #927 (Track A P4, 2026-05-20) extended scope=private filter to
     // GET /memories/{id} on the sqlite path. `create_basic` stamps
@@ -1051,12 +1156,21 @@ async fn http_consolidate_with_explicit_summary() {
     let (router, _f) = build_router_fixture();
     let (_s, id1) = create_basic(&router, "chunk-d/cons", "c1").await;
     let (_s2, id2) = create_basic(&router, "chunk-d/cons", "c2").await;
+    // v1.0.0 #3380 — the sources are created by `create_basic` as `ai:test`,
+    // so the consolidate call must present that same principal. Pre-#3380 this
+    // body carried no `agent_id`, so `post_json` sent no `X-Agent-Id` and the
+    // caller resolved to a per-request `anonymous:req-…` id that owns nothing
+    // — it only passed because the consolidate surface had NO ownership gate
+    // at all. The postgres backend has refused this exact shape since the SAL
+    // caller filter landed; the sqlite branch now matches, which is the
+    // cross-backend parity #3380 exists to close.
     let body = json!({
         "ids": [id1, id2],
         "namespace": "chunk-d/cons",
         "title": "consolidated",
         "summary": "preset summary long enough to satisfy validation",
         "tier": "long",
+        "agent_id": "ai:test",
     });
     let (status, _payload) = post_json(&router, "/api/v1/consolidate", body).await;
     assert!(status == StatusCode::CREATED || status == StatusCode::OK);
@@ -1129,14 +1243,15 @@ async fn http_expand_query_success_envelope_uses_expanded_terms_key() {
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "message": {"content": "vec-search\nsemantic\nrecall"},
+            "message": {"content": "vec-search\nsemantic\nrecall"}, "done_reason": "stop",
         })))
         .mount(&server)
         .await;
     let client =
         ai_memory::llm::OllamaClient::new_with_url_no_health_check(&server.uri(), "test-model")
             .expect("construct mock LLM client");
-    let (router, _f) = build_router_fixture_with_llm(Arc::new(Some(client)));
+    let (router, _f) =
+        build_router_fixture_with_llm(Arc::new(ai_memory::reload::SwappableLlm::new(Some(client))));
 
     let (status, payload) = post_json(
         &router,
@@ -1192,7 +1307,7 @@ async fn http_load_family_invalid_family_400() {
     let (router, _f) = build_router_fixture();
     let body = json!({"family": "🎉 not real"});
     let (status, _payload) = post_json(&router, "/api/v1/memory_load_family", body).await;
-    assert!(status == StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -1360,12 +1475,16 @@ fn sign(secret: &str, timestamp: &str, body: &str) -> String {
     // v0.7.0 release/v0.7.0 commit 99ffacc: K10 HMAC binds method + pending_id
     // in the canonical request to close the row-substitution attack vector.
     // Local-test wrapper delegates to sign_with_method_id with the legacy
-    // POST + zero-uuid path tests use.
+    // POST + zero-uuid path tests use. #8495 layout v2: the approver those
+    // tests send ("l07-approver") is inside the signed subject.
     sign_with_method_id(
         secret,
         timestamp,
         "POST",
-        "00000000-0000-0000-0000-000000000000",
+        &ai_memory::handlers::agent_api_key::approval_subject(
+            "00000000-0000-0000-0000-000000000000",
+            "l07-approver",
+        ),
         body,
     )
 }
@@ -1463,6 +1582,7 @@ async fn http_approve_pending_unknown_id_with_valid_hmac_passes_gate() {
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/pending/00000000-0000-0000-0000-000000000000/approve")
+        .header("x-agent-id", "l07-approver")
         .header("x-ai-memory-signature", sig)
         .header("x-ai-memory-timestamp", ts)
         .body(Body::empty())
@@ -1492,6 +1612,7 @@ async fn http_reject_pending_unknown_id_with_valid_hmac_passes_gate() {
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/pending/00000000-0000-0000-0000-000000000000/reject")
+        .header("x-agent-id", "l07-approver")
         .header("x-ai-memory-signature", sig)
         .header("x-ai-memory-timestamp", ts)
         .body(Body::empty())
@@ -1593,14 +1714,21 @@ async fn http_bulk_create_happy() {
         {
             "tier": "long", "namespace": "chunk-d/bulk", "title": "b1",
             "content": "x", "tags": [], "priority": 5, "confidence": 1.0,
-            "source": "api", "metadata": {}, "agent_id": "ai:bulker",
+            "source": "api", "metadata": {},
         },
         {
             "tier": "long", "namespace": "chunk-d/bulk", "title": "b2",
             "content": "y", "tags": [], "priority": 5, "confidence": 1.0,
-            "source": "api", "metadata": {}, "agent_id": "ai:bulker",
+            "source": "api", "metadata": {},
         },
     ]);
+    // #2550 — the rows no longer carry a body `agent_id` claim. `post_json`
+    // sends no `X-Agent-Id`, so the caller resolves to `anonymous:req-<uuid>`
+    // and a claimed `"ai:bulker"` is now a 403 identity mismatch on BOTH
+    // create surfaces. Pre-#2550 the bulk branch silently OVERWROTE the
+    // disagreeing claim (single-create has refused it since #907), which is
+    // the same silent-field-drop class as the dropped `scope`. This fixture
+    // is the HAPPY path, so it makes no claim to mismatch.
     let (status, _payload) = post_json(&router, "/api/v1/memories/bulk", body).await;
     assert!(
         status == StatusCode::CREATED
@@ -1691,16 +1819,47 @@ async fn http_archive_by_ids_happy() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// #9945 — a zero, negative or over-cap bound is not a bound: the purge is
+/// refused with 400 and the exact reason, and the archived row survives
+/// (pre-#9945 `older_than_days=0` deleted every archived row).
 #[tokio::test]
-async fn http_purge_archive_with_older_than_zero() {
+async fn http_purge_archive_degenerate_bound_refused_9945() {
+    let cases = [
+        ("0", "older_than_days must be at least 1 day (got 0)"),
+        ("-7", "older_than_days must be at least 1 day (got -7)"),
+        (
+            "36501",
+            "older_than_days must not exceed 36500 days (got 36501)",
+        ),
+    ];
     let (router, _f) = build_router_fixture();
-    let req = Request::builder()
-        .method("DELETE")
-        .uri("/api/v1/archive?older_than_days=0")
-        .body(Body::empty())
-        .unwrap();
-    let resp = router.clone().oneshot(req).await.unwrap();
-    assert!(resp.status() == StatusCode::OK || resp.status() == StatusCode::BAD_REQUEST);
+    let (_s, id) = create_basic(&router, "chunk-d/arch9945", "kept").await;
+    // Archive as the row's owner (`create_basic` stores as `ai:test`); an
+    // anonymous caller is not the owner and archives nothing.
+    let (status, payload) =
+        post_json_with_agent(&router, "/api/v1/archive", json!({"ids": [id]}), "ai:test").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payload["archived"], json!([id]), "{payload}");
+    for (bound, want) in cases {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/v1/archive?older_than_days={bound}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "bound={bound}");
+        let bytes = axum::body::to_bytes(resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"].as_str(), Some(want), "bound={bound}");
+    }
+    let (status, listing) = get_uri_as_admin(&router, "/api/v1/archive").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        listing.to_string().contains(&id),
+        "a refused purge destroys nothing"
+    );
 }
 
 #[tokio::test]
@@ -2016,6 +2175,8 @@ async fn http_get_stats_returns_struct() {
     let (status, payload) = get_uri_as_admin(&router, "/api/v1/stats").await;
     assert_eq!(status, StatusCode::OK);
     assert!(payload.is_object());
+    assert!(payload["by_tier"].is_array());
+    assert!(payload["by_namespace"].is_array());
 }
 
 #[tokio::test]
@@ -2158,8 +2319,15 @@ async fn http_metrics_returns_prom_text() {
 // Hook subscribers — POST/GET/DELETE /api/v1/subscriptions + /notify + /inbox.
 // ---------------------------------------------------------------------------
 
+/// R3-S1.HMAC — a NAMED caller who supplies neither a per-subscription
+/// `secret` nor a server-wide HMAC secret is refused 400. #3775 follow-up:
+/// this cell used to POST anonymously, which the handler now refuses FIRST
+/// with 403 `IDENTITY_REQUIRED` (identity before body validation — the
+/// correct order; the anonymous arm is pinned by
+/// `tests/anonymous_subscribe_refusal_3775.rs`), so the caller is named here
+/// to reach the HMAC-secret check the cell is about.
 #[tokio::test]
-async fn http_subscribe_no_secret_no_global_hmac_400() {
+async fn http_subscribe_named_caller_no_secret_no_global_hmac_400() {
     let _g = lock_hmac();
     ai_memory::config::set_active_hooks_hmac_secret(None);
     let (router, _f) = build_router_fixture();
@@ -2167,8 +2335,9 @@ async fn http_subscribe_no_secret_no_global_hmac_400() {
         "url": "https://example.com/hook",
         "events": "store",
     });
-    let (status, payload) = post_json(&router, "/api/v1/subscriptions", body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, payload) =
+        post_json_with_agent(&router, "/api/v1/subscriptions", body, "ai:subscriber").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body={payload}");
     assert!(
         payload
             .get("error")

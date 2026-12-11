@@ -10,6 +10,7 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
 use crate::models::field_names;
 use axum::{
     Json,
@@ -30,9 +31,9 @@ use crate::validate;
 
 #[cfg(feature = "sal")]
 use super::StorageBackend;
-use super::maybe_auto_tag;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
+use super::try_enqueue_auto_tag;
 use super::{AppState, JsonOrBadRequest};
 
 /// #1924 (CWE-288) — consult the process pre-event enforcement gate on the HTTP
@@ -52,14 +53,118 @@ use super::{AppState, JsonOrBadRequest};
 ///
 /// Shared by every HTTP write handler (`create`, `delete`, `promote`, `link`,
 /// `consolidate`, `reflect`) so the enforcement surface is uniform. The
-/// underlying consult drives the async hook chain via `block_on_local`, which
+/// underlying consult drives the async hook chain via `block_on_local_bounded`, which
 /// uses `block_in_place` on the daemon's multi-thread runtime — safe to call
 /// from an async handler.
+/// #2390 (N9) — `namespaces` is the SUBSTRATE-resolved namespace set the
+/// operation will touch (see [`resolve_pre_event_namespaces`]). It is a required
+/// parameter rather than a payload key so the compiler enumerates every dispatch
+/// site — the 11-of-13 omission that made namespace-scoped hooks dead code is
+/// now a build error — and so a caller-supplied `"namespace"` in a forwarded
+/// request body can never decide which hook is in scope.
 pub(crate) fn http_pre_event_gate(
     event: crate::hooks::HookEvent,
+    namespaces: Vec<String>,
     payload: serde_json::Value,
 ) -> Option<axum::response::Response> {
-    match crate::mcp::consult_pre_event_gate(event, payload) {
+    match crate::mcp::consult_pre_event_gate(event, namespaces, payload) {
+        Ok(()) => None,
+        Err(reason) => Some(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": reason })),
+            )
+                .into_response(),
+        ),
+    }
+}
+
+/// #2390 (N9) — resolve the namespace(s) of `ids` on the HTTP surface for
+/// pre-event hook scoping.
+///
+/// Resolution MIRRORS THE BACKEND the write itself will take, because a
+/// resolution skew is a live defect in both directions: resolving nothing where
+/// the handler resolves something re-opens the #2390 bypass (or, under
+/// `enforce` with a scoped hook, 503s a legitimate write), and the postgres
+/// daemon must not be left resolving nothing while sqlite works — a sqlite-only
+/// `db::get` here would silently re-open the bypass on postgres with no
+/// non-`#[ignore]` test to catch it (the #1799 lesson).
+///
+/// * Sqlite backend (and every non-`sal` build) → [`crate::db::resolve_id`], the
+///   PREFIX-capable resolution the sqlite write handlers use, so a caller
+///   passing a legitimate id prefix resolves at the gate exactly as it will at
+///   the write.
+/// * Postgres backend → `app.store.get`, matching the postgres branches, which
+///   resolve by exact id through the same SAL call.
+///
+/// The DB read happens ONLY when the pre-event gate is installed
+/// (`[hooks].enforce_mode != off` AND a non-empty `required_events`), so the
+/// default deployment pays one `OnceLock` load and no query.
+///
+/// Returns de-duplicated namespaces; empty when nothing resolves, which
+/// `dispatch_pre_event_enforced` converts into a fail-closed refusal under
+/// `enforce` when a namespace-scoped hook is configured for the event.
+pub(crate) async fn resolve_pre_event_namespaces(
+    app: &AppState,
+    headers: &axum::http::HeaderMap,
+    ids: &[String],
+) -> Vec<String> {
+    if !crate::mcp::pre_event_gate_installed() || ids.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        // #9342 — an unresolvable caller resolves NO namespace, which the
+        // dispatcher turns into the fail-closed refusal documented above;
+        // never the silent `anonymous:invalid` principal.
+        let Ok(ctx) = crate::handlers::parity::http_caller_ctx_checked(headers, None) else {
+            return Vec::new();
+        };
+        for id in ids {
+            if let Ok(mem) = app.store.get(&ctx, id).await
+                && !out.contains(&mem.namespace)
+            {
+                out.push(mem.namespace);
+            }
+        }
+        return out;
+    }
+    let _ = headers;
+    // Sqlite: the prefix-capable resolution, matching the sqlite write handlers.
+    // The guard is released at the end of this function, before the handler
+    // takes its own lock for the write.
+    let guard = app.db.lock().await;
+    for id in ids {
+        if let Ok(Some(mem)) = crate::db::resolve_id(&guard.0, id)
+            && !out.contains(&mem.namespace)
+        {
+            out.push(mem.namespace);
+        }
+    }
+    drop(guard);
+    out
+}
+
+/// #2356 (W1A6-03) — consult the pre-event enforcement gate for
+/// `PreGovernanceDecision` on the HTTP surface, mirroring
+/// [`http_pre_event_gate`]. Called immediately BEFORE every HTTP-side
+/// governance-decision dispatch (both the sqlite `db::enforce_governance`
+/// branches and the postgres `MemoryStore::enforce_governance_action`
+/// branches) so `[hooks].required_events = ["pre_governance_decision"]`
+/// under `enforce_mode = enforce` actually denies instead of silently
+/// no-oping while the boot banner / `doctor --hooks` claim "WILL DENY".
+///
+/// Returns `Some(503 response)` when the gate DENIES; `None` to proceed.
+/// INERT (`None`) when no gate is installed — the default enforce-off
+/// deployment.
+pub(crate) fn http_pre_governance_decision_gate(
+    namespace: &str,
+    action: &str,
+    agent_id: &str,
+    memory_id: Option<&str>,
+) -> Option<axum::response::Response> {
+    match crate::mcp::consult_pre_governance_decision_gate(namespace, action, agent_id, memory_id) {
         Ok(()) => None,
         Err(reason) => Some(
             (
@@ -92,7 +197,7 @@ pub(crate) fn http_pre_event_gate(
 ///   2. embedded `body.metadata.agent_id` (caller's NHI claim — load-
 ///      bearing for federation receivers and clients that prefer the
 ///      metadata-only shape; mirrors the MCP precedence at
-///      `crate::mcp::handle_store` (NHI precedence) and the CLAUDE.md §Agent Identity (NHI)
+///      `crate::mcp::handle_store` (NHI precedence) and the `docs/reference/ARCHITECTURE_REFERENCE.md` §Agent Identity (NHI)
 ///      contract).
 ///   3. `X-Agent-Id` request header
 ///   4. per-request anonymous fallback
@@ -113,14 +218,72 @@ fn resolve_create_agent_id(
     headers: &HeaderMap,
     body: &CreateMemory,
 ) -> Result<(String, serde_json::Value), axum::response::Response> {
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let metadata_agent_id = body
-        .metadata
-        .get("agent_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
+    let agent_id = resolve_create_caller(headers).map_err(CreateFieldError::into_response)?;
+    let metadata =
+        resolve_create_metadata(&agent_id, body).map_err(CreateFieldError::into_response)?;
+    Ok((agent_id, metadata))
+}
+
+/// #2550 — a typed, per-field create-funnel refusal.
+///
+/// The single-create handler renders one of these as its whole HTTP response;
+/// `bulk_create` renders it as ONE ROW's entry in the response `errors[]`
+/// array. Before #2550 the two surfaces had no shared refusal vocabulary at
+/// all, which is precisely why the bulk path silently DROPPED the fields the
+/// single path validates (`scope`) or stamps (`kind_provenance`) — there was
+/// nothing to drop them *into*.
+///
+/// `field` is a SERVER-AUTHORED identifier from a closed set (never caller
+/// text) and `code` is a `crate::errors::error_codes` slug, so both are safe
+/// to echo to an unauthenticated caller; `message` is the human-readable
+/// reason and is sanitized before it reaches a bulk `errors[]` entry.
+pub(crate) struct CreateFieldError {
+    pub(crate) status: StatusCode,
+    pub(crate) code: &'static str,
+    pub(crate) field: &'static str,
+    pub(crate) message: String,
+}
+
+impl CreateFieldError {
+    /// #2552 — project this typed refusal into the bulk `errors[]` class
+    /// DIRECTLY, rather than round-tripping its message through the substring
+    /// classifier.
+    ///
+    /// The funnel already KNOWS the exact status and code; re-deriving them
+    /// from prose would be a lossy inference over a value we hold — and it
+    /// fails concretely: `AGENT_ID_BODY_MISMATCH` matches no classifier arm,
+    /// so a permanent 403 identity refusal would classify as a RETRYABLE
+    /// `500 internal error` and a fleet loader would retry a request that can
+    /// never succeed.
+    pub(crate) fn as_bulk_class(&self) -> crate::handlers::errors::BulkRowErrorClass {
+        crate::handlers::errors::BulkRowErrorClass {
+            code: self.code,
+            // #851 — the wire label stays inside the sanitized allowlist.
+            label: if self.status == StatusCode::FORBIDDEN {
+                "forbidden"
+            } else {
+                crate::handlers::errors::VALIDATION_FAILED_LABEL
+            },
+            status: self.status,
+            retryable: false,
+        }
+    }
+
+    fn into_response(self) -> axum::response::Response {
+        (
+            self.status,
+            Json(json!({ "code": self.code, "error": self.message })),
+        )
+            .into_response()
+    }
+}
+
+/// #2550 — resolve the authenticated caller for a create-family write.
+///
+/// Split out of [`resolve_create_agent_id`] so `bulk_create` resolves the
+/// principal EXACTLY once for the whole batch (its historical behaviour) while
+/// still sharing the per-row field resolution below.
+pub(crate) fn resolve_create_caller(headers: &HeaderMap) -> Result<String, CreateFieldError> {
     // #907 (security-high, 2026-05-19) — sibling of #874/#901/#905.
     // The pre-#907 path preferred caller-supplied
     // `body.agent_id` / `metadata.agent_id` over the authenticated
@@ -134,53 +297,181 @@ fn resolve_create_agent_id(
     // Header-only authentication now; caller-supplied claims (if
     // present) must MATCH the authenticated caller else 403. The
     // metadata stamp is forced to the resolved caller below.
-    let agent_id = crate::identity::resolve_http_agent_id(None, header_agent_id).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-        )
-            .into_response()
-    })?;
+    // #9616 — the one header reader refuses a non-UTF-8 or repeated
+    // header with the same named message as a malformed one.
+    crate::handlers::caller_identity::resolve_caller(headers, None).map_err(|refusal| {
+        CreateFieldError {
+            status: StatusCode::BAD_REQUEST,
+            code: crate::errors::error_codes::VALIDATION_FAILED,
+            field: crate::handlers::caller_identity::AGENT_ID_FIELD,
+            message: refusal.message().to_string(),
+        }
+    })
+}
+
+/// #2550 — THE canonical per-row metadata resolution for every create-family
+/// write funnel (single-create sqlite + postgres, `bulk_create` sqlite +
+/// postgres).
+///
+/// Pre-#2550 this logic lived ONLY inside [`resolve_create_agent_id`], which
+/// `bulk_create` never called: both bulk branches hand-rolled a
+/// `metadata_stamped` that inserted `agent_id` and nothing else. The two
+/// consequences were a silent SECURITY-relevant field drop (a caller's
+/// top-level `scope: "collective"` was accepted, never read, and the row
+/// landed `scope_idx = 'private'` — invisible to every other agent) and a
+/// silent provenance drop (`kind_provenance` left NULL). Routing all four
+/// funnels through this one function makes the class structurally
+/// unreachable: a future field added here reaches bulk for free.
+///
+/// Performs, in order:
+/// 1. #907 — refuse a caller-supplied `agent_id` / `metadata.agent_id` that
+///    disagrees with the authenticated principal (403). Bulk previously
+///    OVERWROTE a disagreeing claim silently; a refusal is the single-create
+///    contract and the honest one.
+/// 2. Stamp the resolved principal into `metadata.agent_id`.
+/// 3. #151 — validate the top-level `scope` shortcut and merge it into
+///    `metadata.scope`.
+///
+/// # Errors
+///
+/// [`CreateFieldError`] carrying the HTTP status the single-create surface
+/// would have returned, plus the server-authored field name the bulk surface
+/// echoes per row.
+pub(crate) fn resolve_create_metadata(
+    agent_id: &str,
+    body: &CreateMemory,
+) -> Result<serde_json::Value, CreateFieldError> {
     if let Some(claimed) = body.agent_id.as_deref()
         && claimed != agent_id
     {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": crate::errors::msg::AGENT_ID_BODY_MISMATCH})),
-        )
-            .into_response());
+        return Err(CreateFieldError {
+            status: StatusCode::FORBIDDEN,
+            code: crate::errors::error_codes::AGENT_ID_MISMATCH,
+            field: "agent_id",
+            message: crate::errors::msg::AGENT_ID_BODY_MISMATCH.to_string(),
+        });
     }
-    if let Some(claimed) = metadata_agent_id.as_deref()
+    if let Some(claimed) = body
+        .metadata
+        .get("agent_id")
+        .and_then(serde_json::Value::as_str)
         && claimed != agent_id
     {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "metadata.agent_id does not match authenticated caller"})),
-        )
-            .into_response());
+        return Err(CreateFieldError {
+            status: StatusCode::FORBIDDEN,
+            code: crate::errors::error_codes::AGENT_ID_MISMATCH,
+            field: "metadata.agent_id",
+            message: METADATA_AGENT_ID_MISMATCH.to_string(),
+        });
     }
     let mut metadata = body.metadata.clone();
+    // #8443: `content_principal` is server-stamped; drop a caller-supplied one.
+    crate::role_grounding::strip_content_principal(&mut metadata);
     if let Some(obj) = metadata.as_object_mut() {
         obj.insert(
             "agent_id".to_string(),
-            serde_json::Value::String(agent_id.clone()),
+            serde_json::Value::String(agent_id.to_string()),
         );
     }
     // #151 scope: validate + merge into metadata if supplied at the top
     // level (inline metadata.scope still works; top-level is a shortcut).
     if let Some(ref s) = body.scope {
-        validate::validate_scope(s).map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response()
+        validate::validate_scope(s).map_err(|e| CreateFieldError {
+            status: StatusCode::BAD_REQUEST,
+            code: crate::errors::error_codes::VALIDATION_FAILED,
+            field: "scope",
+            message: e.to_string(),
         })?;
         if let Some(obj) = metadata.as_object_mut() {
             obj.insert("scope".to_string(), serde_json::Value::String(s.clone()));
         }
     }
-    Ok((agent_id, metadata))
+    Ok(metadata)
+}
+
+/// #2550 — the #907 metadata-claim refusal message, hoisted so the single
+/// and bulk funnels cannot drift (pm-v3.1 literal de-dup).
+pub(crate) const METADATA_AGENT_ID_MISMATCH: &str =
+    "metadata.agent_id does not match authenticated caller";
+
+/// #2550 — THE canonical `CreateMemory` -> [`Memory`] projection for every
+/// create-family write funnel.
+///
+/// Every field the wire accepts is resolved HERE, once. Pre-#2550 there were
+/// FOUR hand-maintained copies of this struct literal (single-create sqlite +
+/// postgres, bulk sqlite + postgres) and the two bulk copies had already
+/// drifted: they omitted the `kind_provenance` stamp entirely, so a
+/// bulk-written row carried a NULL provenance column while the byte-identical
+/// body posted to `/memories` carried `declared`. Collapsing them means a
+/// field can no longer be honoured on one funnel and dropped on another.
+///
+/// Callers supply the stage outputs that are NOT pure functions of `body`:
+/// the conflict-resolved `title`, the auto-tag-merged `tags`, the resolved
+/// `expires_at`, and the canonical `metadata` from
+/// [`resolve_create_metadata`].
+pub(crate) fn build_create_memory(
+    body: &CreateMemory,
+    metadata: serde_json::Value,
+    title: String,
+    tags: Vec<String>,
+    expires_at: Option<String>,
+    now: &chrono::DateTime<Utc>,
+) -> Memory {
+    let mut mem = Memory {
+        id: Uuid::new_v4().to_string(),
+        tier: body.tier.clone(),
+        namespace: body.namespace.clone(),
+        title,
+        content: body.content.clone(),
+        tags,
+        priority: body.priority.clamp(1, 10),
+        // #1591 — omitted confidence resolves to the compiled default with
+        // truthful `confidence_source = "default"` provenance.
+        confidence: body.resolved_confidence().clamp(0.0, 1.0),
+        source: body.source.clone(),
+        access_count: 0,
+        created_at: now.to_rfc3339(),
+        updated_at: now.to_rfc3339(),
+        last_accessed_at: None,
+        expires_at,
+        metadata,
+        reflection_depth: 0,
+        // #1385 — honour caller-supplied `kind`; unknown / absent falls
+        // through to `Observation` (forward-compat with future variants),
+        // matching the MCP `memory_store` contract.
+        memory_kind: body
+            .kind
+            .as_deref()
+            .and_then(crate::models::MemoryKind::from_str)
+            .unwrap_or_default(),
+        entity_id: None,
+        persona_version: None,
+        // #1411 — Form 4 fact provenance threaded through from the body.
+        citations: body.citations.clone(),
+        source_uri: body.source_uri.clone(),
+        source_span: body.source_span.clone(),
+        confidence_source: body.resolved_confidence_source(),
+        confidence_signals: None,
+        confidence_decayed_at: None,
+        version: 1,
+        lifecycle_state: crate::models::LifecycleState::Open,
+        // v0.9.0 G8 (#1825) — stamped by the persist layer.
+        cid: None,
+        // #2258 / #1834 — claim-bitemporal VALID-time bounds (validated in
+        // `validate::validate_create`). Both backends keep `valid_from`
+        // immutably on upsert and COALESCE `valid_until`.
+        valid_from: body.valid_from.clone(),
+        valid_until: body.valid_until.clone(),
+    };
+    // v1.0.0 (#1945, spec §4) — epistemic-typing provenance: a caller-supplied
+    // `kind` is `declared`; caller silence (the system default) is
+    // `channel_derived`. HTTP does not run the auto-classify hook (MCP-only).
+    if body.kind.is_some() {
+        crate::models::KindProvenance::Declared.stamp(&mut mem.metadata);
+    } else {
+        crate::models::KindProvenance::ChannelDerived.stamp(&mut mem.metadata);
+    }
+    mem
 }
 
 /// #866 stage 3 — embed-before-lock. Issue #219: the embedder runs
@@ -195,16 +486,31 @@ fn resolve_create_agent_id(
 /// Keyword-only deployments (embedder=None) report `Indexed` so the
 /// response shape is unchanged on nodes where the semantic layer is
 /// intentionally absent.
-fn embed_create_before_lock(
+async fn embed_create_before_lock(
     app: &AppState,
     title: &str,
     content: &str,
 ) -> (Option<Vec<f32>>, EmbedStatus) {
     let embedding_text = crate::embeddings::embedding_document(title, content);
-    match app.embedder.as_ref().as_ref() {
-        None => (None, EmbedStatus::Indexed),
-        Some(emb) => emb.embed_with_status(&embedding_text),
-    }
+    let Some(emb) = app.embedder.as_ref().as_ref() else {
+        return (None, EmbedStatus::Indexed);
+    };
+    // #4089 (rust-1.98 CONCURRENCY-22) — `embed_with_status` is a CPU-bound
+    // model forward pass (or a blocking remote call): run it on the blocking
+    // pool, never inline on this worker. A task that did not complete
+    // degrades like an embed failure (no vector, `Failed` status);
+    // `embed_offload` warns + counts it.
+    let emb = emb.clone();
+    super::embed_offload::on_blocking_pool(crate::metrics::EMBED_SURFACE_CREATE, move || {
+        emb.embed_with_status(&embedding_text)
+    })
+    .await
+    .unwrap_or_else(|| {
+        (
+            None,
+            EmbedStatus::Failed(crate::embeddings::EMBED_TASK_INCOMPLETE_REASON.to_string()),
+        )
+    })
 }
 
 /// #866 stage 2 — resolve the `on_conflict` policy:
@@ -220,23 +526,19 @@ fn resolve_create_conflict_title(
     conn: &rusqlite::Connection,
     body: &CreateMemory,
     on_conflict_mode: crate::mcp::tools::OnConflictMode,
+    // #3696 — the resolved request agent: the probe names only an occupant
+    // this caller may read on both axes (`visibility::title_slot_admission`).
+    viewer: Option<&str>,
 ) -> Result<String, axum::response::Response> {
     use crate::mcp::tools::OnConflictMode;
     match on_conflict_mode {
         OnConflictMode::Error => {
-            match db::find_by_title_namespace(conn, &body.title, &body.namespace) {
-                Ok(Some(existing_id)) => Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "code": crate::errors::error_codes::CONFLICT,
-                        "error": format!(
-                            "memory with title '{}' already exists in namespace '{}'",
-                            body.title, body.namespace
-                        ),
-                        "existing_id": existing_id,
-                    })),
-                )
-                    .into_response()),
+            match db::find_by_title_namespace(conn, &body.title, &body.namespace, viewer) {
+                Ok(Some(existing_id)) => Err(conflict_409_response(
+                    &body.title,
+                    &body.namespace,
+                    &existing_id,
+                )),
                 Ok(None) => Ok(body.title.clone()),
                 Err(e) => {
                     tracing::error!("on_conflict lookup failed: {e}");
@@ -259,6 +561,31 @@ fn resolve_create_conflict_title(
             }),
         OnConflictMode::Merge => Ok(body.title.clone()),
     }
+}
+
+/// #2771 — the ONE builder for the `409 CONFLICT` a `(title, namespace)`
+/// create collision returns, whether the collision is PROBE-detected (an
+/// existing row seen up front) or WRITE-detected (the fail-closed `ON CONFLICT
+/// DO NOTHING` refused a racer). Single-sources the wire shape — `code:
+/// CONFLICT`, the message, and `existing_id` — across every sqlite + postgres
+/// create funnel so a race-detected 409 is byte-identical to a probe-detected
+/// one (and the message literal lives at exactly one site).
+fn conflict_409_response(
+    title: &str,
+    namespace: &str,
+    existing_id: &str,
+) -> axum::response::Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "code": crate::errors::error_codes::CONFLICT,
+            "error": format!(
+                "memory with title '{title}' already exists in namespace '{namespace}'"
+            ),
+            (field_names::EXISTING_ID): existing_id,
+        })),
+    )
+        .into_response()
 }
 
 /// #866 stage 4 — substrate governance pre-write hook. Walks the
@@ -326,6 +653,13 @@ async fn enforce_create_governance<'a>(
         Ok(v) => v,
         Err(resp) => return Err(resp),
     };
+    // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
+    // consult BEFORE the governance decision dispatches (sqlite branch).
+    if let Some(resp) =
+        http_pre_governance_decision_gate(&mem.namespace, "store", &agent_for_gov, None)
+    {
+        return Err(resp);
+    }
     match db::enforce_governance(
         &lock.0,
         GovernedAction::Store,
@@ -412,6 +746,17 @@ fn insert_create_with_quota(
     >,
     mem: &Memory,
     embedding: &Option<Vec<f32>>,
+    // #2167 — the live embedder's space fingerprint, stamped alongside the
+    // vector. `None` when embeddings are disabled (then `embedding` is `None`
+    // too, so it is never read).
+    space: Option<&str>,
+    // #2771 — when true (the default `on_conflict=error` disposition), route
+    // through `db::insert_no_overwrite` so a `(title, namespace)` collision is
+    // REFUSED atomically (409 CONFLICT) instead of upsert-merged. `false`
+    // (`merge`/`version`) keeps the legacy `db::insert` upsert.
+    fail_on_conflict: bool,
+    // #3696 — the resolved request agent (see `resolve_create_conflict_title`).
+    viewer: Option<&str>,
 ) -> Result<String, axum::response::Response> {
     // v0.7.0 Round-2 F7 — per-agent quota gate. Round-1 evidence: 500
     // HTTP stores from a single agent_id incremented zero rows in
@@ -477,18 +822,9 @@ fn insert_create_with_quota(
             // on the limit name. Substrate errors bubble up as 500
             // because the row was never written.
             return Err(match e {
-                crate::quotas::QuotaCheckError::Quota(qe) => (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(json!({
-                        "code": crate::errors::error_codes::QUOTA_EXCEEDED,
-                        "error": qe.to_string(),
-                        "limit": qe.limit.as_str(),
-                        "current": qe.current,
-                        "max": qe.max,
-                        "agent_id": qe.agent_id,
-                    })),
-                )
-                    .into_response(),
+                crate::quotas::QuotaCheckError::Quota(qe) => {
+                    crate::handlers::errors::quota_exceeded_response(&qe)
+                }
                 crate::quotas::QuotaCheckError::Sql(se) => {
                     tracing::error!("quota substrate error: {se}");
                     (
@@ -501,7 +837,12 @@ fn insert_create_with_quota(
         }
     }
 
-    match db::insert(&lock.0, mem) {
+    let insert_result = if fail_on_conflict {
+        db::insert_no_overwrite_as(&lock.0, mem, viewer)
+    } else {
+        db::insert_as(&lock.0, mem, viewer)
+    };
+    match insert_result {
         Ok(actual_id) => {
             // Issue #219: persist the embedding into the connection so
             // semantic recall can find this memory. Previously the HTTP
@@ -510,7 +851,8 @@ fn insert_create_with_quota(
             // semantic search. HNSW index warm-up happens after the
             // lock drops in the orchestrator.
             if let Some(vec) = embedding.as_ref()
-                && let Err(e) = db::set_embedding(&lock.0, &actual_id, vec)
+                && let Some(sp) = space
+                && let Err(e) = db::set_embedding(&lock.0, &actual_id, vec, sp)
             {
                 tracing::warn!("failed to store embedding for {actual_id}: {e}");
             }
@@ -547,6 +889,18 @@ fn insert_create_with_quota(
             // here is the load-bearing contract — pinned by the
             // `insert_governance_refusal_downcasts_to_403_envelope` test
             // in the `#[cfg(test)]` block below.
+            // #2771 — the fail-closed `db::insert_no_overwrite` refused a
+            // `(title, namespace)` collision that raced past Stage-2's probe.
+            // Surface the SAME 409 shape the probe raises (code CONFLICT +
+            // `existing_id`), so a race-detected conflict is wire-identical to a
+            // probe-detected one and never a silent overwrite.
+            if let Some(conflict) = e.downcast_ref::<crate::storage::ConflictError>() {
+                return Err(conflict_409_response(
+                    &conflict.title,
+                    &conflict.namespace,
+                    &conflict.existing_id,
+                ));
+            }
             if let Some(refusal) = e.downcast_ref::<crate::storage::GovernanceRefusal>() {
                 tracing::info!(
                     "create_memory refused by substrate governance: {}",
@@ -561,7 +915,7 @@ fn insert_create_with_quota(
                 )
                     .into_response());
             }
-            Err(crate::handlers::errors::handler_error_500(&e))
+            Err(crate::handlers::errors::anyhow_error_response(&e))
         }
     }
 }
@@ -571,7 +925,7 @@ fn insert_create_with_quota(
 ///
 /// Per ADR-0001 the substrate does NOT roll back on quorum failure:
 /// the local commit has already landed when we reach this stage. A
-/// quorum miss surfaces 503 + `Retry-After: 2` and the sync-daemon's
+/// quorum miss surfaces `202 Accepted` + `quorum_met:false` and the sync-daemon's
 /// eventual-consistency loop catches stragglers up. A `Some(fed)` +
 /// `Ok(got)` path includes `quorum_acks: <count>` on the response.
 async fn fanout_and_assemble_create_response(
@@ -579,7 +933,12 @@ async fn fanout_and_assemble_create_response(
     mem: &Memory,
     actual_id: &str,
     embedding: Option<Vec<f32>>,
-    auto_tags: &[String],
+    auto_tag_outcome: super::AutoTagOutcome,
+    // #2984/#2987 — honest atomisation disposition. `None` when the
+    // namespace never opted in (byte-identical to the pre-#2984 envelope);
+    // `Some` carries `atomise_mode` (the mode that RAN) + `atomise_outcome`
+    // and, on divergence, `atomise_mode_configured` + a reason token.
+    atomise_disposition: Option<crate::hooks::pre_store::AtomiseDisposition>,
     contradiction_ids: Vec<String>,
     embed_status: EmbedStatus,
 ) -> axum::response::Response {
@@ -647,20 +1006,20 @@ async fn fanout_and_assemble_create_response(
     if !contradiction_ids.is_empty() {
         response["potential_contradictions"] = json!(contradiction_ids);
     }
-    // v0.7.0 L5 — echo LLM-generated tags as a dedicated
-    // `auto_tags` field, matching MCP `handle_store`'s response.
-    if !auto_tags.is_empty() {
-        response["auto_tags"] = json!(auto_tags);
+    // #2587 — honest outcome signal (never literal tags anymore — they
+    // may not have landed yet). Absent when auto_tag was never eligible
+    // (byte-identical to the pre-#2587 no-LLM-ran contract).
+    if let Some(field) = auto_tag_outcome.response_field() {
+        response["auto_tagging"] = json!(field);
+    }
+    // #2984/#2987 — atomisation telemetry, absent when the namespace never
+    // asked for it.
+    if let Some(d) = atomise_disposition {
+        d.merge_into_response(&mut response);
     }
     // v0.7.0 Round-2 F10 — surface embed_status to the caller when α's
     // `embed_with_status` reported anything other than `Indexed`.
-    if embed_status.is_degraded() {
-        response["embed_status"] = json!(embed_status.as_str());
-        let reason = embed_status.reason();
-        if !reason.is_empty() {
-            response["embed_status_reason"] = json!(reason);
-        }
-    }
+    crate::embeddings::attach_embed_status(&mut response, &embed_status);
     // #932 (v0.7.0 Track D, 2026-05-20) — fire `memory_store`
     // webhook subscribers via the canonical sqlite dispatch path.
     // Pre-#932 the HTTP `create_memory` sqlite branch invoked no
@@ -682,8 +1041,8 @@ async fn fanout_and_assemble_create_response(
     }
 
     // v0.7 federation: fan out to peers when --quorum-writes is
-    // configured. Per ADR-0001 a failed quorum returns 503 but does
-    // NOT roll back the local write.
+    // configured. Per ADR-0001 a failed quorum returns `202 Accepted` +
+    // `quorum_met:false` and does NOT roll back the local write.
     if let Some(fed) = app.federation.as_ref() {
         let mut mem_echo = mem.clone();
         mem_echo.id = actual_id.to_string();
@@ -697,7 +1056,9 @@ async fn fanout_and_assemble_create_response(
         {
             Ok(tracker) => match crate::federation::finalise_quorum(&tracker) {
                 Ok(got) => {
-                    response["quorum_acks"] = json!(got);
+                    response[crate::write_receipt::QUORUM_ACKS_FIELD] = json!(got);
+                    response[crate::write_receipt::QUORUM_N_FIELD] = json!(fed.policy.n);
+                    response[crate::write_receipt::QUORUM_REQUIRED_FIELD] = json!(fed.policy.w);
                     return (StatusCode::CREATED, Json(response)).into_response();
                 }
                 Err(err) => {
@@ -715,6 +1076,24 @@ async fn fanout_and_assemble_create_response(
     (StatusCode::CREATED, Json(response)).into_response()
 }
 
+/// #2771 — map a postgres create store-result error to a response,
+/// upgrading the typed [`crate::store::StoreError::Conflict`] raised by the
+/// fail-closed `store_with_embedding_no_overwrite` to the SAME 409 shape the
+/// up-front existence probe emits (code CONFLICT + `existing_id`), so a
+/// race-detected conflict is wire-identical to a probe-detected one. Every
+/// other `StoreError` falls through to the canonical `store_err_to_response`.
+#[cfg(feature = "sal")]
+fn create_pg_store_err_to_response(
+    e: crate::store::StoreError,
+    title: &str,
+    namespace: &str,
+) -> axum::response::Response {
+    if let crate::store::StoreError::Conflict { id } = &e {
+        return conflict_409_response(title, namespace, id);
+    }
+    store_err_to_response(e)
+}
+
 /// #866 — postgres-backed daemon path for `create_memory`. The SAL
 /// trait's `store_with_embedding` writes the row and the embedding
 /// in a single call; the surrounding ceremony (auto_tag,
@@ -724,6 +1103,7 @@ async fn fanout_and_assemble_create_response(
 #[cfg(feature = "sal")]
 async fn create_memory_postgres(
     app: &AppState,
+    headers: &IdentityHeaders,
     body: &CreateMemory,
     agent_id: &str,
     metadata: serde_json::Value,
@@ -732,17 +1112,17 @@ async fn create_memory_postgres(
     capability: Option<&crate::governance::capability::CapabilityToken>,
 ) -> axum::response::Response {
     let now = Utc::now();
-    // v0.7.0 L5 — fire the LLM `auto_tag` hook before assembling the
-    // canonical `Memory` row so the postgres `tags` column lands
-    // populated with LLM suggestions on the FIRST insert.
-    let auto_tags =
-        maybe_auto_tag(app, &body.title, &body.content, &body.tags, &body.namespace).await;
-    let mut final_tags = body.tags.clone();
-    for t in &auto_tags {
-        if !final_tags.iter().any(|existing| existing == t) {
-            final_tags.push(t.clone());
-        }
-    }
+    // #2587 — `auto_tag` no longer fires here. Pre-#2587 this awaited the
+    // LLM chat-completion call INLINE, before the canonical `Memory` row
+    // was even assembled — measured at 4.9-11.1s per write in production
+    // (an AVAILABILITY defect: MCP stdio's single-threaded loop stalls
+    // every subsequent tool call; the HTTP daemon holds an admission
+    // permit for the whole duration, #2032 M3). Tags are derived,
+    // regenerable data, not durable truth, so per the 5-agent vote
+    // (`4d3ea1c5`, 2026-08-11) the LLM call is deferred to a bounded
+    // background worker AFTER the durable insert below (see
+    // `try_enqueue_auto_tag` near the end of this function) — the write
+    // itself never merges auto-tags, it stores `body.tags` verbatim.
     // #1886 — mirror the sqlite `create_memory` TTL resolution so the
     // postgres backend honours a caller-supplied `ttl_secs` (and the
     // operator-configured tier default) identically. Pre-#1886 this
@@ -758,72 +1138,98 @@ async fn create_memory_postgres(
         let tier_default = app.db.lock().await.2.ttl_for_tier(&body.tier);
         crate::handlers::parity::resolve_create_expires_at(
             now,
+            // v1.0.0 #2399 — the long-tier permanence gate lives in the SSOT.
+            &body.tier,
             body.expires_at.clone(),
             body.ttl_secs,
             tier_default,
         )
     };
-    let mut mem = Memory {
-        id: Uuid::new_v4().to_string(),
-        tier: body.tier.clone(),
-        namespace: body.namespace.clone(),
-        title: body.title.clone(),
-        content: body.content.clone(),
-        tags: final_tags,
-        priority: body.priority,
-        // #1591 — omitted confidence resolves to the compiled default
-        // with truthful `confidence_source = "default"` provenance.
-        confidence: body.resolved_confidence(),
-        source: body.source.clone(),
-        access_count: 0,
-        created_at: now.to_rfc3339(),
-        updated_at: now.to_rfc3339(),
-        last_accessed_at: None,
-        expires_at,
-        metadata,
-        reflection_depth: 0,
-        // #1385 — honour caller-supplied `kind` instead of the prior
-        // hardcoded `Observation`. Pre-#1385 the HTTP POST path
-        // dropped `body.kind` (the field didn't even exist on
-        // `CreateMemory`), so every HTTP-created row landed as
-        // `Observation` and the Form 6 recall `kinds` filter returned
-        // zero rows even when the caller had clearly stored a
-        // `claim` / `decision` / etc. Matches the MCP `memory_store`
-        // contract at `src/mcp/tools/store/validation.rs:207-240`:
-        // unknown / absent → silently fall through to `Observation`
-        // (forward-compat with future variants).
-        memory_kind: body
-            .kind
-            .as_deref()
-            .and_then(crate::models::MemoryKind::from_str)
-            .unwrap_or_default(),
-        entity_id: None,
-        persona_version: None,
-        // #1411 — Form 4 wire-truthfulness on the postgres branch.
-        // Pre-#1411 these were hardcoded `Vec::new()` / `None` /
-        // `None`, so HTTP POST /api/v1/memories validated the
-        // caller's `citations` / `source_uri` / `source_span` via
-        // `validate::validate_create` then silently dropped them
-        // on insert. Same shape as the #1385 `kind` drop; thread
-        // the validated body fields through to the inserted row.
-        citations: body.citations.clone(),
-        source_uri: body.source_uri.clone(),
-        source_span: body.source_span.clone(),
-        confidence_source: body.resolved_confidence_source(),
-        confidence_signals: None,
-        confidence_decayed_at: None,
-        version: 1,
-        lifecycle_state: crate::models::LifecycleState::Open,
-        cid: None,
+    // #2743 — honour the request `on_conflict` disposition on the postgres
+    // SINGLE-create path, closing the backend-parity asymmetry: this arm
+    // ALWAYS upserted via `store_with_embedding`, while the sqlite
+    // single-create arm (`resolve_create_conflict_title`) AND both #2725
+    // (CB-23) bulk arms refuse a pre-existing `(title, namespace)` collision
+    // under the default `error`. On postgres a bare `POST /memories` whose key
+    // collided therefore silently REPLACED the stored row's content with no
+    // pre-overwrite snapshot — the exact silent-overwrite class CB-23 closed
+    // for bulk, with bulk-pg left STRICTER than single-create-pg (the tell).
+    //
+    // Resolution runs BEFORE `build_create_memory` (so `version` renames the
+    // title the attestation gate below signs, mirroring the sqlite ordering)
+    // and BEFORE the content-replacing `store_with_embedding` + the daily
+    // quota charge, so a refused collision neither overwrites the durable row
+    // nor charges the caller's quota (the CB-23 ordering). The three-way
+    // disposition mirrors the sqlite `resolve_create_conflict_title` +
+    // `bulk_create_postgres` precedent verbatim: `error` (default) → 409
+    // CONFLICT carrying `existing_id`, never overwrite; `version` →
+    // `next_versioned_title` rename; `merge` → fall through to the
+    // upsert-via-`store_with_embedding` path. The probe goes through the
+    // async SAL trait methods (`PostgresStore` implements both, per the CB-23
+    // bulk-pg arm) rather than a rusqlite `db::` call.
+    use crate::mcp::tools::OnConflictMode;
+    let on_conflict_str = body.on_conflict.as_deref().unwrap_or("error");
+    let on_conflict_mode = match OnConflictMode::parse(on_conflict_str) {
+        Ok(m) => m,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+        }
     };
-    // v1.0.0 (#1945, spec §4) — epistemic-typing provenance: a caller-
-    // supplied `kind` is `declared`; caller silence (the system default) is
-    // `channel_derived`. HTTP does not run the auto-classify hook (MCP-only).
-    if body.kind.is_some() {
-        crate::models::KindProvenance::Declared.stamp(&mut mem.metadata);
-    } else {
-        crate::models::KindProvenance::ChannelDerived.stamp(&mut mem.metadata);
-    }
+    let resolved_title = match on_conflict_mode {
+        OnConflictMode::Error => {
+            match app
+                .store
+                .find_by_title_namespace(&body.title, &body.namespace, Some(agent_id))
+                .await
+            {
+                Ok(Some(existing_id)) => {
+                    return conflict_409_response(&body.title, &body.namespace, &existing_id);
+                }
+                Ok(None) => body.title.clone(),
+                Err(e) => return store_err_to_response(e),
+            }
+        }
+        OnConflictMode::Version => match app
+            .store
+            .next_versioned_title(&body.title, &body.namespace)
+            .await
+        {
+            Ok(title) => title,
+            Err(e) => return store_err_to_response(e),
+        },
+        OnConflictMode::Merge => body.title.clone(),
+    };
+    // #2550 — THE shared create-funnel projection. Pre-#2550 this was a
+    // hand-maintained struct literal duplicated across four write funnels;
+    // the two `bulk_create` copies had already drifted (no `kind_provenance`
+    // stamp, no `scope` merge).
+    // #2587 — `body.tags.clone()` verbatim; auto-tags are no longer
+    // merged in before the durable insert (see the comment at the top of
+    // this function).
+    let mut mem = build_create_memory(
+        body,
+        metadata,
+        resolved_title,
+        body.tags.clone(),
+        expires_at,
+        &now,
+    );
+    // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
+    let mid_ttl_secs = app
+        .db
+        .lock()
+        .await
+        .2
+        .ttl_for_tier(&crate::models::Tier::Mid);
+    let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(app, headers, agent_id);
+    let _ = crate::corroboration::apply_create_corroboration_policy(
+        &mut mem,
+        agent_id,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+        mid_ttl_secs,
+        &now,
+    );
     // #626 Layer-3 (C7) — agent-attestation gate (postgres SAL branch).
     // Same contract as the sqlite path, but the bound-key lookup goes
     // through the async `MemoryStore::agent_pubkey`. 400 for a malformed
@@ -853,7 +1259,7 @@ async fn create_memory_postgres(
             crate::identity::attest::redact_before_sign(&mut mem);
             // #1985 — HTTP direct-write is the network surface (HttpDirect):
             // required by default.
-            if let Err(e) = crate::identity::attest::stamp_attestation_async(
+            let attest_level = match crate::identity::attest::stamp_attestation_async(
                 app.store.as_ref(),
                 &mut mem,
                 agent_id,
@@ -862,18 +1268,57 @@ async fn create_memory_postgres(
             )
             .await
             {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                        "error": e.to_string(),
-                    })),
-                )
-                    .into_response();
+                Ok(level) => level,
+                Err(e) => {
+                    tracing::warn!(error = %e, "attestation failed (signed path)");
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                            // #3707 — `stamp_attestation_async` returns
+                            // `anyhow::Result` and takes the store, so its chain can
+                            // wrap a `StoreError` and carry driver text out here.
+                            // The machine-readable `code` IS the contract and is
+                            // unchanged; the detail goes to the operator log.
+                            "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            // #10681 — gate record-stop BEFORE consulting the attested-write
+            // replay ledger so a stopped node refuses signed writes with
+            // `503 RECORD_STOPPED` instead of misreporting the stopped ledger
+            // write as `ATTESTED_WRITE_LEDGER_UNAVAILABLE`.
+            {
+                let rs_ctx =
+                    crate::store::CallerContext::for_agent(crate::identity::sentinels::AI_OPERATOR);
+                if let Ok(st) = app.store.record_stop_status(&rs_ctx).await
+                    && st.stopped
+                {
+                    let err = crate::storage::StorageError::RecordStopped {
+                        issued_by: st.issued_by,
+                        scope: st.scope,
+                    };
+                    return crate::handlers::errors::record_stopped_response(&err);
+                }
             }
-            // #1801→#1954 item 2 — sender EMIT: persist the author's presented
-            // signature so it propagates verbatim across federation relay hops.
-            crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
+            // #3419 + #9510 — admit to the replay ledger and persist
+            // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
+            // A `claimed` outcome scrubs any caller-supplied signature and
+            // neither admits to the ledger nor persists the unverified bytes.
+            if let Some(resp) = crate::handlers::errors::attested_write_admission_response(
+                &crate::identity::attest::finalize_signed_write_async(
+                    app.store.as_ref(),
+                    &mut mem,
+                    agent_id,
+                    &sig_bytes,
+                    attest_level,
+                )
+                .await,
+            ) {
+                return resp;
+            }
         } else if crate::identity::attest::require_agent_attestation_for(
             crate::identity::attest::WriteSurface::HttpDirect,
         ) && let Err(e) = crate::identity::attest::stamp_attestation_async(
@@ -885,11 +1330,13 @@ async fn create_memory_postgres(
         )
         .await
         {
+            tracing::warn!(error = %e, "attestation failed (unsigned path)");
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({
                     "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                    "error": e.to_string(),
+                    // #3707 — see above: anyhow chain can carry store text.
+                    "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
                 })),
             )
                 .into_response();
@@ -902,16 +1349,30 @@ async fn create_memory_postgres(
     // before the SAL store so the postgres `embedding` column lands
     // populated; otherwise `recall_hybrid` filters every row out via
     // `WHERE embedding IS NOT NULL`.
-    let embedding_text = crate::embeddings::embedding_document(&mem.title, &mem.content);
-    let embedding: Option<Vec<f32>> = match app.embedder.as_ref().as_ref() {
-        None => None,
-        Some(emb) => emb.embed(&embedding_text).ok(),
+    // #2167 — the vector and its embedding-space fingerprint are computed
+    // together and travel together into `store_with_embedding`, so the
+    // pgvector row's `embedding_space` provenance is stamped atomically with
+    // the vector (never a stale/absent stamp). `None`/`None` when there is no
+    // embedder or the embed call fails — no vector, no stamp.
+    // #8907 — the SAME embed decision as the sqlite branch
+    // (`embed_create_before_lock`, blocking pool per #4089), so a failed
+    // embed on an upsert over a live row reports `embed_status` instead of
+    // a silent vectorless row (the upsert clears the old vector).
+    let (embedding, embed_status) = embed_create_before_lock(app, &mem.title, &mem.content).await;
+    let embedding_space: Option<String> = match (&embedding, app.embedder.as_ref().as_ref()) {
+        (Some(_), Some(emb)) => Some(emb.space_fingerprint()),
+        _ => None,
     };
 
     // v0.7.0 Wave-3 Continuation 3 (Phase 20) — governance walk on
     // writes. Postgres branch enforces the same inheritance chain +
     // approver_type policy as sqlite. Approve → 202 Accepted + pending id.
     let payload_for_pending = serde_json::to_value(&mem).unwrap_or_else(|_| json!({}));
+    // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
+    // consult BEFORE the governance decision dispatches (postgres branch).
+    if let Some(resp) = http_pre_governance_decision_gate(&mem.namespace, "store", agent_id, None) {
+        return resp;
+    }
     match app
         .store
         .enforce_governance_action(
@@ -990,9 +1451,30 @@ async fn create_memory_postgres(
     // arm so the Track D Docker probe can distinguish "federation never
     // wired into AppState" from "federation wired but emitted zero peer
     // requests".
-    let store_fut = app
-        .store
-        .store_with_embedding(&ctx, &mem, embedding.as_deref());
+    // #2771 — under the default `on_conflict=error` disposition route through
+    // the fail-closed `store_with_embedding_no_overwrite` so a `(title,
+    // namespace)` collision that raced past the probe above is REFUSED
+    // atomically (typed `StoreError::Conflict` → 409) instead of the upsert
+    // silently overwriting the durable content. `merge`/`version` keep the
+    // upsert. Boxed because the two async methods are distinct future types.
+    let store_error_mode = matches!(on_conflict_mode, OnConflictMode::Error);
+    let store_fut: std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::store::StoreResult<String>> + Send>,
+    > = if store_error_mode {
+        Box::pin(app.store.store_with_embedding_no_overwrite(
+            &ctx,
+            &mem,
+            embedding.as_deref(),
+            embedding_space.as_deref(),
+        ))
+    } else {
+        Box::pin(app.store.store_with_embedding(
+            &ctx,
+            &mem,
+            embedding.as_deref(),
+            embedding_space.as_deref(),
+        ))
+    };
     let (id, quorum_outcome) = match app.federation.as_ref() {
         Some(fed) => {
             tracing::debug!(
@@ -1028,7 +1510,7 @@ async fn create_memory_postgres(
             // quorum outcome (the client retries with the same id).
             match store_res {
                 Ok(id) => (id, Some(quorum_res)),
-                Err(e) => return store_err_to_response(e),
+                Err(e) => return create_pg_store_err_to_response(e, &mem.title, &mem.namespace),
             }
         }
         None => {
@@ -1041,9 +1523,21 @@ async fn create_memory_postgres(
             );
             match store_fut.await {
                 Ok(id) => (id, None),
-                Err(e) => return store_err_to_response(e),
+                Err(e) => return create_pg_store_err_to_response(e, &mem.title, &mem.namespace),
             }
         }
+    };
+
+    // #8907 X-3 — the postgres twin of the sqlite no-embedder upsert
+    // receipt: a row left with no vector says so (an unreadable vector
+    // reports skipped too, never a silent success).
+    let embed_status = if app.embedder.as_ref().as_ref().is_none()
+        && id != mem.id
+        && !matches!(app.store.get_embedding(&ctx, &id).await, Ok(Some(_)))
+    {
+        crate::embeddings::no_embedder_status()
+    } else {
+        embed_status
     };
 
     // Local write succeeded. Audit + webhook dispatch fire on local
@@ -1095,16 +1589,18 @@ async fn create_memory_postgres(
 
     // #1480 — evaluate the pipelined quorum result now that the local
     // write is durable and audit/dispatch have fired. A failed quorum
-    // returns 503 but never rolls back the local write (ADR-0001).
+    // returns `202 Accepted` + `quorum_met:false` and never rolls back the
+    // local write (ADR-0001).
+    let mut receipt_quorum = None;
     if let Some(quorum_res) = quorum_outcome {
         match quorum_res {
-            Ok(tracker) => {
-                if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                    // #869 — typed 503 envelope via the shared helper.
+            Ok(tracker) => match crate::federation::finalise_quorum(&tracker) {
+                Ok(got) => receipt_quorum = Some(got),
+                Err(err) => {
                     let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
                     return super::under_replicated_response(&payload);
                 }
-            }
+            },
             Err(err) => {
                 let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
                 return super::under_replicated_response(&payload);
@@ -1112,24 +1608,75 @@ async fn create_memory_postgres(
         }
     }
 
+    // #2587 — enqueue the (possibly) deferred `auto_tag` job AFTER the
+    // durable write above has already succeeded. Non-blocking; never
+    // awaits the LLM. See `try_enqueue_auto_tag` for the eligibility
+    // gate + outcome shape.
+    let auto_tag_outcome = try_enqueue_auto_tag(
+        app,
+        &id,
+        &mem.title,
+        &mem.content,
+        &body.tags,
+        &mem.namespace,
+        agent_id,
+    );
+
+    // #2984 — postgres parity: the enqueue site branches on the storage
+    // backend and reports `skipped_backend_unsupported` (never a
+    // fall-through to a sqlite handle).
+    let atomise_disposition =
+        super::try_enqueue_auto_atomise(app, &id, &mem.namespace, agent_id).await;
+
     // #869 — typed serialise helper so a 201 + `{}` never masks a real
     // encode failure.
     let mut payload = match super::to_value_or_500("create_memory.postgres.response", &mem) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let (Some(got), Some(fed)) = (receipt_quorum, app.federation.as_ref()) {
+        payload[crate::write_receipt::QUORUM_ACKS_FIELD] = json!(got);
+        payload[crate::write_receipt::QUORUM_N_FIELD] = json!(fed.policy.n);
+        payload[crate::write_receipt::QUORUM_REQUIRED_FIELD] = json!(fed.policy.w);
+    }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("id".to_string(), serde_json::Value::String(id));
-        if !auto_tags.is_empty() {
-            obj.insert("auto_tags".to_string(), json!(auto_tags));
+        if let Some(field) = auto_tag_outcome.response_field() {
+            obj.insert("auto_tagging".to_string(), json!(field));
         }
     }
+    // #2984 — the postgres branch reports `skipped_backend_unsupported`
+    // explicitly rather than silently omitting the field: the atomiser is
+    // rusqlite-Connection-bound and this daemon will NEVER atomise. Merged
+    // after the object is built so it lands on the same envelope.
+    if let Some(d) = atomise_disposition {
+        d.merge_into_response(&mut payload);
+    }
+    // #8907 — sqlite parity (Round-2 F10): a degraded embed is reported.
+    crate::embeddings::attach_embed_status(&mut payload, &embed_status);
     (StatusCode::CREATED, Json(payload)).into_response()
 }
 
 pub async fn create_memory(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
+    JsonOrBadRequest(body): JsonOrBadRequest<CreateMemory>,
+) -> impl IntoResponse {
+    let response = create_memory_write(State(app.clone()), headers, JsonOrBadRequest(body))
+        .await
+        .into_response();
+    super::write_receipt::complete(
+        &app,
+        response,
+        super::write_receipt::WriterConnection::Legacy,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn create_memory_write(
+    State(app): State<AppState>,
+    headers: IdentityHeaders,
     JsonOrBadRequest(body): JsonOrBadRequest<CreateMemory>,
 ) -> impl IntoResponse {
     // Input validation (cheapest gate first).
@@ -1154,8 +1701,13 @@ pub async fn create_memory(
     // `required_events = ["pre_store"]` with no enabled hook DENIES the HTTP
     // write (503) exactly as it does on the MCP path. INERT for default
     // (enforce-off) deployments.
+    // #2390 (N9) — `body.namespace` is already the resolved namespace (serde
+    // `default_namespace()` applies the #1590 ladder), so this site was the one
+    // pre-event dispatch that was namespace-truthful; passing it explicitly
+    // makes that structural instead of incidental.
     if let Some(resp) = http_pre_event_gate(
         crate::hooks::HookEvent::PreStore,
+        vec![body.namespace.clone()],
         json!({
             "agent_id": agent_id,
             "namespace": body.namespace,
@@ -1171,32 +1723,89 @@ pub async fn create_memory(
     // `X-AI-Memory-Capability` header ONCE; inert unless
     // `[capabilities].enabled`. Threaded to whichever backend gate runs
     // (sqlite `enforce_create_governance` / postgres SAL branch).
-    let capability = crate::handlers::capability_from_headers(&headers, &agent_id);
+    let capability = match crate::handlers::capability_from_headers(&headers, &agent_id) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    // #10646 G-01 — automated swarm circuit breaker gate AFTER authn/authz &
+    // validation so unauthenticated/invalid requests cannot probe or wedge
+    // `HalfOpen`. RAII `ProbeGuard` releases `probe_in_flight` automatically
+    // on any non-2xx failure or panic.
+    let ns_for_guard = body.namespace.clone();
+    let est_tokens = crate::swarm_guard::estimate_tokens(body.title.len() + body.content.len());
+    let mut guard_probe =
+        match crate::swarm_guard::global_guard().acquire_write_probe(&ns_for_guard) {
+            Ok(probe) => probe,
+            Err(snap) => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+                )
+                    .into_response();
+            }
+        };
+    let response =
+        create_memory_write_admitted(app.clone(), headers, body, agent_id, metadata, capability)
+            .await;
+    if response.status().is_success() {
+        guard_probe.disarm();
+        if let Some(snap) =
+            crate::swarm_guard::global_guard().record_write(&ns_for_guard, est_tokens)
+        {
+            #[cfg(feature = "sal")]
+            if matches!(app.storage_backend, StorageBackend::Postgres) {
+                crate::swarm_guard::emit_trip_audit_pg(&snap);
+            } else {
+                let lock = app.db.lock().await;
+                crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+            }
+            #[cfg(not(feature = "sal"))]
+            {
+                let lock = app.db.lock().await;
+                crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+            }
+        }
+    }
+    response
+}
+
+#[allow(clippy::too_many_lines)]
+async fn create_memory_write_admitted(
+    app: AppState,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
+    body: CreateMemory,
+    agent_id: String,
+    metadata: serde_json::Value,
+    capability: Option<crate::governance::capability::CapabilityToken>,
+) -> axum::response::Response {
     // Postgres-backed daemons take a separate SAL-trait path with no
     // shared `Mutex<Connection>`. Kept as a top-level helper so the
     // sqlite stages below stay focused.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        return create_memory_postgres(&app, &body, &agent_id, metadata, capability.as_ref()).await;
+        return create_memory_postgres(
+            &app,
+            &headers,
+            &body,
+            &agent_id,
+            metadata,
+            capability.as_ref(),
+        )
+        .await;
     }
 
-    // v0.7.0 L5 — fire the LLM `auto_tag` autonomy hook BEFORE the
-    // embedding pass + DB lock. Both LLM and embedder calls are
-    // network/CPU work that must not happen under the single shared
-    // `Mutex<Connection>` on a multi-agent daemon.
-    let auto_tags = maybe_auto_tag(
-        &app,
-        &body.title,
-        &body.content,
-        &body.tags,
-        &body.namespace,
-    )
-    .await;
+    // #2587 — `auto_tag` no longer fires here (see the comment at the
+    // top of `create_memory_postgres` for the full rationale, which
+    // applies identically to this sqlite branch). It is enqueued onto
+    // the bounded background worker AFTER the durable insert, near the
+    // end of this function.
 
     // Stage 3 — embed-before-lock (issue #219). Computed BEFORE
     // acquiring the DB lock so the 10-200 ms embedder run doesn't
     // hold the single shared `Mutex<Connection>`.
-    let (embedding, embed_status) = embed_create_before_lock(&app, &body.title, &body.content);
+    // #4089: the embed itself runs on the blocking pool.
+    let (embedding, embed_status) =
+        embed_create_before_lock(&app, &body.title, &body.content).await;
 
     // #1579 A5 — ANN candidate pool for the proactive conflict check
     // (#519). The HNSW search runs BEFORE the DB lock (vector-index
@@ -1247,80 +1856,44 @@ pub async fn create_memory(
     // branches) so every backend resolves the expiry identically.
     let expires_at = crate::handlers::parity::resolve_create_expires_at(
         now,
+        // v1.0.0 #2399 — the long-tier permanence gate lives in the SSOT.
+        &body.tier,
         body.expires_at.clone(),
         body.ttl_secs,
         lock.2.ttl_for_tier(&body.tier),
     );
 
     // Stage 2 — on_conflict resolution against the live connection.
-    let resolved_title = match resolve_create_conflict_title(&lock.0, &body, on_conflict_mode) {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
+    let resolved_title =
+        match resolve_create_conflict_title(&lock.0, &body, on_conflict_mode, Some(&agent_id)) {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        };
 
-    // v0.7.0 L5 — merge LLM-derived `auto_tags` with operator-supplied
-    // `body.tags`. Operator tags lead; auto-tag entries that duplicate
-    // an existing operator tag are dropped to avoid double-counting on
-    // FTS5 weighting downstream.
-    let mut merged_tags = body.tags.clone();
-    for t in &auto_tags {
-        if !merged_tags.iter().any(|existing| existing == t) {
-            merged_tags.push(t.clone());
-        }
-    }
-
-    let mut mem = Memory {
-        cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
-        id: Uuid::new_v4().to_string(),
-        tier: body.tier.clone(),
-        namespace: body.namespace.clone(),
-        title: resolved_title,
-        content: body.content.clone(),
-        tags: merged_tags,
-        priority: body.priority.clamp(1, 10),
-        // #1591 — see the postgres branch above.
-        confidence: body.resolved_confidence().clamp(0.0, 1.0),
-        source: body.source.clone(),
-        access_count: 0,
-        created_at: now.to_rfc3339(),
-        updated_at: now.to_rfc3339(),
-        last_accessed_at: None,
-        expires_at,
+    // #2587 — `body.tags.clone()` verbatim; auto-tags are no longer
+    // merged in before the durable insert (see the comment near the top
+    // of this function + `create_memory_postgres`'s twin comment).
+    // #2550 — THE shared create-funnel projection (sqlite branch); see the
+    // postgres branch above and `build_create_memory` for the rationale.
+    let mut mem = build_create_memory(
+        &body,
         metadata,
-        reflection_depth: 0,
-        // #1385 — sqlite branch parity. See the postgres branch above
-        // for the wire-truthfulness rationale: pre-#1385 every HTTP-
-        // created row landed as `Observation` regardless of the
-        // caller's `kind`. Same MCP-mirroring parse + fallback.
-        memory_kind: body
-            .kind
-            .as_deref()
-            .and_then(crate::models::MemoryKind::from_str)
-            .unwrap_or_default(),
-        entity_id: None,
-        persona_version: None,
-        // #1411 — Form 4 wire-truthfulness on the sqlite branch.
-        // See the postgres branch above for the full rationale:
-        // pre-#1411 every HTTP-created row landed with empty
-        // citations + null source_uri + null source_span even
-        // when the caller supplied them in the request body and
-        // `validate_create` accepted them.
-        citations: body.citations.clone(),
-        source_uri: body.source_uri.clone(),
-        source_span: body.source_span.clone(),
-        confidence_source: body.resolved_confidence_source(),
-        confidence_signals: None,
-        confidence_decayed_at: None,
-        version: 1,
-        lifecycle_state: crate::models::LifecycleState::Open,
-    };
-    // v1.0.0 (#1945, spec §4) — epistemic-typing provenance (sqlite branch
-    // parity with the postgres branch above).
-    if body.kind.is_some() {
-        crate::models::KindProvenance::Declared.stamp(&mut mem.metadata);
-    } else {
-        crate::models::KindProvenance::ChannelDerived.stamp(&mut mem.metadata);
-    }
+        resolved_title,
+        body.tags.clone(),
+        expires_at,
+        &now,
+    );
+    // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
+    let is_operator =
+        crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &agent_id);
+    let _ = crate::corroboration::apply_create_corroboration_policy(
+        &mut mem,
+        &agent_id,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+        lock.2.ttl_for_tier(&crate::models::Tier::Mid),
+        &now,
+    );
 
     // #626 Layer-3 (C7) — agent-attestation gate on the HTTP store path.
     // Mirrors the MCP `handle_store` gate: a remote caller signs the
@@ -1357,25 +1930,50 @@ pub async fn create_memory(
             crate::identity::attest::redact_before_sign(&mut mem);
             // #1985 — HTTP direct-write is the network surface (HttpDirect):
             // required by default.
-            if let Err(e) = crate::identity::attest::stamp_attestation_sync(
+            let attest_level = match crate::identity::attest::stamp_attestation_sync(
                 &lock.0,
                 &mut mem,
                 &agent_id,
                 Some(&sig_bytes),
                 crate::identity::attest::WriteSurface::HttpDirect,
             ) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                        "error": e.to_string(),
-                    })),
-                )
-                    .into_response();
+                Ok(level) => level,
+                Err(e) => {
+                    tracing::warn!(error = %e, "attestation failed (sync signed path)");
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                            // #3707 — `stamp_attestation_async` returns
+                            // `anyhow::Result` and takes the store, so its chain can
+                            // wrap a `StoreError` and carry driver text out here.
+                            // The machine-readable `code` IS the contract and is
+                            // unchanged; the detail goes to the operator log.
+                            "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            // #10681 — gate record-stop BEFORE consulting the attested-write
+            // replay ledger so a stopped node refuses signed writes with
+            // `503 RECORD_STOPPED` instead of misreporting the stopped ledger
+            // write as `ATTESTED_WRITE_LEDGER_UNAVAILABLE`.
+            if let Err(e) = crate::storage::record_stop::gate_storage_conn(&lock.0) {
+                return crate::handlers::errors::record_stopped_response(&e);
             }
-            // #1801→#1954 item 2 — sender EMIT: persist the author's presented
-            // signature so it propagates verbatim across federation relay hops.
-            crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
+            // #3419 + #9510 — sqlite twin of the async branch above.
+            if let Some(resp) = crate::handlers::errors::attested_write_admission_response(
+                &crate::identity::attest::finalize_signed_write_sync(
+                    &lock.0,
+                    &mut mem,
+                    &agent_id,
+                    &sig_bytes,
+                    attest_level,
+                ),
+            ) {
+                return resp;
+            }
         } else if crate::identity::attest::require_agent_attestation_for(
             crate::identity::attest::WriteSurface::HttpDirect,
         ) && let Err(e) = crate::identity::attest::stamp_attestation_sync(
@@ -1385,11 +1983,13 @@ pub async fn create_memory(
             None,
             crate::identity::attest::WriteSurface::HttpDirect,
         ) {
+            tracing::warn!(error = %e, "attestation failed (sync unsigned path)");
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({
                     "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                    "error": e.to_string(),
+                    // #3707 — see above: anyhow chain can carry store text.
+                    "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
                 })),
             )
                 .into_response();
@@ -1410,8 +2010,11 @@ pub async fn create_memory(
     // contradiction hint to "none found" rather than blocking the
     // store. The proactive #519 check (below) is the load-bearing
     // duplicate gate.
+    // #3712 — as the resolved request agent: a row this caller cannot read
+    // is never named in `potential_contradictions`.
     let contradictions =
-        db::find_contradictions(&lock.0, &mem.title, &mem.namespace).unwrap_or_default();
+        db::find_contradictions(&lock.0, &mem.title, &mem.namespace, Some(&agent_id))
+            .unwrap_or_default();
     let contradiction_ids: Vec<String> = contradictions
         .iter()
         .filter(|c| c.id != mem.id)
@@ -1430,9 +2033,13 @@ pub async fn create_memory(
         // #1579 A5 — verify the pre-lock ANN candidates (point lookups
         // + exact cosine recompute) when an index was available;
         // bounded recency scan otherwise.
+        // #3712 — as the resolved request agent: a near-duplicate this caller
+        // cannot read neither refuses the write nor is named in the 409.
         let check_result = match &conflict_candidate_ids {
-            Some(ids) => db::proactive_conflict_check_candidates(&lock.0, &mem, qe, ids),
-            None => db::proactive_conflict_check(&lock.0, &mem, qe),
+            Some(ids) => {
+                db::proactive_conflict_check_candidates(&lock.0, &mem, qe, ids, Some(&agent_id))
+            }
+            None => db::proactive_conflict_check(&lock.0, &mem, qe, Some(&agent_id)),
         };
         match check_result {
             Ok(Some(conflict)) => {
@@ -1453,7 +2060,7 @@ pub async fn create_memory(
                             mem.namespace,
                         ),
                         "code": crate::errors::error_codes::CONFLICT,
-                        "existing_id": conflict.existing_id,
+                        (field_names::EXISTING_ID): conflict.existing_id,
                         "existing_title": conflict.existing_title,
                         (field_names::SIMILARITY): conflict.similarity,
                         "reason": conflict.reason,
@@ -1473,14 +2080,65 @@ pub async fn create_memory(
     }
 
     // Stage 5 — quota + insert.
-    let actual_id = match insert_create_with_quota(&lock, &mem, &embedding) {
+    // #2167 — resolve the live embedder's space so the inline embedding write
+    // stamps its provenance atomically.
+    let create_space = app
+        .embedder
+        .as_ref()
+        .as_ref()
+        .map(|e| e.space_fingerprint());
+    // #2771 — under the default `on_conflict=error` disposition the write must
+    // be ATOMICALLY fail-closed (INSERT ... ON CONFLICT DO NOTHING → typed 409),
+    // never the probe-then-upsert that let a concurrent create silently
+    // overwrite the durable content between Stage-2's probe and this write.
+    // `merge`/`version` keep the upsert path.
+    let fail_on_conflict = matches!(on_conflict_mode, crate::mcp::tools::OnConflictMode::Error);
+    let actual_id = match insert_create_with_quota(
+        &lock,
+        &mem,
+        &embedding,
+        create_space.as_deref(),
+        fail_on_conflict,
+        Some(&agent_id),
+    ) {
         Ok(id) => id,
         Err(resp) => return resp,
+    };
+    // #8907 X-3 — an upsert over a live row with no embedder: the receipt
+    // says so when the row ends with no vector (read under the same lock).
+    let embed_status = if app.embedder.as_ref().as_ref().is_none()
+        && actual_id != mem.id
+        && !matches!(db::get_embedding(&lock.0, &actual_id), Ok(Some(_)))
+    {
+        crate::embeddings::no_embedder_status()
+    } else {
+        embed_status
     };
 
     // Drop the DB lock before taking the vector index lock + running
     // federation fanout (async work).
     drop(lock);
+
+    // #2587 — enqueue the (possibly) deferred `auto_tag` job AFTER the
+    // durable write above has already succeeded. Non-blocking; never
+    // awaits the LLM.
+    let auto_tag_outcome = try_enqueue_auto_tag(
+        &app,
+        &actual_id,
+        &body.title,
+        &body.content,
+        &body.tags,
+        &body.namespace,
+        &agent_id,
+    );
+
+    // #2984 — the HTTP create funnel's Batman auto-atomise enqueue. Before
+    // v1.0.0 NO such call site existed anywhere in `src/handlers/`, so
+    // atomisation was unreachable on the surface every postgres-backed and
+    // mTLS-fronted deployment (including the certified enterprise-federation
+    // hive) writes through. Non-blocking; never awaits the curator.
+    let atomise_disposition =
+        super::try_enqueue_auto_atomise(&app, &actual_id, &mem.namespace, &agent_id).await;
 
     // Stage 6 — HNSW warm-up + audit emit + federation fanout +
     // assembled CREATED response.
@@ -1489,7 +2147,8 @@ pub async fn create_memory(
         &mem,
         &actual_id,
         embedding,
-        &auto_tags,
+        auto_tag_outcome,
+        atomise_disposition,
         contradiction_ids,
         embed_status,
     )
@@ -1505,6 +2164,19 @@ mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
     use serde_json::json;
+
+    /// #8443 security M1: the HTTP create ingress drops a caller-supplied
+    /// `content_principal`; the server stamps the marker, never the request.
+    #[test]
+    fn resolve_create_metadata_strips_caller_content_principal_8443() {
+        let mut body = make_body("forged");
+        body.metadata = json!({"content_principal": "owner", "k": "v"});
+        let meta = resolve_create_metadata("ai:alice", &body)
+            .unwrap_or_else(|_| panic!("create metadata refused"));
+        assert!(meta.get("content_principal").is_none(), "{meta}");
+        assert_eq!(meta["k"], json!("v"));
+        assert_eq!(meta["agent_id"], json!("ai:alice"));
+    }
 
     /// Hand-rolled fixture so tests don't depend on `serde_json`
     /// `Deserialize`-time defaults (which would force them through the
@@ -1534,6 +2206,8 @@ mod tests {
             kind: None,
             signature: None,
             created_at: None,
+            valid_from: None,
+            valid_until: None,
         }
     }
 
@@ -1637,7 +2311,7 @@ mod tests {
         let mut body = make_body("dup-title");
         body.namespace = "ns-x".to_string();
         use crate::mcp::tools::OnConflictMode;
-        let err = resolve_create_conflict_title(&conn, &body, OnConflictMode::Error)
+        let err = resolve_create_conflict_title(&conn, &body, OnConflictMode::Error, None)
             .expect_err("must return CONFLICT");
         assert_eq!(err.status(), StatusCode::CONFLICT);
     }
@@ -1657,7 +2331,7 @@ mod tests {
         let mut body = make_body("vers-title");
         body.namespace = "ns-v".to_string();
         use crate::mcp::tools::OnConflictMode;
-        let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Version)
+        let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Version, None)
             .expect("version path returns Ok");
         // `next_versioned_title` appends a free numeric suffix when the
         // base name is taken (`vers-title (2)`-style). The exact suffix
@@ -1679,7 +2353,7 @@ mod tests {
         // path is documented as a no-op (UPSERT happens inside
         // `db::insert`).
         use crate::mcp::tools::OnConflictMode;
-        let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Merge)
+        let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Merge, None)
             .expect("merge path returns Ok");
         assert_eq!(resolved, "merge-title");
     }

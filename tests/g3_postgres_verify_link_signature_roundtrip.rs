@@ -85,7 +85,7 @@ fn ephemeral_keypair() -> (
     ai_memory::identity::keypair::AgentKeypair,
     tempfile::TempDir,
 ) {
-    let dir = tempfile::TempDir::new().expect("keys tempdir");
+    let dir = private_tempdir();
 
     // SAFETY: caller acquired `env_var_lock` before invoking. The
     // serial-test discipline for cross-file mutation is still enforced
@@ -126,7 +126,7 @@ async fn build_postgres_app_state(
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -136,13 +136,21 @@ async fn build_postgres_app_state(
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -159,6 +167,11 @@ async fn spawn_daemon(
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = build_postgres_app_state(url, keypair).await;
     let shutdown = Arc::new(Notify::new());
@@ -246,6 +259,8 @@ async fn seed_signed_link_with_nanosecond_valid_from(
         observed_by: None,
         signature: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     };
     let ctx = ai_memory::store::CallerContext::for_agent(kp.agent_id.clone());
     let attest = store
@@ -276,7 +291,10 @@ async fn g3_postgres_verify_link_signed_returns_verified_true() {
     let _env_g = env_var_lock();
     let (kp, _keys_keep) = ephemeral_keypair();
     let (base, shutdown, handle) = spawn_daemon(&url, kp.clone()).await;
-    let client = reqwest::Client::new();
+    // #3194 — store as the signing principal. A headerless client used
+    // to stamp a different (or empty) owner; `link_signed` then ran as
+    // `kp.agent_id` and 403'd on the postgres caller-owns gate.
+    let client = common::pg_test_client(&kp.agent_id);
 
     let suffix = uuid::Uuid::new_v4();
     let ns = format!("g3-verify-{suffix}");
@@ -336,4 +354,18 @@ async fn g3_postgres_verify_link_signed_returns_verified_true() {
 
     shutdown.notify_one();
     let _ = handle.await;
+}
+
+/// #7178 - a key directory must satisfy the #3198 gate whatever the process
+/// umask, so the mode is set on the builder and the directory never exists in a
+/// umask-derived (group-writable) mode.
+fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("keydir-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().expect("private tempdir")
 }

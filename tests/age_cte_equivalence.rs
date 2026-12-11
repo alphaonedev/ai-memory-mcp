@@ -265,43 +265,74 @@ async fn project_fixture_into_age(
     // doesn't duplicate vertices.
     for id in ids {
         let cypher = "MERGE (n {id: $id}) RETURN n";
-        let sql = format!(
-            "SELECT * FROM cypher('memory_graph', $$ {cypher} $$, $1::agtype) AS (n agtype)"
-        );
+        let sql = format!("SELECT * FROM cypher('memory_graph', $$ {cypher} $$, $1) AS (n agtype)");
         let params = serde_json::json!({ "id": id }).to_string();
-        sqlx::query(&sql).bind(params).fetch_all(&mut *tx).await?;
+        sqlx::query(&sql)
+            .bind(Agtype(params))
+            .fetch_all(&mut *tx)
+            .await?;
     }
 
-    let base = chrono::Utc::now() - chrono::Duration::seconds(1000);
-    for (i, (src, dst, rel)) in fixture_edges().iter().enumerate() {
-        let valid_from =
-            (base + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0))).to_rfc3339();
+    let store = PostgresStore::connect(url).await?;
+    let namespace = ids[0].rsplit_once("-mem-").expect("fixture id").0;
+    let links = store.list_links(Some(namespace)).await?;
+    assert!(!links.is_empty(), "AGE fixture must project real edges");
+    for link in links {
+        let valid_from = link.valid_from.expect("fixture claim timestamp");
         let cypher = "MATCH (a {id: $src}), (b {id: $dst}) \
              MERGE (a)-[r:related_to {relation: $rel}]->(b) \
              SET r.valid_from = $vf, r.observed_by = 'ai:j5-equivalence', \
                  r.created_at = $vf \
              RETURN r";
-        let sql = format!(
-            "SELECT * FROM cypher('memory_graph', $$ {cypher} $$, $1::agtype) AS (r agtype)"
-        );
+        let sql = format!("SELECT * FROM cypher('memory_graph', $$ {cypher} $$, $1) AS (r agtype)");
         let params = serde_json::json!({
-            "src": ids[*src],
-            "dst": ids[*dst],
-            "rel": rel,
+            "src": link.source_id,
+            "dst": link.target_id,
+            "rel": link.relation.as_str(),
             "vf": valid_from,
         })
         .to_string();
-        sqlx::query(&sql).bind(params).fetch_all(&mut *tx).await?;
+        sqlx::query(&sql)
+            .bind(Agtype(params))
+            .fetch_all(&mut *tx)
+            .await?;
     }
 
     tx.commit().await?;
     Ok(())
 }
 
+/// sqlx bind wrapper for AGE's `agtype`. Mirrors the production-side
+/// `Agtype` in `src/store/postgres.rs` (kept private there because it is an
+/// adapter-internal encoding detail), so this suite can issue direct Cypher
+/// with the same typed-Param shape the fix relies on.
+struct Agtype(String);
+
+impl sqlx::Type<sqlx::Postgres> for Agtype {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_name("agtype")
+    }
+    fn compatible(_ty: &sqlx::postgres::PgTypeInfo) -> bool {
+        true
+    }
+}
+
+impl sqlx::Encode<'_, sqlx::Postgres> for Agtype {
+    fn encode_by_ref(
+        &self,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        // agtype_recv: version byte (1) then the JSON text payload.
+        buf.push(1);
+        buf.extend_from_slice(self.0.as_bytes());
+        Ok(sqlx::encode::IsNull::No)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Sort helpers — both backends are free to return rows in different
 // orders (AGE has no implicit ORDER BY without `ORDER BY` in the
-// Cypher; the CTE branch sorts by depth ASC, target_id ASC). For
+// Cypher; the CTE branch sorts by depth, target_id, relation, path). For
 // equivalence the test only cares about the multiset of rows.
 // ---------------------------------------------------------------------------
 
@@ -394,10 +425,12 @@ async fn kg_query_equivalence() {
 //
 // Semantic regression for the #1689 fix: kg_invalidate SETs valid_until
 // on the edge (it does NOT delete it), so a current-view kg_query /
-// find_paths MUST filter it out. The builder-string unit tests in
-// src/store/postgres.rs pin that the filter TEXT is present; THIS test
-// proves the filter actually WORKS against a live AGE instance — and
-// that the AGE result matches the CTE result (which already filters).
+// find_paths MUST filter it out. For kg_query the AGE Cypher reader's
+// Rust-side guard (`age_path_edges_all_current`) enforces it; for
+// find_paths the relational CTE's `valid_until` predicate does (the AGE
+// find_paths reader was deleted in #2613). THIS test proves the filter
+// actually WORKS against a live AGE instance — and that kg_query's AGE
+// result matches the CTE result (which already filters).
 // Pre-fix, the unfiltered AGE branch would still return the invalidated
 // edge's target and diverge from the CTE, failing this test.
 // ---------------------------------------------------------------------------
@@ -450,9 +483,15 @@ async fn issue_1689_age_excludes_invalidated_edges() {
     // relational memory_links row, so both backends see the retraction.
     let past = (chrono::Utc::now() - chrono::Duration::seconds(60)).to_rfc3339();
     store
-        .kg_invalidate_cypher(&ids[0], &ids[1], "related_to", Some(&past))
+        .kg_invalidate_cypher(&ids[0], &ids[1], "related_to", Some(&past), None)
         .await
         .expect("kg_invalidate_cypher 0->1");
+    // The fixture also has a parallel supersedes edge; retract both before
+    // asserting that no direct path survives.
+    store
+        .kg_invalidate_cypher(&ids[0], &ids[1], "supersedes", Some(&past), None)
+        .await
+        .expect("invalidate parallel 0->1 edge");
 
     // Current-view AGE traversal must now EXCLUDE the 0->1 edge, so node
     // 1 is no longer a direct (depth-1) target. (#1689 — pre-fix the
@@ -484,15 +523,18 @@ async fn issue_1689_age_excludes_invalidated_edges() {
     // find_paths current view must likewise not route through the
     // retracted edge: the shortest 0->1 path was the direct edge; after
     // invalidation any surviving 0->1 path must be strictly longer than 1
-    // hop (or absent). Pre-fix the AGE find_paths would still return the
-    // 1-hop path.
+    // hop (or absent). #2613 — call the `find_paths` DISPATCHER, which is
+    // what production serves (the relational recursive-CTE on both backends
+    // since #2582; the AGE `find_paths_cypher` reader was deleted). The
+    // CTE's `valid_until IS NULL OR valid_until > NOW()` filter enforces the
+    // #1689 current-view exclusion this test pins.
     let paths = store
-        .find_paths_cypher(&ids[0], &ids[1], Some(4), Some(10))
+        .find_paths(&ids[0], &ids[1], Some(4), Some(10))
         .await
-        .expect("find_paths_cypher after invalidate");
+        .expect("find_paths after invalidate");
     assert!(
         paths.iter().all(|p| p.len() != 2),
-        "#1689: AGE find_paths must not return the invalidated direct 0->1 edge (a 2-node path)"
+        "#1689: find_paths must not return the invalidated direct 0->1 edge (a 2-node path)"
     );
 }
 
@@ -602,7 +644,7 @@ async fn kg_invalidate_equivalence() {
     // CTE half — invalidate a real edge then re-invalidate to capture
     // the prior value.
     let cte_first = store
-        .kg_invalidate_cte(&ids[0], &ids[1], "related_to", Some(stamp))
+        .kg_invalidate_cte(&ids[0], &ids[1], "related_to", Some(stamp), None)
         .await
         .expect("cte invalidate first");
     assert!(cte_first.found, "CTE must find the seeded edge");
@@ -611,7 +653,7 @@ async fn kg_invalidate_equivalence() {
         "CTE first invalidation has no prior valid_until"
     );
     let cte_second = store
-        .kg_invalidate_cte(&ids[0], &ids[1], "related_to", Some(stamp))
+        .kg_invalidate_cte(&ids[0], &ids[1], "related_to", Some(stamp), None)
         .await
         .expect("cte invalidate second");
     assert!(cte_second.found);
@@ -623,7 +665,13 @@ async fn kg_invalidate_equivalence() {
     // CTE miss path — synthetic ids that don't exist must surface
     // `found = false` and an empty `valid_until`.
     let cte_miss = store
-        .kg_invalidate_cte("synthetic-src", "synthetic-dst", "related_to", Some(stamp))
+        .kg_invalidate_cte(
+            "synthetic-src",
+            "synthetic-dst",
+            "related_to",
+            Some(stamp),
+            None,
+        )
         .await
         .expect("cte invalidate miss");
     assert_no_match(&cte_miss);
@@ -642,7 +690,7 @@ async fn kg_invalidate_equivalence() {
     // the CTE-side mutation above (the AGE branch reads/writes the
     // property graph and mirrors back into memory_links).
     let age_first = match store
-        .kg_invalidate_cypher(&ids[1], &ids[2], "related_to", Some(stamp))
+        .kg_invalidate_cypher(&ids[1], &ids[2], "related_to", Some(stamp), None)
         .await
     {
         Ok(r) => r,
@@ -652,7 +700,7 @@ async fn kg_invalidate_equivalence() {
         }
     };
     let age_second = store
-        .kg_invalidate_cypher(&ids[1], &ids[2], "related_to", Some(stamp))
+        .kg_invalidate_cypher(&ids[1], &ids[2], "related_to", Some(stamp), None)
         .await
         .expect("age invalidate second");
     let age_miss = store
@@ -661,6 +709,7 @@ async fn kg_invalidate_equivalence() {
             "synthetic-dst-2",
             "related_to",
             Some(stamp),
+            None,
         )
         .await
         .expect("age invalidate miss");
@@ -719,8 +768,10 @@ fn assert_no_match(row: &KgInvalidateRow) {
 
 #[tokio::test]
 async fn test_kg_query_routes_to_cypher_when_age_available() {
-    let Some(url) = age_url() else {
-        eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set; this test requires an AGE-enabled URL");
+    let Some(url) = age_url().or_else(postgres_url) else {
+        eprintln!(
+            "skip: neither AI_MEMORY_TEST_AGE_URL nor AI_MEMORY_TEST_POSTGRES_URL set; this test requires an AGE-enabled URL"
+        );
         return;
     };
     let store = match PostgresStore::connect(&url).await {
@@ -757,25 +808,132 @@ async fn test_kg_query_routes_to_cypher_when_age_available() {
     );
 }
 
+fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
+    let (without_query, query) = match base_url.split_once('?') {
+        Some((l, r)) => (l, Some(r)),
+        None => (base_url, None),
+    };
+    let (prefix, _) = without_query
+        .rsplit_once('/')
+        .expect("AI_MEMORY_TEST_POSTGRES_URL must include a database path segment");
+    let build = |name: &str| match query {
+        Some(q) => format!("{prefix}/{name}?{q}"),
+        None => format!("{prefix}/{name}"),
+    };
+    (build("postgres"), build(db_name))
+}
+
+fn quote_ident(ident: &str) -> String {
+    assert!(
+        !ident.is_empty()
+            && ident
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "unsafe postgres identifier: {ident}"
+    );
+    format!("\"{ident}\"")
+}
+
+async fn drop_scratch_db_once(admin_url: &str, db_name: &str) {
+    if let Ok(admin_pool) = sqlx::PgPool::connect(admin_url).await {
+        let drop_sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(db_name));
+        for _ in 0..10 {
+            if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        admin_pool.close().await;
+    }
+}
+
+struct VanillaScratchDb {
+    admin_url: String,
+    db_name: String,
+    dropped: bool,
+}
+
+impl VanillaScratchDb {
+    async fn create(base_url: &str) -> (Self, String) {
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        let db_name = format!("ai_memory_cte_no_age_{suffix}");
+        let (admin_url, db_url) = pg_admin_and_target_urls(base_url, &db_name);
+        let admin_pool = sqlx::PgPool::connect(&admin_url)
+            .await
+            .expect("connect postgres admin database for vanilla scratch DB");
+        let create_sql = format!("CREATE DATABASE {}", quote_ident(&db_name));
+        sqlx::query(&create_sql)
+            .execute(&admin_pool)
+            .await
+            .expect("create isolated vanilla scratch database");
+        admin_pool.close().await;
+
+        let ext_pool = sqlx::PgPool::connect(&db_url)
+            .await
+            .expect("connect isolated vanilla scratch database");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(&ext_pool)
+            .await
+            .expect("enable vector extension on vanilla scratch DB");
+        ext_pool.close().await;
+
+        (
+            Self {
+                admin_url,
+                db_name,
+                dropped: false,
+            },
+            db_url,
+        )
+    }
+
+    async fn drop_db(&mut self) {
+        if self.dropped {
+            return;
+        }
+        self.dropped = true;
+        drop_scratch_db_once(&self.admin_url, &self.db_name).await;
+    }
+}
+
+impl Drop for VanillaScratchDb {
+    fn drop(&mut self) {
+        if self.dropped {
+            return;
+        }
+        self.dropped = true;
+        let admin_url = self.admin_url.clone();
+        let db_name = self.db_name.clone();
+        let _ = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    drop_scratch_db_once(&admin_url, &db_name).await;
+                });
+            }
+        })
+        .join();
+    }
+}
+
 #[tokio::test]
 async fn test_kg_query_routes_to_cte_when_age_absent() {
-    // Use the plain Postgres URL (no AGE) explicitly so the dispatcher
-    // resolves to KgBackend::Cte.
-    let Some(url) = postgres_url() else {
+    // Mint an isolated scratch DB without the AGE extension so the dispatcher
+    // resolves to KgBackend::Cte even when the main CI database has AGE.
+    let Some(base_url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let store = match PostgresStore::connect(&url).await {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("skip: PostgresStore::connect failed: {e}");
-            return;
-        }
-    };
-    if age_extension_present(&store) {
-        eprintln!("skip: AGE extension IS present; this test needs a vanilla Postgres URL");
-        return;
-    }
+    let (mut scratch, url) = VanillaScratchDb::create(&base_url).await;
+    let store = PostgresStore::connect(&url)
+        .await
+        .expect("connect to vanilla scratch DB");
+    assert!(
+        !age_extension_present(&store),
+        "vanilla scratch DB must not have AGE installed"
+    );
 
     let (ids, ns) = fixture_graph_ids("s6m3-dispatch-cte");
     insert_fixture_memories(&store, &ids, &ns).await;
@@ -793,6 +951,8 @@ async fn test_kg_query_routes_to_cte_when_age_absent() {
         sort_query_rows(direct_rows),
         "kg_query dispatcher must route to kg_query_cte when AGE is absent"
     );
+    store.pool().close().await;
+    scratch.drop_db().await;
 }
 
 #[tokio::test]
@@ -802,8 +962,8 @@ async fn test_age_cte_dual_path_returns_identical_results() {
     // `kg_query_equivalence` above; this rename pins the S6-M3
     // dual-path discipline (#648) under a more discoverable test name
     // so the v0.7.0 fix campaign report can reference it directly.
-    let Some(url) = age_url() else {
-        eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set");
+    let Some(url) = age_url().or_else(postgres_url) else {
+        eprintln!("skip: neither AI_MEMORY_TEST_AGE_URL nor AI_MEMORY_TEST_POSTGRES_URL set");
         return;
     };
     let store = match PostgresStore::connect(&url).await {

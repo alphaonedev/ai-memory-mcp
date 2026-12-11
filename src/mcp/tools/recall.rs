@@ -9,6 +9,7 @@ use crate::mcp::param_names;
 use crate::mcp::registry::McpTool;
 use crate::models::{
     AttestLevel, CandidateCounts, ConfidenceTier, Memory, MemoryKind, RecallMeta, RecallTelemetry,
+    SemanticWithheld, field_names,
 };
 use crate::observations;
 use crate::reranker::BatchedReranker;
@@ -41,7 +42,7 @@ impl McpTool for RecallTool {
         "Recall memories relevant to a context (ranked)."
     }
     fn docs() -> &'static str {
-        "Fuzzy OR recall ranked by relevance + priority + access + tier. Optional: budget_tokens (cl100k cap), context_tokens (query-embed bias), session_id (+0.05 recency boost per #518), session_default (splice [agents.defaults.recall_scope]), include_archived, kinds filter. Default format toon_compact (~79% smaller)."
+        "Fuzzy OR recall ranked by relevance + priority + access + tier. Optional: budget_tokens (cl100k cap), context_tokens (query-embed bias), session_id (+0.05 recency boost per #518), session_default (splice [agents.defaults.recall_scope]), include_archived, kinds filter. Default format toon_compact (~79% smaller). #3171: `limit` is CAPPED AT 50 by the recall engine — a larger value is silently clamped, so reaching past 50 needs a narrower query, not a bigger limit. as_agent is a scope position that only narrows; it never selects ownership, governance, or ledger identity. With as_agent and no enforced caller, private/inbox rows are withheld."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<RecallRequest>()
@@ -319,7 +320,7 @@ pub(crate) fn freshness_state(mem: &Memory) -> &'static str {
     }
 }
 
-const fn attest_rank(level: AttestLevel) -> u8 {
+pub(crate) const fn attest_rank(level: AttestLevel) -> u8 {
     // v0.7.0 #1430 fix: new SignedByPeer (L4 capture_turn) + DaemonSigned
     // (governance audit) variants ranked alongside the original 3.
     // Ranking semantics:
@@ -455,42 +456,101 @@ const SCHEDULED_VALIDITY_EXPIRED: &str = "expired";
 /// — the explicit `expires_at` when set, else `created_at + tier TTL — and
 /// the validity START is `created_at`. The window is `[created_at, anchor)`.
 ///
+/// **v1.0.0 #2431 — the #1834 claim-VALID interval now OVERRIDES that TTL
+/// window wherever it is present.** Before this fix the function read only
+/// the `expires_at`-derived anchor and `created_at`: it was a
+/// TTL-remaining metric carrying a validity NAME, so a claim whose stored
+/// `valid_until` closed in 2021 was reported `scheduled_validity: "valid"`
+/// on the recall wire while `memory_get` on the SAME row showed the
+/// closure. That is not a missing signal, it is an affirmatively false
+/// assertion — the substrate stating a claim is valid while its own stored
+/// interval says otherwise. `valid_from` / `valid_until` are the half-open
+/// `[valid_from, valid_until)` bounds off the row (RFC3339, SQL:2011
+/// convention — a claim ending at T is not valid AT T).
+///
 /// `anchor` and `created_at` are RFC3339 strings (the on-row wire form);
 /// `as_of_secs` is the QUANTIZED unix-second as-of bucket from
 /// [`VALIDITY_AS_OF_BUCKET_SECS`]. Mapping:
+///   * `valid_from` present and `as_of < valid_from`      → `None`
+///     (the claim's window has NOT OPENED — the caller OMITS the field
+///     rather than assert any point on a vocabulary that only describes
+///     life REMAINING; silence beats a wrong label)
+///   * `valid_until` present and `as_of >= valid_until`   → `expired`
 ///   * `as_of >= anchor`                                  → `expired`
-///   * unparsable inputs / non-positive window            → `expired`
+///   * unparsable inputs / unparsable bound /
+///     non-positive window                                → `expired`
 ///     (fail-closed: a row we cannot reason about is treated as past its
 ///     scheduled validity rather than asserted `valid`)
-///   * remaining-fraction `(anchor - as_of)/(anchor - created_at)`
+///   * remaining-fraction `(horizon - as_of)/(horizon - start)`
 ///     at or below [`SCHEDULED_VALIDITY_EXPIRING_FRACTION`]              → `expiring`
 ///   * else                                               → `valid`
+///
+/// where `horizon = min(anchor, valid_until)` and
+/// `start = max(created_at, valid_from)` — so a claim closing BEFORE its TTL
+/// anchor reports `expiring` against the real closure, not against a TTL it
+/// will never reach.
 ///
 /// This is **decoration only** — never a ranking key, never written back,
 /// `m.confidence` untouched. Mirrors [`freshness_state`]'s pure style but
 /// QUANTIZED (freshness_state stays un-quantized; this is the new
 /// deterministic-anchor field).
-fn scheduled_validity(anchor: &str, created_at: &str, as_of_secs: i64) -> &'static str {
+fn scheduled_validity(
+    anchor: &str,
+    created_at: &str,
+    as_of_secs: i64,
+    valid_from: Option<&str>,
+    valid_until: Option<&str>,
+) -> Option<&'static str> {
     let Ok(anchor_dt) = chrono::DateTime::parse_from_rfc3339(anchor) else {
-        return SCHEDULED_VALIDITY_EXPIRED;
+        return Some(SCHEDULED_VALIDITY_EXPIRED);
     };
     let Ok(start_dt) = chrono::DateTime::parse_from_rfc3339(created_at) else {
-        return SCHEDULED_VALIDITY_EXPIRED;
+        return Some(SCHEDULED_VALIDITY_EXPIRED);
     };
-    let anchor_secs = anchor_dt.timestamp();
-    let start_secs = start_dt.timestamp();
-    let total = anchor_secs - start_secs;
-    let remaining = anchor_secs - as_of_secs;
+    let mut horizon_secs = anchor_dt.timestamp();
+    let mut start_secs = start_dt.timestamp();
+
+    // #2431 — honour the claim's VALID-time start. A window that has not
+    // opened yet carries no current validity at all; the ordered vocabulary
+    // (`valid` > `expiring` > `expired`) describes life REMAINING and has no
+    // point that means "not yet", so the honest answer is to say nothing.
+    if let Some(raw) = valid_from {
+        let Ok(vf) = chrono::DateTime::parse_from_rfc3339(raw) else {
+            return Some(SCHEDULED_VALIDITY_EXPIRED);
+        };
+        let vf_secs = vf.timestamp();
+        if as_of_secs < vf_secs {
+            return None;
+        }
+        start_secs = start_secs.max(vf_secs);
+    }
+    // #2431 — honour the claim's VALID-time close. Half-open interval: a
+    // claim ending at T is NOT valid at T.
+    if let Some(raw) = valid_until {
+        let Ok(vu) = chrono::DateTime::parse_from_rfc3339(raw) else {
+            return Some(SCHEDULED_VALIDITY_EXPIRED);
+        };
+        let vu_secs = vu.timestamp();
+        if as_of_secs >= vu_secs {
+            return Some(SCHEDULED_VALIDITY_EXPIRED);
+        }
+        horizon_secs = horizon_secs.min(vu_secs);
+    }
+
+    // Saturating so a pathological far-future / far-past RFC3339 bound can
+    // never wrap the window arithmetic into a bogus verdict (PERF-03).
+    let total = horizon_secs.saturating_sub(start_secs);
+    let remaining = horizon_secs.saturating_sub(as_of_secs);
     if remaining <= 0 || total <= 0 {
-        return SCHEDULED_VALIDITY_EXPIRED;
+        return Some(SCHEDULED_VALIDITY_EXPIRED);
     }
     // Both are positive i64 second counts; the ratio is in (0.0, 1.0].
     #[allow(clippy::cast_precision_loss)]
     let remaining_fraction = remaining as f64 / total as f64;
     if remaining_fraction <= SCHEDULED_VALIDITY_EXPIRING_FRACTION {
-        SCHEDULED_VALIDITY_EXPIRING
+        Some(SCHEDULED_VALIDITY_EXPIRING)
     } else {
-        SCHEDULED_VALIDITY_VALID
+        Some(SCHEDULED_VALIDITY_VALID)
     }
 }
 
@@ -670,29 +730,68 @@ pub fn decorate_memory_many(
             if let Some(level) = attest_map.get(&mem.id) {
                 obj.insert("latest_link_attest_level".to_string(), json!(level));
             }
-            // v0.8.0 #1709 §2.5 T1 (C1a) — provenance_tier decoration
-            // composed PURELY from already-fetched data (the row's
-            // confidence_source + the batched attest level). No new DB
-            // query, no LLM. Decoration only — NOT a ranking key.
+            // v0.8.0 #1709 §2.5 T1 (C1a); #3548 Part A — the EDGE-derived
+            // attestation, composed PURELY from already-fetched data (the row's
+            // confidence_source + the batched strongest-incident-link attest
+            // level). No new DB query, no LLM. Decoration only — NOT a ranking
+            // key. This is a property of HOW the memory was reached (the
+            // incident link), not of the memory itself.
+            let link_attestation = provenance_tier(mem.confidence_source, attest_level);
+            // #3548 Part A — `link_attestation` is the first-class, honestly
+            // named field for the edge-derived value. `provenance_tier` is kept
+            // as its documented ALIAS for one release (v1.0.0 → removed v1.0.1)
+            // so existing consumers keep working.
+            obj.insert("link_attestation".to_string(), json!(link_attestation));
+            obj.insert("provenance_tier".to_string(), json!(link_attestation));
+            // #3548 Part A (rework) — `content_attestation` is the row's OWN write
+            // attestation: a VERBATIM pass-through of the memory's top-level
+            // `metadata.attest_level`, whose CLOSED value set is owned by
+            // `identity::verify::ATTEST_LEVEL_MEMORY_STAMP_VALUES` — `claimed` /
+            // `agent_attested` from the identity and store paths, `self_signed` /
+            // `signed_by_peer` from the L4 capture channel (its host-key
+            // attestation, kept distinct from the agent key on purpose). It is
+            // NOT parsed with any enum: parsing it with the link enum returned
+            // `None` for every stored row and read an agent_attested row as
+            // unsigned (the reviewer-f2r finding); it is a different concept from
+            // `link_attestation` (the strongest incident EDGE) even where a
+            // spelling coincides. Absent stamp ⇒ `claimed`, the write path's own
+            // insert-if-absent default (`identity::attest::stamp_claimed_if_absent`).
+            let content_attestation = mem
+                .metadata
+                .get(field_names::ATTEST_LEVEL)
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::identity::verify::AttestLevel::Claimed.as_str());
             obj.insert(
-                "provenance_tier".to_string(),
-                json!(provenance_tier(mem.confidence_source, attest_level)),
+                "content_attestation".to_string(),
+                json!(content_attestation),
             );
+            // #3548 Part B + #10646 G-03a — surface the raw stored confidence
+            // (`confidence_value`) beside `confidence_source` and the honest
+            // `confidence_tier` (`Memory::confidence_tier`), which caps
+            // `ConfidenceSource::Default` and uncorroborated `MemoryKind::Claim`
+            // rows at `likely` so bare claims never present as `confirmed`.
+            obj.insert("confidence_value".to_string(), json!(mem.confidence));
             // v0.8.0 #1709 §2.5 T4 (D1-anchor) — deterministic
             // scheduled-fact validity recomputed from the row's ANCHOR
             // (`effective_expires_at`), emitted ONLY when confidence-decay
             // is enabled AND the row has an anchor. No anchor (long-tier,
             // no explicit expiry) or decay-off ⇒ field absent (no noise).
             // Decoration only — never a ranking key, never written back.
-            if decay_enabled && let Some(anchor) = mem.effective_expires_at() {
-                obj.insert(
-                    "scheduled_validity".to_string(),
-                    json!(scheduled_validity(
-                        &anchor,
-                        &mem.created_at,
-                        validity_as_of_secs
-                    )),
-                );
+            // v1.0.0 #2431 — `None` ⇒ the row's `[valid_from, ..)` window has
+            // not opened, so NO validity is asserted (field omitted) rather
+            // than a label the vocabulary cannot express honestly.
+            if decay_enabled
+                && let Some(anchor) = mem.effective_expires_at()
+                && let Some(verdict) = scheduled_validity(
+                    &anchor,
+                    &mem.created_at,
+                    validity_as_of_secs,
+                    mem.valid_from.as_deref(),
+                    mem.valid_until.as_deref(),
+                )
+            {
+                obj.insert("scheduled_validity".to_string(), json!(verdict));
             }
             val
         })
@@ -741,9 +840,17 @@ fn record_recall_observations(
             });
         }
     }
-    if let Err(e) =
-        observations::record_recall_with_identity(conn, recall_id, &candidates, agent_id, namespace)
-    {
+    // #10646 G-06 (#3930) — normalize any non-attributed / anonymous MCP
+    // caller sentinel to `None` so unbound stdio loops cannot mint distinct
+    // reader identities in `recall_observations`.
+    let attributed_agent = agent_id.filter(|id| observations::is_attributed_reader(Some(id)));
+    if let Err(e) = observations::record_recall_with_identity(
+        conn,
+        recall_id,
+        &candidates,
+        attributed_agent,
+        namespace,
+    ) {
         tracing::warn!(
             target: "observations",
             recall_id = %recall_id,
@@ -816,7 +923,7 @@ pub fn handle_recall(
 /// dispatch layer via
 /// [`crate::identity::resolve_read_visibility_caller`]) into
 /// [`handle_recall_dto`], which post-filters every retrieval branch by
-/// the canonical [`crate::visibility::is_visible_to_caller`] predicate.
+/// the canonical `crate::visibility::is_visible_to_caller` predicate.
 /// `None` preserves the single-tenant trust-all read posture.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_recall_caller(
@@ -836,16 +943,20 @@ pub fn handle_recall_caller(
     // read_action rules are configured; a matched refuse/escalate rule
     // denies the recall with the standard governance-refusal wire shape.
     let actor = caller
-        .or_else(|| params["agent_id"].as_str())
+        .or_else(|| params[crate::mcp::param_names::AGENT_ID].as_str())
         .unwrap_or_default();
+    // #3171 — the `.or_else(params["query"])` fallback was DEAD: `query` is
+    // not a declared `memory_recall` input and `RecallRequest::from_mcp_params`
+    // (below) refuses the call outright when `context` is absent, so the
+    // fallback could only ever colour the gate for a request that then failed.
+    // Dropped rather than declared — advertising `query` would promise an
+    // alias the recall path does not actually accept.
     crate::governance::agent_action::gate_read_surface(
         conn,
         actor,
         "recall",
-        params["namespace"].as_str(),
-        params["context"]
-            .as_str()
-            .or_else(|| params["query"].as_str()),
+        params[crate::mcp::param_names::NAMESPACE].as_str(),
+        params[crate::mcp::param_names::CONTEXT].as_str(),
     )
     .map_err(|r| {
         crate::governance::deny_message(
@@ -966,18 +1077,42 @@ pub fn handle_recall_dto(
 
     // v0.7.0 #1468 — per-row ownership visibility filter. Applied at every
     // retrieval branch immediately before serialization so a cross-agent
-    // `scope=private` row never reaches the wire. No-op when `caller` is
-    // `None` (single-tenant trust-all read posture).
+    // `scope=private` row never reaches the wire.
+    //
+    // v1.0.0 #3348 — routed through the visibility SSOT
+    // (`crate::visibility::is_readable_on_query`) instead of the old
+    // `match caller { None => results, .. }` shape. `None` used to mean "trust
+    // every row", so an UNSCOPED recall on a shared store returned every other
+    // agent's `_messages/<them>` inbox mail and the `_agents` registry, ranked
+    // ABOVE the operator's own memories. Substrate namespaces now require the
+    // request to name them; ordinary namespaces keep the historical contract
+    // byte-for-byte.
+    let requested_namespace = req.namespace.as_deref();
     let apply_visibility_filter = |results: Vec<(Memory, f64)>| -> Vec<(Memory, f64)> {
-        match caller {
-            None => results,
-            Some(c) => results
-                .into_iter()
-                .filter(|(m, _)| crate::visibility::is_visible_to_caller(m, c))
-                .collect(),
-        }
+        results
+            .into_iter()
+            .filter(|(m, _)| {
+                crate::visibility::is_readable_on_query_with_scope(
+                    m,
+                    caller,
+                    requested_namespace,
+                    req.as_agent.as_deref(),
+                )
+            })
+            .collect()
     };
 
+    // Intentional discard (rust-1.98 ERRORS-19: "Never silently drop a
+    // `Result`; handle it, propagate with `?`, or discard with an explicit
+    // `let _ =` only when intentional"). The recall response is already
+    // assembled, so a failed opportunistic sweep must not fail the read.
+    // `gc_if_needed` already swallows its own expiry-probe error
+    // (`unwrap_or(false)`); the only errors left are the record-stop gate and
+    // the `gc` sweep itself, and a missed sweep degrades to "expired rows
+    // linger until the next gc tick", never corrupts. This is the
+    // `gc_if_needed` member of the declared read-path side-effect set
+    // (design: the `gc_if_needed` doc in `src/storage/mod.rs`, #2308;
+    // `docs/USER_GUIDE.md` section "Read-path side effects").
     let _ = db::gc_if_needed(conn, archive_on_gc);
     let context = req.context.as_str();
     if context.is_empty() {
@@ -1022,6 +1157,26 @@ pub fn handle_recall_dto(
     let tags = req.tags.as_deref();
     let since: Option<&str> = explicit_since.or(scope_since.as_deref());
     let until = req.until.as_deref();
+    let valid_at = req.valid_at.as_deref();
+    // v1.0.0 #1834 — RFC3339-validate the claim-bitemporal AS-OF at this entry
+    // surface so a malformed value errors instead of mis-filtering.
+    if let Some(v) = valid_at {
+        validate::validate_valid_at(v).map_err(|e| e.to_string())?;
+    }
+    // v1.0.0 #3366 — since/until are bound as TEXT against created_at; a
+    // non-RFC3339 string silently mis-filters. Refuse, matching valid_at,
+    // then canonicalize to micros+`Z` so an offset (`+05:00`) compares
+    // as the same instant as `+00:00` / `Z`.
+    if let Some(v) = since {
+        validate::validate_rfc3339_timestamp("since", v).map_err(|e| e.to_string())?;
+    }
+    if let Some(v) = until {
+        validate::validate_rfc3339_timestamp("until", v).map_err(|e| e.to_string())?;
+    }
+    let since_canon = since.map(validate::canonical_rfc3339);
+    let until_canon = until.map(validate::canonical_rfc3339);
+    let since = since_canon.as_deref();
+    let until = until_canon.as_deref();
     // #151 visibility
     let as_agent = req.as_agent.as_deref();
     if let Some(a) = as_agent {
@@ -1114,10 +1269,11 @@ pub fn handle_recall_dto(
                 .expect("recall response is always a JSON object")
                 .entry("meta".to_string())
                 .or_insert_with(|| json!({}));
-            meta["budget_tokens_used"] = json!(outcome.tokens_used);
-            meta["budget_tokens_remaining"] = json!(outcome.tokens_remaining.unwrap_or(0));
-            meta["memories_dropped"] = json!(outcome.memories_dropped);
-            meta["budget_overflow"] = json!(outcome.budget_overflow);
+            meta[field_names::BUDGET_TOKENS_USED] = json!(outcome.tokens_used);
+            meta[field_names::BUDGET_TOKENS_REMAINING] =
+                json!(outcome.tokens_remaining.unwrap_or(0));
+            meta[field_names::MEMORIES_DROPPED] = json!(outcome.memories_dropped);
+            meta[field_names::BUDGET_OVERFLOW] = json!(outcome.budget_overflow);
         }
     };
 
@@ -1157,6 +1313,11 @@ pub fn handle_recall_dto(
                 hnsw: telemetry.hnsw_candidates,
             },
             blend_weight,
+            // F-L8a — MCP recall is a MEASURED sqlite funnel: surface the
+            // already-computed space/unverified/dim exclusion counts so a
+            // JSON-only stdio NHI sees in-band that `mode:"hybrid"` scored
+            // fewer rows semantically than the corpus holds.
+            semantic_withheld: SemanticWithheld::measured(telemetry),
         };
         // Merge into existing meta object rather than replacing — P6's
         // decorate_budget may have already populated budget_* keys here.
@@ -1176,26 +1337,35 @@ pub fn handle_recall_dto(
 
     // Use hybrid recall if embedder is available
     if let Some(emb) = embedder {
-        match emb.embed_query(context) {
-            Ok(primary_emb) => {
+        // v1.0.0 #2577 — bounded funnel (cache -> wall-clock budget ->
+        // degrade-to-keyword). This matters most HERE: the MCP stdio loop
+        // is single-threaded by JSON-RPC protocol design (#965 audit), so
+        // an unbounded embed stall blocks EVERY subsequent tool call on
+        // this server, not just this recall.
+        match crate::embeddings::recall_query_embedding(emb, context) {
+            Some(primary_emb) => {
                 // v0.6.0.0: fuse primary query with context-token embedding
                 // at 70/30 when caller supplied conversation tokens.
                 let query_emb = if context_tokens.is_empty() {
                     primary_emb
                 } else {
                     let joined = context_tokens.join(" ");
-                    match emb.embed_query(&joined) {
-                        Ok(ctx_emb) => crate::embeddings::Embedder::fuse(
+                    match crate::embeddings::recall_query_embedding(emb, &joined) {
+                        Some(ctx_emb) => crate::embeddings::Embedder::fuse(
                             &primary_emb,
                             &ctx_emb,
                             crate::RECALL_PRIMARY_CTX_BLEND,
                         ),
-                        Err(e) => {
-                            tracing::warn!("context_tokens embed failed, using primary only: {e}");
-                            primary_emb
-                        }
+                        // The funnel already WARNed + counted; the primary
+                        // embedding alone is a complete, correct query
+                        // vector, so this stays a hybrid recall.
+                        None => primary_emb,
                     }
                 };
+                // v1.0.0 #2167 §3 — the active embedder fingerprint gates
+                // every stored vector so recall never scores a foreign or
+                // unverified embedding space.
+                let mcp_active_space = emb.space_fingerprint();
                 let (results, outcome, telemetry) = db::recall_hybrid_with_telemetry(
                     conn,
                     context,
@@ -1221,8 +1391,12 @@ pub fn handle_recall_dto(
                     source_uri_prefix.as_deref(),
                     // v0.8.0 #1720 A3 — owner-keyed visibility caller.
                     caller,
+                    // v1.0.0 #2167 §3 — active embedder fingerprint gate.
+                    Some(mcp_active_space.as_str()),
+                    // v1.0.0 #1834 — claim-bitemporal AS-OF instant.
+                    valid_at,
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_recall_dto", e))?;
                 let results = crate::cli::recall::apply_form4_recall_filters(
                     results,
                     has_citations_filter,
@@ -1266,7 +1440,7 @@ pub fn handle_recall_dto(
                     if confidence_tier_filter.is_some() {
                         insert_confidence_filter_meta(&mut resp, confidence_filtered_out);
                     }
-                    super::inject_namespace_standard(conn, namespace, &mut resp);
+                    super::inject_namespace_standard(conn, namespace, caller, &mut resp);
                     return Ok(resp);
                 }
 
@@ -1285,30 +1459,42 @@ pub fn handle_recall_dto(
                 );
                 let memories = scored_memories(results, conn);
                 record_recall_observations(
-                    conn, &recall_id, &memories, "hybrid", caller, namespace,
+                    conn,
+                    &recall_id,
+                    &memories,
+                    crate::models::RECALL_MODE_HYBRID,
+                    caller,
+                    namespace,
                 );
                 let mut resp = json!({
                     "recall_id": recall_id,
                     "memories": memories,
                     "count": memories.len(),
-                    "mode": "hybrid",
+                    "mode": crate::models::RECALL_MODE_HYBRID,
                 });
                 decorate_budget(&mut resp, &outcome);
+                // NB: `meta.recall_mode` is a DELIBERATELY separate telemetry
+                // vocabulary (e.g. "keyword_only" vs the mode field "keyword");
+                // left as a literal so the two lanes stay decoupled (#1839).
                 attach_meta(&mut resp, "hybrid", &telemetry);
                 if confidence_tier_filter.is_some() {
                     insert_confidence_filter_meta(&mut resp, confidence_filtered_out);
                 }
-                super::inject_namespace_standard(conn, namespace, &mut resp);
+                super::inject_namespace_standard(conn, namespace, caller, &mut resp);
                 return Ok(resp);
             }
-            Err(e) => {
+            None => {
                 // v0.6.3.1 (P3, G11): the embedder being present but the
                 // per-query embed failing is a different silent-degrade
-                // path than "embedder unavailable at startup" — preserve
-                // the existing tracing event and fall through to
-                // keyword_only mode below, which is what the meta block
-                // will report.
-                tracing::warn!("embedding failed, falling back to FTS: {}", e);
+                // path than "embedder unavailable at startup" — fall
+                // through to keyword_only mode below, which is what the
+                // meta block will report.
+                //
+                // v1.0.0 #2577 — the WARN + the
+                // `ai_memory_recall_embed_degraded_total` counter are
+                // emitted by `recall_query_embedding` itself, so every
+                // surface reports the degrade identically instead of each
+                // call site inventing its own message.
             }
         }
     }
@@ -1331,8 +1517,9 @@ pub fn handle_recall_dto(
         source_uri_prefix.as_deref(),
         // v0.8.0 #1720 A3 — owner-keyed visibility caller.
         caller,
+        valid_at,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_recall_dto", e))?;
     let results = crate::cli::recall::apply_form4_recall_filters(
         results,
         has_citations_filter,
@@ -1353,19 +1540,27 @@ pub fn handle_recall_dto(
         session_tracker,
     );
     let memories = scored_memories(results, conn);
-    record_recall_observations(conn, &recall_id, &memories, "keyword", caller, namespace);
+    record_recall_observations(
+        conn,
+        &recall_id,
+        &memories,
+        crate::models::RECALL_MODE_KEYWORD,
+        caller,
+        namespace,
+    );
     let mut resp = json!({
         "recall_id": recall_id,
         "memories": memories,
         "count": memories.len(),
-        "mode": "keyword",
+        "mode": crate::models::RECALL_MODE_KEYWORD,
     });
     decorate_budget(&mut resp, &outcome);
+    // `keyword_only` is the separate telemetry-lane label — left literal (#1839).
     attach_meta(&mut resp, "keyword_only", &telemetry);
     if confidence_tier_filter.is_some() {
         insert_confidence_filter_meta(&mut resp, confidence_filtered_out);
     }
-    super::inject_namespace_standard(conn, namespace, &mut resp);
+    super::inject_namespace_standard(conn, namespace, caller, &mut resp);
     Ok(resp)
 }
 
@@ -1396,6 +1591,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: ns.to_string(),
@@ -1862,6 +2059,95 @@ mod tests {
         assert!(resp["memories"].is_array());
     }
 
+    #[test]
+    fn since_garbage_is_refused_3366() {
+        let conn = fresh_conn();
+        seed(&conn);
+        let ttl = ResolvedTtl::default();
+        let scoring = ResolvedScoring::default();
+        let err = handle_recall(
+            &conn,
+            &json!({"context": "ownership", "namespace": "test", "since": "garbage"}),
+            None,
+            None,
+            None,
+            false,
+            &ttl,
+            &scoring,
+            None,
+        )
+        .expect_err("malformed since must refuse");
+        assert!(err.contains("RFC3339"), "got: {err}");
+    }
+
+    #[test]
+    fn until_not_a_date_is_refused_3366() {
+        let conn = fresh_conn();
+        seed(&conn);
+        let ttl = ResolvedTtl::default();
+        let scoring = ResolvedScoring::default();
+        let err = handle_recall(
+            &conn,
+            &json!({"context": "ownership", "namespace": "test", "until": "not-a-date"}),
+            None,
+            None,
+            None,
+            false,
+            &ttl,
+            &scoring,
+            None,
+        )
+        .expect_err("malformed until must refuse");
+        assert!(err.contains("RFC3339"), "got: {err}");
+    }
+
+    #[test]
+    fn since_offset_equivalent_to_utc_returns_only_newer_3366() {
+        // #3366 amendment — ALLOWED path. Two rows 2026-01-01Z /
+        // 2026-05-05Z; `since=2026-03-01T00:00:00+00:00` AND the same
+        // instant spelled `+05:00` both return only the newer.
+        let conn = fresh_conn();
+        let mut older = make_mem("older ownership", "ownership rust", "test");
+        older.created_at = "2026-01-01T00:00:00Z".to_string();
+        older.updated_at = older.created_at.clone();
+        let mut newer = make_mem("newer ownership", "ownership rust", "test");
+        newer.created_at = "2026-05-05T00:00:00Z".to_string();
+        newer.updated_at = newer.created_at.clone();
+        db::insert(&conn, &older).unwrap();
+        db::insert(&conn, &newer).unwrap();
+        let ttl = ResolvedTtl::default();
+        let scoring = ResolvedScoring::default();
+        for since in ["2026-03-01T00:00:00+00:00", "2026-03-01T05:00:00+05:00"] {
+            let resp = handle_recall(
+                &conn,
+                &json!({
+                    "context": "ownership",
+                    "namespace": "test",
+                    "since": since,
+                }),
+                None,
+                None,
+                None,
+                false,
+                &ttl,
+                &scoring,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("since={since} must succeed: {e}"));
+            let titles: Vec<&str> = resp["memories"]
+                .as_array()
+                .expect("memories array")
+                .iter()
+                .filter_map(|m| m.get("title").and_then(Value::as_str))
+                .collect();
+            assert_eq!(
+                titles,
+                ["newer ownership"],
+                "since={since} must return only the May row, got {titles:?}"
+            );
+        }
+    }
+
     // limit huge → saturate
     #[test]
     fn limit_overflow_saturates() {
@@ -2135,7 +2421,10 @@ mod tests {
         let anchor = (chrono::DateTime::parse_from_rfc3339(created).unwrap()
             + chrono::Duration::hours(100))
         .to_rfc3339();
-        assert_eq!(scheduled_validity(&anchor, created, start), "valid");
+        assert_eq!(
+            scheduled_validity(&anchor, created, start, None, None),
+            Some("valid")
+        );
     }
 
     #[test]
@@ -2146,7 +2435,10 @@ mod tests {
         let anchor_dt = created_dt + chrono::Duration::hours(100);
         let anchor = anchor_dt.to_rfc3339();
         let as_of = (anchor_dt - chrono::Duration::hours(10)).timestamp();
-        assert_eq!(scheduled_validity(&anchor, created, as_of), "expiring");
+        assert_eq!(
+            scheduled_validity(&anchor, created, as_of, None, None),
+            Some("expiring")
+        );
     }
 
     #[test]
@@ -2157,17 +2449,19 @@ mod tests {
         let anchor = anchor_dt.to_rfc3339();
         // exactly at the anchor (remaining == 0) ⇒ expired.
         assert_eq!(
-            scheduled_validity(&anchor, created, anchor_dt.timestamp()),
-            "expired"
+            scheduled_validity(&anchor, created, anchor_dt.timestamp(), None, None),
+            Some("expired")
         );
         // past the anchor ⇒ expired.
         assert_eq!(
             scheduled_validity(
                 &anchor,
                 created,
-                (anchor_dt + chrono::Duration::hours(1)).timestamp()
+                (anchor_dt + chrono::Duration::hours(1)).timestamp(),
+                None,
+                None
             ),
-            "expired"
+            Some("expired")
         );
     }
 
@@ -2175,19 +2469,22 @@ mod tests {
     fn scheduled_validity_unparsable_or_degenerate_fails_closed_to_expired() {
         // unparsable anchor / created ⇒ expired (fail-closed).
         assert_eq!(
-            scheduled_validity("not-a-date", "2026-01-01T00:00:00+00:00", 0),
-            "expired"
+            scheduled_validity("not-a-date", "2026-01-01T00:00:00+00:00", 0, None, None),
+            Some("expired")
         );
         assert_eq!(
-            scheduled_validity("2026-01-01T00:00:00+00:00", "nope", 0),
-            "expired"
+            scheduled_validity("2026-01-01T00:00:00+00:00", "nope", 0, None, None),
+            Some("expired")
         );
         // non-positive window (anchor == created) ⇒ expired.
         let same = "2026-01-01T00:00:00+00:00";
         let ts = chrono::DateTime::parse_from_rfc3339(same)
             .unwrap()
             .timestamp();
-        assert_eq!(scheduled_validity(same, same, ts - 1), "expired");
+        assert_eq!(
+            scheduled_validity(same, same, ts - 1, None, None),
+            Some("expired")
+        );
     }
 
     #[test]
@@ -2201,9 +2498,94 @@ mod tests {
         .to_rfc3339();
         let raw_now = chrono::Utc::now().timestamp();
         let bucket = (raw_now / VALIDITY_AS_OF_BUCKET_SECS) * VALIDITY_AS_OF_BUCKET_SECS;
-        let a = scheduled_validity(&anchor, created, bucket);
-        let b = scheduled_validity(&anchor, created, bucket);
+        let a = scheduled_validity(&anchor, created, bucket, None, None);
+        let b = scheduled_validity(&anchor, created, bucket, None, None);
         assert_eq!(a, b, "same as-of bucket ⇒ identical scheduled_validity");
+    }
+
+    /// v1.0.0 #2431 — a claim whose `valid_until` closed in 2021 must NOT
+    /// be reported `valid`, no matter how much TTL its anchor has left.
+    /// This is the exact live reproduction on the issue: `memory_get`
+    /// showed the closure while `memory_recall` asserted `"valid"` on the
+    /// same row.
+    #[test]
+    fn scheduled_validity_honours_a_closed_valid_until_2431() {
+        // Long TTL window (anchor 100h past `created_at`) — the pre-#2431
+        // computation would report `valid` from it alone.
+        let created = "2020-01-01T00:00:00+00:00";
+        let created_dt = chrono::DateTime::parse_from_rfc3339(created).unwrap();
+        let anchor = (created_dt + chrono::Duration::days(4000)).to_rfc3339();
+        let as_of = chrono::DateTime::parse_from_rfc3339("2026-08-01T00:00:00+00:00")
+            .unwrap()
+            .timestamp();
+
+        // No claim interval ⇒ unchanged: the TTL anchor says valid.
+        assert_eq!(
+            scheduled_validity(&anchor, created, as_of, None, None),
+            Some("valid"),
+            "no validity interval ⇒ pre-#2431 TTL behaviour is preserved byte-for-byte"
+        );
+
+        // The #2431 row: valid_from 2020-01-01, valid_until 2021-01-01.
+        assert_eq!(
+            scheduled_validity(
+                &anchor,
+                created,
+                as_of,
+                Some("2020-01-01T00:00:00.000000Z"),
+                Some("2021-01-01T00:00:00.000000Z"),
+            ),
+            Some("expired"),
+            "a claim whose valid_until closed in 2021 is NOT valid in 2026"
+        );
+    }
+
+    /// v1.0.0 #2431 — the half-open `[valid_from, valid_until)` boundary and
+    /// the not-yet-opened window.
+    #[test]
+    fn scheduled_validity_valid_time_bounds_are_half_open_2431() {
+        let created = "2026-01-01T00:00:00+00:00";
+        let created_dt = chrono::DateTime::parse_from_rfc3339(created).unwrap();
+        let anchor = (created_dt + chrono::Duration::days(365)).to_rfc3339();
+        let vu = "2026-06-01T00:00:00+00:00";
+        let vu_secs = chrono::DateTime::parse_from_rfc3339(vu)
+            .unwrap()
+            .timestamp();
+
+        // Exactly AT valid_until ⇒ expired (SQL:2011 half-open interval).
+        assert_eq!(
+            scheduled_validity(&anchor, created, vu_secs, None, Some(vu)),
+            Some("expired")
+        );
+        // One second BEFORE valid_until ⇒ still inside the window, and the
+        // remaining fraction is measured against the CLOSURE, not the TTL
+        // anchor — so it reads `expiring`, not `valid`.
+        assert_eq!(
+            scheduled_validity(&anchor, created, vu_secs - 1, None, Some(vu)),
+            Some("expiring"),
+            "the horizon is min(anchor, valid_until), so an imminent closure shows"
+        );
+
+        // A window that has NOT opened yet asserts nothing at all.
+        let vf = "2027-01-01T00:00:00+00:00";
+        let before = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00+00:00")
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            scheduled_validity(&anchor, created, before, Some(vf), None),
+            None,
+            "a not-yet-open claim must not be labelled on a life-remaining vocabulary"
+        );
+
+        // An unparsable bound fails CLOSED, never to `valid`.
+        assert_eq!(
+            scheduled_validity(&anchor, created, before, Some("not-a-date"), None),
+            Some("expired")
+        );
+        assert_eq!(
+            scheduled_validity(&anchor, created, before, None, Some("not-a-date")),
+            Some("expired")
+        );
     }
 
     // Decorator integration — env-gated + anchor-gated emission.
@@ -2275,6 +2657,39 @@ mod tests {
             out[0].get("scheduled_validity").and_then(|v| v.as_str()),
             Some("expired"),
             "past anchor ⇒ scheduled_validity=expired"
+        );
+        unsafe { std::env::remove_var(crate::confidence::decay::ENV_DECAY) };
+    }
+
+    /// v1.0.0 #2431 — the decorator itself must stop asserting `"valid"`
+    /// for a row whose stored `valid_until` closed in 2021, and must OMIT
+    /// the field entirely for a row whose window has not opened.
+    #[test]
+    fn decorate_scheduled_validity_honours_the_claim_interval_2431() {
+        let _g = decay_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = fresh_conn();
+        let future = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+
+        let mut closed = mem_with_expiry("sv-closed-2021", Some(&future));
+        closed.valid_from = Some("2020-01-01T00:00:00.000000Z".to_string());
+        closed.valid_until = Some("2021-01-01T00:00:00.000000Z".to_string());
+
+        let mut not_yet = mem_with_expiry("sv-not-yet-open", Some(&future));
+        not_yet.valid_from = Some((chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339());
+
+        unsafe { std::env::set_var(crate::confidence::decay::ENV_DECAY, "1") };
+        let out = decorate_memory_many(&[(closed, 1.0_f64), (not_yet, 1.0_f64)], true, &conn);
+        assert_eq!(
+            out[0].get("scheduled_validity").and_then(|v| v.as_str()),
+            Some("expired"),
+            "a claim closed in 2021 must never be reported valid on the recall wire"
+        );
+        assert!(
+            out[1].get("scheduled_validity").is_none(),
+            "a not-yet-open claim asserts nothing, got {:?}",
+            out[1].get("scheduled_validity")
         );
         unsafe { std::env::remove_var(crate::confidence::decay::ENV_DECAY) };
     }

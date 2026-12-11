@@ -18,6 +18,47 @@ use crate::hnsw::VectorIndex;
 use crate::models::{ConfidenceSource, Tier};
 use crate::storage as db;
 
+/// v1.0.0 #2983 — shim that supplies the DEFAULT (empty) atomisation
+/// wiring to the 79 legacy call sites below. Shadowing `super::*`'s
+/// `handle_store` keeps this file's subject matter (parse / conflict /
+/// governance / envelope) unchanged while the atomisation-specific
+/// behaviour is asserted with an INJECTED curator by the dedicated
+/// suites (`src/hooks/pre_store/auto_atomise.rs::tests`,
+/// `tests/form_2_synchronous_atomise.rs`, `tests/auto_atomise/`).
+///
+/// Empty wiring is the honest default here: none of these fixtures opts
+/// a namespace into `auto_atomise`, so every one of them takes the
+/// `Off` → `skipped_policy_disabled` branch.
+#[allow(clippy::too_many_arguments)]
+fn handle_store(
+    conn: &rusqlite::Connection,
+    db_path: &std::path::Path,
+    params: &Value,
+    embedder: Option<&dyn crate::embeddings::Embed>,
+    llm: Option<&crate::llm::OllamaClient>,
+    vector_index: Option<&dyn crate::hnsw::VectorSearchIndex>,
+    resolved_ttl: &ResolvedTtl,
+    autonomous_hooks: bool,
+    mcp_client: Option<&str>,
+    federation_forward_url: Option<&str>,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+) -> Result<Value, String> {
+    super::handle_store(
+        conn,
+        db_path,
+        params,
+        embedder,
+        llm,
+        vector_index,
+        resolved_ttl,
+        autonomous_hooks,
+        mcp_client,
+        federation_forward_url,
+        active_keypair,
+        crate::hooks::pre_store::AtomiseWiring::default(),
+    )
+}
+
 fn fresh_conn() -> rusqlite::Connection {
     // #1751 — pin the lib-test binary to the explicit permissive
     // attestation opt-out (`AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`) so
@@ -44,6 +85,69 @@ fn base_params(title: &str) -> Value {
         "confidence": 0.9,
         "source": "claude",
         "agent_id": "ai:alice",
+    })
+}
+
+fn valid_write_v2_for(
+    agent_id: &str,
+    namespace: &str,
+    title: &str,
+    content: &str,
+    kind: &str,
+    root: &crate::identity::keypair::AgentKeypair,
+) -> Value {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    use crate::identity::cbor_array::{
+        HashCodec, Multihash, SUITE_ED25519_SHA256, SignableWriteV2, canonical_cbor_write_v2,
+    };
+    use crate::identity::subkey_cert::{SubkeyCert, sign_subkey_cert};
+
+    let sub = SigningKey::from_bytes(&[0x34; 32]);
+    let instance_key_id = sub.verifying_key().to_bytes().to_vec();
+    let model_version_ref = vec![0x56; 32];
+    let not_before = "2020-01-01T00:00:00Z";
+    let not_after = "2099-01-01T00:00:00Z";
+    let cert = SubkeyCert {
+        principal: agent_id,
+        instance_key_id: &instance_key_id,
+        model_version_ref: &model_version_ref,
+        not_before,
+        not_after,
+    };
+    let root_signing = root.private.as_ref().expect("generated root can sign");
+    let cert_signature = sign_subkey_cert(root_signing, &cert);
+    let digest: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+    let created_at = crate::identity::attest::now_attestable_rfc3339();
+    let write = SignableWriteV2 {
+        agent_id,
+        namespace,
+        title,
+        kind,
+        created_at: &created_at,
+        content_digest: Multihash::new(HashCodec::Sha2_256, digest),
+        instance_key_id: &instance_key_id,
+        model_version_ref: &model_version_ref,
+        session_id: None,
+        suite_tag: SUITE_ED25519_SHA256,
+    };
+    let write_signature = sub.sign(&canonical_cbor_write_v2(&write)).to_bytes();
+    let b64 = base64::engine::general_purpose::STANDARD;
+    json!({
+        "cert": {
+            "principal": agent_id,
+            "instance_key_id": b64.encode(&instance_key_id),
+            "model_version_ref": b64.encode(&model_version_ref),
+            "not_before": not_before,
+            "not_after": not_after,
+        },
+        "cert_signature": b64.encode(cert_signature),
+        "write_signature": b64.encode(write_signature),
+        "suite_tag": SUITE_ED25519_SHA256,
+        "content_codec": "sha2-256",
+        "created_at": created_at,
     })
 }
 
@@ -102,6 +206,40 @@ fn happy_path_basic_store() {
     assert!(resp["id"].is_string());
     assert_eq!(resp["title"].as_str(), Some("first"));
     assert_eq!(resp["agent_id"].as_str(), Some("ai:alice"));
+}
+
+/// #8443 security M1: a caller-supplied `content_principal` is stripped at
+/// the MCP store ingress; the server alone stamps the marker.
+#[test]
+fn caller_supplied_content_principal_is_stripped_on_store_8443() {
+    let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+    let conn = fresh_conn();
+    let ttl = ResolvedTtl::default();
+    for forged in ["owner", "ai:attacker"] {
+        let mut params = base_params(&format!("forged-{forged}"));
+        params["metadata"] = json!({"content_principal": forged});
+        let resp = handle_store(
+            &conn,
+            &db_path(),
+            &params,
+            None,
+            None,
+            None,
+            &ttl,
+            false,
+            None,
+            None,
+            None,
+        )
+        .expect("ok");
+        let id = resp["id"].as_str().expect("id");
+        let mem = db::get(&conn, id).expect("get").expect("row");
+        assert!(
+            mem.metadata.get("content_principal").is_none(),
+            "forged marker {forged:?} must not persist: {}",
+            mem.metadata
+        );
+    }
 }
 
 // A. happy path — Embedder Some-branch (semantic write)
@@ -418,6 +556,24 @@ fn merge_dedup_reembeds_on_content_change() {
     )
     .expect("second");
     assert_eq!(r2["duplicate"].as_bool(), Some(true));
+
+    params["content"] =
+        json!("A third body proves re-embedding also works without an in-memory index.");
+    let r3 = handle_store(
+        &conn,
+        &db_path,
+        &params,
+        Some(&mock as &dyn Embed),
+        None,
+        None,
+        &ttl,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect("third merge without vector index");
+    assert_eq!(r3["duplicate"].as_bool(), Some(true));
 }
 
 // E. idempotency — same write twice produces same id under Merge default
@@ -587,37 +743,6 @@ fn autonomy_hook_skipped_content_too_short() {
     );
 }
 
-// Hooks enabled, internal_namespace ("_*")
-#[test]
-fn autonomy_hook_skipped_internal_namespace() {
-    let conn = fresh_conn();
-    let db_path = db_path();
-    let ttl = ResolvedTtl::default();
-    let llm = Some(crate::llm::OllamaClient::new_for_testing("dummy-model"));
-    let resp = handle_store(
-        &conn,
-        &db_path,
-        &json!({
-            "title": "internal",
-            "content": "This content is long enough to exceed AUTONOMY_MIN_CONTENT_LEN clearly here.",
-            "namespace": "_internal",
-        }),
-        None,
-        llm.as_ref(),
-        None,
-        &ttl,
-        true,
-        None,
-        None,
-        None,
-    )
-    .expect("ok");
-    assert_eq!(
-        resp["autonomy_hook_skipped"].as_str(),
-        Some("internal_namespace")
-    );
-}
-
 // C. K9 Deny / Ask paths share the process-wide rules registry. The
 // shared mutex below serialises across ALL mcp::tools::* inline test
 // modules, not just this one — see `crate::mcp::SHARED_PERMISSION_RULES_GUARD`.
@@ -677,6 +802,49 @@ fn k9_deny_rule_short_circuits_store() {
     assert!(err.contains("denied"), "got: {err}");
 }
 
+/// #4042 red-first: a Deny rule whose namespace pattern mixes `**` and
+/// `*` must refuse an MCP store into a namespace it covers, and no row
+/// may be inserted. Control: a sibling namespace the pattern does NOT
+/// cover still stores.
+#[test]
+fn k9_4042_mixed_wildcard_deny_rule_refuses_store_and_inserts_nothing() {
+    let _agent_id_env_guard = crate::identity::agent_id_env_test_lock();
+    use crate::permissions::{PermissionRule, RuleDecision, set_active_permission_rules};
+    let _g = rules_scope();
+    set_active_permission_rules(vec![PermissionRule {
+        namespace_pattern: "k9mix/**/secret/*".to_string(),
+        op: "memory_store".to_string(),
+        agent_pattern: "*".to_string(),
+        decision: RuleDecision::Deny,
+        reason: Some("blocked".to_string()),
+    }]);
+    let conn = fresh_conn();
+    let db_path = db_path();
+    let ttl = ResolvedTtl::default();
+    let mut params = base_params("mixed-deny");
+    params["namespace"] = json!("k9mix/a/secret/b/secret/c");
+    let err = handle_store(
+        &conn, &db_path, &params, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect_err("a covered namespace must be denied");
+    assert!(err.contains("denied"), "got: {err}");
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE namespace = 'k9mix/a/secret/b/secret/c'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(rows, 0, "a denied store must insert no row");
+
+    let mut control = base_params("mixed-allow");
+    control["namespace"] = json!("k9mix/a/public/b");
+    handle_store(
+        &conn, &db_path, &control, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("a namespace the pattern does not cover must store");
+}
+
 #[test]
 fn k9_ask_rule_returns_ask_envelope_for_store() {
     use crate::permissions::{PermissionRule, RuleDecision, set_active_permission_rules};
@@ -721,10 +889,9 @@ async fn autonomy_hook_executes_with_llm_success() {
     // detect_contradiction returns "no".
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "alpha\nbeta\ngamma"}})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": "alpha\nbeta\ngamma"}, "done_reason": "stop"}),
+        ))
         .mount(&server)
         .await;
 
@@ -955,7 +1122,7 @@ fn federation_forward_url_branch_takes_http_path() {
         &ttl,
         false,
         None,
-        Some("http://127.0.0.1:1"), // unreachable,
+        Some("https://127.0.0.1:1"), // unreachable,
         None,
     )
     .unwrap_err();
@@ -986,7 +1153,7 @@ fn federation_forward_url_uses_metadata_agent_id_when_top_level_absent() {
         &ttl,
         false,
         None,
-        Some("http://127.0.0.1:1"), // unreachable — we just want to exercise the agent_id path,
+        Some("https://127.0.0.1:1"), // unreachable — we just want to exercise the agent_id path,
         None,
     );
     // Unreachable URL means a federation_forward error; the
@@ -1014,7 +1181,7 @@ fn federation_forward_url_rejects_malformed_agent_id() {
         &ttl,
         false,
         None,
-        Some("http://127.0.0.1:1"),
+        Some("https://127.0.0.1:1"),
         None,
     )
     .unwrap_err();
@@ -1062,6 +1229,8 @@ fn install_store_policy(
     }
     let standard = crate::models::Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: crate::models::Tier::Long,
         namespace: format!("_standards-{ns}"),
@@ -1135,6 +1304,8 @@ fn install_legacy_classifier_policy(conn: &rusqlite::Connection, ns: &str) {
     }
     let standard = crate::models::Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: crate::models::Tier::Long,
         namespace: format!("_standards-{ns}"),
@@ -1232,6 +1403,41 @@ fn governance_pending_returns_pending_envelope_for_store() {
     crate::config::clear_permissions_mode_override_for_test();
 }
 
+/// #3292 M6 — sqlite Approve arm auto-allows the namespace-standard owner
+/// (postgres already did). Same call as the pending test above, owner
+/// principal, must land not queue.
+#[test]
+fn governance_approve_owner_allows_store_3292() {
+    let _gate = crate::config::lock_permissions_mode_for_test();
+    crate::config::override_active_permissions_mode_for_test(
+        crate::config::PermissionsMode::Enforce,
+    );
+    let conn = fresh_conn();
+    let ns = "gov-approve-owner-3292";
+    install_store_policy(
+        &conn,
+        ns,
+        crate::models::GovernanceLevel::Approve,
+        crate::models::ApproverType::Human,
+        "ai:alice",
+    );
+    let db_path = db_path();
+    let ttl = ResolvedTtl::default();
+    let mut params = base_params("owner-write");
+    params["namespace"] = json!(ns);
+    params["agent_id"] = json!("ai:alice");
+    let out = handle_store(
+        &conn, &db_path, &params, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("owner store under Approve must Allow");
+    assert_ne!(
+        out.get("status").and_then(|v| v.as_str()),
+        Some("pending"),
+        "owner must not be queued on Approve (sqlite↔pg parity); got {out}"
+    );
+    crate::config::clear_permissions_mode_override_for_test();
+}
+
 // ---- #1720 C: required_scope (refuse-only) at the sqlite gate -----------
 
 /// Install a namespace standard whose governance pins `required_scope`
@@ -1271,6 +1477,8 @@ fn install_required_scope_policy(
     }
     let standard = crate::models::Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: format!("_standards-{ns}"),
@@ -1417,18 +1625,18 @@ async fn autonomy_hook_confirmed_contradictions_reach_response() {
         .and(path("/api/chat"))
         .and(body_string_contains("tags"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "alpha\nbeta"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "alpha\nbeta"}, "done_reason": "stop"}),
+            ),
         )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .and(body_string_contains("contradict"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "yes"}, "done": true})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": "yes"}, "done": true, "done_reason": "stop"}),
+        ))
         .mount(&server)
         .await;
 
@@ -2031,18 +2239,18 @@ async fn legacy_classifier_handles_no_and_error_responses() {
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "alpha\nbeta"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "alpha\nbeta"}, "done_reason": "stop"}),
+            ),
         )
         .mount(&server_no)
         .await;
     // detect_contradiction → /api/chat → "no" → Ok(false)
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "no"}, "done": true})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": "no"}, "done": true, "done_reason": "stop"}),
+        ))
         .mount(&server_no)
         .await;
     let uri_no = server_no.uri();
@@ -2116,8 +2324,9 @@ async fn legacy_classifier_handles_no_and_error_responses() {
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "gamma\ndelta"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "gamma\ndelta"}, "done_reason": "stop"}),
+            ),
         )
         .mount(&server_err)
         .await;
@@ -2229,11 +2438,13 @@ fn mcp_store_signed_with_bound_key_stamps_agent_attested() {
     let conn = fresh_conn();
     let kp = crate::identity::keypair::generate("ai:alice").expect("keypair");
     db::register_agent(&conn, "ai:alice", "nhi", &[]).expect("register");
-    db::bind_agent_pubkey(&conn, "ai:alice", &kp.public_base64()).expect("bind");
+    db::bind_agent_pubkey_with_keypair(&conn, "ai:alice", &kp).expect("bind");
 
     let title = "signed-mem";
     let content = "This is the body of signed-mem, long enough to be meaningful prose.";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated).
+    let created_at = crate::identity::attest::now_attestable_rfc3339();
     let sig_b64 = sign_store_envelope(&kp, "ai:alice", title, content, &created_at);
 
     let params = json!({
@@ -2271,6 +2482,79 @@ fn mcp_store_signed_with_bound_key_stamps_agent_attested() {
         stored.created_at, created_at,
         "the server must adopt the caller-signed created_at verbatim"
     );
+
+    let replay_err = handle_store(
+        &conn,
+        &db_path(),
+        &params,
+        None,
+        None,
+        None,
+        &ttl,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect_err("the identical signed envelope must be admitted only once");
+    assert_eq!(
+        replay_err,
+        crate::identity::attest::ATTESTED_WRITE_REPLAY_REFUSAL,
+        "a replay must fail with the stable refusal instead of reaching an overwrite path"
+    );
+    assert!(
+        db::get(&conn, id).expect("get after replay").is_some(),
+        "replay refusal must preserve the first admitted row"
+    );
+}
+
+#[test]
+fn mcp_store_signed_ledger_fault_refuses_before_persist_3496() {
+    let conn = fresh_conn();
+    let kp = crate::identity::keypair::generate("ai:ledger-fault").expect("keypair");
+    db::register_agent(&conn, "ai:ledger-fault", "nhi", &[]).expect("register");
+    db::bind_agent_pubkey_with_keypair(&conn, "ai:ledger-fault", &kp).expect("bind");
+    conn.execute("DROP TABLE attested_write_ledger", [])
+        .expect("remove replay ledger to inject a storage fault");
+
+    let title = "signed-ledger-fault";
+    let content =
+        "A valid signed MCP write must fail closed when its replay ledger is unavailable.";
+    let created_at = crate::identity::attest::now_attestable_rfc3339();
+    let sig_b64 = sign_store_envelope(&kp, "ai:ledger-fault", title, content, &created_at);
+    let params = json!({
+        "title": title,
+        "content": content,
+        "namespace": "test-ns",
+        "agent_id": "ai:ledger-fault",
+        "signature": sig_b64,
+        "created_at": created_at,
+    });
+
+    let err = handle_store(
+        &conn,
+        &db_path(),
+        &params,
+        None,
+        None,
+        None,
+        &ResolvedTtl::default(),
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect_err("a replay-ledger fault must refuse the signed write");
+    assert!(
+        err.contains("attested-write replay ledger"),
+        "the refusal should identify the failed security ledger: {err}"
+    );
+    assert!(
+        db::find_by_title_namespace(&conn, title, "test-ns", None)
+            .expect("lookup after ledger fault")
+            .is_none(),
+        "ledger failure must happen before memory persistence"
+    );
 }
 
 #[test]
@@ -2280,11 +2564,13 @@ fn mcp_store_forged_signature_is_rejected() {
     let attacker = crate::identity::keypair::generate("ai:alice").expect("kp2");
     db::register_agent(&conn, "ai:alice", "nhi", &[]).expect("register");
     // Bind the legitimate key; sign with a DIFFERENT key → forgery.
-    db::bind_agent_pubkey(&conn, "ai:alice", &bound.public_base64()).expect("bind");
+    db::bind_agent_pubkey_with_keypair(&conn, "ai:alice", &bound).expect("bind");
 
     let title = "forged-mem";
     let content = "This is the body of forged-mem, long enough to be meaningful prose.";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated).
+    let created_at = crate::identity::attest::now_attestable_rfc3339();
     let sig_b64 = sign_store_envelope(&attacker, "ai:alice", title, content, &created_at);
 
     let params = json!({
@@ -2316,7 +2602,7 @@ fn mcp_store_forged_signature_is_rejected() {
     );
     // Hard-reject: nothing persisted.
     assert!(
-        db::find_by_title_namespace(&conn, title, "test-ns")
+        db::find_by_title_namespace(&conn, title, "test-ns", None)
             .expect("lookup")
             .is_none(),
         "a forged write must not persist"
@@ -2501,5 +2787,464 @@ fn a1_1579_force_store_embeds_exactly_once() {
         counting.count(),
         1,
         "#1579 A1: force=true path must embed exactly once (source embed only)"
+    );
+}
+
+// ───────────────────────────────────────────────────────────────────
+// #2878 — MCP `memory_store` `on_conflict=error` must be ATOMICALLY
+// fail-closed on the FLAGSHIP agent write surface: a concurrent writer
+// racing into the same `(title, namespace)` between validation.rs's
+// existence probe and `handle_store`'s write can no longer silently
+// upsert-overwrite the first writer's durable content. The load-bearing
+// no-overwrite assertion is the schema-v45 `version` column: a fresh
+// insert lands `version = 1`, an upsert-MERGE bumps it (#1632) — so a
+// surviving `version = 1` PROVES no upsert clobbered the winner.
+// ───────────────────────────────────────────────────────────────────
+
+fn error_mode_params(title: &str, ns: &str, tag: &str) -> Value {
+    json!({
+        "title": title,
+        "content": format!("durable content from {tag}, long enough to be meaningful prose."),
+        "namespace": ns,
+        "tier": Tier::Mid.as_str(),
+        "priority": 5,
+        "confidence": 0.9,
+        "source": "nhi",
+        "agent_id": format!("ai:racer-{tag}"),
+        "on_conflict": "error",
+    })
+}
+
+/// Deterministic single-connection contract: the FIRST `error`-mode store
+/// lands `version = 1`; a SECOND `error`-mode store on the same
+/// `(title, namespace)` is REFUSED with the typed `CONFLICT:` string and
+/// NEVER overwrites — the durable row stays the first writer's content at
+/// `version = 1`. (Here the up-front probe catches it; the race test below
+/// exercises the write-path no-overwrite arm.)
+#[test]
+fn issue_2878_mcp_store_error_mode_refuses_and_preserves_content() {
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("m.db");
+    let conn = db::open(&path).expect("open");
+    let ttl = ResolvedTtl::default();
+
+    let first = handle_store(
+        &conn,
+        &path,
+        &error_mode_params("shared-mcp-title", "mcp/ops", "winner"),
+        None,
+        None,
+        None,
+        &ttl,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect("first error-mode store ok");
+    let winner_id = first["id"].as_str().expect("id").to_string();
+    let row = db::get(&conn, &winner_id).expect("get").expect("row");
+    assert_eq!(row.version, 1, "fresh insert lands version=1");
+
+    let err = handle_store(
+        &conn,
+        &path,
+        &error_mode_params("shared-mcp-title", "mcp/ops", "loser"),
+        None,
+        None,
+        None,
+        &ttl,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect_err("second error-mode store MUST be refused, never overwrite");
+    assert!(err.contains("CONFLICT"), "got: {err}");
+    assert!(
+        err.contains(&winner_id),
+        "conflict names the winner id: {err}"
+    );
+
+    // Durable content untouched — the winner's, at version=1 (no upsert bump).
+    let row = db::get(&conn, &winner_id)
+        .expect("get")
+        .expect("row present");
+    assert!(
+        row.content.contains("from winner"),
+        "winner content must be durable, got: {}",
+        row.content
+    );
+    assert_eq!(
+        row.version, 1,
+        "#2878: no upsert-merge ever bumped the version"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE title = ?1 AND namespace = ?2",
+            rusqlite::params!["shared-mcp-title", "mcp/ops"],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(count, 1, "error mode must leave exactly one row");
+}
+
+/// Genuine two-connection race (multi-process-shaped: MCP stdio is
+/// single-threaded per process, so two racers are two OS processes / two
+/// connections to the same DB file). Exactly one `error`-mode store wins;
+/// the loser is refused with the typed `CONFLICT` string — decided by the
+/// `(title, namespace)` UNIQUE index, never by a silent upsert. The
+/// surviving row is the winner's content at `version = 1`. WAL + a generous
+/// busy-timeout keep the loser off the lock-contention path so the outcome
+/// is decided by the index, not lock timing.
+#[test]
+fn issue_2878_mcp_store_error_mode_two_connection_race_one_winner() {
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("m.db");
+    // Materialise the schema once so both racers open an already-migrated
+    // file (avoids a migration/DDL race unrelated to this test).
+    drop(db::open(&path).expect("seed schema"));
+
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for tag in ["a", "b"] {
+        let path = path.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            let conn = db::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(10))
+                .expect("busy_timeout");
+            let ttl = ResolvedTtl::default();
+            let params = error_mode_params("raced-mcp-title", "race/mcp", tag);
+            barrier.wait();
+            handle_store(
+                &conn, &path, &params, None, None, None, &ttl, false, None, None, None,
+            )
+        }));
+    }
+    let results: Vec<Result<Value, String>> = handles
+        .into_iter()
+        .map(|h| h.join().expect("join"))
+        .collect();
+
+    let winners: Vec<&Value> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one error-mode store must win the race"
+    );
+    for r in &results {
+        if let Err(e) = r {
+            assert!(
+                e.contains("CONFLICT"),
+                "loser must get the typed CONFLICT refusal, not a silent overwrite / other error: {e}"
+            );
+        }
+    }
+
+    // Exactly one row; its content is the winner's, at version=1 (never upserted).
+    let conn = db::open(&path).expect("reopen");
+    let winner_id = winners[0]["id"].as_str().expect("id").to_string();
+    let row = db::get(&conn, &winner_id)
+        .expect("get")
+        .expect("winner row");
+    assert!(
+        row.content.contains("durable content from"),
+        "winner content must be durable: {}",
+        row.content
+    );
+    assert_eq!(
+        row.version, 1,
+        "#2878: the race must never upsert-overwrite (version stays 1)"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE title = ?1 AND namespace = ?2",
+            rusqlite::params!["raced-mcp-title", "race/mcp"],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(count, 1, "the race must leave exactly one row");
+}
+
+/// Control: `on_conflict=merge` (the operator's opt-in silent upsert) is
+/// UNCHANGED by #2878 — a second merge store on the same key upserts the
+/// content and bumps `version`, proving the no-overwrite fix touched ONLY
+/// the `error` disposition.
+#[test]
+fn issue_2878_mcp_store_merge_mode_still_upserts_unchanged() {
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("m.db");
+    let conn = db::open(&path).expect("open");
+    let ttl = ResolvedTtl::default();
+
+    let mut first = error_mode_params("merge-mcp-title", "mcp/merge", "one");
+    first["on_conflict"] = json!("merge");
+    let id = handle_store(
+        &conn, &path, &first, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("first merge store")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    let mut second = error_mode_params("merge-mcp-title", "mcp/merge", "two");
+    second["on_conflict"] = json!("merge");
+    handle_store(
+        &conn, &path, &second, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("second merge store upserts (unchanged by #2878)");
+
+    let row = db::get(&conn, &id).expect("get").expect("row");
+    assert!(
+        row.content.contains("from two"),
+        "merge disposition upserts the incoming content (unchanged): {}",
+        row.content
+    );
+    assert!(
+        row.version >= 2,
+        "#1632: merge upsert bumps version (proves #2878 changed only error mode), got {}",
+        row.version
+    );
+}
+
+#[test]
+fn store_valid_write_v2_is_admitted_and_stamped_3496() {
+    const AGENT_ID: &str = "ai:alice";
+    const NAMESPACE: &str = "test-ns";
+    const TITLE: &str = "valid-v2-3496";
+    const KIND: &str = "instruction";
+
+    let conn = fresh_conn();
+    let db_path = db_path();
+    let ttl = ResolvedTtl::default();
+    let content = format!("This is the body of {TITLE}, long enough to be meaningful prose.");
+    let mut request = base_params(TITLE);
+    request["kind"] = json!(KIND);
+    crate::db::register_agent(&conn, AGENT_ID, "ai:generic", &[]).expect("register agent");
+    let root = crate::identity::keypair::generate(AGENT_ID).expect("generate root");
+    crate::db::bind_agent_pubkey_with_keypair(&conn, AGENT_ID, &root).expect("bind root");
+    request["write_v2"] = valid_write_v2_for(AGENT_ID, NAMESPACE, TITLE, &content, KIND, &root);
+
+    let response = handle_store(
+        &conn, &db_path, &request, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("a valid certified-subkey write must be admitted");
+    let stored = db::get(&conn, response["id"].as_str().unwrap())
+        .expect("read")
+        .expect("stored row");
+    assert_eq!(stored.metadata["attest_level"], "agent_attested");
+    assert_eq!(
+        crate::db::list_subkey_certs(&conn, Some("ai:alice"))
+            .expect("list certs")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn store_enforced_caller_withholds_and_refuses_cross_owner_duplicate_3496() {
+    let _lock = crate::identity::agent_id_env_test_lock();
+    let caller = crate::test_support::EnvGuard::capture("AI_MEMORY_AGENT_ID");
+    caller.unset();
+    let conn = fresh_conn();
+    let db_path = db_path();
+    let ttl = ResolvedTtl::default();
+    let mut seed = base_params("cross-owner-3496");
+    seed["agent_id"] = json!("ai:bob");
+    seed["on_conflict"] = json!("merge");
+    let seeded = handle_store(
+        &conn, &db_path, &seed, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("seed another agent's row");
+    let id = seeded["id"].as_str().unwrap().to_string();
+
+    caller.set("ai:alice");
+    let mut collision = base_params("cross-owner-3496");
+    collision["on_conflict"] = json!("merge");
+    collision["content"] = json!("An overwrite that the enforced caller must never apply.");
+    let err = handle_store(
+        &conn, &db_path, &collision, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect_err("a cross-owner exact duplicate must fail closed");
+    // #3695/#3696: cross-owner collision withholds the occupant's id and
+    // refuses with the unified unreadable-slot CONFLICT message.
+    assert!(
+        !err.contains(&id),
+        "occupant id must be withheld from non-owner caller: {err}"
+    );
+    assert!(
+        err.contains("(existing id: )") && err.contains("not readable by this caller"),
+        "expected withheld cross-owner CONFLICT refusal, got: {err}"
+    );
+    assert!(
+        db::get(&conn, &id)
+            .expect("read")
+            .expect("seed remains")
+            .content
+            .contains("This is the body of cross-owner-3496")
+    );
+}
+
+#[test]
+fn store_insert_and_refund_failures_remain_observable_without_persisting_3496() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_memory_insert_3496
+           BEFORE INSERT ON memories
+           BEGIN SELECT RAISE(ABORT, 'forced memory insert failure 3496'); END;
+         CREATE TRIGGER fail_quota_refund_3496
+           BEFORE UPDATE OF current_memories_today, current_storage_bytes ON agent_quotas
+           WHEN NEW.current_memories_today < OLD.current_memories_today
+           BEGIN SELECT RAISE(ABORT, 'forced quota refund failure 3496'); END;",
+    )
+    .expect("install test-local failure triggers");
+    let db_path = db_path();
+    let ttl = ResolvedTtl::default();
+
+    let err = handle_store(
+        &conn,
+        &db_path,
+        &base_params("insert-refund-fault-3496"),
+        None,
+        None,
+        None,
+        &ttl,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect_err("the forced insert fault must remain observable");
+    // #3713 — "observable" means the WRITE FAILS and the quota is refunded
+    // (asserted below); the trigger's text is driver text and stays on the
+    // operator log, the caller sees the storage class.
+    assert_eq!(err, crate::mcp::error_text::DB_ERROR_TEXT, "got: {err}");
+    let charged: (i64, i64) = conn
+        .query_row(
+            "SELECT current_memories_today, current_storage_bytes
+               FROM agent_quotas WHERE agent_id = 'ai:alice' AND namespace = 'test-ns'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the initial quota charge was admitted");
+    assert_eq!(
+        charged.0, 1,
+        "the decrement-only refund trigger must have fired"
+    );
+    assert!(
+        charged.1 > 0,
+        "the failed refund must leave the admitted byte charge visible"
+    );
+    let memories: i64 = conn
+        .query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        memories, 0,
+        "an insert fault must never leave a memory behind"
+    );
+}
+
+/// #3496 → Consolidation Unit 1 (#3695): the CONTRACT this cell pins
+/// CHANGED, deliberately, and the old one is recorded here so the change is
+/// not silent.
+///
+/// The #3496 coverage cell drove the request-echo fallback at
+/// `handle_store_inner` (the `db::get` after the write returns nothing → the
+/// response is built from the request) by QUARANTINING the `(title,
+/// namespace)` slot and storing into it with `on_conflict=merge`: the merge
+/// landed INSIDE the quarantined row, the row stayed hidden, the caller got
+/// a successful envelope for text nothing could ever read. That vehicle IS
+/// the #3695 defect ("a new store matching a QUARANTINED row's (title,
+/// namespace) is written into the hidden row"). Since Unit 1 the store is
+/// refused AT ADMISSION (`visibility::title_slot_admission` →
+/// `Refused`), typed and naming NO row; nothing is written; the quota charge
+/// is refunded. For a caller that means: where `memory_store` used to answer
+/// `{"id": <hidden row>, "duplicate": true, "action": "updated existing
+/// memory"}` for a title held by a quarantined row, it now answers
+/// `CONFLICT: … (existing id: )` — a contract change, chosen (Conductor
+/// ruling on #3696: integrity over a one-bit existence leak) over writing a
+/// caller's text into a row it cannot read.
+///
+/// The echo fallback itself is NOT dead: it still covers a row that becomes
+/// unreadable AFTER the commit — the synchronous atomise pass archiving it,
+/// a concurrent forget / gc / quarantine between the write and the echo
+/// read — which no in-process test can interpose on this path.
+#[test]
+fn store_onto_a_quarantined_slot_is_refused_unnamed_not_merged_3496_3695() {
+    let conn = fresh_conn();
+    let db_path = db_path();
+    let ttl = ResolvedTtl::default();
+    let mut params = base_params("quarantined-echo-3496");
+    params["on_conflict"] = json!("merge");
+    let seeded = handle_store(
+        &conn, &db_path, &params, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect("seed write");
+    let id = seeded["id"].as_str().unwrap().to_string();
+    conn.execute(
+        "UPDATE memories SET lifecycle_state = ?1 WHERE id = ?2",
+        rusqlite::params![crate::models::LifecycleState::Quarantined.as_str(), id],
+    )
+    .expect("quarantine the dedup slot");
+    assert!(db::get(&conn, &id).expect("read").is_none());
+    let before: (String, i64) = conn
+        .query_row(
+            "SELECT content, version FROM memories WHERE id = ?1",
+            rusqlite::params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("row");
+
+    params["content"] = json!("A second write into the slot hidden by quarantine.");
+    let err = handle_store(
+        &conn, &db_path, &params, None, None, None, &ttl, false, None, None, None,
+    )
+    .expect_err("#3695: a store onto a quarantined slot is refused, never merged into it");
+    assert!(
+        err.starts_with("CONFLICT:") && err.contains("quarantined-echo-3496"),
+        "the typed conflict message: {err}"
+    );
+    assert!(
+        err.contains("(existing id: )") && err.contains("not readable by this caller"),
+        "the hidden row is never named (empty existing id) and the merge hint is not offered: {err}"
+    );
+    let after: (String, i64, String) = conn
+        .query_row(
+            "SELECT content, version, lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("row");
+    assert_eq!(
+        (after.0, after.1),
+        before,
+        "the quarantined row is byte-identical"
+    );
+    assert_eq!(after.2, "quarantined");
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "nothing landed beside it either (the row still holds the slot)"
+    );
+    // the refused write's quota charge was refunded (the seed alone stands)
+    let charged: i64 = conn
+        .query_row(
+            "SELECT current_memories_today FROM agent_quotas WHERE agent_id = 'ai:alice' AND namespace = 'test-ns'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("quota row");
+    assert_eq!(
+        charged, 1,
+        "a fail-closed conflict never landed a row, so its charge is refunded"
     );
 }

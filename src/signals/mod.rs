@@ -155,6 +155,7 @@ pub fn row_to_signal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Signal> {
 /// # Errors
 /// Propagates the `rusqlite` insert error.
 pub fn insert(conn: &Connection, signal: &Signal) -> rusqlite::Result<String> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     conn.execute(
         "INSERT INTO signals \
             (id, namespace, from_agent, to_agent, subject, body, signal_type, \
@@ -201,6 +202,10 @@ pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Signal>> {
 /// is `Some`, returns both direct messages (`to_agent = ?2`) and broadcasts
 /// (`to_agent IS NULL`); when `None`, returns every signal in the namespace.
 ///
+/// #3011 — ACKNOWLEDGED signals are excluded (`acknowledged_at IS NULL`): an
+/// inbox that keeps re-returning acked signals re-serves the same work forever.
+/// Use [`thread`] / [`get`] to read an already-acked signal by correlation / id.
+///
 /// # Errors
 /// Propagates the `rusqlite` query error.
 pub fn list_inbox(
@@ -210,7 +215,7 @@ pub fn list_inbox(
     limit: usize,
 ) -> rusqlite::Result<Vec<Signal>> {
     let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-    let mut sql = format!("{SIGNAL_SELECT_SQL} WHERE namespace = ?");
+    let mut sql = format!("{SIGNAL_SELECT_SQL} WHERE namespace = ? AND acknowledged_at IS NULL");
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(namespace.to_string())];
     if let Some(agent) = to_agent {
         sql.push_str(" AND (to_agent = ? OR to_agent IS NULL)");
@@ -246,12 +251,38 @@ pub fn thread(conn: &Connection, correlation_id: &str) -> rusqlite::Result<Vec<S
     Ok(out)
 }
 
+/// #3011 — retention: delete every signal whose caller-declared `expires_at`
+/// has passed (`expires_at IS NOT NULL AND expires_at <= now`). Only
+/// caller-declared-ephemeral signals are reaped, so this is intended TTL
+/// expiry, never unintentional loss of a durable record. Returns the number of
+/// rows deleted. Driven best-effort from the `db::gc` chokepoint so every gc
+/// topology (serve daemon, MCP stdio, CLI) prunes without a background loop.
+///
+/// The blanket time-based retention of the OTHER coordination tables (acked /
+/// non-expiring signals, terminal actions, resolved checkpoints, routine_runs)
+/// is DEFERRED: resolved checkpoints are attested separation-of-duties freeze
+/// anchors, so their retention posture is a data-integrity (T3/T4) design call
+/// that needs a 5-agent vote + an archive-before-delete design, not a raw
+/// `DELETE`. See the #3011 report note.
+///
+/// # Errors
+/// Propagates the `rusqlite` delete error.
+pub fn prune_expired(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+    let n = conn.execute(
+        "DELETE FROM signals WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+        params![now],
+    )?;
+    Ok(n)
+}
+
 /// Stamp `delivered_at` on a signal once. Returns `true` when this call set
 /// the timestamp, `false` when it was already delivered (or no row matched).
 ///
 /// # Errors
 /// Propagates the `rusqlite` update error.
 pub fn mark_delivered(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let n = conn.execute(
         "UPDATE signals SET delivered_at = ?1 WHERE id = ?2 AND delivered_at IS NULL",
         params![now, id],
@@ -265,6 +296,7 @@ pub fn mark_delivered(conn: &Connection, id: &str, now: i64) -> rusqlite::Result
 /// # Errors
 /// Propagates the `rusqlite` update error.
 pub fn mark_read(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let n = conn.execute(
         "UPDATE signals SET read_at = ?1 WHERE id = ?2 AND read_at IS NULL",
         params![now, id],
@@ -272,12 +304,111 @@ pub fn mark_read(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool
     Ok(n > 0)
 }
 
+/// #3364 — why a signal acknowledgement was REFUSED.
+///
+/// `memory_signal_ack` carried NO authorization: any co-located agent could
+/// stamp `acknowledged_at` on a signal addressed to somebody else. Two things
+/// made that worse than a nuisance:
+///
+/// - the `memory_signal_inbox` surface is UNACKED-ONLY (#3171), so a wrongful
+///   ack makes the message VANISH from its real addressee's inbox — silent
+///   coordination-message loss, not merely a wrong flag;
+/// - the handler had no actor, so the `coordination.signal_ack` audit row was
+///   attributed to the signal's `to_agent`. The tamper-evident record NAMED
+///   THE VICTIM as the acknowledger, which is worse than no record at all: an
+///   auditor reading the chain is told alice acked when bob did.
+///
+/// The refusal is a typed error (not a `String`) so the MCP, and any future
+/// HTTP/SAL, lane can render or classify it without re-parsing prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AckDenied {
+    /// The resolved caller is not the signal's addressee. The addressee is
+    /// deliberately NOT echoed back: a refused caller learns only that it may
+    /// not ack this id, never who the message was for.
+    NotAddressee {
+        /// The signal the caller tried to acknowledge.
+        signal_id: String,
+        /// The RESOLVED caller identity (never a caller-asserted body value).
+        caller: String,
+    },
+    /// The signal is a namespace BROADCAST (`to_agent` NULL or blank), so it
+    /// has no addressee to bind an acknowledgement to. `acknowledged_at` is a
+    /// single column on the row, so letting any one recipient ack a broadcast
+    /// would hide it from EVERY other recipient's (unacked-only) inbox.
+    Broadcast {
+        /// The broadcast signal the caller tried to acknowledge.
+        signal_id: String,
+    },
+}
+
+impl std::fmt::Display for AckDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAddressee { signal_id, caller } => write!(
+                f,
+                "refused signal_ack {signal_id}: caller {caller} is not the addressee of this \
+                 signal — only the agent a signal is addressed to may acknowledge it"
+            ),
+            Self::Broadcast { signal_id } => write!(
+                f,
+                "refused signal_ack {signal_id}: a namespace broadcast has no addressee, so no \
+                 single agent may acknowledge it on behalf of the namespace"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AckDenied {}
+
+/// #3364 — THE authorization decision for a signal acknowledgement.
+///
+/// Side-effect-free and backend-agnostic on purpose: it takes the STORED
+/// signal (the durable truth — never a caller-supplied echo of it) and the
+/// RESOLVED caller identity, so the sqlite MCP lane and any future
+/// HTTP/SAL lane can share one verdict instead of re-deriving it. Callers
+/// must load the row and run this BEFORE stamping anything.
+///
+/// Fail-closed: a signal with no addressee (a namespace broadcast, or a blank
+/// `to_agent`) is refused rather than acked by whoever asked first. Both sides
+/// are compared trimmed, so trailing whitespace in a stored `to_agent` cannot
+/// lock its own addressee out.
+///
+/// # Errors
+/// [`AckDenied::NotAddressee`] when the caller is not the addressee;
+/// [`AckDenied::Broadcast`] when the signal has no addressee at all.
+pub fn authorize_ack(signal: &Signal, caller: &str) -> Result<(), AckDenied> {
+    let addressee = signal
+        .to_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    let Some(addressee) = addressee else {
+        return Err(AckDenied::Broadcast {
+            signal_id: signal.id.clone(),
+        });
+    };
+    if addressee == caller.trim() {
+        Ok(())
+    } else {
+        Err(AckDenied::NotAddressee {
+            signal_id: signal.id.clone(),
+            caller: caller.to_string(),
+        })
+    }
+}
+
 /// Stamp `acknowledged_at` on a signal once. Returns `true` when this call set
 /// the timestamp, `false` when it was already acked (or no row matched).
+///
+/// **Authorization is NOT enforced here** — this is the raw stamp. Every
+/// caller must first load the row and clear it through [`authorize_ack`]
+/// (#3364); a bare `false` return cannot distinguish "already acked" from
+/// "not yours", which is exactly the silent no-op the refusal must replace.
 ///
 /// # Errors
 /// Propagates the `rusqlite` update error.
 pub fn mark_acked(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let n = conn.execute(
         "UPDATE signals SET acknowledged_at = ?1 WHERE id = ?2 AND acknowledged_at IS NULL",
         params![now, id],
@@ -359,6 +490,61 @@ mod tests {
         // to_agent = None returns every signal in the namespace.
         let all = list_inbox(&conn, "_sig", None, 50).unwrap();
         assert_eq!(all.len(), 3);
+    }
+
+    /// #3011 — acknowledged signals are excluded from the inbox (an acked inbox
+    /// that re-returns the same signal re-serves the same work forever).
+    #[test]
+    fn list_inbox_excludes_acked_signals_3011() {
+        let conn = fresh();
+        insert(&conn, &sample("unacked")).unwrap();
+        let mut acked = sample("acked");
+        acked.created_at = 1_700_000_100;
+        insert(&conn, &acked).unwrap();
+        assert!(mark_acked(&conn, "acked", 1_700_000_200).unwrap());
+
+        let inbox = list_inbox(&conn, "_sig", Some("agent-to"), 50).unwrap();
+        let ids: Vec<&str> = inbox.iter().map(|s| s.id.as_str()).collect();
+        assert!(
+            ids.contains(&"unacked"),
+            "an unacked signal is in the inbox"
+        );
+        assert!(
+            !ids.contains(&"acked"),
+            "an acked signal is excluded from the inbox"
+        );
+        // The namespace-wide view (to_agent = None) also excludes acked signals.
+        let all = list_inbox(&conn, "_sig", None, 50).unwrap();
+        assert_eq!(all.len(), 1, "only the unacked signal remains in the inbox");
+    }
+
+    /// #3011 — `prune_expired` reaps ONLY caller-declared-ephemeral signals whose
+    /// `expires_at` has passed; non-expiring + future-expiring signals survive.
+    #[test]
+    fn prune_expired_reaps_only_expired_signals_3011() {
+        let conn = fresh();
+        insert(&conn, &sample("keep")).unwrap();
+        let mut future = sample("future");
+        future.expires_at = Some(2_000_000_000);
+        insert(&conn, &future).unwrap();
+        let mut past = sample("past");
+        past.expires_at = Some(1_000_000_000);
+        insert(&conn, &past).unwrap();
+
+        let n = prune_expired(&conn, 1_700_000_000).unwrap();
+        assert_eq!(n, 1, "only the past-expiry signal is reaped");
+        assert!(
+            get(&conn, "keep").unwrap().is_some(),
+            "non-expiring survives"
+        );
+        assert!(
+            get(&conn, "future").unwrap().is_some(),
+            "future-expiring survives"
+        );
+        assert!(
+            get(&conn, "past").unwrap().is_none(),
+            "past-expiring reaped"
+        );
     }
 
     #[test]
@@ -469,5 +655,66 @@ mod tests {
         insert(&conn, &signal).unwrap();
         let got = get(&conn, "signed-db").unwrap().expect("present");
         assert!(verify(&got), "signal read back from the DB must verify");
+    }
+
+    // ---- #3364 authorize_ack ------------------------------------------------
+
+    /// #3364 ALLOWED path — the addressee (and only trivial whitespace
+    /// differences around it) clears the gate.
+    #[test]
+    fn authorize_ack_allows_the_addressee_3364() {
+        let mut s = sample("a1");
+        s.to_agent = Some("ai:alice".to_string());
+        assert_eq!(authorize_ack(&s, "ai:alice"), Ok(()));
+        // Trimmed on both sides so stored/caller whitespace cannot lock the
+        // legitimate addressee out of its own message.
+        assert_eq!(authorize_ack(&s, "  ai:alice  "), Ok(()));
+        s.to_agent = Some(" ai:alice ".to_string());
+        assert_eq!(authorize_ack(&s, "ai:alice"), Ok(()));
+    }
+
+    /// #3364 DENIED path — anyone who is not the addressee is refused, and a
+    /// signal with NO addressee (broadcast, or a blank `to_agent`) is refused
+    /// outright rather than acked by whoever asks first.
+    #[test]
+    fn authorize_ack_refuses_non_addressee_and_broadcast_3364() {
+        let mut s = sample("a2");
+        s.to_agent = Some("ai:alice".to_string());
+        assert_eq!(
+            authorize_ack(&s, "ai:bob"),
+            Err(AckDenied::NotAddressee {
+                signal_id: "a2".to_string(),
+                caller: "ai:bob".to_string(),
+            })
+        );
+        // Case is significant — agent ids are case-sensitive everywhere else.
+        assert!(authorize_ack(&s, "AI:ALICE").is_err());
+        // An empty caller can never be an addressee.
+        assert!(authorize_ack(&s, "").is_err());
+
+        for no_addressee in [None, Some(String::new()), Some("   ".to_string())] {
+            s.to_agent = no_addressee.clone();
+            assert_eq!(
+                authorize_ack(&s, "ai:alice"),
+                Err(AckDenied::Broadcast {
+                    signal_id: "a2".to_string()
+                }),
+                "to_agent={no_addressee:?} has no addressee to bind an ack to"
+            );
+        }
+    }
+
+    /// #3364 — the refusal renders an operator-actionable reason and, for the
+    /// non-addressee case, does NOT disclose who the signal was addressed to.
+    #[test]
+    fn ack_denied_display_does_not_disclose_the_addressee_3364() {
+        let mut s = sample("a3");
+        s.to_agent = Some("ai:alice".to_string());
+        let rendered = authorize_ack(&s, "ai:bob").unwrap_err().to_string();
+        assert!(rendered.contains("ai:bob"), "names the caller: {rendered}");
+        assert!(
+            !rendered.contains("ai:alice"),
+            "must not disclose the addressee: {rendered}"
+        );
     }
 }

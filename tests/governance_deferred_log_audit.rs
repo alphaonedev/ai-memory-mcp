@@ -11,8 +11,9 @@
 //!   the storage hook against a real DB with a refuse rule and assert
 //!   the `governance.refusal` audit row lands after the refusal.
 //! - **`drainer_does_not_block_inserts`** — under concurrent insert
-//!   load with refusals interspersed, no insert request takes > 100 ms
-//!   (deadlock regression pin).
+//!   load with refusals interspersed, every audited-path call returns while
+//!   the drainer flush is held closed (deadlock regression pin; no
+//!   wall-clock budget, #7765).
 //! - **`drainer_restarts_after_panic`** — sink-panic supervisor
 //!   behavior; events submitted before panic land, panic counter
 //!   bumps.
@@ -28,19 +29,29 @@
 //! the HTTP-403 round-trip; this suite is dedicated to the audit
 //! chain.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+/// Hang watchdog on the audited-path loop in `drainer_does_not_block_inserts`;
+/// fires only when a call blocks on the drainer flush, it is not a latency budget.
+const DRAINER_WATCHDOG: Duration = Duration::from_secs(5);
+/// Upper bound on how long `FlushGate::wait_open` parks when no opener arrives.
+const GATE_LOST_OPENER_BOUND: Duration = Duration::from_secs(10);
+/// Audited-path calls issued while the drainer flush is held closed.
+const NO_BLOCK_CALLS: u64 = 50;
+/// Restart budget handed to the supervised drainer in the no-block test.
+const NO_BLOCK_MAX_RESTARTS: u32 = 3;
 
 use ai_memory::db;
 use ai_memory::governance::agent_action::{AgentAction, Decision, check_agent_action_deferred};
 use ai_memory::governance::deferred_audit::{
-    AppendOutcome, DeferredAuditEvent, DeferredAuditQueue, DeferredAuditSink,
-    GOVERNANCE_REFUSAL_EVENT_TYPE, SqliteSignedEventsSink, close_and_flush,
-    install_deferred_audit_drainer, spawn_drainer_task, spawn_supervised_drainer,
+    AppendOutcome, DeferredAuditEvent, DeferredAuditQueue, DeferredAuditSink, DrainError,
+    DrainFlushError, DrainTerminalState, GOVERNANCE_REFUSAL_EVENT_TYPE, SqliteSignedEventsSink,
+    close_and_flush, install_deferred_audit_drainer, spawn_drainer_task, spawn_supervised_drainer,
 };
 use ai_memory::governance::rules_store::{self, Rule};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
+use ed25519_dalek::{Signature, Signer, SigningKey};
 
 mod common;
 use common::*;
@@ -57,9 +68,16 @@ use common::*;
 // Test helpers
 // ---------------------------------------------------------------------------
 
-/// Tempdir helper — honors TMPDIR per the project hard rule.
+/// Tempdir helper pinned to repository-owned scratch space.
 fn fresh_tempdir() -> tempfile::TempDir {
-    tempfile::tempdir().expect("tempdir under TMPDIR")
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".local-runs")
+        .join("test-tmp");
+    std::fs::create_dir_all(&scratch).expect("create repository-owned test scratch");
+    tempfile::Builder::new()
+        .prefix("governance-deferred-")
+        .tempdir_in(scratch)
+        .expect("repository-owned governance tempdir")
 }
 
 /// Seed a `memory_write` refuse rule into the `governance_rules` table
@@ -157,7 +175,64 @@ async fn refused_storage_insert_lands_in_signed_events_chain() {
 // Test 2 — drainer never blocks the audited-path call (deadlock pin)
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+/// Gate that holds the drainer's flush closed until the test opens it.
+/// Opening is idempotent. Sinks hold plain clones, and dropping a clone
+/// (for example the supervisor rebuilding its sink) never opens the gate;
+/// only the test body's [`OpenOnDrop`] owner opens it on drop, so a failing
+/// assertion never leaves the drainer parked.
+#[derive(Clone)]
+struct FlushGate(Arc<(Mutex<bool>, Condvar)>);
+
+impl FlushGate {
+    fn closed() -> Self {
+        Self(Arc::new((Mutex::new(false), Condvar::new())))
+    }
+
+    fn open(&self) {
+        let (lock, cvar) = &*self.0;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        cvar.notify_all();
+    }
+
+    /// Block until opened; the bounded wait keeps a lost opener from
+    /// wedging the runtime (CONCURRENCY-17). The 5 s watchdog on the audited
+    /// loop fires first, so the real worst case for a flush dependency is
+    /// about 5 s; this bound only caps a lost opener at 10 s.
+    fn wait_open(&self) {
+        let (lock, cvar) = &*self.0;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = cvar
+            .wait_timeout_while(guard, GATE_LOST_OPENER_BOUND, |open| !*open)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Single owner held by the test body: opens the gate when it goes out of
+/// scope, including on a panic unwind. Deliberately not `Clone`.
+struct OpenOnDrop(FlushGate);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// Production sink wrapped so every append waits on the gate.
+struct GatedSink {
+    gate: FlushGate,
+    inner: SqliteSignedEventsSink,
+}
+
+impl DeferredAuditSink for GatedSink {
+    fn append(&mut self, event: &DeferredAuditEvent) -> anyhow::Result<AppendOutcome> {
+        self.gate.wait_open();
+        self.inner.append(event)
+    }
+}
+
+// Multi-thread flavor: the gated sink parks a worker thread, and the test
+// body must keep running on another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drainer_does_not_block_inserts() {
     let (signing, _env_guard) = install_test_operator_key();
     let dir = fresh_tempdir();
@@ -172,29 +247,73 @@ async fn drainer_does_not_block_inserts() {
         "refuse for the no-block test",
     );
 
-    let (queue, supervisor) = install_deferred_audit_drainer(&db_path);
-
-    // Run 50 audited-path calls back-to-back. Time each one and
-    // assert p99 < 100 ms — every call must return without waiting
-    // for the drainer to flush.
-    let conn = db::open(&db_path).expect("open consult conn");
-    let action = refusal_action();
-    let mut elapsed: Vec<Duration> = Vec::with_capacity(50);
-    for _ in 0..50 {
-        let start = Instant::now();
-        let decision =
-            check_agent_action_deferred(&conn, "agent:no-block", &action, &queue).unwrap();
-        elapsed.push(start.elapsed());
-        assert!(decision.is_refusal());
-    }
-    elapsed.sort();
-    // p99 of 50 samples is samples[49] (the max).
-    let p99 = elapsed[49];
-    assert!(
-        p99 < Duration::from_millis(100),
-        "p99 audited-path call must complete < 100ms; got {p99:?}"
+    // #7765 - blocking-independence proof, no wall-clock budget. The
+    // drainer's flush is held CLOSED for all 50 audited-path calls, so a
+    // call that waited on a flush could never return. Every call returning
+    // a refusal while the gate is closed is the deadlock pin, and it holds
+    // under any host load.
+    // The watchdog must fire before the gate releases a stuck call, otherwise a
+    // blocking regression would pass once the gate bound frees it.
+    const { assert!(DRAINER_WATCHDOG.as_millis() < GATE_LOST_OPENER_BOUND.as_millis()) };
+    let gate = FlushGate::closed();
+    let _open_on_drop = OpenOnDrop(gate.clone());
+    let (queue, receiver) = DeferredAuditQueue::new();
+    let metrics = queue.metrics();
+    let db_for_factory = db_path.clone();
+    let metrics_for_factory = metrics.clone();
+    let gate_for_factory = gate.clone();
+    let supervisor = spawn_supervised_drainer(
+        receiver,
+        move || GatedSink {
+            gate: gate_for_factory.clone(),
+            inner: SqliteSignedEventsSink::with_metrics(
+                db_for_factory.clone(),
+                metrics_for_factory.clone(),
+            ),
+        },
+        metrics.clone(),
+        NO_BLOCK_MAX_RESTARTS,
     );
 
+    // Real watchdog: the loop runs on its own OS thread under a 5 s
+    // timeout, so a flush dependency (or any other hang) fails at 5 s with
+    // this message wherever the audited path blocks. It is not a latency
+    // budget. The thread owns its connection, opened inside the closure.
+    // A detached std thread rather than `spawn_blocking`: the runtime joins
+    // its blocking pool on shutdown, which would hold a failing test open
+    // until the stuck call returned.
+    let loop_db = db_path.clone();
+    let loop_queue = queue.clone();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let conn = db::open(&loop_db).expect("open consult conn");
+        let action = refusal_action();
+        for _ in 0..NO_BLOCK_CALLS {
+            let decision =
+                check_agent_action_deferred(&conn, "agent:no-block", &action, &loop_queue).unwrap();
+            assert!(
+                decision.is_refusal(),
+                "audited-path call must refuse while the drainer flush is closed"
+            );
+        }
+        let _ = done_tx.send(());
+    });
+    tokio::time::timeout(DRAINER_WATCHDOG, done_rx)
+        .await
+        .expect("audited-path loop hung while the drainer flush was closed")
+        .expect("audited-path loop thread panicked");
+    assert_eq!(
+        metrics.submitted_count(),
+        NO_BLOCK_CALLS,
+        "all 50 deferred rows must be queued while the flush is closed"
+    );
+    assert_eq!(
+        metrics.appended_count(),
+        0,
+        "no row may land while the flush gate is closed"
+    );
+
+    gate.open();
     close_and_flush(queue, supervisor).await.unwrap();
 
     // Sanity check — all 50 events landed in the chain.
@@ -206,11 +325,15 @@ async fn drainer_does_not_block_inserts() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(count, 50, "every refusal must chain-log");
+    assert_eq!(
+        u64::try_from(count).unwrap(),
+        NO_BLOCK_CALLS,
+        "every refusal must chain-log"
+    );
 }
 
 // ---------------------------------------------------------------------------
-// Test 3 — supervisor records panic metric on drainer panic
+// Test 3 — supervisor retains receiver and restarts after sink panic
 // ---------------------------------------------------------------------------
 
 /// Sink that panics on the Nth append. Used to exercise the
@@ -231,6 +354,110 @@ impl DeferredAuditSink for PanicOnceSink {
     }
 }
 
+/// v1.0.0 #3164 — a sink that panics on EVERY call, so the supervisor's
+/// restart budget is exhausted rather than recovered from.
+struct AlwaysPanicSink;
+
+impl DeferredAuditSink for AlwaysPanicSink {
+    fn append(&mut self, _event: &DeferredAuditEvent) -> anyhow::Result<AppendOutcome> {
+        panic!("AlwaysPanicSink: unrecoverable sink");
+    }
+}
+
+/// v1.0.0 #3164 — a sink that always returns `Err`, exhausting the budget
+/// through the UNRESOLVED arm rather than the panic arm.
+struct AlwaysErrSink;
+
+impl DeferredAuditSink for AlwaysErrSink {
+    fn append(&mut self, _event: &DeferredAuditEvent) -> anyhow::Result<AppendOutcome> {
+        Err(anyhow::anyhow!("AlwaysErrSink: chain write refused"))
+    }
+}
+
+/// v1.0.0 #3164 — exhausting the restart budget on a PANICKING sink must
+/// produce a TYPED terminal state that is observable while the process is
+/// still running, not a `panic!` that silently kills only the supervisor task
+/// and leaves the daemon serving with a dead audit drainer.
+#[tokio::test]
+async fn supervisor_exhaustion_returns_typed_terminal_state_sink_panicked_3164() {
+    let (queue, rx) = DeferredAuditQueue::new();
+    let metrics = queue.metrics();
+    assert_eq!(
+        metrics.terminal_state(),
+        None,
+        "a fresh drainer has no terminal state"
+    );
+
+    let supervisor = spawn_supervised_drainer(rx, || AlwaysPanicSink, metrics.clone(), 0);
+    let event = DeferredAuditEvent::from_refusal(
+        "agent:terminal",
+        &refusal_action(),
+        &refusal_decision("R-terminal", "terminal panic test"),
+    )
+    .unwrap();
+    assert!(queue.submit(event));
+
+    let err = close_and_flush(queue, supervisor)
+        .await
+        .expect_err("#3164: an exhausted budget must NOT report a clean drain");
+    match err {
+        DrainFlushError::Drain(DrainError::SinkPanicked { max_restarts }) => {
+            assert_eq!(max_restarts, 0);
+        }
+        other => panic!("expected a typed SinkPanicked terminal state, got {other:?}"),
+    }
+
+    // The state is published on the SHARED metrics, so a fleet can see a dead
+    // drainer without awaiting the supervisor.
+    assert_eq!(
+        metrics.terminal_state(),
+        Some(DrainTerminalState::SinkPanicked),
+        "#3164: the terminal state must be observable on the metrics handle"
+    );
+    assert_eq!(
+        metrics.terminal_state().map(DrainTerminalState::as_str),
+        Some("sink_panicked")
+    );
+}
+
+/// Sibling of the above for the UNRESOLVED (`Err`-returning sink) arm, whose
+/// `panic!` had the same invisibility problem.
+#[tokio::test]
+async fn supervisor_exhaustion_returns_typed_terminal_state_sink_unresolved_3164() {
+    let (queue, rx) = DeferredAuditQueue::new();
+    let metrics = queue.metrics();
+
+    let supervisor = spawn_supervised_drainer(rx, || AlwaysErrSink, metrics.clone(), 0);
+    let event = DeferredAuditEvent::from_refusal(
+        "agent:unresolved",
+        &refusal_action(),
+        &refusal_decision("R-unresolved", "terminal unresolved test"),
+    )
+    .unwrap();
+    assert!(queue.submit(event));
+
+    let err = close_and_flush(queue, supervisor)
+        .await
+        .expect_err("#3164: an exhausted budget must NOT report a clean drain");
+    match err {
+        DrainFlushError::Drain(DrainError::SinkUnresolved {
+            max_restarts,
+            ref detail,
+        }) => {
+            assert_eq!(max_restarts, 0);
+            assert!(
+                detail.contains("chain write refused"),
+                "the typed error must carry the underlying cause, got {detail:?}"
+            );
+        }
+        ref other => panic!("expected a typed SinkUnresolved terminal state, got {other:?}"),
+    }
+    assert_eq!(
+        metrics.terminal_state(),
+        Some(DrainTerminalState::SinkUnresolved)
+    );
+}
+
 #[tokio::test]
 async fn drainer_restarts_after_panic() {
     let (queue, rx) = DeferredAuditQueue::new();
@@ -246,27 +473,47 @@ async fn drainer_restarts_after_panic() {
         metrics.clone(),
         1,
     );
-    // Submit one event; the sink panics on call 0.
+    // Submit one event; the sink panics on call 0 and must retry it
+    // with a freshly-built sink while retaining the receiver.
     let event = DeferredAuditEvent::from_refusal(
         "agent:panic",
         &refusal_action(),
         &refusal_decision("R-panic", "panic test"),
     )
     .unwrap();
-    queue.submit(event);
+    assert!(queue.submit(event));
 
-    // The supervisor must observe the panic, record it, and exit.
-    let _ = tokio::time::timeout(Duration::from_secs(2), supervisor)
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while metrics.panic_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("supervisor must observe the injected panic");
+
+    // Exercise the same queue after recovery, then require shutdown
+    // to drain both the retried and post-restart events.
+    let later = DeferredAuditEvent::from_refusal(
+        "agent:after-restart",
+        &refusal_action(),
+        &refusal_decision("R-panic", "panic test"),
+    )
+    .unwrap();
+    assert!(queue.submit(later));
+    close_and_flush(queue, supervisor)
         .await
-        .expect("supervisor must exit after observing panic");
+        .expect("recovered supervisor must drain and exit cleanly");
+
     assert_eq!(
         metrics.panic_count(),
         1,
         "exactly one panic must be recorded"
     );
-    assert!(
-        call_count.load(Ordering::SeqCst) >= 1,
-        "sink must have been invoked before the panic"
+    assert_eq!(metrics.appended_count(), 2, "both events must land");
+    assert_eq!(
+        call_count.load(Ordering::SeqCst),
+        3,
+        "panic + retry + post-restart append"
     );
 }
 
@@ -391,9 +638,9 @@ async fn concurrent_callers_no_event_loss() {
     let mut tasks = Vec::new();
     for i in 0..8 {
         let queue_clone = queue.clone();
-        let db_path_clone = db_path.clone();
+        // #7994: open under the env lock held by this fn; the detached blocking task only uses it.
+        let conn = db::open(&db_path).expect("open consult conn");
         let task = tokio::task::spawn_blocking(move || {
-            let conn = db::open(&db_path_clone).expect("open consult conn");
             let action = refusal_action();
             for _ in 0..20 {
                 let agent = format!("agent:c-{i}");
@@ -674,12 +921,18 @@ async fn refused_storage_insert_signs_signed_events_row_when_daemon_keyed_1035()
     // payload_hash-only check.
     let sig = Signature::from_slice(&sig_bytes).expect("64-byte ed25519 signature");
     let signing_input = ai_memory::signed_events::daemon_row_signing_input(&row);
-    daemon_vk
-        .verify(&signing_input, &sig)
-        .expect("daemon verifying key must verify the stored sig over the #1925 identity input");
+    assert!(
+        ai_memory::governance::daemon_signer::verify(
+            &daemon_vk,
+            ai_memory::governance::daemon_signer::DaemonDomain::EventRow,
+            &signing_input,
+            &sig.to_bytes(),
+        ),
+        "daemon verifying key must verify the stored sig over the #1925/#10084 EventRow input"
+    );
 
     // And the AUTHORITATIVE production verifier agrees (no signature failures).
-    let report = ai_memory::signed_events::verify_chain(&conn, None).expect("verify_chain");
+    let report = ai_memory::signed_events::verify_chain(&conn, None, None).expect("verify_chain");
     assert!(report.chain_holds(), "chain must hold: {report:?}");
     assert!(
         report.signature_failures.is_empty(),

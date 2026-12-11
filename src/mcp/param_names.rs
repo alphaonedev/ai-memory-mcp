@@ -44,8 +44,14 @@ pub const AGENT_TYPE: &str = crate::models::field_names::AGENT_TYPE;
 pub const ALIAS: &str = "alias";
 pub const ALIASES: &str = "aliases";
 pub const ALLOWED_AGENTS: &str = "allowed_agents";
+/// v1.0.0 #3323 (G-12) — `memory_cost` fleet-wide all-namespaces selector.
+pub const ALL_NAMESPACES: &str = "all_namespaces";
 pub const APPROVALS: &str = "approvals";
 pub const ARGUMENTS: &str = "arguments";
+// v1.0.0 #3171 — the cross-tenant escalation switch on `memory_archive_purge`
+// (`as_admin: true` purges EVERY owner's archived rows, not just the
+// caller's). Honoured since #936 but never declared on the request schema.
+pub const AS_ADMIN: &str = "as_admin";
 pub const AS_AGENT: &str = "as_agent";
 pub const BODY: &str = "body";
 pub const BY_SOURCE_URI: &str = "by_source_uri";
@@ -62,8 +68,17 @@ pub const CLAIMED_BY: &str = "claimed_by";
 pub const CONDITION: &str = "condition";
 pub const CONDITION_TYPE: &str = "condition_type";
 pub const CONFIDENCE: &str = crate::models::field_names::CONFIDENCE;
+/// #10646 (G-07) — opt-in conservation on `memory_detect_contradiction` (default `false`).
+pub const CONSERVE: &str = "conserve";
 pub const CONSUMED: &str = "consumed";
 pub const CONTENT: &str = "content";
+// #1974 — opt-in content patch primitive on `memory_update`. A single
+// append XOR unique-match replace op that assembles the full replacement
+// content from the current stored content (mutually exclusive with the
+// full-replacement `content`).
+pub const CONTENT_APPEND: &str = "content_append";
+pub const CONTENT_REPLACE_FROM: &str = "content_replace_from";
+pub const CONTENT_REPLACE_TO: &str = "content_replace_to";
 pub const CONTEXT: &str = "context";
 pub const CORRELATION_ID: &str = crate::models::field_names::CORRELATION_ID;
 pub const CREATED_AT: &str = crate::models::field_names::CREATED_AT;
@@ -79,6 +94,8 @@ pub const EDIT_SOURCE: &str = "edit_source";
 pub const ENTITY_ID: &str = crate::models::field_names::ENTITY_ID;
 pub const EVENT_TYPES: &str = "event_types";
 pub const EVENTS: &str = "events";
+/// `#10646` `G-03b` — optional verification rationale on `memory_corroborate`.
+pub const EVIDENCE: &str = "evidence";
 pub const EXPECTED_VERSION: &str = "expected_version";
 pub const EXPIRES_AT: &str = crate::models::field_names::EXPIRES_AT;
 pub const FAMILY: &str = "family";
@@ -87,6 +104,9 @@ pub const FOLDER_PATH: &str = "folder_path";
 pub const FORCE: &str = "force";
 pub const FORCE_RE_ATOMISE: &str = "force_re_atomise";
 pub const FORMAT: &str = "format";
+/// v1.0.0 #3322 (#3266 MVG) — `memory_swarm_rewind` operator-supplied list of
+/// routine ids to FREEZE (regulatory hold) as part of unwinding a cascade.
+pub const FREEZE_ROUTINES: &str = "freeze_routines";
 pub const FROM_ACTION: &str = "from_action";
 pub const FROM_AGENT: &str = "from_agent";
 pub const GOVERNANCE: &str = crate::models::field_names::GOVERNANCE;
@@ -97,6 +117,9 @@ pub const ID_B: &str = "id_b";
 pub const IDS: &str = "ids";
 pub const INCLUDE_ARCHIVED: &str = "include_archived";
 pub const INCLUDE_INVALIDATED: &str = "include_invalidated";
+/// #10646 (G-08) — `memory_swarm_rewind` opt-in tracing of indirect
+/// recall-mediated consumers via `recall_observations` (default `false`).
+pub const INCLUDE_RECALL_CONSUMERS: &str = "include_recall_consumers";
 pub const INHERIT: &str = "inherit";
 pub const INLINE_SKILL: &str = "inline_skill";
 pub const INTENT: &str = "intent";
@@ -106,12 +129,16 @@ pub const KIND: &str = "kind";
 pub const KIND_INNER: &str = "kind_inner";
 pub const LIFECYCLE_STATE: &str = "lifecycle_state";
 pub const LIMIT: &str = "limit";
+/// v1.0.0 #3323 (G-12) — `memory_cost` lineage root memory id selector.
+pub const LINEAGE_ID: &str = "lineage_id";
 pub const LINK_ID: &str = "link_id";
 pub const MAX_ATOM_TOKENS: &str = "max_atom_tokens";
 pub const MAX_DEPTH: &str = "max_depth";
 pub const MAX_RESULTS: &str = "max_results";
 pub const MEMORY_ID: &str = "memory_id";
 pub const METADATA: &str = "metadata";
+/// `#10646` `G-03b` — optional model family label on `memory_corroborate`.
+pub const MODEL_FAMILY: &str = crate::corroboration::MODEL_FAMILY_METADATA_KEY;
 pub const NAME: &str = "name";
 pub const NAMESPACE: &str = "namespace";
 pub const NAMESPACE_FILTER: &str = crate::models::field_names::NAMESPACE_FILTER;
@@ -122,15 +149,28 @@ pub const PARENT: &str = "parent";
 pub const PATTERN: &str = "pattern";
 pub const PAYLOAD: &str = "payload";
 pub const PIPELINE_OVERRIDE: &str = "pipeline_override";
+// v1.0.0 #3171 — the `memory_ingest_multistep` pipeline selector. Declared on
+// the request struct and read by the handler since #756, but read as a bare
+// literal (the only `params.get("…")` in that file) until the tool-contract
+// audit routed it through the SSOT.
+pub const PIPELINE_VARIANT: &str = "pipeline_variant";
 pub const PARAMETERS: &str = "parameters";
 pub const PRIORITY: &str = "priority";
 pub const QUERY: &str = "query";
+pub const REASON: &str = "reason";
 pub const REFERENCE_IDS: &str = "reference_ids";
 pub const REFLECTION_ID: &str = "reflection_id";
 pub const RELATION: &str = "relation";
 pub const REMEMBER: &str = "remember";
 pub const RESOLUTION: &str = "resolution";
 pub const RESOLUTION_NOTE: &str = "resolution_note";
+// #3007 (Wave-2 Cluster B) — the epoch seconds the resolver signed over on the
+// `memory_checkpoint_resolve` surface. Consulted ONLY by the local
+// `epoch_advance` freeze-anchor authz gate: the operator's detached signature
+// commits to a specific `resolved_at` (part of the reused
+// `resolution_signable` bytes), so the caller supplies it and the resolved row
+// persists THAT value verbatim. Ordinary resolutions ignore it and stamp `now`.
+pub const RESOLVED_AT: &str = "resolved_at";
 pub const RESOLVED_BY: &str = "resolved_by";
 pub const RESOURCE_PATH: &str = "resource_path";
 pub const ROUTINE_ID: &str = "routine_id";
@@ -171,10 +211,20 @@ pub const TO_NAMESPACE: &str = "to_namespace";
 pub const TTL_SECONDS: &str = "ttl_seconds";
 pub const TTL_SECS: &str = "ttl_secs";
 pub const UNREAD_ONLY: &str = "unread_only";
+pub const UNRETIRE: &str = "unretire";
 pub const UNTIL: &str = "until";
 pub const URL: &str = "url";
 pub const VALID_AT: &str = "valid_at";
+/// #2258 — caller-supplied claim-bitemporal `valid_from` on the
+/// `memory_store` write surface. SSOT-aliased to the storage row/field
+/// name so the tool param and the persisted column can never drift.
+pub const VALID_FROM: &str = crate::models::field_names::VALID_FROM;
 pub const VALID_UNTIL: &str = crate::models::field_names::VALID_UNTIL;
+/// #2122 — caller-supplied covenant clause-1 rationale param
+/// (`memory_notify` / `memory_share`). SSOT-aliased to the storage
+/// metadata key so the tool param and the gated metadata key can never
+/// drift.
+pub const WHY_TRACE: &str = crate::storage::META_KEY_WHY_TRACE;
 
 /// Every canonical MCP tool-call parameter name, surfaced as a single
 /// allowlist slice for the parity test in
@@ -194,9 +244,11 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     AGENT_TYPE,
     ALIAS,
     ALIASES,
+    ALL_NAMESPACES,
     ALLOWED_AGENTS,
     APPROVALS,
     ARGUMENTS,
+    AS_ADMIN,
     AS_AGENT,
     BY_SOURCE_URI,
     BYTE_ESTIMATE,
@@ -211,6 +263,9 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     CONFIDENCE,
     CONSUMED,
     CONTENT,
+    CONTENT_APPEND,
+    CONTENT_REPLACE_FROM,
+    CONTENT_REPLACE_TO,
     CONTEXT,
     CREATED_AT,
     CREATED_BY,
@@ -223,6 +278,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     ENTITY_ID,
     EVENT_TYPES,
     EVENTS,
+    EVIDENCE,
     EXPECTED_VERSION,
     EXPIRES_AT,
     FAMILY,
@@ -231,6 +287,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     FORCE,
     FORCE_RE_ATOMISE,
     FORMAT,
+    FREEZE_ROUTINES,
     FROM_ACTION,
     GOVERNANCE,
     HOLDER,
@@ -248,12 +305,14 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     KIND_INNER,
     LIFECYCLE_STATE,
     LIMIT,
+    LINEAGE_ID,
     LINK_ID,
     MAX_ATOM_TOKENS,
     MAX_DEPTH,
     MAX_RESULTS,
     MEMORY_ID,
     METADATA,
+    MODEL_FAMILY,
     NAME,
     NAMESPACE,
     NAMESPACE_FILTER,
@@ -265,13 +324,16 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     PATTERN,
     PAYLOAD,
     PIPELINE_OVERRIDE,
+    PIPELINE_VARIANT,
     PRIORITY,
     QUERY,
+    REASON,
     REFLECTION_ID,
     RELATION,
     REMEMBER,
     RESOLUTION,
     RESOLUTION_NOTE,
+    RESOLVED_AT,
     RESOLVED_BY,
     RESOURCE_PATH,
     ROUTINE_ID,
@@ -309,10 +371,13 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     TTL_SECONDS,
     TTL_SECS,
     UNREAD_ONLY,
+    UNRETIRE,
     UNTIL,
     URL,
     VALID_AT,
+    VALID_FROM,
     VALID_UNTIL,
+    WHY_TRACE,
 ];
 
 #[cfg(test)]
@@ -333,9 +398,32 @@ mod tests {
         // capability token on the governed mutation tools.
         // v1.0.0 #1957 R40 — 123 -> 124: APPROVALS (pending-approve m-of-n).
         // v1.0.0 #1959 R55 — 124 -> 125: TRANSITIVE (dependents transitive walk).
+        // v1.0.0 #2024 — 125 -> 127: REASON + UNRETIRE (skill retire/unretire
+        // lifecycle params for memory_skill_retire).
+        // v1.0.0 #2122 — 127 -> 128: WHY_TRACE (covenant clause-1 rationale
+        // param on memory_notify / memory_share).
+        // v1.0.0 #1974 — 128 -> 131: CONTENT_APPEND + CONTENT_REPLACE_FROM +
+        //   CONTENT_REPLACE_TO (memory_update content patch primitive).
+        // v1.0.0 #2258 (2026-07-19) — 131 -> 132: VALID_FROM (claim-bitemporal
+        //   valid_from on the memory_store write surface; VALID_UNTIL already
+        //   present for memory_kg_invalidate / memory_update).
+        // v1.0.0 #3007 (2026-08-16) — 132 -> 133: RESOLVED_AT (the resolver-
+        //   signed epoch seconds consumed by the local epoch_advance
+        //   freeze-anchor authz gate on memory_checkpoint_resolve).
+        // v1.0.0 #3171 (2026-08-22) — 133 -> 135: AS_ADMIN (the cross-tenant
+        //   escalation switch on memory_archive_purge, honoured since #936 and
+        //   read as a bare literal until the tool-contract audit) and
+        //   PIPELINE_VARIANT (the memory_ingest_multistep pipeline selector,
+        //   likewise read as a bare literal).
+        // v1.0.0 #3322 (2026-08-31) — 135 -> 136: FREEZE_ROUTINES (the
+        //   memory_swarm_rewind operator-supplied routine-freeze set).
+        // v1.0.0 #3323 (2026-12-06, G-12) — 136 -> 138: ALL_NAMESPACES +
+        //   LINEAGE_ID for the memory_cost live cost observability tool.
+        // v1.0.0 #10646 G-03b (2026-12-06) — 138 -> 140: EVIDENCE + MODEL_FAMILY
+        //   for `memory_corroborate`.
         assert_eq!(
             ALL_PARAM_NAMES.len(),
-            125,
+            140,
             "MCP param-name SSOT census drifted from v0.7.0 baseline"
         );
     }

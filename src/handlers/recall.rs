@@ -11,6 +11,8 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
@@ -29,6 +31,40 @@ use super::AppState;
 use super::StorageBackend;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
+
+/// v1.0.0 #3366 — refuse a non-RFC3339 `since`/`until` at both HTTP
+/// recall entries so a malformed bound is a 400, not a silent TEXT
+/// mis-filter. Shared by GET and POST.
+fn reject_malformed_created_at_bounds(req: &RecallRequest) -> Option<axum::response::Response> {
+    for (field, value) in [
+        ("since", req.since.as_deref()),
+        ("until", req.until.as_deref()),
+    ] {
+        if let Some(v) = value
+            && let Err(e) = validate::validate_rfc3339_timestamp(field, v)
+        {
+            return Some(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": crate::errors::msg::invalid(field, e)})),
+                )
+                    .into_response(),
+            );
+        }
+    }
+    None
+}
+
+/// v1.0.0 #3366 — bind the fixed-width UTC form (micros + `Z`) so an
+/// RFC3339 offset is compared as an instant, not as TEXT bytes.
+fn canonicalize_created_at_bounds_in_place(req: &mut RecallRequest) {
+    if let Some(s) = req.since.take() {
+        req.since = Some(validate::canonical_rfc3339(&s));
+    }
+    if let Some(u) = req.until.take() {
+        req.until = Some(validate::canonical_rfc3339(&u));
+    }
+}
 
 /// v0.7.0 (issue #518) — when `session_default == true` AND the
 /// caller omitted a given filter axis, splice in the configured
@@ -85,7 +121,7 @@ fn splice_recall_scope_into(req: &mut RecallRequest, app: &AppState) -> Option<S
 
 pub async fn recall_memories_get(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<RecallQuery>,
 ) -> impl IntoResponse {
     // #967 — marshal once into the canonical `RecallRequest`. The
@@ -123,6 +159,23 @@ pub async fn recall_memories_get(
         )
             .into_response();
     }
+    // v1.0.0 #1834 — RFC3339-validate the claim-bitemporal AS-OF at the entry
+    // handler (recall_response returns a tuple and cannot surface a 400, so the
+    // guard belongs here). A malformed value would otherwise mis-filter via the
+    // lexicographic SQL compare.
+    if let Some(ref v) = req.valid_at
+        && let Err(e) = validate::validate_valid_at(v)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": crate::errors::msg::invalid("valid_at", e)})),
+        )
+            .into_response();
+    }
+    // v1.0.0 #3366 — since/until TEXT bounds (same silent-mis-filter class).
+    if let Some(resp) = reject_malformed_created_at_bounds(&req) {
+        return resp;
+    }
     // #1579 B4 — negotiate the response format BEFORE doing any work.
     // `json` (default) keeps the legacy envelope; `toon` /
     // `toon_compact` reuse the MCP TOON encoder; anything else is a
@@ -135,6 +188,7 @@ pub async fn recall_memories_get(
     // when `session_default=true` AND the caller omitted the
     // matching filter axis. Resolution: explicit args win.
     let scope_tier = splice_recall_scope_into(&mut req, &app);
+    canonicalize_created_at_bounds_in_place(&mut req);
     let kinds = p.resolved_kinds();
     // v0.7.0 ship-hardening (2026-05-19): resolve the caller principal
     // from the X-Agent-Id header (synthesizes anonymous on miss) so
@@ -153,15 +207,33 @@ pub async fn recall_memories_get(
             return (axum::http::StatusCode::FORBIDDEN, Json(json!({"error": e}))).into_response();
         }
     };
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate on the RECALL
+    // surface: under `enforce` a shared-key `Claimed` caller acting as a named
+    // principal cannot recall the victim's scope=private rows.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        &caller_principal,
+        "recall_memories_get",
+    ) {
+        return resp;
+    }
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
     // v0.7.x #1155 — Accept-Provenance header gates Gap 7 derived
     // decoration on the HTTP recall envelope. Default HTTP shape is
     // bare (v0.6.x backwards compat); the header opts callers into
     // the verbose decoration that already ships by default on MCP.
     let provenance_shape = crate::handlers::accept_provenance::resolve_from_headers(&headers);
+    let ledger_reader = bound_ledger_reader(&app, &headers, &caller_principal);
     recall_response(
         &app,
         &req,
         Some(caller_principal.as_str()),
+        Some(ledger_reader),
         scope_tier.as_deref(),
         kinds.as_deref(),
         provenance_shape,
@@ -172,7 +244,7 @@ pub async fn recall_memories_get(
 
 pub async fn recall_memories_post(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<RecallBody>,
 ) -> impl IntoResponse {
     // #967 — same DTO marshal-once shape as the GET path; the body
@@ -197,6 +269,20 @@ pub async fn recall_memories_post(
         )
             .into_response();
     }
+    // v1.0.0 #1834 — RFC3339-validate the claim-bitemporal AS-OF (see GET path).
+    if let Some(ref v) = req.valid_at
+        && let Err(e) = validate::validate_valid_at(v)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": crate::errors::msg::invalid("valid_at", e)})),
+        )
+            .into_response();
+    }
+    // v1.0.0 #3366 — since/until TEXT bounds (same silent-mis-filter class).
+    if let Some(resp) = reject_malformed_created_at_bounds(&req) {
+        return resp;
+    }
     // #1579 B4 — same format negotiation as the GET path.
     let format = match crate::toon::WireFormat::parse_http(req.format.as_deref()) {
         Ok(f) => f,
@@ -204,6 +290,7 @@ pub async fn recall_memories_post(
     };
     // v0.7.0 (issue #518) — see GET handler for the resolution rule.
     let scope_tier = splice_recall_scope_into(&mut req, &app);
+    canonicalize_created_at_bounds_in_place(&mut req);
     let kinds = body.resolved_kinds();
     // See GET handler for the caller-resolution rationale.
     let caller_principal = match crate::handlers::parity::resolve_caller_agent_id(
@@ -216,12 +303,29 @@ pub async fn recall_memories_post(
             return (axum::http::StatusCode::FORBIDDEN, Json(json!({"error": e}))).into_response();
         }
     };
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate (POST recall
+    // parity with the GET surface).
+    if let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        &caller_principal,
+        "recall_memories_post",
+    ) {
+        return resp;
+    }
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
+    }
     // v0.7.x #1155 — same Accept-Provenance gating as the GET path.
     let provenance_shape = crate::handlers::accept_provenance::resolve_from_headers(&headers);
+    let ledger_reader = bound_ledger_reader(&app, &headers, &caller_principal);
     recall_response(
         &app,
         &req,
         Some(caller_principal.as_str()),
+        Some(ledger_reader),
         scope_tier.as_deref(),
         kinds.as_deref(),
         provenance_shape,
@@ -286,25 +390,96 @@ pub async fn recall_memories_post(
 /// advertises the stage exactly as the MCP recall path does.
 ///
 /// [`RECALL_MODE_HYBRID_RERANK`]: crate::models::RECALL_MODE_HYBRID_RERANK
-fn maybe_apply_rerank<'m>(
-    reranker: Option<&crate::reranker::BatchedReranker>,
+///
+/// #4089 — the rerank runs on the blocking pool (rust-1.98 CONCURRENCY-22).
+/// The neural forward (`rerank` → `score_pairs`) is CPU-bound candle work;
+/// the coalesced path additionally block-waits on the worker-thread reply
+/// channel. Either way, calling it inline would hold this worker for the
+/// whole rerank, so the call moves onto the blocking pool via a shared
+/// `Arc<BatchedReranker>` (cheap clone; the model weights are already
+/// shared). A panicked or cancelled rerank degrades to the pre-rerank
+/// hybrid ordering with the mode UNCHANGED (never wrong, never a 500) —
+/// the same degrade posture as an embed failure. No `unwrap()` on the join
+/// handle (ERRORS-06).
+async fn maybe_apply_rerank_on_blocking_pool<'m>(
+    reranker: Option<std::sync::Arc<crate::reranker::BatchedReranker>>,
     mode: &'m str,
-    context: &str,
+    context: String,
     pairs: Vec<(crate::models::Memory, f64)>,
 ) -> (Vec<(crate::models::Memory, f64)>, &'m str) {
-    match reranker {
-        Some(ce) if mode == "hybrid" => (
-            ce.rerank(context, pairs),
-            crate::models::RECALL_MODE_HYBRID_RERANK,
-        ),
-        _ => (pairs, mode),
+    let Some(rr) = reranker else {
+        return (pairs, mode);
+    };
+    if mode != "hybrid" {
+        return (pairs, mode);
+    }
+    // Bounded fallback copy: recall caps the candidate set at
+    // `limit.min(50)` rows, so this is small next to the BERT forward it
+    // insures. Returned only when the blocking task never completes.
+    let fallback = pairs.clone();
+    match super::embed_offload::on_blocking_pool(crate::metrics::EMBED_SURFACE_RERANK, move || {
+        rr.rerank(&context, pairs)
+    })
+    .await
+    {
+        Some(scored) => (scored, crate::models::RECALL_MODE_HYBRID_RERANK),
+        // `embed_offload` already emitted the `embed.task.failed` WARN
+        // (surface `rerank`) and counted it.
+        None => (fallback, mode),
     }
 }
 
+/// F-L8a — fold the `semantic_withheld` block into the recall response's
+/// `meta` object (creating it if absent), preserving any budget sub-block
+/// already merged. Shared by the sqlite (MEASURED) and postgres
+/// (UNMEASURED) HTTP recall branches so the wire key is present on both
+/// backends. See [`crate::models::SemanticWithheld`].
+fn merge_semantic_withheld_meta(
+    resp: &mut serde_json::Value,
+    sw: &crate::models::SemanticWithheld,
+) {
+    let value = serde_json::to_value(sw).unwrap_or(serde_json::Value::Null);
+    let meta = resp
+        .as_object_mut()
+        .expect("recall response is always a JSON object")
+        .entry("meta".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("semantic_withheld".to_string(), value);
+    }
+}
+
+/// #10646 G-06 (#3930) — bind `recall_observations.agent_id` to an
+/// authenticated principal on HTTP recall so unverified `X-Agent-Id` headers
+/// or anonymous/shared-key requests NEVER inflate per-distinct-reader trust.
+fn bound_ledger_reader<'a>(
+    app: &AppState,
+    headers: &IdentityHeaders,
+    caller_principal: &'a str,
+) -> &'a str {
+    bound_ledger_reader_with_keys(&app.enrolled_agent_keys, headers, caller_principal)
+}
+
+fn bound_ledger_reader_with_keys<'a>(
+    enrolled: &crate::handlers::identity_binding::EnrolledAgentKeys,
+    headers: &IdentityHeaders,
+    caller_principal: &'a str,
+) -> &'a str {
+    let auth_level =
+        crate::handlers::identity_binding::resolve_auth_level(enrolled, headers, caller_principal);
+    if auth_level.is_key_bound() {
+        caller_principal
+    } else {
+        "anonymous"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn recall_response(
     app: &AppState,
     req: &RecallRequest,
     caller_principal: Option<&str>,
+    ledger_reader: Option<&str>,
     recall_scope_tier: Option<&str>,
     kinds_filter: Option<&[crate::models::MemoryKind]>,
     // v0.7.x #1155 — operator opt-in gate for the Gap 7 derived
@@ -327,11 +502,19 @@ async fn recall_response(
     let tags = req.tags.as_deref();
     let since = req.since.as_deref();
     let until = req.until.as_deref();
+    // v1.0.0 #1834 — claim-bitemporal AS-OF. RFC3339 shape is validated at the
+    // entry handlers (GET/POST/MCP/CLI); here it is threaded into the recall
+    // SQL where it filters `valid_from`/`valid_until` (end-exclusive).
+    let valid_at = req.valid_at.as_deref();
     let as_agent = req.as_agent.as_deref();
     let budget_tokens = req.resolved_budget_tokens();
     let has_citations = req.has_citations.unwrap_or(false);
     let source_uri_prefix = req.source_uri_prefix.as_deref();
     let session_id = req.session_id.as_deref();
+    let confidence_tier_filter: Option<crate::models::ConfidenceTier> = req
+        .confidence_tier
+        .as_deref()
+        .and_then(crate::models::ConfidenceTier::parse);
 
     let session_tracker = crate::reranker::global_session_recall_tracker();
     // `recall_scope_tier` is consumed only on the postgres SAL branch
@@ -340,6 +523,11 @@ async fn recall_response(
     // hook_subscribers.rs.
     #[cfg(not(feature = "sal"))]
     let _ = recall_scope_tier;
+    // #1839 (TRACT-gap G31) — time the recall so the already-registered
+    // `ai_memory_recall_latency_seconds` histogram (labeled by `mode`) is
+    // actually observed instead of reporting permanent zeros. Observability
+    // ONLY — no latency governor acts on it (that is the deferred G31 gap).
+    let recall_started = std::time::Instant::now();
     // v0.7.0 Wave-3 Continuation 2 (Phase 10) — postgres-backed
     // hybrid recall via the SAL trait. Embeds the query AND dispatches
     // through `app.store.recall_hybrid` so the postgres adapter applies
@@ -353,38 +541,44 @@ async fn recall_response(
         // Embed the query before issuing the trait call. None when the
         // embedder is unavailable; the trait's recall_hybrid degrades
         // to the FTS-only pool with a synthetic semantic component.
-        let query_emb: Option<Vec<f32>> = if let Some(emb) = app.embedder.as_ref().as_ref() {
-            match emb.embed_query(context) {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    tracing::warn!("recall (postgres): embed failed, keyword-only: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        // v1.0.0 #2577 — route through the ONE bounded funnel
+        // (`recall_query_embedding`): process-local cache, then a
+        // wall-clock budget, then degrade to keyword. The funnel owns the
+        // WARN + the `ai_memory_recall_embed_degraded_total` counter, so a
+        // slow provider bounds the read instead of hanging it (and, on the
+        // HTTP daemon, instead of holding an admission permit for 30 s).
+        // #4089 (rust-1.98 CONCURRENCY-22) — the funnel is synchronous
+        // (CPU-bound forward / blocking HTTP), so run it on the blocking
+        // pool, never inline on this worker.
+        let query_emb: Option<Vec<f32>> =
+            super::embed_offload::recall_query_embedding(app.embedder.as_ref().as_ref(), context)
+                .await;
         let mode = if query_emb.is_some() {
-            "hybrid"
+            crate::models::RECALL_MODE_HYBRID
         } else {
-            "keyword"
+            crate::models::RECALL_MODE_KEYWORD
         };
 
-        // `as_agent` is the explicit query-param override (admin /
-        // act-on-behalf semantics). When set, it overrides the
-        // header-derived principal. Otherwise use `caller_principal`
-        // (resolved from X-Agent-Id by the entry handler), falling
-        // back to "daemon" only when neither is present (legacy
-        // pre-#910 behavior, harmless on non-scope=private memories).
+        // #3499: the header-resolved caller is the store/ledger identity.
+        // A requested scope position only narrows the admitted rows below.
         let ctx_caller = crate::store::CallerContext::for_agent(
-            as_agent
-                .or(caller_principal)
+            caller_principal
                 .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL)
                 .to_string(),
         );
         let mut filter = crate::store::Filter {
             namespace: namespace.map(str::to_string),
             limit,
+            // v1.0.0 #2167 §3 — stamp the active embedder fingerprint so
+            // the SAL recall gate (sqlite comparator / postgres `AND
+            // embedding_space = $fp` predicate) never scores a foreign or
+            // unverified vector. Only meaningful when we embedded a query.
+            active_embedding_space: query_emb.as_ref().and_then(|_| {
+                app.embedder
+                    .as_ref()
+                    .as_ref()
+                    .map(|e| e.space_fingerprint())
+            }),
             ..Default::default()
         };
         // v0.7.0 (issue #518) — splice `recall_scope.tier` when the
@@ -416,12 +610,37 @@ async fn recall_response(
         {
             filter.until = Some(dt.into());
         }
+        // v1.0.0 #1834 — carry the claim-bitemporal AS-OF onto the SAL Filter
+        // (RFC3339 shape validated at the entry handlers). Stored as the raw
+        // RFC3339 string; the SAL recall/list SQL binds it directly.
+        filter.valid_at = valid_at.map(str::to_string);
+        // This handler records the POST-form4 / kinds / rerank set under
+        // the `recall_id` echoed in the response (touch ops fire on the
+        // FILTERED set — comment at apply_form4 below). Without the skip,
+        // `PostgresStore::recall_hybrid` (#3180) also appended the
+        // PRE-filter set under a different recall_id, so every HTTP pg
+        // recall folded 2× — the #3266 access-fold echo amplifier.
+        filter.skip_access_ledger = true;
         return match app
             .store
             .recall_hybrid(&ctx_caller, context, query_emb.as_deref(), &filter)
             .await
         {
             Ok(scored_pairs) => {
+                // #3348 — SAL adapters enforce tenant visibility, but the HTTP
+                // funnel owns the additional ambient-substrate rule because it
+                // depends on whether this exact request named a namespace.
+                let scored_pairs: Vec<_> = scored_pairs
+                    .into_iter()
+                    .filter(|(m, _)| {
+                        crate::visibility::is_readable_on_query_with_scope(
+                            m,
+                            caller_principal,
+                            namespace,
+                            as_agent,
+                        )
+                    })
+                    .collect();
                 // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter
                 // applies on the postgres SAL path too. Touch ops fire on
                 // the FILTERED set so a memory the caller filtered out by
@@ -434,13 +653,16 @@ async fn recall_response(
                 );
                 // #1691 — cross-encoder rerank on the hybrid path
                 // (postgres SAL), mirroring the MCP recall pipeline
-                // (crate::mcp::tools::recall). See [`maybe_apply_rerank`].
-                let (scored_pairs, mode) = maybe_apply_rerank(
-                    app.runtime.reranker().map(std::convert::AsRef::as_ref),
+                // (crate::mcp::tools::recall). See [`maybe_apply_rerank_on_blocking_pool`].
+                // #4089 (rust-1.98 CONCURRENCY-22) — the rerank is
+                // CPU-bound, so it runs on the blocking pool.
+                let (scored_pairs, mode) = maybe_apply_rerank_on_blocking_pool(
+                    app.runtime.reranker().cloned(),
                     mode,
-                    context,
+                    context.to_string(),
                     scored_pairs,
-                );
+                )
+                .await;
                 // v0.7.x Form 6 — apply post-fetch kinds filter on the
                 // postgres SAL branch. OR-of-kinds within the param.
                 let scored_pairs: Vec<_> = match kinds_filter {
@@ -448,6 +670,15 @@ async fn recall_response(
                     Some(allowed) => scored_pairs
                         .into_iter()
                         .filter(|(m, _)| allowed.contains(&m.memory_kind))
+                        .collect(),
+                };
+                // #10646 G-03a — apply honest derived `confidence_tier` filter
+                // on the postgres HTTP recall path (parity with MCP recall).
+                let scored_pairs: Vec<_> = match confidence_tier_filter {
+                    None => scored_pairs,
+                    Some(target) => scored_pairs
+                        .into_iter()
+                        .filter(|(m, _)| m.confidence_tier() == target)
                         .collect(),
                 };
                 // v0.7.0 (issue #518) — per-session recency boost +
@@ -478,13 +709,35 @@ async fn recall_response(
                 // tracked follow-up; the substrate's structural NSA
                 // CSI MCP coverage at v0.7.x stands at 10/10 with
                 // sqlite as the canonical default backend.
-                if provenance_shape.is_verbose() {
-                    tracing::info!(
-                        "recall (postgres): Accept-Provenance: verbose received; \
-                         postgres-side verbose decoration not yet implemented — \
-                         shipping bare Form 4/5/6 envelope. Sqlite path supports verbose."
-                    );
-                }
+                // PR-C pg-parity (5-agent vote 4d3ea1c5) — restore the
+                // `Accept-Provenance: verbose` `latest_link_attest_level`
+                // decoration on the postgres recall path. The sqlite branch
+                // adds it via `decorate_memory_many`; the pg branch used to
+                // drop it (the sqlite decorator needs a rusqlite::Connection
+                // the pg adapter does not hold) and only logged a
+                // not-yet-implemented notice. The SAL `latest_link_attest_levels`
+                // method closes that backend gap with one batched
+                // `memory_links` scan + the shared best-of ranking, so the pg
+                // verbose envelope now matches sqlite field-for-field.
+                // Best-effort: a lookup error degrades to no decoration
+                // (fewer fields, never wrong fields) and never blocks recall.
+                let attest_map: std::collections::HashMap<String, String> = if provenance_shape
+                    .is_verbose()
+                {
+                    let ids: Vec<&str> = scored_pairs.iter().map(|(m, _)| m.id.as_str()).collect();
+                    match app.store.latest_link_attest_levels(&ids).await {
+                        Ok(map) => map,
+                        Err(e) => {
+                            tracing::warn!(
+                                "recall (postgres): latest_link_attest_levels failed \
+                                     (verbose decoration skipped, non-fatal): {e}"
+                            );
+                            std::collections::HashMap::new()
+                        }
+                    }
+                } else {
+                    std::collections::HashMap::new()
+                };
                 let scored: Vec<serde_json::Value> = scored_pairs
                     .iter()
                     .filter_map(|(m, s)| match serde_json::to_value(m) {
@@ -497,6 +750,25 @@ async fn recall_response(
                                             / crate::SCORE_DISPLAY_ROUND_FACTOR
                                     ),
                                 );
+                                if provenance_shape.is_verbose() {
+                                    // #10646 G-03a — verbose provenance parity on
+                                    // Postgres HTTP recall: surface the honest
+                                    // `confidence_tier` and raw `confidence_value`.
+                                    obj.insert(
+                                        "confidence_tier".to_string(),
+                                        json!(m.confidence_tier().as_str()),
+                                    );
+                                    obj.insert("confidence_value".to_string(), json!(m.confidence));
+                                }
+                                // PR-C — verbose provenance parity: attach the
+                                // strongest incident-edge attestation, matching
+                                // the sqlite `decorate_memory_many` wire field.
+                                if let Some(level) = attest_map.get(&m.id) {
+                                    obj.insert(
+                                        "latest_link_attest_level".to_string(),
+                                        json!(level),
+                                    );
+                                }
                             }
                             Some(v)
                         }
@@ -536,7 +808,7 @@ async fn recall_response(
                         .record_recall_observation(
                             &recall_id,
                             &candidates,
-                            as_agent.or(caller_principal),
+                            ledger_reader,
                             namespace,
                         )
                         .await
@@ -544,6 +816,17 @@ async fn recall_response(
                         tracing::warn!(
                             "recall (postgres): record_recall_observation failed (non-fatal): {e}"
                         );
+                    }
+                    // #10646 G-01 — feed recall-fanout / monoculture / token-burn sensors.
+                    let sg = crate::swarm_guard::global_guard();
+                    for (m, _) in &scored_pairs {
+                        let tok =
+                            crate::swarm_guard::estimate_tokens(m.title.len() + m.content.len());
+                        if let Some(snap) =
+                            sg.record_recall(&m.namespace, &m.id, caller_principal, tok)
+                        {
+                            crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        }
                     }
                 }
                 let mut resp = json!({
@@ -557,8 +840,22 @@ async fn recall_response(
                 if let Some(b) = budget_tokens {
                     resp[field_names::BUDGET_TOKENS] = json!(b);
                 }
+                // F-L8a — the postgres SAL `recall_hybrid` excludes foreign
+                // / unverified-space rows in SQL (`AND embedding_space=$fp`)
+                // but does NOT count them, so no per-query withheld counter
+                // exists on this path today. Emit the block honestly as
+                // UNMEASURED (numeric fields omitted) rather than fabricate a
+                // `0` that could read as "nothing withheld" — the North-Star
+                // "never a WRONG result". Real pg counting is a follow-up.
+                merge_semantic_withheld_meta(
+                    &mut resp,
+                    &crate::models::SemanticWithheld::unmeasured(),
+                );
+                // #1839 G31 — observe recall latency (postgres path), labeled
+                // by the final post-rerank `mode`.
+                crate::metrics::record_recall(mode, recall_started.elapsed().as_secs_f64());
                 // #1579 B4 — serialize per the negotiated format.
-                crate::handlers::wire_format::memories_response(format, resp)
+                crate::handlers::wire_format::memories_response(format, resp, caller_principal)
             }
             Err(e) => store_err_to_response(e),
         };
@@ -566,17 +863,12 @@ async fn recall_response(
 
     // Embed the query BEFORE grabbing the DB lock — embed() is CPU-heavy
     // and holding the SQLite mutex across it serialises unrelated writes.
-    let query_emb: Option<Vec<f32>> = if let Some(emb) = app.embedder.as_ref().as_ref() {
-        match emb.embed_query(context) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                tracing::warn!("recall: embedder query failed, falling back to keyword-only: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
+    // v1.0.0 #2577 — bounded funnel (cache -> budget -> degrade-to-keyword).
+    // See the postgres branch above; the funnel owns the WARN + counter.
+    // #4089 (rust-1.98 CONCURRENCY-22) — the funnel is synchronous, so run
+    // it on the blocking pool, never inline on this worker.
+    let query_emb: Option<Vec<f32>> =
+        super::embed_offload::recall_query_embedding(app.embedder.as_ref().as_ref(), context).await;
 
     // FX-4 / PERF-2 (2026-05-26) — release the DB mutex across the
     // HNSW search + post-recall decoration. Pre-fix the handler held
@@ -619,11 +911,12 @@ async fn recall_response(
     let ns_allowlist: Option<Vec<String>> = match namespace {
         Some(ns) if query_emb.is_some() && crate::hnsw::vector_ns_allowlist_enabled() => {
             let ns_owned = ns.to_string();
-            match super::read_pool::db_read_op(app.db.clone(), move |conn| {
-                db::vector_recall_allowlist_ids(conn, &ns_owned)
-            })
-            .await
-            {
+            match super::transport::flatten_db_op(
+                super::read_pool::db_read_op(app.db.clone(), move |conn| {
+                    db::vector_recall_allowlist_ids(conn, &ns_owned)
+                })
+                .await,
+            ) {
                 Ok(ids) => Some(ids),
                 Err(e) => {
                     tracing::warn!(
@@ -661,11 +954,12 @@ async fn recall_response(
     };
 
     // #1710 — populate the recall_observations ledger on the sqlite
-    // HTTP recall branch too (the postgres branch already does via the
-    // SAL trait, #1705; the MCP path does via the free-fn). Closes the
-    // §2.5 audit-parity gap: a sqlite-backed daemon answering recall
-    // over HTTP never logged the recall. The recall_id is echoed in the
-    // response so a caller can cite it on a later memory_store / link.
+    // HTTP recall branch too (the postgres branch records in the
+    // handler after skip_access_ledger, #1705/#3180; the MCP path
+    // does via the free-fn). Closes the §2.5 audit-parity gap: a
+    // sqlite-backed daemon answering recall over HTTP never logged
+    // the recall. The recall_id is echoed in the response so a
+    // caller can cite it on a later memory_store / link.
     //
     // DEADLOCK GUARD: routing this through `app.store.record_recall_observation`
     // would re-acquire `self.state.lock()` WHILE the recall DB lock below
@@ -701,13 +995,27 @@ async fn recall_response(
     let tags_owned = tags.map(str::to_string);
     let since_owned = since.map(str::to_string);
     let until_owned = until.map(str::to_string);
+    let valid_at_owned = valid_at.map(str::to_string);
     let source_uri_owned = source_uri_prefix.map(str::to_string);
     let agent_owned = as_agent.or(caller_principal).map(str::to_string);
     let caller_owned = caller_principal.map(str::to_string);
     let scoring = app.scoring.clone();
     let qe_owned = query_emb.clone();
     let hits_owned = precomputed_hits.clone();
-    let (result, mode) = super::read_pool::db_read_op(app.db.clone(), move |conn| {
+    // v1.0.0 #2167 §3 — the active embedder fingerprint, owned so it
+    // moves into the read-pool closure; gates the sqlite recall so a
+    // foreign / unverified vector is never scored.
+    let active_space_owned: Option<String> = qe_owned.as_ref().and_then(|_| {
+        app.embedder
+            .as_ref()
+            .as_ref()
+            .map(|e| e.space_fingerprint())
+    });
+    // #3164 — a dispatch failure (a panicking read closure, or a shutting-down
+    // runtime) surfaces as an `Err` recall result on the SAME path the
+    // substrate's own errors take, so the handler renders one 500 rather than
+    // re-panicking the connection task.
+    let (result, mode) = match super::read_pool::db_read_op(app.db.clone(), move |conn| {
         if let Some(qe) = qe_owned.as_deref() {
             // SAFETY: `precomputed_hits` is Some when `query_emb` is
             // Some, by construction of the if-let above. The empty
@@ -717,7 +1025,11 @@ async fn recall_response(
             let hits = hits_owned
                 .as_deref()
                 .expect("precomputed_hits set when query_emb is Some");
-            let r = db::recall_hybrid_precomputed_hnsw(
+            // F-L8a — telemetry-bearing variant so the recall response can
+            // surface the space/unverified/dim rows withheld from semantic
+            // scoring (the base `recall_hybrid_precomputed_hnsw` wrapper
+            // drops the telemetry). MEASURED sqlite funnel.
+            let r = db::recall_hybrid_with_telemetry_precomputed_hnsw(
                 conn,
                 &ctx_owned,
                 qe,
@@ -740,9 +1052,17 @@ async fn recall_response(
                 source_uri_owned.as_deref(),
                 // v0.8.0 #1720 A3 — owner-keyed visibility caller.
                 caller_owned.as_deref(),
+                // v1.0.0 #2167 §3 — active embedder fingerprint gate.
+                active_space_owned.as_deref(),
+                // v1.0.0 #1834 — claim-bitemporal AS-OF instant.
+                valid_at_owned.as_deref(),
             );
-            (r, "hybrid")
+            (r, crate::models::RECALL_MODE_HYBRID)
         } else {
+            // Keyword-only: no semantic scoring ran, so nothing was
+            // withheld from it — a zeroed telemetry is the truthful
+            // MEASURED value (F-L8a). Append it so both branches share the
+            // (rows, outcome, telemetry) shape.
             let r = db::recall(
                 conn,
                 &ctx_owned,
@@ -758,16 +1078,43 @@ async fn recall_response(
                 false,
                 source_uri_owned.as_deref(),
                 caller_owned.as_deref(),
-            );
-            (r, "keyword")
+                valid_at_owned.as_deref(),
+            )
+            .map(|(rows, outcome)| (rows, outcome, crate::models::RecallTelemetry::default()));
+            (r, crate::models::RECALL_MODE_KEYWORD)
         }
     })
-    .await;
+    .await
+    {
+        Ok(pair) => pair,
+        Err(e) => {
+            return crate::handlers::errors::handler_error_500(&e);
+        }
+    };
+
+    // #3348 — apply the HTTP ambient-substrate rule before phase 2 records
+    // recall observations. A withheld row must neither reach the response nor
+    // leave a caller-visible access-ledger trace. Owner/inbox confinement stays
+    // delegated to the same canonical predicate.
+    let result = result.map(|(rows, outcome, telemetry)| {
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|(m, _)| {
+                crate::visibility::is_readable_on_query_with_scope(
+                    m,
+                    caller_principal,
+                    namespace,
+                    as_agent,
+                )
+            })
+            .collect();
+        (rows, outcome, telemetry)
+    });
 
     // PHASE 2 (writer) — authoritative touch + recall_observations
     // ledger, batched under one brief writer lock. Mirrors the postgres
     // branch's post-response touch + #1705 ledger.
-    if let Ok((rows, _)) = result.as_ref() {
+    if let Ok((rows, _, _)) = result.as_ref() {
         #[allow(clippy::cast_possible_wrap)]
         let recorded: Vec<(String, i64, f64)> = rows
             .iter()
@@ -777,11 +1124,13 @@ async fn recall_response(
         let recall_id_w = recall_id.clone();
         // Owned ledger identity, re-derived from the still-in-scope
         // borrowed params (the phase-1 copies were moved into the pool
-        // closure). Mirrors the pre-split `as_agent.or(caller_principal)`
-        // + `namespace` stamping.
-        let agent_for_ledger = as_agent.or(caller_principal).map(str::to_string);
+        // closure). The scope position never becomes the ledger actor.
+        // #10646 G-06 (#3930) — record the cryptographically bound
+        // `ledger_reader` ("anonymous" for unauthenticated/shared-key HTTP
+        // requests) rather than self-asserted `X-Agent-Id`.
+        let agent_for_ledger = ledger_reader.map(str::to_string);
         let ns_for_ledger = namespace.map(str::to_string);
-        super::db_op(app.db.clone(), move |guard| {
+        if let Err(e) = super::db_op(app.db.clone(), move |guard| {
             // #1710 — record the recalled set into the ledger on the
             // writer connection (no second lock; mirrors the MCP free-fn).
             if crate::observations::table_exists(&guard.0) {
@@ -803,13 +1152,34 @@ async fn recall_response(
                 ) {
                     tracing::warn!("recall (sqlite-http): record_recall failed (non-fatal): {e}");
                 }
+                // #10646 G-01 — feed recall-fanout / monoculture sensors (sqlite-http).
+                let sg = crate::swarm_guard::global_guard();
+                let ns_fallback = ns_for_ledger.as_deref().unwrap_or("default");
+                for (id, _, _) in &recorded {
+                    if let Some(snap) =
+                        sg.record_recall(ns_fallback, id, agent_for_ledger.as_deref(), 1)
+                    {
+                        crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
+                    }
+                }
             }
         })
-        .await;
+        .await
+        {
+            // #3164 — the ledger write is best-effort telemetry (its own
+            // internal failure already only WARNs), so a dispatch failure is
+            // logged and the recall response still returns the rows the read
+            // phase truthfully produced.
+            tracing::warn!(
+                target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                error = %e,
+                "recall (sqlite-http): observation-ledger write could not be dispatched"
+            );
+        }
     }
 
     match result {
-        Ok((r, outcome)) => {
+        Ok((r, outcome, telemetry)) => {
             // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter.
             // Stage (c) — these post-filters run on OWNED Memory rows;
             // no DB connection needed. The lock is already dropped.
@@ -817,14 +1187,17 @@ async fn recall_response(
                 crate::cli::recall::apply_form4_recall_filters(r, has_citations, source_uri_prefix);
             // #1691 — cross-encoder rerank on the hybrid path (sqlite),
             // mirroring the MCP recall pipeline (crate::mcp::tools::recall).
-            // See [`maybe_apply_rerank`]; closes the prior n23
+            // See [`maybe_apply_rerank_on_blocking_pool`]; closes the prior n23
             // "HTTP does NOT run the reranker" gap.
-            let (r, mode) = maybe_apply_rerank(
-                app.runtime.reranker().map(std::convert::AsRef::as_ref),
+            // #4089 (rust-1.98 CONCURRENCY-22) — the rerank is
+            // CPU-bound, so it runs on the blocking pool.
+            let (r, mode) = maybe_apply_rerank_on_blocking_pool(
+                app.runtime.reranker().cloned(),
                 mode,
-                context,
+                context.to_string(),
                 r,
-            );
+            )
+            .await;
             // v0.7.x Form 6 — apply post-fetch kinds filter on the
             // sqlite branch. Cheap because recall already capped
             // r.len() at limit.min(50).
@@ -833,6 +1206,15 @@ async fn recall_response(
                 Some(allowed) => r
                     .into_iter()
                     .filter(|(m, _)| allowed.contains(&m.memory_kind))
+                    .collect(),
+            };
+            // #10646 G-03a — apply honest derived `confidence_tier` filter
+            // on the sqlite HTTP recall path (parity with MCP recall).
+            let r: Vec<_> = match confidence_tier_filter {
+                None => r,
+                Some(target) => r
+                    .into_iter()
+                    .filter(|(m, _)| m.confidence_tier() == target)
                     .collect(),
             };
             // v0.7.0 (issue #518) — per-session recency boost +
@@ -912,14 +1294,25 @@ async fn recall_response(
                 resp[field_names::BUDGET_TOKENS] = json!(b);
                 // Phase P6 (R1) meta block — same shape as the MCP path.
                 resp["meta"] = json!({
-                    "budget_tokens_used": outcome.tokens_used,
-                    "budget_tokens_remaining": outcome.tokens_remaining.unwrap_or(0),
+                    (field_names::BUDGET_TOKENS_USED): outcome.tokens_used,
+                    (field_names::BUDGET_TOKENS_REMAINING): outcome.tokens_remaining.unwrap_or(0),
                     (field_names::MEMORIES_DROPPED): outcome.memories_dropped,
-                    "budget_overflow": outcome.budget_overflow,
+                    (field_names::BUDGET_OVERFLOW): outcome.budget_overflow,
                 });
             }
+            // F-L8a — always surface the MEASURED semantic-withheld block
+            // (folded into `meta`, alongside any budget sub-block above) so
+            // a JSON-only NHI hitting the sqlite HTTP recall sees in-band
+            // when `mode:"hybrid"` scored fewer rows than the corpus holds.
+            merge_semantic_withheld_meta(
+                &mut resp,
+                &crate::models::SemanticWithheld::measured(&telemetry),
+            );
+            // #1839 G31 — observe recall latency (sqlite path), labeled by the
+            // final post-rerank `mode`.
+            crate::metrics::record_recall(mode, recall_started.elapsed().as_secs_f64());
             // #1579 B4 — serialize per the negotiated format.
-            crate::handlers::wire_format::memories_response(format, resp)
+            crate::handlers::wire_format::memories_response(format, resp, caller_principal)
         }
         Err(e) => crate::handlers::errors::handler_error_500(&e),
     }
@@ -931,7 +1324,10 @@ mod issue_1691_rerank_tests {
     //! with the MCP recall pipeline. These pin the gating + mode-flip
     //! logic; the rerank reordering itself is covered by the
     //! `BatchedReranker::rerank` tests in `src/reranker.rs`.
-    use super::maybe_apply_rerank;
+    //!
+    //! #4089 — the wrapper runs the rerank on the blocking pool, so these
+    //! are `tokio::test`s awaiting it.
+    use super::maybe_apply_rerank_on_blocking_pool;
     use crate::models::{Memory, RECALL_MODE_HYBRID_RERANK};
     use crate::reranker::{BatchedReranker, CrossEncoder};
 
@@ -939,30 +1335,72 @@ mod issue_1691_rerank_tests {
         Vec::new()
     }
 
-    #[test]
-    fn no_reranker_is_noop_even_on_hybrid() {
+    #[tokio::test]
+    async fn no_reranker_is_noop_even_on_hybrid() {
         // Non-autonomous tiers / test scaffolds install no reranker; the
         // mode must NOT flip and the candidate set is returned untouched.
-        let (pairs, mode) = maybe_apply_rerank(None, "hybrid", "ctx", empty());
+        let (pairs, mode) =
+            maybe_apply_rerank_on_blocking_pool(None, "hybrid", "ctx".to_string(), empty()).await;
         assert!(pairs.is_empty());
         assert_eq!(mode, "hybrid", "mode must not flip without a reranker");
     }
 
-    #[test]
-    fn reranker_skipped_on_keyword_mode() {
+    #[tokio::test]
+    async fn reranker_skipped_on_keyword_mode() {
         // Keyword-only recall (no semantic component) is never reranked,
         // even when a reranker is installed.
-        let r = BatchedReranker::new(CrossEncoder::new());
-        let (_, mode) = maybe_apply_rerank(Some(&r), "keyword", "ctx", empty());
+        let r = std::sync::Arc::new(BatchedReranker::new(CrossEncoder::new()));
+        let (_, mode) =
+            maybe_apply_rerank_on_blocking_pool(Some(r), "keyword", "ctx".to_string(), empty())
+                .await;
         assert_eq!(mode, "keyword", "keyword-only recall must not be reranked");
     }
 
     #[test]
-    fn reranker_flips_mode_on_hybrid() {
+    fn g06_bound_ledger_reader_requires_key_or_cert_binding() {
+        use super::bound_ledger_reader_with_keys;
+        use crate::handlers::identity_binding::{
+            EnrolledAgentKeys, IdentityHeaders, api_key_sha256_hex,
+        };
+        use axum::http::{HeaderMap, HeaderValue};
+
+        // 1. Keyless / self-asserted X-Agent-Id -> anonymous.
+        let empty = EnrolledAgentKeys::empty();
+        let headers = IdentityHeaders::from(HeaderMap::new());
+        assert_eq!(
+            bound_ledger_reader_with_keys(&empty, &headers, "ai:spoof"),
+            "anonymous"
+        );
+
+        // 2. Enrolled per-agent API key matching caller -> bound principal.
+        let token = "tok-alice-g06-test";
+        let mut map = std::collections::HashMap::new();
+        map.insert(api_key_sha256_hex(token), "ai:alice".to_string());
+        let enrolled = EnrolledAgentKeys::from_map(map);
+
+        let mut hm = HeaderMap::new();
+        hm.insert(crate::HEADER_API_KEY, HeaderValue::from_static(token));
+        let bound_headers = IdentityHeaders::from(hm);
+        assert_eq!(
+            bound_ledger_reader_with_keys(&enrolled, &bound_headers, "ai:alice"),
+            "ai:alice"
+        );
+
+        // 3. Enrolled key with mismatched caller -> anonymous.
+        assert_eq!(
+            bound_ledger_reader_with_keys(&enrolled, &bound_headers, "ai:bob"),
+            "anonymous"
+        );
+    }
+
+    #[tokio::test]
+    async fn reranker_flips_mode_on_hybrid() {
         // Hybrid path + installed reranker → the envelope advertises the
         // rerank stage via the canonical mode label, matching MCP.
-        let r = BatchedReranker::new(CrossEncoder::new());
-        let (_, mode) = maybe_apply_rerank(Some(&r), "hybrid", "ctx", empty());
+        let r = std::sync::Arc::new(BatchedReranker::new(CrossEncoder::new()));
+        let (_, mode) =
+            maybe_apply_rerank_on_blocking_pool(Some(r), "hybrid", "ctx".to_string(), empty())
+                .await;
         assert_eq!(mode, RECALL_MODE_HYBRID_RERANK);
     }
 }

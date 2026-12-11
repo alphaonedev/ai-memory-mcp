@@ -291,6 +291,10 @@ fn hook_gates_all_three_insert_paths() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_one_shot_does_not_install_hook() {
     // Project-local scratch DB (no /tmp writes — CLAUDE.md hard rule).
     let db_path = scratch_db("ai-memory-l16e-cli");
@@ -329,6 +333,10 @@ fn cli_one_shot_does_not_install_hook() {
     let output = std::process::Command::new(bin)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .args([
             "--db",
             db_path.to_str().unwrap(),
@@ -403,15 +411,30 @@ const BIND_IN_USE_MARKER: &str = "Address already in use";
 /// a retryable port collision is told apart from a genuine startup crash,
 /// which is surfaced immediately with its stderr. Returns the live child
 /// and its bound port.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_healthy_serve(
     bin: &str,
     db_path: &std::path::Path,
     pub_b64: &str,
-) -> (std::process::Child, u16) {
+) -> (std::process::Child, u16, common::tls::TestTls) {
     use std::io::{BufRead, BufReader};
+    // #3705 — the daemon refuses every plaintext bind: mint a leaf beside
+    // the db and probe it with curl `--cacert` (full verification).
+    let tls = common::tls::TestTls::generate(
+        &db_path
+            .parent()
+            .expect("db in a scratch dir")
+            .join("tls-3705"),
+    );
     for attempt in 1..=SPAWN_BIND_RETRY_ATTEMPTS {
         let port = free_port();
-        let mut child = std::process::Command::new(bin)
+        let mut cmd = std::process::Command::new(bin);
+        // #4166: the boot never waits on an embedder.
+        common::serve_test_env(&mut cmd);
+        let mut child = cmd
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
             .env("AI_MEMORY_OPERATOR_PUBKEY", pub_b64)
@@ -422,6 +445,7 @@ fn spawn_healthy_serve(
                 "--port",
                 &port.to_string(),
             ])
+            .args(tls.serve_arg_strs())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -438,10 +462,10 @@ fn spawn_healthy_serve(
             })
         });
 
-        if wait_for_health(port) {
+        if wait_for_health(&mut child, port, &tls) {
             // Healthy: detach the stderr drainer (it ends when the child
             // is later killed and the pipe EOFs) and hand back the child.
-            return (child, port);
+            return (child, port, tls.clone());
         }
 
         // Never came healthy — reap, then classify via captured stderr.
@@ -463,17 +487,56 @@ fn spawn_healthy_serve(
     unreachable!("loop returns or panics on the final attempt")
 }
 
-fn wait_for_health(port: u16) -> bool {
-    for _ in 0..100 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+/// v1.0.0 #3140 — `curl --max-time` (`-m`) rider, in seconds, for a
+/// READINESS PROBE issued inside a bounded retry loop.
+///
+/// Without it a probe that connects and then stalls parks the whole test
+/// binary: the surrounding `for _ in 0..N` loop counts iterations, not
+/// wall-clock, so one wedged probe defeats the loop's own bound.
+const CURL_PROBE_MAX_SECS: &str = "2";
+
+/// v1.0.0 #3140 — `curl --max-time` (`-m`) rider, in seconds, for a real
+/// API call (not a probe).
+///
+/// Deliberately far larger than [`CURL_PROBE_MAX_SECS`]: these carry bodies
+/// and run against an instrumented daemon under `cargo-llvm-cov` (3-5x
+/// slower), so a probe-tight cap would convert a slow runner into a red
+/// test. The point is a bound that exists, not a tight one.
+const CURL_REQUEST_MAX_SECS: &str = "30";
+
+/// Upper bound on one `serve` boot, a HANG GUARD and not a performance
+/// assertion (#4166). The wait ends on the child's exit or on `/health`; a
+/// healthy boot that is merely slow on a loaded runner must not fail the test.
+const BOOT_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Pause between readiness probes.
+const READINESS_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `true` once `/health` answers 200; `false` when the child exited or the
+/// hang guard tripped (the caller reaps the child and reports its stderr).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
+fn wait_for_health(child: &mut std::process::Child, port: u16, tls: &common::tls::TestTls) -> bool {
+    let deadline = std::time::Instant::now() + BOOT_HANG_GUARD;
+    while std::time::Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return false;
+        }
+        std::thread::sleep(READINESS_POLL);
         if let Ok(out) = std::process::Command::new("curl")
             .args([
                 "-s",
+                "-m",
+                CURL_PROBE_MAX_SECS,
                 "-o",
                 "/dev/null",
                 "-w",
                 "%{http_code}",
-                &format!("http://127.0.0.1:{port}/api/v1/health"),
+                "--cacert",
+                tls.cert_path.to_str().unwrap(),
+                &format!("https://127.0.0.1:{port}/api/v1/health"),
             ])
             .output()
             && String::from_utf8_lossy(&out.stdout) == "200"
@@ -485,6 +548,10 @@ fn wait_for_health(port: u16) -> bool {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn refusal_maps_to_http_403() {
     use base64::Engine;
     use ed25519_dalek::{Signer, SigningKey};
@@ -528,7 +595,7 @@ fn refusal_maps_to_http_403() {
         ai_memory::governance::rules_store::insert(&conn, &rule).expect("seed rule");
     }
 
-    let (mut child, port) = spawn_healthy_serve(bin, &db_path, &pub_b64);
+    let (mut child, port, tls) = spawn_healthy_serve(bin, &db_path, &pub_b64);
 
     // POST a memory — must come back 403.
     let body = serde_json::json!({
@@ -550,6 +617,8 @@ fn refusal_maps_to_http_403() {
     let curl_with_body = std::process::Command::new("curl")
         .args([
             "-s",
+            "-m",
+            CURL_REQUEST_MAX_SECS,
             "-w",
             "\nSTATUS:%{http_code}",
             "-X",
@@ -558,7 +627,9 @@ fn refusal_maps_to_http_403() {
             "content-type: application/json",
             "-d",
             &body,
-            &format!("http://127.0.0.1:{port}/api/v1/memories"),
+            "--cacert",
+            tls.cert_path.to_str().unwrap(),
+            &format!("https://127.0.0.1:{port}/api/v1/memories"),
         ])
         .output()
         .expect("curl");

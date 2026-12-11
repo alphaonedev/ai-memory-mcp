@@ -57,7 +57,7 @@ PEER_PUBLISHED_PORT_BASE="${DOCKER_1461_PORT_BASE:-19280}"        # host loopbac
 QUORUM_WRITES="${DOCKER_1461_QUORUM_WRITES:-2}"                   # W-of-N synchronous
 
 # --------------------------------------------------------------------------
-# PostgreSQL 18 + Apache AGE + pgvector
+# PostgreSQL + Apache AGE + pgvector (certified data tier, pins below)
 # --------------------------------------------------------------------------
 PG_CONTAINER="${DOCKER_1461_PG_CONTAINER:-${CAMPAIGN}-pg-age}"
 PG_HOSTNAME="${DOCKER_1461_PG_HOSTNAME:-pg-age}"                  # intra-bridge DNS
@@ -81,21 +81,51 @@ EXPECTED_SCHEMA="${DOCKER_1461_EXPECTED_SCHEMA:-57}"
 EMBED_DIM="${DOCKER_1461_EMBED_DIM:-768}"
 EMBED_MODEL="${DOCKER_1461_EMBED_MODEL:-nomic-embed-text}"        # Ollama tag
 EMBED_MODEL_CONFIG_ID="${DOCKER_1461_EMBED_CONFIG_ID:-nomic_embed_v15}"
-# PostgreSQL + Apache AGE stack pins. The apache/age PG18 base ships AGE
-# compiled into the PG18 tree (age.so + age--<ver>.sql + age.control) but
-# the server itself at the image's minor (18.1 as of the release_PG18_1.7.0
-# digest). We bump the server to the EXACT target minor via a pinned pgdg
-# apt --only-upgrade inside Dockerfile.pg-age-vector (ABI-safe within major
-# 18 — AGE loads across PG minors). Every literal lives HERE (SSOT), passed
-# to the build as --build-arg, asserted by the validate harness; the
-# Dockerfile carries no version literal of its own.
-AGE_BASE_IMAGE="${DOCKER_1461_AGE_BASE_IMAGE:-apache/age:release_PG18_1.7.0}"
-PG_MAJOR="${DOCKER_1461_PG_MAJOR:-18}"                            # server major (apt pkg suffix)
-PG_APT_VERSION="${DOCKER_1461_PG_APT_VERSION:-18.4-1.pgdg13+1}"   # pinned exact pgdg .deb
-PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-0.8.5-1.pgdg13+1}"
+# PostgreSQL + Apache AGE + pgvector stack pins: the certified data tier is
+# PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7. This block is the ONE
+# source of truth for it (operator orders c4f4d408 / 111f59db, 2026-11-22);
+# every Dockerfile, workflow, harness and doc takes the triple from here, and
+# the certified-data-tier pin ratchet (#9927) fails CI on any drift.
+#   1. PostgreSQL: the official image for the major (PG_BASE_IMAGE), pinned
+#      by digest (#9969), server + client bumped to the EXACT pgdg minor
+#      (PG_APT_VERSION) via apt --only-upgrade (ABI-safe within the major).
+#   2. Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus
+#      upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache
+#      release; upstream has no 1.7.0 release for PostgreSQL 19).
+#      pgdg ships no postgresql-19-age package and apache/age publishes no
+#      PG19 image, so Dockerfile.pg-age-vector checks out AGE_SOURCE_COMMIT
+#      from AGE_SOURCE_REPO, fails the build when `git rev-parse HEAD`
+#      differs from it, and runs provision/apply_age_patch.py, which applies
+#      exactly one upstream commit, AGE_PATCH_UPSTREAM_COMMIT (#2580/#2581:
+#      is_age_extension_exists() returns false outside a live transaction, so
+#      a backend with age preloaded no longer leaks a lock), from
+#      provision/patches/AGE_PATCH_FILE. The build fails when the patch bytes
+#      differ from AGE_PATCH_SHA256, it applies with any offset or fuzz, the
+#      guard is absent, or the patched ag_catalog.c differs from
+#      AGE_PATCHED_FILE_SHA256 (#9965). The tagged v1.7.0-rc0 source of the previous major does not
+#      compile against PostgreSQL 19 (71 errors: changed executor and table-AM
+#      signatures); c6b043d is upstream's PG19 port (#2457) at
+#      default_version 1.7.0. `CREATE EXTENSION age` reports extversion 1.7.0
+#      (EXPECTED_AGE_VERSION, asserted by the validate/standup harness).
+#   3. pgvector (PGVECTOR_APT_VERSION) — the sal-postgres adapter's server
+#      `vector` type, from pgdg apt.
+# Every literal lives HERE (SSOT), passed to the build as --build-arg,
+# asserted by the validate harness; the Dockerfile carries no version
+# literal of its own.
+PG_BASE_IMAGE="${DOCKER_1461_PG_BASE_IMAGE:-postgres:19-trixie@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60}"  # official image, Debian 13 / pgdg13, by digest
+PG_MAJOR="${DOCKER_1461_PG_MAJOR:-19}"                            # server major (apt pkg suffix)
+PG_APT_VERSION="${DOCKER_1461_PG_APT_VERSION:-19.0-2.pgdg13+1}"   # pinned exact pgdg .deb
+AGE_SOURCE_REPO="${DOCKER_1461_AGE_SOURCE_REPO:-https://github.com/apache/age.git}"
+AGE_SOURCE_COMMIT="${DOCKER_1461_AGE_SOURCE_COMMIT:-c6b043d1c8f4909331b9080d6640b487782fc958}" # AGE 1.7.0, upstream PG19 branch
+AGE_PATCH_UPSTREAM_COMMIT="${DOCKER_1461_AGE_PATCH_UPSTREAM_COMMIT:-06ce678d74210539705c77e2dc7c9fa861e2a331}" # apache/age#2581
+AGE_PATCH_FILE="${DOCKER_1461_AGE_PATCH_FILE:-age-2580-06ce678d.patch}"
+AGE_PATCH_SHA256="${DOCKER_1461_AGE_PATCH_SHA256:-7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c}"
+AGE_PATCHED_FILE_SHA256="${DOCKER_1461_AGE_PATCHED_FILE_SHA256:-3156a9b8ce13246fab82a07091303ad61a05981bdb3f88998b4e97bb778c640b}"
+PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-0.8.7-1.pgdg13+2}"
 # Reproducibility assertion anchors (validate harness asserts these exact
-# upstream-reported versions — the directive: results must reflect 18.4 + AGE 1.7.0).
-EXPECTED_PG_VERSION="${DOCKER_1461_EXPECTED_PG_VERSION:-18.4}"
+# upstream-reported versions: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector
+# 0.8.7).
+EXPECTED_PG_VERSION="${DOCKER_1461_EXPECTED_PG_VERSION:-19.0}"
 EXPECTED_AGE_VERSION="${DOCKER_1461_EXPECTED_AGE_VERSION:-1.7.0}"
 PG_AGE_VECTOR_IMAGE="${DOCKER_1461_PG_IMAGE:-ai-memory-${CAMPAIGN}-pg-age-vector:latest}"
 DAEMON_IMAGE="${DOCKER_1461_DAEMON_IMAGE:-ai-memory-${CAMPAIGN}-daemon:latest}"
@@ -288,6 +318,16 @@ MTLS_CA="${MTLS_CA:-${TLS_ROOT}/ca.pem}"
 MTLS_CLIENT_CERT="${MTLS_CLIENT_CERT:-${TLS_ROOT}/client.pem}"
 MTLS_CLIENT_KEY="${MTLS_CLIENT_KEY:-${TLS_ROOT}/client.key}"
 
+# #4874: the api key never rides the curl argv. It is printed as a curl config line (printf
+# is a shell builtin) and piped to `curl --config -`, which reads it from stdin.
+_mtls_key_config() {
+  local k
+  k="$(effective_api_key)"
+  [ -n "$k" ] || return 0
+  k=${k//\\/\\\\}; k=${k//\"/\\\"}
+  printf 'header = "X-API-Key: %s"\n' "$k"
+}
+
 _mtls_curl_common() {
   # Emits the shared curl args on stdout, one per line (caller reads into argv).
   local port="$1" method="$2" path="$3" data="$4" aid="$5"; shift 5
@@ -301,7 +341,6 @@ _mtls_curl_common() {
   [ -f "$MTLS_CA" ]          && printf '%s\n' --cacert "$MTLS_CA"
   [ -f "$MTLS_CLIENT_CERT" ] && printf '%s\n' --cert "$MTLS_CLIENT_CERT"
   [ -f "$MTLS_CLIENT_KEY" ]  && printf '%s\n' --key "$MTLS_CLIENT_KEY"
-  printf '%s\n' -H "X-API-Key: $(effective_api_key)"
   [ -n "$aid" ] && printf '%s\n' -H "X-Agent-Id: ${aid}"
   if [ -n "$data" ]; then
     printf '%s\n' -H 'Content-Type: application/json'
@@ -319,14 +358,14 @@ mtls_curl_code() {
   local port="$1" method="$2" path="$3" data="${4:-}" aid="${5:-}"; shift 5 || true
   local args=() line
   while IFS= read -r line; do args+=("$line"); done < <(_mtls_curl_common "$port" "$method" "$path" "$data" "$aid" "$@")
-  curl "${args[@]}" -o /dev/null -w '%{http_code}' "$(_mtls_url "$port" "$path")" 2>/dev/null || printf '000'
+  _mtls_key_config | curl --config - "${args[@]}" -o /dev/null -w '%{http_code}' "$(_mtls_url "$port" "$path")" 2>/dev/null || printf '000'
 }
 
 mtls_curl_body() {
   local port="$1" method="$2" path="$3" data="${4:-}" aid="${5:-}"; shift 5 || true
   local args=() line
   while IFS= read -r line; do args+=("$line"); done < <(_mtls_curl_common "$port" "$method" "$path" "$data" "$aid" "$@")
-  curl -fsS "${args[@]}" "$(_mtls_url "$port" "$path")" 2>/dev/null || printf ''
+  _mtls_key_config | curl --config - -fsS "${args[@]}" "$(_mtls_url "$port" "$path")" 2>/dev/null || printf ''
 }
 
 # Minimal JSON field extractor (string or scalar) without a jq dependency in

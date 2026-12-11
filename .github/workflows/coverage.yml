@@ -6,29 +6,75 @@
 # threshold, this job fails and the PR cannot merge until coverage is
 # restored.
 #
-# Complementary to the `Code Coverage` job in `ci.yml`:
-#   - `Code Coverage` (ci.yml) enforces the absolute floor + ratchet on
-#     TOTAL line coverage (catastrophic-regression backstop).
-#   - `Per-Module Coverage Thresholds` (this file) enforces a per-module
-#     floor so that no single module can quietly slide while the workspace
-#     average stays high.
+# This workflow OWNS code coverage end-to-end (#1993). It enforces both:
+#   - the GLOBAL line floor (`coverage/thresholds.toml [global]
+#     .min_line_coverage`) — the catastrophic-regression backstop that the
+#     former `Code Coverage` job in `ci.yml` used to guard; AND
+#   - the per-module floors, so no single module can quietly slide while
+#     the workspace average stays high.
+# It also posts the sticky coverage PR comment (see the `Post coverage to
+# PR` step below). The redundant `ci.yml` `Code Coverage` job (a second
+# full instrumented `cargo llvm-cov` sweep per PR) was removed in #1993
+# because it timed out mid-generation and duplicated this gate's work.
 #
 # v0.7.0 ship-hardening (2026-05-20) — instrument with live PG+AGE+pgvector
-# service container so postgres-store tests connect at runtime instead of
-# skipping. Without this, `store/postgres.rs` (5852 executable lines) is
+# container (a step-started TLS container since #3705; see the job note) so
+# postgres-store tests connect at runtime instead of skipping. Without this, `store/postgres.rs` (5852 executable lines) is
 # effectively uncovered and the workspace total drops ~4.10pp — masking
 # regressions on the postgres backend. The apache/age:release_PG16_1.6.0
 # base image has AGE+postgres; pgvector is installed at service-start via
 # the runtime `postgresql-16-pgvector` apt package. Mirror of the
 # `infra/lan-parity-test/` Docker stack the Tier 4 cov audit used.
+#
+# STACK PROVENANCE (#2512). This job runs the DOCUMENTED ALTERNATE matrix —
+# PostgreSQL 16 + Apache AGE 1.6.0 + pgvector — which docs/postgres-age-guide.md
+# §"Certified versions" retains as a "tested alternate matrix
+# (`infra/lan-parity-test/`)". It is NOT the certified triple and does not
+# certify one: coverage is a Rust line-coverage measurement, not cert evidence.
+# The ONE TRUE CERTIFIED triple — PostgreSQL 19.0 + Apache AGE 1.7.0 +
+# pgvector 0.8.7 — is exercised in-PR by `.github/workflows/cert-postgres-age.yml`
+# (#2548), so CI runs BOTH stacks the SSOT documents and neither is drift:
+# canonical here would risk this required coverage gate on a PG-major flip it
+# does not measure, while the cert job proves the canonical tier separately.
 
 name: Per-Module Coverage Thresholds
 
 on:
+  # #5447: rehearsal/** is a PR BASE here (the batch landing line). It is added to
+  # pull_request.branches ONLY, never to push.branches: #2506 (both lists edited
+  # together), #2523 and #2508 (push must not overlap a PR head such as
+  # rehearsal/audit-wip, the head of the promotion PR).
   pull_request:
-    branches: [main, develop, "release/**", "feat/v0.7.0-grand-slam"]
+    branches: [main, develop, "release/**", "feat/v0.7.0-grand-slam", "rehearsal/**", "chain/**"]
+    # #8332: `edited` is NOT listed. A title or body edit fires it and, with
+    # cancel-in-progress, restarted every required check from zero. A base
+    # retarget is landed only after a new head push (the push fires an ordinary
+    # pull_request run that classifies against the new base, #7072), enforced by
+    # scripts/ci/pr_retarget_check.py at landing.
+    types: [opened, synchronize, reopened]
   push:
     branches: [main, develop, "feat/v0.7.0-grand-slam", "release/**"]
+  # Merge Queue (#3089) — `Per-Module Coverage Thresholds` (+ the sibling
+  # doc/claims gates) are REQUIRED contexts, so this workflow MUST report on
+  # the `merge_group` ref or the queue wedges. The `Coverage classify` decider
+  # defaults to `docs_only=false` on `merge_group` (explicit arm below): the
+  # full llvm-cov sweep runs, never a docs-only short-circuit. See ci.yml.
+  merge_group:
+    types: [checks_requested]
+  # #3546 — the release `qualify` job requires `Per-Module Coverage
+  # Thresholds` to have SUCCEEDED on the tagged commit, and a `skipped` run
+  # does not count. A docs-only tip of a release branch gets a docs-only push
+  # run here (skipped), and this workflow does not run on tag pushes, so
+  # without a manual trigger that commit could never be qualified. A
+  # dispatch has no base, so classify fails closed to the full sweep:
+  #   gh workflow run coverage.yml --ref release/vX.Y.Z
+  workflow_dispatch:
+
+# #3591 — explicit GITHUB_TOKEN scope (CodeQL actions/missing-workflow-permissions).
+# Default contents: read. `per-module-thresholds` widens below for the sticky
+# coverage PR comment.
+permissions:
+  contents: read
 
 # v0.7.x (#1148) — cancel stale runs on a PR when a new push lands.
 # Fork-PR-safe concurrency key: coalesces push + same-branch internal
@@ -36,49 +82,102 @@ on:
 # rationale + the prior unsafe-key incident that motivated this shape.
 concurrency:
   group: cov-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # #9509/#9515: no Rust test of this workflow may fetch a model from the
+  # network; the embedder and cross-encoder take the staged offline cache
+  # only (one workflow-level source, held by the 9509 staging pin).
+  AI_MEMORY_EMBED_OFFLINE: "1"
   CARGO_TERM_COLOR: always
   AI_MEMORY_NO_CONFIG: "1"
-  # Pin the postgres-store test URL so postgres-backed integration
-  # tests (`live_*` / `serve_postgres_*` / `g[1-9]_postgres_*` /
-  # `federation_dlq_replay`) connect to the service container below
-  # instead of skipping their `let Some(url) = postgres_url() else { return };`
-  # guard.
-  AI_MEMORY_TEST_POSTGRES_URL: "postgres://ai_memory:ai_memory_test@127.0.0.1:5432/ai_memory_test"
-  AI_MEMORY_TEST_AGE_URL: "postgres://ai_memory:ai_memory_test@127.0.0.1:5432/ai_memory_test"
+  # AI_MEMORY_TEST_POSTGRES_URL / AI_MEMORY_TEST_AGE_URL (the pins that make
+  # postgres-backed integration tests — `live_*` / `serve_postgres_*` /
+  # `g[1-9]_postgres_*` / `federation_dlq_replay` — connect instead of
+  # skipping their `let Some(url) = postgres_url() else { return };` guard)
+  # are NO LONGER hardcoded here. #3705 ("only encrypted data in transit"):
+  # the SAL postgres adapter refuses any DSN that does not pin
+  # `sslmode=verify-full&sslrootcert=<ca>` at the connect funnel, and the CA
+  # path is `$GITHUB_WORKSPACE/.ci/pg-tls/ca.crt`, which a top-level `env:`
+  # block cannot reference. The `Start TLS PostgreSQL + AGE (#3705)` step in
+  # the `per-module-thresholds` job mints the CA, starts the container with
+  # TLS on, and exports both URLs through `$GITHUB_ENV`.
 
 jobs:
   # Issue #1343 — docs-only PRs should skip the heavy llvm-cov sweep.
   # Mirrors the same classify pattern used by `.github/workflows/ci.yml`
   # (see the classify job there for the canonical implementation).
-  # When `docs_only == 'true'`, the `per-module-thresholds` job below
-  # is skipped, which GitHub reports as `status: skipping` on the PR
-  # check page — branch-protection treats a skipped required check as
-  # passing (same handling that ci.yml's downstream jobs already rely
-  # on for docs-only PRs).
+  # When `cargo_skip == 'true'` (#9263: the same superset verdict the cargo
+  # legs of ci.yml read; docs_only is its docs-only subset), the
+  # `per-module-thresholds` job below is skipped, which GitHub reports as
+  # `status: skipping` on the PR check page — branch-protection treats a
+  # skipped required check as passing (same handling that ci.yml's downstream
+  # jobs already rely on for docs-only PRs). The job-level `if:` and both
+  # required context names are unchanged.
   classify:
     name: Coverage classify (docs-only short-circuit)
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.cls.outputs.docs_only }}
+      cargo_skip: ${{ steps.cls.outputs.cargo_skip }}
+      cargo_skip_reason: ${{ steps.cls.outputs.cargo_skip_reason }}
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 2 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false, fetch-depth: 2 }
       - id: cls
         shell: bash
+        env:
+          COV_EVENT_NAME: ${{ github.event_name }}
+          COV_BASE_REF: ${{ github.base_ref }}
+          COV_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          COV_PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
-          elif [ "${{ github.event_name }}" = "push" ]; then
-            base="${{ github.event.before }}"
+          # LOAD-BEARING (#2496): on `pull_request` this base is the PR
+          # BASE, spanning the WHOLE PR — NOT `github.event.before` (the
+          # previous PR head). Do NOT "harmonise" it to ci.yml's former
+          # shape: that incremental base is exactly what let a PR whose
+          # last push was docs-only classify docs-only for its entire
+          # head. On PR #2497's head 6d73ff0b this classifier correctly
+          # said docs_only=false (12-file backend change) while ci.yml's
+          # incremental one said true (CLAUDE.md-only last commit) — the
+          # in-repo A/B that proved the defect. ci.yml now matches this.
+          # Merge Queue (#3089) — a merge_group event has no PR diff; a merge
+          # group MUST run the full llvm-cov sweep (never a docs-only skip).
+          # Pin docs_only=false explicitly (the fail-closed `else`/empty-base
+          # arm below would also yield it, but the queue depends on it).
+          #
+          # #9263: RUN is the default. The job is short-circuited only when the
+          # changed-path list was read in full, is not empty and the decider
+          # (scripts/ci/impact/cargo_skip.py, read from the merge-base tree)
+          # says every path is positively known not to move coverage. Every
+          # other case (merge group, unresolvable base, unreadable, empty,
+          # truncated or over-cap list, an edited CI tree, any decider
+          # failure) writes cargo_skip=false. Every exit writes all three
+          # outputs and ONE notice that names the case, so the reason of a
+          # skip or a run is in the job log.
+          emit() {
+            # $1 docs_only, $2 cargo_skip, $3 reason (printable, one line)
+            {
+              echo "docs_only=$1"
+              echo "cargo_skip=$2"
+              echo "cargo_skip_reason=$3"
+            } >> "$GITHUB_OUTPUT"
+          }
+          if [ "$COV_EVENT_NAME" = "merge_group" ]; then
+            emit false false merge-group-full-ci
+            echo "::notice::coverage RUN (merge-group-full-ci) — merge_group event, full coverage sweep"
+            exit 0
+          fi
+          if [ "$COV_EVENT_NAME" = "pull_request" ]; then
+            base="$COV_PR_BASE_SHA"
+          elif [ "$COV_EVENT_NAME" = "push" ]; then
+            base="$COV_PUSH_BEFORE"
           else
             base=""
           fi
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git rev-parse "$base" >/dev/null 2>&1; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::cannot resolve base commit ($base) — running full pipeline"
+            emit false false base-unresolvable-full-ci
+            echo "::notice::coverage RUN (base-unresolvable-full-ci) — cannot resolve base commit ($base)"
             exit 0
           fi
           # Per issue #1193 / PR #1203 — fetch-depth=2 is too shallow
@@ -90,59 +189,176 @@ jobs:
               git fetch --unshallow origin 2>/dev/null || true
           fi
           if ! git cat-file -e "$base^{tree}" 2>/dev/null; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::cannot fetch base tree ($base) after retry — running full pipeline"
+            emit false false base-unresolvable-full-ci
+            echo "::notice::coverage RUN (base-unresolvable-full-ci) — cannot fetch base tree ($base) after retry"
             exit 0
           fi
-          changed=$(git diff --name-only "$base" HEAD)
-          if [ -z "$changed" ]; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::no diff vs base — treating as docs-only no-op"
+          # The whole PR diff (base..HEAD), NUL-separated, with renames split
+          # into their old and new names (--no-renames): a rename out of src/
+          # lists src/<old> as a deleted path and a rename into src/ lists the
+          # new name, so neither side can hide behind an allowed path. -z keeps
+          # a newline inside a name as one path. The list goes through a file
+          # (never a variable, which cannot hold a NUL) and a diff failure is a
+          # RUN, never an empty list.
+          paths_z="${RUNNER_TEMP:-.}/cov-paths.z"
+          if ! git diff --no-renames --name-only -z "$base" HEAD > "$paths_z"; then
+            emit false false diff-unreadable-fail-closed
+            echo "::notice::coverage RUN (diff-unreadable-fail-closed) — could not list the changed files"
             exit 0
           fi
-          # docs-only iff every changed file matches docs/** OR *.md anywhere
-          if echo "$changed" | grep -qvE '^(docs/|.*\.md$)'; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::changed files include non-docs paths — running full pipeline"
+          if [ ! -s "$paths_z" ]; then
+            # FAIL CLOSED (#2494 §3 / #2496). "No net changes" is NOT
+            # "docs only": an amend-force-push yields a fresh SHA with an
+            # identical tree, and `Per-Module Coverage Thresholds` is a
+            # REQUIRED context whose job carries a job-level `if:`, so a
+            # skip here made it report `skipped` — counted as SATISFIED —
+            # on a PR that is not docs-only at all.
+            emit false false empty-diff-fail-closed
+            echo "::notice::coverage RUN (empty-diff-fail-closed) — no net diff vs base, full coverage sweep"
+            exit 0
+          fi
+          # #8328 / #9263: docs_only AND cargo_skip come from the same decider
+          # as ci.yml (scripts/ci/impact/cargo_skip.py), loaded from the
+          # MERGE-BASE tree (git merge-base HEAD "$base", the whole PR) and run
+          # with -I from outside the workspace, so a PR cannot edit its own
+          # judgement. Anything unexpected is false.
+          # #9263 / #9815: one locale for every byte test below. BSD tr and
+          # bash 3.2 (macOS) and GNU tr and bash 5 (ubuntu) otherwise disagree
+          # on [:print:] and ${#var} for bytes above 0x7f, so the answer check
+          # is made byte-wise, here, whatever locale the caller exports.
+          export LC_ALL=C
+          docs_only=false
+          cargo_skip=false
+          reason="classifier-error-fail-closed"
+          reason_why=""
+          trust_dir="${RUNNER_TEMP:-.}/impact-trusted"
+          trust_impact="$trust_dir/scripts/ci/impact"
+          trust_ref=$(git merge-base HEAD "$base" 2>/dev/null || echo "$base")
+          mkdir -p "$trust_impact"
+          trusted=true
+          for trust_file in __init__.py common.py cargo_skip.py answer_shape.py rules.json; do
+            git show "${trust_ref}:scripts/ci/impact/${trust_file}" > "$trust_impact/$trust_file" 2>/dev/null || trusted=false
+          done
+          skip_out="${RUNNER_TEMP:-.}/cov-skip.out"
+          : > "$skip_out"
+          judge_out="${RUNNER_TEMP:-.}/answer-judge.out"
+          : > "$judge_out"
+          # No `grep -q` at the end of a pipe (pipefail turns the SIGPIPE of
+          # the first grep into a failure): capture the lines instead.
+          ci_edit=$(tr '\0' '\n' < "$paths_z" | grep -E '^(\.github/|scripts/ci/)' | grep -vE '^scripts/ci/tests/' || true)
+          if [ "$trusted" != "true" ]; then
+            reason="trusted-classifier-missing-in-base-fail-closed"
+          elif [ -n "$ci_edit" ]; then
+            reason="classifier-or-workflow-edited-fail-closed"
+          elif python3 -I "$trust_impact/cargo_skip.py" --stdin0 --rules "$trust_impact/rules.json" --event-name "$COV_EVENT_NAME" --base-ref "$COV_BASE_REF" < "$paths_z" > "$skip_out"; then
+            # #9263 / #9815: ONE byte test in Python judges the answer and names
+            # the reason (answer_shape.py, loaded from the merge-base tree with
+            # the decider). No grep, tr, sed or wc computes a reason here: their
+            # byte handling differs between BSD (macOS) and GNU (hosted Linux)
+            # userland. Exit 0 prints the three normalised lines and nothing else, exit 1
+            # prints one fixed token and nothing else, every other exit code (2 included,
+            # whatever it prints) is a checker-error RUN.
+            shape_rc=0
+            python3 -I "$trust_impact/cargo_skip.py" --judge-answer "$skip_out" > "$judge_out" || shape_rc=$?
+            # The answer is read from a file, line by line, and the lines are counted: a
+            # command substitution would drop trailing blank lines and hide an extra one.
+            shape_lines=0; shape_docs=""; shape_skip=""; shape_reason=""
+            while IFS= read -r shape_line || [ -n "$shape_line" ]; do
+              shape_lines=$((shape_lines + 1))
+              case "$shape_lines" in
+                1) shape_docs=$shape_line ;;
+                2) shape_skip=$shape_line ;;
+                3) shape_reason=$shape_line ;;
+              esac
+            done < "$judge_out"
+            if [ "$shape_rc" = "0" ] && [ "$shape_lines" = "3" ]; then
+              # An accept is exit 0 with exactly three lines: the three keys in order and a
+              # non-empty reason. Anything else is a checker-error RUN, never a skip.
+              if [ "${shape_docs#docs_only=}" != "$shape_docs" ] \
+                && [ "${shape_skip#cargo_skip=}" != "$shape_skip" ] \
+                && [ -n "${shape_reason#cargo_skip_reason=}" ] \
+                && [ "${shape_reason#cargo_skip_reason=}" != "$shape_reason" ]; then
+                docs_only=${shape_docs#docs_only=}
+                cargo_skip=${shape_skip#cargo_skip=}
+                reason=${shape_reason#cargo_skip_reason=}
+              else
+                reason_why="checker-error"
+              fi
+            elif [ "$shape_rc" = "1" ] && [ "$shape_lines" = "1" ]; then
+              case "$shape_docs" in
+                extra-line|not-printable-ascii|empty|over-cap-300|blank-only) reason_why="$shape_docs" ;;
+                *) reason_why="checker-error" ;;
+              esac
+            else
+              reason_why="checker-error"
+            fi
+          fi
+          # Shape guard. Each of the three values is checked on its own:
+          # docs_only and cargo_skip must each be exactly `true` or `false`
+          # (so a split value such as `falset` + `rue`, an empty, blank, CR or
+          # newline-carrying value is refused), docs_only=true needs
+          # cargo_skip=true, and the reason is judged by answer_shape.py
+          # (one to 300 printable ASCII bytes, one of them not a blank). Anything else is a RUN with the fail-closed
+          # reason, never a skip, and one line holding one fixed token names
+          # why; the answer text itself is never printed.
+          shape_ok=1
+          case "$docs_only" in true|false) ;; *) shape_ok=0 ;; esac
+          case "$cargo_skip" in true|false) ;; *) shape_ok=0 ;; esac
+          if [ "$docs_only" = "true" ] && [ "$cargo_skip" != "true" ]; then
+            shape_ok=0
+          fi
+          if [ -n "$reason_why" ]; then
+            shape_ok=0
+            echo "::notice::coverage classify: reason rejected ($reason_why), fail-closed RUN"
+          fi
+          if [ "$shape_ok" != "1" ]; then
+            docs_only=false
+            cargo_skip=false
+            reason=classifier-error-fail-closed
+          fi
+          emit "$docs_only" "$cargo_skip" "$reason"
+          if [ "$cargo_skip" = "true" ]; then
+            echo "::notice::coverage short-circuit: $reason — skipping heavy llvm-cov sweep"
           else
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::all changed files are docs-only — skipping heavy llvm-cov sweep"
+            echo "::notice::coverage RUN ($reason) — full coverage pipeline"
           fi
 
   per-module-thresholds:
     name: Per-Module Coverage Thresholds
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, fed]
     needs: classify
-    if: needs.classify.outputs.docs_only != 'true'
+    if: needs.classify.outputs.cargo_skip != 'true'
     # #1487 — bound the job so a wedged test (e.g. a stalled HF-Hub model
     # download on the semantic-tier CLI recall path) fails fast instead of
     # pinning a runner for hours. Root cause fixed in
     # embeddings::Embedder::download_within; this is the backstop.
-    timeout-minutes: 75
+    timeout-minutes: 330
+    # #3591 — `Post coverage to PR (sticky)` uses
+    # marocchino/sticky-pull-request-comment (creates/updates a PR comment).
+    # Job-level permissions replace the workflow default, so contents: read
+    # stays listed.
     permissions:
       contents: read
       pull-requests: write
-    services:
-      # Live PG + Apache AGE 1.6.0 (graph extension on PostgreSQL 16).
-      # The pgvector extension is layered in via the
-      # `Install pgvector + provision AGE/vector extensions` step below
-      # because the upstream `apache/age` image doesn't ship pgvector
-      # by default. Mirrors `infra/lan-parity-test/docker-compose.yml`
-      # exactly so the live-PG coverage measurement on this CI matches
-      # what the Tier 4 audit measured locally (92.58% workspace).
-      pg-age:
-        image: apache/age:release_PG16_1.6.0
-        env:
-          POSTGRES_USER: ai_memory
-          POSTGRES_PASSWORD: ai_memory_test
-          POSTGRES_DB: ai_memory_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ai_memory -d ai_memory_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
+    # Live PG + Apache AGE 1.6.0 (graph extension on PostgreSQL 16) — the
+    # DOCUMENTED ALTERNATE matrix (#2512; see the header note above). The
+    # certified triple (PG 19.0 + AGE 1.7.0 + pgvector 0.8.7) is exercised
+    # by `.github/workflows/cert-postgres-age.yml`, not here.
+    #
+    # #3705 — this used to be a `services:` container. A service container
+    # starts BEFORE any step runs, so it cannot be handed TLS material, and
+    # under #3705 the adapter refuses a plaintext DSN (there is no
+    # test-only exemption — one that existed to make our own suite pass
+    # would be the downgrade path the mandate forbids, reachable in the
+    # field). The container is therefore started by the `Start TLS
+    # PostgreSQL + AGE (#3705)` step below, with a throwaway CA + server
+    # certificate minted in the same step. The pgvector extension is
+    # still layered in afterwards by `Install pgvector + provision
+    # AGE/vector extensions` (the upstream `apache/age` image doesn't ship
+    # pgvector). Mirrors `infra/lan-parity-test/docker-compose.yml` (which
+    # provisions its own fleet CA the same way) so the live-PG coverage
+    # measurement on this CI matches what the Tier 4 audit measured
+    # locally (92.58% workspace).
     env:
       # v0.7.x (#1148) — route every Rust link step through `mold`
       # instead of the default `ld.bfd`. mold uses 2-4× less RSS than
@@ -166,12 +382,29 @@ jobs:
       # per-file line% the threshold checker reads. mold already cut
       # link RSS; this cuts on-disk size.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_LTO: "false"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Prune stale runner TMPDIR (#8634)
+        if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/prune-runner-tmp
+
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
       - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
         run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            echo "self-hosted runner: skipping hosted-VM disk/swap cleanup"
+            free -h
+            df -h /
+            exit 0
+          fi
           # Aggressive cleanup — the sal+sal-postgres instrumented
           # coverage build's target/llvm-cov-target/ can exceed 20 GB
           # under heavy integration-test instrumentation. Free
@@ -182,6 +415,15 @@ jobs:
                       /usr/local/share/boost /usr/local/lib/node_modules \
                       /opt/google /usr/lib/jvm /opt/microsoft \
                       /usr/share/swift /usr/share/miniconda || true
+          # #2960 — also free the whole tool cache ($AGENT_TOOLSDIRECTORY =
+          # /opt/hostedtoolcache, ~10 GiB). The HF staging steps below use
+          # the SYSTEM python3 standard library only (no setup-python step, no
+          # pip; #9509), and
+          # everything else comes via rustup / apt / taiki-e install-action,
+          # so nothing reads the tool cache after this — pure extra headroom
+          # for the llvm-cov instrumented build that ran out of disk on
+          # run 31911087758.
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY" || true
           sudo docker system prune -af --volumes || true
           sudo apt-get autoremove --purge -y || true
           sudo apt-get clean
@@ -197,85 +439,311 @@ jobs:
           df -h /mnt
           echo "::endgroup::"
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.99.1
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
+          toolchain: "1.99.1"
           components: llvm-tools-preview
 
-      - name: Install mold linker (#1148)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mold
-          mold --version
-
-      - uses: Swatinem/rust-cache@v2
-
-      # #2019 — the reranker (cross-encoder/ms-marco-MiniLM-L-6-v2) + embedder
-      # (sentence-transformers/all-MiniLM-L6-v2) tests download their weights via
-      # hf-hub. A flaky HF download made those modules' per-module coverage
-      # NON-DETERMINISTIC: on a failed fetch the tests take the offline/keyword
-      # path, the model-execution lines go uncovered, and reranker.rs /
-      # embeddings.rs / daemon_runtime.rs deterministically drop below floor
-      # (81.71% / 86.01% / 85.97%) — red on main AND every PR until the fetch
-      # succeeds. Cache the HF dir + retry-prefetch so the model tests ALWAYS run.
-      # huggingface_hub writes the same standard hub cache the Rust hf-hub Api reads.
-      - name: Cache HuggingFace models (#2019)
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface
-          key: hf-models-minilm-l6-v2-marco-l6-v2-v1
-
-      - name: Pre-stage HF models with retry (#2019)
+      - name: Install mold linker (#1148, pinned+bounded #3090)
+        timeout-minutes: 6
         env:
-          # #2019b — bypass the HF Xet CAS backend (cas-server.xethub.hf.co),
-          # which intermittently returns 401 on the reconstruction endpoint and
-          # failed the pre-stage on 2026-07-14. The Rust hf-hub the tests use is
-          # classic (non-Xet), so the staged classic cache is what they read.
-          HF_HUB_DISABLE_XET: "1"
+          MOLD_VERSION: "2.4.1"
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet --disable-pip-version-check "huggingface_hub>=0.20" \
-            || pip3 install --quiet "huggingface_hub>=0.20"
-          for m in sentence-transformers/all-MiniLM-L6-v2 cross-encoder/ms-marco-MiniLM-L-6-v2; do
-            ok=0
-            for attempt in 1 2 3 4 5; do
-              if python3 -c "from huggingface_hub import snapshot_download; snapshot_download('$m')"; then
-                echo "::notice::staged $m (attempt $attempt)"; ok=1; break
+          # ------------------------------------------------------------------
+          # #3090 — the old body was a bare `apt-get update && apt-get install
+          # -y mold` with NO step timeout, NO retry, NO pin. When the Azure apt
+          # mirror stalled, the step blocked until the JOB `timeout-minutes`
+          # fired (75 here) — a ~1h15m flake per PR. This step is now
+          # idempotent, PINNED, time-bounded (step `timeout-minutes` above +
+          # per-command GNU `timeout`), retried once, and FAILS LOUD (exit 1)
+          # rather than hanging if mold cannot be fetched. Primary path pulls a
+          # pinned first-party mold release tarball from github.com (the infra
+          # the runner already trusts) into /usr/local/bin, removing the flaky
+          # apt mirror from the happy path; apt is the bounded fallback only. No
+          # external Action is added (repo no-external-code-injection rule).
+          # ------------------------------------------------------------------
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v mold >/dev/null 2>&1; then
+            echo "self-hosted mold already present: $(mold --version)"; exit 0
+          fi
+          if command -v mold >/dev/null 2>&1 && mold --version | grep -q "${MOLD_VERSION}"; then
+            echo "mold ${MOLD_VERSION} already present: $(mold --version)"; exit 0
+          fi
+          install_from_tarball() {
+            local arch tgz url dir ok attempt
+            arch="$(uname -m)"
+            tgz="mold-${MOLD_VERSION}-${arch}-linux.tar.gz"
+            url="https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${tgz}"
+            dir="$(mktemp -d)"; ok=0
+            for attempt in 1 2; do
+              if timeout 120 curl -fsSL --retry 2 --retry-delay 3 -o "${dir}/${tgz}" "${url}"; then
+                ok=1; break
               fi
-              echo "::warning::hf fetch $m attempt $attempt failed; retry in $((attempt*10))s"
-              sleep $((attempt*10))
+              echo "mold tarball fetch attempt ${attempt} failed; retrying" >&2; sleep 3
             done
-            [ "$ok" = 1 ] || { echo "::error::could not stage $m after 5 attempts"; exit 1; }
-          done
+            [ "${ok}" = 1 ] || return 1
+            tar -xzf "${dir}/${tgz}" -C "${dir}"
+            sudo install -m0755 "${dir}/mold-${MOLD_VERSION}-${arch}-linux/bin/mold" /usr/local/bin/mold
+            sudo ln -sf /usr/local/bin/mold /usr/local/bin/ld.mold
+          }
+          install_from_apt() {
+            local ok attempt; ok=0
+            for attempt in 1 2; do
+              if timeout 180 sudo apt-get update && timeout 180 sudo apt-get install -y mold; then
+                ok=1; break
+              fi
+              echo "apt mold install attempt ${attempt} failed; retrying" >&2; sleep 5
+            done
+            [ "${ok}" = 1 ]
+          }
+          if ! install_from_tarball; then
+            echo "::warning::pinned mold tarball unavailable — falling back to apt"
+            install_from_apt || { echo "::error::mold install failed (tarball + apt both failed)"; exit 1; }
+          fi
+          command -v mold >/dev/null 2>&1 || { echo "::error::mold not on PATH after install"; exit 1; }
+          mold --version
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: ${{ runner.environment == 'github-hosted' }}
+        with:
+          # CI-speed (#3089) — save the cache only on trunk `push` events;
+          # PR + merge_group runs restore-only. See ci.yml's `check` job for
+          # the full rationale (no poison from a failed compile; no LRU
+          # eviction of the warm trunk cache). No new Action introduced.
+          #
+          # #9681: a PR into chain/** restores from its base ref; the hosted,
+          # push-only rust-cache-warm.yml writes this exact shared-key on every
+          # chain/** push (same toolchain, same key env, same llvm-cov build).
+          # The #9681 save-scope invariant test pins the pair.
+          # The chain cache generation (rust-cache-warm.yml header); equal at all four
+          # paired steps, so one bump invalidates every chain cache.
+          prefix-key: chain-cache-g1
+          shared-key: coverage-per-module
+          save-if: ${{ github.event_name == 'push' }}
+
+      # #2019 — the reranker (cross-encoder/ms-marco-MiniLM-L-6-v2) + embedder
+      # (sentence-transformers/all-MiniLM-L6-v2) tests need their weights. A
+      # flaky HF download made those modules' per-module coverage
+      # NON-DETERMINISTIC (reranker.rs / embeddings.rs / daemon_runtime.rs fell
+      # below floor whenever the fetch failed). #2019/#9509 — the cache is now
+      # staged by the four steps shared with the ci.yml `check` and
+      # `sal-feature` jobs (see the comment there; vote 9531-staging-posture,
+      # 3-agent vote (71472661)): a job-private HF_HOME under runner.temp, an
+      # exact-key restore naming both pinned revisions (no restore-keys), the
+      # standard-library stage script (scripts/ci/stage_hf_cache.py: pinned
+      # revision plus sha256 per file; exit 10 layout, 11 fetch, 13 placement,
+      # each with a named reason) and a save only after a verified stage. The
+      # tests then run offline from that cache (workflow-level
+      # AI_MEMORY_EMBED_OFFLINE), never a download (#9515).
+      - name: Private HF home (#9509)
+        env:
+          RUNNER_TEMP_ARG: ${{ runner.temp }}
+          WORKSPACE_ARG: ${{ github.workspace }}
+        run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"
+
+      - name: Restore HuggingFace models (#9509)
+        id: hf_restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.HF_HOME }}/hub
+          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
+
+      - name: Stage HF model cache (#9509)
+        env:
+          RUNNER_TEMP_ARG: ${{ runner.temp }}
+          WORKSPACE_ARG: ${{ github.workspace }}
+        run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
+
+      - name: Save HuggingFace models (#9509)
+        if: github.event_name == 'push' && steps.hf_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.HF_HOME }}/hub
+          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        env:
+          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable;
+          # a non-existent CARGO_HOME routes taiki-e/install-action to
+          # ~/.install-action/bin and adds it to GITHUB_PATH cleanly.
+          CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
+        uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
+        with:
+          tool: cargo-llvm-cov@0.9.1
 
-      - name: Install jq + postgresql-client
+      - name: Install jq + postgresql-client (bounded+retry #3090/#2960)
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jq postgresql-client
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v jq >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
+            echo "self-hosted jq + psql already present"
+            jq --version
+            psql --version
+            exit 0
+          fi
+          # #3090/#2960 — bounded, retried, fail-LOUD apt install, mirroring the
+          # postgresql-client hardening #3091 landed in cert-postgres-age.yml.
+          # The old bare `apt-get update && apt-get install` had NO step timeout,
+          # NO retry: a stalled apt mirror blocked until the JOB timeout fired.
+          # Now: step-level timeout-minutes + per-command GNU `timeout`, one
+          # retry, `::error::` + exit 1 on failure. No external Action added.
+          apt_ok=0
+          for attempt in 1 2; do
+            if timeout 180 sudo apt-get update && timeout 180 sudo apt-get install -y jq postgresql-client; then
+              apt_ok=1; break
+            fi
+            echo "apt jq+postgresql-client attempt ${attempt} failed; retrying" >&2; sleep 5
+          done
+          [ "${apt_ok}" = 1 ] || { echo "::error::jq + postgresql-client install failed"; exit 1; }
+          jq --version
+          psql --version
+
+      - name: Start TLS PostgreSQL + AGE (#3705)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # #3705 — "only encrypted data in transit": the SAL postgres adapter
+          # refuses any DSN that does not pin sslmode=verify-full at the connect
+          # funnel, so the coverage database must speak TLS and the DSN must
+          # name a CA that signed its certificate. Mint a throwaway CA + server
+          # pair (SAN DNS:localhost + IP:127.0.0.1 — the DSN uses `localhost`),
+          # then start the SAME image the old service block ran, copying the
+          # material INTO the container: postgres refuses a key file it does
+          # not own or that is group/world readable, and a bind mount keeps
+          # the runner's uid, so the key is copied and chowned before exec.
+          TLS_DIR="$GITHUB_WORKSPACE/.ci/pg-tls"
+          mkdir -p "$TLS_DIR"
+          # #3770 — P-256, not ed25519: the verify-full psql probe below runs
+          # SCRAM-SHA-256-PLUS (channel binding), and libpq derives the
+          # tls-server-end-point hash from the server certificate's SIGNATURE
+          # digest; an ed25519 signature has none, so noble's psql 16 fails
+          # with "could not find digest for NID UNDEF". Channel binding stays
+          # on (never `channel_binding=disable`); the key type is the fix.
+          openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/ca.key"
+          openssl req -x509 -new -key "$TLS_DIR/ca.key" -days 1 \
+            -subj "/CN=ai-memory coverage throwaway CA (#3705)" -out "$TLS_DIR/ca.crt"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/server.key"
+          openssl req -new -key "$TLS_DIR/server.key" -subj "/CN=localhost" -out "$TLS_DIR/server.csr"
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' \
+            > "$TLS_DIR/server.ext"
+          openssl x509 -req -in "$TLS_DIR/server.csr" -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
+            -CAcreateserial -days 1 -extfile "$TLS_DIR/server.ext" -out "$TLS_DIR/server.crt"
+          chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/server.crt" "$TLS_DIR/server.key"
+          docker rm -f pg-age 2>/dev/null || true
+          docker run -d --name pg-age -p 5432:5432 \
+            -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD=ai_memory_test -e POSTGRES_DB=postgres \
+            -v "$TLS_DIR:/certs-src:ro" \
+            apache/age:release_PG16_1.6.0 \
+            bash -c 'mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs && chown postgres:postgres /certs/* && chmod 600 /certs/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key'
+          # Bounded readiness wait (fail LOUD, never hang to the job timeout).
+          ready=0
+          for _attempt in $(seq 1 60); do
+            if docker exec pg-age pg_isready -U ai_memory -d postgres >/dev/null 2>&1; then
+              ready=1; break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then
+            echo "::error::TLS postgres container did not become ready in 120s"
+            docker logs pg-age | tail -50 || true
+            exit 1
+          fi
+          # Prove the server actually negotiates TLS with the minted CA before
+          # any test runs (the positive path, not just the refusal).
+          # (psql comes from the `Install jq + postgresql-client` step above.)
+          PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
+            psql -h localhost -p 5432 -U ai_memory -d postgres -tAc \
+              "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" | grep -qx t \
+            || { echo "::error::verify-full connect to the TLS postgres container failed"; exit 1; }
+          # #7031 H2 — mint the ephemeral per-run base (the ci.yml enterprise-fed
+          # recipe): the container's own db is the maintenance `postgres`, never
+          # the shared `ai_memory_test` name. Unique per run+attempt, [a-z0-9_],
+          # <= 63 chars; compute once and pass to later steps via $GITHUB_ENV.
+          CI_COV_DB="$(printf '%s' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_cov" | cut -c1-63)"
+          echo "CI_COV_DB=$CI_COV_DB" >> "$GITHUB_ENV"
+          PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
+            psql -h localhost -p 5432 -U ai_memory -d postgres -v ON_ERROR_STOP=1 \
+              -c "CREATE DATABASE \"$CI_COV_DB\";" \
+            || { echo "::error::failed to CREATE DATABASE $CI_COV_DB"; exit 1; }
+          # The DSNs every postgres-backed test reads. `localhost` matches the
+          # certificate SAN; the CA path is absolute on this runner.
+          {
+            echo "AI_MEMORY_TEST_POSTGRES_URL=postgres://ai_memory:ai_memory_test@localhost:5432/${CI_COV_DB}?sslmode=verify-full&sslrootcert=$TLS_DIR/ca.crt"
+            echo "AI_MEMORY_TEST_AGE_URL=postgres://ai_memory:ai_memory_test@localhost:5432/${CI_COV_DB}?sslmode=verify-full&sslrootcert=$TLS_DIR/ca.crt"
+            echo "PGSSLMODE=verify-full"
+            echo "PGSSLROOTCERT=$TLS_DIR/ca.crt"
+          } >> "$GITHUB_ENV"
 
       - name: Install pgvector + provision AGE/vector extensions
+        timeout-minutes: 6
         env:
           PGPASSWORD: ai_memory_test
         run: |
           set -euo pipefail
-          # Locate the pg-age service container so we can apt-get
-          # install pgvector against the same Debian-based image
-          # (apache/age inherits debian-bookworm via postgres:16).
-          PG_CONTAINER=$(docker ps --filter "ancestor=apache/age:release_PG16_1.6.0" --format '{{.ID}}' | head -1)
+          # The pg-age container is started by name by the `Start TLS
+          # PostgreSQL + AGE (#3705)` step above (it used to be a `services:`
+          # container located by image ancestry); apt-get install pgvector
+          # against the same Debian-based image (apache/age inherits
+          # debian-bookworm via postgres:16).
+          PG_CONTAINER=pg-age
           echo "pg container: $PG_CONTAINER"
-          docker exec "$PG_CONTAINER" apt-get update
-          docker exec "$PG_CONTAINER" apt-get install -y postgresql-16-pgvector
+          # #3090/#2960 — bounded, retried, fail-LOUD apt install INSIDE the pg
+          # container (the pgdg/debian mirror is the flaky bit). GNU `timeout`
+          # bounds each docker exec; one retry; `::error::` + exit 1 on failure
+          # so a stalled mirror fails loud instead of hanging to the step/job
+          # timeout. No external Action added.
+          pgv_ok=0
+          for attempt in 1 2; do
+            if timeout 180 docker exec "$PG_CONTAINER" apt-get update \
+               && timeout 180 docker exec "$PG_CONTAINER" apt-get install -y postgresql-16-pgvector; then
+              pgv_ok=1; break
+            fi
+            echo "pgvector apt install attempt ${attempt} failed; retrying" >&2; sleep 5
+          done
+          [ "${pgv_ok}" = 1 ] || { echo "::error::postgresql-16-pgvector install failed"; exit 1; }
           # Provision extensions + the memory_graph AGE graph the SAL
           # postgres adapter expects. Mirrors infra/lan-parity-test/init-age.sql.
-          psql -h 127.0.0.1 -p 5432 -U ai_memory -d ai_memory_test -c "CREATE EXTENSION IF NOT EXISTS vector;"
-          psql -h 127.0.0.1 -p 5432 -U ai_memory -d ai_memory_test -c "LOAD 'age'; SET search_path = ag_catalog, \"\$user\", public; SELECT ag_catalog.create_graph('memory_graph');" || echo "memory_graph already exists or AGE init handled by ladder"
+          # #3705 — `-h localhost` matches the server certificate SAN;
+          # PGSSLMODE=verify-full / PGSSLROOTCERT come from $GITHUB_ENV (set by
+          # the TLS start step), so these provisioning connects take the same
+          # verified TLS path the tests do.
+          # The image creates `age` only in POSTGRES_DB (`postgres`), so the minted
+          # db gets BOTH extensions here (ci.yml enterprise-fed recipe); a failure
+          # fails the step (ON_ERROR_STOP, no swallow).
+          psql -h localhost -p 5432 -U ai_memory -d "$CI_COV_DB" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS vector;"
+          psql -h localhost -p 5432 -U ai_memory -d "$CI_COV_DB" -v ON_ERROR_STOP=1 -c "LOAD 'age'; SET search_path = ag_catalog, \"\$user\", public; SELECT ag_catalog.create_graph('memory_graph');"
           # Sanity check: extensions present.
-          psql -h 127.0.0.1 -p 5432 -U ai_memory -d ai_memory_test -c "SELECT extname FROM pg_extension ORDER BY extname;"
+          psql -h localhost -p 5432 -U ai_memory -d "$CI_COV_DB" -c "SELECT extname FROM pg_extension ORDER BY extname;"
+
+      # #9235 — repair + preflight. `apt-get install postgresql-16-pgvector`
+      # inside the running pg-age container can upgrade `postgresql-16`
+      # (server binary, plpgsql.so) underneath the postmaster started from the
+      # image's older binary; when the pgdg `postgresql-16-pgvector` build
+      # requires a newer `postgresql-16` (first seen with 0.8.7-1.pgdg13+2,
+      # 2026-11-12) the old postmaster cannot load the new plpgsql.so and every
+      # Postgres test panics with BackendUnavailable (step exit 101). The
+      # trigger is the package build, not the runner image. Restarting the
+      # container makes the serving postmaster the binary the installed
+      # packages ship, whatever the image version; the probes then fail the job HERE with one class line
+      # (`::error::[coverage-pg] PG-ENV <reason>`) instead of in the tests. No
+      # `if:`, no `continue-on-error`: this step can never be skipped.
+      - name: PostgreSQL package repair + preflight (#9235)
+        timeout-minutes: 6
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: ai_memory
+          PGDATABASE: ${{ env.CI_COV_DB }}
+          PGPASSWORD: ai_memory_test
+        run: python3 -I scripts/ci/pg_env_preflight.py --container pg-age --restart --label coverage-pg
+
+      - name: Record the coverage sweep start (#9263)
+        run: |
+          echo "COV_SWEEP_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Generate coverage JSON
+        id: sweep
         # v0.7.x (#1148) — dev profile (default) WITH env-var
         # overrides from the job-level `env:` block above
         # (debuginfo=1, lto=false). Keeps artifacts under the default
@@ -284,16 +752,37 @@ jobs:
         # trimming the instrumented binary enough that mold can link
         # it under the 7 GB runner ceiling.
         run: |
+          # #9709: the start marker names this step as the failing one when the job goes red here.
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          touch "${RUNNER_TEMP}/red-cause/coverage-json.started" || true
           mkdir -p coverage
-          cargo llvm-cov \
+          # Pool .profraw output into 8 files per binary signature (no %p PID
+          # suffix) so nextest's ~25k test processes write ~1-2 GB total instead
+          # of ~100 GB of per-PID .profraw files.
+          export LLVM_PROFILE_FILE_NAME="ai-memory-%8m.profraw"
+          cargo llvm-cov nextest --locked \
+            --no-report \
+            --config-file coverage/nextest-cov.toml \
             --features sal,sal-postgres \
             --lib --tests \
+            --workspace \
+            --no-tests=pass
+          python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
+          # #3496 — the v96 embedding-dimension conversion proof is ignored in
+          # normal suites because it mutates live Postgres DDL. Coverage owns a
+          # provisioned, serial database, so aggregate this existing behavior
+          # test explicitly: it proves trigger preservation, cache invalidation,
+          # idempotence, and record-stop refusal instead of counting cold code.
+          cargo llvm-cov --locked \
+            --no-clean \
+            --features sal,sal-postgres \
+            --lib --workspace \
             --json \
             --output-path coverage/current.json \
-            --workspace \
-            -- --test-threads=1
+            -- schema_init_postgres_embedding_dim_conversion \
+               --ignored --test-threads=1
         # v0.8.0 #1709 SHIP-HARDEN — `--test-threads=1` (was `=2`).
-        # The postgres-backed tests share ONE `ai_memory_test` database with
+        # The postgres-backed tests share ONE ephemeral per-run database with
         # no per-test isolation, so running two concurrently let an
         # `archive_by_ids` (INSERT archived_memories + DELETE memories)
         # deadlock on the shared table/index locks (postgres `40P01`),
@@ -304,17 +793,134 @@ jobs:
         # sal-postgres suite at `--test-threads=1` for the same per-DDL
         # serialisation + llvm-cov-memory reasons. Coverage line/region
         # counts are thread-count-independent, so the per-module thresholds
-        # are unaffected; the 75-minute job timeout absorbs the serial run.
+        # are unaffected; the 330-minute job timeout (#7070) absorbs the serial run.
+
+      - name: Record the coverage sweep end (#9263)
+        if: always()
+        run: |
+          echo "COV_SWEEP_END=$(date +%s)" >> "$GITHUB_ENV"
+          docker rm -f pg-age 2>/dev/null || true
+          rm -rf target/llvm-cov-target .local-runs 2>/dev/null || true
+
+      # #9709: the llvm-cov command shape above is pinned (Section E of
+      # scripts/test/test-ci-workflow-invariants.sh), so no tee capture is added
+      # here; the step start marker names "Generate coverage JSON" as the failing step ("cause not identified").
+      # It follows the #9263 sweep-end record, so the recorded sweep time never includes this step.
+      - name: Red cause summary (#9709)
+        if: failure() || cancelled()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 -I scripts/ci/red_cause_summary.py --step "${RUNNER_TEMP}/red-cause/coverage-json.started" "Generate coverage JSON" "${RUNNER_TEMP}/red-cause"
 
       - name: Enforce per-module thresholds
+        id: thresholds
         run: |
           bash coverage/check-thresholds.sh \
             coverage/thresholds.toml \
             coverage/current.json
 
+      # #1993 — the sticky coverage PR comment moved here from the removed
+      # `ci.yml` `Code Coverage` job so `coverage.yml` owns coverage
+      # end-to-end. Rendered from the authoritative `coverage/current.json`
+      # (the same sal,sal-postgres sweep the gate enforces). Runs on
+      # `always()` so the numbers post even when the threshold gate FAILS
+      # (the failed `Enforce per-module thresholds` step still blocks — this
+      # comment is informational, not a bypass).
+      - name: Render coverage comment body (#1993)
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          global_floor=$(grep -E '^min_line_coverage[[:space:]]*=' coverage/thresholds.toml \
+            | head -1 | awk -F= '{print $2}' | awk '{print $1}' | tr -d ' ')
+          if [ -f coverage/current.json ] && command -v jq >/dev/null 2>&1; then
+            global_pct=$(jq -r '.data[0].totals.lines.percent // empty' coverage/current.json 2>/dev/null || echo "")
+          else
+            global_pct=""
+          fi
+          gate="${{ steps.thresholds.outcome }}"
+          case "$gate" in
+            success) gate_line="PASS — all per-module floors + global floor hold" ;;
+            failure) gate_line="FAIL — a module (or the global total) dropped below its floor; see the \`Enforce per-module thresholds\` step log" ;;
+            *)       gate_line="$gate (coverage JSON may be unavailable — see the sweep step log)" ;;
+          esac
+          {
+            echo "### Per-Module Coverage Gate"
+            echo ""
+            echo "| metric | value |"
+            echo "| --- | --- |"
+            echo "| measured (global lines) | **${global_pct:-n/a}%** |"
+            echo "| global floor | ${global_floor:-n/a}% |"
+            echo "| gate result | ${gate_line} |"
+            echo ""
+            echo "Feature set: \`--features sal,sal-postgres --lib --tests --workspace\` (live PG + AGE + pgvector)."
+            echo "Per-module floors live in \`coverage/thresholds.toml\`; the gate is \`coverage/check-thresholds.sh\`."
+          } > coverage/comment.md
+
+      - name: Post coverage to PR (sticky) (#1993)
+        if: always() && github.event_name == 'pull_request'
+        uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405 # v2
+        with:
+          header: coverage-gate
+          path: coverage/comment.md
+
       - name: Upload coverage JSON
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: coverage-json
           path: coverage/current.json
+
+      # #9263 — name the coverage sweep end. The 59-minute run of issue
+      # #9792 lost its runner (annotation: "The hosted runner lost
+      # communication with the server"); it did not end on the job limit, and
+      # a lost runner runs no later step, so no step of this job can report
+      # that case (it is handled through the runner resource record, umbrella
+      # #8216). This last step covers a job that fails or is cancelled (the
+      # job limit cancels it) and prints ONE line chosen from the outcome of
+      # the sweep step: an error annotation for a failed, cancelled or unknown
+      # sweep; a notice when the sweep succeeded and a later step ended the
+      # job; a notice when the sweep never ran. `elapsed` is the sweep alone
+      # (start and end recorded around it). It prints no environment and no
+      # secret, it exits 0 and is `continue-on-error`, so it can never turn a
+      # job's color. The job limit is read from the one `timeout-minutes`
+      # of this job through COV_JOB_LIMIT_MIN (a test pins that they are equal).
+      - name: Name the coverage sweep end (#9263)
+        if: cancelled() || failure()
+        continue-on-error: true
+        env:
+          SWEEP_OUTCOME: ${{ steps.sweep.outcome }}
+          GATE_OUTCOME: ${{ steps.thresholds.outcome }}
+          COV_JOB_LIMIT_MIN: "330"
+        run: |
+          outcome="${SWEEP_OUTCOME:-}"
+          [[ "$outcome" =~ ^[a-z]+$ ]] || outcome=unknown
+          gate="${GATE_OUTCOME:-}"
+          [[ "$gate" =~ ^[a-z]+$ ]] || gate=unknown
+          limit="${COV_JOB_LIMIT_MIN:-}"
+          [[ "$limit" =~ ^[0-9]+$ ]] || limit=unknown
+          start="${COV_SWEEP_START:-}"
+          end="${COV_SWEEP_END:-}"
+          if [ -z "$start" ]; then
+            elapsed=not-started
+          elif [[ "$start" =~ ^[0-9]{1,12}$ ]] && [[ "$end" =~ ^[0-9]{1,12}$ ]] && [ "$((10#$end))" -ge "$((10#$start))" ]; then
+            elapsed="$(( (10#$end - 10#$start) / 60 )) min"
+          else
+            elapsed=unknown
+          fi
+          what='step "Generate coverage JSON"'
+          case "$outcome" in
+            success)
+              echo "::notice title=Coverage sweep finished::${what} outcome=success elapsed=${elapsed}; Enforce per-module thresholds outcome=${gate}"
+              ;;
+            skipped)
+              echo "::notice title=Coverage sweep not run::${what} outcome=skipped (an earlier step ended the job)"
+              ;;
+            *)
+              echo "::error title=Coverage sweep ended::${what} outcome=${outcome} elapsed=${elapsed} (job limit ${limit} min)"
+              ;;
+          esac
+          exit 0
+
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply

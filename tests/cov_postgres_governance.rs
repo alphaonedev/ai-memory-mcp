@@ -42,6 +42,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str, owner: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -111,9 +113,18 @@ async fn agent_registry_full_lifecycle() {
     );
 
     // Bind a key, read it back, then revoke.
-    let pubkey_b64 = base64_pub();
+    let bind_kp = ai_memory::identity::keypair::generate(&agent_id).expect("keypair");
+    let pubkey_b64 = bind_kp.public_base64();
+    let proof = ai_memory::store::prove_possession_via_store(
+        &store,
+        &ctx,
+        &agent_id,
+        bind_kp.private.as_ref().expect("generated private key"),
+    )
+    .await
+    .expect("prove possession");
     store
-        .bind_agent_pubkey(&ctx, &agent_id, &pubkey_b64)
+        .bind_agent_pubkey(&ctx, &agent_id, &pubkey_b64, proof)
         .await
         .expect("bind_agent_pubkey");
     let got = store
@@ -134,15 +145,6 @@ async fn agent_registry_full_lifecycle() {
             .is_none(),
         "key cleared after revoke"
     );
-}
-
-fn base64_pub() -> String {
-    use base64::Engine;
-    // 32-byte all-zero ed25519 pubkey is structurally a valid b64 blob;
-    // the bind path stores it verbatim, the verify path is exercised
-    // elsewhere. Use a deterministic 32-byte vector.
-    let bytes = [7u8; 32];
-    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 // ───────────────────────────────────────────────────────────────────
@@ -311,14 +313,14 @@ async fn consolidate_merges_sources() {
     let ns = uid("cov-consol");
     let a = uid("ca");
     let b = uid("cb");
-    store
-        .store(&ctx, &mem(&a, &ns, "source a", "abody", "ai:cov4"))
-        .await
-        .unwrap();
-    store
-        .store(&ctx, &mem(&b, &ns, "source b", "bbody", "ai:cov4"))
-        .await
-        .unwrap();
+    // v1.0.0 #2935 — DISTINCT source confidences so the min (0.6) is
+    // DISTINGUISHABLE from the pre-#2935 hardcoded-1.0 laundering regression.
+    let mut ma = mem(&a, &ns, "source a", "abody", "ai:cov4");
+    ma.confidence = 0.6;
+    let mut mb = mem(&b, &ns, "source b", "bbody", "ai:cov4");
+    mb.confidence = 0.7;
+    store.store(&ctx, &ma).await.unwrap();
+    store.store(&ctx, &mb).await.unwrap();
     let new_id = store
         .consolidate(
             &ctx,
@@ -334,6 +336,29 @@ async fn consolidate_merges_sources() {
         .expect("consolidate");
     let got = store.get(&ctx, &new_id).await.expect("get consolidated");
     assert_eq!(got.title, "consolidated");
+    // v1.0.0 #2935 (R20 residual) — pg parity with the sqlite consolidate
+    // builder (`storage::consolidate_confidence_is_min_of_sources_2935`): a
+    // derived synthesis must NOT launder low-confidence sources into a
+    // maximally-certain 1.0 summary. Without these asserts a future refactor
+    // could silently regress the pg builder to `confidence = 1.0` /
+    // `memory_kind = Observation` while the sqlite unit test alone stayed
+    // green. confidence == min(0.6, 0.7) == 0.6 (NOT 1.0); `<= 0.6` so a
+    // future policy deriving an even lower value still passes (never inflates)
+    // and strictly-below-1.0 so a hardcoded-1.0 builder reds here.
+    assert!(
+        got.confidence <= 0.6 + f64::EPSILON,
+        "consolidated confidence {} exceeded min(source)=0.6 (pg laundering regression)",
+        got.confidence
+    );
+    assert!((got.confidence - 0.6).abs() < 1e-9);
+    // A consolidation is a DERIVED synthesis — `Claim` (vote 4d3ea1c5), never
+    // a first-hand `Observation` (the laundering defect).
+    assert_eq!(
+        got.memory_kind,
+        MemoryKind::Claim,
+        "consolidated memory_kind should be Claim (derived), got {:?}",
+        got.memory_kind
+    );
 }
 
 #[tokio::test]
@@ -386,7 +411,9 @@ async fn run_gc_and_archive_purge_execute() {
     let ctx = CallerContext::for_admin("ai:cov4");
     // archive_purge with a generous retention window is a safe no-op-ish
     // call that still exercises the SQL path.
-    retry_transient(|| store.archive_purge(&ctx, Some(36500)))
+    let max_bound = ai_memory::validate::RetentionDays::new(ai_memory::validate::MAX_DURATION_DAYS)
+        .expect("the cap is a bound");
+    retry_transient(|| store.archive_purge(&ctx, max_bound))
         .await
         .expect("archive_purge");
 }
@@ -439,10 +466,11 @@ async fn read_surfaces_namespaces_taxonomy_stats_health() {
         .await
         .expect("get_taxonomy");
 
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 5,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 5;
+        __f
     };
     let listed = store.list(&ctx, &filter).await.expect("list");
     assert_eq!(listed.len(), 1);
@@ -468,13 +496,13 @@ async fn title_helpers_and_contradictions() {
         .unwrap();
 
     let found = store
-        .find_by_title_namespace(title, &ns)
+        .find_by_title_namespace(title, &ns, None)
         .await
         .expect("find_by_title_namespace");
     assert_eq!(found.as_deref(), Some(id.as_str()));
 
     let missing = store
-        .find_by_title_namespace("no such title", &ns)
+        .find_by_title_namespace("no such title", &ns, None)
         .await
         .expect("find missing");
     assert!(missing.is_none());

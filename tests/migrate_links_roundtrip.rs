@@ -26,8 +26,8 @@ use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, MemoryLink, Tier};
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, MemoryStore};
+use common::tmp_retain;
 
-#[cfg(feature = "sal-postgres")]
 mod common;
 
 fn ctx() -> CallerContext {
@@ -110,6 +110,8 @@ fn link(src: &str, dst: &str, rel: &str) -> MemoryLink {
         valid_from: None,
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -171,8 +173,8 @@ async fn seed_corpus(store: &dyn MemoryStore) {
 async fn migrate_links_sqlite_to_sqlite_roundtrip() {
     // Baseline: SQLite -> SQLite preserves the link set byte-for-byte.
     // This branch always runs (no live PG required).
-    let src_tmp = tempfile::NamedTempFile::new().unwrap();
-    let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+    let src_tmp = tmp_retain::SidecarTempFile::new().unwrap();
+    let dst_tmp = tmp_retain::SidecarTempFile::new().unwrap();
     let src = SqliteStore::open(src_tmp.path()).unwrap();
     let dst = SqliteStore::open(dst_tmp.path()).unwrap();
 
@@ -217,19 +219,19 @@ async fn migrate_links_idempotent_replay_reports_skipped() {
     // Re-running the migration must surface every link as
     // `links_skipped` rather than `links_written`, matching the
     // `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING` semantics.
-    let src_tmp = tempfile::NamedTempFile::new().unwrap();
-    let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+    let src_tmp = tmp_retain::SidecarTempFile::new().unwrap();
+    let dst_tmp = tmp_retain::SidecarTempFile::new().unwrap();
     let src = SqliteStore::open(src_tmp.path()).unwrap();
     let dst = SqliteStore::open(dst_tmp.path()).unwrap();
     seed_corpus(&src).await;
 
     let r1 = migrate::migrate(&src, &dst, 10, None, false).await;
-    assert!(r1.errors.is_empty());
+    assert_eq!(r1.errors, [] as [std::string::String; 0]);
     assert_eq!(r1.links_written, 20);
     assert_eq!(r1.links_skipped, 0);
 
     let r2 = migrate::migrate(&src, &dst, 10, None, false).await;
-    assert!(r2.errors.is_empty());
+    assert_eq!(r2.errors, [] as [std::string::String; 0]);
     assert_eq!(r2.links_read, 20);
     assert_eq!(
         r2.links_skipped, 20,
@@ -245,14 +247,14 @@ async fn migrate_links_idempotent_replay_reports_skipped() {
 async fn migrate_links_dry_run_skips_writes_but_reports_reads() {
     // Dry-run still tallies `links_read` so operators can size the
     // migration before committing — but no destination side-effect.
-    let src_tmp = tempfile::NamedTempFile::new().unwrap();
-    let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+    let src_tmp = tmp_retain::SidecarTempFile::new().unwrap();
+    let dst_tmp = tmp_retain::SidecarTempFile::new().unwrap();
     let src = SqliteStore::open(src_tmp.path()).unwrap();
     let dst = SqliteStore::open(dst_tmp.path()).unwrap();
     seed_corpus(&src).await;
 
     let report = migrate::migrate(&src, &dst, 10, None, true).await;
-    assert!(report.errors.is_empty());
+    assert_eq!(report.errors, [] as [std::string::String; 0]);
     assert_eq!(report.links_read, 20);
     assert_eq!(report.links_written, 0);
     assert_eq!(report.links_skipped, 0);
@@ -285,8 +287,8 @@ async fn migrate_links_sqlite_to_postgres_to_sqlite_roundtrip() {
     };
     let pg_url = env.url().to_string();
 
-    let src_tmp = tempfile::NamedTempFile::new().unwrap();
-    let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+    let src_tmp = tmp_retain::SidecarTempFile::new().unwrap();
+    let dst_tmp = tmp_retain::SidecarTempFile::new().unwrap();
     let src = SqliteStore::open(src_tmp.path()).unwrap();
     let dst_sqlite = SqliteStore::open(dst_tmp.path()).unwrap();
     let pg = PostgresStore::connect(&pg_url).await.expect("connect pg");

@@ -25,12 +25,16 @@ use crate::models::field_names;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::identity::keypair::AgentKeypair;
+use crate::identity::object_owner::{
+    MutationPrincipal, authorize_owner_mutation, funnel as object_funnel, stamp_owner,
+    stored_owner_metadata as skill_owner_metadata,
+};
 use crate::parsing::skill_md;
 use crate::signed_events::{SignedEvent, append_signed_event_no_tx, payload_hash};
 
@@ -93,39 +97,47 @@ pub(super) fn resource_digest(content: &[u8]) -> Vec<u8> {
 pub(super) fn validate_parameters_schema(schema: &Value) -> anyhow::Result<()> {
     let obj = schema
         .as_object()
-        .ok_or_else(|| anyhow::anyhow!("parameters_schema must be a JSON object"))?;
+        .ok_or_else(|| crate::errors::invalid_input("parameters_schema must be a JSON object"))?;
 
     if let Some(ty) = obj.get("type") {
         if ty.as_str() != Some("object") {
-            anyhow::bail!("parameters_schema.type must be \"object\" when present: got {ty}");
+            return Err(crate::errors::invalid_input(format!(
+                "parameters_schema.type must be \"object\" when present: got {ty}"
+            )));
         }
     }
 
     let properties = match obj.get(field_names::PROPERTIES) {
         Some(props) => Some(props.as_object().ok_or_else(|| {
-            anyhow::anyhow!("parameters_schema.properties must be a JSON object")
+            crate::errors::invalid_input("parameters_schema.properties must be a JSON object")
         })?),
         None => None,
     };
     if let Some(props_obj) = properties {
         for (key, val) in props_obj {
             if !val.is_object() {
-                anyhow::bail!("parameters_schema.properties.{key} must be a JSON object schema");
+                return Err(crate::errors::invalid_input(format!(
+                    "parameters_schema.properties.{key} must be a JSON object schema"
+                )));
             }
         }
     }
 
     if let Some(required) = obj.get("required") {
         let req_arr = required.as_array().ok_or_else(|| {
-            anyhow::anyhow!("parameters_schema.required must be a JSON array of strings")
+            crate::errors::invalid_input(
+                "parameters_schema.required must be a JSON array of strings",
+            )
         })?;
         for r in req_arr {
             let name = r.as_str().ok_or_else(|| {
-                anyhow::anyhow!("parameters_schema.required entries must be strings")
+                crate::errors::invalid_input("parameters_schema.required entries must be strings")
             })?;
             let known = properties.is_some_and(|p| p.contains_key(name));
             if !known {
-                anyhow::bail!("parameters_schema.required references unknown property '{name}'");
+                return Err(crate::errors::invalid_input(format!(
+                    "parameters_schema.required references unknown property '{name}'"
+                )));
             }
         }
     }
@@ -196,6 +208,34 @@ pub(super) struct RegisterResult {
     pub version: i64,
 }
 
+/// Why [`register_core`] refused. A type, so the #8832 shadow refusal keeps
+/// its class and wire code on every surface (ERRORS-09) instead of being
+/// flattened to text; every other failure keeps its historic text.
+#[derive(Debug)]
+pub(super) enum RegisterCoreError {
+    /// A typed register-metadata refusal (the #8832 shadow guard).
+    Refused(super::skill_integrity::RegisterMetadataRefusal),
+    /// Every other failure, as caller-facing text.
+    Text(String),
+}
+
+impl From<String> for RegisterCoreError {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+/// Whether a register may supersede a current row bound to another
+/// principal (#8832, B-12). The register path guards; promote does not (its
+/// binding is substrate-derived from the reflection's own visibility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SupersedeGuard {
+    /// A caller-supplied binding may supersede only its own bound lineage.
+    BoundToSamePrincipal,
+    /// The historic rule: any current row is superseded.
+    Unguarded,
+}
+
 /// Core registration logic shared by the folder and inline paths.
 ///
 /// `canonical_fm_json` is the sorted JSON encoding of the frontmatter
@@ -213,17 +253,21 @@ pub(super) fn register_core(
     resource_digests: Vec<Vec<u8>>,
     resources: &[(String, String, Vec<u8>)], // (path, kind, content)
     active_keypair: Option<&AgentKeypair>,
-) -> Result<RegisterResult, String> {
-    // Build canonical frontmatter JSON for digest computation.
-    let canonical_fm = serde_json::to_vec(&json!({
-        "namespace": namespace,
-        "name": name,
-        (field_names::DESCRIPTION): description,
-        "license": license,
-        (field_names::COMPATIBILITY): compatibility,
-        (field_names::ALLOWED_TOOLS): allowed_tools,
-    }))
-    .map_err(|e| format!("frontmatter JSON error: {e}"))?;
+    principal: &MutationPrincipal,
+    supersede_guard: SupersedeGuard,
+) -> Result<RegisterResult, RegisterCoreError> {
+    // Build canonical frontmatter JSON for digest computation. #8832 — the
+    // single canonical encoder the verified read path recomputes with, so a
+    // `_visibility` scope binding in `metadata` is sealed into the digest.
+    let canonical_fm = super::skill_integrity::canonical_frontmatter(
+        namespace,
+        name,
+        description,
+        license,
+        compatibility,
+        allowed_tools,
+        metadata,
+    )?;
 
     let digest = compute_skill_digest(&canonical_fm, body_bytes, resource_digests);
 
@@ -239,7 +283,12 @@ pub(super) fn register_core(
                 );
                 signing_key.sign(&digest).to_bytes().to_vec()
             });
-            (sig, Some(kp.agent_id.clone()))
+            // #8834 (security M1 b) — the signer is stored only beside a
+            // signature it produced: a keypair without a private key leaves
+            // the row unsigned and unattributed, never a named signer with no
+            // signature (which the verified read path refuses).
+            let agent = sig.as_ref().map(|_| kp.agent_id.clone());
+            (sig, agent)
         } else {
             (None, None)
         };
@@ -271,17 +320,64 @@ pub(super) fn register_core(
     // write lock up front, serialising concurrent registrations; RAII drop of
     // `tx` rolls back ALL writes on any early `?` return below.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| format!("skill register BEGIN IMMEDIATE: {e}"))?;
+        .map_err(|e| {
+        crate::mcp::error_text::mcp_foreign_err("skill register BEGIN IMMEDIATE", e)
+    })?;
     let conn: &Connection = &tx;
 
-    // Find the current (non-superseded) row for this (namespace, name).
-    let prev_id: Option<String> = conn
+    // Find the current (non-superseded) row for this (namespace, name),
+    // carrying its `retired_at` so we can enforce the #2024 retire REFUSE,
+    // its `metadata` (the owner stamp) for the #8772 owner gate, and its
+    // stored metadata for the #8832 shadow guard. A store fault propagates
+    // (fail closed, per ERRORS-19) instead of reading as "no current row".
+    let prev: Option<(String, Option<i64>, String)> = conn
         .query_row(
-            "SELECT id FROM skills WHERE namespace = ?1 AND name = ?2 AND superseded_by IS NULL",
+            "SELECT id, retired_at, metadata FROM skills \
+             WHERE namespace = ?1 AND name = ?2 AND superseded_by IS NULL",
             params![namespace, name],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .ok();
+        .optional()
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("skill register current row", e))?;
+
+    // #8772 — superseding an existing lineage head is a mutation of that
+    // head: only its recorded owner may do it. Checked INSIDE the BEGIN
+    // IMMEDIATE tx (the owner stamp cannot change between check and write)
+    // and BEFORE the retired REFUSE, so a non-owner learns nothing about the
+    // lineage's retire state.
+    if let Some((prev_id, _, prev_metadata)) = &prev {
+        authorize_owner_mutation(
+            principal,
+            &skill_owner_metadata(prev_metadata),
+            prev_id,
+            object_funnel::SKILL_SUPERSEDE,
+        )
+        .map_err(|e| RegisterCoreError::Text(e.to_string()))?;
+    }
+
+    // #2024 — REFUSE re-registration onto a RETIRED lineage. This runs
+    // INSIDE the BEGIN IMMEDIATE tx (which took the write lock up front),
+    // so a concurrent retire/register cannot race a silent revive: any
+    // retire mutation serialises against us, and the RAII drop of `tx`
+    // rolls back on this early return. Unretire the lineage before
+    // re-registering.
+    if matches!(prev, Some((_, Some(_), _))) {
+        return Err(RegisterCoreError::Text(format!(
+            "skill lineage '{namespace}/{name}' is retired; unretire before re-registering"
+        )));
+    }
+    // #8832 (B-12) — a bound register never supersedes (shadows) a current
+    // row that is not bound to the same principal. Inside the IMMEDIATE tx,
+    // so the row checked is the row superseded.
+    if supersede_guard == SupersedeGuard::BoundToSamePrincipal
+        && let Some((_, _, prev_metadata)) = &prev
+        && !super::skill_integrity::bound_register_may_supersede(metadata, prev_metadata)
+    {
+        return Err(RegisterCoreError::Refused(
+            super::skill_integrity::RegisterMetadataRefusal::ShadowsExisting,
+        ));
+    }
+    let prev_id: Option<String> = prev.map(|(id, _, _)| id);
 
     // Insert new row.
     conn.execute(
@@ -306,7 +402,7 @@ pub(super) fn register_core(
             now_secs,
         ],
     )
-    .map_err(|e| format!("skills INSERT: {e}"))?;
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("skills INSERT", e))?;
 
     // Insert resources.
     for (res_path, res_kind, res_content) in resources {
@@ -318,7 +414,7 @@ pub(super) fn register_core(
              VALUES (?1,?2,?3,?4,?5)",
             params![new_id, res_path, res_kind, res_blob, res_digest],
         )
-        .map_err(|e| format!("skill_resources INSERT ({res_path}): {e}"))?;
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("skill_resources INSERT", e))?;
     }
 
     // Update previous row's superseded_by.
@@ -327,7 +423,7 @@ pub(super) fn register_core(
             "UPDATE skills SET superseded_by = ?1 WHERE id = ?2",
             params![new_id, prev],
         )
-        .map_err(|e| format!("superseded_by UPDATE: {e}"))?;
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("superseded_by UPDATE", e))?;
         Some(prev.clone())
     } else {
         None
@@ -363,15 +459,20 @@ pub(super) fn register_core(
     // `_no_tx` variant: the public `append_signed_event` opens its OWN
     // IMMEDIATE tx, which SQLite rejects as a nested transaction. Still
     // best-effort — an audit-append error does not fail (or roll back) the
-    // registration; the audit row is simply skipped.
-    let _ = append_signed_event_no_tx(conn, &event);
+    // registration; the audit row is simply skipped. #7241 - an appended
+    // row's audit anchor is emitted only after the COMMIT below.
+    let anchor = append_signed_event_no_tx(conn, &event).unwrap_or_else(|e| {
+        tracing::warn!("skill register: audit append skipped (best-effort): {e:#}");
+        crate::governance::audit::PendingAuditAnchor::none()
+    });
 
     // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain position.
     let version = compute_skill_version(conn, &new_id);
 
     // Commit the atomic register (skills + resources + supersede) as one unit.
     tx.commit()
-        .map_err(|e| format!("skill register COMMIT: {e}"))?;
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("skill register COMMIT", e))?;
+    anchor.emit_after_commit();
 
     Ok(RegisterResult {
         id: new_id,
@@ -385,11 +486,50 @@ pub(super) fn register_core(
 // Handler
 // ---------------------------------------------------------------------------
 
+/// MCP and CLI entry. `mutation_principal` is the resolved caller for the
+/// #8772 owner gate (`MutationPrincipal::from_process_env` for MCP/CLI;
+/// `MutationPrincipal::Granted` for the admin-gated HTTP route). The
+/// #8832 `_visibility` scope binding is held to the process's authenticated
+/// identity (`AI_MEMORY_AGENT_ID`, else the durable host default).
+///
+/// # Errors
+/// The caller-facing refusal text.
 pub fn handle_skill_register(
     conn: &Connection,
     params: &Value,
     active_keypair: Option<&AgentKeypair>,
+    mutation_principal: &MutationPrincipal,
 ) -> Result<Value, String> {
+    let principal = crate::identity::resolve_governance_subject(None, None, "register skills")
+        .map_err(|e| e.to_string())?;
+    handle_skill_register_as(conn, params, active_keypair, &principal, mutation_principal)
+        .map_err(register_error_text)
+}
+
+/// #8832 — the caller-facing text of a failed register: a typed refusal
+/// root keeps its fixed text, a foreign root (storage, filesystem) never
+/// reaches the caller: it goes to the operator log and the caller gets the
+/// closed class text (#3713, `mcp_foreign_err`).
+fn register_error_text(e: anyhow::Error) -> String {
+    crate::mcp::error_text::mcp_foreign_err("skill register", e)
+}
+
+/// #8832 — the shared register body. `principal` is the authenticated caller
+/// context (HTTP: the admin-gated header principal; MCP and CLI: the process
+/// identity), never a request field or the skill body; a caller-supplied
+/// `_visibility` binding is accepted only when it is exactly the binding
+/// promote stamps for it ([`super::skill_integrity::check_register_metadata`]).
+///
+/// # Errors
+/// A [`crate::errors::refusal`] whose `Display` is the caller-facing text.
+pub(crate) fn handle_skill_register_as(
+    conn: &Connection,
+    params: &Value,
+    active_keypair: Option<&AgentKeypair>,
+    principal: &str,
+    mutation_principal: &MutationPrincipal,
+) -> anyhow::Result<Value> {
+    use crate::errors::refusal;
     // -----------------------------------------------------------------------
     // Input: folder_path or inline_skill
     // -----------------------------------------------------------------------
@@ -407,39 +547,52 @@ pub fn handle_skill_register(
             // symlinked entry — reading SKILL.md and resources ONLY from
             // within the canonical root. Fail closed on every ambiguity.
             let import_root_env = std::env::var(SKILLS_IMPORT_ROOT_ENV).ok();
-            let root = resolve_import_root(folder_str, import_root_env.as_deref())?;
+            let root =
+                resolve_import_root(folder_str, import_root_env.as_deref()).map_err(refusal)?;
 
             let md_path = root.join("SKILL.md");
             // SKILL.md must be a regular file inside the root — never a
             // symlink pointing back out of the jail.
-            reject_symlink_escape(&md_path, &root)?;
-            let text = std::fs::read_to_string(&md_path)
-                .map_err(|e| format!("cannot read SKILL.md in '{folder_str}': {e}"))?;
+            reject_symlink_escape(&md_path, &root).map_err(refusal)?;
+            // #3762 — the `io::Error` Display carries the OS path text: log
+            // it for the operator, render the failure class to the caller.
+            let text = std::fs::read_to_string(&md_path).map_err(|e| {
+                tracing::error!(
+                    target: crate::mcp::error_text::TRACE_TARGET,
+                    requested = folder_str,
+                    path = %md_path.display(),
+                    error = %e,
+                    "cannot read SKILL.md for import"
+                );
+                let kind = crate::errors::msg::skills_io_kind(e.kind());
+                refusal(format!("cannot read SKILL.md in '{folder_str}': {kind}"))
+            })?;
 
             // Collect resource files from a 'resources/' sub-directory.
             let mut res: Vec<(String, String, Vec<u8>)> = Vec::new();
             let res_dir = root.join("resources");
             if res_dir.exists() {
                 // `resources` itself must not be a symlink escaping the root.
-                reject_symlink_escape(&res_dir, &root)?;
+                reject_symlink_escape(&res_dir, &root).map_err(refusal)?;
                 if res_dir.is_dir() {
                     let mut budget = ImportBudget::new();
-                    collect_resources(&res_dir, &res_dir, &mut res, &mut budget)?;
+                    collect_resources(&res_dir, &res_dir, &mut res, &mut budget)
+                        .map_err(refusal)?;
                 }
             }
             (text, res)
         } else if let Some(inline) = params["inline_skill"].as_str() {
             (inline.to_string(), Vec::new())
         } else {
-            return Err(
-                "memory_skill_register requires either 'folder_path' or 'inline_skill'".to_string(),
-            );
+            return Err(refusal(
+                "memory_skill_register requires either 'folder_path' or 'inline_skill'",
+            ));
         };
 
     // -----------------------------------------------------------------------
     // Parse + validate SKILL.md
     // -----------------------------------------------------------------------
-    let manifest = skill_md::parse(&skill_md_text)?;
+    let manifest = skill_md::parse(&skill_md_text).map_err(refusal)?;
 
     // v0.9.0 §11.5 B7-SKILL (#1865) — accept + VALIDATE `parameters_schema`
     // at REGISTER time. FAIL CLOSED here (before any DB write below): skill
@@ -450,8 +603,28 @@ pub fn handle_skill_register(
         .get(field_names::PARAMETERS_SCHEMA)
         .filter(|v| !v.is_null());
     if let Some(schema) = parameters_schema {
-        validate_parameters_schema(schema)
-            .map_err(|e| format!("parameters_schema rejected at register (fail-closed): {e}"))?;
+        validate_parameters_schema(schema).map_err(|e| {
+            refusal(format!(
+                "parameters_schema rejected at register (fail-closed): {e}"
+            ))
+        })?;
+    }
+    // #4065 — `memory_skill_export` now round-trips a registered schema
+    // through the SKILL.md frontmatter, so a folder re-register carries it in
+    // `manifest.metadata`. A frontmatter-declared schema is held to the SAME
+    // fail-closed mint-time validation as the wire argument (it rides the same
+    // `skills.metadata` key); the wire argument, when present, still wins.
+    if parameters_schema.is_none()
+        && let Some(schema) = manifest
+            .metadata
+            .get(field_names::PARAMETERS_SCHEMA)
+            .filter(|v| !v.is_null())
+    {
+        validate_parameters_schema(schema).map_err(|e| {
+            refusal(format!(
+                "frontmatter parameters_schema rejected at register (fail-closed): {e}"
+            ))
+        })?;
     }
 
     // Mirror `parameters_schema` into the metadata JSON blob (same
@@ -460,32 +633,61 @@ pub fn handle_skill_register(
     // inserted when the frontmatter's own metadata parsed to an object
     // (always true for `skill_md::parse` output) and the caller supplied
     // a schema.
+    //
     let mut metadata = manifest.metadata.clone();
     if let Some(schema) = parameters_schema {
         if let Value::Object(ref mut map) = metadata {
             map.insert(field_names::PARAMETERS_SCHEMA.to_string(), schema.clone());
         }
     }
+    // #8832 (code MEDIUM 2; 3-agent vote (71472661) B 3-0, B-8) — a key in
+    // the substrate-reserved `_` namespace is never accepted from the caller,
+    // at any depth, except the top-level scope binding in exactly the shape
+    // promote stamps for the AUTHENTICATED principal (so an exported promoted
+    // skill re-registers with an identical digest for its owner, and a
+    // binding naming anyone else is refused). One rule for every input form
+    // (folder, inline, MCP, HTTP, CLI), run on the FINAL metadata value that
+    // is stored and digested (the wire `parameters_schema` included), which
+    // then carries the principal written from the authenticated context.
+    super::skill_integrity::bind_register_metadata(&mut metadata, &manifest.namespace, principal)
+        .map_err(anyhow::Error::new)?;
 
     // #913 (security-medium / SOC2, 2026-05-19) — admin/state-change
     // audit. Skill registration mints an executable capability bundle
     // in the substrate; emit the forensic-chain row BEFORE the storage
     // write so the audit trail captures intent regardless of downstream
     // signing / storage outcome.
-    let caller = crate::identity::resolve_agent_id(params["agent_id"].as_str(), None)
-        .unwrap_or_else(|_| crate::identity::sentinels::ANONYMOUS_INVALID.to_string());
+    //
+    // #3363 — BIND the audited actor to the enforced caller, the same rule the
+    // sibling skill lifecycle tools (retire / delete / get / promote) now
+    // apply: registering an executable capability bundle may not be signed
+    // into the forensic chain under a wire-asserted principal.
+    let caller = crate::identity::resolve_governance_subject(
+        params["agent_id"].as_str(),
+        None,
+        "register skills",
+    )
+    .map_err(|e| refusal(e.to_string()))?;
+    // #8834 — `signed` reports what register_core does: it signs only with
+    // a private key, so a public-only keypair is an unsigned register.
+    let signs = active_keypair.is_some_and(|kp| kp.private.is_some());
     crate::governance::audit::record_decision(
         &caller,
         "allow",
         "skill_register",
         "",
-        json!({
-            "namespace": manifest.namespace,
-            "name": manifest.name,
-            "resource_count": resource_files.len(),
-            "signed": active_keypair.is_some(),
-        }),
+        crate::governance::audit::ForensicPayload::new()
+            .ident_or_commit("namespace", &manifest.namespace)
+            .ident("name", &manifest.name)
+            .number("resource_count", resource_files.len())
+            .flag("signed", signs),
     );
+
+    // #8772 — record the registering caller as the lineage owner
+    // (`metadata.agent_id`, outside the digest surface), the stamp every
+    // later supersede / retire / delete is gated on. The resolved caller
+    // wins over any inline frontmatter `agent_id` (the #8497 precedent).
+    stamp_owner(&mut metadata, &caller);
 
     let body_bytes = manifest.body.as_bytes();
 
@@ -508,7 +710,13 @@ pub fn handle_skill_register(
         res_digests,
         &resource_files,
         active_keypair,
-    )?;
+        mutation_principal,
+        SupersedeGuard::BoundToSamePrincipal,
+    )
+    .map_err(|e| match e {
+        RegisterCoreError::Refused(r) => anyhow::Error::new(r),
+        RegisterCoreError::Text(text) => refusal(text),
+    })?;
 
     let digest_hex = hex::encode(&result.digest);
     let mut response = json!({
@@ -517,7 +725,7 @@ pub fn handle_skill_register(
         "namespace": manifest.namespace,
         "name": manifest.name,
         "digest": digest_hex,
-        "signed": active_keypair.is_some(),
+        "signed": signs,
         // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain
         // position; the chain itself already existed (supersede-on-
         // register), this just exposes it on the wire.
@@ -583,7 +791,9 @@ fn resolve_import_root(folder_str: &str, configured_root: Option<&str>) -> Resul
     // `canonicalize` resolves every symlink component AND normalises `..`,
     // so a traversal / symlinked `folder_path` collapses to its true target
     // before any containment check below.
-    let canonical = std::fs::canonicalize(Path::new(folder_str))
+    // #3762 — bind the raw io::Result first, so `?` below propagates only the mapped error.
+    let raw_folder = std::fs::canonicalize(Path::new(folder_str));
+    let canonical = raw_folder
         .map_err(|_| format!("folder_path '{folder_str}' is not a directory or does not exist"))?;
     if !canonical.is_dir() {
         return Err(format!(
@@ -591,13 +801,36 @@ fn resolve_import_root(folder_str: &str, configured_root: Option<&str>) -> Resul
         ));
     }
     if let Some(root_str) = configured_root {
-        let root = std::fs::canonicalize(Path::new(root_str)).map_err(|_| {
-            format!("{SKILLS_IMPORT_ROOT_ENV} '{root_str}' is not a directory or does not exist")
-        })?;
-        if !canonical.starts_with(&root) {
+        // #3713 — the configured root is OPERATOR config; its path goes to the
+        // operator log, never to the caller's error text.
+        // #3762 amend — `let .. else`, not `.map_err(..)?`: the derived Gate 7
+        // walks a `?` on a canonicalize receiver as a path render whatever the
+        // closure renders (#3773); this shape has no `?` on the source and
+        // reads identically to a human — the path goes to the operator log,
+        // the caller gets the env name.
+        let Ok(root) = std::fs::canonicalize(Path::new(root_str)) else {
+            tracing::error!(
+                target: crate::mcp::error_text::TRACE_TARGET,
+                root = root_str,
+                "{SKILLS_IMPORT_ROOT_ENV} is not a directory or does not exist"
+            );
             return Err(format!(
-                "folder_path '{folder_str}' resolves outside the configured skills-import root \
-                 (path-escape refused)"
+                "{SKILLS_IMPORT_ROOT_ENV} is not a directory or does not exist"
+            ));
+        };
+        if !canonical.starts_with(&root) {
+            // #3762 — the resolved jail ROOT is operator detail: it goes to
+            // the operator log, the caller gets the jail label from the ONE
+            // renderer both surfaces share.
+            tracing::error!(
+                target: crate::mcp::error_text::TRACE_TARGET,
+                requested = folder_str,
+                root = %root.display(),
+                "folder_path resolves outside the skills-import root (path-escape refused)"
+            );
+            return Err(format!(
+                "folder_path '{folder_str}' resolves outside the {} (path-escape refused)",
+                crate::errors::msg::skills_root_label(crate::errors::msg::SkillsJail::Import)
             ));
         }
     }
@@ -615,20 +848,52 @@ fn reject_symlink_escape(path: &Path, root: &Path) -> Result<(), String> {
         return Ok(());
     };
     if meta.file_type().is_symlink() {
-        return Err(format!(
-            "refusing symlinked skill path '{}': symlinks are not followed (path-escape defence)",
-            path.display()
-        ));
+        // #3713 — the resolved path carries the operator's import root; the
+        // caller learns the verdict, the operator log names the entry.
+        tracing::warn!(
+            target: crate::mcp::error_text::TRACE_TARGET,
+            path = %path.display(),
+            "refusing symlinked skill path: symlinks are not followed (path-escape defence)"
+        );
+        return Err(
+            "refusing symlinked skill path: symlinks are not followed (path-escape defence)"
+                .to_owned(),
+        );
     }
-    let resolved = std::fs::canonicalize(path)
-        .map_err(|e| format!("cannot resolve skill path '{}': {e}", path.display()))?;
+    // #3762 — bind the raw io::Result first, so `?` below propagates only the mapped error.
+    let raw_path = std::fs::canonicalize(path);
+    let resolved = raw_path
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("cannot resolve skill path", e))?;
     if !resolved.starts_with(root) {
-        return Err(format!(
-            "refusing skill path '{}': resolved path escapes the import root",
-            path.display()
-        ));
+        tracing::warn!(
+            target: crate::mcp::error_text::TRACE_TARGET,
+            path = %path.display(),
+            "refusing skill path: resolved path escapes the import root"
+        );
+        return Err("refusing skill path: resolved path escapes the import root".to_owned());
     }
     Ok(())
+}
+
+/// #3762 amend — the caller-facing name of a resource entry: its path RELATIVE
+/// to the resources folder, forward-slash joined (the same form the success
+/// path stores as `resource_path`), never the canonicalized absolute
+/// spelling. Falls back to the entry's file name when the entry is not under
+/// `base` (cannot happen for a `read_dir` child, kept total).
+fn relative_resource_path(base: &Path, path: &Path) -> String {
+    path.strip_prefix(base).map_or_else(
+        |_| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        },
+        |rel| {
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -641,22 +906,33 @@ fn collect_resources(
     out: &mut Vec<(String, String, Vec<u8>)>,
     budget: &mut ImportBudget,
 ) -> Result<(), String> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|e| format!("read_dir '{}': {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("read_dir", e))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
+        let entry =
+            entry.map_err(|e| crate::mcp::error_text::mcp_foreign_err("dir entry error", e))?;
         let path = entry.path();
         // #1923 — inspect the entry WITHOUT following it. A symlink (to a
         // dir OR a file) is refused so a planted
         // `resources/loot -> /etc/shadow` cannot be read; walking only
         // real directories keeps the traversal inside `base`.
         let md = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("stat resource '{}': {e}", path.display()))?;
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("stat resource", e))?;
         if md.file_type().is_symlink() {
+            // #3762 amend — `path` is the entry under the canonicalized
+            // folder (its RESOLVED spelling): operator log only; the caller
+            // gets the entry's name relative to its own folder plus the jail
+            // label from the ONE renderer.
+            tracing::warn!(
+                target: crate::mcp::error_text::TRACE_TARGET,
+                path = %path.display(),
+                "refusing symlinked resource: symlinks are not followed (path-escape defence)"
+            );
             return Err(format!(
-                "refusing symlinked resource '{}': symlinks are not followed \
+                "refusing symlinked resource '{}' under the {}: symlinks are not followed \
                  (path-escape defence)",
-                path.display()
+                relative_resource_path(base, &path),
+                crate::errors::msg::skills_root_label(crate::errors::msg::SkillsJail::Import)
             ));
         }
         if md.is_dir() {
@@ -678,16 +954,28 @@ fn collect_resources(
             // Defense-in-depth: the fully-resolved regular file MUST remain
             // under the import root (catches any escape the symlink check
             // above could miss on an exotic filesystem).
-            let resolved = std::fs::canonicalize(&path)
-                .map_err(|e| format!("cannot resolve resource '{}': {e}", path.display()))?;
+            // #3762 — bind the raw io::Result first, so `?` below propagates only the mapped error.
+            let raw_res = std::fs::canonicalize(&path);
+            let resolved = raw_res.map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err("cannot resolve resource", e)
+            })?;
             if !resolved.starts_with(base) {
+                // #3762 amend — same rule: resolved spelling to the operator
+                // log, the folder-relative name + the jail label to the caller.
+                tracing::warn!(
+                    target: crate::mcp::error_text::TRACE_TARGET,
+                    path = %path.display(),
+                    resolved = %resolved.display(),
+                    "refusing resource: resolved path escapes the import root"
+                );
                 return Err(format!(
-                    "refusing resource '{}': resolved path escapes the import root",
-                    path.display()
+                    "refusing resource '{}': resolves outside the {} (path-escape refused)",
+                    relative_resource_path(base, &path),
+                    crate::errors::msg::skills_root_label(crate::errors::msg::SkillsJail::Import)
                 ));
             }
             let content = std::fs::read(&path)
-                .map_err(|e| format!("read resource '{}': {e}", path.display()))?;
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("read resource", e))?;
             budget.charge(content.len() as u64)?;
             // Determine kind from sub-directory name or file extension.
             let kind = infer_kind(&rel);
@@ -749,6 +1037,13 @@ pub struct SkillRegisterRequest {
     /// malformed; stored in `skills.metadata.parameters_schema`.
     #[serde(default)]
     pub parameters_schema: Option<serde_json::Value>,
+
+    /// #3171 — operator-as-actor: the id recorded as the ACTOR of this
+    /// operation (audit / provenance). Honoured since before v1.0.0 but
+    /// undeclared until the tool-contract audit. Under the multi-tenant
+    /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_skill_register`.
@@ -804,6 +1099,69 @@ mod d1_5_986_tests {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Every `RegisterMetadataRefusal` class (the table the HTTP route maps).
+    const REGISTER_REFUSALS_8832: [crate::mcp::RegisterMetadataRefusal; 7] = {
+        use crate::mcp::RegisterMetadataRefusal as R;
+        [
+            R::ReservedKey,
+            R::MalformedBinding,
+            R::ScopeInvalid,
+            R::ForeignBinding,
+            R::ScopeNotMember,
+            R::UnresolvedPrincipal,
+            R::ShadowsExisting,
+        ]
+    };
+    /// Foreign roots a register can raise: a storage path, SQL text and an
+    /// io error naming a host path. None may reach the caller.
+    const FOREIGN_TEXTS_8832: [&str; 3] = [
+        "unable to open database file: /srv/secret/ai-memory.db",
+        "near \"SELEC\": syntax error in SELECT id FROM skills WHERE owner = 'x'",
+        "No such file or directory (os error 2): /home/operator/.skills/x",
+    ];
+
+    /// #8832 (C-2) — a foreign register failure reaches the MCP / CLI caller
+    /// as the closed storage class text; its detail stays on the log only,
+    /// also when wrapped in context.
+    #[test]
+    fn register_error_text_closes_foreign_roots_8832() {
+        for foreign in FOREIGN_TEXTS_8832 {
+            for e in [
+                anyhow::anyhow!(foreign.to_owned()),
+                anyhow::anyhow!(foreign.to_owned()).context("skill register"),
+                anyhow::Error::new(std::io::Error::other(foreign.to_owned())),
+            ] {
+                let text = register_error_text(e);
+                assert_eq!(
+                    text,
+                    crate::mcp::error_text::DB_ERROR_TEXT,
+                    "foreign={foreign}"
+                );
+                assert!(!text.contains(foreign), "foreign text leaked: {text}");
+            }
+        }
+    }
+
+    /// #8832 (C-2) — every typed refusal root keeps its fixed text byte for
+    /// byte (bare and under context), and so does an own-text `refusal`.
+    #[test]
+    fn register_error_text_keeps_typed_refusal_text_8832() {
+        for r in REGISTER_REFUSALS_8832 {
+            assert_eq!(
+                register_error_text(anyhow::Error::new(r)),
+                r.message(),
+                "{r:?}"
+            );
+            assert_eq!(
+                register_error_text(anyhow::Error::new(r).context("bind")),
+                r.message(),
+                "{r:?} under context"
+            );
+        }
+        let own = "skill manifest is missing the namespace field";
+        assert_eq!(register_error_text(crate::errors::refusal(own)), own);
+    }
 
     fn open_db() -> (rusqlite::Connection, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -875,7 +1233,13 @@ mod tests {
     #[test]
     fn rejects_missing_input() {
         let (conn, _dir) = open_db();
-        let err = handle_skill_register(&conn, &json!({}), None).unwrap_err();
+        let err = handle_skill_register(
+            &conn,
+            &json!({}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap_err();
         assert!(err.contains("folder_path") || err.contains("inline_skill"));
     }
 
@@ -883,9 +1247,13 @@ mod tests {
     fn rejects_nonexistent_folder_path() {
         let (conn, dir) = open_db();
         let bad = dir.path().join("no-such-folder");
-        let err =
-            handle_skill_register(&conn, &json!({"folder_path": bad.to_str().unwrap()}), None)
-                .unwrap_err();
+        let err = handle_skill_register(
+            &conn,
+            &json!({"folder_path": bad.to_str().unwrap()}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap_err();
         assert!(err.contains("is not a directory"));
     }
 
@@ -898,6 +1266,7 @@ mod tests {
             &conn,
             &json!({"folder_path": target.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(err.contains("cannot read SKILL.md"));
@@ -909,7 +1278,13 @@ mod tests {
     fn registers_inline_skill_minimal() {
         let (conn, _dir) = open_db();
         let inline = minimal_skill_md("inline-skill");
-        let v = handle_skill_register(&conn, &json!({"inline_skill": inline}), None).unwrap();
+        let v = handle_skill_register(
+            &conn,
+            &json!({"inline_skill": inline}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap();
         assert_eq!(v["registered"], json!(true));
         assert_eq!(v["namespace"], json!("testns"));
         assert_eq!(v["name"], json!("inline-skill"));
@@ -927,6 +1302,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-me")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id1 = v1["id"].as_str().unwrap().to_string();
@@ -936,6 +1312,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-me")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v2["superseded_id"], json!(id1));
@@ -949,6 +1326,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("signed-skill")}),
             Some(&kp),
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["signed"], json!(true));
@@ -1003,6 +1381,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["registered"], json!(true));
@@ -1028,6 +1407,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["registered"], json!(true));
@@ -1068,6 +1448,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(
@@ -1100,6 +1481,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(
@@ -1127,16 +1509,14 @@ mod tests {
         assert!(resolve_import_root(inside.to_str().unwrap(), Some(root_s)).is_ok());
         // A sibling directory outside the jail → refused.
         let err = resolve_import_root(outside.to_str().unwrap(), Some(root_s)).unwrap_err();
-        assert!(
-            err.contains("outside the configured skills-import root"),
-            "got: {err}"
-        );
+        // #3762 — the closed vocabulary names the jail label, never the
+        // resolved jail path.
+        assert!(err.contains("outside the skills-import root"), "got: {err}");
         // `..` traversal that lands outside the jail → refused.
         let escape = format!("{root_s}/ok/../../elsewhere");
         let err2 = resolve_import_root(&escape, Some(root_s)).unwrap_err();
         assert!(
-            err2.contains("outside the configured skills-import root")
-                || err2.contains("is not a directory"),
+            err2.contains("outside the skills-import root") || err2.contains("is not a directory"),
             "got: {err2}"
         );
         // Nonexistent folder → fail closed.
@@ -1150,7 +1530,13 @@ mod tests {
     fn rejects_malformed_inline_skill() {
         let (conn, _dir) = open_db();
         let bad = "no frontmatter here, just body text";
-        let err = handle_skill_register(&conn, &json!({"inline_skill": bad}), None).unwrap_err();
+        let err = handle_skill_register(
+            &conn,
+            &json!({"inline_skill": bad}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap_err();
         // The parser surfaces a non-empty error string.
         assert!(!err.is_empty());
     }
@@ -1227,7 +1613,9 @@ mod tests {
             &mut ImportBudget::new(),
         )
         .unwrap_err();
-        assert!(err.contains("read_dir"));
+        // #3713 — the io error is OPERATOR-ONLY; the caller sees the class.
+        assert_eq!(err, crate::mcp::error_text::FILESYSTEM_ERROR_TEXT);
+        assert!(!err.contains("/does/not/exist"), "{err}");
     }
 
     // ---- hex module --------------------------------------------------------
@@ -1325,6 +1713,7 @@ mod tests {
                 "parameters_schema": "not-an-object",
             }),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(
@@ -1352,6 +1741,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": inline, "parameters_schema": schema.clone()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = v["id"].as_str().unwrap();
@@ -1375,6 +1765,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("fresh-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["version"], json!(1));
@@ -1387,6 +1778,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v1["version"], json!(1));
@@ -1394,6 +1786,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v2["version"], json!(2));
@@ -1401,6 +1794,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v3["version"], json!(3));
@@ -1412,5 +1806,117 @@ mod tests {
         assert_eq!(compute_skill_version(&conn, id1), 1);
         let id2 = v2["id"].as_str().unwrap();
         assert_eq!(compute_skill_version(&conn, id2), 2);
+    }
+}
+
+#[cfg(test)]
+mod jail_3762_tests {
+    //! #3762 — the skills-import jail renders the jail RELATIONSHIP, not the
+    //! jail.
+    //!
+    //! `handle_skill_register` interpolated the `std::io::Error` `Display` of
+    //! the `SKILL.md` read (which carries the OS path text for the
+    //! `std::fs::canonicalize`-resolved folder) into the MCP error, and the
+    //! import-root escape refusal named the configured root. The fix renders
+    //! a closed vocabulary — the stable `"skills-import root"` label, the
+    //! caller's own `folder_path` echo, and the failure class keyed by
+    //! `std::io::ErrorKind` — and keeps the absolute path on the operator
+    //! log only. Absence (no resolved absolute path) is paired with presence
+    //! (the label / the caller echo) on the same sink.
+
+    use super::*;
+
+    fn open_db() -> (rusqlite::Connection, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.db");
+        let conn = crate::db::open(&path).expect("db::open");
+        (conn, dir)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unreadable_skill_md_renders_kind_not_os_error_3762() {
+        // Arm (h) #3517 — `handle_skill_register` reaches the identity
+        // resolver, so hold the reader token for the whole body. The plain
+        // test lock (not the unset guard) keeps arm (e) quiet: no
+        // helper-routed mutation is added.
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let (conn, dir) = open_db();
+        // Route the folder through a symlinked parent so the caller-spelled
+        // path and the canonicalized path genuinely differ: the echo must
+        // stay the caller's spelling while the resolved spelling stays out.
+        let actual = dir.path().join("actual-3762");
+        std::fs::create_dir_all(actual.join("skill-3762-nomd")).expect("mkdir folder");
+        std::os::unix::fs::symlink(&actual, dir.path().join("alias-3762")).expect("symlink");
+        let folder = dir.path().join("alias-3762/skill-3762-nomd");
+        let folder_spelling = folder.to_str().expect("utf8").to_owned();
+        let canon_spelling = std::fs::canonicalize(&folder)
+            .expect("canon folder")
+            .to_str()
+            .expect("utf8")
+            .to_owned();
+        assert_ne!(
+            folder_spelling, canon_spelling,
+            "precondition: the alias spelling and the resolved spelling differ"
+        );
+
+        let err = handle_skill_register(
+            &conn,
+            &json!({"folder_path": folder_spelling}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .expect_err("a folder without SKILL.md must be refused");
+        assert!(
+            !err.contains(&canon_spelling),
+            "the resolved folder path must not reach the caller: {err}"
+        );
+        assert!(
+            !err.contains("os error"),
+            "no raw OS error text reaches the caller: {err}"
+        );
+        assert!(
+            err.contains(&folder_spelling),
+            "the caller's own folder echo stays: {err}"
+        );
+        assert_eq!(
+            err,
+            format!("cannot read SKILL.md in '{folder_spelling}': not found"),
+            "closed vocabulary, byte-pinned: {err}"
+        );
+    }
+
+    #[test]
+    fn import_jail_escape_renders_label_not_path_3762() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("jail-3762");
+        std::fs::create_dir_all(&root).expect("mkdir jail");
+        let root_s = root.to_str().expect("utf8").to_owned();
+        let canon_spelling = std::fs::canonicalize(&root)
+            .expect("canon jail")
+            .to_str()
+            .expect("utf8")
+            .to_owned();
+        let outside = dir.path().join("elsewhere-3762");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        let outside_s = outside.to_str().expect("utf8").to_owned();
+
+        let err = resolve_import_root(&outside_s, Some(&root_s))
+            .expect_err("a sibling outside the jail must be refused");
+        assert!(
+            !err.contains(&canon_spelling),
+            "the resolved jail path must not reach the caller: {err}"
+        );
+        assert!(
+            err.contains("skills-import root"),
+            "the caller gets the jail label: {err}"
+        );
+        assert_eq!(
+            err,
+            format!(
+                "folder_path '{outside_s}' resolves outside the skills-import root (path-escape refused)"
+            ),
+            "closed vocabulary, byte-pinned: {err}"
+        );
     }
 }

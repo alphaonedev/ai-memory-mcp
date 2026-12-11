@@ -72,9 +72,9 @@ const MANAGED_KEYS_PROPERTY: &str = "// ai-memory:managed-keys";
 const AGENT_TARGET_CLAUDE_CODE: &str = "claude-code";
 
 /// File name of Claude Desktop's MCP config under its OS-specific
-/// application-support directory. Only referenced on the macOS /
-/// Windows auto-discovery arms (Linux requires `--config`).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// application-support directory. Only referenced on the macOS
+/// auto-discovery arm (Linux requires `--config`).
+#[cfg(target_os = "macos")]
 const CLAUDE_DESKTOP_CONFIG_FILENAME: &str = "claude_desktop_config.json";
 
 /// MCP-spec camelCase servers key used by every JSON-config harness.
@@ -201,9 +201,11 @@ pub struct TargetArgs {
     pub force: bool,
 }
 
-/// Harness-side hook variant selectable via `--hook <kind>`. Today
-/// only `Pretool` is wired; future variants (e.g. `PostToolUse`,
-/// `Stop`) plug into the same dispatch shape.
+/// Harness-side hook variant selectable via `--hook <kind>`.
+/// `Pretool` is the Claude Code policy-engine gate; `Capture` is the
+/// v1.0.0 #3587 U4 Claude Code `Stop` hook that volunteers each
+/// finished assistant turn to `ai-memory capture-turn` (the L4
+/// layered-capture plane).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HookKind {
     /// Claude Code's `PreToolUse` hook. Routes every Bash / Edit /
@@ -211,6 +213,11 @@ pub enum HookKind {
     /// substrate-rules engine can refuse or warn before the action
     /// dispatches.
     Pretool,
+    /// Claude Code's `Stop` hook. Pipes the `Stop` payload (which
+    /// carries `last_assistant_message` on stdin) into
+    /// `ai-memory capture-turn --quiet`, capturing each finished
+    /// assistant turn at the protocol layer.
+    Capture,
 }
 
 /// Concrete target enum used internally. `TargetCmd` carries clap
@@ -289,19 +296,52 @@ impl TargetCmd {
 /// resolved config path can't be determined (and `--config` was not
 /// passed), or when an `--apply` write fails (permission denied,
 /// disk full, etc.).
-pub fn run(args: &InstallArgs, out: &mut CliOutput<'_>) -> Result<()> {
+pub fn run(args: &InstallArgs, cli_agent_id: Option<&str>, out: &mut CliOutput<'_>) -> Result<()> {
     let target = args.target.target();
     let t_args = args.target.args();
 
-    // --hook is meaningful for claude-code only today; reject loudly on
-    // other targets so operators don't silently lose the flag.
-    if t_args.hook.is_some() && target != Target::ClaudeCode {
+    // --hook is meaningful for claude-code only; reject loudly on other
+    // targets so operators don't silently lose the flag.
+    if let Some(kind) = t_args.hook
+        && target != Target::ClaudeCode
+    {
+        // v1.0.0 #3587 U4 / operator ruling — verified Codex leg. The
+        // current Codex CLI (0.153.3, 2026-09; docs
+        // https://learn.chatgpt.com/docs/hooks) DOES deliver the finished
+        // turn text on stdin via its `Stop` event
+        // (`codex-rs/hooks/src/events/stop.rs::StopRequest.last_assistant_message`),
+        // BUT every non-managed command hook is trust-gated: discovery
+        // registers a handler only when `trust_status` is Managed/Trusted,
+        // and an installer-written user hook is `HookTrustStatus::Untrusted`
+        // unless the operator trusts it in `/hooks` or launches Codex with
+        // `--dangerously-bypass-hook-trust`. Writing that hook would install
+        // a dead entry (and pointing the operator at a "DANGEROUS" bypass
+        // flag is not an acceptable installer default), so Codex turns are
+        // captured through the already-shipped, trust-free transcript
+        // source over Codex's session log instead.
+        if kind == HookKind::Capture && target == Target::Codex {
+            bail!(
+                "--hook capture is not supported for `codex`: Codex trust-gates user command \
+                 hooks (an installer-written hook stays untrusted and never runs), so capture \
+                 Codex turns from its session log with the documented transcript source: \
+                 `ai-memory watch --host codex`."
+            );
+        }
         bail!(
             "--hook {kind:?} is only supported for `claude-code` today; \
              other harnesses do not expose a PreToolUse-equivalent hook surface.",
-            kind = t_args.hook.unwrap(),
+            kind = kind,
         );
     }
+
+    // A capture hook embeds the resolved agent id in the generated
+    // command (the hook process inherits no shell environment).
+    let hook_agent_id = match t_args.hook {
+        Some(HookKind::Capture) => Some(
+            crate::identity::resolve_agent_id(cli_agent_id, None).map_err(|e| anyhow!("{e}"))?,
+        ),
+        _ => None,
+    };
 
     let config_path = resolve_config_path(target, t_args)?;
     let binary = resolve_binary(t_args.binary.as_deref());
@@ -328,6 +368,7 @@ pub fn run(args: &InstallArgs, out: &mut CliOutput<'_>) -> Result<()> {
                 hook_kind,
                 before_value.clone(),
                 &binary,
+                hook_agent_id.as_deref().unwrap_or(""),
                 t_args.force,
                 out,
             )?
@@ -418,14 +459,34 @@ pub fn run(args: &InstallArgs, out: &mut CliOutput<'_>) -> Result<()> {
                 None => String::new(),
             }
         ));
-        std::fs::copy(&config_path, &backup).with_context(|| {
+        // v1.0.0 #8950 — the backup is a NEW owner-only file: a symlink
+        // planted at the timestamped name is refused, never written through;
+        // a backup already taken in the same millisecond keeps its copy and
+        // this one takes the next numbered name.
+        let original = std::fs::read(&config_path)
+            .with_context(|| format!("reading {} to back it up", config_path.display()))?;
+        let (written, durability) = crate::storage::snapshot_file::write_new_private_unique(
+            &backup,
+            "install backup",
+            &original,
+        )
+        .with_context(|| {
             format!(
                 "backing up {} to {}",
                 config_path.display(),
                 backup.display()
             )
         })?;
-        Some(backup)
+        // #10214: a backup not confirmed durable is no safety net, so the
+        // config is not rewritten (it is untouched); the backup stays.
+        match durability {
+            crate::storage::snapshot_file::Durability::Durable => {}
+            crate::storage::snapshot_file::Durability::NotDurable(not_durable) => anyhow::bail!(
+                "{not_durable}; refusing to write {} until its backup is durable (it is untouched)",
+                config_path.display()
+            ),
+        }
+        Some(written)
     } else {
         None
     };
@@ -458,6 +519,13 @@ pub fn run(args: &InstallArgs, out: &mut CliOutput<'_>) -> Result<()> {
                 writeln!(
                     out.stdout,
                     "installed PreToolUse hook -> {}",
+                    config_path.display(),
+                )?;
+            }
+            HookKind::Capture => {
+                writeln!(
+                    out.stdout,
+                    "installed Stop capture hook -> {}",
                     config_path.display(),
                 )?;
             }
@@ -607,7 +675,7 @@ fn test_default_snippet_dir() -> PathBuf {
         // Leak the TempDir handle: we want this path to live for the
         // entire test binary's lifetime, not be cleaned up between
         // tests. The OS sweeps `/tmp` on reboot.
-        std::mem::forget(tmp);
+        crate::test_tmp_retain::retain(tmp);
         p
     })
     .clone()
@@ -627,8 +695,13 @@ fn write_system_prompt_snippet_to(target: Target, dir: &std::path::Path) -> Resu
         .with_context(|| format!("creating snippet directory {}", dir.display()))?;
     let path = dir.join(format!("system-prompt-{}.md", target.name()));
     let body = snippet_body(target);
-    std::fs::write(&path, body)
-        .with_context(|| format!("writing snippet to {}", path.display()))?;
+    // v1.0.0 #8950 — replaced by a rename; a symlink at the name is refused.
+    // #10214: a snippet not confirmed durable is reported as such (it is in
+    // place); an `Err` from the funnel means it was not written.
+    let durability =
+        crate::storage::snapshot_file::write_replacing(&path, "snippet", body.as_bytes())
+            .with_context(|| format!("writing snippet to {}", path.display()))?;
+    crate::storage::snapshot_file::require_durable(durability)?;
     Ok(path)
 }
 
@@ -689,22 +762,7 @@ fn resolve_config_path(target: Target, args: &TargetArgs) -> Result<PathBuf> {
                     .join("Claude")
                     .join(CLAUDE_DESKTOP_CONFIG_FILENAME)
             }
-            #[cfg(target_os = "windows")]
-            {
-                std::env::var_os("APPDATA")
-                    .map(|p| {
-                        std::path::PathBuf::from(p)
-                            .join("Claude")
-                            .join(CLAUDE_DESKTOP_CONFIG_FILENAME)
-                    })
-                    .unwrap_or_else(|| {
-                        home.join("AppData")
-                            .join("Roaming")
-                            .join("Claude")
-                            .join(CLAUDE_DESKTOP_CONFIG_FILENAME)
-                    })
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            #[cfg(not(target_os = "macos"))]
             {
                 bail!(
                     "claude-desktop config path is OS-specific and not auto-discovered \
@@ -765,10 +823,6 @@ fn which_ai_memory() -> Option<PathBuf> {
         let candidate = dir.join("ai-memory");
         if candidate.is_file() {
             return Some(candidate);
-        }
-        let candidate_exe = dir.join("ai-memory.exe");
-        if candidate_exe.is_file() {
-            return Some(candidate_exe);
         }
     }
     None
@@ -1253,14 +1307,108 @@ fn remove_claude_code_pretool(obj: &mut Map<String, Value>) {
     }
 }
 
-/// Apply the requested hook variant. Today only `--hook pretool` for
-/// claude-code is wired; the dispatch is split out so future hook
-/// kinds (PostToolUse, Stop) plug in without touching `run`.
+// --- Claude Code Stop capture hook (v1.0.0 #3587 U4) ----------------------
+
+/// `ai-memory` subcommand the Stop hook shells into.
+const CAPTURE_HOOK_SUBCOMMAND: &str = "capture-turn";
+
+/// Claude Code `Stop` event key, single-sourced from the CLI mapper so
+/// the installer and the payload reader cannot drift.
+const HOOK_EVENT_STOP: &str = crate::cli::commands::capture_turn::HOOK_EVENT_STOP;
+
+/// Shell command stored in claude-code's `Stop` `type:command` hook.
+///
+/// Reads the Stop payload off stdin (which carries
+/// `last_assistant_message`), maps it in `ai-memory capture-turn`, and
+/// exits 0 on every path (`--quiet`) so the hook can never block the
+/// operator's turn. `--agent-id` is embedded explicitly because the
+/// spawned hook process does not inherit the installing shell's
+/// environment.
+fn claude_code_capture_command(binary: &str, agent_id: &str) -> String {
+    format!(
+        "{binary} {CAPTURE_HOOK_SUBCOMMAND} --host-kind {AGENT_TARGET_CLAUDE_CODE} \
+         --quiet --agent-id {agent_id}"
+    )
+}
+
+/// Build the `Stop` entry the installer writes. `async: true` keeps the
+/// capture off the host's critical path (audit-3587 F11): the hook must
+/// never stall the turn, and a capture error is a stderr line + exit 0.
+fn claude_code_capture_entry(binary: &str, agent_id: &str) -> Value {
+    serde_json::json!({
+        MARKER_START_KEY: MARKER_PAYLOAD,
+        MANAGED_KEYS_PROPERTY: ["hooks"],
+        "hooks": [
+            {
+                "type": "command",
+                "command": claude_code_capture_command(binary, agent_id),
+                "async": true,
+            }
+        ],
+        MARKER_END_KEY: MARKER_PAYLOAD,
+    })
+}
+
+/// Apply the Claude Code `Stop` capture managed block. APPENDS to an
+/// existing `hooks.Stop` array so operator-authored Stop hooks survive;
+/// an idempotent re-run replaces only our own managed entry.
+fn apply_claude_code_capture(
+    obj: &mut Map<String, Value>,
+    binary: &str,
+    agent_id: &str,
+) -> Result<()> {
+    let entry = claude_code_capture_entry(binary, agent_id);
+
+    let hooks = obj
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !hooks.is_object() {
+        *hooks = Value::Object(Map::new());
+    }
+    let hooks_obj = hooks.as_object_mut().expect(EXPECT_JUST_INSERTED_OBJECT);
+    let stop = hooks_obj
+        .entry(HOOK_EVENT_STOP.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !stop.is_array() {
+        *stop = Value::Array(Vec::new());
+    }
+    let arr = stop.as_array_mut().expect(EXPECT_JUST_INSERTED_ARRAY);
+
+    arr.retain(|v| !is_managed_value(v));
+    arr.push(entry);
+    Ok(())
+}
+
+/// Remove the Claude Code `Stop` capture managed block (the inverse of
+/// [`apply_claude_code_capture`]). Idempotent on a clean config and
+/// NEVER touches operator-authored Stop entries.
+fn remove_claude_code_capture(obj: &mut Map<String, Value>) {
+    if let Some(hooks) = obj.get_mut("hooks").and_then(|h| h.as_object_mut())
+        && let Some(arr) = hooks
+            .get_mut(HOOK_EVENT_STOP)
+            .and_then(|s| s.as_array_mut())
+    {
+        arr.retain(|v| !is_managed_value(v));
+        if arr.is_empty() {
+            hooks.remove(HOOK_EVENT_STOP);
+        }
+    }
+    if let Some(hooks) = obj.get("hooks").and_then(|h| h.as_object())
+        && hooks.is_empty()
+    {
+        obj.remove("hooks");
+    }
+}
+
+/// Apply the requested hook variant. `--hook pretool` and
+/// `--hook capture` for claude-code are wired; unsupported
+/// (target, kind) pairs are rejected upstream in `run`.
 fn apply_hook_block(
     target: Target,
     kind: HookKind,
     mut cfg: Value,
     binary: &str,
+    agent_id: &str,
     force: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<Value> {
@@ -1268,6 +1416,9 @@ fn apply_hook_block(
     match (target, kind) {
         (Target::ClaudeCode, HookKind::Pretool) => {
             apply_claude_code_pretool(obj, binary, force, out)?;
+        }
+        (Target::ClaudeCode, HookKind::Capture) => {
+            apply_claude_code_capture(obj, binary, agent_id)?;
         }
         // Other (target, kind) pairs are rejected upstream in `run` so
         // this match is exhaustive in practice. Keep the explicit
@@ -1291,6 +1442,9 @@ fn remove_hook_block(target: Target, kind: HookKind, mut cfg: Value) -> Result<V
     match (target, kind) {
         (Target::ClaudeCode, HookKind::Pretool) => {
             remove_claude_code_pretool(obj);
+        }
+        (Target::ClaudeCode, HookKind::Capture) => {
+            remove_claude_code_capture(obj);
         }
         _ => {
             // Same rationale as `apply_hook_block` — surface internal
@@ -1475,6 +1629,15 @@ fn is_managed_value(v: &Value) -> bool {
 /// is intentionally simple — line-by-line, no LCS — because the diff is
 /// *advisory* (the caller can still inspect after with `--apply`).
 fn emit_diff(out: &mut CliOutput<'_>, before: &str, after: &str) -> Result<()> {
+    // v1.0.0 #3432 — this diff is CONFIG CONTENT: the MCP client config it
+    // renders carries `mcpServers.<x>.env` blocks holding vendor API keys
+    // (the very blocks `config migrate --also-clean-claude-json` exists to
+    // delete). Every emitted line therefore goes through the shared
+    // redaction funnel, the same one `config migrate --dry-run` renders
+    // through. DISPLAY-ONLY: `after_text` is written to disk unredacted by
+    // the `--apply` path above, because a masked key written back would be
+    // silent credential destruction.
+    use crate::config_redact::redact_config_line;
     let before_lines: Vec<&str> = before.lines().collect();
     let after_lines: Vec<&str> = after.lines().collect();
     let max_len = before_lines.len().max(after_lines.len());
@@ -1482,13 +1645,15 @@ fn emit_diff(out: &mut CliOutput<'_>, before: &str, after: &str) -> Result<()> {
         let b = before_lines.get(i).copied();
         let a = after_lines.get(i).copied();
         match (b, a) {
-            (Some(bl), Some(al)) if bl == al => writeln!(out.stdout, " {bl}")?,
-            (Some(bl), Some(al)) => {
-                writeln!(out.stdout, "-{bl}")?;
-                writeln!(out.stdout, "+{al}")?;
+            (Some(bl), Some(al)) if bl == al => {
+                writeln!(out.stdout, " {}", redact_config_line(bl))?;
             }
-            (Some(bl), None) => writeln!(out.stdout, "-{bl}")?,
-            (None, Some(al)) => writeln!(out.stdout, "+{al}")?,
+            (Some(bl), Some(al)) => {
+                writeln!(out.stdout, "-{}", redact_config_line(bl))?;
+                writeln!(out.stdout, "+{}", redact_config_line(al))?;
+            }
+            (Some(bl), None) => writeln!(out.stdout, "-{}", redact_config_line(bl))?,
+            (None, Some(al)) => writeln!(out.stdout, "+{}", redact_config_line(al))?,
             (None, None) => {}
         }
     }
@@ -1504,6 +1669,15 @@ mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;
     use std::fs;
+
+    /// #3587 U4 — the shipped `run` gained a `cli_agent_id` argument (the
+    /// capture hook embeds `--agent-id`). The in-file tests exercise
+    /// non-agent surfaces, so they call through this 2-arg shim; a LOCAL
+    /// `run` shadows the `use super::*` glob, leaving every existing call
+    /// site unchanged (and `run`'s shipped 3-arg arity intact).
+    fn run(args: &InstallArgs, out: &mut CliOutput<'_>) -> Result<()> {
+        super::run(args, None, out)
+    }
 
     fn args_for(target: Target, config: PathBuf) -> InstallArgs {
         let t = TargetArgs {
@@ -1734,6 +1908,83 @@ mod tests {
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// The `settings.json.bak.*` siblings of `path`.
+    fn install_backups_10317(path: &Path) -> Vec<PathBuf> {
+        let parent = path.parent().expect("config parent");
+        let mut found: Vec<PathBuf> = fs::read_dir(parent)
+            .expect("read config dir")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("settings.json.bak."))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// #10317 — a backup written but not confirmed durable (its directory
+    /// fsync fails with a real `EIO` from the seam) refuses the install with
+    /// the exact report: the original is NOT rewritten over that backup, and
+    /// the backup holds the original bytes. A clean run rewrites.
+    #[test]
+    fn install_refuses_over_a_not_durable_backup_10317() {
+        use crate::storage::snapshot_file::{NotDurable, seam};
+        const ORIGINAL: &str = "{\"keep\": true}\n";
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                seam::reset();
+            }
+        }
+        let _reset = Reset;
+
+        let mut env = TestEnv::fresh();
+        let path = config_path(&env, "settings.json");
+        seed(&path, ORIGINAL);
+        let args = args_for_apply(Target::ClaudeCode, path.clone());
+        let mut out = env.output();
+        seam::reset();
+        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+        let got = run(&args, &mut out);
+        seam::reset();
+        let err = got.expect_err("a backup not confirmed durable refuses the rewrite");
+        let backups = install_backups_10317(&path);
+        assert_eq!(backups.len(), 1, "one backup: {backups:?}");
+        let backup = &backups[0];
+        let expected = format!(
+            "{}; refusing to write {} until its backup is durable (it is untouched)",
+            NotDurable::new(
+                "install backup",
+                backup,
+                path.parent().expect("config parent"),
+                std::io::Error::from_raw_os_error(libc::EIO),
+            ),
+            path.display()
+        );
+        assert_eq!(format!("{err:#}"), expected);
+        assert_eq!(
+            fs::read_to_string(&path).expect("original"),
+            ORIGINAL,
+            "the original is not rewritten"
+        );
+        assert_eq!(
+            fs::read_to_string(backup).expect("backup"),
+            ORIGINAL,
+            "the backup holds the original bytes"
+        );
+
+        // A clean run over the same config rewrites it.
+        let mut out = env.output();
+        run(&args, &mut out).expect("a clean install");
+        assert_ne!(
+            fs::read_to_string(&path).expect("rewritten"),
+            ORIGINAL,
+            "a durable backup lets the rewrite proceed"
         );
     }
 
@@ -2583,7 +2834,7 @@ mod tests {
         let snippet_path =
             write_system_prompt_snippet_to(target, &tmp_path).expect("snippet write");
         let body = fs::read_to_string(&snippet_path).expect("read snippet");
-        std::mem::forget(tmp); // path must outlive caller
+        crate::test_tmp_retain::retain(tmp); // path must outlive caller
         (snippet_path, body)
     }
 
@@ -2709,7 +2960,7 @@ mod tests {
             let snippet_path =
                 write_system_prompt_snippet_to(target, &tmp_path).expect("snippet write");
             let body = fs::read_to_string(&snippet_path).expect("read snippet");
-            std::mem::forget(tmp);
+            crate::test_tmp_retain::retain(tmp);
             assert!(
                 snippet_path.exists(),
                 "snippet file for {} not created",
@@ -2798,7 +3049,7 @@ mod tests {
         let stderr = env.stderr_str();
         assert!(
             !stderr.contains("system-prompt snippet"),
-            "uninstall must not announce a snippet write; got:\n{stderr}",
+            "uninstall must not announce a snippet write",
         );
 
         unsafe {
@@ -3021,6 +3272,87 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err}").contains("not a JSON object"));
+    }
+
+    // -----------------------------------------------------------------
+    // #3432 — the dry-run diff is CONFIG CONTENT and must not echo secrets
+    //
+    // The MCP client config this verb rewrites carries
+    // `mcpServers.<x>.env` blocks holding vendor API keys — the very
+    // blocks `ai-memory config migrate --also-clean-claude-json` exists to
+    // delete. Printing that diff raw is the same leak `config check`
+    // (#3197) was added to prevent, reached through a different verb.
+    // -----------------------------------------------------------------
+
+    const INSTALL_SECRET_3432: &str = "sk-install-diff-must-not-leak-3432";
+
+    fn seeded_config_with_env_secret_3432() -> String {
+        format!(
+            "{{\n  \"theme\": \"dark\",\n  \"mcpServers\": {{\n    \"other\": {{\n      \"command\": \"other-bin\",\n      \"env\": {{\n        \"ANTHROPIC_API_KEY\": \"{INSTALL_SECRET_3432}\"\n      }}\n    }}\n  }}\n}}\n"
+        )
+    }
+
+    /// DENIED path: the dry-run diff must not print the client config's
+    /// API key on either stream.
+    #[test]
+    fn install_dry_run_diff_redacts_client_config_secrets_3432() {
+        let mut env = TestEnv::fresh();
+        let path = config_path(&env, "with-secret-3432.json");
+        seed(&path, &seeded_config_with_env_secret_3432());
+        run(&args_for(Target::Cursor, path.clone()), &mut env.output()).unwrap();
+        let stdout = env.stdout_str().to_string();
+        let stderr = env.stderr_str().to_string();
+        assert!(
+            !stdout.contains(INSTALL_SECRET_3432),
+            "the client config's API key leaked on STDOUT"
+        );
+        assert!(
+            !stderr.contains(INSTALL_SECRET_3432),
+            "the client config's API key leaked on STDERR"
+        );
+        // ALLOWED: the diff is still a diff — the structure an operator
+        // reviews survives, only the value is masked.
+        assert!(
+            stdout.contains("ANTHROPIC_API_KEY"),
+            "the field NAME must stay visible so the diff is reviewable:\n{stdout}"
+        );
+        assert!(
+            stdout.contains(crate::config_redact::CONFIG_REDACTION_MASK),
+            "the mask must stand in for the value:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("\"theme\": \"dark\""),
+            "non-secret values must stay verbatim:\n{stdout}"
+        );
+        // Dry-run writes nothing.
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            seeded_config_with_env_secret_3432()
+        );
+    }
+
+    /// Data integrity: the redaction is DISPLAY-ONLY. `--apply` must write
+    /// the operator's real key back, never the mask — a masked key on disk
+    /// would be silent credential destruction.
+    #[test]
+    fn install_apply_writes_the_real_secret_not_the_mask_3432() {
+        let mut env = TestEnv::fresh();
+        let path = config_path(&env, "apply-secret-3432.json");
+        seed(&path, &seeded_config_with_env_secret_3432());
+        run(
+            &args_for_apply(Target::Cursor, path.clone()),
+            &mut env.output(),
+        )
+        .unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains(INSTALL_SECRET_3432),
+            "install --apply MASKED the operator's key on disk:\n{written}"
+        );
+        assert!(
+            !written.contains(crate::config_redact::CONFIG_REDACTION_MASK),
+            "the mask must never reach the durable file"
+        );
     }
 
     #[test]
@@ -3478,8 +3810,7 @@ mod tests {
         run(&args_for_pretool_apply(path.clone()), &mut env.output()).unwrap();
         assert!(
             !env.stderr_str().contains("system-prompt snippet"),
-            "stderr should NOT mention the system-prompt snippet under --hook pretool: {}",
-            env.stderr_str()
+            "stderr should NOT mention the system-prompt snippet under --hook pretool"
         );
     }
 }

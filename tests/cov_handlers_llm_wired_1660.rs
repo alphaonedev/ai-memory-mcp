@@ -24,12 +24,14 @@
 #![allow(clippy::doc_markdown)]
 #![cfg(feature = "sal")]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 use wiremock::matchers::{method, path};
@@ -55,10 +57,9 @@ async fn start_chat_mock(chat_content: &str) -> MockServer {
         .await;
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": chat_content}, "done": true})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": chat_content}, "done": true, "done_reason": "stop"}),
+        ))
         .mount(&server)
         .await;
     server
@@ -86,11 +87,11 @@ fn permissive_attestation_for_tests() {
     ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
 }
 /// Build a sqlite-backed router whose `app.llm` points at `llm_url`
-/// (a wiremock `/api/chat` endpoint). Keeps the `NamedTempFile` alive
+/// (a wiremock `/api/chat` endpoint). Keeps the `SidecarTempFile` alive
 /// via the returned guard.
-fn build_llm_router(llm_url: Option<&str>) -> (axum::Router, NamedTempFile, Db) {
+fn build_llm_router(llm_url: Option<&str>) -> (axum::Router, SidecarTempFile, Db) {
     permissive_attestation_for_tests();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
     let db: Db = Arc::new(Mutex::new((
@@ -102,10 +103,10 @@ fn build_llm_router(llm_url: Option<&str>) -> (axum::Router, NamedTempFile, Db) 
     let store: Arc<dyn ai_memory::store::MemoryStore> =
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore"));
     let llm = match llm_url {
-        Some(u) => Arc::new(Some(
+        Some(u) => Arc::new(ai_memory::reload::SwappableLlm::new(Some(
             OllamaClient::new_with_url_no_health_check(u, "test-model").expect("llm"),
-        )),
-        None => Arc::new(None),
+        ))),
+        None => Arc::new(ai_memory::reload::SwappableLlm::new(None)),
     };
     let app_state = AppState {
         db: db.clone(),
@@ -129,6 +130,8 @@ fn build_llm_router(llm_url: Option<&str>) -> (axum::Router, NamedTempFile, Db) 
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // Wildcard admin sentinel — same as `test_app_state` in
@@ -136,13 +139,24 @@ fn build_llm_router(llm_url: Option<&str>) -> (axum::Router, NamedTempFile, Db) 
         // `validate_agent_id`, so it cannot leak into a real deployment.
         admin_agent_ids: Arc::new(vec!["*".to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f, db)
@@ -378,9 +392,9 @@ async fn consolidate_llm_auto_summary_when_summary_omitted() {
 }
 
 #[tokio::test]
-async fn consolidate_unknown_source_id_returns_400() {
+async fn consolidate_unknown_source_id_returns_404() {
     // LLM wired, summary omitted → resolve_consolidate_summary fetches
-    // source pairs and a missing id short-circuits to 400.
+    // source pairs and a missing id short-circuits to 404.
     let server = start_chat_mock("ignored").await;
     let (router, _f, _db) = build_llm_router(Some(&server.uri()));
     let id1 = seed_memory(&router, "cov-cons2", "Real one", "consol2").await;
@@ -395,7 +409,7 @@ async fn consolidate_unknown_source_id_returns_400() {
         "consol2",
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
 }
 
 #[tokio::test]
@@ -421,30 +435,147 @@ async fn consolidate_body_agent_id_mismatch_returns_403() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// #9018 — start a chat endpoint that answers with an arbitrary Ollama body.
+async fn start_chat_body_mock(body: Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// #9018 — how many of `ids` are still rows in `memories`.
+async fn live_rows(db: &Db, ids: &[String]) -> usize {
+    let guard = db.lock().await;
+    ids.iter()
+        .filter(|id| {
+            guard
+                .0
+                .query_row(
+                    "SELECT COUNT(*) FROM memories WHERE id = ?1",
+                    [id.as_str()],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                > 0
+        })
+        .count()
+}
+
+/// #9018 — the LLM side of one consolidate cell.
+#[derive(Clone, Copy, Debug)]
+enum LlmCell {
+    Absent,
+    Complete,
+    Truncated,
+    Empty,
+    NoStopReason,
+    Http500,
+}
+
+/// #9018 — HTTP consolidate x llm form x caller summary present/absent.
+/// A caller summary is always used as-is (the LLM is never asked). With no
+/// caller summary, only a complete LLM summary lets the write through;
+/// every other form is refused with the exact error and the sources stay
+/// live rows.
 #[tokio::test]
-async fn consolidate_no_llm_deterministic_summary_fallback() {
-    // No LLM wired + summary omitted → deterministic concat fallback.
-    let (router, _f, _db) = build_llm_router(None);
-    let id1 = seed_memory(&router, "cov-cons4", "Det one", "det").await;
-    let id2 = seed_memory(&router, "cov-cons4", "Det two", "det").await;
-    let (status, v) = post_json_as(
-        &router,
-        "/api/v1/consolidate",
-        json!({
-            "ids": [id1, id2],
-            "title": "Deterministic merge",
-            "namespace": "cov-cons4",
-        }),
-        "det",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{v}");
-    assert!(
-        v["summary"]
-            .as_str()
-            .is_some_and(|s| s.contains("Consolidated summary of")),
-        "deterministic fallback: {v}",
-    );
+async fn consolidate_9018_fails_closed_without_a_complete_summary() {
+    use ai_memory::errors::msg::{CONSOLIDATE_LLM_SUMMARY_FAILED, CONSOLIDATE_SUMMARY_REQUIRED};
+    use ai_memory::llm::{ERR_REPLY_EMPTY, ERR_REPLY_NO_STOP_REASON, ERR_REPLY_TRUNCATED};
+    const LLM_SUMMARY: &str = "A complete consolidated synthesis of the sources.";
+    const CALLER_SUMMARY: &str = "a caller-supplied summary that is comfortably over twenty chars";
+    let cells: [(LlmCell, Option<String>); 6] = [
+        (
+            LlmCell::Absent,
+            Some(CONSOLIDATE_SUMMARY_REQUIRED.to_string()),
+        ),
+        (LlmCell::Complete, None),
+        (
+            LlmCell::Truncated,
+            Some(format!(
+                "{CONSOLIDATE_LLM_SUMMARY_FAILED}: {ERR_REPLY_TRUNCATED}"
+            )),
+        ),
+        (
+            LlmCell::Empty,
+            Some(format!(
+                "{CONSOLIDATE_LLM_SUMMARY_FAILED}: {ERR_REPLY_EMPTY}"
+            )),
+        ),
+        (
+            LlmCell::NoStopReason,
+            Some(format!(
+                "{CONSOLIDATE_LLM_SUMMARY_FAILED}: {ERR_REPLY_NO_STOP_REASON}"
+            )),
+        ),
+        (LlmCell::Http500, None),
+    ];
+    for (cell, expected_error) in cells {
+        for caller_summary in [false, true] {
+            let server = match cell {
+                LlmCell::Absent => None,
+                LlmCell::Complete => Some(start_chat_mock(LLM_SUMMARY).await),
+                LlmCell::Truncated => Some(
+                    start_chat_body_mock(json!({"message": {"content": "A partial sum"},
+                        "done": true, "done_reason": "length"}))
+                    .await,
+                ),
+                LlmCell::Empty => Some(
+                    start_chat_body_mock(json!({"message": {"content": "  "},
+                        "done": true, "done_reason": "stop"}))
+                    .await,
+                ),
+                LlmCell::NoStopReason => Some(
+                    start_chat_body_mock(
+                        json!({"message": {"content": LLM_SUMMARY}, "done": true}),
+                    )
+                    .await,
+                ),
+                LlmCell::Http500 => Some(start_chat_error_mock().await),
+            };
+            let uri = server.as_ref().map(MockServer::uri);
+            let (router, _f, db) = build_llm_router(uri.as_deref());
+            let ns = format!("c9018-{}", uuid::Uuid::new_v4().simple());
+            let ids = vec![
+                seed_memory(&router, &ns, "Source one", "c9018").await,
+                seed_memory(&router, &ns, "Source two", "c9018").await,
+            ];
+            let mut body = json!({"ids": ids, "title": "Merged", "namespace": ns});
+            if caller_summary {
+                body["summary"] = json!(CALLER_SUMMARY);
+            }
+            let (status, v) = post_json_as(&router, "/api/v1/consolidate", body, "c9018").await;
+            let label = format!("{cell:?} caller_summary={caller_summary}");
+            let refused = !caller_summary && !matches!(cell, LlmCell::Complete);
+            if !refused {
+                assert_eq!(status, StatusCode::CREATED, "{label}: {v}");
+                let expected = if caller_summary {
+                    CALLER_SUMMARY
+                } else {
+                    LLM_SUMMARY
+                };
+                assert_eq!(v["summary"], json!(expected), "{label}: {v}");
+                assert_eq!(live_rows(&db, &ids).await, 0, "{label}: sources moved");
+                continue;
+            }
+            let err = v["error"].as_str().unwrap_or_default();
+            match cell {
+                LlmCell::Absent => assert_eq!(status, StatusCode::BAD_REQUEST, "{label}"),
+                _ => assert_eq!(status, StatusCode::BAD_GATEWAY, "{label}"),
+            }
+            match &expected_error {
+                Some(e) => assert_eq!(err, e, "{label}"),
+                None => assert!(
+                    err.starts_with(CONSOLIDATE_LLM_SUMMARY_FAILED),
+                    "{label}: {err}"
+                ),
+            }
+            assert!(!err.contains("A partial sum"), "{label}: reply echoed");
+            assert_eq!(live_rows(&db, &ids).await, 2, "{label}: sources untouched");
+        }
+    }
 }
 
 // ===========================================================================

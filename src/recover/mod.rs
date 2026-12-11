@@ -14,11 +14,13 @@
 //! the kill, but ai-memory has no bridge to that durable artifact —
 //! until this module.
 //!
-//! The recovery surface is **dual**: a CLI subcommand
+//! The recovery surface is a CLI subcommand
 //! (`ai-memory recover-previous-session`) for SessionStart-hook
-//! integration, and an MCP tool (`memory_recover_previous_session`)
-//! for in-session agent self-recovery. Both call into
-//! [`recover_from_transcript`] which is the canonical handler.
+//! integration, which calls into [`recover_from_transcript`], the
+//! canonical handler. There is no MCP-tool counterpart — no
+//! `memory_recover_previous_session` tool was ever implemented or
+//! registered (corrected per Grok W1A4-01); in-session recovery
+//! goes through `memory_recall` / `memory_session_start` instead.
 //!
 //! See issue [#1389](https://github.com/alphaonedev/ai-memory-mcp/issues/1389)
 //! for the full design + acceptance criteria; see CLAUDE.md
@@ -26,9 +28,17 @@
 
 // v1.0.0 #1961 (R23/R7) — power-loss durability self-test + fault injection.
 pub mod durability;
+// v1.0.0 #3152 — test-only in-transaction fault point + crash-child helpers.
+#[cfg(test)]
+pub(crate) mod in_tx_fault;
 pub mod nag;
 pub mod parsers;
 pub mod transcript_paths;
+// v1.0.0 #1978 — L3 substrate watcher: std-only poll-based filesystem
+// capture daemon feeding this module's `recover_from_transcript` pipeline.
+pub mod watcher;
+// v1.0.0 #3587 U2 — line-file watch source (`--host file:<path>`).
+pub mod line_file;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -36,6 +46,7 @@ use std::time::Instant;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
+pub use line_file::{FILE_HOST_KIND, SWARM_LINE_TAGS, WatchSource};
 pub use transcript_paths::{HostKind, resolve_transcript};
 
 /// Tag stamped on every memory L2-recovered from a host transcript
@@ -218,6 +229,27 @@ pub struct RecoverOpts {
     /// agent_id to attribute recovered memories to. Resolved from
     /// the calling surface (CLI flag / MCP CallerContext / config).
     pub agent_id: String,
+    /// When `true`, skip the step-2 watermark fast-path
+    /// short-circuit and always parse the transcript. The L2
+    /// SessionStart-hook / MCP surfaces leave this `false` — the
+    /// `mtime ≤ MAX(created_at)` short-circuit is their whole
+    /// <100 ms latency optimisation. The L3 poll watcher
+    /// ([`watcher::poll_once`]) sets it `true`: the watcher has
+    /// ALREADY made its own `(mtime, len)` change decision before
+    /// calling recovery, so the watermark short-circuit is
+    /// redundant there — and, worse, actively harmful when a
+    /// prior tick capped out on `--limit` (`pending_drain`) and a
+    /// later same-agent wall-clock write advanced `MAX(created_at)`
+    /// past the now-static file's mtime: the fast-path would then
+    /// report `lines_skipped_limit = 0`, the caller would clear
+    /// `pending_drain`, and the un-drained tail would be SILENTLY
+    /// lost (issue #2126, re-opening the exact #2117 loss the
+    /// `pending_drain` carry-forward was meant to close). Bypassing
+    /// the watermark makes recovery actually parse — respecting
+    /// `limit` and reporting the true `lines_skipped_limit` — so
+    /// the tail drains across ticks and dedup keeps every re-parse
+    /// idempotent. Defaults to `false`.
+    pub bypass_fast_path: bool,
 }
 
 impl RecoverOpts {
@@ -235,6 +267,7 @@ impl RecoverOpts {
             dry_run: false,
             quiet: true,
             agent_id,
+            bypass_fast_path: false,
         }
     }
 }
@@ -339,13 +372,21 @@ pub fn recover_from_transcript(
         .unwrap_or(None);
     report.elapsed_ms_dedup_query = timer.phase_lap();
 
-    if let (Some(mtime), Some(watermark_iso)) = (mtime, watermark.as_deref()) {
-        if let Ok(watermark_dt) = chrono::DateTime::parse_from_rfc3339(watermark_iso) {
-            let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
-            if mtime_dt <= watermark_dt.with_timezone(&chrono::Utc) {
-                report.fast_path_hit = true;
-                report.elapsed_ms = timer.overall_ms();
-                return Ok(report);
+    // The L3 poll watcher opts out of the watermark short-circuit
+    // (`bypass_fast_path`): it owns change-detection via its own
+    // `(mtime, len)` diff, so the watermark is redundant there and
+    // would silently strand a `pending_drain` tail once a same-agent
+    // wall-clock write pushed `MAX(created_at)` past the static file's
+    // mtime (issue #2126). See [`RecoverOpts::bypass_fast_path`].
+    if !opts.bypass_fast_path {
+        if let (Some(mtime), Some(watermark_iso)) = (mtime, watermark.as_deref()) {
+            if let Ok(watermark_dt) = chrono::DateTime::parse_from_rfc3339(watermark_iso) {
+                let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
+                if mtime_dt <= watermark_dt.with_timezone(&chrono::Utc) {
+                    report.fast_path_hit = true;
+                    report.elapsed_ms = timer.overall_ms();
+                    return Ok(report);
+                }
             }
         }
     }
@@ -465,7 +506,17 @@ pub async fn recover_from_transcript_store(
     let mut timer = RecoverTimer::new();
     let schema_version = crate::storage::migrations::current_schema_version();
     let mut report = RecoverReport::new(opts.host, schema_version);
-    let ctx = crate::store::CallerContext::for_agent(&opts.agent_id);
+    // #2121 — the L2 recovery walker is a SUBSTRATE re-store (it reads host
+    // transcripts off the LOCAL disk under the operator's own uid; env #95:
+    // never lose a recovered turn), so it runs under the authenticated
+    // internal principal (`bypass_visibility`) — the same posture as the
+    // direct-sqlite path, which passes `substrate_authored = true` — so the
+    // SAL `recover_turn_idempotent` stamps the substrate why_trace and both
+    // backends behave identically under AI_MEMORY_REQUIRE_WHY_TRACE=1. This
+    // is a background/CLI-only entry (`recover-previous-session` + session
+    // boot), never a tenant-facing handler. C8 allowlist:
+    // `scripts/qc-codegraph-allowlists/for-admin-bypass.txt`.
+    let ctx = crate::store::CallerContext::for_admin(&opts.agent_id);
 
     // Step 1 — resolve the transcript (identical to the sqlite path).
     let path = match opts.transcript_override.clone() {
@@ -494,19 +545,41 @@ pub async fn recover_from_transcript_store(
 
     // Step 2 — watermark fast-path via the store (the SAL twin of the sqlite
     // `MAX(created_at) WHERE agent_id_idx` query).
-    let watermark = store
-        .agent_max_created_at(&opts.agent_id)
-        .await
-        .ok()
-        .flatten();
+    // #3182 — DELIBERATE best-effort discard, now that the adapters propagate
+    // a substrate fault instead of answering `None`. The watermark is a pure
+    // fast-path OPTIMISATION: losing it costs a re-parse of the transcript,
+    // and every per-turn write below is idempotent (`recover_turn_idempotent`
+    // dual-dedups), so degrading to "no watermark" can only do redundant work
+    // — never lose or duplicate a turn. Failing the whole recovery because the
+    // optimisation's read faulted would be strictly worse. The fault is
+    // recorded on the report so it is not silent.
+    let watermark = match store.agent_max_created_at(&opts.agent_id).await {
+        Ok(w) => w,
+        Err(e) => {
+            report
+                .errors
+                .push(format!("watermark read failed (re-parsing in full): {e}"));
+            None
+        }
+    };
     report.elapsed_ms_dedup_query = timer.phase_lap();
-    if let (Some(mtime), Some(w)) = (mtime, watermark.as_deref()) {
-        if let Ok(wdt) = chrono::DateTime::parse_from_rfc3339(w) {
-            let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
-            if mtime_dt <= wdt.with_timezone(&chrono::Utc) {
-                report.fast_path_hit = true;
-                report.elapsed_ms = timer.overall_ms();
-                return Ok(report);
+    // #2130 — mirror the sqlite twin's `bypass_fast_path` gate (recover_from_transcript,
+    // the #2126 fix): the L3 poll watcher opts out of the watermark short-circuit because
+    // it owns change-detection via its own `(mtime, len)` diff, so the watermark is
+    // redundant there and would silently strand a `pending_drain` tail once a same-agent
+    // wall-clock write pushed `MAX(created_at)` past the static file's mtime. Without this
+    // guard the SAL/pg twin still fast-path-skips under `bypass_fast_path = true`, re-opening
+    // the #2126 tail-loss on the postgres path (cross-backend parity). See
+    // [`RecoverOpts::bypass_fast_path`].
+    if !opts.bypass_fast_path {
+        if let (Some(mtime), Some(w)) = (mtime, watermark.as_deref()) {
+            if let Ok(wdt) = chrono::DateTime::parse_from_rfc3339(w) {
+                let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
+                if mtime_dt <= wdt.with_timezone(&chrono::Utc) {
+                    report.fast_path_hit = true;
+                    report.elapsed_ms = timer.overall_ms();
+                    return Ok(report);
+                }
             }
         }
     }
@@ -745,7 +818,12 @@ fn write_recovered_turn(
 ) -> Result<String, String> {
     let write =
         prepare_recover_turn_write(turn, sha_bytes, namespace, host_kind, transcript_path, opts);
-    crate::storage::recover_turn_idempotent(conn, &write).map(|r| r.memory_id)
+    // #2121 — the in-process L2 recovery walker is a genuine SUBSTRATE
+    // re-store (reads host transcripts off the LOCAL disk; env #95: never
+    // lose a recovered turn), so it claims the substrate-authored why_trace
+    // stamp. Tenant-context writes reach `recover_turn_idempotent` only via
+    // the SAL trait, which keys on `ctx.bypass_visibility`.
+    crate::storage::recover_turn_idempotent(conn, &write, true).map(|r| r.memory_id)
 }
 
 /// Errors that escape [`recover_from_transcript`]. Most failure
@@ -814,6 +892,7 @@ mod tests {
             dry_run: false,
             quiet: false,
             agent_id: agent_id.to_string(),
+            bypass_fast_path: false,
         }
     }
 
@@ -868,6 +947,75 @@ mod tests {
         assert_eq!(second.lines_atomised, 0);
         assert_eq!(second.lines_skipped_dedup, 2);
         assert!(second.memories_created.is_empty());
+    }
+
+    /// #2130 — the SAL/pg twin `recover_from_transcript_store` must honor
+    /// `RecoverOpts.bypass_fast_path` identically to the sqlite twin
+    /// `recover_from_transcript` (the #2126 fix). Without the guard the
+    /// store twin silently fast-path-skips a limit-tail when the L3 poll
+    /// watcher sets `bypass_fast_path = true`, re-opening the #2126
+    /// tail-loss on the postgres path. Exercised via `SqliteStore`: the
+    /// guard lives in the backend-blind `recover_from_transcript_store`,
+    /// so this covers the exact code path the postgres adapter also runs;
+    /// the live-`PostgresStore` path is covered by the CI postgres feature
+    /// gate (`AI_MEMORY_TEST_POSTGRES_URL`). Cross-backend parity fix.
+    #[cfg(feature = "sal")]
+    #[tokio::test]
+    async fn store_path_honors_bypass_fast_path_2130() {
+        use crate::models::{Memory, MemoryKind, Tier};
+        let dir = fresh_dir();
+        let db = dir.path().join("mem.db");
+        let transcript = write_transcript(dir.path(), &[USER_LINE_1]);
+        let store = crate::store::sqlite::SqliteStore::open(&db).expect("open store");
+
+        // Seed a memory for this agent with a far-future created_at so the
+        // watermark exceeds the transcript mtime (the fast-path trigger).
+        {
+            let conn = crate::storage::open(&db).unwrap();
+            let mem = Memory {
+                id: uuid::Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: "test-recover".to_string(),
+                title: "watermark seed".to_string(),
+                content: "seed".to_string(),
+                priority: 5,
+                confidence: 1.0,
+                source: "test".to_string(),
+                metadata: serde_json::json!({"agent_id": "ai:test:2130"}),
+                created_at: "2999-01-01T00:00:00Z".to_string(),
+                updated_at: "2999-01-01T00:00:00Z".to_string(),
+                memory_kind: MemoryKind::Observation,
+                ..Memory::default()
+            };
+            crate::storage::insert(&conn, &mem).unwrap();
+        }
+
+        // Control: default opts (bypass_fast_path = false) → the watermark
+        // short-circuit fires and the tail is skipped (proves the seed is
+        // an effective fast-path trigger).
+        let mut opts = base_opts(transcript, "ai:test:2130");
+        let control = recover_from_transcript_store(&store, &opts).await.unwrap();
+        assert!(
+            control.fast_path_hit,
+            "control: expected fast-path short-circuit"
+        );
+        assert_eq!(control.lines_atomised, 0);
+
+        // Fix: bypass_fast_path = true → the watermark is IGNORED and the
+        // limit-tail is processed (no #2126-class tail-loss on the SAL/pg
+        // twin; parity with the sqlite twin's #2126 fix).
+        opts.bypass_fast_path = true;
+        let bypassed = recover_from_transcript_store(&store, &opts).await.unwrap();
+        assert!(
+            !bypassed.fast_path_hit,
+            "bypass_fast_path must skip the watermark short-circuit (#2130)"
+        );
+        assert_eq!(
+            bypassed.lines_atomised, 1,
+            "bypassed tail must be captured, not dropped: {:?}",
+            bypassed.errors
+        );
+        assert_eq!(bypassed.memories_created.len(), 1);
     }
 
     #[test]
@@ -1118,6 +1266,7 @@ mod tests {
             dry_run: false,
             quiet: false,
             agent_id: "ai:test:cwd".to_string(),
+            bypass_fast_path: false,
         };
         let report = recover_from_transcript(&db, &opts).unwrap();
         assert!(report.errors.is_empty() || report.transcript_path.is_some());

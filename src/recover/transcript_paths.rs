@@ -81,13 +81,58 @@ pub fn resolve_transcript(host: HostKind, cwd: &Path) -> Result<Option<PathBuf>,
 /// `$HOME/.claude/projects/-<cwd-encoded>/*.jsonl`. The cwd
 /// encoding replaces `/` with `-` and prefixes a leading `-`.
 fn claude_code_candidates(cwd: &Path) -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    // Fable HIGH (#3215 / #2999): main transcripts are ALWAYS top-level
+    // `<project>/<session-uuid>.jsonl`. Recursing into
+    // `<session>/subagents/agent-*.jsonl` lets a worker fork beat the
+    // operator session by mtime — the same "reports success doing
+    // something other than asked" class #2999 was filed under. Recursive
+    // walk stays on Codex/Gemini (`list_jsonl_in`), where the real layout
+    // is nested (`~/.codex/sessions/YYYY/MM/DD/*.jsonl`).
+    claude_code_dir(cwd)
+        .map(|d| list_jsonl_top_level(&d))
+        .unwrap_or_default()
+}
+
+/// Non-recursive `*.jsonl` / `*.json` listing — Claude Code main
+/// transcripts only. Does not descend into `subagents/` (or any subdir).
+fn list_jsonl_top_level(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                return None;
+            }
+            let path = entry.path();
+            let ext = path.extension().and_then(|e| e.to_str())?;
+            (ext == "jsonl" || ext == "json").then_some(path)
+        })
+        .collect()
+}
+
+/// The Claude Code transcript directory for `cwd` — the parent that the
+/// [`watch_dirs`] fs-notify watch subscribes to. `None` when `$HOME` is
+/// unset.
+///
+/// #2999 — Claude Code derives the project-dir name by replacing EACH of
+/// `/`, `_` and `.` with `-` (the leading `/` of an absolute cwd becomes
+/// the single leading `-`). The pre-fix encoder replaced ONLY `/` and also
+/// prepended a spurious extra leading `-`, so on ANY host whose cwd
+/// contains `_` or `.` (e.g. `/home/fate_two/...`, or a `.local-runs/`
+/// worktree) it computed a directory that does not exist: `list_jsonl_in`
+/// read nothing, and `recover` / `watch` reported success while capturing
+/// NOTHING — the exact #1388 data-loss the L2/L3 backstops exist to
+/// prevent. Verified against the real on-disk layout, e.g. cwd
+/// `/home/fate_two/v07/v09-dev` → `-home-fate-two-v07-v09-dev` and
+/// `/home/fate_two/v07/v09-dev/.local-runs/wt-x` →
+/// `-home-fate-two-v07-v09-dev--local-runs-wt-x`.
+fn claude_code_dir(cwd: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let cwd_str = cwd.to_string_lossy();
-    let encoded = format!("-{}", cwd_str.replace('/', "-"));
-    let project_dir = home.join(".claude").join("projects").join(&encoded);
-    list_jsonl_in(&project_dir)
+    let encoded = cwd_str.replace(['/', '_', '.'], "-");
+    Some(home.join(".claude").join("projects").join(&encoded))
 }
 
 /// Codex CLI candidate set. The exact location is host-version
@@ -95,39 +140,91 @@ fn claude_code_candidates(cwd: &Path) -> Vec<PathBuf> {
 /// set. A full per-version sweep lands as a v0.7.0 implementation
 /// slice (#1389 acceptance criterion §C).
 fn codex_candidates(_cwd: &Path) -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let sessions = home.join(".codex").join("sessions");
-    list_jsonl_in(&sessions)
+    codex_dir().map(|d| list_jsonl_in(&d)).unwrap_or_default()
+}
+
+/// The Codex CLI transcript directory — the parent [`watch_dirs`]
+/// subscribes to. `None` when `$HOME` is unset.
+fn codex_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(home.join(".codex").join("sessions"))
 }
 
 /// Gemini CLI candidate set. Same as Codex — to be confirmed by
 /// the implementation slice. Stub returns the most-likely path.
 fn gemini_candidates(_cwd: &Path) -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let sessions = home.join(".config").join("gemini").join("sessions");
-    list_jsonl_in(&sessions)
+    gemini_dir().map(|d| list_jsonl_in(&d)).unwrap_or_default()
 }
 
-/// List every `*.jsonl` (or `*.json`) file in a directory, swallowing
-/// I/O errors (a non-existent directory is a legitimate empty-candidate
-/// state, not an error).
+/// The Gemini CLI transcript directory — the parent [`watch_dirs`]
+/// subscribes to. `None` when `$HOME` is unset.
+fn gemini_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(home.join(".config").join("gemini").join("sessions"))
+}
+
+/// Parent transcript directories the L3 watcher (#1978 `fs-notify` path)
+/// subscribes to for a host — the SAME per-host directories the
+/// [`resolve_transcript`] candidate walk scans, so the event-driven watch
+/// set and the poll resolver can never drift apart. Reuses the
+/// vendor-keyed `*_dir` builders above (this file is the allowlisted
+/// vendor-literal carve-out; see `scripts/check-vendor-literals.sh`).
+/// Returns an empty vec when `$HOME` is unset (nothing to watch).
+#[must_use]
+pub fn watch_dirs(host: HostKind, cwd: &Path) -> Vec<PathBuf> {
+    match host {
+        HostKind::Auto => [claude_code_dir(cwd), codex_dir(), gemini_dir()]
+            .into_iter()
+            .flatten()
+            .collect(),
+        HostKind::ClaudeCode => claude_code_dir(cwd).into_iter().collect(),
+        HostKind::Codex => codex_dir().into_iter().collect(),
+        HostKind::Gemini => gemini_dir().into_iter().collect(),
+    }
+}
+
+/// Recursively list every `*.jsonl` (or `*.json`) file under `dir`,
+/// swallowing I/O errors (a non-existent directory is a legitimate
+/// empty-candidate state, not an error).
+///
+/// Used for Codex (`~/.codex/sessions/YYYY/MM/DD/*.jsonl`) and Gemini.
+/// Claude Code does **not** use this walker — see [`list_jsonl_top_level`].
+/// The depth bound keeps the L2 fast-path within budget; symlinked entries
+/// are not followed (no walk-loop risk).
 fn list_jsonl_in(dir: &Path) -> Vec<PathBuf> {
+    // Session subdirs sit one level under the project dir; a small bound
+    // covers every observed layout while capping the walk on a deep tree.
+    const MAX_DEPTH: usize = 4;
+    let mut out = Vec::new();
+    collect_jsonl_recursive(dir, MAX_DEPTH, &mut out);
+    out
+}
+
+/// Depth-bounded recursive collector backing [`list_jsonl_in`]. Files
+/// directly in `dir` are collected at `depth_budget`; subdirectories are
+/// descended only while `depth_budget > 0`.
+fn collect_jsonl_recursive(dir: &Path, depth_budget: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
-    entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext == "jsonl" || ext == "json")
-        })
-        .collect()
+    for entry in entries.filter_map(Result::ok) {
+        // `file_type()` reflects the entry itself (a symlink reports
+        // `is_dir() == false`), so we never recurse through a symlink.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if depth_budget > 0 {
+                collect_jsonl_recursive(&entry.path(), depth_budget - 1, out);
+            }
+            continue;
+        }
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext == "jsonl" || ext == "json")
+        {
+            out.push(path);
+        }
+    }
 }
 
 /// Pick the most-recently-modified path from a candidate list.
@@ -186,6 +283,76 @@ mod tests {
         assert!(res.unwrap().is_none());
     }
 
+    /// #2999 — a cwd containing `_` and `.` MUST encode to the real Claude
+    /// Code project-dir name (each of `/`, `_`, `.` → `-`, the leading `/`
+    /// giving the single leading `-`), NOT the pre-fix `/`-only + spurious
+    /// extra-`-` encoding. Verified directly on `claude_code_dir`.
+    #[test]
+    fn claude_code_dir_encodes_underscore_and_dot() {
+        let _g = crate::config::test_env_lock();
+        let prev_home = std::env::var("HOME").ok();
+        // SAFETY: env mutation serialised by the lock; restored below.
+        unsafe { std::env::set_var("HOME", "/root/home") }
+        let cwd = Path::new("/home/fate_two/v07/v09-dev/.local-runs/wt-x");
+        let dir = claude_code_dir(cwd).expect("HOME is set");
+        assert_eq!(
+            dir,
+            Path::new("/root/home/.claude/projects")
+                .join("-home-fate-two-v07-v09-dev--local-runs-wt-x"),
+            "cwd with '_'/'.' must map to the real Claude Code dir name"
+        );
+        // SAFETY: restore under the same lock.
+        unsafe {
+            match prev_home {
+                Some(h) => std::env::set_var("HOME", h),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+
+    /// #2999 / #3215 Fable HIGH — Claude Code main transcripts are
+    /// top-level `<project>/<session-uuid>.jsonl`. A NEWER nested
+    /// `<session>/subagents/agent-x.jsonl` must NOT beat the top-level
+    /// session file (that was a worker fork, not the operator session).
+    #[test]
+    fn resolve_finds_nested_transcript_for_underscore_dot_cwd() {
+        let _g = crate::config::test_env_lock();
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("transcript-paths-2999");
+        std::fs::create_dir_all(&root).expect("scratch root");
+        let home = tempfile::tempdir_in(&root).expect("tempdir under .local-runs");
+
+        let cwd = Path::new("/srv/team_alpha/proj.v2");
+        let encoded = "-srv-team-alpha-proj-v2";
+        let proj = home.path().join(".claude").join("projects").join(encoded);
+        std::fs::create_dir_all(&proj).unwrap();
+        let main = proj.join("a7dca41e-session.jsonl");
+        std::fs::write(&main, b"{}\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let subagents = proj.join("a7dca41e-session").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let worker = subagents.join("agent-x.jsonl");
+        std::fs::write(&worker, b"{}\n").unwrap();
+
+        let prev_home = std::env::var("HOME").ok();
+        unsafe { std::env::set_var("HOME", home.path()) }
+        let resolved = resolve_transcript(HostKind::ClaudeCode, cwd)
+            .expect("resolve ok")
+            .expect("top-level session transcript located");
+        unsafe {
+            match prev_home {
+                Some(h) => std::env::set_var("HOME", h),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+        assert_eq!(
+            resolved, main,
+            "a newer subagents/*.jsonl must not beat the top-level session jsonl"
+        );
+        assert_ne!(resolved, worker);
+    }
+
     #[test]
     fn host_kind_serde_uses_kebab_case() {
         let serialized = serde_json::to_string(&HostKind::ClaudeCode).unwrap();
@@ -204,13 +371,17 @@ mod tests {
         root
     }
 
-    /// Serialize HOME mutations across the env-touching tests in this
-    /// module so they cannot clobber each other under `--test-threads>1`.
+    /// Serialize HOME mutations against every other `$HOME`-mutating test
+    /// in the crate, not just this module's own tests (#2127, residual of
+    /// #2115). A module-local mutex only covers this module's own
+    /// `--test-threads>1` races; it still races the shared `test_env_lock`
+    /// cohort in `src/embeddings.rs` / `src/reranker.rs` / `src/config.rs`
+    /// / `src/cli/commands/config.rs` / `src/cli/rules.rs`, so this
+    /// delegates to the single crate-canonical
+    /// [`crate::config::test_env_lock`] (mirrors
+    /// `src/cli/commands/config.rs::tests::env_lock`).
     fn home_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        crate::config::test_env_lock()
     }
 
     /// RAII guard that points `$HOME` at a temp dir and restores the
@@ -258,8 +429,9 @@ mod tests {
 
         // Build the encoded project dir for a synthetic cwd.
         let cwd = std::path::Path::new("/work/proj");
-        let encoded = format!("-{}", cwd.to_string_lossy().replace('/', "-"));
-        let proj = home.join(".claude").join("projects").join(&encoded);
+        // Use the production encoder so this fixture can never drift from
+        // the resolver's cwd → project-dir mapping (#2999).
+        let proj = claude_code_dir(cwd).expect("HOME is set");
         std::fs::create_dir_all(&proj).unwrap();
 
         // Two jsonl files + one non-jsonl that must be ignored. Write

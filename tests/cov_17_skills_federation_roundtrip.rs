@@ -42,10 +42,12 @@
     clippy::map_unwrap_or
 )]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::path::PathBuf;
 
 use ai_memory::db;
-use ai_memory::mcp::{handle_skill_export, handle_skill_register, handle_skill_resource};
+use ai_memory::mcp::{handle_skill_export_in_root, handle_skill_register, handle_skill_resource};
 use serde_json::{Value, json};
 
 fn local_runs_root() -> PathBuf {
@@ -67,6 +69,7 @@ fn fresh_db_at(label: &str) -> (rusqlite::Connection, PathBuf) {
     let root = local_runs_root();
     std::fs::create_dir_all(&root).ok();
     let path = root.join(format!("cov17-{}-{}.db", label, uuid::Uuid::new_v4()));
+    tmp_retain::retain(tmp_retain::DbFiles::new(path.clone()));
     let conn = db::open(&path).expect("db::open");
     (conn, path)
 }
@@ -111,6 +114,7 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
     // 1. Build authored skill folder (the operator's source artifact).
     // -----------------------------------------------------------------
     let workspace = local_runs_root().join(format!("cov17-ws-{}", uuid::Uuid::new_v4()));
+    tmp_retain::retain(tmp_retain::RemoveTree::new(workspace.clone()));
     std::fs::create_dir_all(&workspace).expect("mkdir workspace");
     let authored = workspace.join("authored-skill");
     write_authored_skill_folder(&authored);
@@ -123,6 +127,7 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
         &conn_a,
         &json!({"folder_path": authored.to_str().unwrap()}),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("node A: register");
     assert_eq!(registered_a["registered"], json!(true));
@@ -142,12 +147,17 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
     // 3. Node A — export to a peer-transport folder (the wire format).
     // -----------------------------------------------------------------
     let exported = workspace.join("exported");
-    let exported_resp = handle_skill_export(
+    // #3357 — the export jail: pin the test workspace as the configured
+    // export root (it lives outside the process working directory, the
+    // default root) rather than mutating process-global env.
+    let exported_resp = handle_skill_export_in_root(
         &conn_a,
         &json!({
             "skill_id": skill_id_a,
             "target_folder": exported.to_str().unwrap(),
         }),
+        None,
+        &workspace,
         None,
     )
     .expect("node A: export");
@@ -195,6 +205,7 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
         &conn_b,
         &json!({"folder_path": exported.to_str().unwrap()}),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("node B: register from peer transport");
     assert_eq!(registered_b["registered"], json!(true));
@@ -229,6 +240,7 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
             "skill_id": skill_id_b,
             "resource_path": "scripts/run.sh",
         }),
+        None,
     )
     .expect("peer: resolve script resource");
     assert_eq!(script_resp["digest_verified"], json!(true));
@@ -246,6 +258,7 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
             "skill_id": skill_id_b,
             "resource_path": "reference/notes.md",
         }),
+        None,
     )
     .expect("peer: resolve reference resource");
     assert_eq!(reference_resp["digest_verified"], json!(true));
@@ -285,6 +298,7 @@ fn skill_export_import_roundtrip_resolves_resources_on_peer() {
 #[test]
 fn skill_export_folder_is_self_contained_for_peer_import() {
     let workspace = local_runs_root().join(format!("cov17-sc-{}", uuid::Uuid::new_v4()));
+    tmp_retain::retain(tmp_retain::RemoveTree::new(workspace.clone()));
     std::fs::create_dir_all(&workspace).expect("mkdir workspace");
     let authored = workspace.join("authored");
     write_authored_skill_folder(&authored);
@@ -294,17 +308,21 @@ fn skill_export_folder_is_self_contained_for_peer_import() {
         &conn_a,
         &json!({"folder_path": authored.to_str().unwrap()}),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("register on a");
     let id_a = resp_a["id"].as_str().unwrap().to_string();
 
     let exported = workspace.join("exported");
-    handle_skill_export(
+    // #3357 — see above: the workspace is the configured export root.
+    handle_skill_export_in_root(
         &conn_a,
         &json!({
             "skill_id": id_a,
             "target_folder": exported.to_str().unwrap(),
         }),
+        None,
+        &workspace,
         None,
     )
     .expect("export from a");
@@ -318,6 +336,7 @@ fn skill_export_folder_is_self_contained_for_peer_import() {
         &conn_b,
         &json!({"folder_path": exported.to_str().unwrap()}),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("register on b from exported folder alone");
     assert_eq!(resp_b["registered"], json!(true));

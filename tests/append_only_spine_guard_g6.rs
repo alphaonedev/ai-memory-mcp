@@ -3,33 +3,71 @@
 
 //! v0.9.0 G6 (#1823) — the append-only spine STATIC GUARD.
 //!
-//! This source-static test enumerates every in-place memory MUTATION site
-//! that the append-only spine (step 2+) must route through the signed
-//! `memory_revisions` ledger:
+//! This source-static test enumerates every production memory MUTATION site
+//! that DESTROYS durable authored content and so must route through the signed
+//! `memory_revisions` ledger (each enclosing `fn` carrying the
+//! `// APPEND-ONLY-SANCTIONED` marker). The invariant protects exactly ONE
+//! thing — the operator-authored memory TEXT (`content` and `title`), the
+//! durable source of truth. The three content-DESTROYING SQL shapes:
 //!
 //!   * P1 — `DELETE FROM memories` (a physical delete of a memory row).
-//!   * P2 — `UPDATE memories SET ... content = ...` (an in-place content
-//!     rewrite — the append-only invariant forbids mutating content in
-//!     place; a new version must be written and the prior one archived).
+//!   * P2 — `UPDATE memories SET ... (content|title) = ...` (an in-place
+//!     rewrite of durable authored TEXT — a new version must be written and
+//!     the prior one archived, never mutated in place). PR-2 (#1823) widened
+//!     the assignment probe from `content` only to `content` OR `title`.
+//!   * P3 — `INSERT OR REPLACE INTO memories` (PR-2 #1823) — REPLACE deletes
+//!     the conflicting row before re-inserting, annihilating the prior
+//!     version's content OUTSIDE the ledger; a bypass P1 + P2 do not catch.
+//!   * P4 — `INSERT … ON CONFLICT(title, namespace) DO UPDATE SET
+//!     (content|title) = excluded.…` (PR-3 #2948, extended #2954) — an upsert
+//!     that rewrites an existing memory's durable authored TEXT in place on a
+//!     `(title, namespace)` collision, taking the new value from the
+//!     `excluded` conflict row. P2 misses it because the assignment sits behind
+//!     `DO UPDATE SET`, not `UPDATE memories SET`. Scoped to the memories-only
+//!     `(title, namespace)` conflict target so upserts on other tables are not
+//!     flagged. TWO content-destroying shapes qualify under the SAME invariant:
+//!     the UNCONDITIONAL create-funnel overwrite (`content = excluded.content`
+//!     — `db::insert` / `PostgresStore::store*`, #2948) AND the federation
+//!     newer-wins LWW merge (`content = CASE WHEN excluded.updated_at >
+//!     memories.updated_at … THEN excluded.content …` — `insert_if_newer` /
+//!     `apply_remote_memory`, #2954). #2948 first closed the unconditional
+//!     residual (5-agent vote `4d3ea1c5`); #2954 folded the newer-wins merge in
+//!     so the source-static guard mechanically forbids a federation overwrite
+//!     that skips the ledger too.
+//!
+//! DELIBERATELY OUT OF SCOPE (the North-Star content-vs-derived-artifact line):
+//! a bare new-row `INSERT INTO memories` destroys nothing, and an in-place
+//! `UPDATE` of ONLY disposable derived / pointer / temporal columns
+//! (`metadata`, `embedding*`, `lifecycle_state`, `*_cid`, `valid_*`,
+//! `access_count`, `expires_at`, `priority`, `tier`, `atom_*`, `memory_kind`,
+//! `version`, `confidence*`, …) is regenerable-or-non-destructive. Widening
+//! the ENFORCED guard to the literal
+//! "any UPDATE / bare INSERT" flags 65 such legitimate production sites
+//! (`set_row_metadata`, recall touch/promote, embedding backfill, lifecycle
+//! tombstones, every postgres store write) and reds CI while protecting nothing
+//! — so it is scoped to durable-TEXT destruction (5-agent vote `4d3ea1c5`,
+//! PR-2). RESIDUAL: a future durable-TEXT column beyond `content`/`title` is
+//! not caught by these four shapes.
 //!
 //! A site is considered ROUTED (sanctioned) when its enclosing `fn`
 //! carries the `// APPEND-ONLY-SANCTIONED` marker on raw source. The two
 //! file-local `SQL_DELETE_MEMORY_BY_ID` const definitions
 //! (`src/store/postgres.rs`, `src/storage/mod.rs`) are allow-listed —
 //! they are the single SQL SSOT the sanctioned delete paths reference, not
-//! independent call sites.
+//! independent call sites. `#[cfg(test)]` scope is excluded (test code is
+//! never compiled into the daemon).
 //!
-//! STEP 1 STATUS: this test MUST CURRENTLY FAIL — no site has been
-//! converted yet. It is therefore `#[ignore]`d so it does not break CI
-//! during step 1. Run it with `--ignored --nocapture` to print the
-//! AUTHORITATIVE, sorted un-routed worklist that step 2+ consumes:
+//! STATUS: ENFORCED in CI. Site conversion (step 2+) is complete and the
+//! worklist is drained to empty; a new un-routed content-destroying mutation
+//! re-reds the [`append_only_spine_all_memory_mutations_routed`] assertion.
+//! Print the (currently empty) worklist with:
 //!
 //! ```text
-//! cargo test --test append_only_spine_guard_g6 -- --ignored --nocapture
+//! cargo test --test append_only_spine_guard_g6 -- --nocapture
 //! ```
-//!
-//! UN-IGNORE this test when site conversion (step 2+) is complete and the
-//! worklist has drained to empty.
+
+#[path = "common/pathpin.rs"]
+mod pathpin;
 
 use std::path::{Path, PathBuf};
 
@@ -45,10 +83,17 @@ fn walk_rs_files(dir: &Path, visit: &mut dyn FnMut(&Path, &str)) {
         let path = entry.path();
         if path.is_dir() {
             walk_rs_files(&path, visit);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("rs")
-            && let Ok(contents) = std::fs::read_to_string(&path)
-        {
-            visit(&path, &contents);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            let is_test_only_file = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| stem.ends_with("_tests") || stem == "tests");
+            if is_test_only_file {
+                continue;
+            }
+            if let Ok(contents) = std::fs::read_to_string(&path) {
+                visit(&path, &contents);
+            }
         }
     }
 }
@@ -103,16 +148,42 @@ fn is_fn_decl_line(line: &str) -> bool {
     before_ok && ident_ok && line.contains('(')
 }
 
+/// Strip one leading visibility qualifier: `pub `, or any restricted form
+/// `pub(crate) ` / `pub(super) ` / `pub(self) ` / `pub(in path) ` (#7563).
+fn strip_pub_qualifier(t: &str) -> &str {
+    if let Some(rest) = t.strip_prefix("pub ") {
+        return rest;
+    }
+    if let Some(rest) = t.strip_prefix("pub(")
+        && let Some(close) = rest.find(") ")
+    {
+        return &rest[close + 2..];
+    }
+    t
+}
+
+/// Does the line open a module-scope `static` / `const` item (`static NAME:`
+/// after optional `pub` qualifiers)? #3690 — the sqlite `memories` upsert
+/// statements are `LazyLock<String>` STATICS built once per process, so the
+/// SQL text no longer sits inside the fn that executes it. The static is an
+/// enclosing item in its own right: it carries the sanction marker for the
+/// statement it IS, and the fn that runs it carries its own.
+fn is_static_decl_line(line: &str) -> bool {
+    let t = line.trim_start();
+    let t = strip_pub_qualifier(t);
+    (t.starts_with("static ") || t.starts_with("const ")) && t.contains(':')
+}
+
 /// Walk backward from `hit_line` (0-based) to the nearest enclosing `fn`
-/// declaration, brace-count to its end, and report whether the
-/// `// APPEND-ONLY-SANCTIONED` marker appears anywhere in that fn's RAW
-/// span. Returns `false` when no enclosing fn is found (module-scope
-/// item — never sanctioned).
+/// declaration (or, since #3690, a module-scope `static` / `const` item),
+/// brace-count to its end, and report whether the
+/// `// APPEND-ONLY-SANCTIONED` marker appears anywhere in that item's RAW
+/// span. Returns `false` when no enclosing item is found (never sanctioned).
 fn enclosing_fn_has_marker(raw_lines: &[&str], hit_line: usize) -> bool {
     const MARKER: &str = "APPEND-ONLY-SANCTIONED";
     let mut fn_start = None;
     for i in (0..=hit_line.min(raw_lines.len().saturating_sub(1))).rev() {
-        if is_fn_decl_line(raw_lines[i]) {
+        if is_fn_decl_line(raw_lines[i]) || is_static_decl_line(raw_lines[i]) {
             fn_start = Some(i);
             break;
         }
@@ -144,10 +215,12 @@ fn enclosing_fn_has_marker(raw_lines: &[&str], hit_line: usize) -> bool {
 }
 
 /// Hand-rolled match for the P2 pattern
-/// `UPDATE\s+memories\s+SET\b[^;]*\bcontent\b\s*=` over comment-stripped
-/// source (the `regex` crate is not a dependency). Returns the byte
-/// offsets of each match start.
-fn p2_update_memories_content(stripped: &str) -> Vec<usize> {
+/// `UPDATE\s+memories\s+SET\b[^;]*(\bcontent\b|\btitle\b)\s*=` over
+/// comment-stripped source (the `regex` crate is not a dependency). Returns
+/// the byte offsets of each match start. PR-2 (#1823) widened the assignment
+/// probe from `content` only to any durable AUTHORED-TEXT column
+/// (`content` OR `title`) — see [`stmt_rewrites_durable_text`].
+fn p2_update_memories_durable_text(stripped: &str) -> Vec<usize> {
     let mut hits = Vec::new();
     let hay = stripped;
     let mut from = 0;
@@ -179,29 +252,29 @@ fn p2_update_memories_content(stripped: &str) -> Vec<usize> {
         {
             continue;
         }
-        // [^;]* up to the statement terminator, then \bcontent\b\s*=
+        // [^;]* up to the statement terminator, then (\bcontent\b|\btitle\b)\s*=
         let stmt_end = after_set.find(';').unwrap_or(after_set.len());
-        if stmt_has_content_assignment(&after_set[..stmt_end]) {
+        if stmt_rewrites_durable_text(&after_set[..stmt_end]) {
             hits.push(start);
         }
     }
     hits
 }
 
-/// Within a single statement body, is there a `content` word (with both
-/// boundaries) followed by optional whitespace and `=`?
-fn stmt_has_content_assignment(stmt: &str) -> bool {
+/// Within a single statement body, is there an assignment to `column`
+/// (the word with both boundaries, followed by optional whitespace and `=`)?
+fn stmt_assigns_column(stmt: &str, column: &str) -> bool {
     let bytes = stmt.as_bytes();
     let mut from = 0;
-    while let Some(rel) = stmt[from..].find("content") {
+    while let Some(rel) = stmt[from..].find(column) {
         let idx = from + rel;
-        from = idx + "content".len();
+        from = idx + column.len();
         let before_ok = idx == 0 || {
             let b = bytes[idx - 1];
             !(b.is_ascii_alphanumeric() || b == b'_')
         };
-        let after = &stmt[idx + "content".len()..];
-        // boundary after `content`
+        let after = &stmt[idx + column.len()..];
+        // boundary after the column word
         let boundary_ok = after
             .chars()
             .next()
@@ -214,6 +287,152 @@ fn stmt_has_content_assignment(stmt: &str) -> bool {
         }
     }
     false
+}
+
+/// PR-2 (#1823) — does the statement rewrite a durable AUTHORED-TEXT column
+/// (`content` OR `title`)? These are the operator-authored bytes the
+/// append-only invariant protects. Every OTHER `memories` column — `metadata`,
+/// `embedding` / `embedding_dim` / `embedding_space`, `lifecycle_state`,
+/// `cid` / `cid_genesis`, `valid_from` / `valid_until`, `access_count`,
+/// `expires_at`, `last_accessed_at`, `priority`, `tier`, `atom_of` /
+/// `atomised_into`, `mentioned_entity_id`, `memory_kind`, `version`,
+/// `confidence*`, `encrypted_envelope` — is a DISPOSABLE derived / pointer /
+/// temporal artifact regenerable-from-text or non-destructive under the North
+/// Star, so an in-place update of ONLY those columns destroys nothing of
+/// record and is deliberately OUT of the invariant's scope (widening the guard
+/// to "any UPDATE" would flag 65 such legitimate sites — the primary
+/// `db::insert` upsert, `set_row_metadata`, recall touch/promote, embedding
+/// backfill, lifecycle tombstones, every postgres store write — and red CI
+/// while protecting nothing; 5-agent vote `4d3ea1c5`).
+fn stmt_rewrites_durable_text(stmt: &str) -> bool {
+    stmt_assigns_column(stmt, "content") || stmt_assigns_column(stmt, "title")
+}
+
+/// Case-insensitive substring search (the `regex`/`memmem` crates are not
+/// dependencies). Empty needle never matches.
+fn contains_ignore_ascii_case(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    hay.to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+/// PR-3 (#2948) + PR (#2954) — within a statement body, is a durable-TEXT
+/// column (`content` / `title`) overwritten with a value TAKEN FROM the
+/// `excluded` / `EXCLUDED` conflict row? Two content-destroying shapes both
+/// qualify:
+///
+///  * `content = excluded.content` — the UNCONDITIONAL create-funnel overwrite
+///    (`db::insert` / `PostgresStore::store*`, #2948); AND
+///  * `content = CASE WHEN excluded.updated_at > memories.updated_at …
+///    THEN excluded.content …` — the federation newer-wins LWW merge
+///    (`insert_if_newer` / `apply_remote_memory`, #2954). The winning arm
+///    replaces the prior version's durable text in place exactly as the
+///    unconditional form does, so its ledger coverage is the SAME invariant,
+///    not a separate class.
+///
+/// A purely self-preserving arm (`content = memories.content`, with NO
+/// `excluded.<col>` anywhere in the assignment) is NOT flagged — it destroys
+/// nothing.
+fn stmt_overwrites_durable_text_from_excluded(stmt: &str) -> bool {
+    column_takes_excluded_value(stmt, "content") || column_takes_excluded_value(stmt, "title")
+}
+
+/// A durable-TEXT `column` is assigned (`column = …`) AND the statement takes
+/// that column's value from `excluded.<column>` somewhere in the assignment —
+/// either DIRECTLY (`= excluded.content`) or inside a `CASE … THEN
+/// excluded.content …` newer-wins arm. Case-insensitive on the `excluded`
+/// keyword (sqlite `excluded`, postgres `EXCLUDED`). The self-preserving
+/// `= memories.<col>` arm carries no `excluded.<col>` and so is not flagged.
+fn column_takes_excluded_value(stmt: &str, column: &str) -> bool {
+    stmt_assigns_column(stmt, column)
+        && contains_ignore_ascii_case(stmt, &format!("excluded.{column}"))
+}
+
+/// PR-3 (#2948) — the P4 pattern
+/// `INSERT … ON CONFLICT(title, namespace) DO UPDATE SET (content|title) =
+/// excluded.…` over comment-stripped source. The primary CREATE funnel's
+/// upsert-merge (`db::insert` / `PostgresStore::{store,store_batch,
+/// store_with_embedding_inner,capture_turn_idempotent,recover_turn_idempotent,
+/// reflect_with_hooks,consolidate}`) UNCONDITIONALLY rewrites an existing
+/// memory's durable authored TEXT IN PLACE on a `(title, namespace)` collision
+/// — a content destruction the P1 (bare `DELETE`), P2 (`UPDATE memories SET`)
+/// and P3 (`INSERT OR REPLACE`) shapes all MISS, because the assignment sits
+/// behind `DO UPDATE SET`, not `UPDATE memories SET`. This closes the residual
+/// the module header used to document as deliberately un-caught.
+///
+/// SCOPING (two filters, both load-bearing):
+///  * the conflict target is the memories-specific `(title, namespace)` unique
+///    index (whitespace-tolerant) — no other table upserts on that target
+///    (`peer_state` → `(agent_id, peer_id)`, `namespace_meta` → `(namespace)`,
+///    `actions`/`pending` → `(id)`); AND
+///  * the durable-TEXT column is assigned from `excluded.…` — either the
+///    UNCONDITIONAL create overwrite (`= excluded.content`, #2948) OR the
+///    federation newer-wins merge (`content = CASE WHEN excluded.updated_at >
+///    memories.updated_at … THEN excluded.content …`, #2954). Both replace the
+///    prior version's durable text on the winning arm, so #2954 folded the
+///    federation LWW merge (`insert_if_newer` / `apply_remote_memory`) into
+///    this SAME P4 invariant — it is no longer a carved-out separate class.
+///
+/// Returns the byte offsets of each matching `ON CONFLICT`.
+/// #3690 (Unit 1) — every production `memories` upsert now spells its
+/// conflict target through the ONE const `models::TITLE_SLOT_CONFLICT_TARGET`
+/// (`ON CONFLICT (title, namespace) WHERE lifecycle_state <> 'tombstoned'`),
+/// interpolated into a `format!` statement as `{conflict_target}`. The
+/// literal `ON CONFLICT (title, namespace)` therefore no longer appears in a
+/// statement body, and a detector keyed on the literal alone went BLIND on
+/// all ten sites while the routing test stayed green — which is precisely
+/// what `p4_matches_the_real_insert_inner_and_pg_store_are_sanctioned`
+/// exists to catch. The placeholder IS the memories conflict target, so it
+/// is matched as one.
+const P4_CONFLICT_TARGET_PLACEHOLDER: &str = "{conflict_target}";
+
+fn p4_on_conflict_do_update_durable_text(stripped: &str) -> Vec<usize> {
+    let mut hits = Vec::new();
+    let hay = stripped;
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find("ON CONFLICT") {
+        let start = from + rel;
+        from = start + "ON CONFLICT".len();
+        let rest = &hay[start..];
+        // Require the memories-specific conflict target `(title, namespace)`
+        // (whitespace-tolerant) so only the `memories` upsert is in scope.
+        let after_kw = rest["ON CONFLICT".len()..].trim_start();
+        let Some(after_paren) = after_kw.strip_prefix('(') else {
+            continue;
+        };
+        let target: String = after_paren
+            .chars()
+            .take_while(|&c| c != ')')
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if target != "title,namespace" {
+            continue;
+        }
+        if p4_stmt_hits(rest) {
+            hits.push(start);
+        }
+    }
+    // #3690 — the interpolated spelling of the same target.
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(P4_CONFLICT_TARGET_PLACEHOLDER) {
+        let start = from + rel;
+        from = start + P4_CONFLICT_TARGET_PLACEHOLDER.len();
+        if p4_stmt_hits(&hay[start..]) {
+            hits.push(start);
+        }
+    }
+    hits.sort_unstable();
+    hits
+}
+
+/// Within this statement (to the Rust `;` that terminates the SQL string
+/// literal — SQL upsert bodies carry no `;`), is a durable-TEXT column
+/// UNCONDITIONALLY overwritten from `excluded.…`?
+fn p4_stmt_hits(rest: &str) -> bool {
+    let stmt_end = rest.find(';').unwrap_or(rest.len());
+    stmt_overwrites_durable_text_from_excluded(&rest[..stmt_end])
 }
 
 /// Brace-counted line spans (`[start, end]`, 0-based, inclusive) of every
@@ -289,11 +508,15 @@ struct UnroutedSite {
 /// sites that are NOT inside an `APPEND-ONLY-SANCTIONED` fn and NOT
 /// allow-listed.
 fn collect_unrouted_sites() -> Vec<UnroutedSite> {
-    let src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src_root = pathpin::pin_rs_root(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        pathpin::SRC_RS_MIN,
+    );
 
-    // P1 needle assembled at runtime (split/concat) so this guard file's
+    // P1 / P3 needles assembled at runtime (split/concat) so this guard file's
     // own literal cannot self-trip a future copy of the guard.
     let p1_needle = format!("{}{}", "DELETE FROM", " memories");
+    let p3_needle = format!("{}{}", "INSERT OR REPLACE", " INTO memories");
 
     let mut sites: Vec<UnroutedSite> = Vec::new();
 
@@ -348,9 +571,45 @@ fn collect_unrouted_sites() -> Vec<UnroutedSite> {
             record(off, &p1_needle);
         }
 
-        // P2 — in-place content rewrites.
-        for off in p2_update_memories_content(&stripped) {
-            record(off, "UPDATE memories SET ... content =");
+        // P2 — in-place durable-TEXT rewrites (content OR title).
+        for off in p2_update_memories_durable_text(&stripped) {
+            record(off, "UPDATE memories SET ... content|title =");
+        }
+
+        // P4 (PR-3 #2948) — `ON CONFLICT(title, namespace) DO UPDATE SET
+        // content|title =`. The create-funnel upsert-merge rewrites an existing
+        // memory's durable TEXT in place on a `(title, namespace)` collision;
+        // the P2 needle misses it because the assignment is behind `DO UPDATE
+        // SET`, not `UPDATE memories SET`. Closes the former documented residual.
+        for off in p4_on_conflict_do_update_durable_text(&stripped) {
+            record(
+                off,
+                "ON CONFLICT(title, namespace) DO UPDATE SET ... content|title =",
+            );
+        }
+
+        // P3 (PR-2 #1823) — row-DESTROYING `INSERT OR REPLACE INTO memories`.
+        // REPLACE deletes the conflicting row before re-inserting, annihilating
+        // the prior version's content OUTSIDE the ledger — a bypass P1 (bare
+        // DELETE) + P2 (in-place UPDATE) miss. A bare `INSERT INTO memories`
+        // (new row) and an `INSERT … ON CONFLICT … DO UPDATE` upsert are NOT
+        // flagged: a new row destroys nothing, and the ON-CONFLICT create
+        // funnel is the documented residual (see the module header).
+        let mut from = 0;
+        while let Some(rel) = stripped[from..].find(&p3_needle) {
+            let off = from + rel;
+            from = off + p3_needle.len();
+            // Boundary after `memories` so `memories_fts` / `memory_*` cannot
+            // false-trip (tighter than P1's simple-needle precedent).
+            let after = &stripped[off + p3_needle.len()..];
+            if after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            record(off, "INSERT OR REPLACE INTO memories");
         }
     });
 
@@ -384,4 +643,173 @@ fn append_only_spine_all_memory_mutations_routed() {
          worklist above — this is the authoritative step-2 conversion list.",
         sites.len()
     );
+}
+
+// ---------------------------------------------------------------------------
+// PR-3 (#2948) — the P4 detector must be LOAD-BEARING: it fires on the
+// create-funnel upsert-merge content overwrite and stays silent on the shapes
+// that destroy nothing / touch other tables. Without these, a broken P4 could
+// silently pass while the #2948 bypass re-opened.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p4_flags_on_conflict_do_update_set_content() {
+    // The exact sqlite `db::insert` upsert shape #2948 closes.
+    let sql = "INSERT INTO memories (id, title, content) VALUES (?1, ?2, ?3)\n\
+               ON CONFLICT(title, namespace) DO UPDATE SET\n\
+               content = excluded.content,\n\
+               version = memories.version + 1\n\
+               RETURNING id";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(sql).len(),
+        1,
+        "P4 must flag an ON CONFLICT(title, namespace) DO UPDATE SET content = ..."
+    );
+}
+
+#[test]
+fn p4_flags_postgres_spaced_conflict_target_and_title_assignment() {
+    // Postgres spells it `ON CONFLICT (title, namespace)` (space before paren)
+    // and a hypothetical title rewrite must also be caught.
+    let sql = "ON CONFLICT (title, namespace) DO UPDATE SET title = EXCLUDED.title;";
+    assert_eq!(p4_on_conflict_do_update_durable_text(sql).len(), 1);
+}
+
+#[test]
+fn p4_ignores_do_nothing_and_non_durable_and_other_tables() {
+    // DO NOTHING destroys nothing.
+    let do_nothing = "ON CONFLICT(title, namespace) DO NOTHING RETURNING id;";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(do_nothing),
+        [] as [usize; 0]
+    );
+
+    // A memories upsert that touches ONLY derived/temporal columns is out of
+    // scope (content/title are untouched).
+    let derived_only =
+        "ON CONFLICT(title, namespace) DO UPDATE SET version = memories.version + 1;";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(derived_only),
+        [] as [usize; 0]
+    );
+
+    // A `content`-bearing upsert on a DIFFERENT conflict target (not the
+    // memories `(title, namespace)` index) must NOT be flagged.
+    let other_table = "ON CONFLICT(agent_id, peer_id) DO UPDATE SET content = excluded.content;";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(other_table),
+        [] as [usize; 0]
+    );
+}
+
+#[test]
+fn p4_flags_federation_newer_wins_case_merge() {
+    // #2954 — the federation LWW merge (`insert_if_newer` / `apply_remote_memory`)
+    // overwrites content CONDITIONALLY via `CASE WHEN excluded.updated_at >
+    // memories.updated_at … THEN excluded.content …`. This IS a durable-text
+    // destruction on the winning arm, so #2954 folded it into the P4 invariant:
+    // the source-static guard now flags it, forcing a ledger route (the leaf
+    // emission + `APPEND-ONLY-SANCTIONED` marker the two funnels now carry).
+    let fed = "ON CONFLICT(title, namespace) DO UPDATE SET \
+               content = CASE WHEN excluded.updated_at > memories.updated_at \
+               THEN excluded.content ELSE memories.content END, \
+               version = memories.version + 1;";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(fed).len(),
+        1,
+        "P4 must flag the federation newer-wins CASE merge that takes \
+         excluded.content on the winning arm (#2954)"
+    );
+
+    // The self-preserving arm (`content = memories.content`) carries no
+    // `excluded.content` and must NOT be flagged — it destroys nothing.
+    let keep = "ON CONFLICT(title, namespace) DO UPDATE SET content = memories.content;";
+    assert!(
+        p4_on_conflict_do_update_durable_text(keep).is_empty(),
+        "the self-preserving `= memories.content` arm is not a durable-text overwrite"
+    );
+
+    // A derived-only newer-wins CASE (e.g. lifecycle_state) that never touches
+    // `content`/`title` must NOT be flagged — only durable AUTHORED-TEXT is
+    // in scope.
+    let derived = "ON CONFLICT(title, namespace) DO UPDATE SET \
+                   lifecycle_state = CASE WHEN excluded.updated_at > memories.updated_at \
+                   THEN excluded.lifecycle_state ELSE memories.lifecycle_state END;";
+    assert!(
+        p4_on_conflict_do_update_durable_text(derived).is_empty(),
+        "a newer-wins CASE on a derived column is out of the durable-text scope"
+    );
+}
+
+#[test]
+fn p4_flags_the_interpolated_conflict_target_spelling_3690() {
+    // The Unit 1 shape: the target rides a `{conflict_target}` placeholder
+    // inside a `format!` statement. Same durable-text overwrite, same hit.
+    let interpolated = "INSERT INTO memories (id, title) VALUES (?1, ?2) \
+                        {conflict_target} DO UPDATE SET content = excluded.content;";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(interpolated).len(),
+        1,
+        "P4 must see the `{{conflict_target}}` spelling of the memories upsert (#3690)"
+    );
+    // The placeholder with a self-preserving arm is still not flagged.
+    let keep = "{conflict_target} DO UPDATE SET content = memories.content;";
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(keep),
+        [] as [usize; 0]
+    );
+}
+
+#[test]
+fn p4_matches_the_real_insert_inner_and_pg_store_are_sanctioned() {
+    // Belt-and-braces: prove the enforced scan sees the P4 shape in production
+    // (so the detector is wired against real source, not just fixtures) AND
+    // that every such site is routed — collect_unrouted_sites() is empty above,
+    // which already covers routing; here we assert the detector finds the
+    // production upserts at all, so a future refactor that hides them from the
+    // scan can't silently disable the invariant.
+    let src_root = pathpin::pin_rs_root(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        pathpin::SRC_RS_MIN,
+    );
+    let mut p4_total = 0usize;
+    walk_rs_files(&src_root, &mut |_path, raw| {
+        let stripped = strip_rust_comments(raw);
+        p4_total += p4_on_conflict_do_update_durable_text(&stripped).len();
+    });
+    assert!(
+        p4_total >= 4,
+        "the P4 detector must see the real durable-text upserts in src/: the \
+         UNCONDITIONAL create funnel (sqlite `insert_inner` + a PostgresStore \
+         upsert, #2948) AND the federation newer-wins CASE merge (sqlite \
+         `insert_if_newer` + pg `apply_remote_memory`, #2954); found {p4_total}"
+    );
+}
+
+#[test]
+fn restricted_visibility_static_carries_the_sanction_marker_7563() {
+    // #7563: a `pub(super) static` statement holder is an enclosing item, so
+    // its marker sanctions the SQL; the same static WITHOUT the marker is
+    // still flagged (the guard stays load-bearing).
+    for vis in [
+        "pub ",
+        "pub(crate) ",
+        "pub(super) ",
+        "pub(in crate::storage) ",
+    ] {
+        let marked = format!(
+            "{vis}static S: LazyLock<String> = LazyLock::new(|| {{\n    // APPEND-ONLY-SANCTIONED (test)\n    format!(\"x DO UPDATE SET content = excluded.content\")\n}});"
+        );
+        let lines: Vec<&str> = marked.lines().collect();
+        assert!(
+            enclosing_fn_has_marker(&lines, 2),
+            "marker must sanction a `{vis}static`"
+        );
+        let bare = marked.replace("APPEND-ONLY-SANCTIONED", "no marker here");
+        let lines: Vec<&str> = bare.lines().collect();
+        assert!(
+            !enclosing_fn_has_marker(&lines, 2),
+            "an unmarked `{vis}static` must stay flagged"
+        );
+    }
 }

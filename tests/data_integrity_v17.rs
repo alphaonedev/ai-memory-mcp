@@ -72,12 +72,25 @@ fn make_memory(title: &str, ns: &str, tier: Tier) -> Memory {
 fn archive_preserves_embedding_and_tier_on_restore() {
     let conn = open_test_db();
     let mut mem = make_memory("integrity-G5", "p2/test", Tier::Mid);
-    let stored_expires_at = mem.expires_at.clone();
     db::insert(&conn, &mem).expect("insert");
+    // FBL-02 (#2332) canonicalizes `expires_at` on store, so the persisted rendering
+    // may differ from the raw pre-canonical input; capture the actually-persisted value
+    // as the round-trip baseline so archive->restore preservation is asserted against
+    // what the DB holds (instant-preserving), not the raw input string.
+    let stored_expires_at = db::get(&conn, &mem.id)
+        .expect("get after insert")
+        .expect("row present")
+        .expires_at;
 
     // Set an embedding so we can verify it round-trips through the archive.
     let embedding: Vec<f32> = (0..8).map(|i| (i as f32) * 0.125).collect();
-    db::set_embedding(&conn, &mem.id, &embedding).expect("set embedding");
+    db::set_embedding(
+        &conn,
+        &mem.id,
+        &embedding,
+        &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+    )
+    .expect("set embedding");
 
     // Archive it.
     let moved = db::archive_memory(&conn, &mem.id, Some("p2-test")).expect("archive");
@@ -135,13 +148,24 @@ fn mixed_dim_write_rejected_after_first_dim_established() {
 
     // First write establishes the namespace dim at 4.
     let v4 = vec![0.1_f32, 0.2, 0.3, 0.4];
-    db::set_embedding(&conn, &m_a.id, &v4).expect("first write succeeds");
+    db::set_embedding(
+        &conn,
+        &m_a.id,
+        &v4,
+        &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+    )
+    .expect("first write succeeds");
 
     // Second write into the SAME namespace at a different dim must fail
     // with the typed EmbeddingDimMismatch error (G4).
     let v8: Vec<f32> = (0..8).map(|i| (i as f32) * 0.1).collect();
-    let err = db::set_embedding(&conn, &m_b.id, &v8)
-        .expect_err("second write at different dim must error");
+    let err = db::set_embedding(
+        &conn,
+        &m_b.id,
+        &v8,
+        &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+    )
+    .expect_err("second write at different dim must error");
     let msg = err.to_string();
     assert!(
         msg.contains("dim mismatch")
@@ -152,7 +176,13 @@ fn mixed_dim_write_rejected_after_first_dim_established() {
     );
 
     // Same dim should still succeed.
-    db::set_embedding(&conn, &m_b.id, &v4).expect("matching dim succeeds");
+    db::set_embedding(
+        &conn,
+        &m_b.id,
+        &v4,
+        &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+    )
+    .expect("matching dim succeeds");
 
     // dim_violations stat reports zero on a clean v17 store.
     assert_eq!(
@@ -258,14 +288,14 @@ fn store_on_conflict_error_returns_409() {
     let m = make_memory("conflict-g6", "g6/test", Tier::Long);
     db::insert(&conn, &m).expect("first insert");
 
-    let existing = db::find_by_title_namespace(&conn, &m.title, &m.namespace)
+    let existing = db::find_by_title_namespace(&conn, &m.title, &m.namespace, None)
         .expect("lookup")
         .expect("first row exists");
     assert_eq!(existing, m.id);
 
     // Negative case — different title returns None.
     let not_found =
-        db::find_by_title_namespace(&conn, "no-such-title", &m.namespace).expect("lookup");
+        db::find_by_title_namespace(&conn, "no-such-title", &m.namespace, None).expect("lookup");
     assert!(not_found.is_none());
 
     // version mode helper picks a free suffix.
@@ -324,7 +354,13 @@ fn fresh_db_reports_zero_dim_violations() {
     let m = make_memory("clean", "stats/test", Tier::Long);
     db::insert(&conn, &m).expect("insert");
     let v = vec![0.0_f32; 16];
-    db::set_embedding(&conn, &m.id, &v).expect("set embedding");
+    db::set_embedding(
+        &conn,
+        &m.id,
+        &v,
+        &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+    )
+    .expect("set embedding");
 
     let stats = db::stats(&conn, Path::new(":memory:")).expect("stats");
     assert_eq!(

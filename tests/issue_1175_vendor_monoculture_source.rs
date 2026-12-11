@@ -98,7 +98,10 @@ const FORBIDDEN_VENDOR_DEFAULTS: &[&str] = &[
     "xai",
     "anthropic",
     "gemini",
-    "deepseek",
+    // #3627: the retired provider left this list in lockstep with
+    // `scripts/check-vendor-literals.sh::VENDOR_PATTERN` and its
+    // `src/llm.rs` alias arm; `tests/issue_3627_retired_llm_alias.rs`
+    // carries the stricter repo-wide absence pin for that token.
     "groq",
     "mistral",
     "ollama",
@@ -116,6 +119,8 @@ fn seed_observation(conn: &Connection, namespace: &str, title: &str) -> String {
     let now = Utc::now().to_rfc3339();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: namespace.to_string(),
@@ -130,7 +135,7 @@ fn seed_observation(conn: &Connection, namespace: &str, title: &str) -> String {
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: json!({"agent_id": FIXTURE_AGENT_ID}),
+        metadata: json!({"agent_id": FIXTURE_AGENT_ID, "scope": "collective"}),
         reflection_depth: 0,
         memory_kind: MemoryKind::Observation,
         entity_id: None,
@@ -376,6 +381,8 @@ fn caller_can_still_pass_legacy_claude_source_for_back_compat() {
     let now = Utc::now().to_rfc3339();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: NS_STORE.to_string(),
@@ -390,7 +397,7 @@ fn caller_can_still_pass_legacy_claude_source_for_back_compat() {
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: json!({"agent_id": FIXTURE_AGENT_ID}),
+        metadata: json!({"agent_id": FIXTURE_AGENT_ID, "scope": "collective"}),
         reflection_depth: 0,
         memory_kind: MemoryKind::Observation,
         entity_id: None,

@@ -1,0 +1,394 @@
+# required-contexts-release.txt — the DECLARED required-status-check set for
+# the protected branch `release/v1.0.0`, verified by
+# `scripts/check-required-contexts.sh` (#2494 / #2496).
+#
+# ============================================================================
+# *** HAND-AUTHORED FROM INTENT. NEVER GENERATE THIS FILE FROM LIVE API STATE.
+# ============================================================================
+#
+# This file is the DECLARATION. Live branch protection is the ARTEFACT. The
+# gate's job is to prove the artefact is sound; if the declaration is minted
+# from the artefact, the gate proves nothing and passes forever.
+#
+# That is not hypothetical here. Until #2473 landed, the entry read
+#
+#     L3-boundary perma-ban gate (§25.3 S5 / RQ-10
+#
+# — TRUNCATED, because `.github/workflows/c8-precheck.yml` wrote the job name
+# UNQUOTED:
+#
+#     name: L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853)
+#
+# In YAML a `#` PRECEDED BY WHITESPACE opens a comment, so the parsed job name
+# — and therefore the check-run name GitHub actually reported, and therefore
+# the string an operator copied off a PR into branch protection — stopped at
+# `RQ-10`. It MATCHED, so this gate was green on a name nobody wrote. The
+# truncation was left in place deliberately (see the paragraph above) rather
+# than "repaired" here, because repairing the DECLARATION without the WORKFLOW
+# would have laundered the artifact into the intent.
+#
+# #2473 CLOSES it. The workflow name is now QUOTED, this file declares the FULL
+# string below, and `scripts/check-required-contexts.sh` gained rule (e):
+# HARD-FAIL, never allowlistable, for ANY job in ANY workflow whose UNQUOTED
+# `name:` contains whitespace-then-`#`. The class cannot re-land silently.
+#
+# THE LANDING ORDER FOR THIS PARTICULAR CHANGE (#2473) — it is a SWAP, not an
+# addition, and its two halves pull in opposite directions:
+#
+#   * The OLD (truncated) context must be REMOVED from live protection BEFORE
+#     the workflow rename merges. Once the rename is on the base branch, every
+#     PR's cycle reports only the NEW name, so the old required context is
+#     ABSENT — pending forever under `enforce_admins: true` — on every PR
+#     including the one that renamed it. (Removal ⇒ protection first: the
+#     REMOVAL half of the ORDER doctrine below.)
+#   * The NEW (full) context must be ADDED to live protection AFTER the rename
+#     merges, because until the base carries the rename no PR reports that name
+#     and requiring it would wedge every open PR instead. (Addition ⇒ mirror
+#     first under the pre-#3554 doctrine; the CURRENT addition order is the
+#     #3554 lockstep in ORDER below — #3985.)
+#
+# So the sequence is: (1) protection DROPS the truncated context — 23 required;
+# (2) this PR merges — mirror declares the full name, workflow reports it, and
+# neither half of the swap is required, so nothing can wedge; (3) protection
+# ADDS the full context — 24 required again. Step (2) between (1) and (3) is a
+# short window in which the L3 gate RUNS on every PR and is visible, but is not
+# REQUIRED; that is the cost, and it is strictly cheaper than the alternative
+# orderings, every one of which wedges `release/v1.0.0` on an absent required
+# context that `enforce_admins: true` cannot clear. Full analysis in the #2473
+# PR body.
+#
+# (Contrast the entries that contain `(#1174 PR10)`, `(#1989)`, `(#2146)`:
+# those do NOT truncate, because there the `#` is preceded by `(`, not
+# whitespace. The gate's parser implements the real YAML rule and reproduces
+# both outcomes — the `--self-test` clean control asserts exactly that.)
+#
+# FORMAT
+#   * A line whose first non-space character is `#` is a comment. Blank lines
+#     are ignored.
+#   * Every other line is ONE required context name, verbatim.
+#   * An INLINE `#` is NOT a comment — several context names legitimately
+#     contain one (see the `(#1174 PR10)` entries below).
+#
+# HOW TO CHANGE THIS FILE
+#   Adding or removing a required context is a branch-protection edit
+#   (Sensitive class, `docs/AI_DEVELOPER_GOVERNANCE.md`). Land the protection
+#   change and this mirror together, and state the intent — not the API
+#   response — in the commit message.
+#
+#   RATCHET (#3554 / recurrence of #2712). `check-required-contexts.sh` still
+#   has no API access (soundness vs workflows). The sibling
+#   `scripts/check-required-contexts-live.sh` fails CI when this declaration
+#   != the committed live-pin (`required-contexts-live-pin.txt`), and — when
+#   the token can read protection — also when either != live. The pin is
+#   regenerated ONLY by `--pin-from-live` (an admin-token fetch). Never
+#   hand-edit the pin; never copy live names into THIS file (the #2473
+#   laundering class).
+#
+#   ORDER for an ADDITION, after #3554 closed the silent over-claim window:
+#   (1) land the job; rule (f) requires it HERE or in the not-required
+#   ledger — use the ledger until the job has reported on the protected
+#   base; (2) add the context to live protection; (3) `--pin-from-live`;
+#   (4) move the name from the ledger into THIS file in the same commit
+#   as the pin. A declaration-only add (the old mirror-first over-claim)
+#   now fails the live-drift gate — that is the #3554 recurrence. For a
+#   REMOVAL the original invert still holds: drop from protection first,
+#   `--pin-from-live`, then drop from this file.
+#
+# ---------------------------------------------------------------------------
+# Carried by .github/workflows/ci.yml
+# ---------------------------------------------------------------------------
+# THE DECIDER (#2494 residual). `classify` has no `needs:`, no job-level `if:`,
+# no `strategy: matrix` and sits behind no `paths:` filter, so it ALWAYS runs
+# and always reports a real `success`/`failure` — including on a docs-only diff,
+# where it is one of only two contexts in this pipeline that report a genuine
+# `success` instead of `skipped`. Probed on 45ba8741, the docs-only commit that
+# PROVED the #2494 wedge: `success  Classify changes`. So requiring it is free
+# of wedge risk and load-bearing at the same time — this ONE job decides
+# `docs_only` for the seven ratcheted ci.yml contexts below, and until this
+# entry landed it was not itself required: one unrequired job governed the
+# disposition of eleven required ones. Rule (b4) HARD-FAILS — never
+# allowlistable — if a decider ever acquires a job-level `if:`, because a
+# skipped decider skips every dependent and satisfies them all at once.
+#
+# The #2508 cancelled-duplicate hazard does NOT apply. `ci.yml`'s `push:`
+# branches are `main` / `develop` / `release/**` plus `v*` tags, none of which
+# can match a PR HEAD branch, so a push to `fix/x` fires no push-event run and
+# exactly ONE run exists per SHA. Probed on the heads of PRs #2497 / #2505 /
+# #2499: `Classify changes` appears exactly once each. Contrast
+# `tool-count-drift.yml`, whose push branches include `fix/**` / `feat/**` — on
+# PR #2505's head 3fa45067 its `tool-count grep gate` appears TWICE, once
+# `cancelled` and once `success`. That is #2508, and it is why "both jobs always
+# run" is necessary but not sufficient for a context to be safe to require.
+Classify changes
+#
+# Non-matrix jobs with a job-level `if:` — these report `skipped` on a
+# docs-only diff, which branch protection COUNTS AS SATISFIED. Each is
+# recorded in the burn-down ratchet
+# `required-contexts-joblevel-if-allow.txt` with its justification.
+Lint (fmt + clippy)
+actionlint (workflow-injection guard)
+MSRV (Rust 1.98)
+Postgres feature gate
+SAL-only feature gate
+vectorlite feature gate
+Dockerfile build (no push)
+#
+# Matrix jobs following the proven pattern — NO job-level `if:`, docs-only
+# guard on every step — so the EXPANDED names always report. Adding a
+# job-level `if:` to either job re-opens the #2494 branch wedge and rule (b1)
+# hard-fails for it.
+#
+# v1.0.0 self-hosted 2x2 (chore/ci-self-hosted-2x2): the `check` job is now a
+# 2x2 matrix over a single `matrix.leg` display variable (one `${{ matrix.* }}`
+# per name, so the gate's name-expander resolves it; `runner`/`node`/`tier`
+# drive runs-on + features without appearing in the name). This REPLACES the
+# former GitHub-hosted `Check (ubuntu-latest)` / `Check (macos-latest)` pair.
+# All FOUR expansions are required — rule (f) fails partial matrix coverage —
+# and the companion branch-protection edit (drop the two old, add the four new)
+# is the ADDITION-half / REMOVAL-half swap described in the ORDER doctrine
+# above.
+#
+# ONE-CONTEXT RENAME, operator directive 2026-08-22 ("Linux CI: push all Linux
+# CI back onto GitHub except for the PostgreSQL"). The Linux `sqlite` leg moved
+# from the self-hosted fleet to `ubuntu-latest`, so its old name
+# `Check (linux-fed,sqlite)` asserted a runner label it no longer runs on — a
+# false name is exactly the class the L3 truncation above exists to prevent, so
+# it is RENAMED rather than kept:
+#
+#     Check (linux-fed,sqlite)   ->   Check (ubuntu-latest,sqlite)
+#
+# This is a SWAP, and the ORDER doctrine above governs it exactly as it governed
+# #2473: protection DROPS the old context first (it stops being reported the
+# moment the rename is on the base branch), this mirror + the workflow land
+# together, then protection ADDS the new one. The other three `Check (…)` names
+# and every other required context are UNCHANGED — this is the only one.
+Check (ubuntu-latest,sqlite)
+Check (linux-fed,enterprise-fed)
+Check (macos-fed,sqlite)
+Check (macos-fed,enterprise-fed)
+Cross-compile (aarch64-apple-ios)
+Cross-compile (aarch64-linux-android)
+#
+# THE SUPPLY-CHAIN GATE (#2635). Until #2635 this ran as a STEP inside
+# `Lint (fmt + clippy)` above — which is to say it inherited that job's
+# job-level `if:` and reported `skipped` on a docs-only diff, satisfied. A gate
+# whose entire purpose is to refuse an unexamined `build.rs` was switchable off
+# by a classifier verdict about markdown. It is now its own job with NO
+# job-level `if:` and no `needs:`, so it always runs and always reports a real
+# success/failure — which is what makes it safe to require, on the same
+# argument as the two deciders above.
+Build-script custom-build ledger gate (#2635)
+#
+# ---------------------------------------------------------------------------
+# Carried by .github/workflows/c8-precheck.yml
+# ---------------------------------------------------------------------------
+# Unconditional integrity gates: no `needs:`, no job-level `if:`, no `paths:`
+# filter. ALL THIRTEEN of this workflow's jobs genuinely run on every PR, and
+# as of #2636 all thirteen are declared here — enforced from now on by rule
+# (f), which fails if any job in a gating workflow is declared neither here nor
+# in the dated ledger `required-contexts-not-required.txt`.
+C8 caller-context allowlist check
+Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10)
+L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853)
+Hardcoded-literal duplication ratchet (pm-v3.1)
+Docs vs SSOT drift gate
+Cloud-init ASCII gate
+Test-reachable stdin-read gate (#1989)
+Migration-ladder-uniqueness gate (guardrail-D)
+Test-env $HOME-lock gate (#2146)
+#
+# THE FOUR UNREQUIRED GATES (#2636). These ran on every PR and were required by
+# nothing. The third is THIS GATE — the sole mechanical proof that the other
+# required contexts are creatable, reachable, non-skipping, non-cancelled and
+# non-truncated — so a PR that broke the gate proving the gates work could
+# merge. All four have the same shape as the nine above (no `needs:`, no
+# job-level `if:`, no `paths:` filter), so requiring them carries no wedge risk;
+# the only thing that was ever missing was the declaration.
+Installer checksum fail-closed gate (#2449)
+Non-Rust conformance-reader proof gate (#2452)
+Required-context + classify-base soundness gate (#2494/#2496/#2508)
+Git-dependency-source supply-chain gate (#2050/#2512)
+#
+# ---------------------------------------------------------------------------
+# Carried by .github/workflows/coverage.yml
+# ---------------------------------------------------------------------------
+# The SECOND decider (#2494 residual) — same shape, same argument as
+# `Classify changes` above: no `needs:`, no job-level `if:`, no matrix, no
+# `paths:` filter, `release/**` on the `pull_request` trigger, and a `push:`
+# branch list (`main` / `develop` / `release/**` / `feat/v0.7.0-grand-slam`)
+# that cannot match a PR head branch, so one run per SHA. Probed `success` on
+# the same three PR heads and on the docs-only 45ba8741. It decides `docs_only`
+# for `Per-Module Coverage Thresholds` below, which IS required — so before this
+# entry the required coverage gate's disposition was set by an unrequired job.
+Coverage classify (docs-only short-circuit)
+#
+# Job-level `if:`; ratcheted like the ci.yml seven above.
+Per-Module Coverage Thresholds
+Doc symbol/path anchor gate (#2629)
+SDK-path vs routes.rs membership gate (#2629)
+Named-CI-job existence + enforcement-truthfulness gate (#2629)
+#
+# #2839 — reference-doc COMPLETENESS gate (the accuracy gates above pin
+# whether a cited value/symbol is RIGHT; this one pins whether anything is
+# MISSING). Declared REQUIRED per gate 7 rule (f): a new c8-precheck
+# integrity gate must be declared here (or in the not-required ledger) or
+# rule (f) flags it as required-by-nothing — the #2636 class. It was
+# declared under the pre-#3554 mirror-first order; it is now held equal to
+# live protection by check-required-contexts-live.sh (ORDER above, #3985).
+Doc surface completeness gate (#2839)
+#
+# #2869 — agent-count / scale-CAPACITY claim ceiling gate (CERT TRUTHFULNESS).
+# The accuracy gates above pin cited VALUES / symbols / SDK-paths / CI-jobs;
+# NONE policed a fleet-scale agent-count claim, so `docs/zero-touch-trust.html`
+# shipped the retired "1 to ~1,000,000 AI agents" figure (#2438) while every
+# claims gate was green. Declared REQUIRED per gate 7 rule (f) — a new
+# c8-precheck integrity gate must be declared here (or in the not-required
+# ledger) or it is required-by-nothing (the #2636 class). Live-required as
+# of #3554 (the companion protection call that the original mirror-first
+# window never made).
+Capacity-claim ceiling gate (#2869)
+#
+# #2879 — published-BENCHMARK-CELL truthfulness gate (CERT TRUTHFULNESS).
+# The accuracy gates above pin cited Rust-const VALUES / symbols / SDK-paths
+# / CI-jobs, and #2869 pins agent-count capacity claims; NONE policed a
+# published BENCHMARK NUMBER, so `ROADMAP.md` §9.5 shipped the retired
+# shadow keyword figures (97.0% R@5 / 232 q/s) while every claims gate was
+# green. Declared REQUIRED per gate 7 rule (f) — a new c8-precheck integrity
+# gate must be declared here (or in the not-required ledger) or it is
+# required-by-nothing (the #2636 class). Live-required as of #3554 (the
+# companion protection call that the original mirror-first window never
+# made).
+Benchmark-claim canon gate (#2879)
+#
+# Cert §7 expiry gate (F7, 2026-08-12 ratification caveat). The
+# enterprise-federation certification expires on any change to
+# `src/federation/**`, the two federation handler files, or the
+# `AI_MEMORY_FED_*` identifier surface, unless the same change also
+# re-issues or voids the cert doc. Until this job that trigger was
+# prose-only. Carried by `c8-precheck.yml` (`cert-expiry-gate`).
+# Declared REQUIRED per gate 7 rule (f) — a new c8-precheck integrity
+# gate must be declared here (or in the not-required ledger) or it is
+# required-by-nothing (the #2636 class). Live-required as of #3554 (the
+# companion protection call that the original mirror-first window never
+# made). Watch-set / VOID-banner hardening of the script itself is #3556.
+Enterprise-federation cert-expiry gate (cert §7 / F7)
+#
+# EXTERNAL-PR OPERATOR-APPROVAL GATE (2026-08-26 operator directive: "we want
+# collaboration with rigid security controls — PRs require Justin's approval
+# and SSH key code signing"). The repository stays OPEN to outside issues,
+# comments and PRs; the control sits at the MERGE boundary. For a PR whose
+# author_association is not OWNER/MEMBER/COLLABORATOR (or whose head is a
+# fork), this gate HARD-FAILS unless an APPROVED review by the accountable
+# operator account (`alphaonedev`) exists for the CURRENT head SHA — a native
+# GitHub review the operator submits by hand, never an agent-applied label.
+# Team-authored same-repo PRs pass unconditionally, so the single-authority
+# merge train is untouched. Signing is enforced separately by the live
+# `required_signatures` ruleset + `Commit-signing posture gate (#2486)`.
+# Carried by `c8-precheck.yml` (`external-pr-operator-approval-gate`); no
+# `needs:`, no job-level `if:`, no `paths:` filter — always reports. Declared
+# REQUIRED per gate 7 rule (f); declared under the pre-#3554 mirror-first
+# order, now held equal to live protection (ORDER above, #3985).
+External-PR operator-approval gate (author outside team => @alphaonedev review)
+#
+# ---------------------------------------------------------------------------
+# Carried by .github/workflows/cert-postgres-age.yml
+# ---------------------------------------------------------------------------
+# #3552 (N24). The certified pg+AGE cells were in-PR evidence that never
+# merge-blocked. Job-level `if:` is same-repo-only (forks cannot use
+# linux-fed); listed in required-contexts-joblevel-if-allow.txt so rule
+# (b2) is honest about skip=satisfied on fork PRs. Non-vacuity ratchet
+# is scripts/check-cert-leg-nonvacuity.sh. COVERED_WORKFLOWS includes
+# this file so rule (f) cannot lose the job.
+Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)
+#
+# ---------------------------------------------------------------------------
+# Carried by .github/workflows/postgres-ignored.yml
+# ---------------------------------------------------------------------------
+# #3552 (N24). The `#[ignore]`+sal-postgres cells (`--ignored`, not a
+# duplicate `--include-ignored` of the already-required enterprise-fed
+# Check). Same-repo-only `if:` as the cert-postgres-age sibling.
+Postgres ignored tests (sal-postgres --ignored)
+#
+# ---------------------------------------------------------------------------
+# KNOWN GAPS — declared here so they are not mistaken for oversights.
+# Closing any of them is a branch-protection edit, deliberately NOT done in
+# this change.
+# ---------------------------------------------------------------------------
+#   * CLOSED (#2494 residual) — `Classify changes` + `Coverage classify
+#     (docs-only short-circuit)` are DECLARED above AND the companion
+#     branch-protection API call has landed: live `required_status_checks` is
+#     24 contexts (verified 2026-07-30, all pinned to app_id 15368,
+#     `strict: true`, `enforce_admins: true`).
+#   * CLOSED (#2473) — the swap described in "THE LANDING ORDER FOR THIS
+#     PARTICULAR CHANGE" above has completed in BOTH halves. The workflow
+#     rename merged (`c8-precheck.yml` quotes the job name), this file
+#     declares the FULL `L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853)`,
+#     and the two protection calls landed: the TRUNCATED context was dropped
+#     and the FULL one added. Live `required_status_checks` carries the FULL
+#     51-character name and is back to 24 contexts (verified 2026-07-30).
+#     Note this entry is a NARRATIVE record, not an attestation: this gate
+#     compares the mirror against the WORKFLOWS only — it has no API access,
+#     by design — so nothing here re-checks the live set. Do not treat a
+#     dated live-state line in a comment as a control.
+#   * CLOSED IN THIS FILE, PENDING PROTECTION (#2636 / #2635) — the previous
+#     revision of this section read "Two c8-precheck integrity gates run on
+#     every PR but are not required" and named only #2449 and #2452. That was
+#     WRONG BY TWO, and had been for some time: `Git-dependency-source
+#     supply-chain gate (#2050/#2512)` was never listed, and neither was
+#     `Required-context + classify-base soundness gate (#2494/#2496/#2508)` —
+#     THIS GATE, the sole mechanical proof that every other required context is
+#     sound. The note that was supposed to record the gap was itself the gap.
+#     That is the argument for the machine-parsed ledger that replaced it:
+#     prose cannot fail CI, so prose rots, and a rotted gap note reads exactly
+#     like a closed one.
+#
+#     All four are now DECLARED above, plus `Build-script custom-build ledger
+#     gate (#2635)`, taking this mirror from 24 to 29 declared contexts. Live
+#     `required_status_checks` remains at 24 until the operator makes the
+#     branch-protection call — the ADDITION half of the ORDER doctrine as it
+#     stood then (mirror first; superseded by the #3554 lockstep). The intermediate
+#     state over-claims enforcement for one visible, diffable window and blocks
+#     nothing, because GitHub never reads this file.
+#
+#     Rule (f) of `scripts/check-required-contexts.sh` now makes this class
+#     unable to re-land: every job in `ci.yml` / `c8-precheck.yml` /
+#     `coverage.yml` / `cert-postgres-age.yml` / `postgres-ignored.yml`
+#     must be declared here or in
+#     `required-contexts-not-required.txt`, dated and issue-tracked.
+#   * NOT COVERED by rule (f), and named here rather than left implicit: the
+#     ~45 jobs in the other fourteen workflows (`release.yml`,
+#     `publish-sdks.yml`, `yank.yml`, `bench.yml`, `fuzz.yml`, …). They do not
+#     fire on `pull_request` and are not gating, so requiring them is not
+#     meaningful; sweeping them into the ledger would produce a junk drawer
+#     that teaches readers to skim past it. Rules (d) and (e) DO sweep them,
+#     because those detect static defects rather than policy judgements. The
+#     gate hard-fails if a mirror context ever appears in a workflow outside
+#     the covered set, so this scope cannot silently narrow.
+#   * CLOSED (#3554 / recurrence of #2712). Declaration 38 vs live 35 —
+#     the three later integrity gates (`Capacity-claim ceiling gate
+#     (#2869)`, `Benchmark-claim canon gate (#2879)`,
+#     `Enterprise-federation cert-expiry gate (cert §7 / F7)`) were
+#     declared (mirror-first) and the companion protection API call never
+#     landed. Neither `check-required-contexts.sh` nor
+#     `check-branch-protection.sh` compared declared to live, so the
+#     drift was structurally undetectable. #3554 added the three contexts
+#     to live protection and landed `scripts/check-required-contexts-live.sh`
+#     (wired as extra steps of this job) which fails CI when declaration
+#     != live-pin (and != live, when the token can read protection). The
+#     pin is regenerated ONLY by `--pin-from-live`. Dated live-state
+#     numbers in THIS comment are narrative, not a control — the live
+#     script is the control. Watch-set / VOID-banner hardening of the
+#     cert-expiry *script* remains #3556.
+#   * CLOSED (#3552 / N24). The certified-pin jobs
+#     `Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)`
+#     and `Postgres ignored tests (sal-postgres --ignored)` are DECLARED
+#     above. Live protection + `--pin-from-live` land in the same commit
+#     (the #3554 ratchet: declaration == pin; Conductor makes the
+#     protection call). Non-vacuity is
+#     `scripts/check-cert-leg-nonvacuity.sh`.
+#   * `main` and `develop` require only `Check (ubuntu/macos-latest)`.
+#     That is the #2496 exposure: those two are the vacuous-success job, so
+#     the branch that ships is the least protected in fact. Out of scope here.
+URL-sink redaction gate (#3688 / #3967)
+Stale contract-assertion gate (#3688 / #3967)
+Claude plugin manifest gate (#3967)

@@ -6,7 +6,9 @@
 use crate::mcp::param_names;
 use crate::mcp::registry::McpTool;
 use crate::models::field_names;
-use crate::transcripts::replay::{ReplayEntry, replay_transcript_union};
+use crate::transcripts::replay::{
+    REPLAY_VERBOSE_THRESHOLD_BYTES, ReplayEntry, replay_transcript_union,
+};
 use crate::validate;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -68,14 +70,6 @@ impl McpTool for ReplayTool {
         crate::profile::Family::Graph.name()
     }
 }
-
-/// v0.7.0 I4 — single-transcript content threshold above which the
-/// replay tool omits decompressed text unless the caller opted into
-/// `verbose=true`. 100 KB matches the "operators must opt into large
-/// dumps" carve-out called out in the I4 prompt; below that, even a
-/// long chat fits comfortably in an LLM context window without
-/// truncation surprise.
-pub(super) const REPLAY_VERBOSE_THRESHOLD_BYTES: i64 = 100 * 1024;
 
 /// v0.7.0 I4 + L2-4 — `memory_replay(memory_id, verbose=false, depth=null)`.
 ///
@@ -159,8 +153,10 @@ pub fn handle_replay(
     // single-memory transcripts for observations. Ordering and
     // dedup live in the substrate so the handler stays a thin
     // serialisation wrapper.
-    let entries: Vec<ReplayEntry> = replay_transcript_union(conn, memory_id, depth)
-        .map_err(|e| format!("replay_transcript_union failed: {e}"))?;
+    let entries: Vec<ReplayEntry> =
+        replay_transcript_union(conn, memory_id, depth).map_err(|e| {
+            crate::mcp::error_text::mcp_foreign_err("replay_transcript_union failed", e)
+        })?;
 
     // v0.7.0 #628 H6 — authorise the replay against EACH transcript's
     // namespace before any decompressed content leaves the daemon. K9
@@ -215,9 +211,9 @@ pub fn handle_replay(
     // does not exist". A leak of existence would still be a useful
     // probe oracle for an attacker enumerating transcript ids.
     for entry in &entries {
-        let anchor = match crate::db::get(conn, &entry.memory_id)
-            .map_err(|e| format!("get anchor memory for replay gate: {e}"))?
-        {
+        let anchor = match crate::db::get(conn, &entry.memory_id).map_err(|e| {
+            crate::mcp::error_text::mcp_foreign_err("get anchor memory for replay gate", e)
+        })? {
             Some(m) => m,
             // Anchor row vanished between the substrate read and the
             // visibility check; treat as not-found to avoid leaking
@@ -230,7 +226,11 @@ pub fn handle_replay(
                 }));
             }
         };
-        if !crate::visibility::is_visible_to_caller(&anchor, &agent_id) {
+        if !crate::visibility::is_readable_on_query(
+            &anchor,
+            Some(&agent_id),
+            Some(anchor.namespace.as_str()),
+        ) {
             return Ok(json!({
                 "memory_id": memory_id,
                 (field_names::TRANSCRIPTS): Vec::<Value>::new(),
@@ -247,7 +247,7 @@ pub fn handle_replay(
             agent_id: agent_id.clone(),
             payload: json!({
                 "memory_id": memory_id,
-                "transcript_id": entry.meta.id,
+                (field_names::TRANSCRIPT_ID): entry.meta.id,
                 (field_names::SOURCE_MEMORY_ID): entry.memory_id,
             }),
         };
@@ -285,15 +285,18 @@ pub fn handle_replay(
             field_names::CREATED_AT.into(),
             Value::String(meta.created_at.clone()),
         );
-        obj.insert("compressed_size".into(), json!(meta.compressed_size));
-        obj.insert("original_size".into(), json!(meta.original_size));
         obj.insert(
-            "span_start".into(),
+            field_names::COMPRESSED_SIZE.into(),
+            json!(meta.compressed_size),
+        );
+        obj.insert(field_names::ORIGINAL_SIZE.into(), json!(meta.original_size));
+        obj.insert(
+            field_names::SPAN_START.into(),
             link.span_start
                 .map_or(Value::Null, |v| Value::Number(v.into())),
         );
         obj.insert(
-            "span_end".into(),
+            field_names::SPAN_END.into(),
             link.span_end
                 .map_or(Value::Null, |v| Value::Number(v.into())),
         );
@@ -310,7 +313,9 @@ pub fn handle_replay(
             obj.insert("truncated".into(), Value::Bool(true));
         } else {
             let content = crate::transcripts::fetch(conn, &meta.id)
-                .map_err(|e| format!("transcripts::fetch failed: {e}"))?
+                .map_err(|e| {
+                    crate::mcp::error_text::mcp_foreign_err("transcripts::fetch failed", e)
+                })?
                 .ok_or_else(|| {
                     format!(
                         "transcript {} disappeared between metadata read and content fetch",
@@ -347,6 +352,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: ns.to_string(),
@@ -361,7 +368,12 @@ mod tests {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: json!({"agent_id": "ai:test", "scope": "public"}),
+            // #2633 — was `scope: "public"`, a token that is NOT a
+            // `MemoryScope`. It only survived the visibility gate because the
+            // pre-#2633 read path treated ANY unrecognised token as
+            // world-readable. `collective` is the real world-readable scope
+            // and is what this fixture always meant.
+            metadata: json!({"agent_id": "ai:test", "scope": "collective"}),
             reflection_depth: 0,
             memory_kind: MemoryKind::Observation,
             entity_id: None,
@@ -489,6 +501,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "alice-ns".to_string(),
@@ -562,6 +576,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "alice-ns-1571".to_string(),

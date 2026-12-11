@@ -32,9 +32,10 @@ use ai_memory::forensic::bundle::{self, ExportForensicBundleArgs, read_ustar};
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::storage;
 
+use crate::tmp_retain::SidecarTempFile;
 use rusqlite::Connection;
 use serde_json::json;
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 
 // ---------------------------------------------------------------------------
 // Shared scaffolding (mirrors tests/atomisation/core.rs).
@@ -93,8 +94,8 @@ fn fresh_db_in(dir: &std::path::Path) -> (std::path::PathBuf, Connection) {
     (p, conn)
 }
 
-fn fresh_db_tempfile() -> (NamedTempFile, Connection) {
-    let tmp = NamedTempFile::new().expect("tempfile");
+fn fresh_db_tempfile() -> (SidecarTempFile, Connection) {
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
     (tmp, conn)
 }
@@ -188,6 +189,7 @@ fn test_forensic_export_includes_atomisation_chain() {
         include_atomisation_chain: true,
         output: None,
     };
+    let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
     let files =
         bundle::build_files(&conn, &args, Some("2026-05-15T00:00:00Z")).expect("build_files");
     drop(conn);
@@ -308,6 +310,7 @@ fn test_forensic_export_chain_disable_flag() {
         include_atomisation_chain: false,
         output: None,
     };
+    let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
     let files =
         bundle::build_files(&conn, &args, Some("2026-05-15T00:00:00Z")).expect("build_files");
 
@@ -399,6 +402,7 @@ fn test_forensic_export_can_reconstruct_chain() {
             include_atomisation_chain: true,
             output: Some(bundle_path.clone()),
         };
+        let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
         bundle::build(&conn, &args, &bundle_path, Some("2026-05-15T00:00:00Z"))
             .expect("build bundle");
         drop(conn);

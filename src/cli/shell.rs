@@ -47,7 +47,10 @@ pub fn handle_command(parts: &[&str], conn: &Connection, out: &mut CliOutput<'_>
             );
             let _ = writeln!(out.stdout, "  stats               — show statistics");
             let _ = writeln!(out.stdout, "  namespaces          — list namespaces");
-            let _ = writeln!(out.stdout, "  delete <id>         — delete a memory");
+            let _ = writeln!(
+                out.stdout,
+                "  delete [--hard] <id> — archive-first delete (restore via `archive restore`); --hard is irreversible"
+            );
             let _ = writeln!(out.stdout, "  quit                — exit shell");
         }
         "recall" | "r" => {
@@ -74,6 +77,7 @@ pub fn handle_command(parts: &[&str], conn: &Connection, out: &mut CliOutput<'_>
                 // `None` keeps the trust-all read posture (same as the
                 // all-`None` as_agent above).
                 None,
+                None,
             ) {
                 Ok((results, _outcome)) => {
                     // v0.9.0 P0-1 (#1869, T8) — shell ledger append on
@@ -96,11 +100,17 @@ pub fn handle_command(parts: &[&str], conn: &Connection, out: &mut CliOutput<'_>
                                 score: *s,
                             })
                             .collect();
+                        // #2988 — bind the recalling agent's identity into the
+                        // ledger (MCP/HTTP precedent), so the #1705 cross-agent
+                        // replay guard is not inert on the shell recall path.
+                        // `None` (unset AI_MEMORY_AGENT_ID) preserves the
+                        // single-tenant trust-all posture.
+                        let vis_caller = crate::identity::resolve_read_visibility_caller();
                         if let Err(e) = crate::observations::record_recall_with_identity(
                             conn,
                             &recall_id,
                             &candidates,
-                            None,
+                            vis_caller.as_deref(),
                             None,
                         ) {
                             let _ =
@@ -154,7 +164,7 @@ pub fn handle_command(parts: &[&str], conn: &Connection, out: &mut CliOutput<'_>
         }
         "list" | "ls" => {
             let ns = parts.get(1).copied();
-            match db::list(conn, ns, None, 20, 0, None, None, None, None, None) {
+            match db::list(conn, ns, None, 20, 0, None, None, None, None, None, None) {
                 Ok(results) => {
                     for mem in &results {
                         let age = human_age(&mem.updated_at);
@@ -395,18 +405,60 @@ pub fn handle_command(parts: &[&str], conn: &Connection, out: &mut CliOutput<'_>
             }
         },
         "delete" | "del" | "rm" => {
-            let id = parts.get(1).copied().unwrap_or("");
+            // #3012 — same archive-first contract as `ai-memory delete`.
+            // `--hard` is the explicit opt-in to destroy-in-place.
+            let (hard, id) = if parts.get(1).copied() == Some("--hard") {
+                (true, parts.get(2).copied().unwrap_or(""))
+            } else {
+                (false, parts.get(1).copied().unwrap_or(""))
+            };
             if id.is_empty() {
-                let _ = writeln!(out.stderr, "usage: delete <id>");
+                let _ = writeln!(out.stderr, "usage: delete [--hard] <id>");
                 return ShellAction::Continue;
             }
             if let Err(e) = validate::validate_id(id) {
                 let _ = writeln!(out.stderr, "{}", crate::errors::msg::invalid("id", e));
                 return ShellAction::Continue;
             }
-            match db::delete(conn, id) {
+            let snapshot = db::resolve_id(conn, id).ok().flatten();
+            let result = if hard {
+                db::delete(conn, id)
+            } else {
+                db::delete_archive_first(conn, id)
+            };
+            match result {
                 Ok(true) => {
-                    let _ = writeln!(out.stdout, "  deleted");
+                    if let Some(target) = snapshot {
+                        crate::federation::erasure_outbox::enqueue_erasure(
+                            conn,
+                            &target.id,
+                            &target.namespace,
+                            crate::federation::erasure_outbox::surfaces::CLI_DELETE,
+                        );
+                        crate::audit::emit(crate::audit::EventBuilder::new(
+                            crate::audit::AuditAction::Delete,
+                            crate::audit::actor(
+                                crate::identity::resolve_agent_id(None, None).unwrap_or_default(),
+                                crate::audit::synthesis_sources::DEFAULT_FALLBACK,
+                                None,
+                            ),
+                            crate::audit::target_memory(
+                                target.id.clone(),
+                                target.namespace.clone(),
+                                Some(target.title.clone()),
+                                Some(target.tier.to_string()),
+                                None,
+                            ),
+                        ));
+                    }
+                    if hard {
+                        let _ = writeln!(out.stdout, "  deleted (hard, unrecoverable)");
+                    } else {
+                        let _ = writeln!(
+                            out.stdout,
+                            "  deleted (archived — restore with `ai-memory archive restore {id}`)"
+                        );
+                    }
                 }
                 Ok(false) => {
                     let _ = writeln!(out.stderr, "  not found");
@@ -436,8 +488,6 @@ pub fn run(db_path: &Path) -> Result<()> {
         color::bold("ai-memory shell — type 'help' for commands, 'quit' to exit")
     );
     let stdin = std::io::stdin();
-    let stdout_handle = std::io::stdout();
-    let stderr_handle = std::io::stderr();
     loop {
         eprint!("{} ", color::cyan("memory>"));
         let mut line = String::new();
@@ -445,8 +495,11 @@ pub fn run(db_path: &Path) -> Result<()> {
             break;
         }
         let parts: Vec<&str> = line.split_whitespace().collect();
-        let mut so = stdout_handle.lock();
-        let mut se = stderr_handle.lock();
+        // #8779 — unlocked handles: `Stdout` / `Stderr` take the lock per
+        // write, so no process-global stdio lock is held while the command
+        // runs (a traced worker thread can never block on it).
+        let mut so = std::io::stdout();
+        let mut se = std::io::stderr();
         let mut out = CliOutput::from_std(&mut so, &mut se);
         let action = handle_command(&parts, &conn, &mut out);
         drop(out);

@@ -11,7 +11,7 @@
 //! | Variant                    | Wire shape                                        | Auth                              | Vendors                                                                                                                                                                                                                       |
 //! |----------------------------|---------------------------------------------------|-----------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 //! | [`LlmProvider::Ollama`]    | `POST /api/chat`, `POST /api/embed`               | none                              | Ollama (native)                                                                                                                                                                                                                |
-//! | [`LlmProvider::OpenAiCompatible`] | `POST /v1/chat/completions`, `POST /v1/embeddings` | `Authorization: Bearer <key>`  | OpenAI, xAI Grok, Anthropic (via OpenAI shim), Google Gemini (`/v1beta/openai`), DeepSeek, Kimi (Moonshot), Qwen (Alibaba), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, …  |
+//! | [`LlmProvider::OpenAiCompatible`] | `POST /v1/chat/completions`, `POST /v1/embeddings` | `Authorization: Bearer <key>`  | OpenAI, xAI Grok, Anthropic (via OpenAI shim), Google Gemini (`/v1beta/openai`), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, …  |
 //!
 //! ## Operator configuration
 //!
@@ -19,9 +19,10 @@
 //!     - `ollama` (default; backward compat)
 //!     - `openai-compatible` — generic; requires `AI_MEMORY_LLM_BASE_URL` set explicitly
 //!     - alias values that pre-fill `AI_MEMORY_LLM_BASE_URL` for known vendors:
-//!       `xai`, `openai`, `anthropic`, `gemini`, `deepseek`, `kimi`, `qwen`,
+//!       `xai`, `openai`, `anthropic`, `gemini`,
 //!       `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
 //!       `fireworks`, `lmstudio`, `vllm`
+//!     - any other value is REFUSED (#3627) — no silent fallback
 //! - `AI_MEMORY_LLM_BASE_URL` — overrides the default per-backend URL.
 //! - `AI_MEMORY_LLM_API_KEY` — Bearer auth secret for OpenAI-compatible
 //!   backends. Some aliases also accept per-vendor env vars as a
@@ -29,8 +30,7 @@
 //!   if backend=`openai`, `ANTHROPIC_API_KEY` if backend=`anthropic`,
 //!   `GEMINI_API_KEY` if backend=`gemini`, etc.).
 //! - `AI_MEMORY_LLM_MODEL` — model name passed through verbatim. The
-//!   selection is vendor-specific (e.g. `grok-4` for xAI,
-//!   `deepseek-chat` for DeepSeek, `qwen-max` for Qwen).
+//!   selection is vendor-specific (e.g. `grok-4` for xAI).
 //! - Legacy `OLLAMA_BASE_URL` is still honored when backend=ollama.
 //!
 //! # Function / tool calling (#1866, §11.5 B7-FC)
@@ -48,6 +48,7 @@
 //! Ollama returns `function.arguments` as an object, OpenAI-compatible
 //! backends as a JSON string that is re-parsed on ingest.
 
+use crate::config::{is_recognized_llm_backend, unrecognized_llm_backend_error};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -55,140 +56,253 @@ use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 
-/// PERF-9 (v0.7.0 FX-C1, 2026-05-26) — bridge sync API to the new async
-/// `reqwest::Client` without double-blocking or panicking.
+/// The sync↔async bridge: drive an async future to completion from a
+/// synchronous caller, under a hard wall-clock `budget`.
 ///
-/// **FX-D1 (v0.7.0, 2026-05-27) — regression fix.** The original
-/// FX-C1 design panicked on the current-thread arm because every
-/// in-repo `#[tokio::test]` used `flavor = "multi_thread"`. Production
-/// hit the panic via `daemon_runtime::build_llm_client` →
-/// `spawn_blocking(|| OllamaClient::build_from_resolved(...))`:
-/// `tokio::task::spawn_blocking` inherits the runtime handle on its
-/// blocking pool thread, so `Handle::try_current()` resolves and
-/// `runtime_flavor()` is `CurrentThread` whenever the outer runtime
-/// is current-thread (the default for `#[tokio::test]`). The panic
-/// surfaced as a `task panicked with message "OllamaClient sync
-/// wrapper called from inside a current-thread tokio runtime."`
-/// warning in the daemon log.
+/// # The three runtime flavors it must handle
 ///
-/// The fix is to never panic — instead, on the current-thread arm,
-/// spawn a fresh OS thread (which has no inherited tokio context),
-/// build a one-shot current-thread runtime on it, drive the future
-/// there, and join the thread back. This costs one thread spawn +
-/// one join per current-thread bridge call, but it keeps every
-/// existing sync wrapper signature intact and removes the
-/// recurrence-risk panic surface entirely. Multi-thread runtimes
-/// still use the productive `block_in_place` path; no runtime at
-/// all still uses the in-line ephemeral runtime path.
+/// PERF-9 (v0.7.0 FX-C1, 2026-05-26) introduced this bridge so the sync
+/// client API could keep its signatures while the HTTP I/O underneath moved
+/// to an async `reqwest::Client`. Three ambient-runtime shapes reach it:
 ///
-/// Three cases the helper handles:
+/// 1. **Inside a multi-thread runtime** (the `#[tokio::main]` daemon, every
+///    HTTP handler, every `#[tokio::test(flavor = "multi_thread")]`) —
+///    `tokio::task::block_in_place` + `Handle::block_on`, which hands the
+///    worker thread back to the scheduler while the call is in flight.
+/// 2. **Inside a current-thread runtime** — `block_in_place` panics there and
+///    re-entering the runtime with a fresh `block_on` deadlocks. FX-D1
+///    (2026-05-27) fixed a production panic on this arm, reached via
+///    `daemon_runtime::build_llm_client` → `spawn_blocking`, whose pool
+///    thread INHERITS the runtime handle: the future moves to a freshly
+///    scoped OS thread that owns a one-shot current-thread runtime, so the
+///    outer runtime is never re-entered. Scoped (not detached) because the
+///    future borrows the caller's `&self`.
+/// 3. **No runtime at all** (a plain `#[test]`, the legacy synchronous CLI) —
+///    build a one-shot current-thread runtime in line.
 ///
-/// 1. **Inside a multi-thread tokio runtime** (the `#[tokio::main]`
-///    daemon + every HTTP request handler + every `cargo test`
-///    annotated `#[tokio::test(flavor = "multi_thread")]`) — uses
-///    `tokio::task::block_in_place` + `Handle::current().block_on` so
-///    the runtime keeps the worker thread productive for other tasks
-///    while the LLM HTTP call is in flight.
-/// 2. **Inside a current-thread tokio runtime** (the default
-///    `#[tokio::test]` flavor; production hit through
-///    `daemon_runtime::build_llm_client` → `spawn_blocking` when the
-///    outer runtime was current-thread) — `block_in_place` panics
-///    there, and re-entering the existing runtime via a fresh
-///    `block_on` deadlocks. We construct an ephemeral current-thread
-///    runtime on a freshly-spawned OS thread (via
-///    `std::thread::spawn`) so the outer runtime is not re-entered
-///    and the future drives to completion on an isolated thread.
-/// 3. **No tokio runtime at all** (a `#[test]` regression in a
-///    non-async test file, the legacy synchronous CLI path that
-///    bypasses `#[tokio::main]`) — build a fresh current-thread
-///    runtime in-line and `block_on` it directly.
+/// Production hot paths (HTTP handlers, daemon dispatch) should prefer the
+/// `*_async` variants and skip the bridge entirely.
 ///
-/// Returning a `Future`'s output through three different bridging
-/// shapes keeps the every-callsite-stays-sync contract intact while
-/// allowing the underlying HTTP I/O to migrate to async. Production
-/// hot paths (HTTP handlers, daemon dispatch) should prefer the
-/// `*_async` variants and skip the bridge entirely — the FX-D1
-/// surgical fix at `daemon_runtime::build_llm_client` does exactly
-/// this for the known callsite that surfaced the regression.
-/// #1752 — exposed `pub(crate)` so the MCP `pre_signal_send` enforcement
-/// bridge (`src/mcp/mod.rs`) can drive the async `HookChain::fire` synchronously
-/// from the sync stdio dispatch through the SAME three-flavor bridge (the
-/// `spawn_blocking`-under-multi-thread case uses `block_in_place`, never a
-/// panicking `Handle::current().block_on`).
-pub(crate) fn block_on_local<F, Fut, T>(make_fut: F) -> T
+/// # Why the budget exists (v1.0.0 #3140)
+///
+/// Every `reqwest` call under this bridge is already bounded (a client
+/// `timeout` + `connect_timeout`, plus per-send overrides). What was NOT
+/// bounded was the **bridge itself**: `block_in_place(|| handle.block_on(..))`
+/// parks a blocking-pool thread on the ambient runtime's driver, so if that
+/// driver never advances the future — a wedged mock server, a timer driver
+/// that is not being polled, a runtime whose only worker is the thread we
+/// just parked — the inner reqwest timeout never gets a chance to fire and
+/// the caller waits forever. #3140 burned a full 80-minute macOS CI job on
+/// exactly that shape.
+///
+/// `tokio::time::timeout(budget, ..)` is applied on **all three** arms, so
+/// expiry is enforced by whichever runtime is actually driving the future
+/// rather than by a caller who may never be scheduled again.
+///
+/// The multi-thread arm carries a second, independent bound. There the bridge
+/// blocks on a runtime it does not itself drive, so a starved time driver
+/// would defeat a tokio timer too; [`spawn_wallclock_alarm`] adds an ordinary
+/// OS-thread alarm that signals through a `oneshot` waker — nothing the
+/// wedged runtime can starve. Arms 2 and 3 each OWN the runtime driving their
+/// future, so their timer cannot be starved and they need no alarm.
+///
+/// # Choosing `budget`
+///
+/// The budget must strictly EXCEED the largest inner reqwest timeout on the
+/// wrapped call ([`BRIDGE_GENERATE_BUDGET`] / [`BRIDGE_HEALTH_BUDGET`] /
+/// [`BRIDGE_PULL_BUDGET`] / [`bridge_embed_batch_budget`] are the derived
+/// values). A budget tighter than the inner timeout would truncate requests
+/// the HTTP client would still have completed — degrading a working
+/// deployment instead of only catching a wedged one.
+///
+/// # Fail-closed
+///
+/// Every failure mode returns `Err`; none panics and none hangs.
+///
+/// * budget elapsed — the error names the budget;
+/// * the ephemeral runtime could not be built (fd/thread/memory exhaustion,
+///   a real fleet-density condition) — previously a `panic!` that killed the
+///   curator daemon thread or a `spawn_blocking` worker mid-request;
+/// * the bridge thread panicked — reported as an error rather than re-raised
+///   into an unrelated caller's stack.
+///
+/// The caller never gets a fabricated or partial value. Dropping the future
+/// on expiry also cancels the in-flight request (reqwest aborts on drop), so
+/// the socket is released too — the bridge does not merely stop waiting while
+/// the work continues.
+///
+/// # Residual bound on the scoped-thread arm
+///
+/// Arm 2 must move the future to a scoped OS thread, and
+/// `std::thread::scope` cannot return before joining — a scoped thread cannot
+/// be abandoned without unsoundness. The timeout is nonetheless *effective*
+/// there because the ephemeral runtime that thread builds owns its own timer
+/// driver and is driven by that thread alone: it is structurally immune to
+/// the parked-on-a-dead-driver wedge above. Only a future that blocks
+/// synchronously without ever reaching an await point could outlive the
+/// budget on that arm — and every future reaching this bridge is `reqwest`-
+/// or hook-chain-shaped, i.e. await-driven.
+///
+/// # Errors
+///
+/// Returns an error when `budget` elapses before the future completes, when
+/// the ephemeral runtime cannot be built, or when the bridge thread panicked.
+/// The future's own `Output` is returned verbatim inside `Ok` — when `T` is
+/// itself a `Result`, callers propagate with `?` and keep the inner `Result`
+/// as their return value.
+///
+/// #1752 — `pub(crate)` so the MCP `pre_signal_send` / pre-event enforcement
+/// gates (`src/mcp/mod.rs`) can drive `HookChain::fire` synchronously from
+/// the sync stdio dispatch through this SAME bridge.
+/// v1.0.0 #3140 — extra time the wall-clock alarm allows past the caller's
+/// budget before it fires.
+///
+/// The alarm is a BACKSTOP, not the primary bound: on a healthy runtime the
+/// `tokio::time::timeout` inside the bridge expires first and produces the
+/// precise, canonical error. The grace makes that ordering deterministic so
+/// the alarm's message only ever appears when the tokio timer genuinely could
+/// not fire.
+const BRIDGE_ALARM_GRACE: Duration = Duration::from_secs(5);
+
+/// v1.0.0 #3140 — how often the alarm thread re-checks for early completion.
+///
+/// Bounds how long a finished call leaves its alarm thread alive: at most one
+/// poll interval, so sequential callers never accumulate alarm threads.
+const BRIDGE_ALARM_POLL: Duration = Duration::from_millis(50);
+
+/// v1.0.0 #3140 — cancels a [`spawn_wallclock_alarm`] thread on drop.
+struct WallclockAlarmGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for WallclockAlarmGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// v1.0.0 #3140 — a wall-clock alarm that does NOT depend on any tokio timer.
+///
+/// # Why a plain OS thread
+///
+/// On the multi-thread arm the bridge blocks the CURRENT thread on a runtime
+/// it does not drive. `tokio::time::timeout` there registers with that
+/// runtime's time driver, so if the driver is starved — every worker wedged,
+/// nothing parked to advance it — the timeout never fires and the bound is
+/// theatre. That is precisely the failure #3140 could not rule out.
+///
+/// This alarm sleeps on an ordinary OS thread and signals through a
+/// `oneshot`, whose `send` wakes the parked `block_on` thread directly via its
+/// `Waker`. No timer wheel, no IO driver, no worker: nothing the wedged
+/// runtime can starve. Losing the `select!` race also DROPS the request
+/// future, so reqwest cancels the in-flight socket rather than leaking it.
+///
+/// # Cost
+///
+/// One thread per bridged multi-thread call, terminating within
+/// [`BRIDGE_ALARM_POLL`] of the call finishing (the returned guard flips the
+/// completion flag on drop). Negligible next to the HTTP round-trip the call
+/// is making, and the bridge is a last-resort surface — production hot paths
+/// use the `*_async` variants.
+///
+/// If the thread cannot be spawned (thread exhaustion), the returned future is
+/// simply never ready: the caller degrades to the tokio-timer bound rather
+/// than being handed a spurious immediate expiry.
+fn spawn_wallclock_alarm(
+    budget: Duration,
+) -> (impl std::future::Future<Output = ()>, WallclockAlarmGuard) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let flag = std::sync::Arc::clone(&done);
+    let spawned = std::thread::Builder::new()
+        .name("llm-bridge-alarm".to_string())
+        .spawn(move || {
+            let deadline = Instant::now() + budget;
+            while !flag.load(Ordering::Acquire) {
+                if Instant::now() >= deadline {
+                    let _ = tx.send(());
+                    return;
+                }
+                std::thread::sleep(BRIDGE_ALARM_POLL);
+            }
+        })
+        .is_ok();
+
+    let fired = async move {
+        // A dropped sender (thread exhaustion, or a panic in the alarm thread)
+        // must NOT read as "budget exceeded" — degrade to never-ready instead.
+        if !spawned || rx.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    (fired, WallclockAlarmGuard(done))
+}
+
+pub(crate) fn block_on_local_bounded<F, Fut, T>(budget: Duration, make_fut: F) -> Result<T>
 where
     F: FnOnce() -> Fut + Send,
     Fut: std::future::Future<Output = T>,
     T: Send,
 {
+    // Built lazily INSIDE whichever arm runs: on the scoped-thread arm the
+    // `Fut` must be constructed on the bridge thread (only `F: Send` is
+    // required by this helper's contract, never `Fut: Send`).
+    async fn bounded<F, Fut, T>(budget: Duration, make_fut: F) -> Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        tokio::time::timeout(budget, make_fut())
+            .await
+            .map_err(|_| anyhow!("llm bridge budget {budget:?} exceeded"))
+    }
+
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         match handle.runtime_flavor() {
             tokio::runtime::RuntimeFlavor::MultiThread => {
-                // Productive case — block_in_place yields the worker
-                // thread back to the scheduler while we wait. Safe
-                // even when called from inside another spawn_blocking
-                // closure because block_in_place is a no-op when not
-                // running on a worker thread (the inner block_on then
-                // simply parks the current OS thread).
-                tokio::task::block_in_place(|| handle.block_on(make_fut()))
-            }
-            _ => {
-                // Current-thread runtime — `block_in_place` panics
-                // there, and re-entering the runtime via a fresh
-                // `block_on` deadlocks. FX-D1 (2026-05-27): the
-                // previous design panicked here, but production hit
-                // this branch via `daemon_runtime::build_llm_client`'s
-                // `spawn_blocking` (the blocking pool thread inherits
-                // the outer current-thread runtime handle). We now
-                // move the `FnOnce` future-builder onto a freshly-
-                // scoped OS thread that owns its own one-shot
-                // current-thread runtime. That thread has no
-                // inherited tokio context, so the inner `block_on`
-                // does not re-enter the outer runtime and does not
-                // deadlock.
-                //
-                // We use `std::thread::scope` instead of
-                // `std::thread::spawn` so the closure can borrow
-                // non-`'static` data from the caller (e.g. the
-                // `&self` capture every `block_on_local(|| self.foo_async(...))`
-                // wrapper carries). Scoped threads guarantee the
-                // borrow outlives the spawn-and-join pair.
-                //
-                // Cost: one thread spawn + one join per call. The sync
-                // wrapper is a bridge-of-last-resort surface — every
-                // production hot path either runs on a multi-thread
-                // runtime (which uses the productive arm above) or
-                // calls the `*_async` variant directly. The
-                // current-thread arm is exercised only by tests that
-                // defaulted to current-thread and by the legacy
-                // `spawn_blocking → sync wrapper` chain that FX-D1
-                // surgically migrated to the async path at known
-                // callsites.
-                std::thread::scope(|s| {
-                    s.spawn(move || {
-                        tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .expect("ephemeral runtime builds")
-                            .block_on(make_fut())
+                // The ONLY arm whose timer belongs to a runtime this thread
+                // does not drive, so it is also the only arm that needs the
+                // driver-independent alarm (see `spawn_wallclock_alarm`).
+                // Arms 2 and 3 each own the runtime driving their future, so
+                // their `tokio::time::timeout` cannot be starved.
+                let (alarm, _alarm_guard) =
+                    spawn_wallclock_alarm(budget.saturating_add(BRIDGE_ALARM_GRACE));
+                tokio::task::block_in_place(|| {
+                    handle.block_on(async {
+                        tokio::select! {
+                            out = bounded(budget, make_fut) => out,
+                            () = alarm => Err(anyhow!(
+                                "llm bridge budget {budget:?} exceeded \
+                                 (wall-clock alarm: the ambient runtime never advanced \
+                                  the request future)"
+                            )),
+                        }
                     })
-                    .join()
-                    .expect(
-                        "block_on_local current-thread bridge thread panicked; \
-                         underlying future panicked",
-                    )
                 })
             }
+            _ => std::thread::scope(|s| -> Result<T> {
+                s.spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .context(EPHEMERAL_RUNTIME_BUILD_MSG)?
+                        .block_on(bounded(budget, make_fut))
+                })
+                .join()
+                .map_err(|_| {
+                    anyhow!(
+                        "block_on_local_bounded current-thread bridge thread panicked; \
+                         underlying future panicked"
+                    )
+                })?
+            }),
         }
     } else {
-        // No runtime at all (e.g. a plain `#[test]` that constructs
-        // an `OllamaClient` for unit testing). Build a one-shot
-        // current-thread runtime.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("ephemeral runtime builds")
-            .block_on(make_fut())
+            .context(EPHEMERAL_RUNTIME_BUILD_MSG)?
+            .block_on(bounded(budget, make_fut))
     }
 }
 
@@ -208,6 +322,56 @@ where
 /// `llm.rs` aliases / `config.rs` alias tables, not scattered across
 /// the codebase.
 pub const BACKEND_OLLAMA: &str = "ollama";
+
+/// Canonicalize a free-form model or vendor/model string into its
+/// coarse model-family identifier for cross-family corroboration
+/// diversity checks (#10646 G-03b).
+///
+/// Centralised in `src/llm.rs` alongside the other canonical vendor alias
+/// tables (`#1067` / pm-v3.1 heterogeneous-NHI vendor-literal discipline).
+#[must_use]
+pub fn canonical_model_family(trimmed: &str) -> String {
+    let lower = trimmed.to_ascii_lowercase();
+    let model = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let base = model
+        .split(['-', ':', '_', '.'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(model);
+
+    if base.starts_with("claude") || lower.starts_with("anthropic/") {
+        return "claude".to_string();
+    }
+    if base.starts_with("gpt") || matches!(base, "o1" | "o3" | "o4") || lower.starts_with("openai/")
+    {
+        return "gpt".to_string();
+    }
+    if base.starts_with("gemini") {
+        return "gemini".to_string();
+    }
+    if base.starts_with("grok") || lower.starts_with("xai/") {
+        return "grok".to_string();
+    }
+    if base.starts_with("llama") || lower.starts_with("meta-llama/") {
+        return "llama".to_string();
+    }
+    if base.starts_with("mistral") || base.starts_with("mixtral") || base.starts_with("codestral") {
+        return "mistral".to_string();
+    }
+    if base.starts_with("gemma") {
+        return "gemma".to_string();
+    }
+    if base.starts_with("command") || lower.starts_with("cohere/") {
+        return "cohere".to_string();
+    }
+    base.to_string()
+}
+
+/// Generic OpenAI-compatible escape hatch (`AI_MEMORY_LLM_BACKEND` /
+/// `[llm].backend`). Requires an explicit base URL; no vendor default.
+/// Centralised for the same heterogeneous-NHI vendor-literal discipline
+/// as [`BACKEND_OLLAMA`] (#1067 / pm-v3.1 / #3627).
+pub const BACKEND_OPENAI_COMPATIBLE: &str = "openai-compatible";
 
 /// v0.8.0 #1709 §11.4.C — canonical wire value for the dedicated vLLM
 /// backend alias. vLLM serves an OpenAI-compatible API (`POST
@@ -251,9 +415,6 @@ pub(crate) fn default_base_url_for_alias(alias: &str) -> Option<&'static str> {
         "xai" => Some("https://api.x.ai/v1"),
         "anthropic" => Some("https://api.anthropic.com/v1"),
         "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-        "deepseek" => Some("https://api.deepseek.com/v1"),
-        "kimi" | "moonshot" => Some("https://api.moonshot.cn/v1"),
-        "qwen" | "dashscope" => Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
         "mistral" => Some("https://api.mistral.ai/v1"),
         "groq" => Some("https://api.groq.com/openai/v1"),
         "together" => Some("https://api.together.xyz/v1"),
@@ -286,9 +447,6 @@ fn alias_api_key_env_vars(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "deepseek" => &["DEEPSEEK_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -324,9 +482,9 @@ pub enum LlmProvider {
     /// OpenAI-compatible API: `POST /v1/chat/completions`, `POST
     /// /v1/embeddings`. `Authorization: Bearer <api_key>` header.
     /// Covers xAI Grok, OpenAI, Anthropic (via OpenAI shim), Google
-    /// Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together,
-    /// Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp
-    /// server, and any other vendor following the spec.
+    /// Gemini, Mistral, Groq, Together, Cerebras,
+    /// OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, and any
+    /// other vendor following the spec.
     OpenAiCompatible { api_key: String },
 }
 
@@ -369,6 +527,92 @@ impl Drop for LlmProvider {
     /// no-op. Delegates to [`LlmProvider::zeroize_secrets`].
     fn drop(&mut self) {
         self.zeroize_secrets();
+    }
+}
+
+/// #3648: only bounded, application-owned diagnostics may cross the provider
+/// boundary. Never retain response bodies or arbitrary downstream error sources.
+#[derive(Debug)]
+pub(crate) struct ProviderError {
+    provider: &'static str,
+    failure: ProviderFailure,
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "provider {}: {}", self.provider, self.failure)
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+#[derive(Debug)]
+enum ProviderFailure {
+    Http(u16),
+    InvalidResponse,
+    InvalidJson,
+    Read,
+    Timeout,
+    Connection,
+    Request,
+}
+
+impl std::fmt::Display for ProviderFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(status) => write!(f, "http_status={status}"),
+            Self::InvalidResponse => f.write_str("invalid_response"),
+            Self::InvalidJson => f.write_str("invalid_json"),
+            Self::Read => f.write_str("response_read_failed"),
+            Self::Timeout => f.write_str("request_timeout"),
+            Self::Connection => f.write_str("connection_failed"),
+            Self::Request => f.write_str("request_failed"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderFailure {}
+
+impl LlmProvider {
+    const fn safe_name(&self) -> &'static str {
+        match self {
+            Self::Ollama => BACKEND_OLLAMA,
+            Self::OpenAiCompatible { .. } => "openai_compatible",
+        }
+    }
+
+    fn failure(&self, failure: ProviderFailure) -> ProviderError {
+        ProviderError {
+            provider: self.safe_name(),
+            failure,
+        }
+    }
+
+    fn transport_error(&self, error: &reqwest::Error) -> anyhow::Error {
+        // #3648: preserve classification, never the URL or arbitrary source text.
+        let failure = if error.is_timeout() {
+            ProviderFailure::Timeout
+        } else if error.is_connect() {
+            ProviderFailure::Connection
+        } else {
+            ProviderFailure::Request
+        };
+        self.failure(failure).into()
+    }
+
+    fn http_error(&self, status: reqwest::StatusCode) -> anyhow::Error {
+        self.failure(ProviderFailure::Http(status.as_u16())).into()
+    }
+
+    // The cause comes only from the sanitized response reader below.
+    fn parse_error(&self, cause: anyhow::Error, description: &'static str) -> anyhow::Error {
+        cause
+            .context(self.failure(ProviderFailure::InvalidResponse))
+            .context(description)
+    }
+
+    fn invalid_response(&self, description: &'static str) -> anyhow::Error {
+        anyhow::Error::new(self.failure(ProviderFailure::InvalidResponse)).context(description)
     }
 }
 
@@ -452,6 +696,22 @@ pub enum ChatOutcome {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// #8945 / #8963 — reply completion status and the contradiction verdict
+/// parser live in `src/llm/reply_integrity.rs`.
+mod reply_integrity;
+/// #9213 — degraded-outcome markers of the best-effort LLM hooks.
+pub use reply_integrity::{
+    DEGRADED_HOOK_AUTO_TAG, DEGRADED_HOOK_DETECT_CONTRADICTION, DEGRADED_HOOK_SESSION_SUMMARY,
+    DEGRADED_REASON_LLM_ERROR, DEGRADED_WARN_MESSAGE, REPLY_FAILURE_REASONS, degraded_hook_entry,
+    record_degraded_hook,
+};
+pub use reply_integrity::{
+    ERR_CONTRADICTION_UNCLASSIFIABLE, ERR_OLLAMA_NO_CONTENT, ERR_OPENAI_NO_CONTENT,
+    ERR_REPLY_EMPTY, ERR_REPLY_FILTERED, ERR_REPLY_NO_STOP_REASON, ERR_REPLY_NOT_DONE,
+    ERR_REPLY_TOOL_STOP, ERR_REPLY_TRUNCATED, ERR_REPLY_UNRECOGNISED_STOP, ReplyCompletion,
+    parse_contradiction_verdict, reply_failure_reason,
+};
+
 /// #1866 — parse an assistant `message` object's `tool_calls` array into
 /// typed [`ToolCall`]s.
 ///
@@ -495,6 +755,57 @@ const PULL_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// v0.7.0 F6 — health-probe timeout. Quick check at /api/tags.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// #4193 — the one posture-aware reqwest builder every inference client
+/// starts from (proxies refused + redirects disabled outside `allow`).
+mod egress_policy;
+
+/// v1.0.0 #3140 — multiplier applied to the largest *inner* reqwest
+/// timeout of a call to derive that call's **bridge budget**, the outer
+/// wall-clock ceiling enforced by [`block_on_local_bounded`].
+///
+/// The outer budget must strictly EXCEED the inner per-request timeout so
+/// the bridge never truncates a request the HTTP client would still have
+/// completed. It fires only when the inner timeout failed to release the
+/// caller at all — the wedge shape #3140 hit, where the future was parked
+/// on a runtime driver that never ran.
+const BRIDGE_BUDGET_FACTOR: u64 = 2;
+
+/// v1.0.0 #3140 — bridge budget for a single chat/embed generation
+/// round-trip (inner ceiling [`GENERATE_TIMEOUT`]).
+const BRIDGE_GENERATE_BUDGET: Duration =
+    Duration::from_secs(GENERATE_TIMEOUT.as_secs() * BRIDGE_BUDGET_FACTOR);
+
+/// v1.0.0 #3140 — bridge budget for a health probe (inner ceiling
+/// [`HEALTH_TIMEOUT`]).
+const BRIDGE_HEALTH_BUDGET: Duration =
+    Duration::from_secs(HEALTH_TIMEOUT.as_secs() * BRIDGE_BUDGET_FACTOR);
+
+/// v1.0.0 #3140 — bridge budget for a `/api/tags` listing followed by a
+/// model `/api/pull` (inner ceiling [`PULL_TIMEOUT`], which already
+/// dominates [`GENERATE_TIMEOUT`]).
+const BRIDGE_PULL_BUDGET: Duration =
+    Duration::from_secs(PULL_TIMEOUT.as_secs() * BRIDGE_BUDGET_FACTOR);
+
+/// v1.0.0 #3140 — bridge budget for a BATCHED embed.
+///
+/// A batch fans out to an input-dependent number of round-trips (one per
+/// sub-batch, degrading to one per text when a sub-batch is rejected), so a
+/// fixed constant would either truncate a legitimate large backfill or be so
+/// large as to be meaningless. Scaling with the input keeps the budget an
+/// honest ceiling: the true worst case is one [`GENERATE_TIMEOUT`]-bounded
+/// request per text, and this is twice that.
+fn bridge_embed_batch_budget(n_texts: usize) -> Duration {
+    let factor = u32::try_from(n_texts.max(1)).unwrap_or(u32::MAX);
+    BRIDGE_GENERATE_BUDGET.saturating_mul(factor)
+}
+
+/// v1.0.0 #3140 — single source for the ephemeral-runtime build-failure
+/// message shared by both sync↔async bridge helpers (the
+/// no-hardcoded-literals gate requires a literal on 3+ production sites to
+/// be a named `const`).
+const EPHEMERAL_RUNTIME_BUILD_MSG: &str = "ephemeral runtime builds";
+
 /// v0.7.0 F6 — circuit-breaker window. After [`CIRCUIT_BREAKER_THRESHOLD`]
 /// consecutive failures the client fast-fails until this window elapses.
 /// Re-establishes a probe attempt after the window.
@@ -567,7 +878,8 @@ async fn read_capped_bytes_inner(mut resp: reqwest::Response, cap: usize) -> Res
     while let Some(chunk) = resp
         .chunk()
         .await
-        .context("Failed to read LLM response chunk")?
+        // #3648: transport sources can carry sensitive URLs; discard at this boundary.
+        .map_err(|_| ProviderFailure::Read)?
     {
         if buf.len().saturating_add(chunk.len()) > cap {
             return Err(anyhow!(
@@ -584,18 +896,8 @@ async fn read_capped_bytes_inner(mut resp: reqwest::Response, cap: usize) -> Res
 /// memory.
 async fn read_capped_json(resp: reqwest::Response) -> Result<Value> {
     let bytes = read_capped_bytes(resp).await?;
-    serde_json::from_slice(&bytes).context("Failed to parse LLM response body as JSON")
-}
-
-/// Buffer a response body under [`MAX_LLM_RESPONSE_BYTES`] and decode it
-/// as UTF-8 (lossy). Drop-in replacement for `resp.text().await` used on
-/// error paths so a hostile endpoint cannot blow memory through an
-/// oversize *error* body either.
-async fn read_capped_text(resp: reqwest::Response) -> String {
-    match read_capped_bytes(resp).await {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) => format!("<error body unavailable: {e}>"),
-    }
+    // #3648: parser diagnostics are downstream data, not safe log metadata.
+    serde_json::from_slice(&bytes).map_err(|_| ProviderFailure::InvalidJson.into())
 }
 
 /// #1393 — system prompt for [`OllamaClient::classify_kind`]. Constrains the
@@ -624,13 +926,30 @@ pub(crate) fn parse_classified_kind(text: &str) -> Option<crate::models::MemoryK
         .find_map(|tok| crate::models::MemoryKind::from_str(&tok.to_ascii_lowercase()))
 }
 
+/// #4341 — convert one embedding array to `f32`, refusing the WHOLE vector
+/// when any element is not a JSON number or does not fit a finite `f32` (an
+/// `as` cast saturates an out-of-range value to +/-inf). Dropping a bad
+/// element instead would return a vector shorter than the model's dimension
+/// as a success. `None` means the envelope is malformed.
+fn embedding_floats(values: &[Value]) -> Option<Vec<f32>> {
+    values
+        .iter()
+        .map(|v| {
+            #[allow(clippy::cast_possible_truncation)]
+            let f = v.as_f64()? as f32;
+            f.is_finite().then_some(f)
+        })
+        .collect()
+}
+
 /// #1603 — parse a batched OpenAI-compatible `/embeddings` response
 /// (`{"data": [{"index": i, "embedding": [...]}, ...]}`) into one
 /// vector per input, in INPUT order. The spec allows providers to
 /// reorder `data`, so each element's `index` field places its vector;
 /// elements without an `index` fall back to positional order. Errors on
 /// a missing/short `data` array, a missing `embedding`, an
-/// out-of-range/duplicate `index`, an empty vector, or a final count
+/// out-of-range/duplicate `index`, an empty vector, a non-numeric or
+/// non-finite element (#4341), or a final count
 /// that does not match `expected_len` — a misaligned batch must fail
 /// loudly rather than pair texts with the wrong vectors.
 fn parse_openai_embeddings_batch(body: &Value, expected_len: usize) -> Result<Vec<Vec<f32>>> {
@@ -661,11 +980,9 @@ fn parse_openai_embeddings_batch(body: &Value, expected_len: usize) -> Result<Ve
         let arr = item["embedding"].as_array().ok_or_else(|| {
             anyhow!("Missing 'data[{pos}].embedding' in OpenAI-compatible embed response")
         })?;
-        #[allow(clippy::cast_possible_truncation)]
-        let floats: Vec<f32> = arr
-            .iter()
-            .filter_map(|v| v.as_f64().map(|f| f as f32))
-            .collect();
+        let floats = embedding_floats(arr).ok_or_else(|| {
+            anyhow!("Non-numeric or non-finite element at index {idx} in embed response")
+        })?;
         if floats.is_empty() {
             return Err(anyhow!("Empty embedding at index {idx} in embed response"));
         }
@@ -680,19 +997,110 @@ const QUERY_EXPANSION_PROMPT: &str = r"You are a search query expander. Given a 
 
 Query: {query}";
 
-const SUMMARIZE_PROMPT: &str = r"Summarize the following memories into a single concise paragraph. Preserve all key facts, decisions, and technical details.
-
-{memories}";
+// #8443: the summarise prompt and its renderer live beside the grounding block.
+pub use crate::role_grounding::{SUMMARIZE_PROMPT, render_summarize_prompt};
 
 const AUTO_TAG_PROMPT: &str = r"Generate 3-5 short tags for categorizing this memory. Return ONLY the tags, one per line, lowercase, no symbols.
 
 Title: {title}
 Content: {content}";
 
+// F-L1 (contradiction-detector hardening) — the bare pre-hardening prompt
+// ("Do these two statements contradict each other? yes/no") gave a strong
+// model (grok-4.5) correct verdicts, but a WEAK local model on the bare form
+// would cry wolf on two benign shapes: a temporal supersession ("X was down"
+// vs. "X is up") and a pair about different subjects. Both spurious
+// `contradicts` edges degrade an AI-NHI's reasoning. The two discriminator
+// clauses below instruct the model to answer "no" for exactly those shapes;
+// the deterministic `shares_subject_token` pre-check (below) is the primary,
+// model-strength-independent guard that gates this call.
 const CONTRADICTION_PROMPT: &str = r#"Do these two statements contradict each other? Answer ONLY "yes" or "no".
+
+A contradiction requires that both statements refer to the SAME subject AND cannot both be true at the same point in time.
+
+Answer "no" if EITHER of these holds:
+- Temporal update: the statements describe the SAME subject at DIFFERENT points in time and one simply supersedes the other (e.g. "the server was down" then "the server is up" — a status that changed over time is an update, NOT a contradiction).
+- Different subjects: the statements are about DIFFERENT subjects and can both be true independently.
 
 Statement A: {a}
 Statement B: {b}"#;
+
+/// F-L1 — minimum length (in bytes) for a token to count as a "subject"
+/// token. Drops single-character noise (`a`, `I`, stray digits) that carries
+/// no subject discrimination. Numeric tokens like `200` / `500` (length 3)
+/// are retained, which is load-bearing for the genuine-contradiction control.
+const MIN_SUBJECT_TOKEN_LEN: usize = 2;
+
+/// F-L1 — conservative stopword set for the contradiction subject-overlap
+/// pre-check. Deliberately MODEST: articles, pronouns, prepositions,
+/// conjunctions, copula/auxiliary verbs, negations, and a few discourse
+/// words — NOT domain nouns, adjectives, or main verbs. Over-stopwording
+/// would strip a shared subject and cause the pre-check to over-suppress a
+/// genuine contradiction; under-stopwording only costs an extra LLM call the
+/// model then adjudicates. Negations (`not`/`no`/`never`) are stopped because
+/// a contradiction's subject anchor is a shared NOUN, never the negation
+/// itself, and two unrelated statements both containing "not" must not be
+/// passed through on that basis alone.
+const CONTRADICTION_STOPWORDS: &[&str] = &[
+    "a", "an", "the", "this", "that", "these", "those", "is", "are", "was", "were", "be", "been",
+    "being", "am", "will", "would", "shall", "should", "can", "could", "may", "might", "must",
+    "do", "does", "did", "done", "has", "have", "had", "i", "you", "he", "she", "it", "we", "they",
+    "me", "him", "her", "us", "them", "my", "your", "his", "its", "our", "their", "and", "or",
+    "but", "nor", "so", "yet", "of", "to", "in", "on", "at", "by", "for", "with", "from", "as",
+    "into", "onto", "than", "then", "not", "no", "never", "if", "when", "while", "which", "who",
+    "whom", "whose", "what", "where", "why", "how", "there", "here", "now", "just", "also", "very",
+    "too", "about", "over", "under", "out", "off",
+];
+
+/// F-L1 — extract the set of meaningful "subject" tokens from a statement:
+/// lowercase alphanumeric content words with stopwords and sub-`MIN_SUBJECT_TOKEN_LEN`
+/// tokens removed. Pure. Over-including a token can only cost an LLM call,
+/// never a wrong edge, so the extraction leans permissive.
+fn subject_tokens(statement: &str) -> std::collections::HashSet<String> {
+    statement
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|word| {
+            let lowered = word.to_lowercase();
+            if lowered.len() < MIN_SUBJECT_TOKEN_LEN
+                || CONTRADICTION_STOPWORDS.contains(&lowered.as_str())
+            {
+                None
+            } else {
+                Some(lowered)
+            }
+        })
+        .collect()
+}
+
+/// F-L1 — deterministic subject-overlap pre-check for contradiction
+/// detection. Returns `true` when the two statements share at least one
+/// meaningful subject token (i.e. they are "possibly related" and the LLM
+/// SHOULD be consulted), and `false` when they share no meaningful token, in
+/// which case the caller short-circuits to `contradicts = false` WITHOUT an
+/// LLM round-trip.
+///
+/// This is the cheapest, most robust guard against a weak local model crying
+/// wolf on different-subject pairs: two statements with no shared subject
+/// cannot contradict each other, regardless of model strength. It is
+/// deliberately conservative — ANY shared content word (or a degenerate
+/// statement with no discriminating tokens) passes the pair THROUGH to the
+/// LLM — because a false negative here only suppresses one contradiction edge
+/// (the safe direction: fewer edges, never WRONG results, per the North
+/// Star), while a false positive merely pays one LLM call the model then
+/// adjudicates against the hardened prompt above.
+fn shares_subject_token(a: &str, b: &str) -> bool {
+    let tokens_a = subject_tokens(a);
+    if tokens_a.is_empty() {
+        // No discriminating tokens on one side — do NOT suppress; let the LLM
+        // decide. Preserves the historical behaviour for degenerate inputs.
+        return true;
+    }
+    let tokens_b = subject_tokens(b);
+    if tokens_b.is_empty() {
+        return true;
+    }
+    tokens_a.iter().any(|token| tokens_b.contains(token))
+}
 
 /// v0.7.0 F6 — lightweight circuit-breaker state. Tracks the last failure
 /// and a rolling consecutive-failure count. When the count crosses
@@ -740,10 +1148,10 @@ impl BreakerState {
 pub struct OllamaClient {
     /// #1066 (2026-05-21) — LLM provider wire shape. `Ollama` for the
     /// historical native API path; `OpenAiCompatible` for xAI, OpenAI,
-    /// Anthropic (OpenAI shim), Google Gemini, DeepSeek, Kimi, Qwen,
-    /// Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
-    /// LMStudio, vLLM, llama.cpp server, and any other vendor that
-    /// follows the OpenAI chat-completions spec. The legacy struct
+    /// Anthropic (OpenAI shim), Google Gemini, Mistral,
+    /// Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM,
+    /// llama.cpp server, and any other vendor that follows the OpenAI
+    /// chat-completions spec. The legacy struct
     /// name is preserved for call-site backward compatibility; a
     /// future rename to `LlmClient` is non-breaking.
     provider: LlmProvider,
@@ -788,6 +1196,23 @@ impl OllamaClient {
         &self.model
     }
 
+    /// Cheap retarget: share this handle's HTTP pool (`reqwest::Client` is
+    /// an Arc bump — OWNERSHIP-21) and provider, with a different model
+    /// name. Circuit breaker is reset. Used by the #2469 hot-swap stress
+    /// so 2000 swaps do not re-run rustls `CryptoProvider` / TLS client
+    /// construction on the hosted runner.
+    #[must_use]
+    pub fn with_model(&self, model: impl Into<String>) -> Self {
+        Self {
+            provider: self.provider.clone(),
+            base_url: self.base_url.clone(),
+            model: model.into(),
+            client: self.client.clone(),
+            breaker: Mutex::new(BreakerState::new()),
+            embed_dimensions: self.embed_dimensions,
+        }
+    }
+
     /// v0.9.0 §25.3 S1 (D3-012, #1870) — the resolved backend/provider
     /// wire-shape selector, for model-family attestation
     /// (`model_attestations.provider`).
@@ -795,7 +1220,7 @@ impl OllamaClient {
     pub fn provider_label(&self) -> &'static str {
         match &self.provider {
             LlmProvider::Ollama => "ollama",
-            LlmProvider::OpenAiCompatible { .. } => "openai-compatible",
+            LlmProvider::OpenAiCompatible { .. } => BACKEND_OPENAI_COMPATIBLE,
         }
     }
 
@@ -835,17 +1260,16 @@ impl OllamaClient {
     /// Reads:
     /// - `AI_MEMORY_LLM_BACKEND` — `ollama` (default) | `openai-compatible`
     ///   | one of the per-vendor aliases (`xai`, `openai`, `anthropic`,
-    ///   `gemini`, `deepseek`, `kimi`, `qwen`, `mistral`, `groq`,
-    ///   `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`,
-    ///   `vllm`).
+    ///   `gemini`, `mistral`, `groq`, `together`,
+    ///   `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm`).
     /// - `AI_MEMORY_LLM_BASE_URL` — overrides the default per-alias URL.
     /// - `AI_MEMORY_LLM_API_KEY` — Bearer auth secret for the
     ///   OpenAI-compatible path. Per-alias fallback env vars are also
     ///   consulted (`XAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-    ///   `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`,
-    ///   `DASHSCOPE_API_KEY`, etc.).
+    ///   `GEMINI_API_KEY`, `MISTRAL_API_KEY`,
+    ///   etc.).
     /// - `AI_MEMORY_LLM_MODEL` — model name (`grok-4`, `gpt-5`,
-    ///   `claude-opus-4.7`, `gemini-2.0-flash`, `deepseek-chat`, etc.).
+    ///   `claude-opus-4.7`, `gemini-2.0-flash`, etc.).
     /// - Legacy `OLLAMA_BASE_URL` is still honored when backend is
     ///   `ollama` (or unset).
     ///
@@ -873,9 +1297,6 @@ impl OllamaClient {
                 "openai" => "gpt-5".to_string(),
                 "anthropic" => "claude-opus-4.7".to_string(),
                 "gemini" => "gemini-2.0-flash".to_string(),
-                "deepseek" => "deepseek-chat".to_string(),
-                "kimi" | "moonshot" => "moonshot-v1-8k".to_string(),
-                "qwen" | "dashscope" => "qwen-max".to_string(),
                 "mistral" => "mistral-large-latest".to_string(),
                 "groq" => "llama-3.3-70b-versatile".to_string(),
                 "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_string(),
@@ -899,7 +1320,7 @@ impl OllamaClient {
                     .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
                 Self::new_with_url(&base_url, &model).map(Some)
             }
-            "openai-compatible" => {
+            BACKEND_OPENAI_COMPATIBLE => {
                 let base_url = std::env::var("AI_MEMORY_LLM_BASE_URL")
                     .ok()
                     .filter(|s| !s.trim().is_empty())
@@ -923,13 +1344,7 @@ impl OllamaClient {
             }
             alias => {
                 let Some(default_url) = default_base_url_for_alias(alias) else {
-                    return Err(anyhow!(
-                        "AI_MEMORY_LLM_BACKEND={alias} is not a recognized \
-                         backend alias. Valid values: ollama, openai-compatible, \
-                         openai, xai, anthropic, gemini, deepseek, kimi, qwen, \
-                         mistral, groq, together, cerebras, openrouter, \
-                         fireworks, lmstudio, vllm"
-                    ));
+                    return Err(unrecognized_llm_backend_error(alias));
                 };
                 let base_url = std::env::var("AI_MEMORY_LLM_BASE_URL")
                     .ok()
@@ -1013,8 +1428,9 @@ impl OllamaClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the HTTP client itself fails to build, or
-    /// if the Ollama-backend reachability check fails the same way
+    /// Returns an error if the backend selector is not a recognized
+    /// alias (#3627), if the HTTP client itself fails to build, or if
+    /// the Ollama-backend reachability check fails the same way
     /// [`Self::new_with_url`] already fails.
     pub fn build_from_resolved(resolved: &crate::config::ResolvedLlm) -> Result<Option<Self>> {
         // Surface the resolved provenance for operator-facing debugging
@@ -1023,10 +1439,15 @@ impl OllamaClient {
             "LLM client construction via #1146 resolver — backend={}, model={}, base_url={}, key_source={}, source={}",
             resolved.backend,
             resolved.model,
-            resolved.base_url,
+            crate::url_display::url_origin(&resolved.base_url),
             resolved.api_key_source.as_str(),
             resolved.source.as_str(),
         );
+
+        // #3627 — fail closed before any wire shape is built.
+        if !is_recognized_llm_backend(&resolved.backend) {
+            return Err(unrecognized_llm_backend_error(&resolved.backend));
+        }
 
         if resolved.backend == BACKEND_OLLAMA {
             return Self::new_with_url(&resolved.base_url, &resolved.model).map(Some);
@@ -1054,26 +1475,26 @@ impl OllamaClient {
     /// FX-D1 (v0.7.0, 2026-05-27) — async sibling of
     /// [`Self::build_from_resolved`]. Surgical fix for the
     /// `daemon_runtime::build_llm_client` callsite that hit the
-    /// FX-C1 `block_on_local` current-thread panic: the daemon
+    /// FX-C1 sync↔async-bridge current-thread panic: the daemon
     /// wrapped this sync constructor in `tokio::task::spawn_blocking`,
     /// and the blocking pool thread inherited the outer (current-
     /// thread, in `#[tokio::test]`) runtime handle, which drove
-    /// `block_on_local` into its panic arm.
+    /// the bridge into its (since-removed) panic arm.
     ///
     /// Callers already on a tokio runtime — the daemon's
     /// `build_llm_client`, `mcp/mod.rs::run_mcp_server` once it
     /// migrates, and CLI atomise/curator builders — should call this
     /// directly to bypass the sync→async bridge entirely. The Ollama
     /// arm now goes through [`Self::new_with_url_async`] (no
-    /// `block_on_local`); the non-Ollama arm uses
+    /// `block_on_local_bounded`); the non-Ollama arm uses
     /// [`Self::new_openai_compatible`] which is already pure-sync
     /// (no I/O — just a `reqwest::Client::builder`).
     ///
     /// # Errors
     ///
-    /// Same conditions as [`Self::build_from_resolved`]: Ollama
-    /// reachability failure, missing API key for a non-Ollama
-    /// backend, or HTTP client build failure.
+    /// Same conditions as [`Self::build_from_resolved`]: unrecognized
+    /// selector (#3627), Ollama reachability, missing API key, or
+    /// client build failure.
     pub async fn build_from_resolved_async(
         resolved: &crate::config::ResolvedLlm,
     ) -> Result<Option<Self>> {
@@ -1081,10 +1502,15 @@ impl OllamaClient {
             "LLM client construction via #1146 resolver (async, FX-D1) — backend={}, model={}, base_url={}, key_source={}, source={}",
             resolved.backend,
             resolved.model,
-            resolved.base_url,
+            crate::url_display::url_origin(&resolved.base_url),
             resolved.api_key_source.as_str(),
             resolved.source.as_str(),
         );
+
+        // #3627 — same gate as the sync twin (daemon/MCP boot path).
+        if !is_recognized_llm_backend(&resolved.backend) {
+            return Err(unrecognized_llm_backend_error(&resolved.backend));
+        }
 
         if resolved.backend == BACKEND_OLLAMA {
             return Self::new_with_url_async(&resolved.base_url, &resolved.model)
@@ -1122,17 +1548,17 @@ impl OllamaClient {
 
     /// #1066 — Construct an OpenAI-compatible client for any vendor whose
     /// `/v1/chat/completions` endpoint follows the OpenAI spec (xAI Grok,
-    /// OpenAI, Anthropic via OpenAI shim, Google Gemini, DeepSeek, Kimi,
-    /// Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
+    /// OpenAI, Anthropic via OpenAI shim, Google Gemini,
+    /// Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
     /// LMStudio, vLLM, llama.cpp server, …).
     ///
     /// # Errors
     ///
     /// Returns an error if the HTTP client fails to build.
     pub fn new_openai_compatible(base_url: &str, model: &str, api_key: &str) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(GENERATE_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        // #4193 — one posture-aware builder: proxies refused and redirects
+        // disabled outside `allow` (byte-identical legacy under `allow`).
+        let client = egress_policy::inference_client_builder()
             .build()
             .context("Failed to build HTTP client")?;
         Ok(Self {
@@ -1165,7 +1591,7 @@ impl OllamaClient {
     /// `timeout` is preserved at [`GENERATE_TIMEOUT`].
     ///
     /// **PERF-9 (v0.7.0 FX-C1, 2026-05-26).** Sync wrapper around
-    /// [`Self::new_with_url_async`] via the `block_on_local` helper.
+    /// [`Self::new_with_url_async`] via the `block_on_local_bounded` helper.
     /// Callers already on a tokio runtime should prefer the async
     /// constructor directly.
     ///
@@ -1177,7 +1603,9 @@ impl OllamaClient {
     /// verification to first-use should use
     /// [`Self::new_with_url_no_health_check`] instead.
     pub fn new_with_url(base_url: &str, model: &str) -> Result<Self> {
-        block_on_local(|| Self::new_with_url_async(base_url, model))
+        block_on_local_bounded(BRIDGE_HEALTH_BUDGET, || {
+            Self::new_with_url_async(base_url, model)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async constructor variant. Builds the
@@ -1192,7 +1620,7 @@ impl OllamaClient {
             return Err(anyhow!(
                 "Ollama is not running or not reachable at {}. \
                  Start it with: ollama serve",
-                instance.base_url
+                crate::url_display::url_origin(&instance.base_url)
             ));
         }
 
@@ -1216,9 +1644,9 @@ impl OllamaClient {
     /// time validation is required (e.g. CLI commands that fail
     /// fast on bring-up).
     pub fn new_with_url_no_health_check(base_url: &str, model: &str) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(GENERATE_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        // #4193 — one posture-aware builder: proxies refused and redirects
+        // disabled outside `allow` (byte-identical legacy under `allow`).
+        let client = egress_policy::inference_client_builder()
             .build()
             .context("Failed to build HTTP client")?;
 
@@ -1230,6 +1658,221 @@ impl OllamaClient {
             breaker: Mutex::new(BreakerState::new()),
             embed_dimensions: None,
         })
+    }
+
+    // ===================================================================
+    // #3822 (5-agent vote 4d3ea1c5, option A) — `internal-only` egress
+    // pinned client constructors. Under `AI_MEMORY_INFERENCE_EGRESS=internal-only`
+    // the boot chokepoint resolves the target (`crate::egress::admit_inference_target`)
+    // and pins the boot-resolved internal addresses into the reqwest client:
+    // `resolve_to_addrs` (close the DNS-rebind window), `redirect(Policy::none())`
+    // (a redirect could reach an un-pinned address), and `.no_proxy()` (A3 — a
+    // pinned address a proxy never connects to would defeat the pin; a proxied
+    // internal endpoint is v1.x). A DNS change after boot requires a swap (A6,
+    // `crate::reload::resolve_and_build_mcp_llm` re-runs admit + re-pins).
+    // ===================================================================
+
+    /// #3822 (A2/A3) — apply the internal-only pin to a reqwest builder.
+    fn apply_internal_egress_pin(
+        builder: reqwest::ClientBuilder,
+        host: &str,
+        addrs: &[std::net::SocketAddr],
+    ) -> reqwest::ClientBuilder {
+        builder
+            .resolve_to_addrs(host, addrs)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+    }
+
+    /// #3822 — pinned variant of [`Self::new_openai_compatible`].
+    ///
+    /// # Errors
+    /// Returns an error if the HTTP client fails to build.
+    pub fn new_openai_compatible_pinned(
+        base_url: &str,
+        model: &str,
+        api_key: &str,
+        host: &str,
+        addrs: &[std::net::SocketAddr],
+    ) -> Result<Self> {
+        let client =
+            Self::apply_internal_egress_pin(egress_policy::inference_client_builder(), host, addrs)
+                .build()
+                .context("Failed to build pinned HTTP client (internal-only egress)")?;
+        Ok(Self {
+            provider: LlmProvider::OpenAiCompatible {
+                api_key: api_key.to_string(),
+            },
+            base_url: base_url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+            client,
+            breaker: Mutex::new(BreakerState::new()),
+            embed_dimensions: None,
+        })
+    }
+
+    /// #3822 — pinned variant of [`Self::new_with_url_no_health_check`].
+    ///
+    /// # Errors
+    /// Returns an error if the HTTP client fails to build.
+    pub fn new_with_url_no_health_check_pinned(
+        base_url: &str,
+        model: &str,
+        host: &str,
+        addrs: &[std::net::SocketAddr],
+    ) -> Result<Self> {
+        let client =
+            Self::apply_internal_egress_pin(egress_policy::inference_client_builder(), host, addrs)
+                .build()
+                .context("Failed to build pinned HTTP client (internal-only egress)")?;
+        Ok(Self {
+            provider: LlmProvider::Ollama,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+            client,
+            breaker: Mutex::new(BreakerState::new()),
+            embed_dimensions: None,
+        })
+    }
+
+    /// #3822 — pinned async Ollama constructor (mirrors
+    /// [`Self::new_with_url_async`]: pinned client + `/api/tags` health probe).
+    ///
+    /// # Errors
+    /// Client build failure, or Ollama not reachable at the pinned target.
+    pub async fn new_with_url_async_pinned(
+        base_url: &str,
+        model: &str,
+        host: &str,
+        addrs: &[std::net::SocketAddr],
+    ) -> Result<Self> {
+        let instance = Self::new_with_url_no_health_check_pinned(base_url, model, host, addrs)?;
+        if !instance.is_available_async().await {
+            return Err(anyhow!(
+                "Ollama is not running or not reachable at the pinned internal target {}. Start it with: ollama serve",
+                crate::url_display::url_origin(&instance.base_url)
+            ));
+        }
+        Ok(instance)
+    }
+
+    /// #3822 — pinned sync Ollama constructor (mirrors [`Self::new_with_url`]:
+    /// bridges to the async pinned constructor with the health probe).
+    ///
+    /// # Errors
+    /// Client build failure, or Ollama not reachable.
+    pub fn new_with_url_pinned(
+        base_url: &str,
+        model: &str,
+        host: &str,
+        addrs: &[std::net::SocketAddr],
+    ) -> Result<Self> {
+        block_on_local_bounded(BRIDGE_HEALTH_BUDGET, || {
+            Self::new_with_url_async_pinned(base_url, model, host, addrs)
+        })?
+    }
+
+    /// #3822 — pinned sibling of [`Self::build_from_resolved`]. `pin = Some`
+    /// (internal-only) builds a pinned client; `None` delegates to the
+    /// byte-identical-legacy [`Self::build_from_resolved`].
+    ///
+    /// # Errors
+    /// Same conditions as [`Self::build_from_resolved`].
+    pub fn build_from_resolved_pinned(
+        resolved: &crate::config::ResolvedLlm,
+        pin: Option<&crate::egress::PinnedTarget>,
+    ) -> Result<Option<Self>> {
+        let Some(pin) = pin else {
+            return Self::build_from_resolved(resolved);
+        };
+        if !is_recognized_llm_backend(&resolved.backend) {
+            return Err(unrecognized_llm_backend_error(&resolved.backend));
+        }
+        if resolved.backend == BACKEND_OLLAMA {
+            return Self::new_with_url_pinned(
+                &resolved.base_url,
+                &resolved.model,
+                &pin.host,
+                &pin.addrs,
+            )
+            .map(Some);
+        }
+        let Some(api_key) = resolved.api_key() else {
+            return Err(anyhow!(
+                "LLM backend `{}` requires an API key but the resolver produced none (KeySource = {}).",
+                resolved.backend,
+                resolved.api_key_source.as_str(),
+            ));
+        };
+        Self::new_openai_compatible_pinned(
+            &resolved.base_url,
+            &resolved.model,
+            api_key,
+            &pin.host,
+            &pin.addrs,
+        )
+        .map(Some)
+    }
+
+    /// #3822 — pinned async sibling of [`Self::build_from_resolved_async`].
+    ///
+    /// # Errors
+    /// Same conditions as [`Self::build_from_resolved_async`].
+    pub async fn build_from_resolved_async_pinned(
+        resolved: &crate::config::ResolvedLlm,
+        pin: Option<&crate::egress::PinnedTarget>,
+    ) -> Result<Option<Self>> {
+        let Some(pin) = pin else {
+            return Self::build_from_resolved_async(resolved).await;
+        };
+        if !is_recognized_llm_backend(&resolved.backend) {
+            return Err(unrecognized_llm_backend_error(&resolved.backend));
+        }
+        if resolved.backend == BACKEND_OLLAMA {
+            return Self::new_with_url_async_pinned(
+                &resolved.base_url,
+                &resolved.model,
+                &pin.host,
+                &pin.addrs,
+            )
+            .await
+            .map(Some);
+        }
+        let Some(api_key) = resolved.api_key() else {
+            return Err(anyhow!(
+                "LLM backend `{}` requires an API key but the resolver produced none (KeySource = {}).",
+                resolved.backend,
+                resolved.api_key_source.as_str(),
+            ));
+        };
+        Self::new_openai_compatible_pinned(
+            &resolved.base_url,
+            &resolved.model,
+            api_key,
+            &pin.host,
+            &pin.addrs,
+        )
+        .map(Some)
+    }
+
+    /// v1.0.0 #3523 — TEST-ONLY probe-free constructor (#3509 load-flake
+    /// class): `new_with_url`'s `GET /api/tags` probe crosses the sync->async
+    /// bridge under a 10 s budget and times out under concurrent build load,
+    /// failing tests that assert nothing about it.
+    ///
+    /// STRUCTURAL, never a runtime flag: `cfg(any(test, feature =
+    /// "test-support"))` means a release build compiles neither this fn nor
+    /// any call to it. DELEGATES to [`Self::new_with_url_no_health_check`] so
+    /// the construction path cannot drift — that fn keeps PRODUCTION callers
+    /// (e.g. [`Self::new_with_url_async`]) and is deliberately NOT gated.
+    /// The no-production-caller invariant is pinned by
+    /// `tests/agent_id_seam_structural_3523.rs`.
+    ///
+    /// # Errors
+    /// Propagates a `reqwest` client build failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_tests_without_probe(base_url: &str, model: &str) -> Result<Self> {
+        Self::new_with_url_no_health_check(base_url, model)
     }
 
     /// v0.7.0 F6 — observe the breaker's state without acquiring it for
@@ -1248,6 +1891,48 @@ impl OllamaClient {
     fn note_success(&self) {
         if let Ok(mut b) = self.breaker.lock() {
             b.record_success();
+        }
+    }
+
+    /// #8963 — accept a chat reply only when its stop reason proves it is
+    /// complete, then return its text, refusing an empty one.
+    ///
+    /// `tool_stop_ok` is true only on the tool-calling path after a
+    /// structured tool call was parsed. The endpoint answered well-formed
+    /// JSON, so the breaker records a success either way: the breaker
+    /// measures endpoint liveness, and a length-capped reply proves it.
+    ///
+    /// # Errors
+    ///
+    /// An `invalid_response` error naming the incomplete form (one of the
+    /// `ERR_REPLY_*` constants) for a truncated, filtered, unfinished,
+    /// stop-reason-less, unrecognised or empty reply, and the
+    /// `missing_content` description when the content field is absent.
+    fn accept_complete_reply(
+        &self,
+        body: &Value,
+        content: Option<&str>,
+        missing_content: &'static str,
+    ) -> Result<String> {
+        let Some(text) = content else {
+            self.note_failure();
+            return Err(self.provider.invalid_response(missing_content));
+        };
+        self.note_success();
+        self.require_complete(body, false)?;
+        if text.trim().is_empty() {
+            return Err(self.provider.invalid_response(ERR_REPLY_EMPTY));
+        }
+        Ok(text.to_string())
+    }
+
+    /// #8963 — map the body's [`ReplyCompletion`] to `Ok(())` only for a
+    /// normal stop (or a tool-call stop when `tool_stop_ok`).
+    fn require_complete(&self, body: &Value, tool_stop_ok: bool) -> Result<()> {
+        match ReplyCompletion::of(&self.provider, body) {
+            ReplyCompletion::Complete => Ok(()),
+            ReplyCompletion::ToolCalls if tool_stop_ok => Ok(()),
+            other => Err(self.provider.invalid_response(other.error_text())),
         }
     }
 
@@ -1274,7 +1959,17 @@ impl OllamaClient {
     /// [`Self::is_available_async`]. The async variant should be
     /// preferred by every callsite already on a tokio runtime.
     pub fn is_available(&self) -> bool {
-        block_on_local(|| self.is_available_async())
+        // #3140 — a health probe that outlives its bridge budget IS
+        // "not available"; degrade to false rather than park the caller.
+        block_on_local_bounded(BRIDGE_HEALTH_BUDGET, || self.is_available_async()).unwrap_or_else(
+            |e| {
+                tracing::warn!(
+                    error = %e,
+                    "LLM health probe failed at the sync↔async bridge; treating as unavailable"
+                );
+                false
+            },
+        )
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::is_available`].
@@ -1306,7 +2001,7 @@ impl OllamaClient {
     /// **PERF-9 (v0.7.0 FX-C1)** — sync wrapper around
     /// [`Self::ensure_model_async`].
     pub fn ensure_model(&self) -> Result<()> {
-        block_on_local(|| self.ensure_model_async())
+        block_on_local_bounded(BRIDGE_PULL_BUDGET, || self.ensure_model_async())?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::ensure_model`].
@@ -1327,7 +2022,11 @@ impl OllamaClient {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .context("Failed to list Ollama models")?;
+            .map_err(|e| {
+                self.provider
+                    .transport_error(&e)
+                    .context("Failed to list Ollama models")
+            })?;
 
         let body: Value = read_capped_json(resp)
             .await
@@ -1354,22 +2053,26 @@ impl OllamaClient {
         );
 
         let pull_url = format!("{}/api/pull", self.base_url);
-        let pull_client = reqwest::Client::builder()
-            .timeout(PULL_TIMEOUT)
-            .build()
-            .context("Failed to build pull client")?;
-
-        let resp = pull_client
+        // #4193 / #3822 — the pull reuses this client (posture policy and,
+        // when pinned, the internal-only address pin); a fresh builder would
+        // honour env proxies, follow redirects and resolve the host again.
+        // The per-request timeout overrides the client's GENERATE_TIMEOUT.
+        let resp = self
+            .client
             .post(&pull_url)
+            .timeout(PULL_TIMEOUT)
             .json(&json!({ "name": self.model }))
             .send()
             .await
-            .context("Failed to pull model from Ollama")?;
+            .map_err(|e| {
+                self.provider
+                    .transport_error(&e)
+                    .context("Failed to pull model from Ollama")
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Ollama pull failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         tracing::info!("Model '{}' pulled successfully", self.model);
@@ -1381,8 +2084,8 @@ impl OllamaClient {
     /// Returns the response text.
     ///
     /// v0.7.0 F6 — the call is guarded by a circuit breaker. After
-    /// [`CIRCUIT_BREAKER_THRESHOLD`] consecutive failures the call
-    /// fast-fails for [`CIRCUIT_BREAKER_COOLDOWN`] instead of waiting
+    /// [`CIRCUIT_BREAKER_THRESHOLD`] consecutive provider failures (transport,
+    /// HTTP 5xx, or unusable response envelopes) the call fast-fails for [`CIRCUIT_BREAKER_COOLDOWN`] instead of waiting
     /// the full HTTP timeout each time. This is the key defence
     /// against the Round-2 F6 deadlock where a dead ollama caused
     /// every chat-backed MCP tool to hang the daemon for 30s+.
@@ -1392,13 +2095,15 @@ impl OllamaClient {
     /// runtime (HTTP handlers, the daemon path) should prefer the
     /// async variant directly to skip the bridge overhead.
     pub fn generate(&self, prompt: &str, system: Option<&str>) -> Result<String> {
-        block_on_local(|| self.generate_async(prompt, system))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.generate_async(prompt, system)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::generate`].
     /// Same circuit-breaker semantics; same wire shape; same error
     /// branches. Use this from any caller already inside a tokio
-    /// runtime to avoid the `block_on_local` bridge.
+    /// runtime to avoid the `block_on_local_bounded` bridge.
     ///
     /// # Errors
     ///
@@ -1414,7 +2119,7 @@ impl OllamaClient {
                 "Failed to send chat request: circuit breaker open \
                  (last failure within {}s); LLM at {} is not responding",
                 CIRCUIT_BREAKER_COOLDOWN.as_secs(),
-                self.base_url,
+                self.provider.safe_name(),
             ));
         }
         // v0.7.0 (issue #1237, #691 fold-1) — governance NetworkRequest gate.
@@ -1468,7 +2173,7 @@ impl OllamaClient {
             Ok(r) => r,
             Err(e) => {
                 self.note_failure();
-                return Err(anyhow::Error::new(e).context(ERR_SEND_CHAT));
+                return Err(self.provider.transport_error(&e).context(ERR_SEND_CHAT));
             }
         };
 
@@ -1477,36 +2182,30 @@ impl OllamaClient {
             if status.is_server_error() {
                 self.note_failure();
             }
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Chat generate failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         let body: Value = match read_capped_json(resp).await {
             Ok(b) => b,
             Err(e) => {
                 self.note_failure();
-                return Err(e.context(ERR_PARSE_CHAT));
+                return Err(self.provider.parse_error(e, ERR_PARSE_CHAT));
             }
         };
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => body["message"]["content"]
-                .as_str()
-                .ok_or_else(|| anyhow!("Missing 'message.content' field in chat output"))?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    anyhow!(
-                        "Missing 'choices[0].message.content' field in OpenAI-compatible \
-                         chat response; got: {body}"
-                    )
-                })?
-                .to_string(),
-        };
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — a reply is used only when its stop reason is a normal stop.
+        match &self.provider {
+            LlmProvider::Ollama => self.accept_complete_reply(
+                &body,
+                body["message"]["content"].as_str(),
+                ERR_OLLAMA_NO_CONTENT,
+            ),
+            LlmProvider::OpenAiCompatible { .. } => self.accept_complete_reply(
+                &body,
+                body["choices"][0]["message"]["content"].as_str(),
+                ERR_OPENAI_NO_CONTENT,
+            ),
+        }
     }
 
     /// #1866 (§11.5 B7-FC-1) — tool/function-calling variant of
@@ -1521,7 +2220,9 @@ impl OllamaClient {
         system: Option<&str>,
         tools: &[ToolDef],
     ) -> Result<ChatOutcome> {
-        block_on_local(|| self.generate_with_tools_async(prompt, system, tools))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.generate_with_tools_async(prompt, system, tools)
+        })?
     }
 
     /// #1866 (§11.5 B7-FC-1) — tool/function-calling variant of
@@ -1561,7 +2262,7 @@ impl OllamaClient {
                 "Failed to send chat request: circuit breaker open \
                  (last failure within {}s); LLM at {} is not responding",
                 CIRCUIT_BREAKER_COOLDOWN.as_secs(),
-                self.base_url,
+                self.provider.safe_name(),
             ));
         }
         self.check_outbound()?;
@@ -1618,7 +2319,7 @@ impl OllamaClient {
             Ok(r) => r,
             Err(e) => {
                 self.note_failure();
-                return Err(anyhow::Error::new(e).context(ERR_SEND_CHAT));
+                return Err(self.provider.transport_error(&e).context(ERR_SEND_CHAT));
             }
         };
 
@@ -1627,15 +2328,14 @@ impl OllamaClient {
             if status.is_server_error() {
                 self.note_failure();
             }
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Chat generate failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         let body: Value = match read_capped_json(resp).await {
             Ok(b) => b,
             Err(e) => {
                 self.note_failure();
-                return Err(e.context(ERR_PARSE_CHAT));
+                return Err(self.provider.parse_error(e, ERR_PARSE_CHAT));
             }
         };
 
@@ -1648,32 +2348,23 @@ impl OllamaClient {
         // ignored the tools) → fall back to the prose text path.
         if let Some(calls) = parse_tool_calls(message) {
             self.note_success();
+            // #8963 — a tool call cut at the token limit carries truncated
+            // arguments: only a normal or tool-call stop is dispatched.
+            self.require_complete(&body, true)?;
             return Ok(ChatOutcome::ToolCalls(calls));
         }
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => message["content"]
-                .as_str()
-                .ok_or_else(|| anyhow!("Missing 'message.content' field in chat output"))?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => message["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    anyhow!(
-                        "Missing 'choices[0].message.content' field in OpenAI-compatible \
-                         chat response; got: {body}"
-                    )
-                })?
-                .to_string(),
+        let missing_content = match &self.provider {
+            LlmProvider::Ollama => ERR_OLLAMA_NO_CONTENT,
+            LlmProvider::OpenAiCompatible { .. } => ERR_OPENAI_NO_CONTENT,
         };
-
-        self.note_success();
-        Ok(ChatOutcome::Text(response_text))
+        self.accept_complete_reply(&body, message["content"].as_str(), missing_content)
+            .map(ChatOutcome::Text)
     }
 
     /// Uses the LLM to expand a search query into additional search terms.
     pub fn expand_query(&self, query: &str) -> Result<Vec<String>> {
-        block_on_local(|| self.expand_query_async(query))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || self.expand_query_async(query))?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::expand_query`].
@@ -1698,7 +2389,9 @@ impl OllamaClient {
 
     /// Takes (title, content) pairs and returns a consolidated summary.
     pub fn summarize_memories(&self, memories: &[(String, String)]) -> Result<String> {
-        block_on_local(|| self.summarize_memories_async(memories))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.summarize_memories_async(memories)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::summarize_memories`].
@@ -1708,18 +2401,41 @@ impl OllamaClient {
     /// Propagates any error from the underlying [`Self::generate_async`]
     /// call.
     pub async fn summarize_memories_async(&self, memories: &[(String, String)]) -> Result<String> {
-        let formatted = memories
-            .iter()
-            .enumerate()
-            .map(|(i, (title, content))| {
-                format!("--- Memory {} ---\nTitle: {}\n{}", i + 1, title, content)
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        self.summarize_memories_grounded_async(None, memories).await
+    }
 
-        let prompt = SUMMARIZE_PROMPT.replace("{memories}", &formatted);
+    /// #8443 — summarise with the role-grounding block rendered for `owner`
+    /// (the principal the memory store belongs to, taken from the caller or
+    /// the store, never from content). `None` renders the unidentified-owner
+    /// form, so every preference is recorded as unknown.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from the underlying LLM call or content validation.
+    pub fn summarize_memories_grounded(
+        &self,
+        owner: Option<&str>,
+        memories: &[(String, String)],
+    ) -> Result<String> {
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.summarize_memories_grounded_async(owner, memories)
+        })?
+    }
+
+    /// Async twin of [`Self::summarize_memories_grounded`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from the underlying [`Self::generate_async`] call.
+    pub async fn summarize_memories_grounded_async(
+        &self,
+        owner: Option<&str>,
+        memories: &[(String, String)],
+    ) -> Result<String> {
+        let prompt = render_summarize_prompt(owner, memories)?;
         let response = self.generate_async(&prompt, None).await?;
 
+        crate::validate::validate_content(&response)?;
         Ok(response.trim().to_string())
     }
 
@@ -1759,7 +2475,9 @@ impl OllamaClient {
         content: &str,
         model_override: Option<&str>,
     ) -> Result<Vec<String>> {
-        block_on_local(|| self.auto_tag_async(title, content, model_override))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.auto_tag_async(title, content, model_override)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::auto_tag`].
@@ -1804,7 +2522,9 @@ impl OllamaClient {
         system: Option<&str>,
         model_override: Option<&str>,
     ) -> Result<String> {
-        block_on_local(|| self.generate_with_model_override_async(prompt, system, model_override))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.generate_with_model_override_async(prompt, system, model_override)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of
@@ -1826,7 +2546,7 @@ impl OllamaClient {
                 "Failed to send chat request: circuit breaker open \
                  (last failure within {}s); LLM at {} is not responding",
                 CIRCUIT_BREAKER_COOLDOWN.as_secs(),
-                self.base_url,
+                self.provider.safe_name(),
             ));
         }
         self.check_outbound()?;
@@ -1871,7 +2591,7 @@ impl OllamaClient {
             Ok(r) => r,
             Err(e) => {
                 self.note_failure();
-                return Err(anyhow::Error::new(e).context(ERR_SEND_CHAT));
+                return Err(self.provider.transport_error(&e).context(ERR_SEND_CHAT));
             }
         };
 
@@ -1880,36 +2600,30 @@ impl OllamaClient {
             if status.is_server_error() {
                 self.note_failure();
             }
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Generate failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         let body: Value = match read_capped_json(resp).await {
             Ok(b) => b,
             Err(e) => {
                 self.note_failure();
-                return Err(e.context(ERR_PARSE_CHAT));
+                return Err(self.provider.parse_error(e, ERR_PARSE_CHAT));
             }
         };
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => body["message"]["content"]
-                .as_str()
-                .ok_or_else(|| anyhow!("Missing 'message.content' in chat response"))?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    anyhow!(
-                        "Missing 'choices[0].message.content' in OpenAI-compatible \
-                         chat response; got: {body}"
-                    )
-                })?
-                .to_string(),
-        };
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — same completeness contract as `generate_async`.
+        match &self.provider {
+            LlmProvider::Ollama => self.accept_complete_reply(
+                &body,
+                body["message"]["content"].as_str(),
+                ERR_OLLAMA_NO_CONTENT,
+            ),
+            LlmProvider::OpenAiCompatible { .. } => self.accept_complete_reply(
+                &body,
+                body["choices"][0]["message"]["content"].as_str(),
+                ERR_OPENAI_NO_CONTENT,
+            ),
+        }
     }
 
     /// v0.7.0 L15 — issue a `/api/generate` call with a fully-formed JSON
@@ -1924,7 +2638,16 @@ impl OllamaClient {
     /// v0.7.0 (issue #691 fold-1) — consult the governance wire-point
     /// hook before issuing an outbound HTTP request to the Ollama
     /// endpoint. Returns `Err` (with a typed anyhow context) when a
-    /// `refuse` rule matches the Ollama host. The caller surfaces the
+    /// `refuse` rule matches the Ollama host.
+    ///
+    /// Deliberately uses [`crate::governance::wire_check::check`] (the
+    /// CLI-exempt entry point) rather than the fail-closed
+    /// `check_governed`: this sink is reachable from CLI one-shots
+    /// (`ai-memory curator`, `atomise`, `expand`), which by documented
+    /// design do NOT install `GOVERNANCE_PRE_ACTION` — the operator's own
+    /// hands-on ops stay unimpeded. The daemon/MCP-only sinks
+    /// (skill-export filesystem writes, federation egress, hook
+    /// process-spawns) use `check_governed` instead. The caller surfaces the
     /// error verbatim — the LLM-absent fallback path (auto_tag, etc.)
     /// already handles `Err` gracefully so a governance refusal
     /// degrades to "no LLM tags this call" rather than crashing the
@@ -1933,8 +2656,8 @@ impl OllamaClient {
         let url = reqwest::Url::parse(&self.base_url).ok();
         let host = url
             .as_ref()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .unwrap_or_else(|| self.base_url.clone());
+            .and_then(crate::governance::host::egress_host)
+            .unwrap_or_else(|| crate::url_display::url_origin(&self.base_url));
         let scheme = url
             .as_ref()
             .map(|u| u.scheme().to_string())
@@ -1952,7 +2675,7 @@ impl OllamaClient {
     /// through [`Self::generate`] or [`Self::generate_with_model_override`]
     /// (the chat-shape `/v1/chat/completions`-compatible path) which
     /// works across Ollama AND every OpenAI-compatible vendor (xAI
-    /// Grok, OpenAI, DeepSeek, Kimi, Qwen, etc.).
+    /// Grok, OpenAI, etc.).
     ///
     /// Retained as a private helper for tests that exercise the
     /// legacy code path (wire_check_sole_path_pin verifies the
@@ -1961,7 +2684,9 @@ impl OllamaClient {
     /// shape). Any new caller should use the provider-aware path.
     #[allow(dead_code)]
     fn generate_with_body(&self, body: &Value) -> Result<String> {
-        block_on_local(|| self.generate_with_body_async(body))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.generate_with_body_async(body)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async legacy `/api/generate` helper.
@@ -1979,7 +2704,7 @@ impl OllamaClient {
                 "Failed to send generate request: circuit breaker open \
                  (last failure within {}s); ollama at {} is not responding",
                 CIRCUIT_BREAKER_COOLDOWN.as_secs(),
-                self.base_url,
+                self.provider.safe_name(),
             ));
         }
         self.check_outbound()?;
@@ -1995,7 +2720,10 @@ impl OllamaClient {
             Ok(r) => r,
             Err(e) => {
                 self.note_failure();
-                return Err(anyhow::Error::new(e).context("Failed to send generate request"));
+                return Err(self
+                    .provider
+                    .transport_error(&e)
+                    .context("Failed to send generate request"));
             }
         };
 
@@ -2004,25 +2732,26 @@ impl OllamaClient {
             if status.is_server_error() {
                 self.note_failure();
             }
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Generate failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         let parsed: Value = match read_capped_json(resp).await {
             Ok(v) => v,
             Err(e) => {
                 self.note_failure();
-                return Err(e.context("Failed to parse generate response"));
+                return Err(self
+                    .provider
+                    .parse_error(e, "Failed to parse generate response"));
             }
         };
 
-        let response_text = parsed["response"]
-            .as_str()
-            .ok_or_else(|| anyhow!("Missing 'response' field in generate output"))?
-            .to_string();
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — `/api/generate` carries the same `done` / `done_reason`
+        // stop fields as `/api/chat` (this path is Ollama-only).
+        self.accept_complete_reply(
+            &parsed,
+            parsed["response"].as_str(),
+            "Missing 'response' field in generate output",
+        )
     }
 
     /// Generate an embedding vector via Ollama's /api/embed endpoint.
@@ -2033,7 +2762,74 @@ impl OllamaClient {
     /// by the same circuit breaker so a dead ollama endpoint doesn't
     /// block every store/recall path on a per-call timeout.
     pub fn embed_text(&self, text: &str, embed_model: &str) -> Result<Vec<f32>> {
-        block_on_local(|| self.embed_text_async(text, embed_model))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.embed_text_async(text, embed_model)
+        })?
+    }
+
+    /// v1.0.0 #2577 — [`Self::embed_text`] under an explicit wall-clock
+    /// budget, for the RECALL (read) path.
+    ///
+    /// `None` is byte-identical to [`Self::embed_text`]. `Some(budget)`
+    /// bounds the whole call — DNS, connect, TLS, request, response — at
+    /// `budget`, which is what the client-level [`GENERATE_TIMEOUT`] (30 s,
+    /// a *generation* budget) does not do for a read.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any [`Self::embed_text_async`] error, or a budget-expiry
+    /// error naming the elapsed budget.
+    pub fn embed_text_with_budget(
+        &self,
+        text: &str,
+        embed_model: &str,
+        budget: Option<Duration>,
+    ) -> Result<Vec<f32>> {
+        match budget {
+            None => self.embed_text(text, embed_model),
+            Some(b) => block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+                self.embed_text_async_with_budget(text, embed_model, b)
+            })?,
+        }
+    }
+
+    /// v1.0.0 #2577 — async twin of [`Self::embed_text_with_budget`].
+    ///
+    /// Dropping the inner future on expiry ABORTS the in-flight request
+    /// (reqwest cancels on drop), so the budget releases the caller AND the
+    /// socket — it does not merely stop waiting while the work continues.
+    ///
+    /// A budget expiry is reported to the circuit breaker via
+    /// [`Self::note_failure`]. Without that, a persistently slow provider
+    /// would make EVERY recall pay the full budget forever; with it, the
+    /// existing breaker (`CIRCUIT_BREAKER_THRESHOLD` consecutive failures,
+    /// `CIRCUIT_BREAKER_COOLDOWN` cooldown) opens and subsequent recalls
+    /// fast-fail to keyword instead. A slow provider is, for a read, a
+    /// failing provider.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any [`Self::embed_text_async`] error, or a budget-expiry
+    /// error naming the elapsed budget.
+    pub async fn embed_text_async_with_budget(
+        &self,
+        text: &str,
+        embed_model: &str,
+        budget: Duration,
+    ) -> Result<Vec<f32>> {
+        match tokio::time::timeout(budget, self.embed_text_async(text, embed_model)).await {
+            Ok(inner) => inner,
+            Err(_elapsed) => {
+                self.note_failure();
+                Err(anyhow!(
+                    "embed request exceeded the recall budget of {} ms ({}); \
+                     recall degrades to keyword — raise or disable the budget with {}",
+                    budget.as_millis(),
+                    self.base_url,
+                    crate::embeddings::ENV_RECALL_EMBED_BUDGET_MS,
+                ))
+            }
+        }
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::embed_text`].
@@ -2046,15 +2842,18 @@ impl OllamaClient {
     /// governance gate refuses the outbound, the HTTP send fails, the
     /// response is non-2xx, the body is not valid JSON, the
     /// expected `embeddings[0]` (Ollama) /
-    /// `data[0].embedding` (OpenAI-compatible) field is missing, or
-    /// the parsed embedding vector is empty.
+    /// `data[0].embedding` (OpenAI-compatible) field is missing, the
+    /// vector holds a non-numeric element or a number that does not fit
+    /// a finite `f32` (#4341; the whole vector is refused), or the parsed
+    /// embedding vector is empty. Every malformed-envelope refusal counts
+    /// once toward the circuit breaker.
     pub async fn embed_text_async(&self, text: &str, embed_model: &str) -> Result<Vec<f32>> {
         if self.breaker_is_open() {
             return Err(anyhow!(
                 "Failed to send embed request: circuit breaker open \
                  (last failure within {}s); LLM at {} is not responding",
                 CIRCUIT_BREAKER_COOLDOWN.as_secs(),
-                self.base_url,
+                self.provider.safe_name(),
             ));
         }
         self.check_outbound()?;
@@ -2104,7 +2903,10 @@ impl OllamaClient {
             Ok(r) => r,
             Err(e) => {
                 self.note_failure();
-                return Err(anyhow::Error::new(e).context("Failed to send embed request"));
+                return Err(self
+                    .provider
+                    .transport_error(&e)
+                    .context("Failed to send embed request"));
             }
         };
 
@@ -2113,15 +2915,16 @@ impl OllamaClient {
             if status.is_server_error() {
                 self.note_failure();
             }
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Embed failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         let body: Value = match read_capped_json(resp).await {
             Ok(b) => b,
             Err(e) => {
                 self.note_failure();
-                return Err(e.context("Failed to parse embed response"));
+                return Err(self
+                    .provider
+                    .parse_error(e, "Failed to parse embed response"));
             }
         };
 
@@ -2130,24 +2933,31 @@ impl OllamaClient {
                 .as_array()
                 .and_then(|arr| arr.first())
                 .and_then(|v| v.as_array())
-                .ok_or_else(|| anyhow!("Missing 'embeddings[0]' in Ollama embed response"))?,
+                .ok_or_else(|| {
+                    self.note_failure();
+                    self.provider
+                        .invalid_response("Missing 'embeddings[0]' in Ollama embed response")
+                })?,
             LlmProvider::OpenAiCompatible { .. } => {
                 body["data"][0]["embedding"].as_array().ok_or_else(|| {
-                    anyhow!(
-                        "Missing 'data[0].embedding' in OpenAI-compatible embed response; \
-                         got: {body}"
+                    self.note_failure();
+                    self.provider.invalid_response(
+                        "Missing 'data[0].embedding' in OpenAI-compatible embed response",
                     )
                 })?
             }
         };
 
-        #[allow(clippy::cast_possible_truncation)]
-        let floats: Vec<f32> = embedding_array
-            .iter()
-            .filter_map(|v| v.as_f64().map(|f| f as f32))
-            .collect();
-
+        // #4341 — a malformed vector is an invalid envelope: error and count
+        // it toward the breaker, never return a short / non-finite success.
+        let Some(floats) = embedding_floats(embedding_array) else {
+            self.note_failure();
+            return Err(self
+                .provider
+                .invalid_response("Non-numeric or non-finite element in embed response"));
+        };
         if floats.is_empty() {
+            self.note_failure();
             return Err(anyhow!("Empty embedding returned from LLM"));
         }
 
@@ -2157,7 +2967,7 @@ impl OllamaClient {
 
     /// #1603 — generate embeddings for MANY texts, batching the wire
     /// where the provider supports it. Sync wrapper over
-    /// [`Self::embed_texts_async`] (same `block_on_local` discipline as
+    /// [`Self::embed_texts_async`] (same `block_on_local_bounded` discipline as
     /// [`Self::embed_text`]).
     ///
     /// # Errors
@@ -2165,7 +2975,9 @@ impl OllamaClient {
     /// Propagates the first per-request error (see
     /// [`Self::embed_texts_async`]).
     pub fn embed_texts(&self, texts: &[&str], embed_model: &str) -> Result<Vec<Vec<f32>>> {
-        block_on_local(|| self.embed_texts_async(texts, embed_model))
+        block_on_local_bounded(bridge_embed_batch_budget(texts.len()), || {
+            self.embed_texts_async(texts, embed_model)
+        })?
     }
 
     /// #1603 — async batched embed. Provider behaviour:
@@ -2235,7 +3047,7 @@ impl OllamaClient {
                     // text still fails individually, propagate THAT
                     // error (more precise than the batch-level one).
                     tracing::warn!(
-                        "batched embed of {} text(s) failed ({batch_err}); \
+                        "batched embed of {} text(s) failed ({batch_err:#}); \
                          falling back to per-text requests",
                         chunk.len()
                     );
@@ -2263,7 +3075,7 @@ impl OllamaClient {
                 "Failed to send embed request: circuit breaker open \
                  (last failure within {}s); LLM at {} is not responding",
                 CIRCUIT_BREAKER_COOLDOWN.as_secs(),
-                self.base_url,
+                self.provider.safe_name(),
             ));
         }
         self.check_outbound()?;
@@ -2299,7 +3111,10 @@ impl OllamaClient {
             Ok(r) => r,
             Err(e) => {
                 self.note_failure();
-                return Err(anyhow::Error::new(e).context("Failed to send embed request"));
+                return Err(self
+                    .provider
+                    .transport_error(&e)
+                    .context("Failed to send embed request"));
             }
         };
 
@@ -2308,19 +3123,27 @@ impl OllamaClient {
             if status.is_server_error() {
                 self.note_failure();
             }
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Embed failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         let body: Value = match read_capped_json(resp).await {
             Ok(b) => b,
             Err(e) => {
                 self.note_failure();
-                return Err(e.context("Failed to parse embed response"));
+                return Err(self
+                    .provider
+                    .parse_error(e, "Failed to parse embed response"));
             }
         };
 
-        let parsed = parse_openai_embeddings_batch(&body, chunk.len())?;
+        // #4341 — a malformed batch envelope counts toward the breaker
+        // exactly once, and keeps the parser's structural cause (which
+        // element / index failed; never provider body text) under the
+        // sanitized `invalid_response` classification (ERRORS-15).
+        let parsed = parse_openai_embeddings_batch(&body, chunk.len()).map_err(|cause| {
+            self.note_failure();
+            cause.context(self.provider.failure(ProviderFailure::InvalidResponse))
+        })?;
         self.note_success();
         Ok(parsed)
     }
@@ -2331,7 +3154,7 @@ impl OllamaClient {
     /// - OpenAI-compatible: **no-op** — vendor-side concern (operator
     ///   confirms model availability on their plan).
     pub fn ensure_embed_model(&self, model: &str) -> Result<()> {
-        block_on_local(|| self.ensure_embed_model_async(model))
+        block_on_local_bounded(BRIDGE_PULL_BUDGET, || self.ensure_embed_model_async(model))?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of [`Self::ensure_embed_model`].
@@ -2352,7 +3175,11 @@ impl OllamaClient {
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
-            .context("Failed to list Ollama models")?;
+            .map_err(|e| {
+                self.provider
+                    .transport_error(&e)
+                    .context("Failed to list Ollama models")
+            })?;
 
         let body: Value = read_capped_json(resp)
             .await
@@ -2372,21 +3199,24 @@ impl OllamaClient {
 
         tracing::info!("Pulling Ollama embedding model '{}'...", model);
         let pull_url = format!("{}/api/pull", self.base_url);
-        let pull_client = reqwest::Client::builder()
-            .timeout(PULL_TIMEOUT)
-            .build()
-            .context("Failed to build pull client")?;
-        let resp = pull_client
+        // #4193 / #3822 — reuse this client (posture policy + pin), see
+        // `ensure_model_async`; the per-request timeout overrides the client's.
+        let resp = self
+            .client
             .post(&pull_url)
+            .timeout(PULL_TIMEOUT)
             .json(&json!({ "name": model }))
             .send()
             .await
-            .context("Failed to pull embedding model from Ollama")?;
+            .map_err(|e| {
+                self.provider
+                    .transport_error(&e)
+                    .context("Failed to pull embedding model from Ollama")
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = read_capped_text(resp).await;
-            return Err(anyhow!("Ollama embed model pull failed ({status}): {text}"));
+            return Err(self.provider.http_error(status));
         }
 
         tracing::info!("Embedding model '{}' pulled successfully", model);
@@ -2395,7 +3225,9 @@ impl OllamaClient {
 
     /// Returns true if two memory contents contradict each other.
     pub fn detect_contradiction(&self, mem_a: &str, mem_b: &str) -> Result<bool> {
-        block_on_local(|| self.detect_contradiction_async(mem_a, mem_b))
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.detect_contradiction_async(mem_a, mem_b)
+        })?
     }
 
     /// PERF-9 (v0.7.0 FX-C1) — async variant of
@@ -2406,14 +3238,27 @@ impl OllamaClient {
     /// Propagates any error from the underlying [`Self::generate_async`]
     /// call.
     pub async fn detect_contradiction_async(&self, mem_a: &str, mem_b: &str) -> Result<bool> {
+        // F-L1 — deterministic subject-overlap pre-check GATES the LLM call.
+        // If the two statements share no meaningful subject token they cannot
+        // contradict each other, so short-circuit to `false` WITHOUT paying
+        // (or trusting) an LLM round-trip. This is the load-bearing,
+        // model-strength-independent guard against a weak local model
+        // fabricating a `contradicts` edge on a different-subject pair.
+        if !shares_subject_token(mem_a, mem_b) {
+            return Ok(false);
+        }
+
         let prompt = CONTRADICTION_PROMPT
             .replace("{a}", mem_a)
             .replace("{b}", mem_b);
 
         let response = self.generate_async(&prompt, None).await?;
-        let answer = response.trim().to_lowercase();
-
-        Ok(answer.starts_with("yes"))
+        // #8945 — only an unambiguous yes or no is a verdict; anything else
+        // is an error, never a silent `false` ("no contradiction").
+        parse_contradiction_verdict(&response).ok_or_else(|| {
+            self.provider
+                .invalid_response(ERR_CONTRADICTION_UNCLASSIFIABLE)
+        })
     }
 }
 
@@ -2429,6 +3274,108 @@ mod tests {
         assert!(AUTO_TAG_PROMPT.contains("{content}"));
         assert!(CONTRADICTION_PROMPT.contains("{a}"));
         assert!(CONTRADICTION_PROMPT.contains("{b}"));
+    }
+
+    /// F-L1 — the hardened prompt must carry BOTH discriminator clauses so a
+    /// weak local model is instructed to answer "no" for a pure temporal
+    /// supersession and for a different-subject pair even when the
+    /// subject-overlap pre-check passes the pair through.
+    #[test]
+    fn contradiction_prompt_carries_discriminator_clauses_fl1() {
+        let lowered = CONTRADICTION_PROMPT.to_lowercase();
+        assert!(
+            lowered.contains("temporal update"),
+            "prompt must carry the temporal-update discriminator clause"
+        );
+        assert!(
+            lowered.contains("different subjects"),
+            "prompt must carry the different-subject discriminator clause"
+        );
+        assert!(
+            lowered.contains("same subject"),
+            "prompt must require same-subject for a contradiction"
+        );
+    }
+
+    /// F-L1 — a pair about DIFFERENT subjects shares no meaningful token, so
+    /// the pre-check short-circuits to `false` (no LLM call). This is the
+    /// primary spurious-edge class the guard suppresses.
+    #[test]
+    fn shares_subject_token_fl1_different_subjects_short_circuit() {
+        assert!(
+            !shares_subject_token(
+                "The database migration completed successfully",
+                "The frontend build pipeline failed"
+            ),
+            "different-subject pair must NOT share a subject token"
+        );
+    }
+
+    /// F-L1 — a temporal-update pair describes the SAME subject at different
+    /// times, so it DOES share a subject token and MUST pass through to the
+    /// LLM (which the hardened prompt then instructs to answer "no"). The
+    /// pre-check is lexical only; the temporal discrimination is the prompt's
+    /// job, so over-suppressing here would be wrong.
+    #[test]
+    fn shares_subject_token_fl1_temporal_update_passes_through() {
+        assert!(
+            shares_subject_token("The server was down last night", "The server is up now"),
+            "temporal-update pair shares subject 'server' and must reach the LLM"
+        );
+    }
+
+    /// F-L1 — the genuine-contradiction control MUST still pass through to the
+    /// LLM (the guard must not over-suppress real contradictions).
+    #[test]
+    fn shares_subject_token_fl1_genuine_contradiction_passes_through() {
+        assert!(
+            shares_subject_token(
+                "The API endpoint returns status 200",
+                "The API endpoint returns status 500"
+            ),
+            "genuine contradiction shares 'api'/'endpoint'/'returns' and must reach the LLM"
+        );
+    }
+
+    /// F-L1 — overlap on stopwords/negations alone must NOT pass a pair
+    /// through: two unrelated statements both containing "not"/"the"/"is"
+    /// share no *subject*, only noise.
+    #[test]
+    fn shares_subject_token_fl1_stopword_only_overlap_suppressed() {
+        assert!(
+            !shares_subject_token("The cat is not here", "The dog is not there"),
+            "stopword/negation overlap must not count as a shared subject"
+        );
+    }
+
+    /// F-L1 — subject overlap is case-insensitive so a capitalised vs.
+    /// lowercased mention of the same subject still passes through.
+    #[test]
+    fn shares_subject_token_fl1_case_insensitive() {
+        assert!(
+            shares_subject_token("Postgres is fast", "postgres is slow"),
+            "case-different mentions of 'postgres' must share the subject"
+        );
+    }
+
+    /// F-L1 — degenerate inputs (no discriminating tokens on a side) must NOT
+    /// be suppressed: the guard leans conservative and lets the LLM decide,
+    /// preserving the historical behaviour for tiny/degenerate inputs (the
+    /// existing `detect_contradiction("a", "b")` wiremock tests rely on this).
+    #[test]
+    fn shares_subject_token_fl1_degenerate_inputs_pass_through() {
+        assert!(
+            shares_subject_token("a", "b"),
+            "single-char inputs pass through"
+        );
+        assert!(
+            shares_subject_token("", "the server is up"),
+            "empty side passes through"
+        );
+        assert!(
+            shares_subject_token("the is a", "server crashed"),
+            "all-stopword side passes through"
+        );
     }
 
     #[test]
@@ -2505,10 +3452,10 @@ mod tests {
 
     /// v0.7.0 #1067 + #1113 — per-alias default base URL pin. Walks
     /// every vendor alias the LLM client advertises and asserts
-    /// `default_base_url_for_alias` returns the documented host. v0.8.0
-    /// #1709 §11.4.C added the 16th alias (`vllm`).
+    /// `default_base_url_for_alias` returns the documented host: 12
+    /// vendor aliases (vLLM included) plus two unrecognised controls.
     #[test]
-    fn default_base_url_for_alias_covers_all_16_aliases_1067() {
+    fn default_base_url_for_alias_covers_all_12_aliases_1067() {
         let cases: &[(&str, Option<&str>)] = &[
             ("openai", Some("https://api.openai.com/v1")),
             ("xai", Some("https://api.x.ai/v1")),
@@ -2516,17 +3463,6 @@ mod tests {
             (
                 "gemini",
                 Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-            ),
-            ("deepseek", Some("https://api.deepseek.com/v1")),
-            ("kimi", Some("https://api.moonshot.cn/v1")),
-            ("moonshot", Some("https://api.moonshot.cn/v1")),
-            (
-                "qwen",
-                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
-            ),
-            (
-                "dashscope",
-                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
             ),
             ("mistral", Some("https://api.mistral.ai/v1")),
             ("groq", Some("https://api.groq.com/openai/v1")),
@@ -2556,11 +3492,6 @@ mod tests {
             ("xai", &["XAI_API_KEY"]),
             ("anthropic", &["ANTHROPIC_API_KEY"]),
             ("gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
-            ("deepseek", &["DEEPSEEK_API_KEY"]),
-            ("kimi", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-            ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-            ("qwen", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
-            ("dashscope", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
             ("mistral", &["MISTRAL_API_KEY"]),
             ("groq", &["GROQ_API_KEY"]),
             ("together", &["TOGETHER_API_KEY"]),
@@ -2713,7 +3644,7 @@ pub mod test_support {
                     Ok("no".to_string())
                 }
             } else {
-                Ok("Mock response for: ".to_string() + &prompt[..prompt.len().min(50)])
+                Ok("Mock response for: ".to_string() + &prompt[..prompt.floor_char_boundary(50)])
             }
         }
 
@@ -3388,6 +4319,41 @@ mod wiremock_tests {
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    /// v1.0.0 #3140 — outer wall-clock guard for any test that drives the
+    /// sync↔async bridge from the blocking pool.
+    ///
+    /// The bridge itself is now bounded structurally
+    /// ([`super::block_on_local_bounded`]); this is the test-level backstop
+    /// so a future wedge fails in seconds with a message instead of burning
+    /// the whole CI job cap the way #3140 did (72 min on macOS). It is
+    /// deliberately far larger than any legitimate mock round-trip, so it can
+    /// never fire on a merely slow runner.
+    const HUNG_TEST_GUARD: std::time::Duration = std::time::Duration::from_mins(1);
+
+    /// v1.0.0 #3140 — run a blocking bridge call under [`HUNG_TEST_GUARD`].
+    async fn bridge_call<F, T>(f: F) -> T
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        tokio::time::timeout(HUNG_TEST_GUARD, tokio::task::spawn_blocking(f))
+            .await
+            .expect("sync↔async bridge call must not hang past the guard (#3140)")
+            .expect("bridge call task must not panic")
+    }
+
+    /// v1.0.0 #3140 — a bounded `reqwest` client for tests.
+    ///
+    /// `reqwest::Client::new()` has NO request timeout, so a mock server that
+    /// accepts a connection and then never answers parks the test forever.
+    fn bounded_test_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(super::HEALTH_TIMEOUT)
+            .connect_timeout(super::CONNECT_TIMEOUT)
+            .build()
+            .expect("bounded test client builds")
+    }
+
     /// Mount a default permissive `/api/tags` responder so `new_with_url`'s
     /// embedded `is_available()` health check succeeds.
     async fn mount_tags_ok(server: &MockServer, models: serde_json::Value) {
@@ -3412,7 +4378,7 @@ mod wiremock_tests {
             .mount(&server)
             .await;
         let url = format!("{}/big", server.uri());
-        let resp = reqwest::Client::new().get(&url).send().await.unwrap();
+        let resp = bounded_test_client().get(&url).send().await.unwrap();
         let err = read_capped_bytes_inner(resp, 64)
             .await
             .expect_err("oversize body MUST be rejected by the cap");
@@ -3434,7 +4400,7 @@ mod wiremock_tests {
             .mount(&server)
             .await;
         let url = format!("{}/ok", server.uri());
-        let resp = reqwest::Client::new().get(&url).send().await.unwrap();
+        let resp = bounded_test_client().get(&url).send().await.unwrap();
         let v = read_capped_json(resp).await.unwrap();
         assert_eq!(v["hello"], "world");
     }
@@ -3499,7 +4465,7 @@ mod wiremock_tests {
         // out before returning. Instead, build a client by hand by going
         // through reqwest directly and asserting the health-probe path
         // returns false.
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             // Use the same builder OllamaClient uses internally so the
             // assertion exercises the same code path semantically.
             let client = reqwest::blocking::Client::builder()
@@ -3512,8 +4478,7 @@ mod wiremock_tests {
                 .send()
                 .is_ok_and(|r| r.status().is_success())
         })
-        .await
-        .unwrap();
+        .await;
 
         assert!(
             !result,
@@ -3531,13 +4496,12 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             // Constructor will fail (since is_available returns false)
             // — verify that path explicitly.
             OllamaClient::new_with_url(&uri, "test-model")
         })
-        .await
-        .unwrap();
+        .await;
 
         // Avoid `unwrap_err()` here because `OllamaClient` doesn't impl
         // Debug — match on the Result and pull the message out manually.
@@ -3593,12 +4557,11 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.ensure_model()
         })
-        .await
-        .unwrap();
+        .await;
         assert!(
             result.is_ok(),
             "ensure_model should succeed; got {result:?}"
@@ -3624,12 +4587,11 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.ensure_model()
         })
-        .await
-        .unwrap();
+        .await;
         assert!(
             result.is_ok(),
             "ensure_model should succeed; got {result:?}"
@@ -3648,19 +4610,18 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "hello"},
+                "message": {"role": "assistant", "content": "hello"}, "done_reason": "stop",
                 "done": true,
             })))
             .mount(&server)
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.generate("ping", None)
         })
-        .await
-        .unwrap();
+        .await;
 
         assert_eq!(result.unwrap(), "hello");
     }
@@ -3680,12 +4641,11 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.generate("ping", None)
         })
-        .await
-        .unwrap();
+        .await;
 
         assert!(result.is_err(), "malformed JSON should surface an error");
         let err = result.unwrap_err().to_string();
@@ -3706,12 +4666,11 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.generate("ping", None)
         })
-        .await
-        .unwrap();
+        .await;
 
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
@@ -3735,7 +4694,7 @@ mod wiremock_tests {
                 "stream": false,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "ok"},
+                "message": {"role": "assistant", "content": "ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -3868,12 +4827,11 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.embed_text("hi", "nomic-embed-text")
         })
-        .await
-        .unwrap();
+        .await;
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
@@ -3893,12 +4851,11 @@ mod wiremock_tests {
             .await;
 
         let uri = server.uri();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = bridge_call(move || {
             let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
             client.embed_text("hi", "nomic-embed-text")
         })
-        .await
-        .unwrap();
+        .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("500"));
     }
@@ -3913,7 +4870,7 @@ mod wiremock_tests {
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 // Trailing newline + blank line should be filtered out.
-                "message": {"content": "term1\nterm2\nterm3\n\n"},
+                "message": {"content": "term1\nterm2\nterm3\n\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -3949,7 +4906,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "Tag1\nTAG2\ntag3"},
+                "message": {"content": "Tag1\nTAG2\ntag3"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -3977,7 +4934,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes\n"},
+                "message": {"content": "yes\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -3998,7 +4955,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "no"},
+                "message": {"content": "no"}, "done_reason": "stop",
             })))
             .mount(&server_no)
             .await;
@@ -4011,13 +4968,14 @@ mod wiremock_tests {
         .unwrap();
         assert!(!no.unwrap(), "'no' should NOT be detected as contradiction");
 
-        // Garbage input should fall through `starts_with("yes")` → false.
+        // #8945 — an unclassifiable answer is an explicit error, never a
+        // default false.
         let server_garbage = MockServer::start().await;
         mount_tags_ok(&server_garbage, json!({"models": []})).await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "definitely-not-yes-or-no"},
+                "message": {"content": "definitely-not-yes-or-no"}, "done_reason": "stop",
             })))
             .mount(&server_garbage)
             .await;
@@ -4028,9 +4986,73 @@ mod wiremock_tests {
         })
         .await
         .unwrap();
+        assert_eq!(
+            garbage.map_err(|e| e.to_string()),
+            Err(super::ERR_CONTRADICTION_UNCLASSIFIABLE.to_string()),
+            "garbage answer is unclassifiable, not a default false"
+        );
+    }
+
+    /// F-L1 — the deterministic subject-overlap pre-check GATES the LLM call.
+    /// With an LLM wired to ALWAYS answer "yes", a DIFFERENT-SUBJECT pair must
+    /// still return `false`: the pre-check short-circuits before the model is
+    /// ever consulted, so a weak model that cries wolf cannot fabricate the
+    /// edge. Proves the gate suppresses the spurious-edge class end-to-end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn detect_contradiction_precheck_gates_llm_fl1() {
+        let server = MockServer::start().await;
+        mount_tags_ok(&server, json!({"models": []})).await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"content": "yes"}, "done_reason": "stop",
+            })))
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let result = bridge_call(move || {
+            let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
+            client.detect_contradiction(
+                "The database migration completed successfully",
+                "The frontend build pipeline failed",
+            )
+        })
+        .await;
         assert!(
-            !garbage.unwrap(),
-            "garbage answer should default to non-contradiction"
+            !result.unwrap(),
+            "different-subject pair must be suppressed by the pre-check even when the LLM says yes"
+        );
+    }
+
+    /// F-L1 — companion of the gate test: a SHARED-SUBJECT genuine
+    /// contradiction MUST still reach the "yes"-answering LLM and return
+    /// `true`, proving the pre-check does not over-suppress real
+    /// contradictions (the strong-model reference path is preserved).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn detect_contradiction_shared_subject_reaches_llm_fl1() {
+        let server = MockServer::start().await;
+        mount_tags_ok(&server, json!({"models": []})).await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"content": "yes"}, "done_reason": "stop",
+            })))
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let result = bridge_call(move || {
+            let client = OllamaClient::new_with_url(&uri, "test-model").unwrap();
+            client.detect_contradiction(
+                "The API endpoint returns status 200",
+                "The API endpoint returns status 500",
+            )
+        })
+        .await;
+        assert!(
+            result.unwrap(),
+            "shared-subject genuine contradiction must reach the LLM and return true"
         );
     }
 
@@ -4083,7 +5105,7 @@ mod wiremock_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"model": "gemma3:4b"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "alpha\nbeta\ngamma"},
+                "message": {"content": "alpha\nbeta\ngamma"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -4119,7 +5141,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "one\ntwo"},
+                "message": {"content": "one\ntwo"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -4490,7 +5512,7 @@ mod c5_breaker_tests {
 // PERF-9 (v0.7.0 FX-C1, 2026-05-26) — async-path coverage.
 //
 // The pre-PERF-9 wiremock tests above drive every public surface through
-// the SYNC API (which now block_on_local's into the async impl). These
+// the SYNC API (which now block_on_local_bounded's into the async impl). These
 // tests drive the SAME wire shapes through the `*_async` API directly,
 // so the async path itself is line-covered. Every error branch is
 // exercised in addition to the happy path so the operator's "maximum
@@ -4500,6 +5522,11 @@ mod c5_breaker_tests {
 #[cfg(test)]
 #[allow(clippy::too_many_lines, clippy::similar_names)]
 mod perf9_async_tests {
+    /// #3648 — planted as the provider's response body so the assertions below
+    /// prove the body does NOT reach the caller-visible error. A bare
+    /// "does it contain the new code" check would pass even if the body leaked.
+    const PULL_BODY_SENTINEL: &str = "ISSUE_3648_PULL_BODY_SENTINEL";
+
     use super::OllamaClient;
     use serde_json::json;
     use std::net::TcpListener;
@@ -4711,7 +5738,7 @@ mod perf9_async_tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/api/pull"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("upstream sick"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(PULL_BODY_SENTINEL))
             .mount(&server)
             .await;
 
@@ -4722,7 +5749,20 @@ mod perf9_async_tests {
             .ensure_model_async()
             .await
             .expect_err("500 on pull must surface");
-        assert!(err.to_string().contains("Ollama pull failed"));
+        // #3648 — the tenant/caller-visible error is now the BOUNDED provider
+        // diagnostic, not the interpolated response body. Assert the bounded
+        // shape AND the absence of the body, so this is a redaction guard that
+        // fails if the leak ever returns rather than a formatting check that
+        // fails when the message is reworded.
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("http_status=500"),
+            "expected the bounded provider failure; got {rendered}"
+        );
+        assert!(
+            !rendered.contains(PULL_BODY_SENTINEL),
+            "provider response body leaked into the error: {rendered}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4758,7 +5798,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "hello world"},
+                "message": {"role": "assistant", "content": "hello world"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4782,7 +5822,7 @@ mod perf9_async_tests {
                 ],
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "ok"},
+                "message": {"content": "ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4799,7 +5839,7 @@ mod perf9_async_tests {
         mount_tags_ok(&server).await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("upstream sick"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(PULL_BODY_SENTINEL))
             .mount(&server)
             .await;
         let client = OllamaClient::new_with_url_async(&server.uri(), "test-model")
@@ -4907,7 +5947,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{"message": {"role": "assistant", "content": "hi from openai"}}]
+                "choices": [{"message": {"role": "assistant", "content": "hi from openai"}, "finish_reason": "stop"}]
             })))
             .mount(&server)
             .await;
@@ -4998,7 +6038,9 @@ mod perf9_async_tests {
                     "tool_calls": [{
                         "function": {"name": "get_weather", "arguments": {"city": "London"}}
                     }]
-                }
+                },
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -5026,7 +6068,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "{\"atoms\":[{\"text\":\"a\"}]}"}
+                "message": {"role": "assistant", "content": "{\"atoms\":[{\"text\":\"a\"}]}"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -5054,7 +6096,9 @@ mod perf9_async_tests {
                     "role": "assistant",
                     "content": "fallback text",
                     "tool_calls": [{"function": {}}]
-                }
+                },
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -5083,7 +6127,7 @@ mod perf9_async_tests {
                     "tool_calls": [{
                         "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}
                     }]
-                }}]
+                }, "finish_reason": "tool_calls"}]
             })))
             .mount(&server)
             .await;
@@ -5110,7 +6154,7 @@ mod perf9_async_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"stream": false})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "plain reply"}
+                "message": {"role": "assistant", "content": "plain reply"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -5371,7 +6415,16 @@ mod perf9_async_tests {
             .ensure_embed_model_async("nomic-embed-text")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("Ollama embed model pull failed"));
+        // #3648 — same bounded-provider contract as the chat pull above.
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("http_status=500"),
+            "expected the bounded provider failure; got {rendered}"
+        );
+        assert!(
+            !rendered.contains(PULL_BODY_SENTINEL),
+            "provider response body leaked into the error: {rendered}"
+        );
     }
 
     // ============ expand_query_async / summarize_memories_async / auto_tag_async / detect_contradiction_async ============
@@ -5383,7 +6436,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "one\ntwo\n\nthree"},
+                "message": {"content": "one\ntwo\n\nthree"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5404,7 +6457,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "summarized"},
+                "message": {"content": "summarized"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5429,7 +6482,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ"},
+                "message": {"content": "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5454,7 +6507,7 @@ mod perf9_async_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"model": "fast-model"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "a\nb\nc"},
+                "message": {"content": "a\nb\nc"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -5479,7 +6532,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "Yes."},
+                "message": {"content": "Yes."}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5496,7 +6549,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "no, they don't"},
+                "message": {"content": "no, they don't"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5551,7 +6604,7 @@ mod perf9_async_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn sync_wrapper_runs_under_block_in_place_path() {
-        // The block_on_local bridge inside a multi_thread runtime
+        // The block_on_local_bounded bridge inside a multi_thread runtime
         // dispatches through block_in_place + Handle::current().block_on.
         // Drive `OllamaClient::generate` (sync) inside a multi_thread
         // tokio runtime so the production daemon's call path is
@@ -5561,7 +6614,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "bridge ok"},
+                "message": {"content": "bridge ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5682,7 +6735,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "a\nb"},
+                "message": {"content": "a\nb"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5700,7 +6753,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "compacted"},
+                "message": {"content": "compacted"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5720,7 +6773,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "x\ny\nz"},
+                "message": {"content": "x\ny\nz"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5741,7 +6794,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5793,6 +6846,8 @@ mod perf9_async_tests {
             .and(path("/api/generate"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "response": "legacy text",
+                "done": true,
+                "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5927,14 +6982,14 @@ mod perf9_async_tests {
         assert!(err.contains("API key"));
     }
 
-    // ============ no-runtime path of block_on_local ============
+    // ============ no-runtime path of block_on_local_bounded ============
 
     #[test]
     fn sync_wrapper_outside_runtime_constructs_ephemeral() {
         // Stand up a wiremock server inside an explicit tokio runtime
         // (because wiremock requires async to start), but drive the
         // OllamaClient sync API from a plain `#[test]` (no #[tokio::test])
-        // so `Handle::try_current()` returns Err and `block_on_local`
+        // so `Handle::try_current()` returns Err and `block_on_local_bounded`
         // hits the ephemeral-runtime arm.
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -5946,7 +7001,7 @@ mod perf9_async_tests {
             Mock::given(method("POST"))
                 .and(path("/api/chat"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "message": {"content": "no-rt bridge ok"},
+                    "message": {"content": "no-rt bridge ok"}, "done_reason": "stop",
                 })))
                 .mount(&s)
                 .await;
@@ -5967,46 +7022,21 @@ mod perf9_async_tests {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v1.0.0 #3140 — sync↔async bridge budget enforcement.
+// ---------------------------------------------------------------------------
+
 #[cfg(test)]
-mod classify_kind_parse_tests {
-    use super::parse_classified_kind;
-    use crate::models::MemoryKind;
+mod bridge_budget_tests_3140;
 
-    #[test]
-    fn bare_kind_word_parses() {
-        assert_eq!(
-            parse_classified_kind("decision"),
-            Some(MemoryKind::Decision)
-        );
-        assert_eq!(
-            parse_classified_kind("observation"),
-            Some(MemoryKind::Observation)
-        );
-        assert_eq!(parse_classified_kind("claim"), Some(MemoryKind::Claim));
-        assert_eq!(parse_classified_kind("event"), Some(MemoryKind::Event));
-    }
+#[cfg(test)]
+mod embed_envelope_4341_tests;
 
-    #[test]
-    fn case_and_punctuation_tolerant() {
-        assert_eq!(
-            parse_classified_kind("Decision."),
-            Some(MemoryKind::Decision)
-        );
-        assert_eq!(parse_classified_kind("  CLAIM\n"), Some(MemoryKind::Claim));
-    }
+#[cfg(test)]
+mod classify_kind_parse_tests;
 
-    #[test]
-    fn chatty_reply_resolves_first_kind_token() {
-        assert_eq!(
-            parse_classified_kind("This is a decision the author made."),
-            Some(MemoryKind::Decision)
-        );
-    }
+#[cfg(test)]
+mod issue_4047_regression_tests;
 
-    #[test]
-    fn unrecognized_output_abstains() {
-        assert_eq!(parse_classified_kind("dunno"), None);
-        assert_eq!(parse_classified_kind(""), None);
-        assert_eq!(parse_classified_kind("42!!"), None);
-    }
-}
+#[cfg(test)]
+mod issue_4046_http_regression_tests;

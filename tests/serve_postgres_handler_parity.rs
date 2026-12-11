@@ -105,7 +105,7 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -115,6 +115,8 @@ async fn build_postgres_app_state(url: &str) -> AppState {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // #1134: parity tests use agent_id "ai:parity-test" + various
@@ -125,9 +127,15 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         // #946/#957/#1027 sweep requires the test agent to be allowlisted.
         admin_agent_ids: Arc::new(vec!["ai:parity-test".to_string()]),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -143,6 +151,11 @@ async fn spawn_daemon(
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = build_postgres_app_state(url).await;
     let shutdown = Arc::new(Notify::new());
@@ -382,6 +395,423 @@ async fn bucket_b_notify_delivers_to_inbox() {
         "bob's inbox must contain alice's notify with marker={marker}; \
          got messages={messages:?}"
     );
+
+    shutdown.notify_one();
+    let _ = handle.await;
+}
+
+/// v1.0.0 #3027 — the pg inbox's UNREAD marker must be `access_count`, the
+/// same durable field the sqlite/MCP twin derives it from.
+///
+/// Pre-fix the postgres arm filtered `metadata['read'] == true` — a key NO
+/// production writer ever sets (an exhaustive grep found only read sites). So
+/// on postgres `unread_only=true` filtered NOTHING and `unread_count` equalled
+/// the total forever, while the in-code comment claimed sqlite parity. The
+/// sqlite twin has always used `access_count == 0`
+/// (`src/mcp/tools/notify.rs`), and reading a message bumps `access_count` on
+/// BOTH backends.
+#[tokio::test(flavor = "multi_thread")]
+async fn bucket_b_inbox_touched_message_still_lists_3730() {
+    // Was `bucket_b_inbox_unread_marker_is_access_count_3027`: it pinned that
+    // `unread_only` EXCLUDED a message whose `access_count` had been bumped.
+    // #3730 retired that marker — `access_count` counts touches, handled =
+    // deleted by the recipient — so the same fixture now pins the opposite:
+    // a touched message is still pending, on postgres exactly as on sqlite.
+    let Some(url) = postgres_url() else {
+        eprintln!("skipping bucket_b_inbox_touched_message_still_lists_3730");
+        return;
+    };
+    let (base, shutdown, handle) = spawn_daemon(&url).await;
+    let client = pg_test_client("ai:parity-test");
+    let bob = format!("b3027-bob-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let alice = format!("b3027-alice-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+
+    for n in 0..2 {
+        let resp = client
+            .post(format!("{base}/api/v1/notify"))
+            .header("x-agent-id", &alice)
+            .json(&json!({
+                "target_agent_id": bob,
+                "title": format!("msg {n}"),
+                "payload": format!("payload-{n}-{}", uuid::Uuid::new_v4()),
+            }))
+            .send()
+            .await
+            .expect("notify POST");
+        assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+    }
+
+    let inbox = |unread_only: bool| {
+        let client = client.clone();
+        let base = base.clone();
+        let bob = bob.clone();
+        async move {
+            let mut req = client.get(format!("{base}/api/v1/inbox"));
+            if unread_only {
+                req = req.query(&[("unread_only", "true")]);
+            }
+            let resp = req
+                .header("x-agent-id", &bob)
+                .send()
+                .await
+                .expect("inbox GET");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.json::<Value>().await.expect("inbox body")
+        }
+    };
+
+    let before = inbox(true).await;
+    let msgs = before["messages"].as_array().expect("messages array");
+    assert_eq!(msgs.len(), 2, "both notifies land unread; got {msgs:?}");
+    assert_eq!(before["unread_count"].as_u64(), Some(2));
+    let first_id = msgs[0]["id"].as_str().expect("message id").to_string();
+
+    // Mark exactly ONE message read the way a real read does: bump
+    // `access_count` (the sqlite twin's `read` marker, and a real column on
+    // both backends).
+    let probe = PostgresStore::connect(&url)
+        .await
+        .expect("connect probe pool");
+    let updated = sqlx::query("UPDATE memories SET access_count = access_count + 1 WHERE id = $1")
+        .bind(&first_id)
+        .execute(probe.pool())
+        .await
+        .expect("bump access_count")
+        .rows_affected();
+    assert_eq!(updated, 1, "fixture must touch exactly one row");
+
+    let after = inbox(true).await;
+    let remaining = after["messages"].as_array().expect("messages array");
+    assert_eq!(
+        remaining.len(),
+        2,
+        "#3730: `unread_only` narrows nothing — a touched message is still pending. \
+         got={remaining:?}"
+    );
+    assert_eq!(
+        after["unread_count"].as_u64(),
+        Some(2),
+        "unread_count == count"
+    );
+
+    // The unfiltered projection is the same set, with no `read` field and
+    // the touch count under its own name, on both backends.
+    let all = inbox(false).await;
+    let all_msgs = all["messages"].as_array().expect("messages array");
+    assert_eq!(all_msgs.len(), 2);
+    let touched_row = all_msgs
+        .iter()
+        .find(|m| m["id"].as_str() == Some(first_id.as_str()))
+        .expect("the touched message is still listed");
+    assert!(
+        touched_row.get("read").is_none(),
+        "#3730: no `read` field: {touched_row}"
+    );
+    assert_eq!(touched_row["access_count"].as_u64(), Some(1));
+    assert_eq!(all["unread_count"].as_u64(), Some(2));
+
+    shutdown.notify_one();
+    let _ = handle.await;
+}
+
+/// v1.0.0 #3463 — `unread_only` must narrow INSIDE the query, before the SQL
+/// `LIMIT`, on the postgres arm too.
+///
+/// Pre-fix `get_inbox` fetched the newest `limit` rows through `store.list` and
+/// dropped the read ones in Rust afterwards. A full page of newer READ messages
+/// therefore HID older unread ones: the agent was answered `unread_count: 0`
+/// while unread messages sat in its namespace — a silent false negative, and an
+/// unsound foundation for any wake-then-read-once push design. The narrowing is
+/// now a SQL predicate (`AND access_count = 0`) applied before the `LIMIT`, the
+/// exact twin of the sqlite builder's `SQL_FRAGMENT_AND_UNREAD`.
+/// #3730 — on postgres, the recipient's `DELETE /api/v1/memories/{id}` ARCHIVES
+/// an inbox message (the inbox's delete retention policy), says so on the
+/// wire, and drains it from inbox / get / recall while `GET /api/v1/archive`
+/// holds it. The negative control keeps the policy inbox-only.
+#[tokio::test(flavor = "multi_thread")]
+async fn bucket_b_inbox_recipient_delete_archives_and_drains_3730() {
+    let Some(url) = postgres_url() else {
+        eprintln!("skipping bucket_b_inbox_recipient_delete_archives_and_drains_3730");
+        return;
+    };
+    let (base, shutdown, handle) = spawn_daemon(&url).await;
+    let client = pg_test_client("ai:parity-test");
+    let bob = format!("b3730-bob-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let alice = format!("b3730-alice-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let ns = ai_memory::inbox_namespace(&bob);
+
+    let resp = client
+        .post(format!("{base}/api/v1/notify"))
+        .header("x-agent-id", &alice)
+        .json(&json!({
+            "target_agent_id": bob,
+            "title": "kumquat directive 3730",
+            "payload": format!("payload-{}", uuid::Uuid::new_v4()),
+        }))
+        .send()
+        .await
+        .expect("notify POST");
+    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+    let id = resp.json::<Value>().await.expect("notify body")["id"]
+        .as_str()
+        .expect("notify id")
+        .to_string();
+
+    let inbox = |unread_only: bool| {
+        let client = client.clone();
+        let base = base.clone();
+        let bob = bob.clone();
+        async move {
+            let mut req = client.get(format!("{base}/api/v1/inbox"));
+            if unread_only {
+                req = req.query(&[("unread_only", "true")]);
+            }
+            let resp = req
+                .header("x-agent-id", &bob)
+                .send()
+                .await
+                .expect("inbox GET");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.json::<Value>().await.expect("inbox body")
+        }
+    };
+    let before = inbox(true).await;
+    assert_eq!(before["count"].as_u64(), Some(1), "{before}");
+
+    // The recipient declares it handled: delete. Disposition on the wire.
+    let resp = client
+        .delete(format!("{base}/api/v1/memories/{id}"))
+        .header("x-agent-id", &bob)
+        .send()
+        .await
+        .expect("DELETE");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body = resp.json::<Value>().await.expect("delete body");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    assert_eq!(
+        body["archived"],
+        json!(true),
+        "#3730: an inbox message is ARCHIVED on delete and the response says so: {body}"
+    );
+
+    // Gone from every read surface ...
+    let after = inbox(false).await;
+    assert_eq!(after["count"].as_u64(), Some(0), "inbox drained: {after}");
+    let got = client
+        .get(format!("{base}/api/v1/memories/{id}"))
+        .header("x-agent-id", &bob)
+        .send()
+        .await
+        .expect("GET");
+    assert_eq!(
+        got.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "get must not find an archived row"
+    );
+    let recalled = client
+        .post(format!("{base}/api/v1/recall"))
+        .header("x-agent-id", &bob)
+        .json(&json!({"query": "kumquat directive 3730", "namespace": ns, "limit": 10}))
+        .send()
+        .await
+        .expect("recall");
+    let recalled_text = recalled.text().await.expect("recall body");
+    assert!(
+        !recalled_text.contains(&id),
+        "recall must not surface an archived row: {recalled_text}"
+    );
+
+    // ... and present in the archive. `GET /api/v1/archive` is ADMIN-ONLY
+    // by design (`handlers::archive::list_archive` -> `require_admin`; a
+    // recipient must not enumerate the archive), so the archive is read
+    // through a probe store on the same database, the pattern the other
+    // pins in this file use, never through a relaxed route.
+    let probe = PostgresStore::connect(&url)
+        .await
+        .expect("connect probe pool");
+    let archived = probe
+        .list_archived(Some(ns.as_str()), 50, 0)
+        .await
+        .expect("list_archived via store");
+    let ids: Vec<&str> = archived.iter().filter_map(|m| m["id"].as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![id.as_str()],
+        "the archive holds the drained message: {archived:?}"
+    );
+
+    // Negative control: an ordinary row deleted the same way is ERASED.
+    let resp = client
+        .post(format!("{base}/api/v1/memories"))
+        .header("x-agent-id", &bob)
+        .json(&json!({
+            "title": "ordinary note",
+            "content": "not an inbox message",
+            "namespace": "notes-3730",
+        }))
+        .send()
+        .await
+        .expect("store POST");
+    assert_eq!(resp.status(), reqwest::StatusCode::CREATED, "store");
+    let note_id = resp.json::<Value>().await.expect("store body")["id"]
+        .as_str()
+        .expect("store id")
+        .to_string();
+    let resp = client
+        .delete(format!("{base}/api/v1/memories/{note_id}"))
+        .header("x-agent-id", &bob)
+        .send()
+        .await
+        .expect("DELETE note");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body = resp.json::<Value>().await.expect("delete body");
+    assert_eq!(body["archived"], json!(false), "negative control: {body}");
+    let archived = probe
+        .list_archived(Some("notes-3730"), 50, 0)
+        .await
+        .expect("list_archived via store");
+    assert!(
+        archived.is_empty(),
+        "an ordinary delete leaves no archive copy: {archived:?}"
+    );
+
+    shutdown.notify_one();
+    let _ = handle.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bucket_b_inbox_page_lists_touched_rows_3463_dissolved_by_3730() {
+    // Was `bucket_b_inbox_unread_only_narrows_before_limit_3463`: #3463 pushed
+    // the unread narrowing into SQL so a page of "read" rows could not hide an
+    // older unread one. #3730 dissolved that problem — there are no read rows
+    // (touched is not handled), so the page is the page on both backends.
+    let Some(url) = postgres_url() else {
+        eprintln!("skipping bucket_b_inbox_page_lists_touched_rows_3463_dissolved_by_3730");
+        return;
+    };
+    let (base, shutdown, handle) = spawn_daemon(&url).await;
+    let client = pg_test_client("ai:parity-test");
+    let bob = format!("b3463-bob-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let alice = format!("b3463-alice-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+
+    // One LOW-priority message that stays unread, then three HIGH-priority ones
+    // that get marked read. `ORDER BY priority DESC, ...` puts the three read
+    // rows deterministically ahead of the unread one, so a `limit=3` window is
+    // entirely occupied by read rows — the corpus shape that produced the false
+    // negative.
+    let notify = |title: &str, priority: i64| {
+        let client = client.clone();
+        let base = base.clone();
+        let bob = bob.clone();
+        let alice = alice.clone();
+        let title = title.to_string();
+        async move {
+            let resp = client
+                .post(format!("{base}/api/v1/notify"))
+                .header("x-agent-id", &alice)
+                .json(&json!({
+                    "target_agent_id": bob,
+                    "title": title,
+                    "payload": format!("payload-{}", uuid::Uuid::new_v4()),
+                    "priority": priority,
+                }))
+                .send()
+                .await
+                .expect("notify POST");
+            assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+            let body: Value = resp.json().await.expect("notify body");
+            body["id"].as_str().expect("notify id").to_string()
+        }
+    };
+
+    let unread_id = notify("older unread", 1).await;
+    let mut read_ids = Vec::new();
+    for n in 0..3 {
+        read_ids.push(notify(&format!("newer read {n}"), 9).await);
+    }
+
+    // Mark the three high-priority rows read the way a real read does: bump
+    // `access_count`, the #3027 unread marker.
+    let probe = PostgresStore::connect(&url)
+        .await
+        .expect("connect probe pool");
+    for id in &read_ids {
+        let updated =
+            sqlx::query("UPDATE memories SET access_count = access_count + 1 WHERE id = $1")
+                .bind(id)
+                .execute(probe.pool())
+                .await
+                .expect("bump access_count")
+                .rows_affected();
+        assert_eq!(updated, 1, "fixture must touch exactly one row");
+    }
+
+    let inbox = |unread_only: bool, limit: u32| {
+        let client = client.clone();
+        let base = base.clone();
+        let bob = bob.clone();
+        async move {
+            let mut req = client
+                .get(format!("{base}/api/v1/inbox"))
+                .query(&[("limit", limit.to_string())]);
+            if unread_only {
+                req = req.query(&[("unread_only", "true")]);
+            }
+            let resp = req
+                .header("x-agent-id", &bob)
+                .send()
+                .await
+                .expect("inbox GET");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.json::<Value>().await.expect("inbox body")
+        }
+    };
+
+    // DENIED path — the pre-fix false negative. A 3-row window fully occupied
+    // by newer READ rows must not hide the older unread one.
+    let unread = inbox(true, 3).await;
+    let msgs = unread["messages"].as_array().expect("messages array");
+    assert_eq!(
+        msgs.len(),
+        3,
+        "#3730: the 3-row page is the three newest (touched) rows under unread_only too — \
+         a touch is not a handling; got={unread}"
+    );
+    assert!(
+        msgs.iter().all(|m| m["access_count"].as_u64() == Some(1)),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().all(|m| m.get("read").is_none()),
+        "no `read` field: {msgs:?}"
+    );
+    assert_eq!(
+        unread["unread_count"].as_u64(),
+        Some(3),
+        "unread_count == count"
+    );
+    assert_eq!(unread["count"].as_u64(), Some(3));
+    assert_eq!(
+        unread["unread_only"].as_bool(),
+        Some(true),
+        "echoed as sent"
+    );
+
+    let all = inbox(false, 50).await;
+    let all_msgs = all["messages"].as_array().expect("messages array");
+    assert_eq!(
+        all_msgs.len(),
+        4,
+        "the full window lists every row; got={all}"
+    );
+    assert!(
+        all_msgs
+            .iter()
+            .any(|m| m["id"].as_str() == Some(unread_id.as_str())),
+        "the older untouched row is in the window; got={all_msgs:?}"
+    );
+    assert_eq!(all["unread_count"].as_u64(), Some(4));
+    assert_eq!(all["count"].as_u64(), Some(4));
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -914,9 +1344,14 @@ async fn bucket_f_link_signing_observed_by() {
     let a = store_memory(&client, &base, &ns, "src", "source").await;
     let b = store_memory(&client, &base, &ns, "tgt", "target").await;
 
+    // #3194 — PostgresStore::link honours CallerContext. The default
+    // client header is `ai:parity-test` (same principal that stored
+    // `a`/`b`). Overriding to a foreign agent used to 201 because the
+    // pg funnel discarded ctx; it is now 403 (owner-mismatch). Keep
+    // the owner-match caller so this test still pins attest_level on
+    // a successful signed/unsigned link write.
     let resp = client
         .post(format!("{base}/api/v1/links"))
-        .header("x-agent-id", "signer-agent")
         .json(&json!({
             "source_id": a,
             "target_id": b,

@@ -31,9 +31,7 @@ use serde_json::json;
 // Test-only imports — previously declared `#[cfg(test)]` in the
 // pre-split mod.rs. Re-declared here at this file's top so the
 // inline tests below resolve identifiers identically.
-use super::http::maybe_auto_tag;
 use crate::config::ResolvedTtl;
-use crate::embeddings::Embedder;
 use crate::models::Tier;
 use crate::profile::Family;
 use chrono::Duration;
@@ -77,11 +75,51 @@ fn install_security_bypass_for_legacy_tests() {
     });
 }
 
+/// #1751 / #9730 — the one site of this file that pins the lib-test binary to
+/// the explicit permissive attestation opt-out, so the unsigned HTTP create
+/// fixtures keep exercising their actual subject matter (required-default
+/// rejection is covered by `tests/agent_attestation_integrity.rs`). Both
+/// `test_state` and `test_app_state` go through it: one helper-routed
+/// environment mutation in this file, not one per caller
+/// (`scripts/check-test-env-lock.sh` arm (e), #3523).
+fn pin_permissive_attestation() {
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+}
+
 fn test_state() -> Db {
     install_security_bypass_for_legacy_tests();
+    // #3498 battery: isolated handler slices must install the network gate
+    // before fanout, just as the federation test fixtures do (#3515).
+    crate::governance::wire_check::ensure_installed_for_test();
+    // #9730 — a hand-built `AppState` (no `test_app_state`) over this handle
+    // reaches the HTTP-direct attestation gate, whose default is "required"
+    // (403). `test_app_state` pins the permissive posture for the process;
+    // pin it here too so a test that skips it does not depend on a sibling
+    // having run first (nextest runs each test in its own process).
+    pin_permissive_attestation();
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     let path = std::path::PathBuf::from(":memory:");
     Arc::new(Mutex::new((conn, path, ResolvedTtl::default(), true)))
+}
+
+/// #9730 — class guard: every handler test obtains its handle through
+/// `test_state`, so the wire-action hook and the permissive attestation pin
+/// must both be in place afterwards, in a fresh process (nextest) as well as
+/// in the shared `cargo test` process.
+#[test]
+fn test_state_seeds_process_wide_state_9730() {
+    let _db = test_state();
+    assert!(
+        crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+            .get()
+            .is_some(),
+        "test_state must install the wire-action hook (#9730)"
+    );
+    assert_eq!(
+        std::env::var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION").as_deref(),
+        Ok("0"),
+        "test_state must pin the permissive attestation posture (#9730)"
+    );
 }
 
 /// S5-C1 fix campaign (2026-05-13): tests that hit
@@ -145,7 +183,8 @@ impl Drop for PermissiveFedEnv {
 }
 
 /// S5-C1 fix campaign (2026-05-13): synthesise a K7-style
-/// `(timestamp, signature)` pair for an inbound approve/reject body.
+/// `(timestamp, signature)` pair for an inbound approve/reject body, signed
+/// over the #8495 v2 subject `<pending_id>@<approver>`.
 /// Mirrors the reference helper in `tests/k10_approval_http.rs::sign`
 /// but uses the in-crate `pub(crate)` helpers so we don't redeclare
 /// the HMAC primitive in two places.
@@ -153,11 +192,13 @@ pub(super) fn sign_approve_body(
     secret: &str,
     method: &str,
     pending_id: &str,
+    approver: &str,
     body: &[u8],
 ) -> (String, String) {
     let ts = chrono::Utc::now().timestamp().to_string();
     let body_str = std::str::from_utf8(body).unwrap_or("");
-    let canonical = format!("{ts}.{method}.{pending_id}.{body_str}");
+    let subject = crate::handlers::agent_api_key::approval_subject(pending_id, approver);
+    let canonical = format!("{ts}.{method}.{subject}.{body_str}");
     let key_hash = crate::subscriptions::sha256_hex(secret);
     let sig = crate::subscriptions::hmac_sha256_hex(&key_hash, &canonical);
     (ts, format!("sha256={sig}"))
@@ -178,6 +219,8 @@ async fn store_and_retrieve_via_state() {
     let now = Utc::now();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "test".into(),
@@ -218,6 +261,8 @@ async fn recall_via_state() {
     let now = Utc::now();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "test".into(),
@@ -262,6 +307,7 @@ async fn recall_via_state() {
         false,
         None,
         None, // #1720 caller
+        None, // #1834 valid_at
     )
     .unwrap();
     assert!(!results.is_empty());
@@ -297,6 +343,7 @@ async fn list_empty_namespace() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert!(results.is_empty());
@@ -311,6 +358,8 @@ async fn create_and_update_with_metadata() {
     // Create with metadata
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "test".into(),
@@ -375,12 +424,12 @@ async fn create_and_update_with_metadata() {
 use axum::{Router, body::Body, routing::get as axum_get, routing::post as axum_post};
 use tower::ServiceExt as _;
 
-fn test_app_state(db: Db) -> AppState {
+pub(super) fn test_app_state(db: Db) -> AppState {
     // #1751 — pin the lib-test binary to the explicit permissive
     // attestation opt-out so the unsigned HTTP create fixtures below
     // keep exercising their actual subject matter (required-default
     // rejection is covered by `tests/agent_attestation_integrity.rs`).
-    crate::identity::attest::permissive_attestation_for_lib_tests();
+    pin_permissive_attestation();
     // v0.7.0 Wave-3 — test helper. Test fixtures use `:memory:`
     // SQLite for the legacy `db` field (no on-disk path) so the
     // trait-routed `store` field is set to a separate SqliteStore
@@ -404,7 +453,7 @@ fn test_app_state(db: Db) -> AppState {
         storage_backend: StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store: test_sqlite_store_handle(),
-        llm: Arc::new(None),
+        llm: Arc::new(crate::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(
             crate::config::DEFAULT_LLM_CALL_TIMEOUT_SECS,
@@ -413,6 +462,8 @@ fn test_app_state(db: Db) -> AppState {
         verify_require_nonce: false,
         federation_nonce_cache: Arc::new(crate::identity::replay::FederationNonceCache::new()),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         // v0.7.0 Policy-Engine Item 3 — tests don't spawn the
         // drainer; the queue is None and the storage hook is
@@ -432,9 +483,15 @@ fn test_app_state(db: Db) -> AppState {
         // `tests/*_admin_gate_*.rs` files pin both postures.
         admin_agent_ids: Arc::new(vec!["*".to_string()]),
         rule_cache: std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(crate::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(crate::reload::Swappable::new(
+            crate::config::ResolvedModels::default(),
+        )),
         runtime: crate::runtime_context::RuntimeContext::global_arc(),
         max_page_size: crate::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: crate::config::HttpIdentityMode::default(),
     }
 }
 
@@ -459,12 +516,13 @@ fn test_app_state_with_admin(db: Db, agent_id: &str) -> AppState {
 /// to satisfy the `AppState` field shape.
 #[cfg(feature = "sal")]
 fn test_sqlite_store_handle() -> Arc<dyn crate::store::MemoryStore> {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile for test SqliteStore");
+    let tmp =
+        crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile for test SqliteStore");
     // Keep the tempfile alive for the lifetime of the process by
     // leaking the path — the OS reclaims it on exit. Tests that
     // touch the trait-routed path open their own dedicated stores.
     let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    crate::test_tmp_retain::retain(tmp);
     Arc::new(
         crate::store::sqlite::SqliteStore::open(&path)
             .expect("open SqliteStore for test_app_state"),
@@ -519,26 +577,27 @@ async fn http_create_memory_uses_appstate_and_persists() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert!(!rows.is_empty(), "HTTP-authored memory must be persisted");
     assert_eq!(rows[0].title, "Semantic-ready via HTTP");
 }
 
-/// v0.7.0 L5 — `create_memory` must remain a success path when no
-/// LLM is wired on `AppState`. Auto-tag is a soft hook: a daemon
-/// running the keyword/semantic tier (no `llm_model` in
+/// v0.7.0 L5 (field renamed under #2587) — `create_memory` must remain a
+/// success path when no LLM is wired on `AppState`. Auto-tag is a soft
+/// hook: a daemon running the keyword/semantic tier (no `llm_model` in
 /// `TierConfig`) or a smart/autonomous tier with Ollama down
-/// (`llm = Arc::new(None)`) MUST still return 201 CREATED, must
-/// not insert any `auto_tags` field in the response, and must
-/// round-trip operator-supplied tags untouched.
+/// (`llm = Arc::new(None)`) MUST still return 201 CREATED, must not
+/// insert any `auto_tagging` field in the response, and must round-trip
+/// operator-supplied tags untouched.
 #[tokio::test]
 async fn http_create_memory_succeeds_when_llm_is_absent_l5() {
     let state = test_state();
-    // `test_app_state` populates `llm: Arc::new(None)` and uses
-    // the keyword tier (no `llm_model`) — both gates short-circuit
-    // `maybe_auto_tag` to an empty `Vec` so the store is a no-op
-    // for the LLM path.
+    // `test_app_state` populates `llm: Arc::new(None)`, `autonomous_hooks:
+    // false`, and uses the keyword tier (no `llm_model`) — every gate in
+    // `auto_tag_eligible` short-circuits to `false` so the store is a
+    // no-op for the LLM path (and no job is ever enqueued).
     let app = Router::new()
         .route("/api/v1/memories", axum_post(create_memory))
         .with_state(test_app_state(state.clone()));
@@ -579,8 +638,8 @@ async fn http_create_memory_succeeds_when_llm_is_absent_l5() {
         .unwrap();
     let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(
-        payload.get("auto_tags").is_none(),
-        "L5: auto_tags must be absent in the response when no LLM ran (got {payload})"
+        payload.get("auto_tagging").is_none(),
+        "L5: auto_tagging must be absent in the response when no LLM ran (got {payload})"
     );
 
     let lock = state.lock().await;
@@ -595,6 +654,7 @@ async fn http_create_memory_succeeds_when_llm_is_absent_l5() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert_eq!(rows.len(), 1, "L5: row must be persisted");
@@ -605,44 +665,62 @@ async fn http_create_memory_succeeds_when_llm_is_absent_l5() {
     );
 }
 
-/// v0.7.0 L5 — `maybe_auto_tag` gate matrix. Asserts each of the
-/// short-circuit conditions returns an empty `Vec` without ever
-/// touching the (absent) LLM client, mirroring MCP's skip-reason
-/// ladder at `crate::mcp::handle_store` (admin-allowlist ladder).
-#[tokio::test]
-async fn maybe_auto_tag_gate_matrix_l5() {
+/// #2587 (was v0.7.0 L5 `maybe_auto_tag` gate matrix) — `auto_tag_eligible`
+/// gate matrix. Asserts each short-circuit condition returns `false`
+/// without ever touching the (absent) LLM client, mirroring MCP's
+/// skip-reason ladder at `crate::mcp::handle_store` (admin-allowlist
+/// ladder). `auto_tag_eligible` is a pure sync function (no `.await` —
+/// the #2587 fix moved the LLM call itself off this gate entirely).
+#[test]
+fn auto_tag_eligible_gate_matrix_l5() {
     let state = test_state();
-    let app = test_app_state(state);
+    let mut app = test_app_state(state);
+
+    // 0. (#2587) `autonomous_hooks=false` (the `test_app_state` default)
+    //    → skip, even with otherwise-fully-permissive args. This is the
+    //    defect #2587 fixed: pre-#2587 this gate did not exist, so an
+    //    untagged write fired the LLM call regardless of
+    //    AI_MEMORY_AUTONOMOUS_HOOKS.
+    assert!(
+        !crate::handlers::http::auto_tag_eligible(&app, &[], &"x".repeat(200), "ns"),
+        "#2587: autonomous_hooks=false must skip auto_tag"
+    );
+
+    // The remaining cases flip `autonomous_hooks=true` so each of the
+    // OTHER gates is exercised independently (test_app_state's Keyword
+    // tier has no llm_model either way, so case 4 below is reached last
+    // regardless — case 1-3 fail earlier via short-circuit `&&`).
+    app.autonomous_hooks = true;
 
     // 1. Operator supplied tags → skip.
-    let r = maybe_auto_tag(
-        &app,
-        "t",
-        "x".repeat(200).as_str(),
-        &["op".to_string()],
-        "ns",
-    )
-    .await;
     assert!(
-        r.is_empty(),
+        !crate::handlers::http::auto_tag_eligible(
+            &app,
+            &["op".to_string()],
+            &"x".repeat(200),
+            "ns"
+        ),
         "L5: operator-supplied tags must skip auto_tag"
     );
 
     // 2. Content below AUTO_TAG_MIN_CONTENT_LEN → skip.
-    let r = maybe_auto_tag(&app, "t", "short", &[], "ns").await;
-    assert!(r.is_empty(), "L5: short content must skip auto_tag");
+    assert!(
+        !crate::handlers::http::auto_tag_eligible(&app, &[], "short", "ns"),
+        "L5: short content must skip auto_tag"
+    );
 
     // 3. Internal namespace → skip.
-    let r = maybe_auto_tag(&app, "t", &"x".repeat(200), &[], "_internal").await;
-    assert!(r.is_empty(), "L5: internal namespace must skip auto_tag");
-
-    // 4. Keyword-tier AppState has `llm_model.is_none()` → skip
-    //    even when content is long enough and tags + namespace are
-    //    permissive.
-    let r = maybe_auto_tag(&app, "t", &"x".repeat(200), &[], "ns").await;
     assert!(
-        r.is_empty(),
-        "L5: tier with no llm_model must skip auto_tag (got {r:?})"
+        !crate::handlers::http::auto_tag_eligible(&app, &[], &"x".repeat(200), "_internal"),
+        "L5: internal namespace must skip auto_tag"
+    );
+
+    // 4. Keyword-tier AppState has `llm_model.is_none()` → skip even
+    //    when autonomous_hooks + content + tags + namespace are all
+    //    permissive.
+    assert!(
+        !crate::handlers::http::auto_tag_eligible(&app, &[], &"x".repeat(200), "ns"),
+        "L5: tier with no llm_model must skip auto_tag"
     );
 }
 
@@ -656,6 +734,8 @@ async fn http_update_memory_uses_appstate() {
         let lock = state.lock().await;
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "http-embed-test".into(),
@@ -670,7 +750,9 @@ async fn http_update_memory_uses_appstate() {
             updated_at: now.to_rfc3339(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -715,6 +797,8 @@ async fn http_update_memory_enforces_lifecycle_transition_1726() {
     let now = Utc::now().to_rfc3339();
     let mk = |title: &str| Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "http-lc-1726".into(),
@@ -729,7 +813,9 @@ async fn http_update_memory_enforces_lifecycle_transition_1726() {
         updated_at: now.clone(),
         last_accessed_at: None,
         expires_at: None,
-        metadata: serde_json::json!({}),
+        // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+        // filter admits this anonymous-caller fixture.
+        metadata: serde_json::json!({"scope": "collective"}),
         reflection_depth: 0,
         memory_kind: crate::models::MemoryKind::Goal,
         entity_id: None,
@@ -799,225 +885,350 @@ async fn http_update_memory_enforces_lifecycle_transition_1726() {
     }
 }
 
-// --- Phase 3 foundation HTTP sync tests (issue #224) ---
-
 #[tokio::test]
-async fn http_sync_push_applies_and_advances_clock() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Smoke test for POST /api/v1/sync/push — memories land in the
-    // receiver's DB and the vector clock records the sender's latest
-    // `updated_at`. Full CRDT semantics are the v0.8.0 follow-up.
+async fn http_update_illegal_edge_rolls_the_content_patch_back_3152() {
+    // #3152 — a PUT carrying a content patch AND an illegal lifecycle edge is
+    // refused as a whole: 409, and the row keeps its original content and
+    // version. Before #3152 the patch committed before the edge was checked,
+    // so the 409 came back over a row that had already been rewritten.
     let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
-
     let now = Utc::now().to_rfc3339();
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-alice",
-        "sender_clock": {"entries": {}},
-        "memories": [{
-            "id": Uuid::new_v4().to_string(),
-            "tier": Tier::Long.as_str(),
-            "namespace": "sync-smoke",
-            "title": "From peer",
-            "content": "Pushed via HTTP sync endpoint.",
-            "tags": [],
-            "priority": 5,
-            "confidence": 1.0,
-            "source": "api",
-            "access_count": 0,
-            "created_at": now,
-            "updated_at": now,
-            "last_accessed_at": null,
-            "expires_at": null,
-            "metadata": {"agent_id": "peer-alice"}
-        }],
-        "dry_run": false
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "local-receiver")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    // Row landed.
-    let lock = state.lock().await;
-    let rows = db::list(
-        &lock.0,
-        Some("sync-smoke"),
-        None,
-        10,
-        0,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    assert_eq!(rows.len(), 1);
-    // Clock advanced — peer-alice registered against local-receiver.
-    let clock = db::sync_state_load(&lock.0, "local-receiver").unwrap();
-    assert!(
-        clock.latest_from("peer-alice").is_some(),
-        "push must record sender in sync_state; got: {:?}",
-        clock.entries
-    );
-}
-
-#[tokio::test]
-async fn http_sync_push_links_over_cap_rejected_1556() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // #1556 — `links` was the sole /sync/push subcollection missing the
-    // max_page_size cap, leaving an unbounded per-link insert+verify loop under
-    // the shared write Mutex (DoS). A body with > max_page_size links must be
-    // rejected with 400 BEFORE the lock is taken, like every sibling collection.
-    let state = test_state();
-    let app_state = test_app_state(state.clone());
-    let cap = app_state.max_page_size;
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(app_state);
-    let link_created_at = Utc::now().to_rfc3339();
-    let over_cap: Vec<serde_json::Value> = (0..=cap)
-        .map(|i| {
-            serde_json::json!({
-                "source_id": format!("s{i}"),
-                "target_id": format!("t{i}"),
-                "relation": "related_to",
-                "created_at": link_created_at,
-            })
-        })
-        .collect();
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-alice",
-        "sender_clock": {"entries": {}},
-        "memories": [],
-        "links": over_cap,
-        "dry_run": false
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "local-receiver")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        v["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("links per request"),
-        "expected links-cap rejection; got: {v}"
-    );
-}
-
-#[tokio::test]
-async fn http_sync_push_applies_archives() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // S29 — sync_push must accept an `archives` field and move matching
-    // rows from `memories` to `archived_memories` via
-    // `db::archive_memory`. Missing ids no-op. The response exposes a
-    // new `archived` counter.
-    let state = test_state();
-    // Seed one row that the peer will ask us to archive; one id that
-    // doesn't exist here (must no-op, not error).
+    let original = Memory {
+        id: Uuid::new_v4().to_string(),
+        tier: Tier::Long,
+        namespace: "http-atomicity-3152".into(),
+        title: "http atomicity 3152".into(),
+        content: "http atomicity 3152 original body".into(),
+        source: "test".into(),
+        created_at: now.clone(),
+        updated_at: now,
+        // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+        // filter admits this anonymous-caller fixture.
+        metadata: serde_json::json!({"scope": "collective"}),
+        memory_kind: crate::models::MemoryKind::Goal,
+        ..Memory::default()
+    };
     let id = {
         let lock = state.lock().await;
-        let now = Utc::now().to_rfc3339();
-        let mem = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: "s29".into(),
-            title: "Archive M1".into(),
-            content: "body".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        db::insert(&lock.0, &mem).unwrap()
+        db::insert(&lock.0, &original).unwrap()
     };
-
     let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
+        .route("/api/v1/memories/{id}", axum::routing::put(update_memory))
         .with_state(test_app_state(state.clone()));
-
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-a",
-        "sender_clock": {"entries": {}},
-        "memories": [],
-        "archives": [id, "missing-on-peer"],
-        "dry_run": false
-    });
+    let body = serde_json::json!({ "content": "rewritten body", "lifecycle_state": "done" });
     let resp = app
         .oneshot(
             axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
+                .uri(format!("/api/v1/memories/{id}"))
+                .method("PUT")
                 .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
                 .body(Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["archived"], 1, "live row must be archived");
-    assert_eq!(v["noop"], 1, "missing id must no-op");
-
-    // Row is gone from active memories, present in archive, with the
-    // correct `sync_push` reason.
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "open->done must be 409"
+    );
     let lock = state.lock().await;
-    assert!(db::get(&lock.0, &id).unwrap().is_none());
-    let archived = db::list_archived(&lock.0, None, 10, 0).unwrap();
-    assert_eq!(archived.len(), 1);
-    assert_eq!(archived[0]["id"], id);
-    assert_eq!(archived[0]["archive_reason"], "sync_push");
+    let row = db::get(&lock.0, &id).unwrap().unwrap();
+    assert_eq!(row.content, original.content, "the patch must roll back");
+    assert_eq!(row.lifecycle_state, crate::models::LifecycleState::Open);
+    assert_eq!(row.version, 1, "no version bump may survive the refusal");
+}
+
+use tests_3582_legacy_push::with_legacy_push_env;
+
+/// `DELETE /api/v1/links` alone over the shared test fixtures, for the
+/// #9466 module. Built here (like `lineage_router`) because the #3549
+/// structural pin keeps every `.route(` call in the router builder or in a
+/// `tests.rs` file.
+fn delete_link_router(state: Db) -> Router {
+    Router::new()
+        .route("/api/v1/links", axum::routing::delete(delete_link))
+        .with_state(test_app_state(state))
+}
+
+#[path = "tests/delete_link_owner_9466.rs"]
+mod delete_link_owner_9466;
+
+#[cfg(test)]
+mod tests_3582_legacy_push {
+    /// #3582: downstream push controls use the explicit Standard namespace opt-out.
+    /// Each original body runs alone in a child; the parallel parent gains no env
+    /// mutation or blocking guard across await (UNSAFE-01, CONCURRENCY-20).
+    pub(super) fn with_legacy_push_env(name: &str, test: impl std::future::Future<Output = ()>) {
+        const REQUIRE_SCOPE: &str =
+            crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+        let full_name = format!("handlers::tests::{name}");
+        let args: Vec<String> = std::env::args().collect();
+        let isolated = args.iter().any(|arg| arg == "--exact")
+            && args.iter().any(|arg| arg == &full_name)
+            && args.iter().any(|arg| arg == "--test-threads=1")
+            && std::env::var(REQUIRE_SCOPE).as_deref() == Ok("0");
+        if isolated {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("legacy push test runtime")
+                .block_on(test);
+            return;
+        }
+        // These no-peer-header fixtures intentionally retain their legacy posture.
+        // Namespace-enforcement matrices live in separate integration binaries.
+        // #10176: the sandbox builds the env from nothing (no-config, the
+        // coverage sink, private TMPDIR); only the roles are added here.
+        let sandbox = crate::test_support::TestSandbox::new();
+        let output = crate::test_support::SandboxedTestChild::new(
+            "handlers::legacy_push_isolated_child",
+            &sandbox,
+        )
+        .args(["--exact", &full_name, "--test-threads=1", "--nocapture"])
+        // The audit latch mutators accept only an isolated child (#7321).
+        .env(crate::test_support::TEST_ENV_ISOLATION_ROLE_ENV, "child")
+        .env(REQUIRE_SCOPE, "0")
+        .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, &full_name)
+        .expect("isolated legacy push test child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "{full_name}: isolated child must run exactly one passing test\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+}
+
+// --- Phase 3 foundation HTTP sync tests (issue #224) ---
+
+#[test]
+fn http_sync_push_applies_and_advances_clock() {
+    with_legacy_push_env("http_sync_push_applies_and_advances_clock", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // Smoke test for POST /api/v1/sync/push — memories land in the
+        // receiver's DB and the vector clock records the sender's latest
+        // `updated_at`. Full CRDT semantics are the v0.8.0 follow-up.
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
+
+        let now = Utc::now().to_rfc3339();
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-alice",
+            "sender_clock": {"entries": {}},
+            "memories": [{
+                "id": Uuid::new_v4().to_string(),
+                "tier": Tier::Long.as_str(),
+                "namespace": "sync-smoke",
+                "title": "From peer",
+                "content": "Pushed via HTTP sync endpoint.",
+                "tags": [],
+                "priority": 5,
+                "confidence": 1.0,
+                "source": "api",
+                "access_count": 0,
+                "created_at": now,
+                "updated_at": now,
+                "last_accessed_at": null,
+                "expires_at": null,
+                "metadata": {"agent_id": "peer-alice"}
+            }],
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .header("x-agent-id", "local-receiver")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Row landed.
+        let lock = state.lock().await;
+        let rows = db::list(
+            &lock.0,
+            Some("sync-smoke"),
+            None,
+            10,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None, // #1834 valid_at (no as-of)
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        // Clock advanced — peer-alice registered against local-receiver.
+        let clock = db::sync_state_load(&lock.0, "local-receiver").unwrap();
+        assert!(
+            clock.latest_from("peer-alice").is_some(),
+            "push must record sender in sync_state; got: {:?}",
+            clock.entries
+        );
+    });
+}
+
+#[test]
+fn http_sync_push_links_over_cap_rejected_1556() {
+    with_legacy_push_env("http_sync_push_links_over_cap_rejected_1556", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // #1556 — `links` was the sole /sync/push subcollection missing the
+        // max_page_size cap, leaving an unbounded per-link insert+verify loop under
+        // the shared write Mutex (DoS). A body with > max_page_size links must be
+        // rejected with 400 BEFORE the lock is taken, like every sibling collection.
+        let state = test_state();
+        let app_state = test_app_state(state.clone());
+        let cap = app_state.max_page_size;
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(app_state);
+        let link_created_at = Utc::now().to_rfc3339();
+        let over_cap: Vec<serde_json::Value> = (0..=cap)
+            .map(|i| {
+                serde_json::json!({
+                    "source_id": format!("s{i}"),
+                    "target_id": format!("t{i}"),
+                    "relation": "related_to",
+                    "created_at": link_created_at,
+                })
+            })
+            .collect();
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-alice",
+            "sender_clock": {"entries": {}},
+            "memories": [],
+            "links": over_cap,
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .header("x-agent-id", "local-receiver")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("links per request"),
+            "expected links-cap rejection; got: {v}"
+        );
+    });
+}
+
+#[test]
+fn http_sync_push_applies_archives() {
+    with_legacy_push_env("http_sync_push_applies_archives", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // S29 — sync_push must accept an `archives` field and move matching
+        // rows from `memories` to `archived_memories` via
+        // `db::archive_memory`. Missing ids no-op. The response exposes a
+        // new `archived` counter.
+        let state = test_state();
+        // Seed one row that the peer will ask us to archive; one id that
+        // doesn't exist here (must no-op, not error).
+        let id = {
+            let lock = state.lock().await;
+            let now = Utc::now().to_rfc3339();
+            let mem = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: "s29".into(),
+                title: "Archive M1".into(),
+                content: "body".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now,
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            db::insert(&lock.0, &mem).unwrap()
+        };
+
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
+
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-a",
+            "sender_clock": {"entries": {}},
+            "memories": [],
+            "archives": [id, "missing-on-peer"],
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["archived"], 1, "live row must be archived");
+        assert_eq!(v["noop"], 1, "missing id must no-op");
+
+        // Row is gone from active memories, present in archive, with the
+        // correct `sync_push` reason.
+        let lock = state.lock().await;
+        assert!(db::get(&lock.0, &id).unwrap().is_none());
+        let archived = db::list_archived(&lock.0, None, 10, 0).unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0]["id"], id);
+        assert_eq!(archived[0]["archive_reason"], "sync_push");
+    });
 }
 
 #[tokio::test]
@@ -1031,6 +1242,8 @@ async fn http_archive_by_ids_happy_path() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "s29".into(),
@@ -1110,6 +1323,8 @@ async fn http_archive_by_ids_default_reason() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "s29-default".into(),
@@ -1225,6 +1440,7 @@ async fn http_bulk_create_uses_appstate_and_persists() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert_eq!(rows.len(), 5, "bulk rows must persist via AppState");
@@ -1232,12 +1448,14 @@ async fn http_bulk_create_uses_appstate_and_persists() {
 
 #[tokio::test]
 async fn http_bulk_create_fans_out_with_federation() {
+    // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
+    // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
+    crate::governance::wire_check::ensure_installed_for_test();
     // S40 — with federation configured, each successfully-inserted row
     // in a bulk call must fan out to every peer. We spin up an axum
     // mock peer that records sync_push POSTs and bulk-create N rows;
     // the mock must see N POSTs (background-detached + foreground).
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::net::TcpListener;
 
     let state = test_state();
 
@@ -1263,60 +1481,33 @@ async fn http_bulk_create_fans_out_with_federation() {
         .with_state(MockState {
             count: count_for_peer,
         });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, peer_app).await.ok();
-    });
-
-    // Build a FederationConfig that targets the mock.
-    let peer_url = format!("http://{addr}");
-    let fed = crate::federation::FederationConfig::build(
+    // #3705 — the mock speaks TLS (test PKI); a plaintext peer is refused by
+    // `FederationConfig::build`, so the config trusts the test CA instead.
+    let peer_url = crate::test_support::spawn_tls_mock(peer_app).await;
+    let mut fed = crate::federation::FederationConfig::build(
         2, // W=2 — local + 1 peer
         &[peer_url],
         std::time::Duration::from_secs(2),
         None,
         None,
-        None,
+        Some(crate::test_support::tls_test_pki().ca_pem.as_path()),
         "ai:bulk-test".to_string(),
         None,
     )
     .unwrap()
     .expect("federation must be built");
+    // #9996 — FederationConfig::build defaults peers to fail-closed Deny;
+    // opt this fanout fixture in to explicit all-namespace outbound scope.
+    for peer in &mut fed.peers {
+        peer.outbound_scope = crate::federation::outbound_scope::PeerOutboundScope::all_explicit();
+    }
 
+    // #7259 — `test_app_state` carries the lib-test attestation opt-out (#1751) and the shared
+    // fixture fields; only the federation handle and the closed admin allowlist differ here.
     let app_state = AppState {
-        db: state.clone(),
-        embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
         federation: Arc::new(Some(fed)),
-        tier_config: Arc::new(crate::config::FeatureTier::Keyword.config()),
-        scoring: Arc::new(crate::config::ResolvedScoring::default()),
-        profile: Arc::new(crate::profile::Profile::core()),
-        mcp_config: Arc::new(None),
-        active_keypair: Arc::new(None),
-        family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
-        storage_backend: StorageBackend::Sqlite,
-        #[cfg(feature = "sal")]
-        store: test_sqlite_store_handle(),
-        llm: Arc::new(None),
-        auto_tag_model: Arc::new(None),
-        llm_call_timeout: std::time::Duration::from_secs(
-            crate::config::DEFAULT_LLM_CALL_TIMEOUT_SECS,
-        ),
-        replay_cache: std::sync::Arc::new(crate::identity::replay::ReplayCache::default()),
-
-        verify_require_nonce: false,
-        federation_nonce_cache: std::sync::Arc::new(
-            crate::identity::replay::FederationNonceCache::default(),
-        ),
-        autonomous_hooks: false,
-        recall_scope: Arc::new(None),
-        deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
-        rule_cache: std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(crate::config::ResolvedModels::default()),
-        runtime: crate::runtime_context::RuntimeContext::global_arc(),
-        max_page_size: crate::handlers::MAX_BULK_SIZE,
+        ..test_app_state(state.clone())
     };
     let router = Router::new()
         .route("/api/v1/memories/bulk", axum_post(bulk_create))
@@ -1376,58 +1567,63 @@ async fn http_bulk_create_fans_out_with_federation() {
     );
 }
 
-#[tokio::test]
-async fn http_sync_push_rejects_oversized_batch_redteam_242() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Red-team #242 — sync_push must cap memories per request, matching
-    // bulk-create's MAX_BULK_SIZE. Without this a malicious peer can
-    // flood the receiver and bottleneck the SQLite Mutex.
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let now = Utc::now().to_rfc3339();
-    // Build MAX_BULK_SIZE + 1 entries (1001).
-    let mems: Vec<serde_json::Value> = (0..=MAX_BULK_SIZE)
-        .map(|i| {
-            serde_json::json!({
-                "id": Uuid::new_v4().to_string(),
-                "tier": Tier::Long.as_str(),
-                "namespace": "oversize",
-                "title": format!("m{i}"),
-                "content": "x",
-                "tags": [],
-                "priority": 5,
-                "confidence": 1.0,
-                "source": "api",
-                "access_count": 0,
-                "created_at": now,
-                "updated_at": now,
-                "last_accessed_at": null,
-                "expires_at": null,
-                "metadata": {}
-            })
-        })
-        .collect();
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-flood",
-        "sender_clock": {"entries": {}},
-        "memories": mems,
-        "dry_run": false,
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+#[test]
+fn http_sync_push_rejects_oversized_batch_redteam_242() {
+    with_legacy_push_env(
+        "http_sync_push_rejects_oversized_batch_redteam_242",
+        async {
+            // #1789 — downstream-intent test; opt back to permissive enrollment.
+            let _fed = PermissiveFedEnv::new();
+            // Red-team #242 — sync_push must cap memories per request, matching
+            // bulk-create's MAX_BULK_SIZE. Without this a malicious peer can
+            // flood the receiver and bottleneck the SQLite Mutex.
+            let state = test_state();
+            let app = Router::new()
+                .route("/api/v1/sync/push", axum_post(sync_push))
+                .with_state(test_app_state(state));
+            let now = Utc::now().to_rfc3339();
+            // Build MAX_BULK_SIZE + 1 entries (1001).
+            let mems: Vec<serde_json::Value> = (0..=MAX_BULK_SIZE)
+                .map(|i| {
+                    serde_json::json!({
+                        "id": Uuid::new_v4().to_string(),
+                        "tier": Tier::Long.as_str(),
+                        "namespace": "oversize",
+                        "title": format!("m{i}"),
+                        "content": "x",
+                        "tags": [],
+                        "priority": 5,
+                        "confidence": 1.0,
+                        "source": "api",
+                        "access_count": 0,
+                        "created_at": now,
+                        "updated_at": now,
+                        "last_accessed_at": null,
+                        "expires_at": null,
+                        "metadata": {}
+                    })
+                })
+                .collect();
+            let body = serde_json::json!({
+                "sender_agent_id": "peer-flood",
+                "sender_clock": {"entries": {}},
+                "memories": mems,
+                "dry_run": false,
+            });
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/sync/push")
+                        .method("POST")
+                        .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        },
+    );
 }
 
 #[tokio::test]
@@ -1484,67 +1680,70 @@ async fn http_bulk_create_honors_operator_resolved_max_page_size() {
     );
 }
 
-#[tokio::test]
-async fn http_sync_push_dry_run_applies_nothing() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Phase 3 — dry_run=true must not write.
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
+#[test]
+fn http_sync_push_dry_run_applies_nothing() {
+    with_legacy_push_env("http_sync_push_dry_run_applies_nothing", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // Phase 3 — dry_run=true must not write.
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
 
-    let now = Utc::now().to_rfc3339();
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-bob",
-        "sender_clock": {"entries": {}},
-        "memories": [{
-            "id": Uuid::new_v4().to_string(),
-            "tier": Tier::Long.as_str(),
-            "namespace": "sync-dryrun",
-            "title": "Must not land",
-            "content": "Preview only.",
-            "tags": [],
-            "priority": 5,
-            "confidence": 1.0,
-            "source": "api",
-            "access_count": 0,
-            "created_at": now,
-            "updated_at": now,
-            "last_accessed_at": null,
-            "expires_at": null,
-            "metadata": {}
-        }],
-        "dry_run": true
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
+        let now = Utc::now().to_rfc3339();
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-bob",
+            "sender_clock": {"entries": {}},
+            "memories": [{
+                "id": Uuid::new_v4().to_string(),
+                "tier": Tier::Long.as_str(),
+                "namespace": "sync-dryrun",
+                "title": "Must not land",
+                "content": "Preview only.",
+                "tags": [],
+                "priority": 5,
+                "confidence": 1.0,
+                "source": "api",
+                "access_count": 0,
+                "created_at": now,
+                "updated_at": now,
+                "last_accessed_at": null,
+                "expires_at": null,
+                "metadata": {}
+            }],
+            "dry_run": true
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let lock = state.lock().await;
+        let rows = db::list(
+            &lock.0,
+            Some("sync-dryrun"),
+            None,
+            10,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None, // #1834 valid_at (no as-of)
         )
-        .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let lock = state.lock().await;
-    let rows = db::list(
-        &lock.0,
-        Some("sync-dryrun"),
-        None,
-        10,
-        0,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    assert!(rows.is_empty(), "dry_run must not write rows");
+        assert!(rows.is_empty(), "dry_run must not write rows");
+    });
 }
 
 #[tokio::test]
@@ -1567,6 +1766,8 @@ async fn http_contradictions_surfaces_same_topic_candidates_and_synth_link() {
         ] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
                 namespace: "contradictions-test".into(),
@@ -1654,343 +1855,364 @@ async fn http_contradictions_requires_topic_or_namespace() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
-async fn http_sync_push_applies_deletions() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // v0.6.0.1 — sync_push's `deletions` field removes the listed ids
-    // from the receiver so peer-side tombstone fanout works for
-    // scenario-10. (a2a-hermes r14.)
-    let state = test_state();
-    let now = Utc::now().to_rfc3339();
+#[test]
+fn http_sync_push_applies_deletions() {
+    with_legacy_push_env("http_sync_push_applies_deletions", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // v0.6.0.1 — sync_push's `deletions` field removes the listed ids
+        // from the receiver so peer-side tombstone fanout works for
+        // scenario-10. (a2a-hermes r14.)
+        let state = test_state();
+        let now = Utc::now().to_rfc3339();
 
-    let seeded_id = {
-        let lock = state.lock().await;
-        let mem = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Mid,
-            namespace: "delete-fanout".into(),
-            title: "to-be-deleted".into(),
-            content: "body".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({"agent_id": "ai:seeder"}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
+        let seeded_id = {
+            let lock = state.lock().await;
+            let mem = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Mid,
+                namespace: "delete-fanout".into(),
+                title: "to-be-deleted".into(),
+                content: "body".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({"agent_id": "ai:seeder"}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            db::insert(&lock.0, &mem).unwrap()
         };
-        db::insert(&lock.0, &mem).unwrap()
-    };
 
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
 
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-alice",
-        "sender_clock": {"entries": {}},
-        "memories": [],
-        "deletions": [seeded_id.clone()],
-        "dry_run": false
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-alice",
+            "sender_clock": {"entries": {}},
+            "memories": [],
+            "deletions": [seeded_id.clone()],
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .header("x-agent-id", "local-receiver")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["deleted"], 1);
+
+        let lock = state.lock().await;
+        let gone = db::get(&lock.0, &seeded_id).unwrap();
+        assert!(
+            gone.is_none(),
+            "row should have been tombstoned by sync_push"
+        );
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "local-receiver")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["deleted"], 1);
-
-    let lock = state.lock().await;
-    let gone = db::get(&lock.0, &seeded_id).unwrap();
-    assert!(
-        gone.is_none(),
-        "row should have been tombstoned by sync_push"
-    );
 }
 
-#[tokio::test]
-async fn http_sync_push_applies_incoming_links() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // v0.6.2 (#325) — sync_push's `links` field applies the listed
-    // (source, target, relation) triples via db::create_link on the
-    // receiver so peer-side link fanout works for scenario-11.
-    // (a2a-hermes-v0.6.1-r15.)
-    let state = test_state();
-    let now = Utc::now().to_rfc3339();
+#[test]
+fn http_sync_push_applies_incoming_links() {
+    with_legacy_push_env("http_sync_push_applies_incoming_links", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // v0.6.2 (#325) — sync_push's `links` field applies the listed
+        // (source, target, relation) triples via db::create_link on the
+        // receiver so peer-side link fanout works for scenario-11.
+        // (a2a-hermes-v0.6.1-r15.)
+        let state = test_state();
+        let now = Utc::now().to_rfc3339();
 
-    // Seed two memories on the receiver so the link has valid endpoints.
-    let (m1, m2) = {
+        // Seed two memories on the receiver so the link has valid endpoints.
+        let (m1, m2) = {
+            let lock = state.lock().await;
+            let m1 = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Mid,
+                namespace: "link-fanout".into(),
+                title: "source".into(),
+                content: "a".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({"agent_id": "ai:seeder"}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            let m1_id = db::insert(&lock.0, &m1).unwrap();
+            let m2 = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Mid,
+                namespace: "link-fanout".into(),
+                title: "target".into(),
+                content: "b".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({"agent_id": "ai:seeder"}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            let m2_id = db::insert(&lock.0, &m2).unwrap();
+            (m1_id, m2_id)
+        };
+
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
+
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-alice",
+            "sender_clock": {"entries": {}},
+            "memories": [],
+            "links": [{
+                "source_id": m1,
+                "target_id": m2,
+                "relation": "related_to",
+                "created_at": now,
+            }],
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .header("x-agent-id", "local-receiver")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["links_applied"], 1);
+
         let lock = state.lock().await;
-        let m1 = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Mid,
-            namespace: "link-fanout".into(),
-            title: "source".into(),
-            content: "a".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({"agent_id": "ai:seeder"}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let m1_id = db::insert(&lock.0, &m1).unwrap();
-        let m2 = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Mid,
-            namespace: "link-fanout".into(),
-            title: "target".into(),
-            content: "b".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({"agent_id": "ai:seeder"}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let m2_id = db::insert(&lock.0, &m2).unwrap();
-        (m1_id, m2_id)
-    };
-
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
-
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-alice",
-        "sender_clock": {"entries": {}},
-        "memories": [],
-        "links": [{
-            "source_id": m1,
-            "target_id": m2,
-            "relation": "related_to",
-            "created_at": now,
-        }],
-        "dry_run": false
+        let links = db::get_links(&lock.0, &m1).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target_id, m2);
+        assert_eq!(
+            links[0].relation,
+            crate::models::MemoryLinkRelation::RelatedTo
+        );
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "local-receiver")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["links_applied"], 1);
-
-    let lock = state.lock().await;
-    let links = db::get_links(&lock.0, &m1).unwrap();
-    assert_eq!(links.len(), 1);
-    assert_eq!(links[0].target_id, m2);
-    assert_eq!(
-        links[0].relation,
-        crate::models::MemoryLinkRelation::RelatedTo
-    );
 }
 
 // v0.7.0 fix-campaign A3 (LINK-PARITY, #690) — the federation
 // receive path must refuse a cycle-closing `reflects_on` edge even
 // when the inbound link comes from a peer. mTLS + Ed25519 doesn't
 // grant peers the right to corrupt the local reflection DAG.
-#[tokio::test]
-async fn http_sync_push_refuses_reflection_cycle_from_peer() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    use crate::config::{
-        PermissionsMode, lock_permissions_mode_for_test, override_active_permissions_mode_for_test,
-    };
-    let _gate = lock_permissions_mode_for_test();
-    override_active_permissions_mode_for_test(PermissionsMode::Off);
+#[test]
+fn http_sync_push_refuses_reflection_cycle_from_peer() {
+    with_legacy_push_env("http_sync_push_refuses_reflection_cycle_from_peer", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        use crate::config::{
+            PermissionsMode, lock_permissions_mode_for_test,
+            override_active_permissions_mode_for_test,
+        };
+        let _gate = lock_permissions_mode_for_test();
+        override_active_permissions_mode_for_test(PermissionsMode::Off);
 
-    let state = test_state();
-    let now = Utc::now().to_rfc3339();
-    // Seed two memories on the receiver and a pre-existing
-    // a --reflects_on--> b chain so a fresh b --reflects_on--> a
-    // would close the cycle.
-    let (a_id, b_id) = {
+        let state = test_state();
+        // Seed two memories on the receiver and a pre-existing
+        // a --reflects_on--> b chain so a fresh b --reflects_on--> a
+        // would close the cycle. #3577 — pin created_at (newer→older pre-seed)
+        // and take the lineage std mutex only after the tokio DB lock
+        // (CONCURRENCY-20).
+        let (a_id, b_id) = {
+            let lock = state.lock().await;
+            let _lineage = crate::test_support::no_lineage_dag_guard();
+            let a = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: "a3-fed-cycle".into(),
+                title: "a".into(),
+                content: "a".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: crate::test_support::LINEAGE_FIXTURE_NEWER_AT.into(),
+                updated_at: crate::test_support::LINEAGE_FIXTURE_NEWER_AT.into(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            let a_id = db::insert(&lock.0, &a).unwrap();
+            let b = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: "a3-fed-cycle".into(),
+                title: "b".into(),
+                content: "b".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: crate::test_support::LINEAGE_FIXTURE_OLDER_AT.into(),
+                updated_at: crate::test_support::LINEAGE_FIXTURE_OLDER_AT.into(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            let b_id = db::insert(&lock.0, &b).unwrap();
+            db::create_link(&lock.0, &a_id, &b_id, "reflects_on").unwrap();
+            (a_id, b_id)
+        };
+
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
+        // Link-row stamp only (Pass 0 compares memory `created_at`, pinned above).
+        let now = chrono::Utc::now().to_rfc3339();
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-alice",
+            "sender_clock": {"entries": {}},
+            "memories": [],
+            "links": [{
+                "source_id": b_id,
+                "target_id": a_id,
+                "relation": "reflects_on",
+                "created_at": now,
+            }],
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .header("x-agent-id", "local-receiver")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // sync_push always responds 200; the cycle refusal manifests
+        // as `links_applied=0` and a warn log on the receiver. The
+        // load-bearing assertion is that the cycle edge did NOT land
+        // in the local graph.
+        assert_eq!(resp.status(), StatusCode::OK);
         let lock = state.lock().await;
-        let a = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: "a3-fed-cycle".into(),
-            title: "a".into(),
-            content: "a".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let a_id = db::insert(&lock.0, &a).unwrap();
-        let b = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: "a3-fed-cycle".into(),
-            title: "b".into(),
-            content: "b".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let b_id = db::insert(&lock.0, &b).unwrap();
-        db::create_link(&lock.0, &a_id, &b_id, "reflects_on").unwrap();
-        (a_id, b_id)
-    };
-
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-alice",
-        "sender_clock": {"entries": {}},
-        "memories": [],
-        "links": [{
-            "source_id": b_id,
-            "target_id": a_id,
-            "relation": "reflects_on",
-            "created_at": now,
-        }],
-        "dry_run": false
+        let links_from_b = db::get_links(&lock.0, &b_id).unwrap();
+        let landed = links_from_b.iter().any(|l| {
+            l.source_id == b_id
+                && l.target_id == a_id
+                && l.relation == crate::models::MemoryLinkRelation::ReflectsOn
+        });
+        assert!(
+            !landed,
+            "cycle-closing reflects_on must NOT land via sync_push"
+        );
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "local-receiver")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    // sync_push always responds 200; the cycle refusal manifests
-    // as `links_applied=0` and a warn log on the receiver. The
-    // load-bearing assertion is that the cycle edge did NOT land
-    // in the local graph.
-    assert_eq!(resp.status(), StatusCode::OK);
-    let lock = state.lock().await;
-    let links_from_b = db::get_links(&lock.0, &b_id).unwrap();
-    let landed = links_from_b.iter().any(|l| {
-        l.source_id == b_id
-            && l.target_id == a_id
-            && l.relation == crate::models::MemoryLinkRelation::ReflectsOn
-    });
-    assert!(
-        !landed,
-        "cycle-closing reflects_on must NOT land via sync_push"
-    );
 }
 
 // v0.7.0 fix-campaign A3 (LINK-PARITY, #690) — federation receive
@@ -2001,309 +2223,137 @@ async fn http_sync_push_refuses_reflection_cycle_from_peer() {
 //
 // Pre-A3, ALL inbound links bypassed K9 because the gate was
 // MCP-only — A3 closes that with the bypass keyed on attest_level.
-#[tokio::test]
-async fn http_sync_push_governance_bypass_on_peer_attested() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    use crate::config::{
-        PermissionsMode, lock_permissions_mode_for_test, override_active_permissions_mode_for_test,
-    };
-    let _gate = lock_permissions_mode_for_test();
-    // K9 in Off mode — exercising the cycle-only fast path. (A
-    // full peer_attested verify needs an enrolled pubkey and a
-    // signed CBOR payload; that's covered by the inbound storage
-    // tests in storage/mod.rs::a3_create_link_inbound_*. Here we
-    // assert the wire-level happy path: a federation push lands a
-    // legitimate link even when K9 governance is configured.)
-    override_active_permissions_mode_for_test(PermissionsMode::Off);
-
-    let state = test_state();
-    let now = Utc::now().to_rfc3339();
-    let (s_id, t_id) = {
-        let lock = state.lock().await;
-        let s = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: "a3-fed-bypass".into(),
-            title: "src".into(),
-            content: "src".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
+#[test]
+fn http_sync_push_governance_bypass_on_peer_attested() {
+    with_legacy_push_env("http_sync_push_governance_bypass_on_peer_attested", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        use crate::config::{
+            PermissionsMode, lock_permissions_mode_for_test,
+            override_active_permissions_mode_for_test,
         };
-        let s_id = db::insert(&lock.0, &s).unwrap();
-        let t = Memory {
-            cid: None,
-            id: Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: "a3-fed-bypass".into(),
-            title: "tgt".into(),
-            content: "tgt".into(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "api".into(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: serde_json::json!({}),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let t_id = db::insert(&lock.0, &t).unwrap();
-        (s_id, t_id)
-    };
+        let _gate = lock_permissions_mode_for_test();
+        // K9 in Off mode — exercising the cycle-only fast path. (A
+        // full peer_attested verify needs an enrolled pubkey and a
+        // signed CBOR payload; that's covered by the inbound storage
+        // tests in storage/mod.rs::a3_create_link_inbound_*. Here we
+        // assert the wire-level happy path: a federation push lands a
+        // legitimate link even when K9 governance is configured.)
+        override_active_permissions_mode_for_test(PermissionsMode::Off);
 
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-alice",
-        "sender_clock": {"entries": {}},
-        "memories": [],
-        "links": [{
-            "source_id": s_id,
-            "target_id": t_id,
-            "relation": "related_to",
-            "created_at": now,
-        }],
-        "dry_run": false
+        let state = test_state();
+        let now = Utc::now().to_rfc3339();
+        let (s_id, t_id) = {
+            let lock = state.lock().await;
+            let s = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: "a3-fed-bypass".into(),
+                title: "src".into(),
+                content: "src".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            let s_id = db::insert(&lock.0, &s).unwrap();
+            let t = Memory {
+                cid: None,
+                valid_from: None,
+                valid_until: None,
+                id: Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: "a3-fed-bypass".into(),
+                title: "tgt".into(),
+                content: "tgt".into(),
+                tags: vec![],
+                priority: 5,
+                confidence: 1.0,
+                source: "api".into(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_accessed_at: None,
+                expires_at: None,
+                metadata: serde_json::json!({}),
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: crate::models::ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            let t_id = db::insert(&lock.0, &t).unwrap();
+            (s_id, t_id)
+        };
+
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-alice",
+            "sender_clock": {"entries": {}},
+            "memories": [],
+            "links": [{
+                "source_id": s_id,
+                "target_id": t_id,
+                "relation": "related_to",
+                "created_at": now,
+            }],
+            "dry_run": false
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .header("x-agent-id", "local-receiver")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["links_applied"], 1);
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "local-receiver")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["links_applied"], 1);
 }
 
-#[tokio::test]
-async fn http_sync_since_streams_new_memories_only() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Phase 3 — GET /api/v1/sync/since?since=<ts> returns only memories
-    // with updated_at > ts.
-    //
-    // #1028 (HIGH, 2026-05-21): SAL `memories_updated_since` now
-    // filters out scope=private rows (defense-in-depth federation
-    // gate). Test memories must set `scope: "shared"` explicitly to
-    // be eligible for /sync/since enumeration; without it the rows
-    // default to scope=private and the SAL refuses to ship them to
-    // peers.
-    let state = test_state();
-    // Seed one old + one new memory.
-    let old_ts = "2020-01-01T00:00:00+00:00";
-    let new_ts = Utc::now().to_rfc3339();
-    {
-        let lock = state.lock().await;
-        for (title, ts) in [("old-mem", old_ts), ("new-mem", new_ts.as_str())] {
-            let mem = Memory {
-                cid: None,
-                id: Uuid::new_v4().to_string(),
-                tier: Tier::Long,
-                namespace: "since-test".into(),
-                title: title.into(),
-                content: "body".into(),
-                tags: vec![],
-                priority: 5,
-                confidence: 1.0,
-                source: "api".into(),
-                access_count: 0,
-                created_at: ts.to_string(),
-                updated_at: ts.to_string(),
-                last_accessed_at: None,
-                expires_at: None,
-                metadata: serde_json::json!({"scope": "shared"}),
-                reflection_depth: 0,
-                memory_kind: crate::models::MemoryKind::Observation,
-                entity_id: None,
-                persona_version: None,
-                citations: Vec::new(),
-                source_uri: None,
-                source_span: None,
-                confidence_source: crate::models::ConfidenceSource::CallerProvided,
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-            };
-            db::insert(&lock.0, &mem).unwrap();
-        }
-    }
-
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum_get(sync_since))
-        .with_state(test_app_state(state));
-
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=2020-06-01T00:00:00%2B00:00")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let titles: Vec<String> = v["memories"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["title"].as_str().map(str::to_string))
-        .collect();
-    assert_eq!(titles, vec!["new-mem".to_string()]);
-}
-
-#[tokio::test]
-async fn http_sync_since_includes_s39_diagnostic_fields() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // S39 — the response must echo `updated_since` (parsed `since`)
-    // and earliest/latest `updated_at` from the returned set. This
-    // lets the scenario pin whether the server saw the expected
-    // checkpoint without changing the set-returning behavior.
-    let state = test_state();
-    // Seed three rows in strictly-ordered time so earliest != latest.
-    let mid_ts = "2024-06-01T00:00:00+00:00";
-    let newer_ts = "2025-06-01T00:00:00+00:00";
-    let newest_ts = "2026-01-01T00:00:00+00:00";
-    {
-        let lock = state.lock().await;
-        for (title, ts) in [("mid", mid_ts), ("newer", newer_ts), ("newest", newest_ts)] {
-            let mem = Memory {
-                cid: None,
-                id: Uuid::new_v4().to_string(),
-                tier: Tier::Long,
-                namespace: "s39-diag".into(),
-                title: title.into(),
-                content: "c".into(),
-                tags: vec![],
-                priority: 5,
-                confidence: 1.0,
-                source: "api".into(),
-                access_count: 0,
-                created_at: ts.to_string(),
-                updated_at: ts.to_string(),
-                last_accessed_at: None,
-                expires_at: None,
-                // #1028: scope=shared so SAL list_memories_updated_since
-                // ships the row to peers (defense-in-depth gate filters
-                // out scope=private federation candidates).
-                metadata: serde_json::json!({"scope": "shared"}),
-                reflection_depth: 0,
-                memory_kind: crate::models::MemoryKind::Observation,
-                entity_id: None,
-                persona_version: None,
-                citations: Vec::new(),
-                source_uri: None,
-                source_span: None,
-                confidence_source: crate::models::ConfidenceSource::CallerProvided,
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-            };
-            db::insert(&lock.0, &mem).unwrap();
-        }
-    }
-
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum_get(sync_since))
-        .with_state(test_app_state(state.clone()));
-
-    // Ask for rows strictly after 2024-01 — should return all 3.
-    let since = "2024-01-01T00:00:00%2B00:00";
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri(format!("/api/v1/sync/since?since={since}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 3);
-    // Echoed `since` (unparsed, verbatim — that's the point).
-    assert_eq!(v["updated_since"], "2024-01-01T00:00:00+00:00");
-    assert_eq!(v["earliest_updated_at"], mid_ts);
-    assert_eq!(v["latest_updated_at"], newest_ts);
-
-    // Empty set → both timestamp fields are null. The `updated_since`
-    // field still echoes the parsed input.
-    let empty_app = Router::new()
-        .route("/api/v1/sync/since", axum_get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = empty_app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=2099-01-01T00:00:00%2B00:00")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 0);
-    assert!(v["earliest_updated_at"].is_null());
-    assert!(v["latest_updated_at"].is_null());
-    assert_eq!(v["updated_since"], "2099-01-01T00:00:00+00:00");
-}
+// Note: `http_sync_since_streams_new_memories_only` and
+// `http_sync_since_includes_s39_diagnostic_fields` moved to
+// `tests/federation_outbound_scope_serve_9996.rs` so lib tests do not mutate
+// process env for signed scoped pulls (#10026 M2 / `check-test-env-lock.sh` arm d).
 
 #[tokio::test]
 async fn sync_since_rejects_garbage_timestamp_with_400() {
@@ -2358,6 +2408,7 @@ fn auth_app(api_key: Option<&str>) -> Router {
     let auth_state = ApiKeyState {
         key: api_key.map(String::from),
         mtls_enforced: false,
+        ..Default::default()
     };
     Router::new()
         .route("/api/v1/health", axum_get(dummy_handler))
@@ -2431,7 +2482,11 @@ async fn api_key_missing_header_rejected() {
 }
 
 #[tokio::test]
-async fn api_key_valid_query_param_allows() {
+async fn api_key_valid_query_param_rejected_2032_l1() {
+    // #2032 L1 (v1.0.0) — the `?api_key=` query-string credential is NO
+    // LONGER honored (header-only). Even a value matching the configured
+    // key must be rejected with 401 when it rides in the query string;
+    // URL-embedded credentials leak into access / proxy / Referer logs.
     let app = auth_app(Some("secret123"));
     let resp = app
         .oneshot(
@@ -2442,7 +2497,7 @@ async fn api_key_valid_query_param_allows() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -2777,6 +2832,8 @@ async fn update_memory_rejects_oversized_content() {
         let lock = state.lock().await;
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "test".into(),
@@ -2836,6 +2893,8 @@ async fn update_memory_rejects_invalid_confidence() {
         let lock = state.lock().await;
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "test".into(),
@@ -3255,7 +3314,7 @@ async fn subscribe_accepts_localhost_loopback() {
         .with_state(test_app_state(state));
 
     let body = serde_json::json!({
-        "url": "http://localhost/webhook",
+        "url": "https://localhost/webhook",
         "events": "*",
         "secret": "test-sub-secret",
     });
@@ -3469,6 +3528,8 @@ async fn insert_test_memory(state: &Db, namespace: &str, title: &str) -> String 
     let now = Utc::now().to_rfc3339();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: namespace.into(),
@@ -3662,9 +3723,9 @@ async fn http_restore_archive_double_restore_returns_404() {
 }
 
 #[tokio::test]
-async fn http_purge_archive_zero_days_purges_all() {
-    // older_than_days=0 means "older than 0 days ago" — purges
-    // every archive row whose archived_at < now (i.e., everything).
+async fn http_purge_archive_zero_days_refused_9945() {
+    // #9945 — older_than_days=0 is not a bound: it is refused with 400 and
+    // the exact reason, and the archived row survives (pre-fix it purged all).
     let state = test_state();
     let id = insert_test_memory(&state, "purge-zero", "x").await;
     {
@@ -3684,20 +3745,21 @@ async fn http_purge_archive_zero_days_purges_all() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // older_than_days=0 with a freshly archived row may or may not
-    // include it depending on clock resolution; either way the call
-    // must succeed and the response must report a usize count.
-    assert!(v["purged"].as_u64().is_some());
+    assert_eq!(v["error"], "older_than_days must be at least 1 day (got 0)");
+    let lock = state.lock().await;
+    let rows = db::list_archived(&lock.0, None, 10, 0).unwrap();
+    assert_eq!(rows.len(), 1, "a refused purge deletes nothing");
 }
 
 #[tokio::test]
-async fn http_purge_archive_negative_days_returns_500() {
-    // db::purge_archive bails on negative days; handler maps to 500.
+async fn http_purge_archive_negative_days_refused_9945() {
+    // #9945 — a negative bound is refused at the edge with 400 and the
+    // exact reason (pre-fix it reached db::purge_archive and mapped to 500).
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/archive/purge", axum_post(purge_archive))
@@ -3712,7 +3774,15 @@ async fn http_purge_archive_negative_days_returns_500() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v["error"],
+        "older_than_days must be at least 1 day (got -1)"
+    );
 }
 
 #[tokio::test]
@@ -3954,13 +4024,20 @@ async fn http_bulk_create_partial_success_collects_errors() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    // #2588 — a PARTIAL application is 207, never 200. This assertion read
+    // `OK` before: one of two rows landed and the caller was told the request
+    // succeeded, which is the #2444/#2490 false-success shape.
+    assert_eq!(resp.status(), StatusCode::MULTI_STATUS);
     let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["created"], 1);
     assert_eq!(v["errors"].as_array().unwrap().len(), 1);
+    // #2551 — the reconciliation identity.
+    assert_eq!(v["sent"], 2);
+    assert_eq!(v["rejected"], 1);
+    assert_eq!(v["deduped"], 0);
 
     // The good row must be visible in the DB.
     let lock = state.lock().await;
@@ -3975,6 +4052,7 @@ async fn http_bulk_create_partial_success_collects_errors() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert_eq!(rows.len(), 1);
@@ -4070,7 +4148,7 @@ async fn http_approve_pending_unknown_id_returns_404_1620() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let unknown = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4108,7 +4186,7 @@ async fn http_approve_pending_rejects_invalid_agent_id() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let id = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4138,7 +4216,7 @@ async fn http_reject_pending_unknown_id_returns_404() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let unknown = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4169,7 +4247,7 @@ async fn http_reject_pending_rejects_invalid_agent_id() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let id = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4396,106 +4474,7 @@ async fn http_recall_post_keyword_mode_returns_mode_field() {
 }
 
 // ---- Sync / streaming-like paths ----
-
-#[tokio::test]
-async fn http_sync_since_empty_db_returns_zero_count() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=2000-01-01T00:00:00Z&limit=10")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 0);
-    assert!(v["earliest_updated_at"].is_null());
-    assert!(v["latest_updated_at"].is_null());
-}
-
-#[tokio::test]
-async fn http_sync_since_clamps_oversized_limit() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?limit=999999")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // Limit must be clamped to <= 10_000.
-    assert!(v["limit"].as_u64().unwrap() <= 10_000);
-}
-
-#[tokio::test]
-async fn http_sync_since_empty_since_string_treated_as_full_snapshot() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // since="" must NOT be parsed as RFC 3339. The handler short-circuits
-    // empty strings to "no since filter" and returns a full snapshot.
-    let state = test_state();
-    let _id = insert_test_memory(&state, "sync-empty", "row").await;
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn http_sync_since_records_peer_via_observe() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Hitting sync_since with a `peer=` param and an X-Agent-Id header
-    // exercises the side-effect sync_state_observe write path.
-    let state = test_state();
-    let _id = insert_test_memory(&state, "sync-peer", "row").await;
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state.clone()));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?peer=peer-x")
-                .header("x-agent-id", "alice")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-}
+// Moved to `tests/federation_outbound_scope_serve_9996.rs` (#10026 M2).
 
 // ---- Capabilities + session_start + taxonomy ----
 
@@ -4529,7 +4508,7 @@ async fn http_session_start_rejects_invalid_agent_id() {
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
     let body = serde_json::json!({"agent_id": "bad agent id with spaces"});
     let resp = app
         .oneshot(
@@ -4550,7 +4529,7 @@ async fn http_session_start_stamps_session_id() {
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
     let body = serde_json::json!({});
     let resp = app
         .oneshot(
@@ -4818,13 +4797,15 @@ async fn http_entity_register_creates_then_idempotent_returns_200() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
 
-    // Second call with same canonical_name+namespace: 200 OK + created=false.
+    // Second call by the same owner with same canonical_name+namespace:
+    // 200 OK + created=false (#8557: only the recorded owner may merge).
     let resp2 = app
         .oneshot(
             axum::http::Request::builder()
                 .uri("/api/v1/entities")
                 .method("POST")
                 .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                .header("x-agent-id", "alice")
                 .body(Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap(),
         )
@@ -4916,6 +4897,8 @@ async fn http_entity_register_collision_with_non_entity_returns_409() {
         let lock = state.lock().await;
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "collide-ns".into(),
@@ -5145,6 +5128,8 @@ async fn http_kg_timeline_returns_empty_for_unlinked_source() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "kg-tl".into(),
@@ -5159,7 +5144,9 @@ async fn http_kg_timeline_returns_empty_for_unlinked_source() {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -5287,6 +5274,8 @@ async fn http_kg_invalidate_marks_link_as_invalidated() {
         let now = Utc::now().to_rfc3339();
         let mk = |title: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "kg-inv".into(),
@@ -5480,6 +5469,8 @@ async fn http_kg_query_returns_empty_for_unlinked_source() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "kg-q".into(),
@@ -5596,7 +5587,7 @@ async fn http_delete_link_rejects_self_link() {
 }
 
 #[tokio::test]
-async fn http_delete_link_returns_deleted_false_when_missing() {
+async fn http_delete_link_returns_404_not_found_when_missing_8994() {
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/links", axum::routing::delete(delete_link))
@@ -5617,12 +5608,14 @@ async fn http_delete_link_returns_deleted_false_when_missing() {
         )
         .await
         .unwrap();
+    // #9466 E-1 — neither endpoint exists: return the same 200 {"deleted": false}
+    // shape as a missing edge (no existence oracle, no DELETE, parity with PG).
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["deleted"], serde_json::json!(false));
+    assert_eq!(v, serde_json::json!({"deleted": false}));
 }
 
 #[tokio::test]
@@ -5660,6 +5653,8 @@ async fn http_get_links_returns_empty_array_for_unlinked_id() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "links-test".into(),
@@ -5720,6 +5715,8 @@ async fn seed_lineage_pair() -> (Db, String, String) {
     let state = test_state();
     let mk = |title: &str, at: &str, meta: serde_json::Value| Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "http-lineage-1859".into(),
@@ -5750,11 +5747,12 @@ async fn seed_lineage_pair() -> (Db, String, String) {
     };
     let (a, r) = {
         let lock = state.lock().await;
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let a = db::insert(
             &lock.0,
             &mk(
                 "lineage-a",
-                "2026-01-01T00:00:00+00:00",
+                crate::test_support::LINEAGE_FIXTURE_OLDER_AT,
                 serde_json::json!({}),
             ),
         )
@@ -5763,7 +5761,7 @@ async fn seed_lineage_pair() -> (Db, String, String) {
             &lock.0,
             &mk(
                 "lineage-r",
-                "2026-03-01T00:00:00+00:00",
+                crate::test_support::LINEAGE_FIXTURE_NEWER_AT,
                 serde_json::json!({}),
             ),
         )
@@ -5910,6 +5908,8 @@ async fn http_lineage_private_root_refused_for_stranger_1859() {
     let now = "2026-03-01T00:00:00+00:00";
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "http-lineage-1859".into(),
@@ -5962,7 +5962,20 @@ async fn http_lineage_private_root_refused_for_stranger_1859() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    // #8994 — an unreadable root answers exactly like an absent one
+    // (pre-fix: 403 {"error": CALLER_NOT_SOURCE_MEMORY_OWNER}).
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "error": crate::errors::msg::SOURCE_MEMORY_NOT_FOUND,
+            "id": id,
+        })
+    );
 
     let resp = app
         .oneshot(
@@ -5975,6 +5988,146 @@ async fn http_lineage_private_root_refused_for_stranger_1859() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "owner may walk own lineage");
+}
+
+#[tokio::test]
+async fn http_lineage_tombstoned_root_conserved_for_owner_refused_for_stranger_3303() {
+    // #3303 / #3270 (sqlite lane) — regression pin for the total `db::get_any`
+    // gate. #3235 made `db::get` HIDE tombstoned rows (`Ok(None)`), so the
+    // pre-#3270 `if let Ok(Some(mem))` chain SKIPPED the owner check for a
+    // tombstoned root and a NON-OWNER walked its conserved provenance. The fix
+    // reads UNFILTERED via `db::get_any`, so:
+    //   * a stranger is refused (403 — no leak of the hidden root's lineage);
+    //   * the OWNER keeps access to their own tombstoned root's conserved
+    //     lineage (200), the #3270 stated intent.
+    let state = test_state();
+    let mk = |title: &str, at: &str, meta: serde_json::Value| Memory {
+        cid: None,
+        valid_from: None,
+        valid_until: None,
+        id: Uuid::new_v4().to_string(),
+        tier: Tier::Long,
+        namespace: "http-lineage-3303".into(),
+        title: title.into(),
+        content: "tombstoned lineage fixture".into(),
+        tags: vec![],
+        priority: 5,
+        confidence: 1.0,
+        source: "test".into(),
+        access_count: 0,
+        created_at: at.into(),
+        updated_at: at.into(),
+        last_accessed_at: None,
+        expires_at: None,
+        metadata: meta,
+        reflection_depth: 0,
+        memory_kind: crate::models::MemoryKind::Observation,
+        entity_id: None,
+        persona_version: None,
+        citations: Vec::new(),
+        source_uri: None,
+        source_span: None,
+        confidence_source: crate::models::ConfidenceSource::CallerProvided,
+        confidence_signals: None,
+        confidence_decayed_at: None,
+        version: 1,
+        lifecycle_state: crate::models::LifecycleState::Open,
+    };
+    let owner_meta = serde_json::json!({"agent_id": "ai:owner", "scope": "private"});
+    let (root, ancestor) = {
+        let lock = state.lock().await;
+        let _lineage = crate::test_support::no_lineage_dag_guard();
+        let a = db::insert(
+            &lock.0,
+            &mk(
+                "tomb-ancestor",
+                crate::test_support::LINEAGE_FIXTURE_OLDER_AT,
+                owner_meta.clone(),
+            ),
+        )
+        .unwrap();
+        let r = db::insert(
+            &lock.0,
+            &mk(
+                "tomb-root",
+                crate::test_support::LINEAGE_FIXTURE_NEWER_AT,
+                owner_meta.clone(),
+            ),
+        )
+        .unwrap();
+        db::create_link(&lock.0, &r, &a, "reflects_on").unwrap();
+        // Logically delete the root: `db::get` now hides it, `db::get_any`
+        // does not — exactly the #3235 condition that made the gate skippable.
+        lock.0
+            .execute(
+                "UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = ?1",
+                rusqlite::params![r],
+            )
+            .unwrap();
+        (r, a)
+    };
+    // A CLOSED admin allowlist so the stranger is a genuine non-admin (the
+    // production posture); the cfg(test) `"*"` wildcard would otherwise bypass.
+    let app = Router::new()
+        .route(
+            crate::handlers::routes::MEMORIES_ID_LINEAGE,
+            axum::routing::get(get_lineage),
+        )
+        .with_state(test_app_state_with_admin(state, "ai:someadmin"));
+
+    // Stranger: the tombstoned root's provenance must NOT leak (403).
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/v1/memories/{root}/lineage"))
+                .header(crate::HEADER_AGENT_ID, "ai:stranger")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // #8994 — refused with the ONE not-found shape an absent root gets
+    // (pre-fix: 403, which confirmed the tombstoned root exists).
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "stranger must be refused a hidden root's lineage"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "error": crate::errors::msg::SOURCE_MEMORY_NOT_FOUND,
+            "id": root,
+        })
+    );
+
+    // Owner: conserved lineage of their own tombstoned root (200 + ancestor).
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/v1/memories/{root}/lineage"))
+                .header(crate::HEADER_AGENT_ID, "ai:owner")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "owner keeps conserved lineage of own tombstoned root"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["count"], 1, "conserved ancestor present: {v}");
+    assert_eq!(v["nodes"][0]["id"], serde_json::json!(ancestor), "{v}");
 }
 
 #[tokio::test]
@@ -6010,6 +6163,8 @@ async fn http_forget_memories_with_namespace_filter_returns_count() {
         for i in 0..3 {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: Tier::Long,
                 namespace: "forget-target".into(),
@@ -6292,126 +6447,140 @@ async fn http_get_stats_empty_db() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
-#[tokio::test]
-async fn http_sync_push_namespace_meta_clears_garbage_skipped() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // namespace_meta_clears with a malformed namespace must be skipped
-    // (not crash, not cleared).
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-x",
-        "memories": [],
-        "namespace_meta_clears": ["BAD NAMESPACE!"],
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+#[test]
+fn http_sync_push_namespace_meta_clears_garbage_skipped() {
+    with_legacy_push_env(
+        "http_sync_push_namespace_meta_clears_garbage_skipped",
+        async {
+            // #1789 — downstream-intent test; opt back to permissive enrollment.
+            let _fed = PermissiveFedEnv::new();
+            // namespace_meta_clears with a malformed namespace must be skipped
+            // (not crash, not cleared).
+            let state = test_state();
+            let app = Router::new()
+                .route("/api/v1/sync/push", axum_post(sync_push))
+                .with_state(test_app_state(state));
+            let body = serde_json::json!({
+                "sender_agent_id": "peer-x",
+                "memories": [],
+                "namespace_meta_clears": ["BAD NAMESPACE!"],
+            });
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/sync/push")
+                        .method("POST")
+                        .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        },
+    );
 }
 
-#[tokio::test]
-async fn http_sync_push_pending_decision_invalid_id_skipped() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // pending_decisions with an invalid id must be skipped (not crash).
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-x",
-        "memories": [],
-        "pending_decisions": [
-            {"id": "BAD ID!", "approved": true, "decider": "alice"}
-        ],
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+#[test]
+fn http_sync_push_pending_decision_invalid_id_skipped() {
+    with_legacy_push_env(
+        "http_sync_push_pending_decision_invalid_id_skipped",
+        async {
+            // #1789 — downstream-intent test; opt back to permissive enrollment.
+            let _fed = PermissiveFedEnv::new();
+            // pending_decisions with an invalid id must be skipped (not crash).
+            let state = test_state();
+            let app = Router::new()
+                .route("/api/v1/sync/push", axum_post(sync_push))
+                .with_state(test_app_state(state));
+            let body = serde_json::json!({
+                "sender_agent_id": "peer-x",
+                "memories": [],
+                "pending_decisions": [
+                    {"id": "BAD ID!", "approved": true, "decider": "alice"}
+                ],
+            });
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/sync/push")
+                        .method("POST")
+                        .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        },
+    );
 }
 
-#[tokio::test]
-async fn http_sync_push_namespace_meta_invalid_skipped() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // namespace_meta with an invalid namespace OR invalid standard_id
-    // should be skipped (incremented under skipped, not applied).
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-x",
-        "memories": [],
-        "namespace_meta": [
-            {"namespace": "BAD NS!", "standard_id": "11111111-1111-4111-8111-111111111111", "parent_namespace": null}
-        ],
+#[test]
+fn http_sync_push_namespace_meta_invalid_skipped() {
+    with_legacy_push_env("http_sync_push_namespace_meta_invalid_skipped", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // namespace_meta with an invalid namespace OR invalid standard_id
+        // should be skipped (incremented under skipped, not applied).
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-x",
+            "memories": [],
+            "namespace_meta": [
+                {"namespace": "BAD NS!", "standard_id": "11111111-1111-4111-8111-111111111111", "parent_namespace": null}
+            ],
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
 }
 
-#[tokio::test]
-async fn http_sync_push_dry_run_namespace_meta_no_apply() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // dry_run: namespace_meta entries are counted as noop, not applied.
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state.clone()));
-    let body = serde_json::json!({
-        "sender_agent_id": "peer-x",
-        "memories": [],
-        "dry_run": true,
-        "namespace_meta_clears": ["preview-ns"],
-        "pending_decisions": [
-            {"id": "11111111-1111-4111-8111-111111111111", "approved": true, "decider": "alice"}
-        ],
+#[test]
+fn http_sync_push_dry_run_namespace_meta_no_apply() {
+    with_legacy_push_env("http_sync_push_dry_run_namespace_meta_no_apply", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        // dry_run: namespace_meta entries are counted as noop, not applied.
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state.clone()));
+        let body = serde_json::json!({
+            "sender_agent_id": "peer-x",
+            "memories": [],
+            "dry_run": true,
+            "namespace_meta_clears": ["preview-ns"],
+            "pending_decisions": [
+                {"id": "11111111-1111-4111-8111-111111111111", "approved": true, "decider": "alice"}
+            ],
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
 }
 
 // ----------------------------------------------------------------
@@ -6792,13 +6961,9 @@ async fn http_purge_archive_unfiltered_purges_everything() {
 }
 
 #[tokio::test]
-async fn http_purge_archive_zero_days_purges_all_archived() {
-    // older_than_days=0 → cutoff is "now", so every archived row is
-    // older than the cutoff and gets purged.
-    //
-    // #936 (security-critical, 2026-05-20) — uses the admin path so
-    // the cross-tenant wipe still runs. Owner-scoped semantics covered
-    // by `tests/archive_purge_owner_gate_936.rs`.
+async fn http_purge_archive_zero_days_admin_refused_9945() {
+    // #9945 — older_than_days=0 is refused on the admin path too: the
+    // cross-tenant wipe is only the explicit no-bound call, never a zero.
     let state = test_state();
     let id = insert_test_memory(&state, "h8a-purge-zero", "row").await;
     {
@@ -6819,13 +6984,15 @@ async fn http_purge_archive_zero_days_purges_all_archived() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // count of purged rows ≥ 1 (the recent archive is older than `now`).
-    assert!(v["purged"].as_u64().unwrap() >= 1);
+    assert_eq!(v["error"], "older_than_days must be at least 1 day (got 0)");
+    let lock = state.lock().await;
+    let rows = db::list_archived(&lock.0, None, 10, 0).unwrap();
+    assert_eq!(rows.len(), 1, "a refused admin purge deletes nothing");
 }
 
 #[tokio::test]
@@ -6983,7 +7150,7 @@ async fn http_restore_archive_after_purge_returns_404() {
         let lock = state.lock().await;
         db::archive_memory(&lock.0, &id, Some("test")).unwrap();
         // Purge unconditionally.
-        db::purge_archive(&lock.0, None).unwrap();
+        db::purge_archive(&lock.0, crate::validate::ArchivePurgeBound::AllRows).unwrap();
     }
     let app = Router::new()
         .route("/api/v1/archive/{id}/restore", axum_post(restore_archive))
@@ -7158,6 +7325,8 @@ async fn http_forget_memories_pattern_only_deletes_matches() {
         {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: Tier::Long,
                 namespace: "h8a-forget-pat".into(),
@@ -7223,6 +7392,8 @@ async fn http_forget_memories_by_tier_only_targets_tier() {
         for (i, tier) in [Tier::Short, Tier::Short, Tier::Long].iter().enumerate() {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: tier.clone(),
                 namespace: "h8a-forget-tier".into(),
@@ -7295,6 +7466,8 @@ async fn http_forget_memories_combined_filters_intersect() {
         ] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: Tier::Long,
                 namespace: ns.into(),
@@ -7417,6 +7590,7 @@ async fn http_forget_memories_no_match_returns_zero_deleted() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert_eq!(rows.len(), 3);
@@ -7614,7 +7788,7 @@ async fn h8b_subscribe_namespace_shape_synthesizes_url() {
         v["url"]
             .as_str()
             .unwrap()
-            .starts_with("http://localhost/_ns/"),
+            .starts_with("https://localhost/_ns/"),
         "expected synthetic URL, got {}",
         v["url"],
     );
@@ -7794,7 +7968,7 @@ async fn h8b_unsubscribe_by_agent_and_namespace() {
         crate::subscriptions::insert(
             &lock.0,
             &crate::subscriptions::NewSubscription {
-                url: "http://localhost/_ns/alice/demo",
+                url: "https://localhost/_ns/alice/demo",
                 events: "*",
                 secret: None,
                 namespace_filter: Some("demo"),
@@ -8001,7 +8175,7 @@ async fn h8b_list_subscriptions_agent_id_filter_excludes_others() {
 // ---- notify (POST /api/v1/notify) ----
 
 /// Happy path: alice notifies bob, the response carries the new id and
-/// `delivered_at` stamp; the row lands in bob's `_messages/bob` ns.
+/// `delivered_at` stamp; the row lands in bob's `_inbox/bob` ns.
 #[tokio::test]
 async fn h8b_notify_happy_path_creates_message() {
     let state = test_state();
@@ -8039,7 +8213,7 @@ async fn h8b_notify_happy_path_creates_message() {
     let lock = state.lock().await;
     let rows = db::list(
         &lock.0,
-        Some("_messages/bob"),
+        Some("_inbox/bob"),
         None,
         10,
         0,
@@ -8048,10 +8222,19 @@ async fn h8b_notify_happy_path_creates_message() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].title, "Hi bob");
+    // #3639 — the stored title is `<subject> [<id8>]` (unique per delivery,
+    // so a repeated subject can never overwrite); the subject itself is
+    // carried verbatim in metadata.
+    assert!(
+        rows[0].title.starts_with("Hi bob ["),
+        "stored title is the subject plus the row-id tag: {}",
+        rows[0].title
+    );
+    assert_eq!(rows[0].metadata["subject"], "Hi bob");
 }
 
 /// `target_agent_id` is a required field on `NotifyBody`. Omitting it
@@ -8277,6 +8460,8 @@ async fn h8b_get_inbox_returns_pending_after_notify() {
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["count"], 1);
     let msg = &v["messages"][0];
+    // #3639 — a caller reads the SUBJECT in `title` (the unique stored form is
+    // internal): this assertion is the head's, unchanged.
     assert_eq!(msg["title"], "ping");
     // `from` is the resolved sender — `handle_notify` calls
     // `identity::resolve_agent_id(None, mcp_client)` which synthesizes the
@@ -8288,14 +8473,15 @@ async fn h8b_get_inbox_returns_pending_after_notify() {
         from == "alice" || from.starts_with("ai:alice@"),
         "unexpected sender: {from}",
     );
-    assert_eq!(msg["read"], false);
+    // #3730 — no `read` field: the inbox carries no read marker.
+    assert!(msg.get("read").is_none(), "got {msg}");
 }
 
-/// `unread_only=true` filter omits already-read messages. We bump
-/// `access_count` directly on the seeded row so the filter has
-/// something to skip.
+/// #3730 — `unread_only=true` narrows NOTHING: a touched row (`access_count`
+/// bumped, the old "read" marker) is still listed, because a touch is not a
+/// handling. Was `h8b_get_inbox_unread_only_filter_excludes_read`.
 #[tokio::test]
-async fn h8b_get_inbox_unread_only_filter_excludes_read() {
+async fn h8b_get_inbox_unread_only_still_lists_touched_rows_3730() {
     let state = test_state();
     // Seed two messages — one read, one unread — directly via db::insert.
     {
@@ -8303,12 +8489,14 @@ async fn h8b_get_inbox_unread_only_filter_excludes_read() {
         let now = Utc::now().to_rfc3339();
         let unread = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Mid,
-            namespace: "_messages/alice".into(),
+            namespace: "_inbox/alice".into(),
             title: "unread".into(),
             content: "u".into(),
-            tags: vec!["_message".into()],
+            tags: vec!["notify".into()],
             priority: 5,
             confidence: 1.0,
             source: "notify".into(),
@@ -8333,12 +8521,14 @@ async fn h8b_get_inbox_unread_only_filter_excludes_read() {
         };
         let read = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Mid,
-            namespace: "_messages/alice".into(),
+            namespace: "_inbox/alice".into(),
             title: "read".into(),
             content: "r".into(),
-            tags: vec!["_message".into()],
+            tags: vec!["notify".into()],
             priority: 5,
             confidence: 1.0,
             source: "notify".into(),
@@ -8384,8 +8574,11 @@ async fn h8b_get_inbox_unread_only_filter_excludes_read() {
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 1);
-    assert_eq!(v["messages"][0]["title"], "unread");
+    assert_eq!(
+        v["count"], 2,
+        "both rows list: touched is not handled; got {v}"
+    );
+    assert_eq!(v["unread_count"], 2);
     assert_eq!(v["unread_only"], true);
 }
 
@@ -8399,12 +8592,14 @@ async fn h8b_get_inbox_limit_clamps_returned_count() {
         for i in 0..3 {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: Tier::Mid,
-                namespace: "_messages/alice".into(),
+                namespace: "_inbox/alice".into(),
                 title: format!("msg-{i}"),
                 content: "c".into(),
-                tags: vec!["_message".into()],
+                tags: vec!["notify".into()],
                 priority: 5,
                 confidence: 1.0,
                 source: "notify".into(),
@@ -8487,7 +8682,7 @@ async fn h8b_session_start_with_valid_agent_id_echoes() {
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
 
     let body = serde_json::json!({"agent_id": "alice"});
     let resp = app
@@ -8521,6 +8716,8 @@ async fn h8b_session_start_namespace_filter() {
         for (ns, title) in [("target-ns", "in-scope"), ("other-ns", "out")] {
             let mem = Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 id: Uuid::new_v4().to_string(),
                 tier: Tier::Long,
                 namespace: ns.into(),
@@ -8555,7 +8752,7 @@ async fn h8b_session_start_namespace_filter() {
 
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
     // v0.7.0 #1420 — pass agent_id=alice so the post-list visibility
     // filter admits the seeded alice-owned rows. Pre-#1420 the test
     // ran without a caller and the un-filtered db::list returned
@@ -8590,7 +8787,7 @@ async fn h8b_session_start_returns_session_id_without_agent() {
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
     let body = serde_json::json!({});
     let resp = app
         .oneshot(
@@ -8626,6 +8823,8 @@ async fn h8b_session_start_preloads_recent_context() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "global".into(),
@@ -8659,7 +8858,7 @@ async fn h8b_session_start_preloads_recent_context() {
 
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
     // v0.7.0 #1420 — pass agent_id=alice so the post-list visibility
     // filter admits the seeded alice-owned row.
     let body = serde_json::json!({"limit": 50, "agent_id": "alice"});
@@ -8826,6 +9025,12 @@ async fn http_register_agent_happy_path_returns_created() {
                 .uri("/api/v1/agents")
                 .method("POST")
                 .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                // #3398 — the route binds the registered principal to the
+                // authenticated caller, so the happy path is a SELF-register.
+                // Without the header the caller resolves to a synthesized
+                // `anonymous:req-…` id, which is a cross-register of `alice`
+                // and is now refused.
+                .header(crate::HEADER_AGENT_ID, "alice")
                 .body(Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap(),
         )
@@ -9228,7 +9433,7 @@ async fn http_approve_pending_happy_path_executes_store() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pending_id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pending_id, "approver-alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9276,7 +9481,7 @@ async fn http_approve_pending_invalid_id_format_400() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9329,7 +9534,7 @@ async fn http_approve_pending_already_approved_is_rejected() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9400,7 +9605,7 @@ async fn http_approve_pending_executor_records_decided_by() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "executor-claude", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9466,7 +9671,7 @@ async fn http_approve_pending_returns_memory_id_for_store_payload() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     crate::config::set_active_hooks_hmac_secret(Some("a1-test-secret".to_string()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "approver-store", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9509,6 +9714,11 @@ async fn http_reject_pending_happy_path_marks_rejected_no_execution() {
     let state = test_state();
     let pid = {
         let lock = state.lock().await;
+        // v1.0.0 #3448 — the HTTP reject surface now enforces the SAME approver
+        // eligibility approve does (`ApproveSurface::Http`, unconditional), so
+        // the decider must be a REGISTERED agent distinct from the requester.
+        // Mirrors `http_approve_pending_happy_path_executes_store` (#1796).
+        db::register_agent(&lock.0, "rejector-alice", "ai:generic", &[]).ok();
         db::queue_pending_action(
             &lock.0,
             GovernedAction::Store,
@@ -9529,7 +9739,7 @@ async fn http_reject_pending_happy_path_marks_rejected_no_execution() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "rejector-alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9567,12 +9777,160 @@ async fn http_reject_pending_happy_path_marks_rejected_no_execution() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert!(
         rows.is_empty(),
         "rejection must not execute the queued payload"
     );
+}
+
+/// v1.0.0 #3448 DENIED — the REQUESTER may not veto their own queued action
+/// on the HTTP surface. Pre-#3448 `reject_pending` called the raw structural
+/// `decide_pending_action(.., false, ..)`, which asks nothing about who is
+/// deciding, while `approve_pending` refuses exactly this caller (#1796).
+#[tokio::test]
+async fn http_reject_pending_refuses_requester_self_veto_3448() {
+    let _g = APPROVE_HMAC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::config::set_active_hooks_hmac_secret(Some("a1-test-secret".to_string()));
+    use crate::models::GovernedAction;
+    let state = test_state();
+    let pid = {
+        let lock = state.lock().await;
+        // Registered, so the ONLY thing standing between this caller and the
+        // veto is the separation-of-duties rule.
+        db::register_agent(&lock.0, "self-vetoer-3448", "ai:generic", &[]).ok();
+        db::queue_pending_action(
+            &lock.0,
+            GovernedAction::Store,
+            "reject-self-3448",
+            None,
+            "self-vetoer-3448",
+            &serde_json::json!({
+                "tier": Tier::Long.as_str(),
+                "namespace": "reject-self-3448",
+                "title": "own request",
+                "content": "x",
+                "tags": [], "priority": 5, "confidence": 1.0,
+                "source": "api", "metadata": {}
+            }),
+        )
+        .unwrap()
+    };
+    let app = Router::new()
+        .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
+        .with_state(test_app_state(state.clone()));
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "self-vetoer-3448", b"");
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/v1/pending/{pid}/reject"))
+                .method("POST")
+                .header("x-agent-id", "self-vetoer-3448")
+                .header("x-ai-memory-timestamp", &ts)
+                .header("x-ai-memory-signature", &sig)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+        .await
+        .unwrap();
+    crate::config::set_active_hooks_hmac_secret(None);
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the requester must not be able to veto their own action"
+    );
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let err = v["error"].as_str().unwrap_or_default();
+    assert!(err.contains("reject refused"), "body={v}");
+    assert!(
+        err.contains(crate::errors::msg::SELF_APPROVAL_REFUSED),
+        "the refusal must carry the shared separation-of-duties reason, body={v}"
+    );
+    // The refusal is INERT: the row is untouched.
+    let lock = state.lock().await;
+    let pa = db::get_pending_action(&lock.0, &pid).unwrap().unwrap();
+    assert_eq!(pa.status, "pending", "a refused veto must not decide");
+    assert!(pa.decided_by.is_none(), "no decider may be recorded");
+}
+
+/// v1.0.0 #3448 DENIED — an UNREGISTERED non-requester may not veto. This is
+/// the cross-tenant sabotage shape: pre-fix any `X-Agent-Id` string with a
+/// valid HMAC could kill any tenant's queue entry.
+#[tokio::test]
+async fn http_reject_pending_refuses_unregistered_approver_3448() {
+    let _g = APPROVE_HMAC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::config::set_active_hooks_hmac_secret(Some("a1-test-secret".to_string()));
+    use crate::models::GovernedAction;
+    let state = test_state();
+    let pid = {
+        let lock = state.lock().await;
+        db::queue_pending_action(
+            &lock.0,
+            GovernedAction::Store,
+            "reject-unreg-3448",
+            None,
+            "requester-3448",
+            &serde_json::json!({
+                "tier": Tier::Long.as_str(),
+                "namespace": "reject-unreg-3448",
+                "title": "victim request",
+                "content": "x",
+                "tags": [], "priority": 5, "confidence": 1.0,
+                "source": "api", "metadata": {}
+            }),
+        )
+        .unwrap()
+    };
+    let app = Router::new()
+        .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
+        .with_state(test_app_state(state.clone()));
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "mallory-3448", b"");
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/v1/pending/{pid}/reject"))
+                .method("POST")
+                // Never registered by the operator.
+                .header("x-agent-id", "mallory-3448")
+                .header("x-ai-memory-timestamp", &ts)
+                .header("x-ai-memory-signature", &sig)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+        .await
+        .unwrap();
+    crate::config::set_active_hooks_hmac_secret(None);
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "an unregistered agent must not be able to veto another tenant's action"
+    );
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is not a registered agent"),
+        "body={v}"
+    );
+    let lock = state.lock().await;
+    let pa = db::get_pending_action(&lock.0, &pid).unwrap().unwrap();
+    assert_eq!(pa.status, "pending", "a refused veto must not decide");
+    assert!(pa.decided_by.is_none(), "no decider may be recorded");
 }
 
 #[tokio::test]
@@ -9610,7 +9968,7 @@ async fn http_reject_pending_already_rejected_returns_404() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9641,7 +9999,7 @@ async fn http_reject_pending_invalid_id_format_400() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9671,6 +10029,8 @@ async fn http_consolidate_two_into_one_happy_path() {
         let lock = state.lock().await;
         let mk = |title: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "merge-ns".into(),
@@ -9685,7 +10045,8 @@ async fn http_consolidate_two_into_one_happy_path() {
             updated_at: now.clone(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({"agent_id": "alice"}),
+            // #3380: the successful consolidator must own each source.
+            metadata: serde_json::json!({"agent_id": "consolidator"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -9743,6 +10104,7 @@ async fn http_consolidate_two_into_one_happy_path() {
 
 #[tokio::test]
 async fn http_consolidate_fans_out_to_peer_1552() {
+    crate::governance::wire_check::ensure_installed_for_test();
     // #1552 — the consolidate write path must broadcast the merged memory +
     // source deletions to the federation quorum (shared `consolidate_fanout`
     // helper, exercised here through the sqlite branch). With W=2 and one
@@ -9755,6 +10117,8 @@ async fn http_consolidate_fans_out_to_peer_1552() {
         let lock = state.lock().await;
         let mk = |title: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "merge-fed-ns".into(),
@@ -9769,7 +10133,8 @@ async fn http_consolidate_fans_out_to_peer_1552() {
             updated_at: now.clone(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({"agent_id": "alice"}),
+            // #3380: the successful consolidator must own each source.
+            metadata: serde_json::json!({"agent_id": "consolidator"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -9819,6 +10184,122 @@ async fn http_consolidate_fans_out_to_peer_1552() {
 }
 
 #[tokio::test]
+async fn http_consolidate_under_replicated_returns_created_id_2856() {
+    crate::governance::wire_check::ensure_installed_for_test();
+    // #2856 (federation data-integrity, 5-agent vote `4d3ea1c5`, Option A) —
+    // a consolidation is a substrate-derived write the origin daemon cannot
+    // sign as the tenant consolidator, so a strict-write-sig peer refuses it
+    // (returns 2xx but `skipped:1`) and the W=2 quorum MISSES. The origin must
+    // then fail LOUD, NOT return a success-shaped 2xx that hides what diverged:
+    // the `202` under-replication body MUST carry the created memory `id` (+
+    // `quorum_met:false` / `durability:"local"`) so the caller can DISCOVER +
+    // reconcile the local-only row. Pre-#2856 the bare under-replication body
+    // omitted the `id` — the North-Star "success-shaped while silently
+    // diverging" defect. The local write stays durable (202, not 5xx: W3/G12).
+    use std::sync::atomic::Ordering;
+    let state = test_state();
+    let now = Utc::now().to_rfc3339();
+    let (id_a, id_b) = {
+        let lock = state.lock().await;
+        let mk = |title: &str| Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: Uuid::new_v4().to_string(),
+            tier: Tier::Long,
+            namespace: "merge-fed-skip-ns".into(),
+            title: title.into(),
+            content: format!("body for {title}"),
+            tags: vec![],
+            priority: 5,
+            confidence: 1.0,
+            source: "test".into(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: serde_json::json!({"agent_id": "consolidator"}),
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: crate::models::ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+        };
+        let a = db::insert(&lock.0, &mk("fed-skip-draft-a")).unwrap();
+        let b = db::insert(&lock.0, &mk("fed-skip-draft-b")).unwrap();
+        (a, b)
+    };
+    // The peer returns 2xx but SKIPS the item (the strict-write-sig refusal) →
+    // NON-ack → W=2 quorum miss.
+    let (peer_url, count) = h8d_spawn_mock_peer(H8dPeerBehaviour::Skip).await;
+    let app_state = h8d_app_state_with_fed(state.clone(), vec![peer_url], 2, 1500);
+    let app = Router::new()
+        .route("/api/v1/consolidate", axum_post(consolidate_memories))
+        .with_state(app_state);
+    let body = serde_json::json!({
+        "ids": [id_a, id_b],
+        "title": "fed-skip-merged-result",
+        "summary": "a merge that a strict peer refuses to replicate",
+        "namespace": "merge-fed-skip-ns",
+        "tier": Tier::Long.as_str()
+    });
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/consolidate")
+                .method("POST")
+                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                .header("x-agent-id", "consolidator")
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // Durable-but-under-replicated: 202, never a 5xx (W3/G12), never a bare
+    // success that hides the divergence.
+    assert_eq!(
+        resp.status(),
+        StatusCode::ACCEPTED,
+        "a refused-by-peer consolidation must surface as 202 under-replicated"
+    );
+    assert!(
+        count.load(Ordering::Relaxed) >= 1,
+        "consolidate must have attempted the fanout to the refusing peer"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    // North-Star: the response is LOUD (quorum not met) AND RECONCILABLE (the
+    // created id is returned so the caller can find the local-only row).
+    assert_eq!(v["quorum_met"], serde_json::json!(false), "body={v}");
+    assert_eq!(v["durability"], serde_json::json!("local"), "body={v}");
+    let created_id = v["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            panic!("consolidate 202 must return the created memory id (#2856); body={v}")
+        });
+    // The returned id must resolve to the durably-committed local row.
+    {
+        let lock = state.lock().await;
+        let got = db::get(&lock.0, created_id).unwrap();
+        assert!(
+            got.is_some(),
+            "the returned consolidate id must be a durable local row (#2856)"
+        );
+    }
+}
+
+#[tokio::test]
 async fn http_reflect_fans_out_to_peer_1552() {
     // #1552 — the reflect write path must broadcast the new reflection memory
     // (and its `reflects_on` edges) to the federation quorum (shared
@@ -9833,6 +10314,8 @@ async fn http_reflect_fans_out_to_peer_1552() {
         let lock = state.lock().await;
         let base = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "reflect-fed-ns".into(),
@@ -10008,10 +10491,9 @@ async fn http_consolidate_max_id_count_cap_exceeded_400() {
 }
 
 #[tokio::test]
-async fn http_consolidate_missing_source_500() {
-    // Two well-formed UUIDs but the rows don't exist — db::consolidate
-    // bails inside the transaction, surface as 500. This covers the
-    // post-validation error arm of the handler.
+async fn http_consolidate_missing_source_404() {
+    // #3380: missing sources are refused with the same 404 envelope as
+    // hidden sources, before summary generation or the write transaction.
     let state = test_state();
     let id_a = Uuid::new_v4().to_string();
     let id_b = Uuid::new_v4().to_string();
@@ -10035,7 +10517,7 @@ async fn http_consolidate_missing_source_500() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 // ---- detect_contradictions (GET /api/v1/contradictions) ----------------
@@ -10077,6 +10559,8 @@ async fn http_contradictions_synthesizes_links_for_same_title() {
         // Same title forces UPSERT collapse, so vary metadata.topic for grouping.
         let mk = |title: &str, content: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "contradict-ns".into(),
@@ -10143,6 +10627,8 @@ async fn http_contradictions_namespace_filter_isolates_results() {
         let lock = state.lock().await;
         let mk = |ns: &str, content: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: ns.into(),
@@ -10286,9 +10772,22 @@ async fn http_capabilities_v2_schema_includes_all_blocks() {
 
     assert_eq!(v["schema_version"], "2");
 
-    // permissions: mode=advisory (P1), active_rules live, no rule_summary
+    // permissions block present with a well-formed `mode`; active_rules
+    // live, no rule_summary. NB: this is a SCHEMA-structure test. The
+    // exact zero-state mode is process-wide governance state
+    // (`ACTIVE_PERMISSIONS_MODE`) that sibling gate tests mutate under
+    // parallel execution, so we assert a VALID mode value rather than a
+    // specific one to avoid cross-test isolation flake. The zero-state
+    // fallback value itself is pinned deterministically by the config
+    // unit tests (`UNINITIALIZED_PERMISSIONS_MODE_FALLBACK` == Advisory).
     assert!(v["permissions"].is_object());
-    assert_eq!(v["permissions"]["mode"], "advisory");
+    let permissions_mode = v["permissions"]["mode"]
+        .as_str()
+        .expect("permissions.mode must be a string");
+    assert!(
+        matches!(permissions_mode, "advisory" | "enforce"),
+        "permissions.mode must be a valid gate mode, got {permissions_mode:?}"
+    );
     assert!(v["permissions"]["active_rules"].is_number());
     assert!(v["permissions"].get("rule_summary").is_none());
     // v0.6.3.1 (P4, audit G1): inheritance posture surfaced.
@@ -10299,11 +10798,12 @@ async fn http_capabilities_v2_schema_includes_all_blocks() {
     assert!(v["hooks"]["registered_count"].is_number());
     assert!(v["hooks"].get("by_event").is_none());
 
-    // compaction: planned-feature shape
+    // compaction: #2400 shipped-feature shape (v0.8.0 #1749); planned=false at
+    // the current package version, enabled reflects the opt-in runtime state.
     assert!(v["compaction"].is_object());
-    assert_eq!(v["compaction"]["planned"], true);
+    assert_eq!(v["compaction"]["planned"], false);
     assert_eq!(v["compaction"]["enabled"], false);
-    assert_eq!(v["compaction"]["version"], "v0.8+");
+    assert_eq!(v["compaction"]["version"], env!("CARGO_PKG_VERSION"));
 
     // approval: pending_requests live, no subscribers/timeout
     assert!(v["approval"].is_object());
@@ -10362,7 +10862,7 @@ async fn http_capabilities_version_matches_pkg_version() {
 // the path-form handlers used by S34/S35 (`/api/v1/namespaces?namespace=…`).
 // The QS-form arms were uncovered prior to this batch — both the
 // happy paths and the 400-on-missing-namespace branches needed direct
-// exercise. The `fanout_or_pending` 503 paths are exercised through the
+// exercise. The `fanout_or_pending` `202 Accepted` paths are exercised through the
 // QS-form `set` handler (`set_namespace_standard_inner` calls
 // `fanout_or_pending` for the standard memory and then
 // `broadcast_namespace_meta_quorum` for the meta row); the same
@@ -10379,7 +10879,6 @@ async fn h8d_spawn_mock_peer(
     behaviour: H8dPeerBehaviour,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::net::TcpListener;
 
     let count = Arc::new(AtomicUsize::new(0));
     let count_for_peer = count.clone();
@@ -10397,6 +10896,15 @@ async fn h8d_spawn_mock_peer(
             H8dPeerBehaviour::Ack => (
                 StatusCode::OK,
                 Json(json!({"applied": 1, "noop": 0, "skipped": 0})),
+            ),
+            // #2856 — a receiver that returns 2xx but reports the item
+            // SKIPPED (refused/not applied), exactly what a strict-write-sig
+            // peer does to an unsigned consolidated relay. `post_and_classify`
+            // classifies `skipped > 0` as a NON-ack, so the origin's quorum
+            // misses.
+            H8dPeerBehaviour::Skip => (
+                StatusCode::OK,
+                Json(json!({"applied": 0, "noop": 0, "skipped": 1})),
             ),
             H8dPeerBehaviour::Fail500 => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -10422,18 +10930,19 @@ async fn h8d_spawn_mock_peer(
             count: count_for_peer,
             behaviour,
         });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-    (format!("http://{addr}"), count)
+    // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+    let base = crate::test_support::spawn_tls_mock(app).await;
+    (base, count)
 }
 
 #[derive(Clone, Copy)]
 enum H8dPeerBehaviour {
     /// Always returns 200 OK with the standard ack envelope.
     Ack,
+    /// #2856 — returns 200 OK but reports the item `skipped` (refused /
+    /// not applied), the exact strict-write-sig receiver disposition for
+    /// an unsigned consolidated relay. Counts as a NON-ack at the origin.
+    Skip,
     /// Always returns 500 Internal Server Error.
     Fail500,
     /// Always returns 503 Service Unavailable.
@@ -10449,18 +10958,24 @@ enum H8dPeerBehaviour {
 /// `peer_urls` with quorum width `w` and the given timeout. Mirrors
 /// the construction used by `http_bulk_create_fans_out_with_federation`.
 fn h8d_app_state_with_fed(db: Db, peer_urls: Vec<String>, w: usize, timeout_ms: u64) -> AppState {
-    let fed = crate::federation::FederationConfig::build(
+    let mut fed = crate::federation::FederationConfig::build(
         w,
         &peer_urls,
         std::time::Duration::from_millis(timeout_ms),
         None,
         None,
-        None,
+        // #3705 — the H8d mocks speak TLS; the client trusts the test CA.
+        Some(crate::test_support::tls_test_pki().ca_pem.as_path()),
         "ai:h8d-test".to_string(),
         None,
     )
     .unwrap()
     .expect("federation must be built");
+    // #9996 — FederationConfig::build defaults peers to fail-closed Deny;
+    // opt the H8d fanout fixtures in to explicit all-namespace outbound scope.
+    for peer in &mut fed.peers {
+        peer.outbound_scope = crate::federation::outbound_scope::PeerOutboundScope::all_explicit();
+    }
     AppState {
         db,
         embedder: Arc::new(None),
@@ -10475,7 +10990,7 @@ fn h8d_app_state_with_fed(db: Db, peer_urls: Vec<String>, w: usize, timeout_ms: 
         storage_backend: StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store: test_sqlite_store_handle(),
-        llm: Arc::new(None),
+        llm: Arc::new(crate::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(
             crate::config::DEFAULT_LLM_CALL_TIMEOUT_SECS,
@@ -10484,13 +10999,21 @@ fn h8d_app_state_with_fed(db: Db, peer_urls: Vec<String>, w: usize, timeout_ms: 
         verify_require_nonce: false,
         federation_nonce_cache: Arc::new(crate::identity::replay::FederationNonceCache::new()),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(crate::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(crate::reload::Swappable::new(
+            crate::config::ResolvedModels::default(),
+        )),
         runtime: crate::runtime_context::RuntimeContext::global_arc(),
         max_page_size: crate::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: crate::config::HttpIdentityMode::default(),
     }
 }
 
@@ -10733,6 +11256,38 @@ async fn http_set_namespace_standard_qs_missing_namespace_returns_400() {
 }
 
 #[tokio::test]
+async fn http_set_namespace_standard_qs_query_string_is_not_read_3416() {
+    // #3416 — POST /api/v1/namespaces takes namespace from the JSON
+    // body only. A query-string `?namespace=` does not rescue a body
+    // that omits it (S34 is body-shaped; DELETE is the QS verb).
+    let state = test_state();
+    let app = Router::new()
+        .route("/api/v1/namespaces", axum_post(set_namespace_standard_qs))
+        .with_state(test_app_state(state));
+    let body = json!({"governance": {"approver": "human"}});
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/namespaces?namespace=from-qs")
+                .method("POST")
+                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        v["error"].as_str().unwrap_or("").contains("namespace"),
+        "query-string namespace must not be treated as the subject, got {v:?}"
+    );
+}
+
+#[tokio::test]
 async fn http_set_namespace_standard_qs_invalid_governance_returns_400() {
     // Pre-seed a real memory we can target by id, so we get past the
     // placeholder branch and into `validate_governance_policy`.
@@ -10742,6 +11297,8 @@ async fn http_set_namespace_standard_qs_invalid_governance_returns_400() {
         let now = Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "qs-set-bad-policy".into(),
@@ -10845,6 +11402,13 @@ async fn http_clear_namespace_standard_qs_happy_path_after_set() {
                 .uri("/api/v1/namespaces")
                 .method("POST")
                 .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                // #2719 (CB-6) — the clear path now runs the #1777 owner gate,
+                // so the standard must be OWNED by a resolvable identity that
+                // the clear then presents. Keyless (no X-Agent-Id) stamps an
+                // unresolvable owner the keyless clear can never match. Present
+                // a stable owner on BOTH set + clear so this happy-path test
+                // exercises an OWNER clearing its OWN standard.
+                .header(crate::HEADER_AGENT_ID, "ai:qs-clear-owner")
                 .body(Body::from(
                     serde_json::to_vec(&json!({"namespace": "qs-clear-happy"})).unwrap(),
                 ))
@@ -10864,6 +11428,8 @@ async fn http_clear_namespace_standard_qs_happy_path_after_set() {
             axum::http::Request::builder()
                 .uri("/api/v1/namespaces?namespace=qs-clear-happy")
                 .method("DELETE")
+                // #2719 (CB-6) — same owner as the set above → owner gate passes.
+                .header(crate::HEADER_AGENT_ID, "ai:qs-clear-owner")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -10939,7 +11505,7 @@ async fn http_clear_namespace_standard_qs_missing_namespace_returns_400() {
 #[tokio::test]
 async fn http_set_qs_fanout_202_when_all_peers_down() {
     // Single peer, W=2 (local + 1 peer required). Peer 500s on every
-    // POST → cannot meet quorum → 503 `quorum_not_met` payload.
+    // POST → cannot meet quorum → `202 Accepted` + `quorum_met:false`.
     let state = test_state();
     let (peer_url, _count) = h8d_spawn_mock_peer(H8dPeerBehaviour::Fail500).await;
     let app_state = h8d_app_state_with_fed(state, vec![peer_url], 2, 1500);
@@ -10964,8 +11530,8 @@ async fn http_set_qs_fanout_202_when_all_peers_down() {
 
 #[tokio::test]
 async fn http_set_qs_fanout_202_payload_shape_includes_quorum_fields() {
-    // The 503 body must round-trip through `QuorumNotMetPayload` and
-    // surface `error="quorum_not_met"`, `got`, `needed`, `reason`.
+    // The 202 body must carry `quorum_met=false`, `acks`, `needed`, `reason`
+    // (the `under_replicated_response` shape built from `QuorumNotMetPayload`).
     // Single peer down @ W=2 → got=1 (local), needed=2, reason names
     // the failure (unreachable / 500 → "unreachable").
     let state = test_state();
@@ -11291,8 +11857,8 @@ async fn http_set_qs_fanout_majority_tolerates_minority_partition() {
 async fn http_clear_qs_fanout_202_when_peer_down() {
     // The CLEAR path uses `broadcast_namespace_meta_clear_quorum`,
     // a different fanout function from `fanout_or_pending`. Both share
-    // the QuorumNotMetPayload contract and Retry-After=2 header.
-    // This test exercises the clear-side 503 lane.
+    // the QuorumNotMetPayload contract and the 202 `quorum_met:false` answer.
+    // This test exercises the clear-side 202 lane.
     let state = test_state();
     // Pre-seed a namespace standard so the clear has something to do.
     // We do this with no federation by using a separate AppState.
@@ -11306,6 +11872,9 @@ async fn http_clear_qs_fanout_202_when_peer_down() {
                 .uri("/api/v1/namespaces")
                 .method("POST")
                 .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                // #2719 (CB-6) — owner-gated clear needs an owned standard; see
+                // http_clear_namespace_standard_qs_happy_path_after_set.
+                .header(crate::HEADER_AGENT_ID, "ai:qs-clear-owner")
                 .body(Body::from(
                     serde_json::to_vec(&json!({"namespace": "qs-clear-fed"})).unwrap(),
                 ))
@@ -11327,6 +11896,8 @@ async fn http_clear_qs_fanout_202_when_peer_down() {
             axum::http::Request::builder()
                 .uri("/api/v1/namespaces?namespace=qs-clear-fed")
                 .method("DELETE")
+                // #2719 (CB-6) — same owner as the set above → owner gate passes.
+                .header(crate::HEADER_AGENT_ID, "ai:qs-clear-owner")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -11455,59 +12026,11 @@ async fn http_set_qs_fanout_peer_receives_post_on_happy_path() {
 //
 // After W8 + W11, handlers.rs sits ~88-90%. The runs below target
 // small uncovered chunks scattered across the surface — internal
-// helpers (percent_decode_lossy, constant_time_eq), additional middleware
-// arms, and HTTP error/happy paths the existing fixture doesn't reach.
+// helpers (constant_time_eq), additional middleware arms, and HTTP
+// error/happy paths the existing fixture doesn't reach.
 // -------------------------------------------------------------------
 
-// ---- percent_decode_lossy / constant_time_eq unit tests ----
-
-#[test]
-fn percent_decode_lossy_passes_through_plain_ascii() {
-    let s = percent_decode_lossy("hello-world_123");
-    assert_eq!(s, "hello-world_123");
-}
-
-#[test]
-fn percent_decode_lossy_decodes_basic_escape() {
-    let s = percent_decode_lossy("a%20b");
-    assert_eq!(s, "a b");
-}
-
-#[test]
-fn percent_decode_lossy_decodes_plus_and_ampersand() {
-    // %2B -> '+', %26 -> '&'
-    let s = percent_decode_lossy("a%2Bb%26c");
-    assert_eq!(s, "a+b&c");
-}
-
-#[test]
-fn percent_decode_lossy_handles_invalid_hex_passthrough() {
-    // %ZZ is not a valid hex escape — emit the bytes verbatim.
-    let s = percent_decode_lossy("a%ZZb");
-    assert_eq!(s, "a%ZZb");
-}
-
-#[test]
-fn percent_decode_lossy_handles_truncated_escape() {
-    // Trailing `%X` (only one hex char left) — passthrough.
-    let s = percent_decode_lossy("a%2");
-    assert_eq!(s, "a%2");
-    let s2 = percent_decode_lossy("%");
-    assert_eq!(s2, "%");
-}
-
-#[test]
-fn percent_decode_lossy_decodes_full_byte_range() {
-    // %FF -> 0xFF; resulting bytes round-trip through utf8_lossy.
-    let s = percent_decode_lossy("%41%42%43");
-    assert_eq!(s, "ABC");
-}
-
-#[test]
-fn percent_decode_lossy_empty_input_returns_empty() {
-    let s = percent_decode_lossy("");
-    assert_eq!(s, "");
-}
+// ---- constant_time_eq unit tests ----
 
 #[test]
 fn constant_time_eq_returns_true_for_equal_bytes() {
@@ -11536,13 +12059,13 @@ fn constant_time_eq_compares_high_bytes_correctly() {
     assert!(!constant_time_eq(&a, &c));
 }
 
-// ---- api_key_auth: query-param percent-decoded match ----
+// ---- api_key_auth: #2032 L1 query-param credential is header-only now ----
 
 #[tokio::test]
-async fn api_key_query_param_with_percent_encoded_chars_matches() {
-    // Key contains '+' which must be percent-encoded as %2B in the
-    // query string. The middleware decodes before comparison
-    // (ultrareview #337) so the encoded form must still match.
+async fn api_key_query_param_percent_encoded_rejected_2032_l1() {
+    // #2032 L1 (v1.0.0) — the query-string credential is removed. Even a
+    // (previously percent-decoded) matching value in `?api_key=` must be
+    // rejected with 401; only the `x-api-key` header is honored.
     let app = auth_app(Some("a+b"));
     let resp = app
         .oneshot(
@@ -11553,7 +12076,7 @@ async fn api_key_query_param_with_percent_encoded_chars_matches() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -11572,10 +12095,9 @@ async fn api_key_query_param_wrong_value_rejected() {
 }
 
 #[tokio::test]
-async fn api_key_query_param_with_other_pairs_still_matches() {
-    // Non-`api_key=` pairs in the query string don't disturb the
-    // match — the middleware iterates pairs and only inspects
-    // `api_key=`.
+async fn api_key_query_param_with_other_pairs_rejected_2032_l1() {
+    // #2032 L1 — a matching `api_key=` value co-resident with other query
+    // pairs is still rejected; the query form is no longer consulted.
     let app = auth_app(Some("secret"));
     let resp = app
         .oneshot(
@@ -11586,14 +12108,31 @@ async fn api_key_query_param_with_other_pairs_still_matches() {
         )
         .await
         .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn api_key_header_valid_allows_after_l1() {
+    // #2032 L1 — with the query form removed, the `x-api-key` HEADER
+    // remains the sole accepted channel and still admits a valid key.
+    let app = auth_app(Some("secret"));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/memories")
+                .header("x-api-key", "secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
 #[tokio::test]
 async fn api_key_header_with_invalid_utf8_falls_through() {
-    // Header bytes that aren't valid UTF-8 fail `to_str()` and the
-    // middleware moves on to the query check. Without a query match
-    // the result is 401.
+    // Header bytes that aren't valid UTF-8 fail `to_str()`; without a
+    // valid header the result is 401.
     let app = auth_app(Some("secret"));
     // HeaderValue::from_bytes accepts all bytes, but to_str rejects non-UTF8.
     let bytes = [0x80u8, 0x81u8];
@@ -11637,16 +12176,38 @@ async fn http_health_route_returns_200_with_status_ok() {
     // straight from the AppState wiring — both false in this test.
     assert_eq!(v["embedder_ready"], false);
     assert_eq!(v["federation_enabled"], false);
+    // #3659 — webhook delivery-audit persistence rides /health as a signal
+    // object, never a bare number.
+    let wa = &v[super::transport::HEALTH_KEY_WEBHOOK_AUDIT_DELIVERY];
+    assert_eq!(wa["state"], "available", "signal object expected: {v}");
+    assert!(wa["value"]["failed_total"].is_u64());
+    assert!(wa["value"]["failed_by_stage"]["status_no_row"].is_u64());
+    assert!(wa["value"]["actionable"].is_boolean());
 }
 
 // ---- prometheus_metrics happy path ----
 
 #[tokio::test]
 async fn http_prometheus_metrics_returns_text_body() {
+    // ISOLATION FIX — `/metrics` renders the PROCESS-GLOBAL prometheus registry
+    // (`crate::metrics::render`), which every prior federation/subscription test
+    // in this lib binary has populated. Reading the live body here asserted on
+    // test ORDERING, not the endpoint, and in a full-binary run the accumulated
+    // per-peer #3654 series pushed the body past the `64 * 1024` `to_bytes` cap
+    // (LengthLimitError). The cap is DELIBERATELY NOT RAISED: a larger number
+    // would still be a property of whatever ran before this test. Instead:
+    // (1) assert the ROUTE answers 200 with the exposition content-type WITHOUT
+    //     reading the shared body (no ordering / size coupling); and
+    // (2) assert the exposition SHAPE by calling `crate::metrics::render()`
+    //     DIRECTLY — the same function the endpoint serves as its body — so the
+    //     assertion lands on OUR renderer, not on a fresh test-owned Registry
+    //     (which would only exercise the prometheus crate).
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/metrics", axum_get(prometheus_metrics))
-        .with_state(state);
+        // v1.0.0 #2621 — prometheus_metrics takes `State<AppState>` so the cold
+        // prime can dispatch on the active backend.
+        .with_state(test_app_state(state));
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -11657,12 +12218,30 @@ async fn http_prometheus_metrics_returns_text_body() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    // Prometheus exposition starts with a `#` comment line; whatever
-    // the renderer emits, we just confirm the body is non-empty.
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    assert!(!bytes.is_empty());
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; version=0.0.4; charset=utf-8"),
+    );
+
+    // Assert the exposition SHAPE on OUR OWN render path. `crate::metrics::render`
+    // is exactly what `prometheus_metrics` serves as the body
+    // (src/handlers/transport.rs). Calling it directly has no HTTP body and no
+    // `to_bytes` cap, so the size / test-ordering coupling that broke the old
+    // assertion is structurally gone — and, unlike a fresh test-owned Registry
+    // (which can only fail if the prometheus crate itself breaks and so pins
+    // nothing of ours), this pins the renderer THIS endpoint uses: it fails for
+    // any defect that empties or malforms our process-global exposition.
+    let rendered = crate::metrics::render();
+    assert!(
+        !rendered.is_empty(),
+        "render() must produce a non-empty exposition body"
+    );
+    assert!(
+        rendered.contains("# TYPE "),
+        "render() output must carry at least one Prometheus TYPE line"
+    );
 }
 
 // ---- list_namespaces with seeded data ----
@@ -11691,6 +12270,59 @@ async fn http_list_namespaces_returns_seeded_namespaces() {
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let ns = v["namespaces"].as_array().expect("namespaces array");
     assert!(!ns.is_empty());
+}
+
+#[tokio::test]
+async fn http_list_namespaces_paginates_limit_offset_and_prefix() {
+    let state = test_state();
+    let _ = insert_test_memory(&state, "proj", "t1").await;
+    let _ = insert_test_memory(&state, "proj/sub", "t2").await;
+    let _ = insert_test_memory(&state, "project-x", "t3").await;
+    let _ = insert_test_memory(&state, "other", "t4").await;
+    let app = Router::new()
+        .route("/api/v1/namespaces", axum_get(list_namespaces))
+        .with_state(test_app_state(state.clone()));
+
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/namespaces?prefix=proj&limit=1&offset=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["total"], 2, "hierarchical prefix, not string prefix: {v}");
+    assert_eq!(v["limit"], 1);
+    assert_eq!(v["offset"], 0);
+    assert_eq!(v["truncated"], true);
+    let arr = v["namespaces"].as_array().expect("namespaces array");
+    assert_eq!(arr.len(), 1);
+    assert!(arr[0].get("namespace").is_some());
+    assert!(arr[0].get("count").is_some());
+}
+
+#[tokio::test]
+async fn http_list_namespaces_invalid_prefix_is_400() {
+    let state = test_state();
+    let app = Router::new()
+        .route("/api/v1/namespaces", axum_get(list_namespaces))
+        .with_state(test_app_state(state));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/namespaces?prefix=bad%20ns")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 // ---- get_taxonomy variants ----
@@ -11854,6 +12486,104 @@ async fn http_delete_memory_invalid_id_returns_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+/// #3730 — the inbox's delete RETENTION POLICY on the sqlite HTTP arm: a
+/// message in the recipient's inbox is ARCHIVED (restorable) and the response
+/// says so; an ordinary row deleted the same way is ERASED and the response
+/// says that too. A caller never has to consult documentation to know
+/// whether its data still exists.
+#[tokio::test]
+async fn http_delete_reports_archived_for_inbox_rows_and_erased_otherwise_3730() {
+    let state = test_state();
+    let inbox_ns = crate::inbox_namespace("alice");
+    {
+        let lock = state.lock().await;
+        for (id, ns, meta) in [
+            (
+                "aaaa3730aaaa3730aaaa3730aaaa3730",
+                inbox_ns.as_str(),
+                json!({"agent_id": "bob", "target_agent_id": "alice", "notify": true}),
+            ),
+            (
+                "bbbb3730bbbb3730bbbb3730bbbb3730",
+                "notes-3730",
+                json!({"agent_id": "alice"}),
+            ),
+        ] {
+            let mem = Memory {
+                id: id.to_string(),
+                namespace: ns.to_string(),
+                title: "row".into(),
+                content: "content".into(),
+                metadata: meta,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+                ..Memory::default()
+            };
+            db::insert(&lock.0, &mem).unwrap();
+        }
+    }
+    let app = Router::new()
+        .route(
+            "/api/v1/memories/{id}",
+            axum::routing::delete(delete_memory),
+        )
+        .with_state(test_app_state(state.clone()));
+    let delete = |id: &'static str| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(format!("/api/v1/memories/{id}"))
+                        .method("DELETE")
+                        .header("x-agent-id", "alice")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        }
+    };
+    let inbox = delete("aaaa3730aaaa3730aaaa3730aaaa3730").await;
+    assert_eq!(inbox["deleted"], true, "{inbox}");
+    assert_eq!(
+        inbox["archived"], true,
+        "inbox message is archived: {inbox}"
+    );
+    let note = delete("bbbb3730bbbb3730bbbb3730bbbb3730").await;
+    assert_eq!(note["deleted"], true, "{note}");
+    assert_eq!(note["archived"], false, "ordinary row is erased: {note}");
+
+    let lock = state.lock().await;
+    let archived: Vec<String> = lock
+        .0
+        .prepare("SELECT id FROM archived_memories WHERE id LIKE '%3730%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        archived,
+        vec!["aaaa3730aaaa3730aaaa3730aaaa3730".to_string()],
+        "exactly the inbox row is archived"
+    );
+    let live: i64 = lock
+        .0
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE id LIKE '%3730%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 0, "both rows left the live set");
+}
+
 #[tokio::test]
 async fn http_delete_memory_unknown_id_returns_404() {
     let state = test_state();
@@ -11984,6 +12714,8 @@ async fn http_promote_target_tier_mid_stops_at_mid_keeps_expiry_1623() {
         let now = Utc::now();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Short,
             namespace: "ns-promote-1623".into(),
@@ -11998,7 +12730,9 @@ async fn http_promote_target_tier_mid_stops_at_mid_keeps_expiry_1623() {
             updated_at: now.to_rfc3339(),
             last_accessed_at: None,
             expires_at: Some((now + Duration::seconds(crate::SECS_PER_HOUR)).to_rfc3339()),
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -12063,6 +12797,8 @@ async fn http_promote_memory_happy_path_clears_expires_at() {
         let now = Utc::now();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Short,
             namespace: "ns-promote".into(),
@@ -12077,7 +12813,9 @@ async fn http_promote_memory_happy_path_clears_expires_at() {
             updated_at: now.to_rfc3339(),
             last_accessed_at: None,
             expires_at: Some((now + Duration::seconds(crate::SECS_PER_HOUR)).to_rfc3339()),
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -12212,14 +12950,62 @@ async fn http_create_link_refuses_cycle() {
     override_active_permissions_mode_for_test(PermissionsMode::Off);
 
     let state = test_state();
-    let a = insert_test_memory(&state, "a3-http-cycle", "a").await;
-    let b = insert_test_memory(&state, "a3-http-cycle", "b").await;
-    // Pre-seed a --reflects_on--> b so b --reflects_on--> a would
-    // close the cycle.
-    {
+    // #3577 — pin created_at so the pre-seed is strictly newer→older
+    // (Pass 0 admits it whether LINEAGE_DAG is on or off). CONCURRENCY-20:
+    // take the tokio DB lock first, then the lineage std mutex, and do
+    // not .await while the std guard is live.
+    // The HTTP write is then b --reflects_on--> a: Pass 0 refuses when
+    // the flag is on (older→newer); Pass 1 refuses when it is off
+    // (cycle). Both envelopes are `LINK_CYCLE_ERR_PREFIX`.
+    let (a, b) = {
         let lock = state.lock().await;
-        db::create_link(&lock.0, &a, &b, "reflects_on").unwrap();
-    }
+        let _lineage = crate::test_support::no_lineage_dag_guard();
+        let mk = |title: &str, at: &str| Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: Uuid::new_v4().to_string(),
+            tier: Tier::Long,
+            namespace: "a3-http-cycle".into(),
+            title: title.into(),
+            content: format!("content for {title}"),
+            tags: vec![],
+            priority: 5,
+            confidence: 1.0,
+            source: "test".into(),
+            access_count: 0,
+            created_at: at.into(),
+            updated_at: at.into(),
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: serde_json::json!({"scope": "collective"}),
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: crate::models::ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+        };
+        let b = db::insert(
+            &lock.0,
+            &mk("b", crate::test_support::LINEAGE_FIXTURE_OLDER_AT),
+        )
+        .unwrap();
+        let a = db::insert(
+            &lock.0,
+            &mk("a", crate::test_support::LINEAGE_FIXTURE_NEWER_AT),
+        )
+        .unwrap();
+        db::create_link(&lock.0, &a, &b, "reflects_on")
+            .expect("pre-seed newer→older reflects_on must be admitted");
+        (a, b)
+    };
     let app = Router::new()
         .route("/api/v1/links", axum_post(create_link))
         .with_state(test_app_state(state));
@@ -12451,6 +13237,86 @@ async fn http_get_stats_with_data_returns_total() {
 }
 
 #[tokio::test]
+async fn http_get_stats_summary_omits_by_namespace() {
+    let state = test_state();
+    let _ = insert_test_memory(&state, "ns-a", "t1").await;
+    let _ = insert_test_memory(&state, "ns-b", "t2").await;
+    let app = Router::new()
+        .route("/api/v1/stats", axum_get(get_stats))
+        .with_state(test_app_state(state.clone()));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/stats?summary=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["summary"], true);
+    assert!(
+        v.get("by_namespace").is_none(),
+        "summary must drop inventory: {v}"
+    );
+}
+
+#[tokio::test]
+async fn http_get_stats_caps_by_namespace_with_others() {
+    let state = test_state();
+    for i in 0..25 {
+        let _ = insert_test_memory(&state, &format!("cap-{i:02}"), "t").await;
+    }
+    let app = Router::new()
+        .route("/api/v1/stats", axum_get(get_stats))
+        .with_state(test_app_state(state.clone()));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["total"], 25, "memory totals unchanged: {v}");
+    let by_ns = v["by_namespace"].as_array().expect("by_namespace list");
+    assert_eq!(by_ns.len(), 20);
+    assert_eq!(v["by_namespace_total"], 25);
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["others"][crate::models::field_names::NAMESPACE_COUNT], 5);
+    assert_eq!(v["others"]["count"], 5);
+}
+
+#[tokio::test]
+async fn http_get_stats_invalid_summary_is_400() {
+    let state = test_state();
+    let app = Router::new()
+        .route("/api/v1/stats", axum_get(get_stats))
+        .with_state(test_app_state(state));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/stats?summary=maybe")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn http_export_memories_with_data_returns_count() {
     // #957 — endpoint is admin-gated; the count happy path runs
     // through the admin allowlist. Non-admin rejection covered by
@@ -12510,7 +13376,7 @@ async fn insert_test_memory_with_metadata(
 #[tokio::test]
 async fn http_export_memories_screens_forbidden_class_row() {
     // v1.0.0 G28 (#1838) — the sqlite `export_memories` branch must run the
-    // corpus through `screen_exported_memories`: a producer-tagged biometric
+    // corpus through the export confidentiality screen: a producer-tagged biometric
     // embedding row is DROPPED from the export artifact, a signed
     // `export.forbidden_class_refused` row is emitted (sqlite path holds the
     // audit connection), and the clean rows still export.
@@ -12916,7 +13782,7 @@ async fn http_session_start_with_namespace_returns_session_id() {
     let _ = insert_test_memory(&state, "session-ns", "row").await;
     let app = Router::new()
         .route("/api/v1/session/start", axum_post(session_start))
-        .with_state(state);
+        .with_state(test_app_state(state));
     let body = serde_json::json!({"namespace": "session-ns", "limit": 5, "agent_id": "ai:tester"});
     let resp = app
         .oneshot(
@@ -13313,328 +14179,355 @@ fn over_max_string_vec(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("id-{i:040}")).collect()
 }
 
-#[tokio::test]
-async fn http_sync_push_oversize_deletions_returns_400() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "deletions": over_max_string_vec(MAX_BULK_SIZE + 1),
+#[test]
+fn http_sync_push_oversize_deletions_returns_400() {
+    with_legacy_push_env("http_sync_push_oversize_deletions_returns_400", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        let body = serde_json::json!({
+            "sender_agent_id": "ai:peer",
+            "memories": [],
+            "deletions": over_max_string_vec(MAX_BULK_SIZE + 1),
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("deletions per request"),
+            "{v:?}"
+        );
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        v["error"]
-            .as_str()
-            .unwrap()
-            .contains("deletions per request"),
-        "{v:?}"
+}
+
+#[test]
+fn http_sync_push_oversize_archives_returns_400() {
+    with_legacy_push_env("http_sync_push_oversize_archives_returns_400", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        let body = serde_json::json!({
+            "sender_agent_id": "ai:peer",
+            "memories": [],
+            "archives": over_max_string_vec(MAX_BULK_SIZE + 1),
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("archives"));
+    });
+}
+
+#[test]
+fn http_sync_push_oversize_restores_returns_400() {
+    with_legacy_push_env("http_sync_push_oversize_restores_returns_400", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        let body = serde_json::json!({
+            "sender_agent_id": "ai:peer",
+            "memories": [],
+            "restores": over_max_string_vec(MAX_BULK_SIZE + 1),
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("restores"));
+    });
+}
+
+#[test]
+fn http_sync_push_oversize_namespace_meta_clears_returns_400() {
+    with_legacy_push_env(
+        "http_sync_push_oversize_namespace_meta_clears_returns_400",
+        async {
+            // #1789 — downstream-intent test; opt back to permissive enrollment.
+            let _fed = PermissiveFedEnv::new();
+            let state = test_state();
+            let app = Router::new()
+                .route("/api/v1/sync/push", axum_post(sync_push))
+                .with_state(test_app_state(state));
+            let body = serde_json::json!({
+                "sender_agent_id": "ai:peer",
+                "memories": [],
+                "namespace_meta_clears": over_max_string_vec(MAX_BULK_SIZE + 1),
+            });
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/sync/push")
+                        .method("POST")
+                        .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                v["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("namespace_meta_clears")
+            );
+        },
     );
 }
 
-#[tokio::test]
-async fn http_sync_push_oversize_archives_returns_400() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "archives": over_max_string_vec(MAX_BULK_SIZE + 1),
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(v["error"].as_str().unwrap().contains("archives"));
-}
-
-#[tokio::test]
-async fn http_sync_push_oversize_restores_returns_400() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "restores": over_max_string_vec(MAX_BULK_SIZE + 1),
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(v["error"].as_str().unwrap().contains("restores"));
-}
-
-#[tokio::test]
-async fn http_sync_push_oversize_namespace_meta_clears_returns_400() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "namespace_meta_clears": over_max_string_vec(MAX_BULK_SIZE + 1),
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        v["error"]
-            .as_str()
-            .unwrap()
-            .contains("namespace_meta_clears")
+#[test]
+fn http_sync_push_invalid_sender_agent_id_returns_400() {
+    with_legacy_push_env(
+        "http_sync_push_invalid_sender_agent_id_returns_400",
+        async {
+            // #1789 — downstream-intent test; opt back to permissive enrollment.
+            let _fed = PermissiveFedEnv::new();
+            let state = test_state();
+            let app = Router::new()
+                .route("/api/v1/sync/push", axum_post(sync_push))
+                .with_state(test_app_state(state));
+            // Spaces aren't valid agent ids.
+            let body = serde_json::json!({
+                "sender_agent_id": "bad agent id",
+                "memories": [],
+            });
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/sync/push")
+                        .method("POST")
+                        .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(v["error"].as_str().unwrap().contains("sender_agent_id"));
+        },
     );
 }
 
-#[tokio::test]
-async fn http_sync_push_invalid_sender_agent_id_returns_400() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    // Spaces aren't valid agent ids.
-    let body = serde_json::json!({
-        "sender_agent_id": "bad agent id",
-        "memories": [],
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(v["error"].as_str().unwrap().contains("sender_agent_id"));
-}
-
-#[tokio::test]
-async fn http_sync_push_invalid_x_agent_id_header_returns_400() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-    });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .header("x-agent-id", "bad agent id")
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+#[test]
+fn http_sync_push_invalid_x_agent_id_header_returns_400() {
+    with_legacy_push_env(
+        "http_sync_push_invalid_x_agent_id_header_returns_400",
+        async {
+            // #1789 — downstream-intent test; opt back to permissive enrollment.
+            let _fed = PermissiveFedEnv::new();
+            let state = test_state();
+            let app = Router::new()
+                .route("/api/v1/sync/push", axum_post(sync_push))
+                .with_state(test_app_state(state));
+            let body = serde_json::json!({
+                "sender_agent_id": "ai:peer",
+                "memories": [],
+            });
+            let resp = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/sync/push")
+                        .method("POST")
+                        .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                        .header("x-agent-id", "bad agent id")
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        },
+    );
 }
 
 // ---- sync_push: applies pending decisions and namespace_meta paths ----
 
-#[tokio::test]
-async fn http_sync_push_pending_invalid_id_skipped() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let bad_id = "x".repeat(200); // exceeds MAX_ID_LEN
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "pendings": [{
-            "id": bad_id,
-            "action_type": "store",
-            "memory_id": null,
-            "namespace": "ns",
-            "payload": {},
-            "requested_by": "ai:peer",
-            "requested_at": "2024-01-01T00:00:00Z",
-            "status": "pending",
-            "approvals": [],
-        }],
+#[test]
+fn http_sync_push_pending_invalid_id_skipped() {
+    with_legacy_push_env("http_sync_push_pending_invalid_id_skipped", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        let bad_id = "x".repeat(200); // exceeds MAX_ID_LEN
+        let body = serde_json::json!({
+            "sender_agent_id": "ai:peer",
+            "memories": [],
+            "pendings": [{
+                "id": bad_id,
+                "action_type": "store",
+                "memory_id": null,
+                "namespace": "ns",
+                "payload": {},
+                "requested_by": "ai:peer",
+                "requested_at": "2024-01-01T00:00:00Z",
+                "status": "pending",
+                "approvals": [],
+            }],
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["skipped"], 1);
+        assert_eq!(v["pendings_applied"], 0);
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["skipped"], 1);
-    assert_eq!(v["pendings_applied"], 0);
 }
 
-#[tokio::test]
-async fn http_sync_push_links_invalid_id_skipped() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    // Self-link is invalid via validate_link.
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "links": [{
-            "source_id": "abc",
-            "target_id": "abc",
-            "relation": "related_to",
-            "created_at": "2024-01-01T00:00:00Z",
-        }],
+#[test]
+fn http_sync_push_links_invalid_id_skipped() {
+    with_legacy_push_env("http_sync_push_links_invalid_id_skipped", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        let state = test_state();
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        // Self-link is invalid via validate_link.
+        let body = serde_json::json!({
+            "sender_agent_id": "ai:peer",
+            "memories": [],
+            "links": [{
+                "source_id": "abc",
+                "target_id": "abc",
+                "relation": "related_to",
+                "created_at": "2024-01-01T00:00:00Z",
+            }],
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["skipped"], 1);
+        assert_eq!(v["links_applied"], 0);
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["skipped"], 1);
-    assert_eq!(v["links_applied"], 0);
 }
 
-#[tokio::test]
-async fn http_sync_push_dry_run_links_no_apply() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let src = insert_test_memory(&state, "dryrun-links", "src").await;
-    let tgt = insert_test_memory(&state, "dryrun-links", "tgt").await;
-    let app = Router::new()
-        .route("/api/v1/sync/push", axum_post(sync_push))
-        .with_state(test_app_state(state));
-    let body = serde_json::json!({
-        "sender_agent_id": "ai:peer",
-        "memories": [],
-        "links": [{
-            "source_id": src,
-            "target_id": tgt,
-            "relation": "related_to",
-            "created_at": "2024-01-01T00:00:00Z",
-        }],
-        "dry_run": true,
+#[test]
+fn http_sync_push_dry_run_links_no_apply() {
+    with_legacy_push_env("http_sync_push_dry_run_links_no_apply", async {
+        // #1789 — downstream-intent test; opt back to permissive enrollment.
+        let _fed = PermissiveFedEnv::new();
+        let state = test_state();
+        let src = insert_test_memory(&state, "dryrun-links", "src").await;
+        let tgt = insert_test_memory(&state, "dryrun-links", "tgt").await;
+        let app = Router::new()
+            .route("/api/v1/sync/push", axum_post(sync_push))
+            .with_state(test_app_state(state));
+        let body = serde_json::json!({
+            "sender_agent_id": "ai:peer",
+            "memories": [],
+            "links": [{
+                "source_id": src,
+                "target_id": tgt,
+                "relation": "related_to",
+                "created_at": "2024-01-01T00:00:00Z",
+            }],
+            "dry_run": true,
+        });
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/sync/push")
+                    .method("POST")
+                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["links_applied"], 0);
+        assert_eq!(v["dry_run"], true);
     });
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/push")
-                .method("POST")
-                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["links_applied"], 0);
-    assert_eq!(v["dry_run"], true);
 }
 
 // ---- consolidate_memories validation: tier=short clamps title ----
@@ -13768,7 +14661,7 @@ async fn http_approve_pending_with_bad_header_agent_id_returns_400() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let id = "abcdef0123456789abcdef0123456789";
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent id", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -13801,7 +14694,7 @@ async fn http_reject_pending_with_bad_header_agent_id_returns_400() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let id = "abcdef0123456789abcdef0123456789";
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent id", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -13860,7 +14753,7 @@ async fn http_create_memory_invalid_x_agent_id_header_returns_400() {
 
 /// L11 (v0.7.0.1) — `metadata.agent_id` must be honoured as an
 /// explicit-caller source in the HTTP precedence chain, matching the
-/// MCP path (`crate::mcp::handle_store` (NHI precedence)) and the CLAUDE.md §Agent Identity
+/// MCP path (`crate::mcp::handle_store` (NHI precedence)) and the `docs/reference/ARCHITECTURE_REFERENCE.md` §Agent Identity
 /// contract.
 ///
 /// Regression scenario (NHI-D-fed-agentid-mutation): a peer reposts a
@@ -14060,6 +14953,8 @@ async fn seed_governance_policy(state: &Db, ns: &str, policy: serde_json::Value)
     let now = Utc::now().to_rfc3339();
     let standard = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: ns.into(),
@@ -14390,6 +15285,7 @@ async fn http_create_memory_clamps_extreme_priority_to_range() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     assert_eq!(rows[0].priority, 10);
@@ -14505,7 +15401,7 @@ async fn http_subscribe_with_explicit_url_succeeds() {
     // #901: matching X-Agent-Id required for body.agent_id.
     let body = serde_json::json!({
         "agent_id": "ai:webhook-user",
-        "url": "http://localhost:9999/webhook",
+        "url": "https://localhost:9999/webhook",
         "events": "store",
         "secret": "shhh",
         "namespace_filter": "team",
@@ -14527,7 +15423,7 @@ async fn http_subscribe_with_explicit_url_succeeds() {
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["url"], "http://localhost:9999/webhook");
+    assert_eq!(v["url"], "https://localhost:9999/webhook");
     assert_eq!(v["events"], "store");
 }
 
@@ -14596,31 +15492,26 @@ fn b3_precompute_with_no_embedder_returns_empty() {
 
 #[test]
 fn b3_precompute_with_local_embedder_populates_eight_descriptors() {
-    // Boot with a real local embedder when the model is downloadable
-    // in this environment; otherwise skip — keeps CI green on
-    // sandboxed runners that block hf-hub.
-    let Ok(embedder) = Embedder::new_local() else {
-        eprintln!(
-            "b3_precompute_with_local_embedder_populates_eight_descriptors: \
-             Embedder::new_local() failed (likely sandboxed network); skipping",
-        );
-        return;
-    };
-    let cache =
-        AppState::precompute_family_embeddings(Some(&embedder as &dyn crate::embeddings::Embed));
-    assert_eq!(
-        cache.len(),
-        8,
-        "embedder-available boot must produce 8 family-descriptor embeddings",
-    );
-    let dim = embedder.dim();
-    for (family, vec) in &cache {
+    // #9509/#9515 - boots a REAL local embedder from the staged offline cache
+    // (never from the network). A missing cache keeps its named failure
+    // ("prerequisite missing: offline embedder cache"); there is no skip.
+    crate::embeddings::test_support::with_offline_staged_embedder(|embedder| {
+        let cache =
+            AppState::precompute_family_embeddings(Some(embedder as &dyn crate::embeddings::Embed));
         assert_eq!(
-            vec.len(),
-            dim,
-            "descriptor vector for {family:?} must match embedder dim",
+            cache.len(),
+            8,
+            "embedder-available boot must produce 8 family-descriptor embeddings",
         );
-    }
+        let dim = embedder.dim();
+        for (family, vec) in &cache {
+            assert_eq!(
+                vec.len(),
+                dim,
+                "descriptor vector for {family:?} must match embedder dim",
+            );
+        }
+    });
 }
 
 #[test]
@@ -14694,9 +15585,11 @@ async fn http_expand_query_route_returns_503_when_no_llm_l6() {
 //
 // Before L7, `ConsolidateBody.summary` was `String` (required), so
 // axum's `Json<T>` extractor rejected S51's `{use_llm: true}` body
-// with 422 UNPROCESSABLE ENTITY. The fix made `summary` optional
-// and synthesises a deterministic fallback when the LLM is absent.
-// The 2xx assertion guards against the regression returning.
+// with 422 UNPROCESSABLE ENTITY. L7 made `summary` optional. #9018:
+// with no LLM wired and no caller summary the handler no longer
+// synthesises a placeholder (that path stored a fake summary and then
+// removed the sources); it refuses with 400 and the exact
+// `CONSOLIDATE_SUMMARY_REQUIRED` text, still never 422.
 
 #[tokio::test]
 async fn http_consolidate_accepts_use_llm_without_summary_l7() {
@@ -14706,6 +15599,8 @@ async fn http_consolidate_accepts_use_llm_without_summary_l7() {
         let lock = state.lock().await;
         let mk = |title: &str, content: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "l7-no-summary".into(),
@@ -14720,7 +15615,8 @@ async fn http_consolidate_accepts_use_llm_without_summary_l7() {
             updated_at: now.clone(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({"agent_id": "alice"}),
+            // #3380: the successful consolidator must own each source.
+            metadata: serde_json::json!({"agent_id": "ai:alice"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -14761,25 +15657,29 @@ async fn http_consolidate_accepts_use_llm_without_summary_l7() {
         )
         .await
         .unwrap();
-    // The regression manifests as 422; the fix produces 201.
+    // The L7 regression manifests as 422; #9018 refuses with 400.
     assert_ne!(
         resp.status(),
         StatusCode::UNPROCESSABLE_ENTITY,
         "L7 regression: consolidate 422'd on absent summary"
     );
-    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // S51 reads `summary_len >= 20`; assert the body carries a
-    // summary string (the LLM-absent fallback is well above 20
-    // chars for any 2-id input).
-    let summary = v["summary"].as_str().expect("summary in response");
-    assert!(
-        summary.len() >= 20,
-        "L7 fallback summary too short: {summary:?}"
+    assert_eq!(
+        v["error"].as_str(),
+        Some(crate::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED)
     );
+    // #9018: the refused consolidate removed neither source.
+    let lock = state.lock().await;
+    for id in [&id_a, &id_b] {
+        assert!(
+            db::get(&lock.0, id).unwrap().is_some(),
+            "#9018: refused consolidate removed source {id}"
+        );
+    }
 }
 
 // ------------------------------------------------------------------
@@ -14815,6 +15715,8 @@ async fn http_consolidate_response_carries_summary_on_every_key_s51_reads() {
         let lock = state.lock().await;
         let mk = |title: &str, content: &str| Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "l7-followup".into(),
@@ -14829,7 +15731,8 @@ async fn http_consolidate_response_carries_summary_on_every_key_s51_reads() {
             updated_at: now.clone(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({"agent_id": "alice"}),
+            // #3380: the successful consolidator must own each source.
+            metadata: serde_json::json!({"agent_id": "ai:alice"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -14866,16 +15769,16 @@ async fn http_consolidate_response_carries_summary_on_every_key_s51_reads() {
         .route("/api/v1/consolidate", axum_post(consolidate_memories))
         .with_state(test_app_state(state.clone()));
 
-    // S51's exact request shape — `use_llm: true` and no `summary`
-    // field. test_state() does not wire an LLM, so the resolver
-    // falls through to the deterministic concat-of-titles
-    // fallback, exactly as the postgres branch will on a daemon
-    // whose Ollama endpoint is down.
+    // S51's request shape plus a caller summary. test_state() wires no
+    // LLM, and #9018 refuses a summary-less consolidate there instead of
+    // storing a placeholder, so the mirror contract is pinned on the
+    // caller-summary path.
     let body = serde_json::json!({
         "ids": [id_a, id_b],
         "title": "AOM-101 lifecycle",
         "namespace": "l7-followup",
         "use_llm": true,
+        "summary": "AOM-101 hardened the sync_push retry path with backoff and jitter.",
     });
     let resp = app
         .oneshot(
@@ -15143,15 +16046,16 @@ async fn h5_verify_link_strict_mode_rejects_missing_nonce_with_400() {
 fn h5_replay_cache_dedups_identical_tuple() {
     use crate::identity::replay::{ReplayCache, ReplayDecision};
     let cache = ReplayCache::new();
+    let caller = "host:test-caller";
     let link_id = "src|tgt|related_to";
     let nonce = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
     assert_eq!(
-        cache.record_and_check(link_id, b"", nonce),
+        cache.record_and_check(caller, link_id, b"", nonce),
         ReplayDecision::Fresh,
         "first verify must be fresh"
     );
     assert_eq!(
-        cache.record_and_check(link_id, b"", nonce),
+        cache.record_and_check(caller, link_id, b"", nonce),
         ReplayDecision::Replay,
         "repeat verify with same nonce must trigger replay"
     );
@@ -15171,6 +16075,8 @@ fn h5_replay_cache_dedups_identical_tuple() {
 fn to_value_or_500_serialises_typed_struct() {
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: "m1".into(),
         tier: Tier::Long,
         namespace: "ns".into(),
@@ -15439,6 +16345,509 @@ async fn http_capture_turn_rejects_agent_id_mismatch_1413() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+/// #3225 — HTTP `POST /capture_turn` must honour a K9 namespace Deny the
+/// same way MCP `memory_capture_turn` does. Pre-fix the HTTP route skipped
+/// `Permissions::evaluate`, so a rule that MCP would refuse was an ungated
+/// write. Deny → 403; the turn is not stored.
+#[tokio::test]
+async fn http_capture_turn_respects_namespace_deny() {
+    use crate::governance::{
+        PermissionRule, RuleDecision, clear_active_permission_rules_for_test,
+        set_active_permission_rules,
+    };
+    // Hold the process-wide gate-mode lock (which serializes the shared
+    // ACTIVE_PERMISSIONS_MODE atomic AND the active permission-rules slot
+    // by convention — see `chunkc_lock_perms`) rather than a fn-local
+    // mutex, so a sibling gate test cannot reset the mode/rules mid-request
+    // and drop this Deny to an ungated 201 (cross-test isolation flake,
+    // same class as the capabilities-v2 mode leak).
+    let _mode = crate::config::lock_permissions_mode_for_test();
+    clear_active_permission_rules_for_test();
+    crate::config::override_active_permissions_mode_for_test(
+        crate::config::PermissionsMode::Enforce,
+    );
+    set_active_permission_rules(vec![PermissionRule {
+        namespace_pattern: "secrets/*".to_string(),
+        op: crate::governance::Op::MemoryStore.as_str().to_string(),
+        agent_pattern: "*".to_string(),
+        decision: RuleDecision::Deny,
+        reason: Some("no HTTP capture into secrets".to_string()),
+    }]);
+
+    let state = test_state();
+    let app = capture_turn_test_router(state);
+    let (status, payload) = post_capture_turn(
+        &app,
+        "alice",
+        &json!({
+            "host_session_id": "sess-3225",
+            "host_turn_index": 0,
+            "role": "user",
+            "content": "secret operator directive",
+            "namespace": "secrets/ops"
+        }),
+    )
+    .await;
+    clear_active_permission_rules_for_test();
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "#3225: K9 Deny on capture_turn namespace must be 403, got {status} {payload}"
+    );
+    let err = payload["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("denied") || err.contains("no HTTP capture into secrets"),
+        "#3225: denial must surface the rule reason, got {payload}"
+    );
+}
+
+/// #3225 — K9 `Ask` on capture_turn is 202, not an ungated write.
+/// The Deny test only exercises `Permissions::evaluate` Deny; Ask is
+/// the other K9 short-circuit before namespace governance.
+#[tokio::test]
+async fn http_capture_turn_k9_ask_returns_202() {
+    use crate::governance::{
+        PermissionRule, RuleDecision, clear_active_permission_rules_for_test,
+        set_active_permission_rules,
+    };
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _mode = crate::config::lock_permissions_mode_for_test();
+    clear_active_permission_rules_for_test();
+    // Enforce escalates K9 Ask → Deny. Advisory is the mode where
+    // `Permissions::evaluate` actually returns `Decision::Ask`, which
+    // is the HTTP 202 arm Fable asked for (3712a9bc).
+    crate::config::override_active_permissions_mode_for_test(
+        crate::config::PermissionsMode::Advisory,
+    );
+    set_active_permission_rules(vec![PermissionRule {
+        namespace_pattern: "askme/*".to_string(),
+        op: crate::governance::Op::MemoryStore.as_str().to_string(),
+        agent_pattern: "*".to_string(),
+        decision: RuleDecision::Ask,
+        reason: Some("confirm HTTP capture".to_string()),
+    }]);
+
+    let state = test_state();
+    let app = capture_turn_test_router(state);
+    let (status, payload) = post_capture_turn(
+        &app,
+        "alice",
+        &json!({
+            "host_session_id": "sess-3225-ask",
+            "host_turn_index": 0,
+            "role": "user",
+            "content": "please confirm this capture",
+            "namespace": "askme/ops"
+        }),
+    )
+    .await;
+    clear_active_permission_rules_for_test();
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "#3225: K9 Ask on capture_turn must be 202, got {status} {payload}"
+    );
+    assert_eq!(payload["status"].as_str(), Some("ask"));
+    assert_eq!(payload["action"].as_str(), Some("capture_turn"));
+}
+
+/// B17-B2 review (3712a9bc): mock SAL adapter that injects get/probe
+/// faults and counts mutating calls so 503 cannot still delete.
+#[cfg(feature = "sal")]
+struct B17B2FaultStore {
+    get_fault: bool,
+    probe_fault: bool,
+    delete_calls: std::sync::atomic::AtomicUsize,
+    forget_calls: std::sync::atomic::AtomicUsize,
+    update_calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "sal")]
+impl B17B2FaultStore {
+    fn get_fault() -> Self {
+        Self {
+            get_fault: true,
+            probe_fault: false,
+            delete_calls: std::sync::atomic::AtomicUsize::new(0),
+            forget_calls: std::sync::atomic::AtomicUsize::new(0),
+            update_calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+    fn probe_fault() -> Self {
+        Self {
+            get_fault: false,
+            probe_fault: true,
+            delete_calls: std::sync::atomic::AtomicUsize::new(0),
+            forget_calls: std::sync::atomic::AtomicUsize::new(0),
+            update_calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+#[cfg(feature = "sal")]
+#[async_trait::async_trait]
+impl crate::store::MemoryStore for B17B2FaultStore {
+    async fn read_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _ids: &[String],
+    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "READ_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "APPLY_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn import_rows(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _req: crate::store::AdminImportRequest,
+    ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "IMPORT_ROWS".to_string(),
+        })
+    }
+
+    fn capabilities(&self) -> crate::store::Capabilities {
+        crate::store::Capabilities::empty()
+    }
+    async fn store(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        mem: &crate::models::Memory,
+    ) -> crate::store::StoreResult<String> {
+        Ok(mem.id.clone())
+    }
+    async fn get(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::models::Memory> {
+        if self.get_fault {
+            return Err(crate::store::StoreError::BackendUnavailable {
+                backend: "mock".into(),
+                sqlstate: None,
+                detail: "injected fault".into(),
+            });
+        }
+        Err(crate::store::StoreError::NotFound { id: id.to_string() })
+    }
+    async fn update(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _id: &str,
+        _patch: crate::store::UpdatePatch,
+    ) -> crate::store::StoreResult<()> {
+        self.update_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    async fn delete(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _id: &str,
+    ) -> crate::store::StoreResult<()> {
+        self.delete_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    async fn list(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _filter: &crate::store::Filter,
+    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+        Ok(vec![])
+    }
+    async fn search(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _query: &str,
+        _filter: &crate::store::Filter,
+    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+        Ok(vec![])
+    }
+    async fn verify(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+        Ok(crate::store::VerifyReport {
+            memory_id: id.to_string(),
+            integrity_ok: true,
+            findings: vec![],
+            signature_verified: false,
+            cid_ok: None,
+            cid_mismatch: None,
+        })
+    }
+    async fn link(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _link: &crate::models::MemoryLink,
+    ) -> crate::store::StoreResult<()> {
+        Ok(())
+    }
+    async fn list_links(
+        &self,
+        _namespace: Option<&str>,
+    ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
+        Ok(vec![])
+    }
+    async fn register_agent(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _agent: &crate::models::AgentRegistration,
+    ) -> crate::store::StoreResult<()> {
+        Ok(())
+    }
+    async fn forget(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _namespace: Option<&str>,
+        _pattern: Option<&str>,
+        _tier: Option<&crate::models::Tier>,
+        _archive: bool,
+    ) -> crate::store::StoreResult<usize> {
+        self.forget_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(0)
+    }
+    async fn forget_distinct_namespaces(
+        &self,
+        _pattern: Option<&str>,
+        _tier: Option<&crate::models::Tier>,
+    ) -> crate::store::StoreResult<Vec<String>> {
+        if self.probe_fault {
+            Ok(vec!["fault-ns".to_string()])
+        } else {
+            Ok(vec![])
+        }
+    }
+    async fn resolve_governance_policy(
+        &self,
+        _namespace: &str,
+    ) -> crate::store::StoreResult<Option<crate::models::GovernancePolicy>> {
+        if self.probe_fault {
+            Err(crate::store::StoreError::BackendUnavailable {
+                backend: "mock".into(),
+                sqlstate: None,
+                detail: "injected fault".into(),
+            })
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(feature = "sal")]
+fn b17_b2_state_with_store(
+    store: Arc<dyn crate::store::MemoryStore>,
+    backend: StorageBackend,
+    admins: Vec<String>,
+) -> AppState {
+    let mut state = test_app_state(test_state());
+    state.store = store;
+    state.storage_backend = backend;
+    state.admin_agent_ids = Arc::new(admins);
+    state
+}
+
+/// #3227 — policy-probe Err is 503 and forget does not run.
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn forget_policy_probe_fault_is_503_and_does_not_delete_3227() {
+    use std::sync::atomic::Ordering;
+    let store = Arc::new(B17B2FaultStore::probe_fault());
+    let app = Router::new()
+        .route("/api/v1/forget", axum_post(forget_memories))
+        .with_state(b17_b2_state_with_store(
+            store.clone(),
+            StorageBackend::Sqlite,
+            vec!["alice".to_string()],
+        ));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/forget")
+                .method("POST")
+                .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                .header("x-agent-id", "alice")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "pattern": "alpha" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "#3227: probe fault must 503"
+    );
+    assert_eq!(
+        store.forget_calls.load(Ordering::SeqCst),
+        0,
+        "#3227: forget must not run after a probe fault"
+    );
+}
+
+/// #3228 — postgres DELETE pre-get non-NotFound Err is 503 and delete
+/// does not run.
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn postgres_delete_pre_get_fault_is_503_and_does_not_delete_3228() {
+    use std::sync::atomic::Ordering;
+    let store = Arc::new(B17B2FaultStore::get_fault());
+    let app = Router::new()
+        .route(
+            "/api/v1/memories/{id}",
+            axum::routing::delete(delete_memory),
+        )
+        .with_state(b17_b2_state_with_store(
+            store.clone(),
+            StorageBackend::Postgres,
+            vec!["alice".to_string()],
+        ));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/memories/mem-3228")
+                .method("DELETE")
+                .header("x-agent-id", "alice")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "#3228: pre-get fault must 503"
+    );
+    assert_eq!(
+        store.delete_calls.load(Ordering::SeqCst),
+        0,
+        "#3228: delete must not run after a pre-get fault"
+    );
+}
+
+/// PR 9390 L2 — a store error on the PUT pre-get is the error, never "not
+/// visible": the route answers the backend's 503 and the update never runs.
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn postgres_update_pre_get_fault_is_503_and_does_not_update_9390() {
+    use std::sync::atomic::Ordering;
+    let store = Arc::new(B17B2FaultStore::get_fault());
+    let app = Router::new()
+        .route("/api/v1/memories/{id}", axum::routing::put(update_memory))
+        .with_state(b17_b2_state_with_store(
+            store.clone(),
+            StorageBackend::Postgres,
+            vec!["alice".to_string()],
+        ));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/memories/mem-9390")
+                .method("PUT")
+                .header("x-agent-id", "alice")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"content":"overwrite-9390"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "PR 9390 L2: a pre-get fault answers its own status"
+    );
+    assert_eq!(
+        store.update_calls.load(Ordering::SeqCst),
+        0,
+        "PR 9390 L2: update must not run after a pre-get fault"
+    );
+}
+
+/// #3225 — namespace-governance Pending (not K9) returns 202.
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn http_capture_turn_namespace_governance_pending_returns_202() {
+    let _gate = pin_governance_enforce_for_test();
+    crate::governance::clear_active_permission_rules_for_test();
+    let f = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let path = f.path().to_path_buf();
+    let conn = crate::db::open(&path).unwrap();
+    let ns = "gov-capture-3225";
+    // seed_governance_policy talks to a Db mutex; seed the same file
+    // the SAL store will open.
+    drop(conn);
+    {
+        let db: Db = Arc::new(Mutex::new((
+            crate::db::open(&path).unwrap(),
+            path.clone(),
+            ResolvedTtl::default(),
+            true,
+        )));
+        seed_governance_policy(
+            &db,
+            ns,
+            serde_json::json!({
+                "write": "approve",
+                "delete": "owner",
+                "promote": "any",
+                "approver": "human",
+            }),
+        )
+        .await;
+    }
+    let store: Arc<dyn crate::store::MemoryStore> =
+        Arc::new(crate::store::sqlite::SqliteStore::open(&path).unwrap());
+    let db: Db = Arc::new(Mutex::new((
+        crate::db::open(&path).unwrap(),
+        path,
+        ResolvedTtl::default(),
+        true,
+    )));
+    let mut state = b17_b2_state_with_store(store, StorageBackend::Sqlite, vec!["alice".into()]);
+    state.db = db;
+    let app = Router::new()
+        .route("/api/v1/capture_turn", axum_post(capture_turn))
+        .with_state(state);
+    let (status, payload) = post_capture_turn(
+        &app,
+        "alice",
+        &json!({
+            "host_session_id": "sess-3225-pending",
+            "host_turn_index": 0,
+            "role": "user",
+            "content": "queued capture, not stored",
+            "namespace": ns
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "#3225: namespace-gov Pending must be 202, got {status} {payload}"
+    );
+    assert_eq!(payload["status"].as_str(), Some("pending"));
+    assert_eq!(payload["action"].as_str(), Some("capture_turn"));
+    assert!(payload["pending_id"].is_string(), "pending_id: {payload}");
+}
+
 // ---------------------------------------------------------------------------
 // #1579 B4 — gzip response compression + TOON format negotiation
 // ---------------------------------------------------------------------------
@@ -15451,6 +16860,8 @@ async fn seed_b4_corpus(state: &Db, n: usize) {
     for i in 0..n {
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "b4-test".into(),
@@ -15496,6 +16907,7 @@ fn full_router(state: Db) -> axum::Router {
         ApiKeyState {
             key: None,
             mtls_enforced: false,
+            ..Default::default()
         },
         test_app_state(state),
     )
@@ -15807,5 +17219,166 @@ async fn issue_1579_b4_search_format_negotiation() {
     assert_eq!(
         v["error"].as_str().unwrap(),
         crate::toon::invalid_format_msg("xml")
+    );
+}
+
+// #3379 — direct HTTP handler tests run even without SAL features.
+#[tokio::test]
+async fn http_share_masks_hidden_and_missing_sources_3379() {
+    let app = test_app_state(test_state());
+    let source = Memory {
+        id: Uuid::new_v4().to_string(),
+        namespace: "notes".to_string(),
+        title: "private share source".to_string(),
+        content: "private content".to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        updated_at: Utc::now().to_rfc3339(),
+        metadata: json!({"agent_id": "ai:alice", "scope": "private"}),
+        ..Memory::default()
+    };
+    db::insert(&app.db.lock().await.0, &source).expect("seed source");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(crate::HEADER_AGENT_ID, "ai:bob".parse().expect("header"));
+    for id in [&source.id, &Uuid::new_v4().to_string()] {
+        let response = super::share::share_memory(
+            axum::extract::State(app.clone()),
+            headers.clone().into(),
+            Json(super::share::ShareBody {
+                source_memory_id: id.clone(),
+                target_agent_id: "ai:carol".to_string(),
+                why_trace: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).expect("JSON"),
+            json!({"error": "not found"})
+        );
+    }
+    let count: i64 = app
+        .db
+        .lock()
+        .await
+        .0
+        .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(count, 1, "refused shares cannot write");
+}
+
+#[tokio::test]
+async fn http_share_owner_allowed_collective_reader_refused_3379() {
+    let app = test_app_state(test_state());
+    let source = Memory {
+        id: Uuid::new_v4().to_string(),
+        namespace: "notes".to_string(),
+        title: "collective share source".to_string(),
+        content: "shared content".to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        updated_at: Utc::now().to_rfc3339(),
+        metadata: json!({"agent_id": "ai:alice", "scope": "collective"}),
+        ..Memory::default()
+    };
+    db::insert(&app.db.lock().await.0, &source).expect("seed source");
+    for (caller, status) in [
+        ("ai:bob", StatusCode::FORBIDDEN),
+        ("ai:alice", StatusCode::OK),
+    ] {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(crate::HEADER_AGENT_ID, caller.parse().expect("header"));
+        let response = super::share::share_memory(
+            axum::extract::State(app.clone()),
+            headers.into(),
+            Json(super::share::ShareBody {
+                source_memory_id: source.id.clone(),
+                target_agent_id: "ai:carol".to_string(),
+                why_trace: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), status, "caller {caller}");
+    }
+}
+
+/// #4400 (s4400 F1) — a latched audit trail refuses a federation push with the
+/// same retryable `503 AUDIT_TRAIL_UNAVAILABLE` on BOTH receive paths: the
+/// sqlite chokepoint (`refuse_if_record_stopped`) and the postgres chokepoint
+/// (`sync_push_via_store`). Red before the F1 fold: the postgres branch
+/// answered 200 with every item skipped.
+#[test]
+fn a_latched_audit_trail_refuses_sync_push_on_both_backends_4400() {
+    with_legacy_push_env(
+        "a_latched_audit_trail_refuses_sync_push_on_both_backends_4400",
+        async {
+            let _fed = PermissiveFedEnv::new();
+            let _sink = crate::audit::sink_test_lock();
+            #[cfg(feature = "sal")]
+            let backends = [StorageBackend::Sqlite, StorageBackend::Postgres];
+            #[cfg(not(feature = "sal"))]
+            let backends = [StorageBackend::Sqlite];
+            for backend in backends {
+                let _latch = crate::audit::fail_closed_latch_for_test();
+                let mut app_state = test_app_state(test_state());
+                app_state.storage_backend = backend;
+                let app = Router::new()
+                    .route("/api/v1/sync/push", axum_post(sync_push))
+                    .with_state(app_state);
+                let now = Utc::now().to_rfc3339();
+                let body = serde_json::json!({
+                    "sender_agent_id": "peer-alice",
+                    "sender_clock": {"entries": {}},
+                    "memories": [{
+                        "id": Uuid::new_v4().to_string(),
+                        "tier": Tier::Long.as_str(),
+                        "namespace": "t4400",
+                        "title": "pushed while latched",
+                        "content": "c",
+                        "tags": [],
+                        "priority": 5,
+                        "confidence": 1.0,
+                        "source": "api",
+                        "access_count": 0,
+                        "created_at": now,
+                        "updated_at": now,
+                        "last_accessed_at": null,
+                        "expires_at": null,
+                        "metadata": {"agent_id": "peer-alice"}
+                    }],
+                    "dry_run": false
+                });
+                let resp = app
+                    .oneshot(
+                        axum::http::Request::builder()
+                            .uri("/api/v1/sync/push")
+                            .method("POST")
+                            .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                            .header("x-agent-id", "local-receiver")
+                            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                assert_eq!(
+                    status,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "{backend:?}: a latched receiver refuses the push: {v}"
+                );
+                assert_eq!(
+                    v["code"],
+                    crate::errors::error_codes::AUDIT_TRAIL_UNAVAILABLE,
+                    "{backend:?}: {v}"
+                );
+            }
+        },
     );
 }

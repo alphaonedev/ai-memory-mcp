@@ -42,6 +42,7 @@
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{AgentRegistration, Memory, MemoryLink, Tier};
 use ai_memory::store::{CallerContext, Capabilities, Filter, MemoryStore, StoreError, UpdatePatch};
+use common::tmp_retain;
 
 mod common;
 
@@ -129,10 +130,11 @@ async fn contract_list_respects_limit(store: &dyn MemoryStore) {
         );
         store.store(&ctx(), &mem).await.expect("store");
     }
-    let f3 = Filter {
-        namespace: Some(ns.clone()),
-        limit: 3,
-        ..Filter::default()
+    let f3 = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 3;
+        __f
     };
     let listed = store.list(&ctx(), &f3).await.expect("list");
     assert!(
@@ -140,10 +142,11 @@ async fn contract_list_respects_limit(store: &dyn MemoryStore) {
         "limit=3 must cap result count, got {}",
         listed.len()
     );
-    let f10 = Filter {
-        namespace: Some(ns.clone()),
-        limit: 10,
-        ..Filter::default()
+    let f10 = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 10;
+        __f
     };
     let all = store.list(&ctx(), &f10).await.expect("list-all");
     assert_eq!(all.len(), 6, "all 6 inserted rows should be reachable");
@@ -226,10 +229,11 @@ async fn contract_namespace_filter_isolates(store: &dyn MemoryStore) {
         .await
         .expect("store b1");
 
-    let filter_a = Filter {
-        namespace: Some(ns_a.clone()),
-        limit: 100,
-        ..Filter::default()
+    let filter_a = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns_a.clone());
+        __f.limit = 100;
+        __f
     };
     let only_a = store.list(&ctx(), &filter_a).await.expect("list");
     assert_eq!(only_a.len(), 2);
@@ -322,10 +326,11 @@ async fn contract_fts_search_finds_inserted(store: &dyn MemoryStore) {
         "hello world this is the body content for full text search",
     );
     let id = store.store(&ctx(), &mem).await.expect("store");
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 10,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 10;
+        __f
     };
     let hits = store
         .search(&ctx(), "hello", &filter)
@@ -368,14 +373,12 @@ where
         h.await.expect("join").expect("store");
     }
     let listed = store
-        .list(
-            &ctx(),
-            &Filter {
-                namespace: Some(ns),
-                limit: 100,
-                ..Filter::default()
-            },
-        )
+        .list(&ctx(), &{
+            let mut __f = Filter::new();
+            __f.namespace = Some(ns);
+            __f.limit = 100;
+            __f
+        })
         .await
         .expect("list");
     assert_eq!(
@@ -410,6 +413,8 @@ fn make_link(source_id: &str, target_id: &str, relation: &str) -> MemoryLink {
         valid_from: None,
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -592,10 +597,11 @@ async fn contract_agent_registration_roundtrip(store: &dyn MemoryStore) {
     // `registered_at` must NOT regress on re-register; both adapters
     // store the agent as a memory in `_agents`, so we read it back via
     // `list` to assert.
-    let f = Filter {
-        namespace: Some("_agents".to_string()),
-        limit: 100,
-        ..Filter::default()
+    let f = {
+        let mut __f = Filter::new();
+        __f.namespace = Some("_agents".to_string());
+        __f.limit = 100;
+        __f
     };
     let all = store.list(&ctx(), &f).await.expect("list _agents");
     let row_first = all
@@ -672,16 +678,16 @@ mod sqlite_contract {
     };
     use ai_memory::store::sqlite::SqliteStore;
 
-    /// Each test gets its own `NamedTempFile` to keep the harness clean.
+    /// Each test gets its own `SidecarTempFile` to keep the harness clean.
     /// The file is held alongside the store so it lives long enough.
     struct Fixture {
         store: SqliteStore,
         // RAII: tempfile cleans up on drop. We carry it through.
-        _tmp: tempfile::NamedTempFile,
+        _tmp: crate::tmp_retain::SidecarTempFile,
     }
 
     fn fresh_store() -> Fixture {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open SqliteStore");
         Fixture { store, _tmp: tmp }
     }
@@ -746,7 +752,7 @@ mod sqlite_contract {
         // + WAL journal mode (set in `db::open`), so concurrent calls
         // serialize but don't drop writes — exactly the contract this
         // test asserts.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = std::sync::Arc::new(SqliteStore::open(tmp.path()).expect("open"));
         contract_concurrent_writes_no_data_loss(store).await;
         // Hold tmp until the end of the test so the DB file outlives

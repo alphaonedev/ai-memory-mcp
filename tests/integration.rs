@@ -15,7 +15,24 @@
 // degrades to keyword-only instead of hanging the test process.
 
 mod common;
-use common::free_port;
+#[cfg(feature = "sal")]
+use common::tmp_retain;
+use common::{DAEMON_READY_TIMEOUT, bounded_test_client, free_port, wait_for_http_ready};
+
+// #3354/#3198 FIXTURE ISOLATION — this suite previously set NO `HOME` and NO
+// `AI_MEMORY_KEY_DIR` and used no sandbox, so every spawned child ran against
+// the DEVELOPER'S real `~/.config/ai-memory` and its result depended on that
+// dir's ambient permissions: a group-writable ancestor there makes #3198
+// correctly refuse the key store, which surfaces as the #3354 "no signing key
+// … could not be generated" boot refusal on the ledger-writing tests. #3733
+// moved eleven key-dir-CREATING fixtures onto this sandbox; THIS file was
+// missed because it CREATES nothing, it merely INHERITED. See `cmd`.
+use common::child_stdin_report;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+// #9996 / #10037 — the outbound-scope config of a signed `/sync/since` puller.
+#[path = "common/signed_pull.rs"]
+mod signed_pull;
 
 /// #998 (2026-05-21) — concrete admin id seeded into
 /// `AI_MEMORY_ADMIN_AGENT_IDS` for every spawned integration daemon.
@@ -24,9 +41,151 @@ use common::free_port;
 /// [`curl_get_as_admin`] / [`curl_post_as_admin`].
 const INTEGRATION_TEST_ADMIN: &str = "ai:integration-test-admin";
 
+/// Process-wide isolated `HOME` + key directory for every spawned child, so
+/// the suite's result depends on state it OWNS, never the developer's real
+/// `~/.config/ai-memory`. The key dir is forced to `0o700` (`mkdir_0700`) so it
+/// clears the #3198 gate under ANY umask — `create_dir_all` under umask `0002`
+/// would otherwise leave `0o775`, which #3198 correctly refuses. An explicit
+/// `AI_MEMORY_KEY_DIR` override is gated on the dir ITSELF (`enforce_key_dir_secure`
+/// at resolution + the save-time file->keydir chain), so a `0o700` leaf passes
+/// regardless of parent perms — the same reason the #3733 fixtures pass under
+/// umask `0002`. Built once and shared so a daemon/CLI signing key persists
+/// across the multiple invocations a single test makes.
+/// #7259 — delete the per-process root (it holds a signing key) when the process exits.
+/// A `static` never drops, so the cleanup is an `atexit` hook; `cargo nextest` starts one
+/// process per test and would otherwise leak one root per test. Best effort: a hard kill
+/// leaves the root, which the next process with the same pid removes before reuse.
+#[cfg(unix)]
+fn remove_root_at_exit(root: &std::path::Path) {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+    extern "C" fn cleanup() {
+        if let Some(root) = ROOT.get() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+    if ROOT.set(root.to_path_buf()).is_ok() {
+        // SAFETY: `cleanup` is an `extern "C" fn()` with no arguments, valid for the whole
+        // process lifetime, and it never unwinds (every fallible call is discarded).
+        let _ = unsafe { libc::atexit(cleanup) };
+    }
+}
+
+#[cfg(not(unix))]
+fn remove_root_at_exit(_root: &std::path::Path) {}
+
+fn isolated_home_and_keys() -> (&'static std::path::Path, &'static std::path::Path) {
+    use std::sync::OnceLock;
+    static ISOLATED: OnceLock<(std::path::PathBuf, std::path::PathBuf)> = OnceLock::new();
+    let (home, keys) = ISOLATED.get_or_init(|| {
+        // #9719 / #7259 — one root PER PROCESS. Under nextest every test is its own
+        // process; a shared root let two processes' `keypair::save` (two
+        // separate renames: `.priv`, then `.pub`) interleave into a torn pair
+        // that `load` rejects, and every spawned child then refused (#3354).
+        let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("integration-isolated-{}", std::process::id()));
+        let home = root.join("home");
+        let keys = root.join("keys");
+        // A recycled pid may have left a stale root behind (a killed run): start clean.
+        let _ = std::fs::remove_dir_all(&root);
+        key_dir_sandbox::mkdir_0700(&home);
+        key_dir_sandbox::mkdir_0700(&keys);
+        remove_root_at_exit(&root);
+        // RACE-FREE first boot — mint the daemon signing key ONCE per process,
+        // in-process, before any parallel test spawns concurrent `serve` daemons. On a cold
+        // shared key dir, multiple daemons would otherwise race to generate the
+        // same `host:<hostname>` id; whichever writes the on-disk pair LAST then
+        // disagrees with the in-memory key an earlier daemon already booted
+        // with, and cross-peer/fanout signature verification fails
+        // (`http_*_fans_out`, `http_pending_governance_approve_rejects_cross_peer`,
+        // …). Generating it here means every daemon LOADS the same key. The id
+        // matches the daemon's own `resolve_agent_id(None, None)` fallback (no
+        // `AI_MEMORY_AGENT_ID` is set on the spawned children); tests that pin a
+        // distinct id mint their own key with no contention.
+        if let Ok(id) = ai_memory::identity::resolve_agent_id(None, None)
+            && let Ok(kp) = ai_memory::identity::keypair::generate(&id)
+        {
+            let _ = ai_memory::identity::keypair::save(&kp, keys.as_path());
+        }
+        (home, keys)
+    });
+    (home.as_path(), keys.as_path())
+}
+
+/// #7259 — the per-process key/home root must not outlive its process: under
+/// `cargo nextest` every test is its own process, so an undeleted root leaks one
+/// directory (holding a signing key) per test into `CARGO_TARGET_TMPDIR`.
+/// The test re-runs itself as a child that prints its root and exits.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs this test binary to probe per-process temp root cleanup (#7259, child env isolation: #10183)"
+)]
+fn isolated_root_is_removed_at_process_exit_7259() {
+    const PROBE_ENV: &str = "AI_MEMORY_ISOLATED_ROOT_PROBE_7259";
+    const ROOT_PREFIX: &str = "ROOT_7259=";
+    if std::env::var_os(PROBE_ENV).is_some() {
+        let (home, _keys) = isolated_home_and_keys();
+        let root = home
+            .parent()
+            .expect("home sits inside the per-process root");
+        println!("{ROOT_PREFIX}{}", root.display());
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "isolated_root_is_removed_at_process_exit_7259",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(PROBE_ENV, "1")
+        .output()
+        .expect("spawn the probe child");
+    assert!(out.status.success(), "probe child failed: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let root = stdout
+        .lines()
+        .find_map(|l| l.find(ROOT_PREFIX).map(|at| &l[at + ROOT_PREFIX.len()..]))
+        .expect("probe child printed its root");
+    assert!(
+        !std::path::Path::new(root).exists(),
+        "per-process isolated root {root} survived its process"
+    );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cmd(binary: &str) -> std::process::Command {
     let mut c = std::process::Command::new(binary);
     c.env("AI_MEMORY_NO_CONFIG", "1");
+    // #3354/#3198 FIXTURE ISOLATION — an isolated HOME + a `0o700` key dir this
+    // suite owns, so a spawned ledger-writing child mints/loads its signing key
+    // without ever touching (or depending on the permissions of) the
+    // developer's real `~/.config/ai-memory`. Per-test `.env` overrides still
+    // win (env vars are shadowed at `.env()` call time), and no test in this
+    // file sets either var, so this is the sole, uniform source.
+    let (isolated_home, isolated_keys) = isolated_home_and_keys();
+    c.env("HOME", isolated_home)
+        .env("XDG_CONFIG_HOME", isolated_home.join(".config"))
+        .env("AI_MEMORY_KEY_DIR", isolated_keys)
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
+    // Spawned CLI `--json` reports must be a single JSON document on
+    // stdout. GitHub-hosted Check runners (and some local shells) inherit
+    // `RUST_LOG=info`; curator then prefixes stdout with a tracing INFO
+    // line and `serde_json::from_str` fails at column 1. Pin error so
+    // `--json` stays parseable. Tests that need log text can override.
+    c.env("RUST_LOG", "error");
     // #1751 — the v0.9 store-path default REQUIRES attestation; this suite's
     // unsigned CLI/daemon stores exercise other subject matter, so pin the
     // explicit documented opt-out on every spawned child. The required
@@ -75,6 +234,11 @@ fn cmd(binary: &str) -> std::process::Command {
     // in their own test binaries.
     c.env("AI_MEMORY_FED_REQUIRE_SIG", "0");
     c.env("AI_MEMORY_FED_REQUIRE_NONCE", "0");
+    // #3582: these child-daemon fixtures test downstream replication with
+    // unsigned, header-less pushes. Select the existing Standard namespace
+    // opt-out explicitly; the parent process and tests/common stay unchanged.
+    // Default-required/scoped-allow state matrices run in their own binaries.
+    c.env("AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE", "0");
     // #1801→#1954 — the per-write CONTENT and per-signal AUTHOR signature
     // defaults flipped strict at v1.0.0. The leader daemons here fan out
     // client-authored rows (metadata.agent_id = the caller, e.g. `ai:s40`)
@@ -176,7 +340,6 @@ fn drive_mcp_bounded(
     requests: &[String],
     ctx: &str,
 ) -> std::process::Output {
-    use std::io::Write;
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -184,16 +347,14 @@ fn drive_mcp_bounded(
     let mut child = command
         .spawn()
         .unwrap_or_else(|e| panic!("failed to spawn mcp subprocess for {ctx}: {e}"));
-    {
-        let mut stdin = child.stdin.take().expect("piped mcp stdin");
-        for line in requests {
-            writeln!(stdin, "{line}")
-                .unwrap_or_else(|e| panic!("failed to write mcp stdin for {ctx}: {e}"));
-        }
-        stdin
-            .flush()
-            .unwrap_or_else(|e| panic!("failed to flush mcp stdin for {ctx}: {e}"));
-    } // stdin dropped here → child sees EOF and can exit
+    // The payload is written and flushed, then stdin is closed so the child
+    // sees EOF and can exit; a failed write reports the child's exit (#8734).
+    let payload = requests.join("\n") + "\n";
+    child_stdin_report::send_and_close(
+        &mut child,
+        &format!("mcp stdin for {ctx}"),
+        payload.as_bytes(),
+    );
     wait_child_bounded(child, ctx, "MCP")
 }
 
@@ -262,6 +423,21 @@ fn integration_scratch_root() -> std::path::PathBuf {
         .join("integration");
     std::fs::create_dir_all(&root).ok();
     root
+}
+
+/// #3705 — the ONE TLS leaf this test binary's daemons serve and its
+/// clients verify (the daemon refuses every plaintext bind, loopback
+/// included). Minted once per process under the scratch root.
+fn tls() -> &'static common::tls::TestTls {
+    common::tls::shared(&integration_scratch_root())
+}
+
+fn tls_cert() -> &'static str {
+    tls().cert_path.to_str().expect("utf-8 cert path")
+}
+
+fn tls_key() -> &'static str {
+    tls().key_path.to_str().expect("utf-8 key path")
 }
 
 fn integration_scratch_db(infix: &str) -> std::path::PathBuf {
@@ -365,7 +541,7 @@ fn test_cli_store_and_recall() {
     );
     assert!(output.status.success());
     let ns: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(!ns["namespaces"].as_array().unwrap().is_empty());
+    assert_ne!(ns["namespaces"].as_array().unwrap().len(), 0);
 
     // Export
     let output = cmd(binary)
@@ -468,7 +644,6 @@ fn test_gc_removes_expired() {
 
 #[test]
 fn test_content_size_limit() {
-    use std::io::Write;
     let binary = env!("CARGO_BIN_EXE_ai-memory");
     let db_path = integration_scratch_db("size-test");
 
@@ -490,13 +665,7 @@ fn test_content_size_limit() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(huge_content.as_bytes())
-        .unwrap();
-    drop(child.stdin.take());
+    child_stdin_report::send_and_close(&mut child, "stdin payload", huge_content.as_bytes());
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success(), "should reject oversized content");
 
@@ -546,7 +715,7 @@ fn test_import_export_roundtrip() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &export_output.stdout).unwrap();
+    child_stdin_report::send_and_close(&mut child, "export payload", &export_output.stdout);
     let result = child.wait_with_output().unwrap();
     assert!(
         result.status.success(),
@@ -646,7 +815,6 @@ fn test_reject_bad_namespace() {
 
 #[test]
 fn test_reject_oversized_content() {
-    use std::io::Write;
     let binary = env!("CARGO_BIN_EXE_ai-memory");
     let db_path = integration_scratch_db("val-size");
 
@@ -667,13 +835,7 @@ fn test_reject_oversized_content() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(huge.as_bytes())
-        .unwrap();
-    drop(child.stdin.take());
+    child_stdin_report::send_and_close(&mut child, "stdin payload", huge.as_bytes());
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success(), "should reject oversized content");
 
@@ -913,7 +1075,7 @@ fn test_ttl_assignment() {
 // --- Auto-promotion ---
 
 #[test]
-fn test_auto_promotion() {
+fn test_recall_fold_no_longer_auto_promotes() {
     let binary = env!("CARGO_BIN_EXE_ai-memory");
     let db_path = integration_scratch_db("promote-auto");
 
@@ -957,16 +1119,17 @@ fn test_auto_promotion() {
         assert!(output.status.success());
     }
 
-    // #1869 — the FOLD applies the promotion ladder from the ledgered
-    // recalls; `ai-memory gc` folds first (the CLI-topology fold
-    // trigger), so promotion lands here, not at recall time.
+    // `ai-memory gc` folds first (the CLI-topology fold trigger). v1.0.0
+    // Boids item 1 (5-agent vote 4d3ea1c5): the fold applies the access
+    // ladder but NO LONGER escalates — recall popularity can no longer
+    // promote a row's tier (`memory_promote` is the sole tier-raising
+    // verb). So after 6 recalls the mid row stays mid.
     let output = cmd(binary)
         .args(["--db", db_path.to_str().unwrap(), "--json", "gc"])
         .output()
         .unwrap();
     assert!(output.status.success());
 
-    // Verify it became long-term
     let output = cmd(binary)
         .args(["--db", db_path.to_str().unwrap(), "--json", "get", &id])
         .output()
@@ -974,12 +1137,12 @@ fn test_auto_promotion() {
     assert!(output.status.success());
     let got: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        got["memory"]["tier"], "long",
-        "memory should have been auto-promoted to long by the recall-access fold"
+        got["memory"]["tier"], "mid",
+        "R2: the recall-access fold no longer auto-promotes mid→long"
     );
     assert!(
-        got["memory"]["expires_at"].is_null(),
-        "promoted memory should have no expiry"
+        !got["memory"]["expires_at"].is_null(),
+        "R2: the un-promoted mid row keeps its (floor-extended) expiry"
     );
 
     let _ = std::fs::remove_file(&db_path);
@@ -1286,15 +1449,41 @@ fn test_consolidation() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Verify total decreased (3 removed, 1 added = 1)
+    // Verify the OPERATOR-VISIBLE population collapsed 3 -> 1. Under the v75
+    // lineage-DAG default (#1859), now production-boot-seeded ON by #2233,
+    // `consolidate` TOMBSTONES its sources instead of hard-deleting them: the
+    // 3 sources are retained in `memories` with lifecycle_state='tombstoned'
+    // (so raw `stats.total` — a COUNT(*) with NO lifecycle filter — is now 4,
+    // not < 3) but are structurally excluded from every read/egress lane
+    // (tombstone exclusion pinned in `src/storage/mod.rs`). Assert the visible
+    // population via `list` (which applies the exclusion) rather than the raw
+    // physical row count, so the test tracks the documented default instead of
+    // the pre-#2233 inert-feature behavior. Follow-up #2237 proposes a
+    // lifecycle breakdown in `stats` so the raw count stops being ambiguous.
     let output = cmd(binary)
-        .args(["--db", db_path.to_str().unwrap(), "--json", "stats"])
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
+            "--json",
+            "list",
+            "-n",
+            "consol-test",
+        ])
         .output()
         .unwrap();
-    let stats: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        stats["total"].as_u64().unwrap() < 3,
-        "total should have decreased after consolidation"
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let visible = listed["memories"]
+        .as_array()
+        .expect("list --json returns a memories array");
+    assert_eq!(
+        visible.len(),
+        1,
+        "consolidation should collapse the 3 visible sources into 1 consolidated \
+         memory (tombstoned sources are excluded from the visible list); got: {listed:?}"
+    );
+    assert_eq!(
+        visible[0]["title"], "consolidated knowledge",
+        "the single remaining visible memory is the consolidated one"
     );
 
     let _ = std::fs::remove_file(&db_path);
@@ -1693,7 +1882,7 @@ fn test_import_roundtrip_count_match() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &export_output.stdout).unwrap();
+    child_stdin_report::send_and_close(&mut child, "export payload", &export_output.stdout);
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
 
@@ -1939,7 +2128,9 @@ fn test_health_endpoint() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
 
-    // Start the server in the background
+    // Start the server in the background. Stderr goes to a file so a boot
+    // failure reports the child's own output (#4166).
+    let (stderr_file, stderr_log) = serve_stderr_log();
     let mut child = cmd(binary)
         .args([
             "--db",
@@ -1947,35 +2138,33 @@ fn test_health_endpoint() {
             "serve",
             "--port",
             &port.to_string(),
+            "--tls-cert",
+            tls_cert(),
+            "--tls-key",
+            tls_key(),
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(stderr_file)
         .spawn()
         .unwrap();
 
     // Wait for server to start
-    let url = format!("http://127.0.0.1:{port}/api/v1/health");
-    let mut ok = false;
-    for _ in 0..30 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(output) = std::process::Command::new("curl")
-            .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", &url])
-            .output()
-        {
-            let code = String::from_utf8_lossy(&output.stdout);
-            if code == "200" {
-                ok = true;
-                break;
-            }
-        }
-    }
+    // #3705: the daemon serves TLS only; probe over HTTPS trusting the
+    // fixture certificate (never `--insecure`).
+    // #4166: the wait ends on child exit (with its stderr) or on health.
+    require_health(
+        "health endpoint should return 200",
+        port,
+        &mut child,
+        &stderr_log,
+        || health_is_200(port),
+    );
 
     // Kill the server
     let _ = child.kill();
     let _ = child.wait();
 
-    assert!(ok, "health endpoint should return 200");
-
+    let _ = std::fs::remove_file(&stderr_log);
     let _ = std::fs::remove_file(&db_path);
 }
 
@@ -2006,7 +2195,10 @@ fn test_mcp_initialize() {
     assert_eq!(resp["jsonrpc"], "2.0");
     assert_eq!(resp["id"], 1);
     assert_eq!(resp["result"]["serverInfo"]["name"], "ai-memory");
-    assert_eq!(resp["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(
+        resp["result"]["protocolVersion"],
+        ai_memory::mcp::jsonrpc::SUPPORTED_PROTOCOL_REVISIONS[0]
+    );
     assert!(resp["result"]["capabilities"]["tools"].is_object());
 
     let _ = std::fs::remove_file(&db_path);
@@ -2858,16 +3050,20 @@ fn test_mcp_namespace_standard_auto_prepend() {
     assert_eq!(recall_data["standard"]["id"], std_id);
     assert_eq!(recall_data["standard"]["title"], "NS Standard");
 
-    // Standard should NOT be duplicated in the memories array
-    if let Some(memories) = recall_data["memories"].as_array() {
-        for m in memories {
-            assert_ne!(
-                m["id"].as_str().unwrap_or(""),
-                &std_id,
-                "standard should be deduplicated from memories array"
-            );
-        }
-    }
+    // v1.0.0 #2537 (5-agent vote `4d3ea1c5`, sub-decision H2-b) — the
+    // standard is NO LONGER retained out of the `memories` array. Pre-fix,
+    // `inject_namespace_standard` dropped every bound id from the results
+    // and rewrote `count`, so a namespace binding was an attacker-influenced
+    // retrieval-suppression primitive over what every caller saw. `count`
+    // must now equal `memories.len()` and reflect what actually matched.
+    let memories = recall_data["memories"]
+        .as_array()
+        .expect("recall response carries a memories array");
+    assert_eq!(
+        recall_data["count"].as_u64(),
+        u64::try_from(memories.len()).ok(),
+        "#2537: `count` must be the true match count"
+    );
 
     let _ = std::fs::remove_file(&db_path);
 }
@@ -3132,20 +3328,26 @@ fn test_mcp_store_invalid_metadata_defaults_to_empty() {
             .unwrap_or_else(|| panic!("metadata must be an object, got: {}", mem["metadata"]));
         // #1757 — handle_store also stamps the system-managed per-memory
         // vector clock (`version_vector`); #1945 (v1.0 crypto-core stage 3)
-        // additionally stamps `kind_provenance` on every store path. The
-        // assertion is that NO caller metadata survived (only the
-        // system-injected agent_id + clock + provenance).
+        // additionally stamps `kind_provenance` on every store path; #3018
+        // additionally stamps `attest_level` on every store path (the
+        // permissive unsigned MCP write lands `attest_level="claimed"` so an
+        // attestation census is truthful). `attest_level` is a legitimate
+        // substrate-stamped system metadata key, exactly like
+        // `kind_provenance` — this is a correct-evolution allowlist update,
+        // NOT papering over a regression. The assertion is that NO caller
+        // metadata survived (only the system-injected keys).
         let caller_keys: Vec<&String> = meta
             .keys()
             .filter(|k| {
                 k.as_str() != "agent_id"
                     && k.as_str() != "version_vector"
                     && k.as_str() != "kind_provenance"
+                    && k.as_str() != "attest_level"
             })
             .collect();
         assert!(
             caller_keys.is_empty(),
-            "invalid input metadata should reduce to the system keys (agent_id + version_vector + kind_provenance), got: {meta:?}"
+            "invalid input metadata should reduce to the system keys (agent_id + version_vector + kind_provenance + attest_level), got: {meta:?}"
         );
         assert!(
             meta.contains_key("agent_id"),
@@ -3200,7 +3402,7 @@ fn test_mcp_dedup_replaces_metadata() {
     let recall_text = recall["result"]["content"][0]["text"].as_str().unwrap();
     let recall_data: serde_json::Value = serde_json::from_str(recall_text).unwrap();
     let memories = recall_data["memories"].as_array().unwrap();
-    assert!(!memories.is_empty());
+    assert_ne!(memories.len(), 0);
     assert_eq!(memories[0]["metadata"]["version"], 2);
     assert_eq!(memories[0]["metadata"]["extra"], "added");
 }
@@ -3911,7 +4113,7 @@ fn test_consolidate_stamps_curator_derived_provenance_1633() {
                 "--db",
                 db_path.to_str().unwrap(),
                 "--agent-id",
-                "alice",
+                "curator",
                 "--json",
                 "store",
                 "-T",
@@ -3986,12 +4188,62 @@ fn test_consolidate_attributes_to_consolidator() {
         ids.push(j["id"].as_str().unwrap().to_string());
     }
 
-    let out = cmd(binary)
+    // #3380: a named non-owner cannot consume these private sources.
+    // Snapshot every row so refusal proves no source mutation or derivative.
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let snapshot = || {
+        let mut stmt = conn
+            .prepare("SELECT id, content, metadata, lifecycle_state FROM memories ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    let before = snapshot();
+    assert_eq!(before.len(), ids.len(), "all source rows must be present");
+    let denied = cmd(binary)
         .args([
             "--db",
             db_path.to_str().unwrap(),
             "--agent-id",
             "consolidator-dana",
+            "consolidate",
+            "--title",
+            "denied-merged",
+            "--summary",
+            "A+B+C",
+            "--namespace",
+            "cg",
+            &ids.join(","),
+        ])
+        .output()
+        .unwrap();
+    assert!(!denied.status.success(), "non-owner must be refused");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("memory not found"),
+        "hidden sources must share the missing-source error: {denied:?}"
+    );
+    assert_eq!(
+        snapshot(),
+        before,
+        "refusal must not tombstone sources or insert a derivative"
+    );
+
+    // Single-operator mode admits multi-author consolidation; no named caller
+    // or inherited agent identity may turn this into a foreign-owner request.
+    let out = cmd(binary)
+        .env_remove("AI_MEMORY_AGENT_ID")
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
             "consolidate",
             "--title",
             "merged",
@@ -4010,6 +4262,7 @@ fn test_consolidate_attributes_to_consolidator() {
     );
 
     let out = cmd(binary)
+        .env_remove("AI_MEMORY_AGENT_ID")
         .args([
             "--db",
             db_path.to_str().unwrap(),
@@ -4021,14 +4274,21 @@ fn test_consolidate_attributes_to_consolidator() {
         .output()
         .unwrap();
     let resp: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(resp["memories"][0]["title"], "merged");
     let meta = &resp["memories"][0]["metadata"];
 
-    assert_eq!(
-        meta["agent_id"], "consolidator-dana",
-        "consolidator's agent_id must be authoritative"
+    let consolidator = meta["agent_id"].as_str().unwrap();
+    assert!(
+        !consolidator.is_empty() && !["alice", "bob", "charlie"].contains(&consolidator),
+        "the ambient consolidator must be authoritative, not a source author: {meta}"
     );
     let sources = meta["consolidated_from_agents"].as_array().unwrap();
     let source_strs: Vec<&str> = sources.iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(
+        source_strs.len(),
+        3,
+        "preserve exactly the three source authors"
+    );
     assert!(source_strs.contains(&"alice"));
     assert!(source_strs.contains(&"bob"));
     assert!(source_strs.contains(&"charlie"));
@@ -5632,7 +5892,7 @@ fn test_inherit_no_standards_returns_empty() {
     let bin = env!("CARGO_BIN_EXE_ai-memory");
     let body = get_standard_inherit(bin, &db, "alphaone/eng/platform");
     let standards = body["standards"].as_array().unwrap();
-    assert!(standards.is_empty());
+    assert_eq!(standards.len(), 0);
     assert_eq!(body["count"], 0);
     let _ = std::fs::remove_file(&db);
 }
@@ -6281,6 +6541,7 @@ fn set_governance(
             "params":{"name":"memory_namespace_set_standard","arguments":{
                 "namespace": namespace,
                 "id": sid,
+                "agent_id": owner_agent_id,
                 "governance": governance,
             }}
         })
@@ -7611,7 +7872,7 @@ fn test_budget_touch_only_surviving() {
 
     let v = recall_with_budget(bin, &db, "alpha", Some(5));
     let mems = v["memories"].as_array().unwrap();
-    assert!(!mems.is_empty());
+    assert_ne!(mems.len(), 0);
 
     let list = cmd(bin)
         .args(["--db", db.to_str().unwrap(), "--json", "list"])
@@ -7926,7 +8187,7 @@ fn test_hier_recall_budget_applied_after_proximity() {
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let mems = v["memories"].as_array().unwrap();
-    assert!(!mems.is_empty());
+    assert_ne!(mems.len(), 0);
     assert_eq!(mems[0]["title"], "self");
     assert!(v["tokens_used"].as_u64().unwrap() <= 10);
     let _ = std::fs::remove_file(&db);
@@ -7980,28 +8241,53 @@ fn test_hier_recall_touches_only_ancestor_matches() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_cli_bench_emits_json_with_seven_results_and_passes_budget() {
+fn test_cli_bench_emits_json_with_eight_results_report_only() {
     // End-to-end CLI integration test for the `ai-memory bench`
     // subcommand (Pillar 3 / Stream E). Verifies that:
-    //   1. The binary exits 0 (no operation exceeded its p95 budget).
+    //   1. The binary exits 0.
     //   2. --json output is parseable and well-shaped.
     //   3. All 8 hot-path operations are reported (incl. the #1871
     //      handler-layer rerank-stage recall op).
     //   4. Each result carries the fields documented in PERFORMANCE.md.
+    //   5. The `--report-only` mode is surfaced in the envelope.
     //
     // The bench subcommand seeds a disposable :memory: SQLite DB
     // internally, so no fixture is required. Iterations are kept tiny
-    // to keep CI time bounded — the fact that the budgets are met
-    // even at 5 iterations is itself a smoke test of the budget math.
+    // to keep CI time bounded.
+    //
+    // WHERE THE BUDGET VERDICT LIVES: `.github/workflows/bench.yml` — one job,
+    // on GitHub-hosted `ubuntu-latest`, building `--release`. That runner class
+    // is not incidental: `PERFORMANCE.md` §"Measurement methodology" defines
+    // every p95 target against it and its hardware multiplier table gives it
+    // 1.0. The verdict is deliberately NOT asserted here. This test runs inside
+    // the required `Check` matrix on SELF-HOSTED runners that execute the rest
+    // of the suite concurrently on the same box, against an unoptimized debug
+    // build — a p95 measured there compared against an `ubuntu-latest`-
+    // calibrated target is a measurement read off the wrong machine, so
+    // asserting it turns machine load into a red build (that is exactly how the
+    // `test_cli_smoke_canonical_paths` bench step went red on CI run
+    // 32556214239, job `Check (linux-fed,sqlite)`, at load 36). `--report-only`
+    // keeps every measurement and every per-operation `pass`/`fail` status in
+    // the payload — the assertions below still pin the full envelope SHAPE —
+    // while leaving budget ENFORCEMENT to the gate on the calibrated hardware.
     let bin = env!("CARGO_BIN_EXE_ai-memory");
     let out = cmd(bin)
-        .args(["bench", "--json", "--iterations", "5", "--warmup", "0"])
+        .args([
+            "bench",
+            "--json",
+            "--iterations",
+            "5",
+            "--warmup",
+            "0",
+            "--report-only",
+        ])
         .output()
         .expect("failed to spawn ai-memory bench");
 
     assert!(
         out.status.success(),
-        "bench exited non-zero (a budget regression?): stderr={}",
+        "bench --report-only exited non-zero (it must never fail on a budget \
+         or regression verdict): stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -8012,6 +8298,11 @@ fn test_cli_bench_emits_json_with_seven_results_and_passes_budget() {
     // Envelope shape.
     assert_eq!(parsed["iterations"], serde_json::json!(5));
     assert_eq!(parsed["warmup"], serde_json::json!(0));
+    assert_eq!(
+        parsed["report_only"],
+        serde_json::json!(true),
+        "bench --report-only must surface the mode in the JSON envelope"
+    );
     let results = parsed["results"]
         .as_array()
         .expect("results must be a JSON array");
@@ -8165,36 +8456,138 @@ fn test_cli_sync_dry_run_writes_nothing() {
 // within a couple of daemon cycles, no cloud, no login, no manual sync.
 // ---------------------------------------------------------------------------
 
-/// Wait for the `/api/v1/health` endpoint to respond 200 — up to ~10s.
+/// Wait for `/api/v1/health` to respond 200 — up to ~60s (600 × 100 ms).
 ///
-/// Extended from 5s to 10s in the v0.7.0 v0.7.1-fold (2026-05-13) after
-/// the §16 12-gate sweep and L1 wave coordinator both observed
-/// `http_notify_fans_out_to_peers_so_target_inbox_sees_it` flaking on
-/// "leader serve never came up" under high parallel test load. Combined
-/// with `spawn_leader`'s bind-retry the cross-binary readiness race
-/// becomes recoverable rather than fatal.
-fn wait_for_health(port: u16) -> bool {
-    for _ in 0..100 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(out) = std::process::Command::new("curl")
-            .args([
-                "-s",
-                "-o",
-                "/dev/null",
-                "-w",
-                "%{http_code}",
-                &format!("http://127.0.0.1:{port}/api/v1/health"),
-            ])
-            .output()
-            && String::from_utf8_lossy(&out.stdout) == "200"
-        {
-            return true;
+/// Returns on the first 200, so a healthy spawn pays only time-to-ready.
+/// Raised from 10s in #3615 after a full-suite `cargo test --no-fail-fast`
+/// flake: one of 27 concurrent `DaemonGuard` daemons missed the 10 s
+/// ceiling (`http_namespace_standard_query_string_set_get_clear` panicked
+/// `serve never came up` with stderr discarded). Combined with
+/// `spawn_leader`'s bind-retry the cross-binary readiness race stays
+/// recoverable. Honour `AI_MEMORY_TEST_TIMING_BUDGET_MULT` (env #68) as
+/// a multiplier for saturated hosts.
+const HEALTH_PROBE_INTERVAL_MS: u64 = 100;
+const HEALTH_PROBE_ATTEMPTS: u32 = 600; // 60 s at 100 ms
+const STDERR_TAIL_MAX: usize = 4096;
+
+fn health_probe_attempts() -> u32 {
+    let mult = std::env::var("AI_MEMORY_TEST_TIMING_BUDGET_MULT")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| (1..=100).contains(&n))
+        .unwrap_or(1);
+    HEALTH_PROBE_ATTEMPTS.saturating_mul(mult)
+}
+
+fn serve_stderr_log() -> (std::fs::File, std::path::PathBuf) {
+    let path =
+        integration_scratch_root().join(format!("serve-stderr-{}.log", uuid::Uuid::new_v4()));
+    let file = std::fs::File::create(&path)
+        .unwrap_or_else(|e| panic!("failed to create serve stderr log {}: {e}", path.display()));
+    (file, path)
+}
+
+fn stderr_tail(path: &std::path::Path) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) if bytes.is_empty() => "<empty>".to_owned(),
+        Ok(bytes) => {
+            let start = bytes.len().saturating_sub(STDERR_TAIL_MAX);
+            String::from_utf8_lossy(&bytes[start..]).into_owned()
+        }
+        Err(e) => format!("<unreadable: {e}>"),
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
+fn health_is_200(port: u16) -> bool {
+    std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-m",
+            CURL_PROBE_MAX_SECS,
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--cacert",
+            tls_cert(),
+            &format!("https://127.0.0.1:{port}/api/v1/health"),
+        ])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout) == "200")
+}
+
+/// Poll `/api/v1/health` until 200, the child exits, or the 60 s ceiling
+/// elapses. Early-exits on the first healthy probe AND if the child dies
+/// (so a crashed daemon is not waited out for a full minute).
+fn wait_for_health(port: u16, child: &mut std::process::Child) -> Result<(), String> {
+    wait_for_health_with(child, || health_is_200(port))
+}
+
+/// Same wait with the caller's health probe (a different client or trust
+/// setup). The ceiling is a hang guard, not a product assertion: the wait
+/// ends on the first healthy probe or on child exit, whichever comes first.
+fn wait_for_health_with(
+    child: &mut std::process::Child,
+    mut healthy: impl FnMut() -> bool,
+) -> Result<(), String> {
+    for _ in 0..health_probe_attempts() {
+        std::thread::sleep(std::time::Duration::from_millis(HEALTH_PROBE_INTERVAL_MS));
+        if healthy() {
+            return Ok(());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!("child exited {status} before health 200"));
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("try_wait error: {e}")),
         }
     }
-    false
+    Err("timed out waiting for health 200".to_owned())
+}
+
+/// Wait for health with the caller's probe; on failure kill and reap the child
+/// (a no-op once it has exited) and panic with the child's captured stderr.
+fn require_health(
+    what: &str,
+    port: u16,
+    child: &mut std::process::Child,
+    stderr_log: &std::path::Path,
+    healthy: impl FnMut() -> bool,
+) {
+    if let Err(why) = wait_for_health_with(child, healthy) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic_health_failed(what, port, &why, stderr_log);
+    }
+}
+
+fn panic_health_failed(what: &str, port: u16, why: &str, stderr_log: &std::path::Path) -> ! {
+    panic!(
+        "{what} (port {port}; {why}); stderr tail:\n{}",
+        stderr_tail(stderr_log)
+    );
 }
 
 #[test]
+fn wait_for_health_ceiling_is_sixty_seconds_3615() {
+    assert_eq!(HEALTH_PROBE_ATTEMPTS, 600);
+    assert_eq!(HEALTH_PROBE_INTERVAL_MS, 100);
+    assert_eq!(
+        u64::from(HEALTH_PROBE_ATTEMPTS).saturating_mul(HEALTH_PROBE_INTERVAL_MS),
+        60_000
+    );
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn test_sync_daemon_mesh_propagates_memory_between_peers() {
     // Phase 3 Task 3b.1 — the grand slam.
     //
@@ -8215,24 +8608,45 @@ fn test_sync_daemon_mesh_propagates_memory_between_peers() {
     // below still kills the spawned daemon and unlinks db_a/db_b
     // during unwind. Bare `Child` would orphan the server to PID 1
     // (the same failure mode #401 fixed in the mTLS test).
+    //
+    // #9996 — serve B hands rows only to an authenticated peer its outbound
+    // scope names: enrol peer A's key (the sync-daemon signs its pulls with
+    // it) and give peer A the all-namespaces scope.
+    let _peer_a_key = enrol_pull_peer_9996("peer-a");
+    let pull_env = signed_pull_serve_env_9996(&["peer-a"]);
     let port_b = free_port();
+    let (stderr_file, stderr_log) = serve_stderr_log();
     let serve_b_child = cmd(bin)
+        .envs(pull_env.iter().map(|(k, v)| (*k, v.as_str())))
         .args([
             "--db",
             db_b.to_str().unwrap(),
             "serve",
             "--port",
             &port_b.to_string(),
+            "--tls-cert",
+            tls_cert(),
+            "--tls-key",
+            tls_key(),
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr_file))
         .spawn()
         .unwrap();
-    let _serve_b = ChildGuard::new(serve_b_child).with_cleanup([db_a.clone(), db_b.clone()]);
-    assert!(
-        wait_for_health(port_b),
-        "serve B health probe never returned 200"
-    );
+    let mut serve_b = ChildGuard::new(serve_b_child).with_cleanup([
+        db_a.clone(),
+        db_b.clone(),
+        stderr_log.clone(),
+    ]);
+    if let Err(why) = wait_for_health(port_b, serve_b.child_mut()) {
+        panic_health_failed(
+            "serve B health probe never returned 200",
+            port_b,
+            &why,
+            &stderr_log,
+        );
+    }
+    let _serve_b = serve_b;
 
     // 2. Seed memory into db_B via HTTP.
     //
@@ -8257,6 +8671,8 @@ fn test_sync_daemon_mesh_propagates_memory_between_peers() {
     let seed_out = std::process::Command::new("curl")
         .args([
             "-s",
+            "-m",
+            CURL_REQUEST_MAX_SECS,
             "-X",
             "POST",
             "-H",
@@ -8265,7 +8681,9 @@ fn test_sync_daemon_mesh_propagates_memory_between_peers() {
             "x-agent-id: peer-b",
             "-d",
             &seed_body.to_string(),
-            &format!("http://127.0.0.1:{port_b}/api/v1/memories"),
+            "--cacert",
+            tls_cert(),
+            &format!("https://127.0.0.1:{port_b}/api/v1/memories"),
         ])
         .output()
         .unwrap();
@@ -8286,9 +8704,11 @@ fn test_sync_daemon_mesh_propagates_memory_between_peers() {
             "peer-a",
             "sync-daemon",
             "--peers",
-            &format!("http://127.0.0.1:{port_b}"),
+            &format!("https://127.0.0.1:{port_b}"),
             "--interval",
             "1",
+            "--ca-cert",
+            tls_cert(),
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -8339,6 +8759,10 @@ fn test_sync_daemon_mesh_propagates_memory_between_peers() {
 /// Generate a self-signed PEM cert + key pair at the given paths. Returns
 /// the (`cert_path`, `key_path`) tuple. Skips the test if openssl isn't on
 /// the PATH (rare on CI runners, but this keeps local-dev friendly).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool openssl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn gen_self_signed_cert(dir: &std::path::Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let cert = dir.join(format!("ai-memory-test-cert-{}.pem", uuid::Uuid::new_v4()));
     let key = dir.join(format!("ai-memory-test-key-{}.pem", uuid::Uuid::new_v4()));
@@ -8357,6 +8781,16 @@ fn gen_self_signed_cert(dir: &std::path::Path) -> Option<(std::path::PathBuf, st
             "-nodes",
             "-subj",
             "/CN=localhost",
+            // #4462 — with no extensions, LibreSSL (macOS /usr/bin/openssl)
+            // emits an X.509 v1 certificate, which rustls rejects
+            // (UnsupportedCertVersion). Any `-addext` makes both LibreSSL
+            // and OpenSSL emit v3.
+            "-addext",
+            // #7889 — the IP SAN lets a client that pins this cert as its
+            // trust anchor verify the loopback listener by address.
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -8370,6 +8804,10 @@ fn gen_self_signed_cert(dir: &std::path::Path) -> Option<(std::path::PathBuf, st
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn test_serve_native_tls_health_probe() {
     // Layer 1 — `ai-memory serve --tls-cert ... --tls-key ...` must serve
     // the health endpoint over HTTPS (self-signed cert, --insecure probe).
@@ -8381,7 +8819,16 @@ fn test_serve_native_tls_health_probe() {
         return;
     };
 
+    // #4463 — launch the binary once, untimed, before the boot window
+    // starts. On macOS the first launch of a freshly built (unsigned) binary
+    // from a new test process sits in `_dyld_start` for ~6.5-7.5 s while the
+    // OS checks it (measured with `sample`; `--version` alone took that long),
+    // which used up this cell's whole 5 s window in a filtered run. Later
+    // launches skip that cost, so the window below measures `serve`'s own
+    // boot (~0.25 s) again. On Linux the warm-up costs milliseconds.
+    let _ = cmd(bin).arg("--version").output();
     let port = free_port();
+    let (stderr_file, stderr_log) = serve_stderr_log();
     let mut child = cmd(bin)
         .args([
             "--db",
@@ -8395,37 +8842,36 @@ fn test_serve_native_tls_health_probe() {
             key_path.to_str().unwrap(),
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(stderr_file)
         .spawn()
         .unwrap();
 
-    // Poll HTTPS health endpoint — curl --insecure against the self-signed cert.
-    let mut ok = false;
-    for _ in 0..50 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(out) = std::process::Command::new("curl")
-            .args([
-                "-sk",
-                "-o",
-                "/dev/null",
-                "-w",
-                "%{http_code}",
-                &format!("https://127.0.0.1:{port}/api/v1/health"),
-            ])
-            .output()
-            && String::from_utf8_lossy(&out.stdout) == "200"
-        {
-            ok = true;
-            break;
-        }
-    }
+    // Poll HTTPS health endpoint — curl --insecure against the self-signed
+    // cert. #4166: the wait ends on child exit (with its stderr) or on health.
+    require_health(
+        "HTTPS health endpoint never returned 200; is axum-server bound?",
+        port,
+        &mut child,
+        &stderr_log,
+        || {
+            std::process::Command::new("curl")
+                .args([
+                    "-sk",
+                    "-m",
+                    CURL_PROBE_MAX_SECS,
+                    "-o",
+                    "/dev/null",
+                    "-w",
+                    "%{http_code}",
+                    &format!("https://127.0.0.1:{port}/api/v1/health"),
+                ])
+                .output()
+                .is_ok_and(|out| String::from_utf8_lossy(&out.stdout) == "200")
+        },
+    );
     let _ = child.kill();
     let _ = child.wait();
-
-    assert!(
-        ok,
-        "HTTPS health endpoint never returned 200; is axum-server bound?"
-    );
+    let _ = std::fs::remove_file(&stderr_log);
 
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_file(&cert_path);
@@ -8433,13 +8879,17 @@ fn test_serve_native_tls_health_probe() {
 }
 
 /// Build a `reqwest::blocking::Client` presenting the given PEM cert +
-/// key as its client identity. Accepts any server cert (self-signed in
-/// these tests — the peer authenticates US via fingerprint allowlist).
+/// key as its client identity. The server is VERIFIED: its self-signed
+/// cert (`server_cert_path`, IP SAN 127.0.0.1) is pinned as the client's
+/// extra trust anchor, so the handshake runs chain + address validation
+/// (#7889, `CodeQL` `rust/disabled-certificate-check`) while the peer
+/// authenticates US via its fingerprint allowlist.
 /// Uses reqwest's rustls-tls backend; `from_pem` expects both cert and
 /// key concatenated into a single PEM blob.
 fn build_mtls_probe_client(
     cert_path: &std::path::Path,
     key_path: &std::path::Path,
+    server_cert_path: &std::path::Path,
 ) -> reqwest::blocking::Client {
     // M5 (2026-05-11): reqwest's native-tls feature was removed from
     // [dependencies] in favor of rustls-tls only (dropped dual-TLS-stack
@@ -8458,10 +8908,13 @@ fn build_mtls_probe_client(
     // M5: explicit rustls backend (the only one we link now that native-tls
     // was dropped). Without this the Identity-vs-backend type check fails
     // with "incompatible TLS identity type" on some platforms.
+    let server_root =
+        reqwest::Certificate::from_pem(&std::fs::read(server_cert_path).expect("read server cert"))
+            .expect("parse server cert as PEM");
     reqwest::blocking::Client::builder()
         .use_rustls_tls()
         .identity(identity)
-        .danger_accept_invalid_certs(true)
+        .add_root_certificate(server_root)
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .expect("build reqwest mTLS client")
@@ -8469,6 +8922,10 @@ fn build_mtls_probe_client(
 
 /// Compute SHA-256 fingerprint of a PEM cert's DER body via `openssl`
 /// (same CLI available on all CI runners). Returns hex without `:`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool openssl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn cert_sha256_fingerprint(cert_path: &std::path::Path) -> Option<String> {
     let out = std::process::Command::new("openssl")
         .args([
@@ -8536,8 +8993,16 @@ fn test_serve_mtls_fingerprint_allowlist_accepts_only_known_peer() {
     // so an assert panic anywhere below still kills the spawned daemon
     // and unlinks the temp fixture files (DBs, certs, keys, allowlist)
     // during unwind. Bare `Child` would orphan the server to PID 1.
+    //
+    // #9996 — the mTLS allowlist pins the connection; the rows still go only
+    // to an authenticated peer the outbound scope names, so peer A signs its
+    // pulls with its enrolled key and holds the all-namespaces scope.
+    let _peer_a_key = enrol_pull_peer_9996("peer-a");
+    let pull_env = signed_pull_serve_env_9996(&["peer-a"]);
     let port_b = free_port();
+    let (stderr_file, stderr_log) = serve_stderr_log();
     let serve_b_child = cmd(bin)
+        .envs(pull_env.iter().map(|(k, v)| (*k, v.as_str())))
         .args([
             "--db",
             db_b.to_str().unwrap(),
@@ -8552,10 +9017,10 @@ fn test_serve_mtls_fingerprint_allowlist_accepts_only_known_peer() {
             allowlist_path.to_str().unwrap(),
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(stderr_file)
         .spawn()
         .unwrap();
-    let _serve_b = ChildGuard::new(serve_b_child).with_cleanup([
+    let mut serve_b = ChildGuard::new(serve_b_child).with_cleanup([
         db_a.clone(),
         db_b.clone(),
         server_cert.clone(),
@@ -8565,28 +9030,31 @@ fn test_serve_mtls_fingerprint_allowlist_accepts_only_known_peer() {
         outsider_cert.clone(),
         outsider_key.clone(),
         allowlist_path.clone(),
+        stderr_log.clone(),
     ]);
 
     // Build a reqwest::blocking client presenting peer-A's cert. We use
     // reqwest (rustls-tls backend) instead of `curl --cert` because
     // curl on Windows CI is often the schannel build and doesn't
     // accept PEM client certs the same way curl-openssl does.
-    let client_a = build_mtls_probe_client(&peer_a_cert, &peer_a_key);
+    let client_a = build_mtls_probe_client(&peer_a_cert, &peer_a_key, &server_cert);
 
     // Wait for TLS bind — 30s poll window; Windows is slower on the
     // first handshake (RSA key parse + custom verifier init).
     let health_url = format!("https://127.0.0.1:{port_b}/api/v1/health");
-    let mut ready = false;
-    for _ in 0..300 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(resp) = client_a.get(&health_url).send()
-            && resp.status().is_success()
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(ready, "mTLS serve never accepted peer A's cert for health");
+    // #4166: the wait ends on child exit (with its stderr) or on health.
+    require_health(
+        "mTLS serve never accepted peer A's cert for health",
+        port_b,
+        serve_b.child_mut(),
+        &stderr_log,
+        || {
+            client_a
+                .get(&health_url)
+                .send()
+                .is_ok_and(|resp| resp.status().is_success())
+        },
+    );
 
     // Seed a memory via mTLS POST.
     //
@@ -8646,6 +9114,18 @@ fn test_serve_mtls_fingerprint_allowlist_accepts_only_known_peer() {
             // asserts — client-cert allowlisting.)
             "--insecure-skip-server-verify",
         ])
+        // #2448 — the flag alone no longer suffices: accept-any server certs
+        // now ALSO require this explicit falsy env token, so a single CLI flag
+        // can never disable peer server-cert verification. This test is
+        // deliberately one of the four-condition callers (flag + client-cert +
+        // client-key + this), which makes it a live end-to-end exercise of the
+        // documented escape hatch against a real handshake. The refusal that
+        // fires WITHOUT it is pinned by
+        // tests/fed_require_server_verify_2448.rs.
+        .env(
+            ai_memory::tls::FED_REQUIRE_SERVER_VERIFY_ENV,
+            ai_memory::tls::FED_REQUIRE_SERVER_VERIFY_OFF,
+        )
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -8691,20 +9171,24 @@ fn test_serve_mtls_fingerprint_allowlist_accepts_only_known_peer() {
     // Negative case: reqwest with peer-C's cert must be rejected at
     // handshake. The `send()` call returns an error (not an HTTP code)
     // because the TLS layer fails before any HTTP exchange.
-    let outsider_client = build_mtls_probe_client(&outsider_cert, &outsider_key);
+    let outsider_client = build_mtls_probe_client(&outsider_cert, &outsider_key, &server_cert);
     let neg = outsider_client.get(&health_url).send();
     assert!(
         neg.is_err(),
         "unauthorised cert must be rejected at TLS handshake; got {neg:?}"
     );
 
-    // _serve_b drops at end of scope: kills the daemon, reaps it, and
+    // serve_b drops at end of scope: kills the daemon, reaps it, and
     // unlinks every temp file in the cleanup list. No manual kill or
     // remove_file needed.
 }
 
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn test_child_guard_kills_daemon_on_assert_panic() {
     // Regression: pre-fix, an `assert!` panic between spawn and the
     // manual cleanup at the bottom of a test would orphan the spawned
@@ -8726,6 +9210,7 @@ fn test_child_guard_kills_daemon_on_assert_panic() {
     let db_for_inner = db.clone();
 
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let (stderr_file, stderr_log) = serve_stderr_log();
         let child = cmd(bin)
             .args([
                 "--db",
@@ -8733,16 +9218,23 @@ fn test_child_guard_kills_daemon_on_assert_panic() {
                 "serve",
                 "--port",
                 &port.to_string(),
+                "--tls-cert",
+                tls_cert(),
+                "--tls-key",
+                tls_key(),
             ])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr_file))
             .spawn()
             .unwrap();
         captured_pid_inner.store(child.id(), std::sync::atomic::Ordering::SeqCst);
-        let _g = ChildGuard::new(child).with_cleanup([db_for_inner.clone()]);
+        let mut g = ChildGuard::new(child).with_cleanup([db_for_inner.clone(), stderr_log.clone()]);
         // Wait for serve to be live so we're testing real-process
         // cleanup, not a race between spawn and Drop.
-        assert!(wait_for_health(port), "serve never came up");
+        if let Err(why) = wait_for_health(port, g.child_mut()) {
+            panic_health_failed("serve never came up", port, &why, &stderr_log);
+        }
+        let _g = g;
         // Force the exact failure mode pre-fix would leak on.
         panic!("forced panic to verify ChildGuard cleanup on unwind");
     }));
@@ -8806,13 +9298,38 @@ fn test_serve_rejects_half_tls_config() {
 // blocking client to the test harness.
 // ---------------------------------------------------------------------------
 
+/// v1.0.0 #3140 — `curl --max-time` (`-m`) rider, in seconds, for a
+/// READINESS PROBE issued inside a bounded retry loop.
+///
+/// Without it a probe that connects and then stalls parks the whole test
+/// binary: the surrounding `for _ in 0..N` loop counts iterations, not
+/// wall-clock, so one wedged probe defeats the loop's own bound.
+const CURL_PROBE_MAX_SECS: &str = "2";
+
+/// v1.0.0 #3140 — `curl --max-time` (`-m`) rider, in seconds, for a real
+/// API call (not a probe).
+///
+/// Deliberately far larger than [`CURL_PROBE_MAX_SECS`]: these carry bodies
+/// and run against an instrumented daemon under `cargo-llvm-cov` (3-5x
+/// slower), so a probe-tight cap would convert a slow runner into a red
+/// test. The point is a bound that exists, not a tight one.
+const CURL_REQUEST_MAX_SECS: &str = "30";
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn curl_get(port: u16, path: &str) -> (String, serde_json::Value) {
     let out = std::process::Command::new("curl")
         .args([
             "-s",
+            "-m",
+            CURL_REQUEST_MAX_SECS,
             "-w",
             "\n%{http_code}",
-            &format!("http://127.0.0.1:{port}{path}"),
+            "--cacert",
+            tls_cert(),
+            &format!("https://127.0.0.1:{port}{path}"),
         ])
         .output()
         .unwrap();
@@ -8827,15 +9344,23 @@ fn curl_get(port: u16, path: &str) -> (String, serde_json::Value) {
 /// for any test that creates rows via `curl_post(.., Some(agent))`
 /// and reads them back — the round-trip needs a matching principal
 /// so the scope=private filter doesn't drop the rows.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn curl_get_as(port: u16, path: &str, agent_id: &str) -> (String, serde_json::Value) {
     let out = std::process::Command::new("curl")
         .args([
             "-s",
+            "-m",
+            CURL_REQUEST_MAX_SECS,
             "-w",
             "\n%{http_code}",
             "-H",
             &format!("x-agent-id: {agent_id}"),
-            &format!("http://127.0.0.1:{port}{path}"),
+            "--cacert",
+            tls_cert(),
+            &format!("https://127.0.0.1:{port}{path}"),
         ])
         .output()
         .unwrap();
@@ -8869,6 +9394,10 @@ fn curl_post_as_admin(
     curl_post(port, path, body, Some(INTEGRATION_TEST_ADMIN))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn curl_post(
     port: u16,
     path: &str,
@@ -8877,6 +9406,8 @@ fn curl_post(
 ) -> (String, serde_json::Value) {
     let mut args: Vec<String> = vec![
         "-s".into(),
+        "-m".into(),
+        CURL_REQUEST_MAX_SECS.into(),
         "-w".into(),
         "\n%{http_code}".into(),
         "-X".into(),
@@ -8895,7 +9426,9 @@ fn curl_post(
     std::fs::write(&payload_path, body.to_string()).unwrap();
     args.push("--data-binary".into());
     args.push(format!("@{}", payload_path.display()));
-    args.push(format!("http://127.0.0.1:{port}{path}"));
+    args.push("--cacert".into());
+    args.push(tls_cert().into());
+    args.push(format!("https://127.0.0.1:{port}{path}"));
     let out = std::process::Command::new("curl")
         .args(&args)
         .output()
@@ -8907,9 +9440,15 @@ fn curl_post(
     (code.trim().to_string(), v)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn curl_delete(port: u16, path: &str, agent_id: Option<&str>) -> String {
     let mut args: Vec<String> = vec![
         "-s".into(),
+        "-m".into(),
+        CURL_REQUEST_MAX_SECS.into(),
         "-o".into(),
         "/dev/null".into(),
         "-w".into(),
@@ -8921,7 +9460,9 @@ fn curl_delete(port: u16, path: &str, agent_id: Option<&str>) -> String {
         args.push("-H".into());
         args.push(format!("x-agent-id: {id}"));
     }
-    args.push(format!("http://127.0.0.1:{port}{path}"));
+    args.push("--cacert".into());
+    args.push(tls_cert().into());
+    args.push(format!("https://127.0.0.1:{port}{path}"));
     let out = std::process::Command::new("curl")
         .args(&args)
         .output()
@@ -8990,6 +9531,17 @@ impl OneshotDaemon {
     /// against in-process mock peers (see `spawn_inproc_mock_peer`).
     #[allow(dead_code)]
     fn with_federation(federation: Option<ai_memory::federation::FederationConfig>) -> Self {
+        // #3778 — the in-process leader gets the SAME attestation opt-out the
+        // spawned children get from `cmd()` (`AI_MEMORY_REQUIRE_AGENT_ATTESTATION
+        // = 0`, the #1751/#1985 documented permissive posture), declared HERE.
+        // Before this line the in-process HTTP-direct writes of this binary
+        // only passed when a SIBLING test had already called
+        // `common::free_port()` (which pins the same `Once`) earlier in the
+        // same process — an ambient, order-dependent coupling: a filtered run
+        // (`--test integration http_smoke_matrix_phases_1_3`) failed at
+        // `create_memory` with ATTESTATION_FAILED before reaching the cell
+        // under test. Nothing in CI supplies the value; the sibling did.
+        common::permissive_attestation_for_tests();
         // #1570 — these tests model an AUTHENTICATED deployment (api_key
         // configured at boot), the pre-#1570 implicit posture, so the admin
         // header role-claims they assert keep working. The #1570 secure
@@ -9015,9 +9567,9 @@ impl OneshotDaemon {
         )));
         #[cfg(feature = "sal")]
         let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-            let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+            let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
             let p = tmp.path().to_path_buf();
-            std::mem::forget(tmp);
+            tmp_retain::retain(tmp);
             std::sync::Arc::new(
                 ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"),
             )
@@ -9036,7 +9588,7 @@ impl OneshotDaemon {
             storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
             #[cfg(feature = "sal")]
             store,
-            llm: std::sync::Arc::new(None),
+            llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
             auto_tag_model: std::sync::Arc::new(None),
             llm_call_timeout: std::time::Duration::from_secs(30),
             replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -9046,6 +9598,8 @@ impl OneshotDaemon {
                 ai_memory::identity::replay::FederationNonceCache::default(),
             ),
             autonomous_hooks: false,
+            auto_tag_queue: None,
+            atomise_queue: None,
             recall_scope: std::sync::Arc::new(None),
             deferred_audit_queue: std::sync::Arc::new(None),
             // #976 (2026-05-20) — every admin-gated endpoint
@@ -9066,13 +9620,24 @@ impl OneshotDaemon {
             // AppState with a restricted allowlist.
             admin_agent_ids: std::sync::Arc::new(vec![INTEGRATION_TEST_ADMIN.to_string()]),
             rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-            resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+            resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+                ai_memory::config::ResolvedModels::default(),
+            )),
             runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
             max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
         };
         let api_key_state = ai_memory::handlers::ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         };
         let router = ai_memory::build_router(api_key_state, app_state);
         Self { router }
@@ -9213,6 +9778,10 @@ impl ChildGuard {
         self.cleanup_paths.extend(paths);
         self
     }
+
+    fn child_mut(&mut self) -> &mut std::process::Child {
+        self.child.as_mut().expect("ChildGuard child already taken")
+    }
 }
 
 impl Drop for ChildGuard {
@@ -9231,10 +9800,17 @@ struct DaemonGuard {
     child: std::process::Child,
     port: u16,
     db: std::path::PathBuf,
+    stderr_log: std::path::PathBuf,
 }
 
 impl DaemonGuard {
     fn spawn() -> Self {
+        Self::spawn_with_env(&[])
+    }
+
+    /// `spawn` with per-test env overrides (they shadow the `cmd()` suite
+    /// defaults, because a later `.env()` call wins).
+    fn spawn_with_env(extra_env: &[(&str, &str)]) -> Self {
         let bin = env!("CARGO_BIN_EXE_ai-memory");
         let db = integration_scratch_db("http-parity");
         let port = free_port();
@@ -9242,20 +9818,33 @@ impl DaemonGuard {
         // and `AI_MEMORY_FED_SYNC_TRUST_PEER=1` so the legacy posture
         // applies to /sync/push and /sync/since here too. See `cmd()`
         // for the per-test rationale.
-        let child = cmd(bin)
+        let (stderr_file, stderr_log) = serve_stderr_log();
+        let mut child = cmd(bin)
             .args([
                 "--db",
                 db.to_str().unwrap(),
                 "serve",
                 "--port",
                 &port.to_string(),
+                "--tls-cert",
+                tls_cert(),
+                "--tls-key",
+                tls_key(),
             ])
+            .envs(extra_env.iter().copied())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr_file))
             .spawn()
             .unwrap();
-        assert!(wait_for_health(port), "serve never came up");
-        DaemonGuard { child, port, db }
+        if let Err(why) = wait_for_health(port, &mut child) {
+            panic_health_failed("serve never came up", port, &why, &stderr_log);
+        }
+        DaemonGuard {
+            child,
+            port,
+            db,
+            stderr_log,
+        }
     }
 }
 
@@ -9264,8 +9853,106 @@ impl Drop for DaemonGuard {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.db);
+        let _ = std::fs::remove_file(&self.stderr_log);
     }
 }
+
+// ---------------------------------------------------------------------------
+// #9996 / #10037 — `/sync/since` serves rows only to an AUTHENTICATED peer
+// whose outbound scope (`AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`) names it. A pull with
+// no peer, or a bare `X-Peer-Id`, gets the empty `outbound_scope_deny` page.
+// The suite-level `AI_MEMORY_FED_REQUIRE_SIG=0` (see `cmd()`) authenticates
+// nobody, so the pull tests below re-enable signing on the serving daemon,
+// enrol the pulling peer's key in the suite's key dir and give that peer the
+// all-namespaces outbound scope. Their own assertions are unchanged.
+// ---------------------------------------------------------------------------
+
+/// Load, or mint once, the full key pair of a pulling peer in the suite's
+/// key dir. The serving daemon (same key dir) verifies its pulls against the
+/// public half; a sync-daemon running as that id signs with the private half.
+fn enrol_pull_peer_9996(peer_id: &str) -> ai_memory::identity::keypair::AgentKeypair {
+    use ai_memory::identity::keypair;
+    static MINT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = MINT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, keys) = isolated_home_and_keys();
+    if let Ok(kp) = keypair::load(peer_id, keys)
+        && kp.private.is_some()
+    {
+        return kp;
+    }
+    let kp = keypair::generate(peer_id).expect("#9996: generate the pull peer key");
+    keypair::save(&kp, keys).expect("#9996: save the pull peer key");
+    kp
+}
+
+/// Env overrides for a serving daemon that lets `peer_ids` pull every
+/// namespace with a signed `/sync/since` GET.
+fn signed_pull_serve_env_9996(peer_ids: &[&str]) -> [(&'static str, String); 2] {
+    [
+        (
+            ai_memory::federation::outbound_scope::OUTBOUND_SCOPE_ENV,
+            signed_pull::outbound_scope_all(peer_ids),
+        ),
+        (ai_memory::federation::signing::REQUIRE_SIG_ENV, "1".into()),
+    ]
+}
+
+/// Spawn a `serve` daemon that lets `peer_id` pull every namespace.
+fn spawn_signed_pull_daemon_9996(peer_id: &str) -> DaemonGuard {
+    let env = signed_pull_serve_env_9996(&[peer_id]);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    DaemonGuard::spawn_with_env(&env)
+}
+
+/// `curl_get` of `path_and_query` signed as the enrolled peer `kp`
+/// (`X-Peer-Id` + `X-Memory-Sig` + `X-Memory-Nonce`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs curl against local test HTTP listener (child env isolation: #10183)"
+)]
+fn curl_get_signed_pull_9996(
+    port: u16,
+    path_and_query: &str,
+    kp: &ai_memory::identity::keypair::AgentKeypair,
+) -> (String, serde_json::Value) {
+    use ai_memory::federation::{peer_attestation::PEER_ID_HEADER, signing};
+    // The scheme separator is two char literals, not a double slash inside
+    // one string: scripts/check-count-assertion-declared.sh strips line
+    // comments before string literals, so a double slash inside a string
+    // desyncs its parse of every later assertion in this file.
+    let scheme = concat!("https:", '/', '/');
+    let url = format!("{scheme}127.0.0.1:{port}{path_and_query}");
+    let (sig, nonce) = signing::sign_get_url(kp.private.as_ref(), &url)
+        .expect("#9996: sign the pull (the peer key has a private half)");
+    let out = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-m",
+            CURL_REQUEST_MAX_SECS,
+            "-w",
+            "\n%{http_code}",
+            "--cacert",
+            tls_cert(),
+            "-H",
+            &format!("{PEER_ID_HEADER}: {}", kp.agent_id),
+            "-H",
+            &format!("{}: {sig}", signing::SIGNATURE_HEADER),
+            "-H",
+            &format!("{}: {nonce}", signing::NONCE_HEADER),
+            &url,
+        ])
+        .output()
+        .unwrap();
+    let raw = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, code) = raw.rsplit_once('\n').unwrap_or(("", ""));
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+    (code.trim().to_string(), v)
+}
+
+/// The pulling peer of the two S39 `/sync/since` tests.
+const S39_PULL_PEER_9996: &str = "ai:s39-pull-peer";
 
 #[test]
 fn http_capabilities_returns_json_with_version() {
@@ -9291,14 +9978,14 @@ async fn http_notify_and_inbox_round_trip() {
         &d,
         "/api/v1/agents",
         &serde_json::json!({"agent_id": "ai:alice", "agent_type": "ai:generic"}),
-        None,
+        Some("ai:alice"),
     )
     .await;
     let _ = route_post(
         &d,
         "/api/v1/agents",
         &serde_json::json!({"agent_id": "ai:bob", "agent_type": "ai:generic"}),
-        None,
+        Some("ai:bob"),
     )
     .await;
 
@@ -9364,6 +10051,10 @@ fn http_notify_rejects_missing_payload() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn http_inbox_cross_source_agent_id_body_vs_query_vs_header() {
     // Cross-source agent_id — the inbox endpoint accepts the owner via
     // the query string OR an X-Agent-Id header. All three forms are
@@ -9393,9 +10084,13 @@ fn http_inbox_cross_source_agent_id_body_vs_query_vs_header() {
     let out = std::process::Command::new("curl")
         .args([
             "-s",
+            "-m",
+            CURL_REQUEST_MAX_SECS,
             "-H",
             "x-agent-id: ai:bob",
-            &format!("http://127.0.0.1:{}/api/v1/inbox?limit=5", d.port),
+            "--cacert",
+            tls_cert(),
+            &format!("https://127.0.0.1:{}/api/v1/inbox?limit=5", d.port),
         ])
         .output()
         .unwrap();
@@ -9414,7 +10109,7 @@ async fn http_subscriptions_s33_shape_round_trip() {
         &d,
         "/api/v1/agents",
         &serde_json::json!({"agent_id": "ai:bob", "agent_type": "ai:generic"}),
-        None,
+        Some("ai:bob"),
     )
     .await;
     let ns = format!(
@@ -9476,7 +10171,7 @@ fn http_subscribe_rejects_missing_shape() {
         d.port,
         "/api/v1/agents",
         &serde_json::json!({"agent_id": "ai:bob", "agent_type": "ai:generic"}),
-        None,
+        Some("ai:bob"),
     );
     let (code, _body) = curl_post(
         d.port,
@@ -9691,7 +10386,49 @@ fn http_archive_by_ids_end_to_end_moves_row_from_active_to_archive() {
 // HTTP mocking — the whole point is to exercise the network path.
 // ---------------------------------------------------------------------------
 
-/// Spawn a leader serve daemon with `--quorum-writes W --quorum-peers url…`.
+/// #9996 — the outbound scope a fan-out leader needs: every peer admits every
+/// namespace explicitly (`**`). Without it the leader sends nothing (deny by
+/// default), which is the contract, not what these fan-out tests exercise.
+fn all_namespaces_outbound_scope(peer_urls: &[String]) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = peer_urls
+        .iter()
+        .map(|u| {
+            (
+                u.clone(),
+                serde_json::json!({ "allowed_namespaces": ["**"] }),
+            )
+        })
+        .collect();
+    serde_json::Value::Object(map).to_string()
+}
+
+/// #9996 — an outbound scope that admits `patterns` for every peer in
+/// `peer_urls`.
+fn outbound_scope_json(peer_urls: &[String], patterns: &[&str]) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = peer_urls
+        .iter()
+        .map(|u| {
+            (
+                u.clone(),
+                serde_json::json!({ "allowed_namespaces": patterns }),
+            )
+        })
+        .collect();
+    serde_json::Value::Object(map).to_string()
+}
+
+/// Spawn a leader serve daemon with `--quorum-writes W --quorum-peers url…`
+/// whose every peer admits every namespace (see [`spawn_leader_scoped`]).
+fn spawn_leader(quorum_writes: usize, peer_urls: &[String]) -> DaemonGuard {
+    spawn_leader_scoped(
+        quorum_writes,
+        peer_urls,
+        &all_namespaces_outbound_scope(peer_urls),
+    )
+}
+
+/// Spawn a leader serve daemon with `--quorum-writes W --quorum-peers url…`
+/// and the outbound scope `outbound_scope` (#9996).
 /// Extends `DaemonGuard` without modifying the existing helper.
 ///
 /// Retries up to 3 times on "leader never came up" — the only known
@@ -9700,8 +10437,13 @@ fn http_archive_by_ids_end_to_end_moves_row_from_active_to_archive() {
 /// observation, 2026-05-13, v0.7.1-fold). Each retry gets a fresh
 /// port + DB path so a leaked listener from a stuck child can't
 /// chain-fail subsequent attempts.
-fn spawn_leader(quorum_writes: usize, peer_urls: &[String]) -> DaemonGuard {
+fn spawn_leader_scoped(
+    quorum_writes: usize,
+    peer_urls: &[String],
+    outbound_scope: &str,
+) -> DaemonGuard {
     let bin = env!("CARGO_BIN_EXE_ai-memory");
+    let mut last_fail: Option<(u16, String, std::path::PathBuf)> = None;
     for attempt in 1..=3u8 {
         let db = integration_scratch_db("http-parity-leader");
         let port = free_port();
@@ -9711,6 +10453,10 @@ fn spawn_leader(quorum_writes: usize, peer_urls: &[String]) -> DaemonGuard {
             "serve".into(),
             "--port".into(),
             port.to_string(),
+            "--tls-cert".into(),
+            tls_cert().into(),
+            "--tls-key".into(),
+            tls_key().into(),
         ];
         if quorum_writes > 0 && !peer_urls.is_empty() {
             args.push("--quorum-writes".into());
@@ -9722,26 +10468,49 @@ fn spawn_leader(quorum_writes: usize, peer_urls: &[String]) -> DaemonGuard {
             // sync_push POSTs under a burst).
             args.push("--quorum-timeout-ms".into());
             args.push("15000".into());
+            args.push("--quorum-ca-cert".into());
+            args.push(tls_cert().into());
         }
+        let (stderr_file, stderr_log) = serve_stderr_log();
         let mut child = cmd(bin)
             .args(&args)
+            .env("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE", outbound_scope)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr_file))
             .spawn()
             .unwrap();
-        if wait_for_health(port) {
-            return DaemonGuard { child, port, db };
+        match wait_for_health(port, &mut child) {
+            Ok(()) => {
+                return DaemonGuard {
+                    child,
+                    port,
+                    db,
+                    stderr_log,
+                };
+            }
+            Err(why) => {
+                // Kill the stuck child and try again. The most common cause is a
+                // cross-binary port grab between free_port and the child's bind.
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&db);
+                eprintln!(
+                    "spawn_leader attempt {attempt}/3 failed on port {port} ({why}); retrying with fresh port"
+                );
+                if let Some((_, _, prev_log)) = last_fail.take() {
+                    let _ = std::fs::remove_file(prev_log);
+                }
+                last_fail = Some((port, why, stderr_log));
+            }
         }
-        // Kill the stuck child and try again. The most common cause is a
-        // cross-binary port grab between free_port and the child's bind.
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_file(&db);
-        eprintln!(
-            "spawn_leader attempt {attempt}/3 failed on port {port}; retrying with fresh port"
-        );
     }
-    panic!("leader serve never came up after 3 attempts");
+    let (port, why, stderr_log) = last_fail.expect("spawn_leader made 3 attempts");
+    panic_health_failed(
+        "leader serve never came up after 3 attempts",
+        port,
+        &why,
+        &stderr_log,
+    );
 }
 
 /// Poll GET `/api/v1/memories` on `peer_port` filtered by `namespace`
@@ -9802,7 +10571,7 @@ fn http_bulk_create_fans_out_concurrently() {
     // (not 500) to keep the suite fast while still being long enough that
     // sequential-100ms would exceed the bound.
     let peer = DaemonGuard::spawn();
-    let peer_urls = vec![format!("http://127.0.0.1:{}", peer.port)];
+    let peer_urls = vec![format!("https://127.0.0.1:{}", peer.port)];
     // quorum_writes=2 over a single peer (n=2) forces every fanout to ack
     // the peer before `bulk_create` finalises the row. That keeps the
     // concurrency guarantee visible: sequential fanout would need
@@ -9887,7 +10656,7 @@ fn http_notify_fans_out_to_peers_so_target_inbox_sees_it() {
     // quorum_writes=2 on n=2 forces the notify fanout to land on the peer
     // before the HTTP response returns. That pins the test on the actual
     // fanout (the S32 regression), not on background detach timing.
-    let leader = spawn_leader(2, &[format!("http://127.0.0.1:{}", peer.port)]);
+    let leader = spawn_leader(2, &[format!("https://127.0.0.1:{}", peer.port)]);
 
     let (code, _body) = curl_post(
         leader.port,
@@ -9922,6 +10691,183 @@ fn http_notify_fans_out_to_peers_so_target_inbox_sees_it() {
         found,
         "bob's inbox on peer never saw alice's notify within 10s"
     );
+}
+
+/// #9996 — rows of `namespace` in the SQLite db at `db` (0 while the db or
+/// its table does not exist yet).
+fn rows_in_namespace_9996(db: &std::path::Path, namespace: &str) -> i64 {
+    let Ok(conn) = rusqlite::Connection::open(db) else {
+        return 0;
+    };
+    conn.query_row(
+        "SELECT count(*) FROM memories WHERE namespace = ?1",
+        [namespace],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// #9996 — `sync_state` rows of `db` with a recorded push cursor.
+fn pushed_cursors_9996(db: &std::path::Path) -> i64 {
+    let Ok(conn) = rusqlite::Connection::open(db) else {
+        return 0;
+    };
+    conn.query_row(
+        "SELECT count(*) FROM sync_state WHERE last_pushed_at IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// #9996 — a sync-daemon over `db` pushing to `peer_url`, with the outbound
+/// scope `scope` (`None`: the variable is unset, so every peer is denied).
+fn spawn_sync_daemon_9996(db: &std::path::Path, peer_url: &str, scope: Option<&str>) -> ChildGuard {
+    let bin = env!("CARGO_BIN_EXE_ai-memory");
+    let mut c = cmd(bin);
+    c.args([
+        "--db",
+        db.to_str().unwrap(),
+        "--agent-id",
+        "peer-a-9996",
+        "sync-daemon",
+        "--peers",
+        peer_url,
+        "--interval",
+        "1",
+        "--ca-cert",
+        tls_cert(),
+    ]);
+    match scope {
+        Some(s) => c.env("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE", s),
+        None => c.env_remove("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE"),
+    };
+    let child = c
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    ChildGuard::new(child)
+}
+
+/// #9996 (vote V2-9996 C-4) — the quorum denominator is the peers the
+/// outbound scope admits. A W=2 leader whose only peer is outside the
+/// write's namespace answers 202 `quorum_met:false` with the typed reason
+/// `outbound_scope` (not `timeout`), and the peer receives no row.
+#[test]
+fn quorum_shortfall_names_outbound_scope_9996() {
+    let peer = DaemonGuard::spawn();
+    let peer_urls = vec![format!("https://127.0.0.1:{}", peer.port)];
+    let leader = spawn_leader_scoped(
+        2,
+        &peer_urls,
+        &outbound_scope_json(&peer_urls, &["c4-other-9996/**"]),
+    );
+    let (code, body) = curl_post(
+        leader.port,
+        "/api/v1/memories",
+        &serde_json::json!({
+            "tier": "long",
+            "namespace": "c4-scope-9996",
+            "title": "c4 out of scope",
+            "content": "the only peer may not receive this namespace",
+            "tags": [],
+            "priority": 5,
+            "confidence": 1.0,
+            "source": "api",
+            "metadata": {"scope": "collective"},
+        }),
+        Some("alice"),
+    );
+    // G12 contract: the local row committed, so the shortfall is a 202 with
+    // the replication state, never a 5xx — and never quorum-met.
+    assert_eq!(code, "202", "body: {body}");
+    assert_eq!(body["quorum_met"], false, "body: {body}");
+    assert_eq!(body["reason"], "outbound_scope", "body: {body}");
+    assert_ne!(body["reason"], "timeout", "body: {body}");
+    assert_eq!(body["needed"], 2, "body: {body}");
+    assert_eq!(body["acks"], 1, "body: {body}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(rows_in_namespace_9996(&peer.db, "c4-scope-9996"), 0);
+}
+
+/// #9996 (vote V2-9996 C-7) — after a scope is granted or widened, catch-up
+/// delivers the in-scope memories written while the peer was denied or
+/// narrowed, with no manual replay. Two daemons: a sync-daemon over db A
+/// pushing to serve B. Run 1 denies B (nothing sent, no cursor); run 2
+/// narrows B to another namespace (nothing sent, the push cursor moves past
+/// the rows); run 3 widens B to the rows' namespace and B converges.
+#[test]
+fn sync_daemon_catchup_after_scope_grant_converges_9996() {
+    let bin = env!("CARGO_BIN_EXE_ai-memory");
+    let peer = DaemonGuard::spawn();
+    let peer_url = format!("https://127.0.0.1:{}", peer.port);
+    let db_a = integration_scratch_db("c7-9996-a");
+    let ns = "c7-scope-9996";
+    for title in ["c7 first", "c7 second"] {
+        let out = cmd(bin)
+            .args([
+                "--db",
+                db_a.to_str().unwrap(),
+                "--agent-id",
+                "peer-a-9996",
+                "--json",
+                "store",
+                "-t",
+                "long",
+                "-n",
+                ns,
+                "-T",
+                title,
+                "--content",
+                "written while the peer was denied",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "store failed: {out:?}");
+    }
+
+    // Run 1 — deny: the daemon cycles, B gets nothing, no push cursor.
+    let run = spawn_sync_daemon_9996(&db_a, &peer_url, None);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    drop(run);
+    assert_eq!(rows_in_namespace_9996(&peer.db, ns), 0, "deny sent rows");
+    assert_eq!(pushed_cursors_9996(&db_a), 0, "deny moved the push cursor");
+
+    // Run 2 — narrowed to another namespace: nothing in scope, the cursor
+    // moves past the rows.
+    let narrowed = outbound_scope_json(std::slice::from_ref(&peer_url), &["c7-other-9996/**"]);
+    let run = spawn_sync_daemon_9996(&db_a, &peer_url, Some(&narrowed));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while pushed_cursors_9996(&db_a) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    drop(run);
+    assert_eq!(
+        pushed_cursors_9996(&db_a),
+        1,
+        "narrowed run never moved the cursor"
+    );
+    assert_eq!(
+        rows_in_namespace_9996(&peer.db, ns),
+        0,
+        "narrowed sent rows"
+    );
+
+    // Run 3 — widened to the rows' namespace: B converges with no replay.
+    let widened = outbound_scope_json(std::slice::from_ref(&peer_url), &["c7-scope-9996"]);
+    let run = spawn_sync_daemon_9996(&db_a, &peer_url, Some(&widened));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rows_in_namespace_9996(&peer.db, ns) < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    drop(run);
+    assert_eq!(
+        rows_in_namespace_9996(&peer.db, ns),
+        2,
+        "widened scope never converged"
+    );
+    let _ = std::fs::remove_file(&db_a);
 }
 
 #[test]
@@ -10004,7 +10950,7 @@ fn http_archive_restore_fans_out() {
     // quorum_writes=2 on n=2 forces each write (create, archive, restore)
     // to ack the peer before returning — deterministic end-state for the
     // peer_port polls below.
-    let leader = spawn_leader(2, &[format!("http://127.0.0.1:{}", peer.port)]);
+    let leader = spawn_leader(2, &[format!("https://127.0.0.1:{}", peer.port)]);
 
     // 1. Seed on leader; fanout lands the write on peer.
     let (code, created) = curl_post(
@@ -10089,7 +11035,9 @@ fn http_sync_since_echoes_since_param() {
     //   1. updated_since in the response body equals the supplied param
     //      (proves handler-side since-parsing didn't silently drop it).
     //   2. memories[] contains the just-posted row.
-    let d = DaemonGuard::spawn();
+    // #9996 — the pull is a signed pull by a peer the outbound scope names.
+    let puller = enrol_pull_peer_9996(S39_PULL_PEER_9996);
+    let d = spawn_signed_pull_daemon_9996(S39_PULL_PEER_9996);
 
     // 2 minutes ago, RFC 3339.
     let since = (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339();
@@ -10117,7 +11065,11 @@ fn http_sync_since_echoes_since_param() {
     // otherwise treat `+` as a space. RFC 3339 always has either `Z` or
     // `±HH:MM`.
     let encoded = since.replace('+', "%2B").replace(':', "%3A");
-    let (code, body) = curl_get(d.port, &format!("/api/v1/sync/since?since={encoded}"));
+    let (code, body) = curl_get_signed_pull_9996(
+        d.port,
+        &format!("/api/v1/sync/since?since={encoded}"),
+        &puller,
+    );
     assert_eq!(code, "200", "sync_since body: {body}");
     assert_eq!(
         body["updated_since"].as_str().unwrap_or_default(),
@@ -10142,7 +11094,13 @@ fn http_list_memories_cap_raised_to_max_bulk_size() {
     // `GET /memories?limit=1000` — the old cap made that impossible.
     // This test pins the ceiling at `MAX_BULK_SIZE` (1000) and verifies
     // that a mid-range request (300) returns the full set.
-    let d = DaemonGuard::spawn();
+    // Point the spawned daemon's `HF_HOME` at an empty scratch directory
+    // alongside `cmd()`'s `AI_MEMORY_EMBED_OFFLINE=1` so this HTTP list-cap
+    // test exercises the keyword path instead of running 300 unoptimized
+    // instrumented neural embedding forward passes under `cargo-llvm-cov`.
+    let empty_hf = integration_scratch_root().join(format!("hf-empty-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&empty_hf).unwrap();
+    let d = DaemonGuard::spawn_with_env(&[("HF_HOME", empty_hf.to_str().unwrap())]);
 
     let n = 300usize;
     let bodies: Vec<serde_json::Value> = (0..n)
@@ -10160,13 +11118,18 @@ fn http_list_memories_cap_raised_to_max_bulk_size() {
             })
         })
         .collect();
-    let (code, resp) = curl_post(
-        d.port,
-        "/api/v1/memories/bulk",
-        &serde_json::Value::Array(bodies),
-        Some("ai:list-cap"),
-    );
-    assert_eq!(code, "200", "bulk_create: {resp}");
+    // Seed in 100-row chunks so each bulk POST stays well under curl's 30 s
+    // request timeout while testing GET /memories?limit=500 and ?limit=2000
+    // caps over all 300 rows.
+    for chunk in bodies.chunks(100) {
+        let (code, resp) = curl_post(
+            d.port,
+            "/api/v1/memories/bulk",
+            &serde_json::Value::Array(chunk.to_vec()),
+            Some("ai:list-cap"),
+        );
+        assert_eq!(code, "200", "bulk_create: {resp}");
+    }
 
     // Explicit limit > 200 must now return all 300 rows.
     // #910 — read back as the same principal that wrote so the
@@ -10501,7 +11464,9 @@ fn http_sync_since_returns_post_checkpoint_writes() {
     // the result contains exactly the second batch. If this passes,
     // the S39 scenario failure in a2a-hermes is a harness ssh
     // STOP/CONT reliability issue, not a product bug.
-    let d = DaemonGuard::spawn();
+    // #9996 — the pull is a signed pull by a peer the outbound scope names.
+    let puller = enrol_pull_peer_9996(S39_PULL_PEER_9996);
+    let d = spawn_signed_pull_daemon_9996(S39_PULL_PEER_9996);
 
     // Batch 1: 10 memories.
     for i in 0..10 {
@@ -10555,9 +11520,10 @@ fn http_sync_since_returns_post_checkpoint_writes() {
 
     // Query /sync/since?since=<checkpoint>.
     let encoded = checkpoint.replace('+', "%2B").replace(':', "%3A");
-    let (code, body) = curl_get(
+    let (code, body) = curl_get_signed_pull_9996(
         d.port,
         &format!("/api/v1/sync/since?since={encoded}&limit=1000"),
+        &puller,
     );
     assert_eq!(code, "200", "sync_since: {body}");
     let mems = body["memories"].as_array().expect("memories array");
@@ -10588,7 +11554,7 @@ fn http_pending_governance_approve_rejects_cross_peer() {
     // surfaces it. Without broadcast_pending_quorum the peer sees
     // nothing and cross-peer approve is impossible.
     let peer = DaemonGuard::spawn();
-    let leader = spawn_leader(2, &[format!("http://127.0.0.1:{}", peer.port)]);
+    let leader = spawn_leader(2, &[format!("https://127.0.0.1:{}", peer.port)]);
 
     // Seed the governance standard on the leader with write=approve.
     // The namespace_meta fanout will carry the pointer to the peer.
@@ -10681,7 +11647,7 @@ fn http_namespace_standard_meta_fans_out() {
     // tuple on the peer so `GET /namespaces/child/standard?inherit=true`
     // on the peer walks to the correct parent.
     let peer = DaemonGuard::spawn();
-    let leader = spawn_leader(2, &[format!("http://127.0.0.1:{}", peer.port)]);
+    let leader = spawn_leader(2, &[format!("https://127.0.0.1:{}", peer.port)]);
 
     // Seed a standard memory on leader (fans out to peer automatically).
     let (code, created) = curl_post(
@@ -10784,27 +11750,35 @@ fn test_curator_autonomy_end_to_end_cycle() {
         );
     }
 
-    // Run curator in dry-run mode (single cycle, no writes)
+    // Run curator in dry-run mode (single cycle, no writes).
+    // `--json` is a CuratorArgs flag (not a global), so it must sit
+    // AFTER `curator`. A leading `--json` is silently ignored and the
+    // human "curator cycle report" then fails JSON parse at column 1.
     let output = cmd(binary)
         .args([
             "--db",
             db_path.to_str().unwrap(),
-            "--json",
             "curator",
             "--once",
             "--dry-run",
+            "--json",
         ])
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "curator failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        "curator failed: status={:?} stdout={stdout:?} stderr={stderr:?}",
+        output.status
     );
 
-    // Parse the JSON report
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("curator output should be valid JSON");
+    // Parse the JSON report. Skip any tracing prefix if one leaked
+    // past RUST_LOG=error (first `{` is the CuratorReport object).
+    let json_src = stdout.find('{').map_or(stdout.trim(), |i| &stdout[i..]);
+    let report: serde_json::Value = serde_json::from_str(json_src.trim()).unwrap_or_else(|e| {
+        panic!("curator output should be valid JSON: {e}\nstdout={stdout:?}\nstderr={stderr:?}")
+    });
 
     // Assert that the curator cycle ran
     assert!(report["memories_scanned"].as_u64().is_some());
@@ -10866,12 +11840,10 @@ async fn spawn_inproc_mock_peer(
             behaviour,
             count: counter.clone(),
         });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-    (format!("http://{addr}"), counter)
+    // #3705 — mock peers serve TLS with the process leaf; the leader's
+    // federation client (`federation_cfg_for_test`) trusts exactly it.
+    let (port, _handle) = tls().serve_router(app).await;
+    (common::tls::TestTls::base_url(port), counter)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -10883,8 +11855,8 @@ enum InprocPeerBehaviour {
 
 /// Build a `FederationConfig` pointing the leader at the given peer URLs
 /// with `W=quorum_writes` and a short ack timeout. Mirrors
-/// `FederationConfig::build()` minus the TLS plumbing — the test peers
-/// are plain HTTP, and there's no CA/identity work to do.
+/// `FederationConfig::build()` with the process test leaf as the CA — the
+/// mock peers serve TLS (#3705), so the client verifies them.
 #[allow(dead_code)]
 fn federation_cfg_for_test(
     peer_urls: &[String],
@@ -10892,12 +11864,14 @@ fn federation_cfg_for_test(
     timeout_ms: u64,
 ) -> ai_memory::federation::FederationConfig {
     use std::time::Duration;
+    // Coverage `--tests` does not run `bootstrap_serve`, so
+    // `check_governed` would refuse outbound POSTs (HOOK_NOT_INSTALLED)
+    // and agent-register would return 202 under-replicated instead of 200/201.
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let timeout = Duration::from_millis(timeout_ms);
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(2))
-        .build()
-        .expect("build test reqwest client");
+    // #3705 — verifies the mock peers' leaf (no accept-any bypass).
+    let client = tls().async_client_with_timeout(timeout);
     let n = 1 + peer_urls.len();
     let policy = ai_memory::replication::QuorumPolicy::new(
         n,
@@ -10914,6 +11888,8 @@ fn federation_cfg_for_test(
             ai_memory::federation::PeerEndpoint {
                 id: format!("peer-{i}"),
                 sync_push_url: format!("{trimmed}/api/v1/sync/push"),
+                outbound_scope:
+                    ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
             }
         })
         .collect();
@@ -10924,7 +11900,6 @@ fn federation_cfg_for_test(
         sender_agent_id: "ai:fed-test".to_string(),
         api_key: None,
         signing_key: None,
-        #[cfg(feature = "sal")]
         dlq_sink: None,
     }
 }
@@ -10966,7 +11941,7 @@ async fn test_quorum_partial_failure_with_timeout() {
         &leader,
         "/api/v1/agents",
         &serde_json::json!({"agent_id": "ai:fed-test", "agent_type": "ai:test"}),
-        None,
+        Some("ai:fed-test"),
     )
     .await;
     assert!(
@@ -11077,7 +12052,7 @@ async fn test_subscription_webhook_namespace_filter() {
         &d,
         "/api/v1/agents",
         &serde_json::json!({"agent_id": "webhook-receiver", "agent_type": "ai:generic"}),
-        None,
+        Some("webhook-receiver"),
     )
     .await;
 
@@ -11201,6 +12176,10 @@ fn spawn_leader_with_timeout(
         "serve".into(),
         "--port".into(),
         port.to_string(),
+        "--tls-cert".into(),
+        tls_cert().into(),
+        "--tls-key".into(),
+        tls_key().into(),
     ];
     if quorum_writes > 0 && !peer_urls.is_empty() {
         args.push("--quorum-writes".into());
@@ -11209,18 +12188,36 @@ fn spawn_leader_with_timeout(
         args.push(peer_urls.join(","));
         args.push("--quorum-timeout-ms".into());
         args.push(timeout_ms.to_string());
+        args.push("--quorum-ca-cert".into());
+        args.push(tls_cert().into());
     }
-    let child = cmd(bin)
+    let (stderr_file, stderr_log) = serve_stderr_log();
+    let mut child = cmd(bin)
         .args(&args)
+        .env(
+            "AI_MEMORY_FED_PEER_OUTBOUND_SCOPE",
+            all_namespaces_outbound_scope(peer_urls),
+        )
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr_file))
         .spawn()
         .unwrap();
-    assert!(wait_for_health(port), "leader serve never came up");
-    DaemonGuard { child, port, db }
+    if let Err(why) = wait_for_health(port, &mut child) {
+        panic_health_failed("leader serve never came up", port, &why, &stderr_log);
+    }
+    DaemonGuard {
+        child,
+        port,
+        db,
+        stderr_log,
+    }
 }
 
 #[allow(dead_code)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn curl_put(
     port: u16,
     path: &str,
@@ -11229,6 +12226,8 @@ fn curl_put(
 ) -> (String, serde_json::Value) {
     let mut args: Vec<String> = vec![
         "-s".into(),
+        "-m".into(),
+        CURL_REQUEST_MAX_SECS.into(),
         "-w".into(),
         "\n%{http_code}".into(),
         "-X".into(),
@@ -11245,7 +12244,9 @@ fn curl_put(
     std::fs::write(&payload_path, body.to_string()).unwrap();
     args.push("--data-binary".into());
     args.push(format!("@{}", payload_path.display()));
-    args.push(format!("http://127.0.0.1:{port}{path}"));
+    args.push("--cacert".into());
+    args.push(tls_cert().into());
+    args.push(format!("https://127.0.0.1:{port}{path}"));
     let out = std::process::Command::new("curl")
         .args(&args)
         .output()
@@ -11272,6 +12273,24 @@ fn curl_put(
 ///
 /// Phase 3 (6 governance/webhook): `approve_pending`, `reject_pending`, `register_agent`,
 /// notify, subscribe, unsubscribe.
+/// #3778 — `OneshotDaemon::new()` itself declares the permissive attestation
+/// posture for the in-process HTTP-direct surface: after construction the
+/// resolver reads "permissive" whether or not any sibling test ran first.
+/// (The strict posture — an unsigned `POST /api/v1/memories` refused with
+/// `ATTESTATION_FAILED` when attestation is required — is pinned in its own
+/// process by `tests/oneshot_daemon_attestation_3778.rs`, because that
+/// binary may mutate the env; this one never sets it to a strict value.)
+#[tokio::test]
+async fn oneshot_daemon_declares_the_attestation_opt_out_3778() {
+    let _d = OneshotDaemon::new();
+    assert!(
+        !ai_memory::identity::attest::require_agent_attestation_for(
+            ai_memory::identity::attest::WriteSurface::HttpDirect
+        ),
+        "OneshotDaemon::new must leave the HTTP-direct surface permissive"
+    );
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // smoke matrix: 30+ HTTP scenarios driven by one runtime
 async fn http_smoke_matrix_phases_1_3() {
@@ -11546,7 +12565,7 @@ async fn http_smoke_matrix_phases_1_3() {
                 "agent_type": "ai:claude-opus-4.7",
                 "capabilities": ["test"]
             }),
-            None,
+            Some("ai:smoke-agent-2"),
         )
         .await;
         assert_eq!(code, "201", "register_agent: {body}");
@@ -11571,6 +12590,14 @@ async fn http_smoke_matrix_phases_1_3() {
 
     // POST /api/v1/subscriptions — subscribe
     // R3-S1.HMAC (2026-05-13): supply per-sub secret.
+    // #3775 — the caller is NAMED on both calls: a subscription is
+    // owner-bound (`created_by`; list/unsubscribe are caller-scoped), so an
+    // anonymous POST is refused 403 IDENTITY_REQUIRED and the pre-#3775
+    // anonymous shape of this cell passed vacuously (the anonymous DELETE
+    // resolved a fresh `anonymous:req-*` principal, matched nothing, and
+    // answered `200 removed:false` until #3407 made that a 403). The
+    // unsubscribe now asserts `removed: true`, so the smoke matrix proves
+    // the round trip instead of merely surviving it.
     {
         let (code, body) = route_post(
             &d,
@@ -11580,17 +12607,26 @@ async fn http_smoke_matrix_phases_1_3() {
                 "events": "*",
                 "secret": "smoke-secret",
             }),
-            None,
+            Some("ai:smoke-agent"),
         )
         .await;
         assert_eq!(code, "201", "subscribe: {body}");
-        let sub_id = body.get("id").map(|v| v.as_str().unwrap().to_string());
+        let sub_id = body["id"].as_str().expect("subscription id").to_string();
 
-        // DELETE /api/v1/subscriptions — unsubscribe
-        if let Some(id) = sub_id {
-            let code = route_delete(&d, &format!("/api/v1/subscriptions?id={id}"), None).await;
-            assert!(code == "204" || code == "200", "unsubscribe code: {code}");
-        }
+        // DELETE /api/v1/subscriptions — unsubscribe, by the creator.
+        let (status, body) = d
+            .request(
+                "DELETE",
+                &format!("/api/v1/subscriptions?id={sub_id}"),
+                None,
+                Some("ai:smoke-agent"),
+            )
+            .await;
+        assert_eq!(status.as_u16(), 200, "unsubscribe: {body}");
+        assert_eq!(
+            body["removed"], true,
+            "unsubscribe must remove the row it created: {body}"
+        );
     }
 
     // POST /api/v1/pending/{id}/approve — test with nonexistent id.
@@ -12374,7 +13410,18 @@ fn test_cli_smoke_canonical_paths() {
     );
     assert!(backup_output.status.success(), "backup failed");
 
-    // 19. bench: run microbench (with minimal iterations to stay fast)
+    // 19. bench: run microbench (with minimal iterations to stay fast).
+    //
+    // `--report-only` is REQUIRED here: this is a CLI smoke, not a perf gate.
+    // Without it `cmd_bench` bails whenever any measured p95 exceeds its
+    // budget by >10%, which made this step an undeclared performance
+    // assertion — and it duly went red on a self-hosted runner that was at
+    // load 36 running the rest of this suite (CI run 32556214239, job
+    // `Check (linux-fed,sqlite)`). The budgets are calibrated to GitHub-hosted
+    // `ubuntu-latest` (`PERFORMANCE.md` §"Measurement methodology", hardware
+    // multiplier 1.0) and are enforced by the one gate that runs there,
+    // `.github/workflows/bench.yml`. What this step must prove is that the
+    // subcommand runs and emits a well-formed JSON envelope.
     let bench_output = cmd_output_or_panic(
         binary,
         &[
@@ -12386,12 +13433,44 @@ fn test_cli_smoke_canonical_paths() {
             "2",
             "--warmup",
             "0",
+            "--report-only",
         ],
     );
     assert!(bench_output.status.success(), "bench failed");
     let bench_result: serde_json::Value =
         serde_json::from_slice(&bench_output.stdout).expect("bench --json must be valid JSON");
     assert!(bench_result["results"].is_array());
+    assert_eq!(
+        bench_result["report_only"],
+        serde_json::json!(true),
+        "bench --report-only must surface the mode in the JSON envelope"
+    );
+    let bench_rows = bench_result["results"]
+        .as_array()
+        .expect("bench results must be a JSON array");
+    assert!(
+        !bench_rows.is_empty(),
+        "bench must report at least one operation"
+    );
+    for r in bench_rows {
+        assert!(
+            r["operation"].is_string(),
+            "each bench result needs an `operation`: {r}"
+        );
+        assert!(
+            r["measured_p95_ms"].is_number(),
+            "each bench result needs a numeric `measured_p95_ms`: {r}"
+        );
+        assert!(
+            r["target_p95_ms"].is_number(),
+            "each bench result needs a numeric `target_p95_ms`: {r}"
+        );
+        let verdict = r["status"].as_str().unwrap_or_default();
+        assert!(
+            verdict == "pass" || verdict == "fail",
+            "each bench result needs a `status` of pass|fail, got {verdict:?}: {r}"
+        );
+    }
 
     // Cleanup
     let _ = std::fs::remove_dir_all(&backup_dir);
@@ -12883,7 +13962,7 @@ fn build_serve_state(
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -12893,17 +13972,30 @@ fn build_serve_state(
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (api_key_state, app_state)
 }
@@ -12937,28 +14029,18 @@ async fn test_daemon_cmd_serve_responds_to_health_then_terminates() {
         .await
     });
 
-    // Wait for the listener to come up. ~5s budget with 100ms backoff —
-    // identical wait_for_health semantics as the prior subprocess test,
-    // but talking to the in-process daemon over the loopback socket.
-    let mut ready = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(resp) = reqwest::get(&format!("http://127.0.0.1:{port}/api/v1/health")).await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(
-        ready,
-        "serve health probe never returned 200 — in-process HTTP daemon failed to bind"
-    );
+    // Wait for the listener — bounded probe (#3140 Fable FOLLOW-UP (a);
+    // the previous `reqwest::get` default client had no request timeout).
+    wait_for_http_ready(&addr, DAEMON_READY_TIMEOUT)
+        .await
+        .expect("serve health probe never returned 200 — in-process HTTP daemon failed to bind");
 
     // Hit /api/v1/health a second time to exercise the handler path (same
     // assertion the prior subprocess test made, but against the in-process
     // daemon — coverage attribution lands on `handlers::health`).
-    let resp = reqwest::get(&format!("http://127.0.0.1:{port}/api/v1/health"))
+    let resp = bounded_test_client()
+        .get(format!("http://127.0.0.1:{port}/api/v1/health"))
+        .send()
         .await
         .expect("health request must succeed");
     assert_eq!(
@@ -13002,44 +14084,30 @@ async fn test_daemon_cmd_sync_daemon_pulls_then_terminates() {
         let _ = ai_memory::db::open(&db_local).unwrap();
     }
 
-    // 1. Stand up an in-process peer via serve_http_with_shutdown.
-    let peer_port = free_port();
-    let peer_addr = format!("127.0.0.1:{peer_port}");
+    // 1. Stand up an in-process peer over TLS (#3705 — the sync daemon now
+    //    refuses every http:// peer, loopback included): the production
+    //    router served through the test leaf; the sync client trusts it.
     let (peer_api_key, peer_state) = build_serve_state(&db_peer);
-    let peer_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
-    let peer_shutdown_for_daemon = peer_shutdown.clone();
-    let peer_addr_for_daemon = peer_addr.clone();
-    let peer_handle = tokio::spawn(async move {
-        ai_memory::daemon_runtime::serve_http_with_shutdown(
-            &peer_addr_for_daemon,
-            peer_api_key,
-            peer_state,
-            peer_shutdown_for_daemon,
-        )
-        .await
-    });
-
-    // Wait for peer readiness.
-    let mut ready = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(resp) = reqwest::get(&format!("http://127.0.0.1:{peer_port}/api/v1/health")).await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(ready, "peer serve never became ready");
+    let peer_router = ai_memory::build_router_with_timeout(
+        peer_api_key,
+        peer_state,
+        std::time::Duration::from_secs(30),
+    );
+    let (peer_port, peer_handle) = tls().serve_router(peer_router).await;
 
     // 2. Run the sync-daemon loop in-process with interval=1 so at least
     //    one full cycle (pull + push) executes before we trigger shutdown.
     let sync_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
     let sync_shutdown_for_daemon = sync_shutdown.clone();
     let db_local_for_daemon = db_local.clone();
-    let peers = vec![format!("http://127.0.0.1:{peer_port}")];
+    let peers = vec![common::tls::TestTls::base_url(peer_port)];
+    // #3705 — the peer serves the test leaf, which the wrapper's default
+    // client does not trust; drive the SAME loop body through the
+    // `_using_client` entry with a client that verifies that leaf.
+    let trusting_client = tls().async_client_with_timeout(std::time::Duration::from_secs(10));
     let sync_handle = tokio::spawn(async move {
-        ai_memory::daemon_runtime::run_sync_daemon_with_shutdown(
+        ai_memory::daemon_runtime::run_sync_daemon_with_shutdown_using_client(
+            trusting_client,
             db_local_for_daemon,
             "test-agent".to_string(),
             peers,
@@ -13069,8 +14137,7 @@ async fn test_daemon_cmd_sync_daemon_pulls_then_terminates() {
     }
 
     // 4. Tear down the peer.
-    peer_shutdown.notify_one();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), peer_handle).await;
+    peer_handle.shutdown();
 
     let _ = std::fs::remove_file(&db_local);
     let _ = std::fs::remove_file(&db_peer);
@@ -13183,22 +14250,9 @@ async fn test_daemon_serve_http_with_shutdown_future_runs_with_custom_cleanup() 
         .await
     });
 
-    // Wait for readiness via the same health-probe pattern as the Wave 2
-    // serve test.
-    let mut ready = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(resp) = reqwest::get(&format!("http://127.0.0.1:{port}/api/v1/health")).await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(
-        ready,
-        "serve_http_with_shutdown_future health probe never returned 200"
-    );
+    wait_for_http_ready(&addr, DAEMON_READY_TIMEOUT)
+        .await
+        .expect("serve_http_with_shutdown_future never became ready");
 
     // Trigger shutdown — the user-supplied future's notified().await wakes,
     // it does the cleanup work, then resolves; axum::serve drains; the
@@ -13241,40 +14295,25 @@ async fn test_daemon_sync_with_shutdown_using_client_accepts_custom_client() {
         let _ = ai_memory::db::open(&db_local).unwrap();
     }
 
-    // 1. In-process peer.
-    let peer_port = free_port();
-    let peer_addr = format!("127.0.0.1:{peer_port}");
+    // 1. Stand up an in-process peer over TLS (#3705 — the sync daemon now
+    //    refuses every http:// peer, loopback included): the production
+    //    router served through the test leaf; the sync client trusts it.
     let (peer_api_key, peer_state) = build_serve_state(&db_peer);
-    let peer_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
-    let peer_shutdown_for_daemon = peer_shutdown.clone();
-    let peer_addr_for_daemon = peer_addr.clone();
-    let peer_handle = tokio::spawn(async move {
-        ai_memory::daemon_runtime::serve_http_with_shutdown(
-            &peer_addr_for_daemon,
-            peer_api_key,
-            peer_state,
-            peer_shutdown_for_daemon,
-        )
-        .await
-    });
-
-    let mut ready = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(resp) = reqwest::get(&format!("http://127.0.0.1:{peer_port}/api/v1/health")).await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(ready, "peer serve never became ready");
+    let peer_router = ai_memory::build_router_with_timeout(
+        peer_api_key,
+        peer_state,
+        std::time::Duration::from_secs(30),
+    );
+    let (peer_port, peer_handle) = tls().serve_router(peer_router).await;
 
     // 2. Build a custom reqwest::Client that differs from the default the
     //    plain run_sync_daemon_with_shutdown wrapper builds — non-default
     //    timeout + a distinct user-agent. This is the production-shaped
     //    use case (cmd_sync_daemon's mTLS client) compressed to test scale.
+    //    #3705 — it also trusts the peer's test leaf (full verification).
     let custom_client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .add_root_certificate(tls().certificate())
         .timeout(std::time::Duration::from_secs(10))
         .user_agent("ai-memory-sync-mprime-test/1")
         .build()
@@ -13284,7 +14323,7 @@ async fn test_daemon_sync_with_shutdown_using_client_accepts_custom_client() {
     let sync_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
     let sync_shutdown_for_daemon = sync_shutdown.clone();
     let db_local_for_daemon = db_local.clone();
-    let peers = vec![format!("http://127.0.0.1:{peer_port}")];
+    let peers = vec![common::tls::TestTls::base_url(peer_port)];
     let sync_handle = tokio::spawn(async move {
         ai_memory::daemon_runtime::run_sync_daemon_with_shutdown_using_client(
             custom_client,
@@ -13317,8 +14356,7 @@ async fn test_daemon_sync_with_shutdown_using_client_accepts_custom_client() {
         }
     }
 
-    peer_shutdown.notify_one();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), peer_handle).await;
+    peer_handle.shutdown();
 
     let _ = std::fs::remove_file(&db_local);
     let _ = std::fs::remove_file(&db_peer);
@@ -13364,6 +14402,7 @@ async fn test_daemon_curator_with_primitives_runs_with_dry_run_config() {
             Vec::new(),
             Vec::new(),
             false, // compaction_enabled (#1749) — default off
+            true,  // archive_on_gc (#3345) — the curator daemon is the reaper
             None,  // llm — keyword-only path, no LLM (#1440)
             shutdown_for_daemon,
         )
@@ -13389,4 +14428,166 @@ async fn test_daemon_curator_with_primitives_runs_with_dry_run_config() {
     }
 
     let _ = std::fs::remove_file(&db);
+}
+
+// ---------------------------------------------------------------------------
+// #9719 — the fixture key directory must be private to ONE test process.
+//
+// Under `cargo nextest` every test is its own process, so every process runs
+// `isolated_home_and_keys` once. With a single fixed directory, the saves of
+// different processes interleave between the `.priv` and `.pub` renames of
+// `keypair::save` and leave a torn pair that `load` rejects (the #3354
+// "no key was loadable" refusal in every spawned child). The probe below runs
+// the real fixture in several processes at the same time, the shape nextest
+// produces.
+// ---------------------------------------------------------------------------
+
+/// Number of fixture processes started together by the #9719 test.
+const FIXTURE_PROCESS_COUNT_9719: usize = 12;
+/// Env var that turns the probe test into a fixture-running child.
+const FIXTURE_PROBE_ENV_9719: &str = "AI_MEMORY_FIXTURE_PROBE_9719";
+/// Env var carrying the epoch-millisecond instant every child waits for, so
+/// all children enter the fixture together.
+const FIXTURE_PROBE_START_ENV_9719: &str = "AI_MEMORY_FIXTURE_PROBE_START_MS_9719";
+/// Prefix of the single result line a child prints.
+const FIXTURE_PROBE_LINE_9719: &str = "FIXTURE_PROBE_9719";
+/// How far ahead of the spawn loop the common start instant is set.
+const FIXTURE_PROBE_LEAD_MS_9719: u128 = 3000;
+
+/// Field separator of the child result line.
+/// A tab: a space is legal inside a target directory path, a tab is not
+/// produced by any path the fixture builds (the writer asserts it).
+const FIXTURE_PROBE_SEP_9719: char = '\t';
+
+/// Number of fields in the child result line: prefix, HOME, keys dir, loaded.
+const FIXTURE_PROBE_FIELDS_9719: usize = 4;
+
+/// Writer half of the child-to-parent result line.
+fn format_probe_line_9719(home: &std::path::Path, keys: &std::path::Path, loaded: bool) -> String {
+    let sep = FIXTURE_PROBE_SEP_9719;
+    assert!(
+        !home.to_string_lossy().contains(sep) && !keys.to_string_lossy().contains(sep),
+        "fixture path carries the probe separator: {} {}",
+        home.display(),
+        keys.display()
+    );
+    format!(
+        "{FIXTURE_PROBE_LINE_9719}{sep}{}{sep}{}{sep}{loaded}",
+        home.display(),
+        keys.display()
+    )
+}
+
+/// Parser half: the line split into its fields (prefix, HOME, keys, loaded).
+fn parse_probe_line_9719(line: &str) -> Vec<&str> {
+    line.split(FIXTURE_PROBE_SEP_9719).collect()
+}
+
+/// The result line must round-trip paths that carry a space (a target
+/// directory such as `/x/target dir/tmp`): exactly four fields, each exact.
+#[test]
+fn probe_line_round_trips_paths_with_spaces_9719() {
+    let home = std::path::Path::new("/x/target dir/tmp/integration-isolated-1/home");
+    let keys = std::path::Path::new("/x/target dir/tmp/integration-isolated-1/keys");
+    let line = format_probe_line_9719(home, keys, true);
+    let fields = parse_probe_line_9719(&line);
+    assert_eq!(fields.len(), FIXTURE_PROBE_FIELDS_9719, "line: {line}");
+    assert_eq!(fields[0], FIXTURE_PROBE_LINE_9719);
+    assert_eq!(fields[1], "/x/target dir/tmp/integration-isolated-1/home");
+    assert_eq!(fields[2], "/x/target dir/tmp/integration-isolated-1/keys");
+    assert_eq!(fields[3], "true");
+}
+
+/// Child half: a no-op unless the parent test set `FIXTURE_PROBE_ENV_9719`.
+#[test]
+fn fixture_probe_child_9719() {
+    if std::env::var_os(FIXTURE_PROBE_ENV_9719).is_none() {
+        return;
+    }
+    let start_ms: u128 = std::env::var(FIXTURE_PROBE_START_ENV_9719)
+        .expect("start instant")
+        .parse()
+        .expect("start instant is a number");
+    loop {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis();
+        if now >= start_ms {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let (home, keys) = isolated_home_and_keys();
+    let id = ai_memory::identity::resolve_agent_id(None, None).expect("agent id");
+    let loaded = ai_memory::identity::keypair::load(&id, keys).is_ok();
+    println!("{}", format_probe_line_9719(home, keys, loaded));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
+fn fixture_processes_get_distinct_loadable_key_dirs_9719() {
+    let exe = std::env::current_exe().expect("current exe");
+    let start_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis()
+        + FIXTURE_PROBE_LEAD_MS_9719;
+    let children: Vec<std::process::Child> = (0..FIXTURE_PROCESS_COUNT_9719)
+        .map(|_| {
+            std::process::Command::new(&exe)
+                .args(["--exact", "fixture_probe_child_9719", "--nocapture"])
+                .env(FIXTURE_PROBE_ENV_9719, "1")
+                .env(FIXTURE_PROBE_START_ENV_9719, start_ms.to_string())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn fixture probe child")
+        })
+        .collect();
+    let mut homes = std::collections::BTreeSet::new();
+    let mut keys_dirs = std::collections::BTreeSet::new();
+    let id = ai_memory::identity::resolve_agent_id(None, None).expect("agent id");
+    for child in children {
+        let out = child.wait_with_output().expect("wait for probe child");
+        assert!(
+            out.status.success(),
+            "probe child failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line = stdout
+            .lines()
+            .find(|l| l.starts_with(FIXTURE_PROBE_LINE_9719))
+            .unwrap_or_else(|| panic!("no probe line in child output: {stdout}"));
+        let fields = parse_probe_line_9719(line);
+        assert_eq!(
+            fields.len(),
+            FIXTURE_PROBE_FIELDS_9719,
+            "probe line shape: {line}"
+        );
+        assert_eq!(
+            fields[3], "true",
+            "child saw an unloadable key pair: {line}"
+        );
+        homes.insert(fields[1].to_string());
+        keys_dirs.insert(fields[2].to_string());
+    }
+    assert_eq!(
+        keys_dirs.len(),
+        FIXTURE_PROCESS_COUNT_9719,
+        "every fixture process needs its own keys dir: {keys_dirs:?}"
+    );
+    assert_eq!(
+        homes.len(),
+        FIXTURE_PROCESS_COUNT_9719,
+        "every fixture process needs its own HOME: {homes:?}"
+    );
+    // Each child already proved `keypair::load(&id, keys).is_ok()` while alive
+    // (`fields[3] == "true"` above); `remove_root_at_exit` cleans up the child's
+    // per-process dir on exit, so the parent must not assume it still exists.
+    let _ = id;
 }

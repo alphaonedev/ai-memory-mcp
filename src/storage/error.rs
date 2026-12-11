@@ -100,6 +100,14 @@ pub enum StorageError {
         requester: String,
     },
 
+    /// #4419 — approved pending replay refused because the requester's current
+    /// write/action admission no longer allows the write (CWE-613 / CWE-863).
+    PendingReplayAdmissionDenied {
+        pending_id: String,
+        namespace: String,
+        reason: String,
+    },
+
     /// Title / uniqueness conflict (existing memory or entity collision
     /// in the same namespace, or backend exhaustion of versioned-title
     /// suffixes within the cap).
@@ -115,8 +123,10 @@ pub enum StorageError {
     /// DB is corrupt.
     ArchiveSupersedeFailed { archived_id: String },
 
-    /// SQLCipher build started without `AI_MEMORY_DB_PASSPHRASE`.
-    /// Fatal at boot; surfaces as an `apply_sqlcipher_key` refusal.
+    /// SQLCipher build started without a passphrase (neither
+    /// `--db-passphrase-file` process-private state nor
+    /// `AI_MEMORY_DB_PASSPHRASE`). Fatal at boot; surfaces as an
+    /// `apply_sqlcipher_key` refusal.
     SqlcipherMissingPassphrase,
 
     /// #1955 [P1][R45] — a mutating `db::` write refused because the
@@ -124,6 +134,48 @@ pub enum StorageError {
     /// funnel the MCP stdio write path uses). Mirrors the SAL
     /// [`crate::store::StoreError::Stopped`]; reads are unaffected.
     RecordStopped { issued_by: String, scope: String },
+
+    /// #3877 [P1] — a mutating `db::` write refused because the substrate
+    /// record-stop state could NOT be read from the audit chain (a transient
+    /// `signed_events` read failure). FAIL-CLOSED (5-agent vote `4d3ea1c5` = B):
+    /// a state we cannot read may be hiding an engaged stop, so the write is
+    /// refused rather than proceeding. The gate caches nothing on this path, so
+    /// the next write re-probes (self-healing). DISTINCT from
+    /// [`Self::RecordStopped`], which asserts the plane IS stopped — the fact
+    /// NOT in evidence here.
+    RecordStopIndeterminate { reason: String },
+
+    /// #4400 — a mutating `db::` write refused because this process's flat
+    /// audit trail failed and `AI_MEMORY_REQUIRE_AUDIT_TRAIL` is set. Process-
+    /// local and self-clearing (the gate retries the trail); DISTINCT from
+    /// [`Self::RecordStopped`], an operator decision persisted in the chain.
+    AuditTrailUnavailable { reason: String },
+
+    /// v1.0.0 #5035 — a mutating `db::` write refused because the recorded
+    /// schema version moved AHEAD of this binary after the connection was
+    /// opened (a newer binary migrated the file under a long-lived daemon).
+    /// The #2445 open-time refusal, held for the connection's lifetime.
+    /// `detail` is the path-free rendering from
+    /// [`crate::storage::schema_guard::live_write_verdict`] (wire slug
+    /// `SCHEMA_AHEAD_OF_BINARY`, HTTP 503 — the same code the SAL twin
+    /// `store::StoreError::SchemaAheadOfBinary` carries).
+    SchemaAheadOfBinary { detail: String },
+
+    /// v1.0.0 #3196 — a `find_paths` traversal was refused because it would
+    /// materialise more than
+    /// [`crate::storage::FIND_PATHS_MAX_PREFIXES`] path-prefixes. Emitted by
+    /// [`crate::storage::find_paths`] (the SQLite / bare-`Connection` funnel
+    /// the MCP + CLI surfaces use). Fail-closed: a crafted hub graph is
+    /// refused rather than allowed to stall the caller (and, on the SAL
+    /// surface, the writer connection). Mirrors the SAL
+    /// [`crate::store::StoreError::TraversalBudgetExceeded`]; the Display is
+    /// routed through
+    /// [`crate::storage::find_paths_budget_exceeded_message`] so both
+    /// surfaces emit a byte-identical wire string.
+    ///
+    /// Wire shape (HTTP, SAL twin): `400 BAD_REQUEST` with code
+    /// `TRAVERSAL_BUDGET_EXCEEDED`.
+    TraversalBudgetExceeded,
 }
 
 impl std::fmt::Display for StorageError {
@@ -171,6 +223,14 @@ impl std::fmt::Display for StorageError {
                 "approver-on-behalf laundering refused: payload agent_id '{claimed}' \
                  != requested_by '{requester}' (pending_id={pending_id})",
             ),
+            Self::PendingReplayAdmissionDenied {
+                pending_id,
+                namespace,
+                reason,
+            } => write!(
+                f,
+                "pending replay admission denied in '{namespace}' (pending_id={pending_id}): {reason}",
+            ),
             Self::UniqueConflict { reason } => write!(f, "{reason}"),
             Self::ArchiveRestoreCollision { id } => write!(
                 f,
@@ -181,14 +241,30 @@ impl std::fmt::Display for StorageError {
             }
             Self::SqlcipherMissingPassphrase => write!(
                 f,
-                "sqlcipher build requires AI_MEMORY_DB_PASSPHRASE \
-                 (set via --db-passphrase-file <path>)",
+                "sqlcipher build requires a passphrase \
+                 (--db-passphrase-file or AI_MEMORY_DB_PASSPHRASE)",
             ),
             Self::RecordStopped { issued_by, scope } => write!(
                 f,
                 "substrate record plane stopped by {issued_by} (scope={scope}); \
                  mutating operations refused until resume",
             ),
+            Self::RecordStopIndeterminate { reason } => write!(
+                f,
+                "substrate record-stop state could not be read (fail-closed; \
+                 mutating operation refused, retry): {reason}",
+            ),
+            Self::AuditTrailUnavailable { reason } => f.write_str(reason),
+            Self::SchemaAheadOfBinary { detail } => f.write_str(detail),
+            // #3196 — routed through the shared message builder so the SQLite
+            // and Postgres budget-exceeded surfaces are byte-identical.
+            Self::TraversalBudgetExceeded => {
+                write!(
+                    f,
+                    "{}",
+                    crate::storage::find_paths_budget_exceeded_message()
+                )
+            }
         }
     }
 }
@@ -223,6 +299,9 @@ impl StorageError {
             Self::LinkPermissionDenied { .. } => crate::errors::error_codes::LINK_PERMISSION_DENIED,
             Self::LinkReflectionCycle { .. } => crate::errors::error_codes::LINK_REFLECTION_CYCLE,
             Self::ApproverLaundering { .. } => crate::errors::error_codes::APPROVER_LAUNDERING,
+            Self::PendingReplayAdmissionDenied { .. } => {
+                crate::errors::error_codes::GOVERNANCE_REFUSED
+            }
             Self::UniqueConflict { .. } => crate::errors::error_codes::UNIQUE_CONFLICT,
             Self::ArchiveRestoreCollision { .. } => {
                 crate::errors::error_codes::ARCHIVE_RESTORE_COLLISION
@@ -234,6 +313,14 @@ impl StorageError {
                 crate::errors::error_codes::SQLCIPHER_MISSING_PASSPHRASE
             }
             Self::RecordStopped { .. } => crate::errors::error_codes::RECORD_STOPPED,
+            Self::RecordStopIndeterminate { .. } => {
+                crate::errors::error_codes::RECORD_STOP_INDETERMINATE
+            }
+            Self::AuditTrailUnavailable { .. } => {
+                crate::errors::error_codes::AUDIT_TRAIL_UNAVAILABLE
+            }
+            Self::SchemaAheadOfBinary { .. } => crate::errors::error_codes::SCHEMA_AHEAD_OF_BINARY,
+            Self::TraversalBudgetExceeded => crate::errors::error_codes::TRAVERSAL_BUDGET_EXCEEDED,
         }
     }
 }

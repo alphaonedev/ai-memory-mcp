@@ -169,8 +169,14 @@ pub fn run(
         return run_from_pretool_stdin(db_path, args, out);
     }
 
-    let conn = rusqlite::Connection::open(db_path)
+    let conn = crate::storage::open_armed(db_path)
         .with_context(|| format!("governance check-action: open db at {}", db_path.display()))?;
+    // v1.0.0 #2445 — this funnel does NOT cross `db::open`, and it WRITES (the
+    // rule check appends a signed `signed_events` row). Appending to the audit
+    // spine of a database whose schema this binary does not understand is the
+    // exact corruption the downgrade guard exists to prevent, so the guard is
+    // applied directly here. One indexed read; see `schema_guard`.
+    crate::storage::assert_schema_not_ahead(&conn, &db_path.display().to_string())?;
 
     // `--kind` is `required_unless_present = "from_pretool_stdin"`, so it is
     // always `Some` on this (non-stdin) path; the `bail!` is a belt-and-
@@ -397,7 +403,10 @@ pub(crate) fn decide_pretool_event(
         Err(_) => return Ok(None),
     };
 
-    let envelope = run_check(conn, agent_id, kind, &action)?;
+    // #4044 — keep the policy version that EVALUATED the verdict; the stopper
+    // anchor below binds it instead of re-reading a possibly newer one.
+    let (envelope, evaluated_policy) =
+        crate::mcp::tools::check_agent_action::run_check_attributed(conn, agent_id, kind, &action)?;
     let decision = envelope.get("decision").cloned().unwrap_or(Value::Null);
     let verdict = decision
         .get("decision")
@@ -436,8 +445,15 @@ pub(crate) fn decide_pretool_event(
     // JSON is byte-identical to legacy when no stopper key is enrolled.
     if let Some(d) = mapped.as_mut() {
         if d.permission == "deny" {
-            d.stopper_sig =
-                emit_stopper_enforcement(conn, agent_id, kind, &action, rule_id, reason);
+            d.stopper_sig = emit_stopper_enforcement(
+                conn,
+                agent_id,
+                kind,
+                &action,
+                rule_id,
+                reason,
+                &evaluated_policy,
+            );
         }
     }
     Ok(mapped)
@@ -456,6 +472,7 @@ fn emit_stopper_enforcement(
     action: &crate::governance::agent_action::AgentAction,
     rule_id: &str,
     reason: &str,
+    pv: &crate::governance::policy_version::PolicyVersion,
 ) -> Option<String> {
     use base64::Engine as _;
     let keypair = crate::governance::audit::load_stopper_signing_key()
@@ -464,9 +481,9 @@ fn emit_stopper_enforcement(
     let action_bytes = action.canonical_bytes().ok()?;
     let action_hash = crate::governance::audit::action_hash_hex(&action_bytes);
     let now = chrono::Utc::now().timestamp();
-    // v0.9.0 §25.3 S4 (F-41) — bind the live governance policy version
-    // (sqlite governance DB is the sole source of truth on all backends).
-    let pv = crate::governance::policy_version::current_policy_version(conn).ok()?;
+    // v0.9.0 §25.3 S4 (F-41) — bind the governance policy version that
+    // EVALUATED the deny (#4044: read in the same snapshot as the rules, never
+    // re-read here; sqlite governance DB is the source of truth on all backends).
     let cp = crate::governance::audit::build_signed_enforcement_checkpoint(
         agent_id,
         kind,
@@ -512,11 +529,16 @@ fn run_from_pretool_stdin(
         Err(_) => return Ok(()),
     };
 
-    let conn = rusqlite::Connection::open(db_path)
+    let conn = crate::storage::open_armed(db_path)
         .with_context(|| format!("governance check-action: open db at {}", db_path.display()))?;
     // Tolerate brief write-lock contention with the curator/MCP writers
     // (the rule check emits a signed audit row).
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    // v1.0.0 #2445 — the PreToolUse hook path: the highest-frequency write
+    // surface in the product, and it never crosses `db::open`. The guard runs
+    // AFTER `busy_timeout` is set so contention with the curator is retried
+    // rather than misread as damage.
+    crate::storage::assert_schema_not_ahead(&conn, &db_path.display().to_string())?;
 
     let agent_id = args
         .agent_id
@@ -558,11 +580,11 @@ fn run_from_pretool_stdin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_tmp_retain::SidecarTempFile;
     use rusqlite::params;
-    use tempfile::NamedTempFile;
 
-    fn seed_rules_db() -> NamedTempFile {
-        let tmp = NamedTempFile::new().unwrap();
+    fn seed_rules_db() -> SidecarTempFile {
+        let tmp = SidecarTempFile::new().unwrap();
         let conn = rusqlite::Connection::open(tmp.path()).unwrap();
         conn.execute_batch(
             "CREATE TABLE governance_rules (
@@ -762,7 +784,7 @@ mod tests {
     // owns the mapping; a re-introduction of a missing-field / wrong-kind
     // mapping, or a Refuse that fails to translate into a `deny`, trips here.
 
-    fn open_seeded_conn(tmp: &NamedTempFile) -> rusqlite::Connection {
+    fn open_seeded_conn(tmp: &SidecarTempFile) -> rusqlite::Connection {
         rusqlite::Connection::open(tmp.path()).unwrap()
     }
 

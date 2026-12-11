@@ -25,6 +25,11 @@
 //! simply unsigned (every Draft row, and any Frozen row frozen without a
 //! signing keypair).
 
+pub mod materialization;
+
+/// Shared refusal for attempts to execute a draft routine.
+pub(crate) const ROUTINE_NOT_FROZEN: &str = "routine must be frozen before it can be run";
+
 use crate::identity::keypair::AgentKeypair;
 use crate::identity::sign::{SignableRoutineFreeze, sign_routine_freeze};
 use crate::identity::verify::verify_routine_freeze;
@@ -154,6 +159,7 @@ pub fn row_to_routine(r: &rusqlite::Row<'_>) -> rusqlite::Result<Routine> {
 /// # Errors
 /// Propagates the `rusqlite` insert error.
 pub fn routine_insert(conn: &Connection, rt: &Routine) -> rusqlite::Result<String> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     conn.execute(
         "INSERT INTO routines \
             (id, namespace, name, template, parameters, state, created_by, \
@@ -247,6 +253,7 @@ pub fn routine_freeze(
     frozen_at: i64,
     keypair: Option<&AgentKeypair>,
 ) -> rusqlite::Result<Option<Routine>> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     // Only flip a Draft → Frozen (set frozen_at on the transition); an
     // already-frozen routine keeps its original frozen_at (idempotent no-op
     // update). A missing id → `None`.
@@ -309,6 +316,7 @@ pub fn row_to_routine_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRun>
 /// # Errors
 /// Propagates the `rusqlite` insert error.
 pub fn run_insert(conn: &Connection, run: &RoutineRun) -> rusqlite::Result<String> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     conn.execute(
         "INSERT INTO routine_runs \
             (id, routine_id, namespace, arguments, state, created_action_ids, \
@@ -379,6 +387,7 @@ pub fn run_set_state(
     created_action_ids: Option<&serde_json::Value>,
     error: Option<&str>,
 ) -> rusqlite::Result<Option<RoutineRun>> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     // COALESCE-style partial update: each optional column is overwritten only
     // when the corresponding argument is `Some` (`?N IS NOT NULL` guard keeps
     // the existing value otherwise), so a state-only advance never clobbers a
@@ -404,6 +413,17 @@ mod tests {
     use super::*;
 
     fn fresh() -> Connection {
+        // #2159 — `db::open` reads process-global env (e.g.
+        // `AI_MEMORY_REQUIRE_ROLLBACK_CHECK`, consulted by the open-time
+        // rollback-evidence check). Another test in the same `--lib`
+        // process (e.g. `security_profile::tests::asi_hard_*`) mutates
+        // that var under the shared `crate::config::test_env_lock`
+        // cohort; without also holding it here, a parallel-scheduled open
+        // can observe the var mid-mutation and spuriously refuse to open
+        // an in-memory DB (no pinnable off-table head anchor). Serialise
+        // against every env-mutating test in the crate, not just this
+        // module's own tests.
+        let _guard = crate::config::test_env_lock();
         crate::storage::open(std::path::Path::new(":memory:")).expect("open in-memory db")
     }
 

@@ -43,6 +43,7 @@
 //! test that reproduces against the same code path the live HTTP
 //! deployment uses.
 
+use common::tmp_retain;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
@@ -58,7 +59,7 @@ use common::free_port;
 /// Build an `AppState` with a SAL-routed `SqliteStore` opened against
 /// a tempfile so the freshly-applied migrations populate the
 /// `schema_version` table.
-fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
+fn build_sqlite_app_state() -> (AppState, crate::tmp_retain::SidecarTempFile) {
     // The `Db` legacy field stays a `:memory:` connection because the
     // legacy direct-rusqlite handlers reach for it at GC / WAL
     // checkpoint time; the test never exercises those paths so a
@@ -70,7 +71,7 @@ fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
     let path = std::path::PathBuf::from(":memory:");
     let db: Db = Arc::new(Mutex::new((conn, path, ResolvedTtl::default(), true)));
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
     let store: Arc<dyn MemoryStore> =
         Arc::new(SqliteStore::open(tmp.path()).expect("open SqliteStore"));
     let state = AppState {
@@ -89,7 +90,7 @@ fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
         store,
         #[cfg(not(feature = "sal"))]
         _phantom: std::marker::PhantomData,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -99,13 +100,21 @@ fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     (state, tmp)
 }
@@ -117,6 +126,11 @@ async fn s75_capabilities_surfaces_runtime_db_schema_version() {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let (app_state, _tmp) = build_sqlite_app_state();
 
@@ -133,20 +147,16 @@ async fn s75_capabilities_surfaces_runtime_db_schema_version() {
         .await
     });
 
-    // Wait for the listener — same shape as serve_postgres_smoke.
-    let mut ready = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(resp) = reqwest::get(&format!("http://{addr}/api/v1/health")).await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(ready, "in-process HTTP daemon never bound");
+    // Wait for the listener. v1.0.0 #3140 — was a bare `reqwest::get` inside a
+    // `for _ in 0..50` loop: an unbounded probe against a daemon that accepts
+    // and then stalls parks the test forever, because the loop counts
+    // iterations, not wall-clock. `common::wait_for_http_ready` bounds both the
+    // individual probe and the overall wait.
+    common::wait_for_http_ready(&addr, common::IN_PROCESS_READY_TIMEOUT)
+        .await
+        .expect("in-process HTTP daemon never bound");
 
-    let client = reqwest::Client::new();
+    let client = common::bounded_test_client();
     let caps: Value = client
         .get(format!("http://{addr}/api/v1/capabilities"))
         .send()
@@ -213,5 +223,13 @@ async fn s75_capabilities_surfaces_runtime_db_schema_version() {
     );
 
     shutdown.notify_one();
-    let _ = handle.await;
+    // v1.0.0 #3140 — bounded join (mirrors `tests/serve_postgres_smoke.rs`): an
+    // unbounded `handle.await` parks the test for the whole job cap if the
+    // daemon never observes the notify.
+    let joined = tokio::time::timeout(common::DAEMON_SHUTDOWN_TIMEOUT, handle).await;
+    assert!(
+        joined.is_ok(),
+        "daemon task did not terminate within {:?} of shutdown notify (#3140)",
+        common::DAEMON_SHUTDOWN_TIMEOUT
+    );
 }

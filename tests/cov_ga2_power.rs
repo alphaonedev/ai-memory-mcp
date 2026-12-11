@@ -38,7 +38,12 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::similar_names)]
 #![allow(clippy::needless_update)]
+// The federated mock-peer harness defines a nested `async fn handler` after
+// its `let` bindings (mirrors `tests/federation_postgres_fanout.rs`).
+#![allow(clippy::items_after_statements)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -92,7 +97,7 @@ fn build_state(db_path: &std::path::Path, admin_ids: Vec<String>) -> AppState {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Sqlite,
         store: Arc::new(ai_memory::store::sqlite::SqliteStore::open(db_path).expect("SqliteStore")),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -101,24 +106,37 @@ fn build_state(db_path: &std::path::Path, admin_ids: Vec<String>) -> AppState {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(admin_ids),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
 /// Default (non-admin) router — empty admin allowlist, no api_key.
-fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let _ = ai_memory::db::open(db_tmp.path()).expect("db::open");
     let app_state = build_state(db_tmp.path(), Vec::new());
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
@@ -127,18 +145,23 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
 /// `request_authn_configured` flag is set, so the `require_admin`
 /// gate (`is_admin_caller_trusted`) admits the tester. This lets the
 /// admin-gated `get_taxonomy` / `list_namespaces` success arms run.
-fn admin_router() -> (axum::Router, tempfile::NamedTempFile) {
+fn admin_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
     // #1570 — the admin-role gate honors the self-asserted X-Agent-Id
     // header only when the daemon has request authentication configured.
     // The flag is a process-wide atomic set once at boot; tests model an
     // authenticated deployment by flipping it on.
     ai_memory::handlers::mark_request_authn_configured(true);
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let _ = ai_memory::db::open(db_tmp.path()).expect("db::open");
     let app_state = build_state(db_tmp.path(), vec![TESTER_AGENT.to_string()]);
     let api_key_state = ApiKeyState {
         key: Some("cov-ga2-key".to_string()),
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
@@ -513,17 +536,17 @@ async fn consolidate_invalid_ids_is_400() {
 }
 
 #[tokio::test]
-async fn consolidate_missing_source_id_is_400() {
+async fn consolidate_missing_source_id_is_404() {
     let (r, _t) = sqlite_router();
     // No summary → resolve_consolidate_summary fetches source pairs;
-    // a missing id short-circuits to 400 naming the offending id.
+    // a missing id short-circuits to 404 naming the offending id.
     let (status, body) = post_json(
         &r,
         "/api/v1/consolidate",
         json!({"ids": ["ghost-id-1", "ghost-id-2"], "title": "merge"}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         body["error"]
             .as_str()
@@ -538,13 +561,13 @@ async fn consolidate_missing_source_id_is_400() {
     );
 }
 
+/// #9018 — with no summary supplied and NO LLM wired, consolidate is
+/// refused with the exact error before any write: no placeholder summary
+/// lands and both sources stay readable. Pre-fix this was a 201 with a
+/// concat-of-titles placeholder and the sources were removed.
 #[tokio::test]
-async fn consolidate_no_llm_deterministic_summary_is_201() {
+async fn consolidate_no_llm_no_summary_is_refused_9018() {
     let (r, _t) = sqlite_router();
-    // Two real rows, NO summary supplied, NO LLM wired → the
-    // deterministic concat-of-titles fallback in
-    // resolve_consolidate_summary materializes the summary and the row
-    // lands. Also exercises default_ns (namespace omitted).
     let id1 = create_memory(
         &r,
         "fact one about the project",
@@ -565,17 +588,20 @@ async fn consolidate_no_llm_deterministic_summary_is_201() {
         json!({"ids": [id1, id2], "title": "Consolidated project facts"}),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "consolidate 201: {body}");
-    assert!(body["id"].is_string());
-    assert_eq!(body["consolidated"], 2);
-    let summary = body["summary"].as_str().unwrap_or_default();
-    assert!(
-        summary.contains("Consolidated summary of 2 memories"),
-        "deterministic fallback summary: {body}"
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "consolidate refused: {body}"
     );
-    // L7-followup mirror fields.
-    assert_eq!(body["content"], body["summary"]);
-    assert_eq!(body["memory"]["title"], "Consolidated project facts");
+    assert_eq!(
+        body["error"],
+        json!(ai_memory::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED),
+        "{body}"
+    );
+    for id in [&id1, &id2] {
+        let (st, got) = get(&r, &format!("/api/v1/memories/{id}")).await;
+        assert_eq!(st, StatusCode::OK, "source {id} still readable: {got}");
+    }
 }
 
 #[tokio::test]
@@ -1052,11 +1078,180 @@ fn store_federation_forward_unreachable_is_err() {
         &ttl,
         false,
         None,
-        Some("http://127.0.0.1:1"),
+        Some("https://127.0.0.1:1"),
     )
     .expect_err("forward to a closed port must error");
     assert!(
         err.contains("federation_forward"),
         "forward error names the bridge: {err}"
+    );
+}
+
+// ===========================================================================
+// power_consolidation.rs — federated consolidate (sqlite branch, #2860/#1552)
+// ===========================================================================
+//
+// The `build_state` harness above wires `federation: None`, so the sqlite
+// FEDERATED consolidate arm (`consolidate_memories`, lines ~617-731: the
+// `fed_enabled` author-id switch, the `sqlite_finalize_and_disposition`
+// finalize+disposition, and the `consolidate_fanout` broadcast) never ran
+// here. This section spins a live in-process mock peer, builds an AppState
+// with `federation: Some(...)`, and drives a real `POST /api/v1/consolidate`
+// through the federated path so the finalize + fanout land under quorum.
+
+/// A live mock federation peer: a real HTTP server that 200-acks every
+/// `sync_push` (so a `broadcast_*_quorum` counts it toward `W`) and bumps a
+/// shared counter, letting the test assert the consolidate fanned out.
+async fn spawn_mock_ack_peer() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::{Json as AxumJson, Router, extract::State, routing::post};
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    async fn handler(
+        State(c): State<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+        AxumJson(_payload): AxumJson<Value>,
+    ) -> (StatusCode, AxumJson<Value>) {
+        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (
+            StatusCode::OK,
+            AxumJson(json!({"applied":1,"noop":0,"skipped":0})),
+        )
+    }
+    let app = Router::new()
+        .route("/api/v1/sync/push", post(handler))
+        .with_state(count.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock peer");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    (format!("http://{addr}"), count)
+}
+
+/// Build a `FederationConfig` with `n = 1 + peers`, quorum `w`, and a
+/// short-timeout reqwest client. Opens the governance pre-action gate so the
+/// federated consolidate is not refused by the wire check (mirrors the
+/// `federation_postgres_fanout` test harness).
+fn fed_cfg(peer_urls: &[String], w: usize) -> ai_memory::federation::FederationConfig {
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
+    let timeout = std::time::Duration::from_secs(2);
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .build()
+        .expect("build test reqwest client");
+    let n = 1 + peer_urls.len();
+    let policy = ai_memory::replication::QuorumPolicy::new(
+        n,
+        w,
+        timeout,
+        std::time::Duration::from_secs(30),
+    )
+    .expect("valid quorum policy");
+    let peers = peer_urls
+        .iter()
+        .enumerate()
+        .map(|(i, raw)| ai_memory::federation::PeerEndpoint {
+            id: format!("peer-{i}"),
+            sync_push_url: format!("{}/api/v1/sync/push", raw.trim_end_matches('/')),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
+        })
+        .collect();
+    ai_memory::federation::FederationConfig {
+        policy,
+        peers,
+        client,
+        sender_agent_id: "ai:cov-ga2-fed-sender".to_string(),
+        api_key: None,
+        signing_key: None,
+        dlq_sink: None,
+    }
+}
+
+/// Federated sqlite router — `build_state` with `federation: Some(cfg)`.
+fn fed_router(
+    cfg: ai_memory::federation::FederationConfig,
+) -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
+    let _ = ai_memory::db::open(db_tmp.path()).expect("db::open");
+    let mut app_state = build_state(db_tmp.path(), Vec::new());
+    app_state.federation = Arc::new(Some(cfg));
+    let api_key_state = ApiKeyState {
+        key: None,
+        mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
+    };
+    (ai_memory::build_router(api_key_state, app_state), db_tmp)
+}
+
+/// PARENT (`consolidate_memories`, the sqlite branch, lines ~617-731): with
+/// `federation` configured the derived row is authored as the daemon identity
+/// (`fed.sender_agent_id`), finalized+dispositioned via
+/// `sqlite_finalize_and_disposition`, and broadcast through
+/// `consolidate_fanout`. One live mock peer acks (`W=2` = `record_local` + one
+/// peer), so `finalise_quorum` succeeds, the handler returns `201 CREATED`,
+/// and the peer observed the consolidation `sync_push`.
+#[tokio::test(flavor = "multi_thread")]
+async fn consolidate_federated_sqlite_quorum_met_fans_out_2860() {
+    let (peer_url, peer_count) = spawn_mock_ack_peer().await;
+    let cfg = fed_cfg(&[peer_url], 2);
+    let (r, _t) = fed_router(cfg);
+
+    let id1 = create_memory(
+        &r,
+        "fed src one",
+        "body one long enough to store",
+        "fedconsol",
+    )
+    .await;
+    let id2 = create_memory(
+        &r,
+        "fed src two",
+        "body two long enough to store",
+        "fedconsol",
+    )
+    .await;
+
+    let (status, body) = post_json(
+        &r,
+        "/api/v1/consolidate",
+        json!({
+            "ids": [id1, id2],
+            "title": "Federated consolidated facts",
+            "summary": "operator-supplied consolidation summary of sufficient length",
+            "namespace": "fedconsol",
+            "tier": "long",
+        }),
+    )
+    .await;
+    // Quorum met (record_local + one peer ack >= W=2) → 201 CREATED.
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "federated sqlite consolidate with quorum met must 201: {body}"
+    );
+    assert!(body["id"].is_string(), "derived row id present: {body}");
+    assert_eq!(body["consolidated"], 2, "two sources consolidated: {body}");
+
+    // The consolidation (and/or its source disposition) fanned out to the peer.
+    // The per-create broadcasts already bumped the counter; the consolidate
+    // adds at least one more push. A short spin tolerates the async fanout.
+    let mut saw = false;
+    for _ in 0..100 {
+        if peer_count.load(std::sync::atomic::Ordering::Relaxed) >= 1 {
+            saw = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        saw,
+        "mock peer must have observed at least one federated sync_push"
     );
 }

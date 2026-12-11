@@ -9,6 +9,12 @@
 // lint backlog the bin target already passes. Allow at the lib level;
 // the bin target is the authoritative gate for production-code linting.
 #![allow(clippy::pedantic, clippy::all)]
+// #10176 process-start gate, layer 1: clippy::all above includes
+// clippy::disallowed_methods (style group), so the clippy.toml list would
+// never fire inside the library. A later attribute for the single lint wins
+// over the group, so re-deny it here. Layer 2
+// (tests/test_child_spawner_isolation_10176.rs) pins this exact line.
+#![deny(clippy::disallowed_methods)]
 
 // Library interface for ai-memory. Exposes public modules for testing and external use.
 
@@ -78,7 +84,7 @@ pub const GIB: usize = MIB * KIB;
 //     `DEFAULT_NETWORK_TIMEOUT` would couple unrelated knobs and erase those
 //     local names — a false SSOT. These small-int timeouts are exactly the
 //     legitimate-literal class the vendor-literal gate carves out
-//     (CLAUDE.md §"Lint gates"), so they are left in place.
+//     (docs/reference/CODE_STYLE.md §"Lint gates"), so they are left in place.
 //   * F-B5 `from_millis(10)` poll ticks — almost entirely test-region noise.
 //   * F-B7 KIB/MIB/GIB landed above.
 // ---------------------------------------------------------------------------
@@ -93,7 +99,7 @@ pub const TEST_BODY_READ_CAP: usize = HTTP_BODY_LIMIT_BYTES;
 /// from `ConfidenceTier::LIKELY_MIN` (also 0.7, a different concept).
 pub const RECALL_PRIMARY_CTX_BLEND: f32 = 0.7;
 /// F-B10 — recall cosine-similarity gate (relaxed 0.3 → 0.2 in v0.6.2 Patch 2,
-/// scenario-18; load-bearing per CLAUDE.md §"Recall Pipeline").
+/// scenario-18; load-bearing per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Recall Pipeline").
 pub const RECALL_COSINE_GATE: f64 = 0.2;
 
 /// #1558 batch 5 wave 3 — canonical secret-redaction placeholder
@@ -109,10 +115,18 @@ pub const REDACTED_PLACEHOLDER: &str = "<redacted>";
 /// hoisted here and referenced by name at every site: the sqlite HNSW-size
 /// doctor probe (`src/cli/doctor.rs`), `storage::count_embedded_memories`,
 /// and the #1781 postgres destructive-conversion guard
-/// (`PostgresStore::migrate_embedding_dim`). One spelling, per the pm-v3.1
+/// (`PostgresStore::migrate_embedding_dim_for`). One spelling, per the pm-v3.1
 /// no-hardcoded-literal-duplication discipline.
 pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
     "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
+
+/// Canonical corpus-size COUNT. v1.0.0 #2583 hoisted it here when the
+/// `/metrics` scrape path stopped calling `db::stats` (eight statements, of
+/// which it used one) and started reading this single count from a paced
+/// background refresher — so `storage::stats` and
+/// `background::memories_gauge` now spell it once, by name, per the pm-v3.1
+/// no-hardcoded-literal-duplication discipline.
+pub const SQL_COUNT_MEMORIES: &str = "SELECT COUNT(*) FROM memories";
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner F finding F-F-ROUTE-1) —
@@ -149,6 +163,8 @@ pub const ROUTE_SESSION_START: &str = handlers::routes::SESSION_START;
 pub const ROUTE_SYNC_PUSH: &str = handlers::routes::SYNC_PUSH;
 pub const ROUTE_SYNC_SINCE: &str = handlers::routes::SYNC_SINCE;
 pub const ROUTE_NOTIFY: &str = handlers::routes::NOTIFY;
+pub const ROUTE_A2A: &str = handlers::routes::A2A;
+pub const ROUTE_AGENT_CARD: &str = handlers::routes::AGENT_CARD;
 pub const ROUTE_INBOX: &str = handlers::routes::INBOX;
 pub const ROUTE_SUBSCRIPTIONS: &str = handlers::routes::SUBSCRIPTIONS;
 pub const ROUTE_NAMESPACES: &str = handlers::routes::NAMESPACES;
@@ -204,7 +220,7 @@ pub const MIME_JSON: &str = "application/json";
 // scanners C+F) — canonical HTTP header constants for the most-
 // trafficked custom header that previously had NO centralised
 // declaration. `X-Agent-Id` is the substrate's identity-resolution
-// header per CLAUDE.md §"Agent Identity"; pre-sweep it appeared
+// header per docs/reference/ARCHITECTURE_REFERENCE.md §"Agent Identity"; pre-sweep it appeared
 // hardcoded in 140+ production + test sites with a case-mismatch
 // (`X-Agent-Id` vs `x-agent-id`) already in tree. axum lowercases
 // header names server-side, so the canonical wire form is lowercase
@@ -253,7 +269,7 @@ pub const HEADER_AI_MEMORY_TIMESTAMP: &str = "x-ai-memory-timestamp";
 // ---------------------------------------------------------------------------
 
 /// `metadata.agent_id` — the NHI identity stamp written on every
-/// substrate row per CLAUDE.md §"Agent Identity". Read by visibility
+/// substrate row per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity". Read by visibility
 /// predicates, governance rule evaluator, federation peer attestation,
 /// audit chain. Immutable post-write (preserved across update / dedup
 /// / import / sync / consolidate per `identity::preserve_agent_id`).
@@ -276,19 +292,91 @@ pub const META_KEY_GOVERNANCE: &str = "governance";
 /// `metadata.imported_from_agent_id` — original NHI claim preserved
 /// when `ai-memory import` restamps `agent_id` with the importing
 /// caller's id (absent when `--trust-source` is passed). Documented at
-/// CLAUDE.md §"Agent Identity (NHI)" → "Special metadata keys".
+/// `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" → "Special metadata keys".
 pub const META_KEY_IMPORTED_FROM_AGENT_ID: &str = "imported_from_agent_id";
 
 /// `metadata.consolidated_from_agents` — array of source authors,
 /// preserved on `memory_consolidate` (the consolidator's id becomes
 /// `agent_id`; the original authors stay readable from this array).
-/// Documented at CLAUDE.md §"Agent Identity (NHI)" → "Special metadata
+/// Documented at `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" → "Special metadata
 /// keys".
 pub const META_KEY_CONSOLIDATED_FROM_AGENTS: &str = "consolidated_from_agents";
 
+/// `metadata.derived_from` — the source memory ids a consolidation /
+/// reflection row was synthesised from. Preserved across upsert alongside
+/// [`META_KEY_CONSOLIDATED_FROM_AGENTS`] (#1784) so a re-store of the same
+/// `(title, namespace)` cannot erase the lineage pointer back to the rows
+/// this one summarises.
+pub const META_KEY_DERIVED_FROM: &str = "derived_from";
+
+/// v1.0.0 #2941 — the `metadata` keys an upsert MUST carry over from the
+/// STORED row instead of adopting the incoming row's value.
+///
+/// `db::insert`'s `ON CONFLICT … DO UPDATE` overwrites `metadata`
+/// wholesale, so any key not named here is silently ERASED by a re-store
+/// of the same `(title, namespace)` that does not happen to carry it.
+/// That is a durable-provenance loss, not a stale read: nothing in the
+/// cycle reports it and nothing regenerates the key.
+///
+/// The #1784 set (agent_id + the consolidation lineage arrays) is
+/// extended here with the agent-registration key pair
+/// ([`field_names::AGENT_PUBKEY`] / [`field_names::PUBKEY_BOUND_AT`]).
+/// `storage::register_agent` is documented as "register or refresh" and
+/// builds FRESH metadata with no pubkey, so before #2941 ANY idempotent
+/// re-register — MCP `memory_agent`, `POST /agents`, the SAL trait, the
+/// CLI — silently unbound the agent's key on both backends. Downstream
+/// (`identity::verify::attest_write`) the strict posture then 403s every
+/// signed write, and the DEFAULT permissive posture is worse: a genuinely
+/// signed write is persisted as `claimed` instead of `agent_attested`,
+/// with no error, no WARN and no counter. Preserving the pair in the
+/// upsert itself — rather than only re-reading it in `register_agent` —
+/// is what makes the fix race-free: a `bind-key` landing between a
+/// caller's pre-read and its upsert cannot be clobbered, because the
+/// preserve is evaluated INSIDE the conflicting statement.
+///
+/// Rotation and revocation are unaffected: `bind_agent_pubkey` and
+/// `revoke_agent_pubkey` write through their own explicit `UPDATE`
+/// (sqlite `json_set` / postgres `jsonb` set-and-strip), never through
+/// this upsert funnel, so "existing wins" here never freezes a key.
+///
+/// [`field_names::AGENT_PUBKEY`]: crate::models::field_names::AGENT_PUBKEY
+/// [`field_names::PUBKEY_BOUND_AT`]: crate::models::field_names::PUBKEY_BOUND_AT
+pub const RESERVED_UPSERT_METADATA_KEYS: [&str; 6] = [
+    META_KEY_AGENT_ID,
+    META_KEY_DERIVED_FROM,
+    META_KEY_CONSOLIDATED_FROM_AGENTS,
+    // #8443 (arXiv 2610.38209): whose content a row is survives an upsert, so
+    // a re-store onto a foreign row cannot launder it into owner content.
+    crate::role_grounding::META_CONTENT_PRINCIPAL,
+    crate::models::field_names::AGENT_PUBKEY,
+    crate::models::field_names::PUBKEY_BOUND_AT,
+];
+
+/// The [`RESERVED_UPSERT_METADATA_KEYS`] set rendered as a SQL quoted
+/// element list, for splicing into the `IN (…)` of BOTH backends' upsert
+/// preserve-clause (sqlite `json_group_object`/`json_patch`, postgres
+/// `jsonb_object_agg`/`||`).
+///
+/// The set is open-coded in THIRTEEN separate SQL literals across the two
+/// backends (3 sqlite: the insert funnel, the `memory_update` metadata
+/// patch, the newer-wins federation merge; 10 postgres). Restructuring all
+/// thirteen to splice this text at compile time would touch far more of the
+/// hot write path than the #2941 fix warrants, so `tests/
+/// reserved_upsert_metadata_keys_2941.rs` scans both source files instead
+/// and asserts EVERY preserve-site renders exactly this list, and that this
+/// list names exactly [`RESERVED_UPSERT_METADATA_KEYS`]. Drift between any
+/// two sites, or between the SQL and the typed set, is therefore not
+/// mergeable.
+#[macro_export]
+macro_rules! reserved_upsert_metadata_keys_sql {
+    () => {
+        "'agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at'"
+    };
+}
+
 /// `metadata.mined_from` — source-format tag (`claude` / `chatgpt` /
 /// `slack`) stamped by `ai-memory mine` alongside the caller's
-/// `agent_id`. Documented at CLAUDE.md §"Agent Identity (NHI)" →
+/// `agent_id`. Documented at `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" →
 /// "Special metadata keys".
 pub const META_KEY_MINED_FROM: &str = "mined_from";
 
@@ -298,12 +386,27 @@ pub const META_KEY_MINED_FROM: &str = "mined_from";
 /// the named target to see otherwise-private rows alongside the owner.
 pub const META_KEY_TARGET_AGENT_ID: &str = "target_agent_id";
 
+/// `metadata.recipient_agent_id` — the legacy inbox recipient key. Read by
+/// the visibility predicate's legacy-inbox arm (a row in the recipient's
+/// `_inbox/` namespace with no `target_agent_id`) and by `memory_notify`.
+pub const META_KEY_RECIPIENT_AGENT_ID: &str = "recipient_agent_id";
+
+/// `metadata.family` — the MCP TOOL-family tag (`core` / `lifecycle` /
+/// `graph` / `governance` / `power` / `meta` / `archive` / `other`, per
+/// `crate::profile::Family`; issue #864 — NOT the `memory_kind`
+/// taxonomy). It is the sole selector of the always-on core-profile
+/// `memory_load_family` / `memory_smart_load` loaders, and since #2580 it
+/// is the key the postgres branch pushes into SQL through the SAL
+/// `Filter::metadata_eq` axis instead of materialising 1000 rows and
+/// filtering them in Rust.
+pub const META_KEY_FAMILY: &str = "family";
+
 // ---------------------------------------------------------------------------
 // ARCH-14 (FX-C4-batch2, 2026-05-26) — canonical route-count constant.
 //
 // The daemon's `build_router_with_timeout` registers exactly this
 // many production `.route(...)` calls at `/api/v1/`. The constant is
-// load-bearing for the docs (CLAUDE.md §"Architecture") and is
+// load-bearing for the docs (docs/reference/ARCHITECTURE_REFERENCE.md §"Architecture") and is
 // mechanically pinned by `tests/route_count_invariant.rs` so any
 // addition / removal of a route surface requires bumping this
 // constant in lockstep with the test failing.
@@ -319,7 +422,66 @@ pub const META_KEY_TARGET_AGENT_ID: &str = "target_agent_id";
 
 // 2026-07-01 (#1859 G13-mem) — bumped 91 → 92: the derivation lineage-DAG
 // read surface `GET /api/v1/memories/{id}/lineage` (`handlers::get_lineage`).
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 92;
+// 2026-07-14 (#2024) — bumped 92 → 93: the skill retire/unretire write
+// surface `POST /api/v1/skill/{id}/retire` (`handlers::skill_retire_route`).
+// 2026-07-28 (#2391) — bumped 93 → 94: the commit-checkpoint resolve write
+// surface `POST /api/v1/checkpoints/{id}/resolve`
+// (`handlers::resolve_checkpoint`) — local resolve + W-of-N federation fanout.
+// 2026-08-22 (#2402) — bumped 94 → 96: the operator quarantine route-OUT pair
+// `GET /api/v1/admin/quarantine` (`handlers::list_quarantined`) +
+// `POST /api/v1/admin/quarantine/{id}/release`
+// (`handlers::release_quarantined`) — admin-gated inspect + audited release of
+// rows the #1948 federation containment posture holds. Both are new PATHS, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 2 as well.
+// 2026-09-02 (#3464) — bumped 96 → 97: the proof-of-possession bind challenge
+// `POST /api/v1/agents/{id}/pubkey/challenge`
+// (`handlers::bind_agent_pubkey_challenge`) — admin-gated issue of the
+// single-use nonce the candidate key must sign before
+// `PUT /api/v1/agents/{id}/pubkey` will bind it. A new PATH, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-09-05 (#3465) — bumped 97 → 98: the agent-facing inbox wake
+// stream `GET /api/v1/inbox/stream` (`handlers::inbox_sse`) — SSE over
+// the in-process `inbox_wake` broadcast bus. A new PATH, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-09-06 (#3474) — bumped 98 → 100: the admin per-agent api-key enrolment
+// pair `POST /api/v1/agents/{id}/api-key` (`handlers::agent_api_key::
+// mint_agent_api_key` — mint-or-bind, the minted token returned exactly once)
+// and `POST /api/v1/agents/{id}/api-key/revoke`
+// (`handlers::agent_api_key::revoke_agent_api_key` — immediate for your own
+// key, approval-gated for another principal's or the last enrolled key). Both
+// are new PATHS, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 2 as well.
+// Re-derived from the ACTUAL count on the rebase base rather than carried
+// forward: the pre-rebase branch read 99/85 against a 97/83 base, and adding
+// its own delta to a moved base is exactly how a route-count SSOT drifts.
+// 2026-09-24 (Boids item 3, #3266, vote `4d3ea1c5`) — bumped 102 → 103:
+// `POST /api/v1/memory_swarm_rewind` (`handlers::swarm_rewind_http::
+// handle_swarm_rewind_http`), the admin-gated #1111 mirror of
+// `memory_swarm_rewind` on both backends. A new PATH, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-10-31 (#8444) - bumped 103 -> 105: `GET /.well-known/agent-card.json`
+// (`handlers::agent_card`) and `POST /api/v1/a2a` (`handlers::a2a_rpc`), the
+// Agent2Agent (A2A 1.0) standard binding; two new PATHS, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 2 as well.
+// 2026-12-03 (#10410) - bumped 105 -> 106: `POST /api/v1/links/raise-attest`
+// (`handlers::raise_link_attest_handler`), explicit link attestation raising;
+// one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-12-06 (#10646 G-13b) - bumped 106 -> 107:
+// `POST /api/v1/admin/quarantine/{id}/release-subtree`
+// (`handlers::release_quarantined_subtree`), atomic subtree decontamination;
+// one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-12-06 (#10646 G-02) - bumped 107 -> 108:
+// `GET/POST /api/v1/admin/record-stop` (`handlers::record_stop_http`),
+// admin-gated HTTP record-stop (+ read-freeze + fleet); one new PATH.
+// 2026-12-06 (#10646 G-07 / #3806) - bumped 108 -> 109: `POST /api/v1/memories/detect-contradiction`
+// (`handlers::detect_contradiction_http::detect_contradiction_http`), calibrated contradiction check
+// + optional conservation; one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-12-06 (#3323, G-12) - bumped 109 -> 110: `GET /api/v1/cost`
+// (`handlers::get_cost`), live per-namespace / per-lineage cost observability
+// across SQLite and PostgreSQL; one new PATH, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+// 2026-12-06 (#10646 G-03b) - bumped 110 -> 111: `POST /api/v1/memories/{id}/corroborate`
+// (`handlers::corroborate_memory`), multi-writer corroboration gate; one new PATH.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 111;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -345,24 +507,52 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // `/api/v1/signals` (signal send write surface).
 // 2026-07-01 (#1859 G13-mem) — bumped 77 → 78: the new unique path
 // `/api/v1/memories/{id}/lineage` (derivation lineage-DAG read surface).
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 78;
+// 2026-07-14 (#2024) — bumped 78 → 79: the new unique path
+// `/api/v1/skill/{id}/retire` (skill retire/unretire write surface).
+// 2026-07-28 (#2391) — bumped 79 → 80: the new unique path
+// `/api/v1/checkpoints/{id}/resolve` (commit-checkpoint resolve write surface).
+// 2026-08-22 (#2402) — bumped 80 → 82: the two new unique paths
+// `/api/v1/admin/quarantine` (operator inspect) and
+// `/api/v1/admin/quarantine/{id}/release` (audited operator release).
+// 2026-09-02 (#3464) — bumped 82 → 83: the new unique path
+// `/api/v1/agents/{id}/pubkey/challenge` (proof-of-possession bind challenge).
+// 2026-09-05 (#3465) — bumped 83 → 84: the new unique path
+// `/api/v1/inbox/stream` (agent-facing inbox wake stream).
+// 2026-09-06 (#3474) — bumped 84 → 86: the two new unique paths
+// `/api/v1/agents/{id}/api-key` (admin mint/bind) and
+// `/api/v1/agents/{id}/api-key/revoke` (admin revoke, approval-gated).
+// #3646 adds authenticated monitoring status and numeric exposition.
+// 2026-09-24 (Boids item 3, #3266) — bumped 88 → 89: `/api/v1/memory_swarm_rewind`.
+// 2026-10-31 (#8444) - bumped 89 -> 91: `/api/v1/a2a` and
+// `/.well-known/agent-card.json` (Agent2Agent standard binding).
+// 2026-12-03 (#10410) - bumped 91 -> 92: `/api/v1/links/raise-attest`.
+// 2026-12-06 (#10646 G-13b) - bumped 92 -> 93: `/api/v1/admin/quarantine/{id}/release-subtree`.
+// 2026-12-06 (#10646 G-02) - bumped 93 -> 94: `/api/v1/admin/record-stop`.
+// 2026-12-06 (#10646 G-07 / #3806) - bumped 94 -> 95: `/api/v1/memories/detect-contradiction`.
+// 2026-12-06 (#3323, G-12) - bumped 95 -> 96: `/api/v1/cost`.
+// 2026-12-06 (#10646 G-03b) - bumped 96 -> 97: `/api/v1/memories/{id}/corroborate`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 97;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
 // canonical CLI subcommand counts. The source `pub enum Command` in
-// `src/daemon_runtime.rs` declares 82 variants; two (`Migrate`,
-// `SchemaInit`) are `#[cfg(feature = "sal")]`-gated, so the default
-// build compiles 80 and `--features sal` OR `--features sal-postgres`
-// unlocks the full 82. Pre-sweep, the count was cited in 24+ doc
+// `src/daemon_runtime.rs` declares 92 variants at v1.0.0; two
+// (`Migrate`, `SchemaInit`) are `#[cfg(feature = "sal")]`-gated, so the
+// default build compiles 90 and `--features sal` OR
+// `--features sal-postgres` unlocks the full 92. (The "82 / 80 / 82"
+// figures this block carried were the v0.7.0-era counts and were never
+// re-synced as the enum grew — corrected 2026-08-22 by claims audit
+// against the two consts below, which are the machine-checked SSOT.)
+// Pre-sweep, the count was cited in 24+ doc
 // surfaces with zero machine-checkable anchor — CLAUDE.md alone had 7
 // different historical counts (40, 57, 58, 63, 79, 80, 82). Pinned by
 // `tests/cli_subcommand_count_invariant.rs`.
 // ---------------------------------------------------------------------------
 
 /// Variants in `pub enum Command` (src/daemon_runtime.rs) that
-/// COMPILE under the default build. The source file declares 86
+/// COMPILE under the default build. The source file declares 92
 /// variants; two (`Migrate`, `SchemaInit`) are `#[cfg(feature =
-/// "sal")]`-gated and excluded from default builds, leaving 84.
+/// "sal")]`-gated and excluded from default builds, leaving 90.
 /// (v0.7.0 #1443 added `Expand` for the `ai-memory expand` CLI parity
 /// surface, bumping 78 → 79; #1598 added `Reembed` for the
 /// `ai-memory reembed` vector-space migration, bumping 79 → 80;
@@ -382,8 +572,28 @@ pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 78;
 /// `ai-memory epoch-apply <manifest.json>` verify-only epoch-freeze
 /// consumer, bumping 86 → 87; v1.0.0 [P1][R45] #1955 added `Stop` for
 /// the `ai-memory stop [--resume] [--status]` substrate record-stop
-/// actuator, bumping 87 → 88.)
-pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 88;
+/// actuator, bumping 87 → 88; v1.0.0 #1978 added `Watch` for the
+/// `ai-memory watch [--once|--daemon]` L3 substrate poll-based
+/// filesystem-watcher capture daemon, bumping 88 → 89; v1.0.0 #2676
+/// added `Features` for the `ai-memory features` build-feature
+/// self-report, bumping 89 → 90; v1.0.0 #2402 added `Quarantine` for
+/// the `ai-memory quarantine list|release <id>` operator route-OUT of the
+/// #1948 federation quarantine, bumping 90 → 91; v1.0.0 #3322 (#3266 MVG)
+/// added `SwarmRewind` for the `ai-memory swarm-rewind` atomic cascade-rewind
+/// operator command, bumping 91 → 92; v1.0.0 #3467 (EPIC #3466) added
+/// `WakeHub` for the `ai-memory wake-hub` same-host CONTENT-FREE agent wake
+/// plane (a 0600 Unix-domain-socket wake switch that carries a bounded hint
+/// and never a message body), bumping 92 → 93; v1.0.0 #3470 (EPIC #3466)
+/// added `WakeListen` for the `ai-memory wake-listen` long-lived wake-hub
+/// CLIENT (one authenticated session, one catch-up inbox read per hint, a
+/// bounded `<=60 s` backstop poll), bumping 93 → 94; v1.0.0 #3587 U4
+/// added `CaptureTurn` for the `ai-memory capture-turn` CLI twin of the
+/// `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink,
+/// bumping 95 → 96; v1.0.0 #3709 item 2 added `Tls` for the `ai-memory tls
+/// init|import|status` listener-material verbs, bumping 96 → 97; #10410 added
+/// `Links` for `ai-memory links raise-attest`, bumping 97 → 98; #3323 (G-12)
+/// added `Cost` for `ai-memory cost`, bumping 98 → 99.)
+pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 99;
 
 /// Variants in `pub enum Command` that COMPILE under `--features sal`
 /// (or `sal-postgres`, which implies sal in `Cargo.toml`). Equals the
@@ -399,8 +609,23 @@ pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 88;
 /// lifecycle), bumping 86 → 87; v0.9.0 §25.3 S1 #1870 added
 /// `ModelAttest`, bumping 87 → 88; v0.9.0 §25.3 S5 #1878 added
 /// `EpochApply`, bumping 88 → 89; v1.0.0 [P1][R45] #1955 added `Stop`
-/// (substrate record-stop actuator), bumping 89 → 90.
-pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 90;
+/// (substrate record-stop actuator), bumping 89 → 90; v1.0.0 #1978
+/// added `Watch` (L3 substrate poll-based filesystem-watcher capture
+/// daemon), bumping 90 → 91; v1.0.0 #2676 added `Features` (build-feature
+/// self-report), bumping 91 → 92; v1.0.0 #2402 added `Quarantine` (operator
+/// route-OUT of the #1948 federation quarantine), bumping 92 → 93; v1.0.0
+/// #3322 (#3266 MVG) added `SwarmRewind` (atomic cascade-rewind operator
+/// command), bumping 93 → 94; v1.0.0 #3467 (EPIC #3466) added `WakeHub`
+/// (same-host CONTENT-FREE agent wake plane over a 0600 Unix domain socket),
+/// bumping 94 → 95; v1.0.0 #3470 (EPIC #3466) added `WakeListen` (the
+/// long-lived wake-hub client behind `ai-memory wake-listen`), bumping
+/// 95 → 96; v1.0.0 #3587 U4 added `CaptureTurn` (CLI twin of the
+/// `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink),
+/// bumping 97 → 98; v1.0.0 #3709 item 2 added `Tls` (the `ai-memory tls
+/// init|import|status` listener-material verbs), bumping 98 → 99; #10410 added
+/// `Links` (`ai-memory links raise-attest`), bumping 99 → 100; #3323 (G-12)
+/// added `Cost` (`ai-memory cost`), bumping 100 → 101.
+pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 101;
 
 // ---------------------------------------------------------------------------
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification
@@ -479,6 +704,22 @@ pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// underscore prefix is the reserved-namespace convention.
 pub const DEFAULT_NAMESPACE: &str = "global";
 
+/// Canonical operation identifier for the `kg_timeline` surface — the shared
+/// tag used by the HTTP `kg_timeline` handler's #2096 identity gate AND the
+/// postgres SAL adapter's AGE-fallback WARN (`warn_age_fallback`). Hoisted to
+/// one named const (pm-v3.1 no-scattered-literals) so the string lives once.
+pub(crate) const OP_KG_TIMELINE: &str = "kg_timeline";
+
+/// Canonical operation identifier for the `clear_namespace_standard` surface —
+/// the shared tag used by the HTTP handler's #2131 identity gate AND the
+/// postgres SAL adapter's `PermissionDenied` action / `to_store_err` op tag.
+/// Hoisted to one named const (pm-v3.1 no-scattered-literals).
+pub(crate) const OP_CLEAR_NAMESPACE_STANDARD: &str = "clear_namespace_standard";
+/// #3758 — the SET twin: the `PermissionDenied` action tag of the
+/// namespace-standard REBIND gate (a caller may not replace the standard
+/// another agent currently has bound).
+pub(crate) const OP_SET_NAMESPACE_STANDARD: &str = "set_namespace_standard";
+
 /// Per-user ai-memory data directory name (`~/.ai-memory`) — home of
 /// reflection exports + persona artefacts (#1558 batch 6).
 pub const AI_MEMORY_HOME_DIR_NAME: &str = ".ai-memory";
@@ -500,6 +741,8 @@ pub use crate::quotas::GLOBAL_NAMESPACE;
 /// (`format!("_inbox/{target}")`); see [`inbox_namespace`] for the
 /// canonical helper.
 pub const INBOX_NAMESPACE_PREFIX: &str = "_inbox/";
+/// Legacy signed inbox namespace, retained through v98 read aliases.
+pub const LEGACY_INBOX_NAMESPACE_PREFIX: &str = "_messages/";
 
 /// Build the canonical inbox namespace for a target agent id.
 /// Returns `"_inbox/<target>"` formatted via the
@@ -512,6 +755,33 @@ pub fn inbox_namespace(target_agent: &str) -> String {
     format!("{INBOX_NAMESPACE_PREFIX}{target_agent}")
 }
 
+/// v1.0.0 #3639 — metadata key that carries the caller's ORIGINAL notify
+/// title (the "subject" a recipient reads) on every inbox row.
+pub const INBOX_SUBJECT_META_KEY: &str = "subject";
+
+/// v1.0.0 #3639 — how many leading characters of the row id the stored
+/// inbox title carries as its uniqueness suffix.
+pub const INBOX_TITLE_ID_CHARS: usize = 8;
+
+/// v1.0.0 #3639 — the STORED title of an inbox row: `<subject> [<id prefix>]`.
+///
+/// Inbox rows are unique by construction. Before #3639 a repeated subject to
+/// the same recipient landed on the `(title, namespace)` upsert, which
+/// replaced the earlier body IN PLACE while keeping the FIRST sender's
+/// `metadata.agent_id` (loss plus impersonation on the durable A2A record)
+/// and handed both senders the same row id. Minting the stored title from
+/// the fresh row id means two deliveries can never share a key, every notify
+/// funnel on both backends inserts with the refuse-on-conflict arm, and the
+/// caller's subject is kept verbatim in `metadata.subject`. The subject part
+/// is bounded so the stored title never exceeds the validated title ceiling.
+#[must_use]
+pub fn inbox_stored_title(subject: &str, row_id: &str) -> String {
+    let prefix: String = row_id.chars().take(INBOX_TITLE_ID_CHARS).collect();
+    let budget = validate::MAX_TITLE_LEN.saturating_sub(INBOX_TITLE_ID_CHARS + 3);
+    let head: String = subject.trim().chars().take(budget).collect();
+    format!("{head} [{prefix}]")
+}
+
 pub mod approvals;
 // v0.7.0 WT-1-B — substrate-level atomisation engine. Decomposes
 // long-form memories into atomic propositions with full provenance
@@ -522,14 +792,30 @@ pub mod atomisation;
 pub mod audit;
 pub mod autonomy;
 pub mod bench;
+/// L10 (Wave-2) relevance-at-scale measurement harness — a sibling of
+/// [`bench`] that scores recall ranking quality (`precision@k` / `nDCG@k`
+/// / frecency-noise contamination) over a synthetic labeled corpus at
+/// configurable scale. Additive measurement apparatus; never touches
+/// production recall scoring.
+pub mod bench_relevance;
+/// #3352 — cluster near-duplicate rows in `boot` / `session_start`
+/// payloads so a slot budget prefers distinct facts. Display-only
+/// (never deletes or merges stored rows).
+pub mod boot_cluster;
 // v0.7.0 QW-3 — daemon-side background tasks. Carries the TTL sweep
 // loop for `offloaded_blobs`; future v0.8.0 substrate tasks land
 // here without churning `daemon_runtime`.
 pub mod background;
+pub mod build_features;
 // v0.8.0 Pillar 1 (#1709) — attested-checkpoint sqlite free-functions
 // (mirrors `crate::signals`); backs the SAL `checkpoint_*` surface + the
 // future MCP `memory_checkpoint_*` handlers over a bare rusqlite Connection.
 pub mod checkpoints;
+// v1.0.0 #1836 (TRACT-gap G22) — non-authoritative Claim view + divergence record.
+/// #9367 — the per-agent api-key file: env names and readers shared by the
+/// CLI and the MCP federation forwarder.
+pub(crate) mod agent_key_file;
+pub mod claim;
 pub mod cli;
 pub mod color;
 /// v0.7.0 Form 5 (issue #758) — auto-confidence + shadow-mode +
@@ -540,20 +826,57 @@ pub mod color;
 /// caller-provided `confidence` field.
 pub mod confidence;
 pub mod config;
+/// v1.0.0 #3432 — the shared config-REDACTION funnel. Every surface that
+/// prints config content (`config migrate --dry-run`, `config check`'s
+/// parse error, `install`'s dry-run diff) renders through this module, so
+/// a secret-bearing field can never be echoed by one verb because another
+/// verb was the one that got hardened.
+pub mod config_redact;
+/// #1974 — content patch primitive (append / unique-match replace) for
+/// `memory_update`: pure read-modify-write assembly shared across surfaces.
+pub mod content_patch;
 /// v0.8.0 Pillar 1 (#1722) — coordination-substrate `signed_events`
 /// observability. The single shared writer that appends a
 /// tamper-evident `coordination.<op>` audit row to the append-only chain
 /// after every coordination state-mutation (signal / action / lease /
 /// checkpoint / routine).
 pub mod coordination_audit;
+/// #2994 / #2998 — caller-origin input guards shared by the coordination write
+/// plane (actions / signals / checkpoints / routines): namespace validation,
+/// text / payload length caps, and ambient-actor resolution so every create
+/// surface enforces one set of bounds and is always attributed + quota-charged.
+pub mod coordination_guard;
+/// `#10646` `G-03b` — multi-writer / distinct-model corroboration gate and
+/// non-operator confidence/priority/tier write caps.
+pub mod corroboration;
+/// v1.0.0 #3323 — per-lineage + per-namespace token/cost accounting
+/// (advisory, self-contained; gives a runaway cascade a dollar figure).
+pub mod cost;
 pub mod curator;
 pub mod daemon_runtime;
+pub mod decision;
+pub mod durability;
+/// Durability evidence carried by write receipts (#3555).
+pub mod write_receipt;
+// v1.0.0 #2064 (TRACT-gap G16, #1830) — opt-in erasure-coded archive
+// cold-tier redundancy layer (operator-authorized reed-solomon-simd dep).
+pub mod erasure;
 // v0.7.0 L0.5-3 — module renamed from `db` → `storage` as part of
 // the flat-to-modular refactor. The `pub use storage as db;` shim
 // below preserves every `crate::db::*` path across the codebase
 // (handlers, mcp, cli, autonomy, bench, store, curator, transcripts,
 // tests) so the rename is a pure refactor with zero callsite churn.
 pub mod storage;
+/// #1927/#2444/#2679 — store-URL channel resolution + fail-closed postgres scheme guard.
+pub mod store_url;
+/// #4600 — the one-shot writer verbs' store-URL funnel (flag/channel conflict refusal).
+pub mod store_url_writer;
+pub mod swarm_guard;
+/// v1.0.0 #3711 family — allowlist rendering of URLs (scheme / host / port /
+/// database) and the closed-vocabulary transport-failure class, for every
+/// log line, refusal, doctor fact and stored record that used to print a
+/// masked DSN or a `reqwest::Error`.
+pub mod url_display;
 
 // Backward-compat shim from L0.5-3 rename — preserves
 // `crate::db::*` paths used elsewhere in the codebase. To be
@@ -585,6 +908,13 @@ pub mod embeddings;
 // `[encryption].at_rest = true` in config OR
 // `AI_MEMORY_ENCRYPT_AT_REST=1`. See `src/encryption/mod.rs`.
 pub mod encryption;
+// v1.0.0 §5.3 (3x7 cutline ruling, 2026-08-01,
+// `docs/audit/3x7-v1-cutline-ruling-2026-08-01.md`) — machine-checked,
+// boot-refusing ENTERPRISE-FEDERATION certified posture. `ai-memory
+// doctor --posture enterprise-federation` and the opt-in
+// `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE` boot gate both
+// consume `evaluate()` here as the single source of truth.
+pub mod enterprise_federation_posture;
 pub mod errors;
 pub mod federation;
 // v0.7.0 L2-5 (issue #670) — forensic evidence bundle assembly +
@@ -598,6 +928,11 @@ pub mod handlers;
 // based on whether the harness supports deferred-tool registration.
 pub mod harness;
 pub mod hnsw;
+// v1.0.0 #1860 — opt-in vectorlite ANN backend scaffolding behind the
+// OFF-by-default `vectorlite` feature (runtime-loaded operator-acquired
+// SQLite extension; fails closed to the default HNSW backend).
+#[cfg(feature = "vectorlite")]
+pub mod vectorlite;
 // v0.7 Track G — programmable lifecycle hook pipeline. G1 lands
 // the config schema + SIGHUP hot-reload plumbing; the executor
 // (G3) and the actual fire points (G7+) layer on top of this
@@ -615,10 +950,27 @@ pub mod export_taxonomy;
 // markers (stderr WARN + additive in-payload `export_scope` / `excludes`
 // fields) so the CLI + HTTP export surfaces cannot drift.
 pub mod export_scope;
+// v1.0.0 #3288 — bounded, keyset-paged admin export: opaque cursor, page
+// ranges, and the pure edge-ownership decision shared by both backends.
+pub mod export_paging;
+// v1.0.0 #10028 / #10032 / #10033 — the export boundary refuses a row sealed
+// at rest (no export format carries the at-rest envelope).
+pub mod export_sealed;
 pub mod hooks;
 pub mod identity;
+// v1.0.0 #3465 — the in-process agent WAKE bus for `memory_notify`.
+// Feeds `GET /api/v1/inbox/stream` (SSE) and the fire-and-forget
+// `InboxWakeSink` seam the `ai-memory wake-hub` (#3467/#3469) attaches
+// to. Deliberately NOT the webhook lane (`subscriptions`), whose global
+// semaphore + subscription-scan cliff must never gate a recipient's
+// wake latency.
+pub mod inbox_wake;
 // v0.7.0 L1-2 — knowledge-graph substrate helpers (anti-cycle check).
 pub mod kg;
+// v1.0.0 #3717 — the key-role table: every role a deployment needs, its
+// typed on-disk state, and the ONE plan `keys init` / `keys status` / the
+// doctor consume (refuse-before-write on a lost private half).
+pub mod keys;
 // v0.7.0 (issue #651) — pluggable inference backend trait pulled
 // forward from v0.8 RFC per operator directive
 // `28860423-d12c-4959-bc8b-8fa9a94a33d9`. Unifies the
@@ -631,6 +983,8 @@ pub mod llm;
 // per-vendor substrate has one home per concern (HTTP wire shape in
 // `llm.rs`, CLI ABI in `llm_cli_wrap.rs`). The CLI-binary-name
 // detection logic that PICKS a WrapStrategy stays in `cli/wrap.rs`.
+/// #8444 - Google Agent2Agent (A2A 1.0) standard binding: pure protocol layer.
+pub mod a2a;
 pub mod llm_cli_wrap;
 pub mod log_paths;
 pub mod logging;
@@ -638,6 +992,23 @@ pub mod mcp;
 pub mod metrics;
 pub mod mine;
 pub mod models;
+// #7029: active fault evidence lives only in the private library test harness.
+#[cfg(all(test, unix))]
+mod failure_hook_tests;
+pub mod mtls_agent_binding;
+/// Crate-internal, test-only isolation helpers: process-wide env lock +
+/// snapshot/restore `EnvGuard` (#3301, #2905 class) and `LineageDagIsolation`
+/// for the process-global `LINEAGE_DAG` atomic (#3577).
+#[cfg(test)]
+mod test_support;
+/// Test-only process-lifetime temp retention that unlinks at exit (#6122); the
+/// same leaf file the integration suites take through `#[path]`.
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../tests/common/tmp_retain.rs"]
+pub(crate) mod test_tmp_retain;
+// #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
+#[cfg(test)]
+mod test_resolver;
 // v0.7.0 Form 3 (issue #756) — multi-step ingest orchestrator. Batman
 // closeout: deterministic helpers run first (Jaccard, cosine, FTS
 // classifier), then LLM stages prepend a SHARED PREFIX and consume
@@ -664,8 +1035,12 @@ pub mod offload;
 // of Reflection-kind memories. First-class MemoryKind variant +
 // MCP tools + namespace-policy cadence + optional filesystem export.
 pub mod persona;
+pub(crate) mod yaml_frontmatter;
 // v0.7.0 L1-5 — SKILL.md parser and structured-document ingestion pipelines.
 pub mod parsing;
+// v1.0.0 #2006 — the integrity-complete Portability-v2 exporter + importer
+// (`ai-memory export --full` / the symmetric `import`).
+pub mod portability;
 // v0.7.0 K9 — unified permission system. Composes declarative
 // `[permissions.rules]` matchers, the K3 `[permissions].mode`
 // knob, and G1-G11 hook decisions into a single `Decision`.
@@ -691,6 +1066,7 @@ pub mod profile;
 // `agent_quotas` table backs three counters (memories/day, storage
 // bytes, links/day) consulted by the store_memory + memory_link write
 // paths; daily counters reset at UTC midnight via a sweep loop.
+pub mod notify_dedup;
 pub mod quotas;
 // v0.7.0 (issue #1389) — fail-safe recovery of agent context from
 // host-written transcript files (Claude Code JSONL, Codex CLI,
@@ -701,9 +1077,14 @@ pub mod quotas;
 // agents call the MCP tool; both route through the canonical
 // `recover_from_transcript` handler in this module.
 pub mod recover;
+pub mod reload;
 pub mod replication;
 pub mod reranker;
+// v1.0.0 #1829 (TRACT-gap G15) — retention-model anchor (discrete TTL tiers; no
+// cost-of-access gradient). `Tier::default_ttl_secs` routes through it.
+pub mod retention;
 pub mod revisions;
+pub mod role_grounding;
 pub mod secret_screen;
 // v1.0.0 #1961 (R23/R7) — the `asi-hard` hardened, no-disable security posture.
 pub mod security_profile;
@@ -727,16 +1108,30 @@ pub mod routines;
 pub mod signals;
 pub mod signed_events;
 pub mod sizes;
+pub mod stop_signal;
 // v1.0.0 V08-PE-3 (#1937) — MINIMAL signed spawn-audit chokepoint: exactly one
 // signed `process.spawn_audited` row per production `Command` spawn (argv0 +
 // caller), routing every production subprocess launch through one audited
 // helper so a new un-audited spawn site fails the CI gate.
+mod eval_clock;
 pub mod spawn_audit;
 pub mod subscriptions;
 pub mod synthesis;
 pub mod tls;
+// v1.0.0 #3705 — the operator mandate "only encrypted data in transit": the
+// one floor every transit surface consults (daemon listener, federation
+// peers, webhook targets, the PostgreSQL DSN, the MCP forward URL), the one
+// truthy grammar, and the refusals. Plaintext is impossible to select.
 pub mod toon;
 pub mod transcripts;
+pub mod transit_encryption;
+// v1.0.0 #3709 item 1 — zero-config TLS: local CA + server certificate
+// generated into the key directory on first boot, renewed automatically.
+/// #4356 — the ancestor-owner gate on the first bind of a namespace standard.
+pub mod ns_standard_ancestor;
+/// #8758 — the `(namespace, owner, scope)` partition autonomous passes group by.
+pub(crate) mod partition;
+pub mod tls_bootstrap;
 pub mod trust;
 pub mod validate;
 /// #951 (Track A QC sweep, 2026-05-20) — canonical
@@ -744,6 +1139,43 @@ pub mod validate;
 /// flag profiles share the same predicate. See module docstring
 /// for the drift history that motivated the consolidation.
 pub mod visibility;
+/// v1.0.0 #3467 (EPIC #3466) — `ai-memory wake-hub`: a same-host,
+/// CONTENT-FREE agent wake plane over a 0600 Unix domain socket with
+/// kernel-attested peer credentials. Carries a bounded wake HINT
+/// (`{inbox_row_id, namespace, sender, digest, seq_high_watermark}`, <=256 B)
+/// and never a message body — the v1 protocol has no `request`/`reply`/
+/// `notify` kinds at all. Holds no durable truth and never touches the store:
+/// the ai-memory inbox row is the record, the wake is a hint, and the <=60 s
+/// backstop poll stays the guarantee, so losing the hub degrades wake LATENCY
+/// and nothing else. Identity verification is a trait boundary: the live hub
+/// wires the scoped `a2a-hub/join/v1` delegation verifier (#3468) when an
+/// allowlist is configured; `DenyAllVerifier` is the fallback otherwise and in
+/// tests.
+/// v1.0.0 #3470 (EPIC #3466) — the wake-hub CLIENT half: bundle loading,
+/// one authenticated UDS session, and the state machine that turns a hint
+/// into exactly ONE catch-up inbox read. Loads the scoped delegation
+/// `identity delegate --scope a2a-hub` wrote and NEVER a second identity
+/// root; refuses a bundle that is not 0600, not this hub's, not signed by
+/// the agent's enrolled key, or outside its window — with no flag that skips
+/// any of it. The `<=60 s` backstop poll is always armed, so a hub that is
+/// down, refusing, or absent costs LATENCY and nothing else.
+pub mod wake_client;
+pub mod wake_hub;
+/// v1.0.0 #3469 (EPIC #3466) — the bridge from the #3465 `agent_notified`
+/// wake bus to the #3467 wake-hub: an in-process sink when the hub is
+/// co-hosted with the daemon, and a Unix-domain-socket forwarder when it runs
+/// as a separate process. Fire-and-forget with bounded buffering, so a slow or
+/// absent hub costs a HINT and a counter, never a committed notify; wakes are
+/// addressed directly to the recipient (never a topic, never the webhook
+/// lane), carry `{inbox_row_id, namespace, sender, digest, seq_high_watermark}`
+/// and never a body, and a lost wake self-heals through the watermark plus the
+/// normative `<=60 s` backstop poll.
+pub mod wake_sink;
+/// v1.0.0 #3403 — the shared memory-write EVENT funnel: one typed emitter
+/// per lifecycle event, binding the canonical event name to the canonical
+/// details type in ONE place, so every write surface (MCP, CLI) dispatches
+/// the same event with the same shape instead of re-pairing them per site.
+pub mod write_events;
 
 #[cfg(feature = "sal")]
 pub mod migrate;
@@ -796,6 +1228,16 @@ static MAX_INFLIGHT_REQUESTS: std::sync::atomic::AtomicUsize =
 /// Seed the process-wide HTTP admission-control in-flight cap (#1733).
 /// Called once at daemon boot from the resolved `[limits]` config. `0`
 /// disables admission control (no layer composed).
+///
+/// #2032 M3 (5-agent vote `4d3ea1c5`) — the resolved cap an UNSET knob
+/// produces is now the CPU-scaled
+/// [`config::resolve_default_max_inflight_requests`] (floor 256, ceiling
+/// 4096), so the daemon ships with load-shedding ON by default; only an
+/// explicit `AI_MEMORY_MAX_INFLIGHT_REQUESTS=0` (or
+/// `[limits].max_inflight_requests = 0`) seeds `0` here. The pre-boot
+/// atomic seed stays `DEFAULT_MAX_INFLIGHT_REQUESTS` (`0`, disabled) so
+/// per-binary integration tests that build a router before boot behave
+/// as before until they opt in via this setter.
 pub fn set_max_inflight_requests(cap: usize) {
     MAX_INFLIGHT_REQUESTS.store(cap, std::sync::atomic::Ordering::Relaxed);
 }
@@ -805,6 +1247,33 @@ pub fn set_max_inflight_requests(cap: usize) {
 #[must_use]
 pub fn max_inflight_requests() -> usize {
     MAX_INFLIGHT_REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// #3040 — process-wide list/bulk page-size cap (`AI_MEMORY_MAX_PAGE_SIZE`,
+/// env #52), the OOM guard that bounds per-request in-memory materialization.
+/// The HTTP surface reads it via `AppState.max_page_size`; the MCP stdio loop
+/// carries no `AppState`, so the same resolved cap is mirrored into this atomic
+/// (the `MAX_INFLIGHT_REQUESTS` precedent) and consulted by the MCP list
+/// handler, closing the asymmetry where MCP `memory_list` honored no cap while
+/// HTTP did. Seeded once at daemon/mcp/CLI boot from
+/// `AppConfig::resolve_limits().max_page_size` (env > `[limits].max_page_size`
+/// > compiled `MAX_BULK_SIZE`). The pre-boot / raw-library default is the
+/// compiled `MAX_BULK_SIZE` so the unseeded lib-test read is byte-identical to
+/// the historical behavior.
+static MAX_PAGE_SIZE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(crate::handlers::MAX_BULK_SIZE);
+
+/// Seed the process-wide list/bulk page-size cap (#3040). Called once at boot
+/// from the resolved `[limits]` config, alongside `set_max_inflight_requests`.
+pub fn set_max_page_size(cap: usize) {
+    MAX_PAGE_SIZE.store(cap, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Current process-wide list/bulk page-size cap (#3040). Consumed by the MCP
+/// `memory_list` handler so it honors the same OOM guard HTTP applies.
+#[must_use]
+pub fn max_page_size() -> usize {
+    MAX_PAGE_SIZE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// #1733 (Pillar-4 4.A) — sample rate for the admission-shed `WARN` log.
@@ -851,6 +1320,7 @@ pub fn build_router_with_timeout(
     app_state: handlers::AppState,
     request_timeout: std::time::Duration,
 ) -> axum::Router {
+    let monitoring_state = handlers::monitoring::AccessState::new(api_key_state.clone());
     use axum::{
         extract::DefaultBodyLimit,
         routing::{delete, get, post, put},
@@ -883,6 +1353,14 @@ pub fn build_router_with_timeout(
 
     let router = axum::Router::new()
         .route(handlers::routes::HEALTH, get(handlers::health))
+        .route(
+            handlers::routes::MONITORING_STATUS,
+            get(handlers::monitoring::status),
+        )
+        .route(
+            handlers::routes::MONITORING_METRICS,
+            get(handlers::monitoring::metrics),
+        )
         // v0.6.0.0: Prometheus scrape endpoint. Exposed at both /metrics
         // (the community convention) and /api/v1/metrics (consistent with
         // the rest of the REST surface).
@@ -902,6 +1380,14 @@ pub fn build_router_with_timeout(
         // #1718 v0.8.0 Pillar-1 — signal send write surface (local write +
         // W-of-N federation fanout).
         .route(handlers::routes::SIGNALS, post(handlers::send_signal))
+        // #2391 — commit-checkpoint resolve write surface (local resolve +
+        // W-of-N federation fanout). The SEND leg of the FED-RQ-01 (#1936)
+        // checkpoint transport: without it
+        // `broadcast_checkpoint_resolution_quorum` had no production caller.
+        .route(
+            handlers::routes::CHECKPOINTS_ID_RESOLVE,
+            post(handlers::resolve_checkpoint),
+        )
         .route(handlers::routes::MEMORIES_BULK, post(handlers::bulk_create))
         .route(handlers::routes::MEMORIES_ID, get(handlers::get_memory))
         .route(handlers::routes::MEMORIES_ID, put(handlers::update_memory))
@@ -912,6 +1398,10 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::MEMORIES_ID_PROMOTE,
             post(handlers::promote_memory),
+        )
+        .route(
+            handlers::routes::MEMORIES_ID_CORROBORATE,
+            post(handlers::corroborate_memory),
         )
         // v0.7.0 #1416 — L4 layered-capture HTTP surface. Mirrors the
         // MCP `memory_capture_turn` tool so postgres-backed daemons gain
@@ -933,6 +1423,10 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::CONTRADICTIONS,
             get(handlers::detect_contradictions),
+        )
+        .route(
+            handlers::routes::DETECT_CONTRADICTION,
+            post(handlers::detect_contradiction_http::detect_contradiction_http),
         )
         // v0.7.0 L6 — S51 autonomous-tier surface. `auto_tag` and
         // `expand_query` are the two REST mirrors of the corresponding
@@ -969,9 +1463,11 @@ pub fn build_router_with_timeout(
         )
         // HTTP parity for MCP-only tools. The `/api/v1/namespaces` surface
         // serves three verbs: GET lists namespaces OR (when ?namespace=…)
-        // fetches the namespace standard, POST sets a standard, DELETE
-        // clears one. S34/S35 use the query-string form; the path form
-        // (`/api/v1/namespaces/{ns}/standard`) is kept for MCP-tool parity.
+        // fetches the namespace standard; POST sets a standard (namespace
+        // in the JSON body — query-string `?namespace=` is NOT read on
+        // POST, #3416); DELETE clears one (`?namespace=` required). The
+        // path form (`/api/v1/namespaces/{ns}/standard`) is kept for
+        // MCP-tool parity.
         .route(
             handlers::routes::NAMESPACES,
             get(handlers::get_namespace_standard_qs),
@@ -1037,12 +1533,34 @@ pub fn build_router_with_timeout(
             handlers::routes::LINKS_VERIFY,
             post(handlers::verify_link_handler),
         )
+        // #10410 (Option B) — admin-gated explicit link attestation raise.
+        .route(
+            handlers::routes::LINKS_RAISE_ATTEST,
+            post(handlers::raise_link_attest_handler),
+        )
         // v0.7.0 Continuation 6 — per-agent quota status (S61).
         .route(
             handlers::routes::QUOTA_STATUS,
             post(handlers::quota_status_handler),
         )
+        // v1.0.0 #2402 — the operator route OUT of quarantine. Both are
+        // admin-gated inside the handler (`require_admin`), and the release
+        // lands its `memory.dequarantined` signed audit row in the same
+        // transaction as the state change on both backends.
+        .route(
+            handlers::routes::ADMIN_QUARANTINE,
+            get(handlers::list_quarantined),
+        )
+        .route(
+            handlers::routes::ADMIN_QUARANTINE_ID_RELEASE,
+            post(handlers::release_quarantined),
+        )
+        .route(
+            handlers::routes::ADMIN_QUARANTINE_SUBTREE,
+            post(handlers::release_quarantined_subtree),
+        )
         .route(handlers::routes::STATS, get(handlers::get_stats))
+        .route(handlers::routes::COST, get(handlers::get_cost))
         .route(handlers::routes::GC, post(handlers::run_gc))
         .route(handlers::routes::EXPORT, get(handlers::export_memories))
         .route(handlers::routes::IMPORT, post(handlers::import_memories))
@@ -1062,6 +1580,22 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::AGENTS_ID_PUBKEY,
             axum::routing::put(handlers::bind_agent_pubkey),
+        )
+        .route(
+            handlers::routes::AGENTS_ID_PUBKEY_CHALLENGE,
+            post(handlers::bind_agent_pubkey_challenge),
+        )
+        // v1.0.0 #3474 — admin-gated per-agent api-key enrolment. Both routes
+        // are POST: the mint returns a bearer secret exactly once (never
+        // cacheable, never a GET whose URL a proxy could log) and the revoke
+        // carries an optional approval body.
+        .route(
+            handlers::routes::AGENTS_ID_API_KEY,
+            post(handlers::agent_api_key::mint_agent_api_key),
+        )
+        .route(
+            handlers::routes::AGENTS_ID_API_KEY_REVOKE,
+            post(handlers::agent_api_key::revoke_agent_api_key),
         )
         .route(handlers::routes::PENDING, get(handlers::list_pending))
         .route(
@@ -1091,7 +1625,13 @@ pub fn build_router_with_timeout(
             get(handlers::get_capabilities),
         )
         .route(handlers::routes::NOTIFY, post(handlers::notify))
+        .route(handlers::routes::A2A, post(handlers::a2a_rpc))
+        .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
         .route(handlers::routes::INBOX, get(handlers::get_inbox))
+        // v1.0.0 #3465 — the agent-facing push side of `memory_notify`.
+        // SSE over the in-process wake bus; identity-bound to the
+        // caller's own inbox.
+        .route(handlers::routes::INBOX_STREAM, get(handlers::inbox_sse))
         .route(handlers::routes::SUBSCRIPTIONS, post(handlers::subscribe))
         .route(
             handlers::routes::SUBSCRIPTIONS,
@@ -1120,7 +1660,13 @@ pub fn build_router_with_timeout(
             handlers::routes::SKILL_LIST,
             get(handlers::skill_list_route),
         )
-        .route(handlers::routes::SKILL_ID, get(handlers::skill_get_route))
+        // #2024 — DELETE hard-purges the lineage; reuses the existing
+        // `/api/v1/skill/{id}` path (no new unique path), so it rides the
+        // same `.route(...)` registration as GET.
+        .route(
+            handlers::routes::SKILL_ID,
+            get(handlers::skill_get_route).delete(handlers::skill_delete_route),
+        )
         .route(
             handlers::routes::SKILL_ID_RESOURCE,
             get(handlers::skill_resource_route),
@@ -1136,6 +1682,11 @@ pub fn build_router_with_timeout(
         .route(
             handlers::routes::SKILL_ID_COMPOSE,
             post(handlers::skill_compose_route),
+        )
+        // #2024 — operator-authorized skill retire/unretire (admin-gated).
+        .route(
+            handlers::routes::SKILL_ID_RETIRE,
+            post(handlers::skill_retire_route),
         )
         // v0.7.0 #1095 — `POST /api/v1/share` HTTP parity for the
         // MCP-only `memory_share` tool. Closes the SR-4 three-surface
@@ -1182,6 +1733,17 @@ pub fn build_router_with_timeout(
             handlers::routes::MEMORY_CALIBRATE_CONFIDENCE,
             post(handlers::route_1111::handle_calibrate_confidence_http),
         )
+        // Boids item 3 (#3266) — admin-gated cascade rewind, both backends.
+        .route(
+            handlers::routes::MEMORY_SWARM_REWIND,
+            post(handlers::swarm_rewind_http::handle_swarm_rewind_http),
+        )
+        // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
+        .route(
+            handlers::routes::ADMIN_RECORD_STOP,
+            post(handlers::record_stop_http::handle_record_stop_http)
+                .get(handlers::record_stop_http::handle_record_stop_status_http),
+        )
         .route(
             handlers::routes::MEMORY_VERIFY,
             post(handlers::route_1111::handle_verify_http),
@@ -1206,6 +1768,22 @@ pub fn build_router_with_timeout(
             handlers::routes::MEMORY_CHECK_AGENT_ACTION,
             post(handlers::route_1111::handle_check_agent_action_http),
         )
+        // v1.0.0 #3549 — THE HTTP caller-authority chokepoint. Composed
+        // textually BEFORE (= tower-INSIDE) `api_key_auth`, so it runs
+        // AFTER transport auth has bound `X-Agent-Id` to an enrolled
+        // per-agent key and every `.route(...)` above sits beneath it.
+        // It resolves `identity::authority::Authority` ONCE per request,
+        // refuses a malformed / reserved asserted principal with a typed
+        // 400 before any handler runs, and attaches the result to the
+        // request extensions. `tests/authority_boundary_structural_3549.rs`
+        // enumerates every registration above and proves each is under
+        // this layer or in the checked-in exempt allowlist with a reason.
+        .layer(axum::middleware::from_fn_with_state(
+            handlers::authority::AuthorityLayerState {
+                app: app_state.clone(),
+            },
+            handlers::authority::authority_layer,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             api_key_state,
             handlers::api_key_auth,
@@ -1220,7 +1798,11 @@ pub fn build_router_with_timeout(
             app_state.clone(),
             postgres_route_gate_layer,
         ))
-        .layer(TraceLayer::new_for_http())
+        // #3649 — the span is built by `http_diagnostic_span`, never by
+        // tower-http's `DefaultMakeSpan`, which records the full request URI
+        // (query string included) and so copies recall text or a
+        // query-string credential into any sink that enables DEBUG.
+        .layer(TraceLayer::new_for_http().make_span_with(http_diagnostic_span))
         .layer(DefaultBodyLimit::max(HTTP_BODY_LIMIT_BYTES))
         // #1579 B4 — gzip response compression (4.6× measured
         // response-size win on recall payloads in the perf audit).
@@ -1234,6 +1816,11 @@ pub fn build_router_with_timeout(
         // `issue_1579_b4_*` router tests.
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(CorsLayer::new())
+        // #9864 — a response to a request that can mutate waits for its
+        // forensic audit rows to be durable (bounded; inside the timeout).
+        .layer(axum::middleware::from_fn(
+            handlers::ack_barrier::ack_barrier_layer,
+        ))
         // H7 (v0.7.0 round-2) — per-request wall-clock timeout.
         // Applied outermost (last in the layer stack) so it bounds
         // every other middleware: the API-key auth, the postgres
@@ -1247,7 +1834,51 @@ pub fn build_router_with_timeout(
     // (after `.with_state`, so it is the very first layer a request hits).
     // Reads the process-wide cap seeded at boot; `0` = disabled (no layer
     // composed, byte-identical to a build without admission control).
-    compose_admission_control(router, max_inflight_requests())
+    compose_admission_control(router, max_inflight_requests()).layer(
+        axum::middleware::from_fn_with_state(monitoring_state, handlers::monitoring::access),
+    )
+}
+
+/// Route label recorded on the HTTP diagnostic span when the request matched
+/// no registered route (it reached the router fallback).
+pub const HTTP_SPAN_UNMATCHED_ROUTE: &str = "<unmatched>";
+
+/// Tracing target of the HTTP diagnostic span. It is the module path
+/// tower-http's `DefaultMakeSpan` emitted from, so every filter directive an
+/// operator already uses to enable the span (`tower_http=debug`,
+/// `tower_http::trace=debug`, `tower_http::trace::make_span=debug`) still
+/// enables it.
+pub const HTTP_SPAN_TARGET: &str = "tower_http::trace::make_span";
+
+/// Build the per-request diagnostic span for the HTTP router (#3649).
+///
+/// Records the method, the HTTP version, and the matched route TEMPLATE
+/// (`/api/v1/memories/{id}`) — never the request URI. A query string can carry
+/// recall text or a credential, and a captured path segment can carry an
+/// identifier, so neither may reach a log sink. The template comes from
+/// axum's [`axum::extract::MatchedPath`], which is the router's own
+/// registration string, not caller input. A request that matched no route is
+/// labelled [`HTTP_SPAN_UNMATCHED_ROUTE`]; there is deliberately no fallback to
+/// the raw path. Headers are not recorded (same as tower-http's default).
+///
+/// The span is built here, at construction time, rather than redacted from
+/// rendered output: a filter over rendered logs would have to recognise every
+/// secret shape, and a span field that is never recorded cannot leak.
+fn http_diagnostic_span(request: &axum::extract::Request) -> tracing::Span {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or(
+            HTTP_SPAN_UNMATCHED_ROUTE,
+            axum::extract::MatchedPath::as_str,
+        );
+    tracing::debug_span!(
+        target: HTTP_SPAN_TARGET,
+        "request",
+        method = %request.method(),
+        route,
+        version = ?request.version(),
+    )
 }
 
 /// #1733 (Pillar-4 4.A) — wrap `router` with the HTTP admission-control
@@ -1270,6 +1901,23 @@ pub fn build_router_with_timeout(
 /// Extracted as a named fn (rather than inlined in
 /// [`build_router_with_timeout`]) so the behavioural test can drive the
 /// real layer against a controllable blocking handler.
+struct AdmissionInflightGuard {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl AdmissionInflightGuard {
+    fn new(permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+        crate::metrics::registry().admission_inflight.inc();
+        Self { _permit: permit }
+    }
+}
+
+impl Drop for AdmissionInflightGuard {
+    fn drop(&mut self) {
+        crate::metrics::registry().admission_inflight.dec();
+    }
+}
+
 fn compose_admission_control(router: axum::Router, cap: usize) -> axum::Router {
     if cap == 0 {
         return router;
@@ -1285,17 +1933,22 @@ fn compose_admission_control(router: axum::Router, cap: usize) -> axum::Router {
                 // Liveness/readiness + metrics scrape bypass the cap so an
                 // overloaded node still answers its orchestrator + scraper.
                 let path = req.uri().path();
-                if path == handlers::routes::HEALTH
+                if handlers::monitoring::is_health_path(path)
+                    || path == handlers::routes::HEALTH
                     || path == handlers::routes::METRICS
                     || path == handlers::routes::METRICS_BARE
                 {
                     return next.run(req).await;
                 }
                 match semaphore.try_acquire_owned() {
-                    // `_permit` is held for the whole downstream call and
-                    // RAII-released the instant `next.run(req)` resolves
-                    // (including the timeout-fires and panic-unwind paths).
-                    Ok(_permit) => next.run(req).await,
+                    // `_guard` holds the permit and increments
+                    // `admission_inflight` for the whole downstream call,
+                    // RAII-releasing both on normal completion, timeout,
+                    // panic unwind, and future cancellation (#8625).
+                    Ok(permit) => {
+                        let _guard = AdmissionInflightGuard::new(permit);
+                        next.run(req).await
+                    }
                     Err(_) => {
                         crate::metrics::registry().admission_shed_total.inc();
                         let n = warn_sampler

@@ -13,6 +13,12 @@
 use crate::models::Action;
 use rusqlite::{Connection, OptionalExtension, params};
 
+/// Wave-2 B6 — record-stop fence for the coordination-action sqlite
+/// free-fn SSOT. Reads (`get` / `list` / `frontier`) stay live.
+fn gate_record_stop_actions(conn: &Connection) -> rusqlite::Result<()> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)
+}
+
 /// Outcome of a state-guarded transition (free-fn shared by SAL + MCP).
 ///
 /// The SAL adapter maps these to its `StoreError` variants; the MCP
@@ -45,6 +51,11 @@ fn action_select_by_id_sql() -> String {
     format!("{ACTION_SELECT_SQL} WHERE id = ?1")
 }
 
+/// Scalar `state`-only by-id probe shared by the [`transition`] /
+/// [`transition_cas`] compare-and-swap disambiguation reads — one spelling of
+/// the literal, not three (pm-v3.1 hardcoded-literal gate).
+const SELECT_ACTION_STATE_BY_ID_SQL: &str = "SELECT state FROM actions WHERE id = ?1";
+
 /// Map a `rusqlite` row (the [`ACTION_SELECT_SQL`] column order) to an
 /// [`Action`].
 ///
@@ -74,6 +85,7 @@ pub fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<Action> {
 /// # Errors
 /// Propagates the `rusqlite` insert error.
 pub fn create(conn: &Connection, action: &Action) -> rusqlite::Result<String> {
+    gate_record_stop_actions(conn)?;
     conn.execute(
         "INSERT INTO actions \
             (id, namespace, kind, state, title, payload, priority, agent_id, \
@@ -96,6 +108,52 @@ pub fn create(conn: &Connection, action: &Action) -> rusqlite::Result<String> {
         ],
     )?;
     Ok(action.id.clone())
+}
+
+/// Create an action with the shared coordination guards and atomic quota charge.
+///
+/// # Errors
+/// Refuses invalid input, exhausted quota, record-stop, or persistence
+/// failure as a typed [`crate::errors::MemoryError`]: own-vocabulary
+/// refusals (validation, quota) keep their message, while driver failures
+/// classify as the foreign `DatabaseError` the MCP funnel renders closed.
+pub fn create_guarded(
+    conn: &Connection,
+    action: Action,
+) -> Result<Action, crate::errors::MemoryError> {
+    // BEGIN IMMEDIATE (#5084, the #2250 class): the record-stop gate and the
+    // quota-row read precede the INSERT, so a DEFERRED upgrade could fail with
+    // SQLITE_BUSY_SNAPSHOT (not retried by busy_timeout) when another
+    // connection committed in between.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let action = create_guarded_in_transaction(&tx, action)?;
+    tx.commit()?;
+    Ok(action)
+}
+
+/// Shared insertion funnel for direct creates and a whole routine transaction.
+pub(crate) fn create_guarded_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    action: Action,
+) -> Result<Action, crate::errors::MemoryError> {
+    use crate::errors::MemoryError;
+    gate_record_stop_actions(tx)?;
+    let (action, bytes) =
+        crate::coordination_guard::prepare_action(action).map_err(MemoryError::ValidationFailed)?;
+    crate::quotas::check_and_record_storage_only_in_transaction(
+        tx,
+        action.agent_id.as_deref().unwrap_or_default(),
+        &action.namespace,
+        bytes,
+    )
+    .map_err(|e| match e {
+        crate::quotas::QuotaCheckError::Quota(quota) => MemoryError::QuotaExceeded(quota),
+        crate::quotas::QuotaCheckError::Sql(sql) => {
+            MemoryError::DatabaseError(format!("quota check substrate error: {sql}"))
+        }
+    })?;
+    create(tx, &action)?;
+    Ok(action)
 }
 
 /// Fetch an action by id. `None` when absent.
@@ -135,12 +193,9 @@ pub fn transition(
     claimed_by: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<TransitionOutcome> {
+    gate_record_stop_actions(conn)?;
     let current: Option<String> = conn
-        .query_row(
-            "SELECT state FROM actions WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
+        .query_row(SELECT_ACTION_STATE_BY_ID_SQL, params![id], |r| r.get(0))
         .optional()?;
     let Some(cs) = current else {
         return Ok(TransitionOutcome::NotFound);
@@ -149,10 +204,36 @@ pub fn transition(
     if !from.can_transition_to(to) {
         return Ok(TransitionOutcome::Illegal { from, to });
     }
-    conn.execute(
-        "UPDATE actions SET state = ?1, claimed_by = ?2, updated_at = ?3 WHERE id = ?4",
-        params![to.as_str(), claimed_by, now, id],
+    // #3191 F-2 — GUARDED compare-and-swap. Pre-fix the UPDATE was UNGUARDED
+    // (`WHERE id = ?`), so the read-then-write across the `SELECT state` above
+    // and this UPDATE was a TOCTOU: two concurrent transitions both read the
+    // same `from`, both validated `from -> to` legal, and both wrote — "one
+    // action, many winners". The `AND state = ?5` predicate binds the exact
+    // state we read, so the compare and the swap are a single atomic statement
+    // and exactly ONE racer's UPDATE affects a row (mirrors `transition_cas`).
+    let changed = conn.execute(
+        "UPDATE actions SET state = ?1, claimed_by = ?2, updated_at = ?3 \
+         WHERE id = ?4 AND state = ?5",
+        params![to.as_str(), claimed_by, now, id, from.as_str()],
     )?;
+    if changed == 0 {
+        // Lost the race: the row moved out of `from` between the SELECT and the
+        // UPDATE (or was deleted). Re-read and reclassify into an existing
+        // non-success outcome — NEVER report `Updated` for a transition that did
+        // not apply (that was the "many winners" bug). No row -> NotFound; a row
+        // in some other state -> the `from -> to` edge we validated is now stale,
+        // reported as Illegal against the actual current state.
+        let latest: Option<String> = conn
+            .query_row(SELECT_ACTION_STATE_BY_ID_SQL, params![id], |r| r.get(0))
+            .optional()?;
+        return Ok(match latest {
+            None => TransitionOutcome::NotFound,
+            Some(ls) => TransitionOutcome::Illegal {
+                from: crate::models::ActionState::from_str(&ls).unwrap_or_default(),
+                to,
+            },
+        });
+    }
     let action = conn.query_row(&action_select_by_id_sql(), params![id], row_to_action)?;
     Ok(TransitionOutcome::Updated(action))
 }
@@ -209,6 +290,7 @@ pub fn transition_cas(
     claimed_by: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<CasOutcome> {
+    gate_record_stop_actions(conn)?;
     // Legality is a static property of the edge — reject illegal edges before
     // touching the row (cheap, and keeps an illegal op from racing a legal one).
     if !from.can_transition_to(to) {
@@ -224,11 +306,7 @@ pub fn transition_cas(
         // Either the row does not exist, or it was no longer in `from`
         // (lost the CAS). Disambiguate for the caller's causal decision.
         let current: Option<String> = conn
-            .query_row(
-                "SELECT state FROM actions WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
+            .query_row(SELECT_ACTION_STATE_BY_ID_SQL, params![id], |r| r.get(0))
             .optional()?;
         return Ok(match current {
             None => CasOutcome::NotFound,
@@ -239,6 +317,243 @@ pub fn transition_cas(
     }
     let action = conn.query_row(&action_select_by_id_sql(), params![id], row_to_action)?;
     Ok(CasOutcome::Applied(action))
+}
+
+/// #4024 / F3 — the exact length of a federated transition's operation nonce.
+/// The producer (`handlers::coordination`) always mints 16 CSPRNG bytes; the
+/// receiver refuses any other length, so a recorded identity row has a bounded
+/// size (the table is never pruned).
+pub const OP_NONCE_LEN: usize = 16;
+
+/// #4024 — the signed operation identity (`ActionTransitionOp.nonce`) of a
+/// federated action transition, guaranteed EXACTLY [`OP_NONCE_LEN`] bytes by
+/// construction (ERRORS-09). Anything else (empty, short, oversized) cannot be
+/// built, so it can never be recorded.
+///
+/// **Verified-only contract (F2, 5-agent vote 4d3ea1c5 / decision f41cf98b):**
+/// an `OpNonce` is constructed ONLY on the receive path's VERIFIED arm
+/// (`TransitionAuthz::Accept`: the signature verified against the actor's
+/// enrolled key). An op admitted without verification (an unsigned op, or one
+/// from an unenrolled actor, under the rollout hatch
+/// `AI_MEMORY_FED_REQUIRE_TRANSITION_SIG=0`) takes the plain CAS and records NO
+/// identity - so an unauthenticated, sender-chosen nonce can never pre-empt the
+/// real actor's later signed op. Replay protection (#1805) therefore covers
+/// VERIFIED ops only.
+#[derive(Debug, Clone, Copy)]
+pub struct OpNonce<'a>(&'a [u8]);
+
+impl<'a> OpNonce<'a> {
+    /// `None` unless `bytes` is exactly [`OP_NONCE_LEN`] bytes.
+    #[must_use]
+    pub fn new(bytes: &'a [u8]) -> Option<Self> {
+        (bytes.len() == OP_NONCE_LEN).then_some(Self(bytes))
+    }
+
+    /// The raw nonce bytes (the durable key alongside the action id).
+    #[must_use]
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// #4024 v3d - the signer component of the identity key: the attested actor
+/// (`claimed_by`, whose enrolled key verified the op). Nonces are PER-SIGNER, so
+/// a node cannot front-run another node\'s nonce; the only collision left is a
+/// signer reusing its OWN nonce for different content. An op with no
+/// `claimed_by` keys under the empty signer.
+#[must_use]
+pub fn identity_signer(claimed_by: Option<&str>) -> &str {
+    claimed_by.unwrap_or("")
+}
+
+/// #4024 / F1 - SHA-256 of the canonical signed transition bytes (the exact
+/// bytes the op's Ed25519 signature covers: action, namespace, edge, actor,
+/// nonce, timestamp). It is stored with the identity row and compared on a
+/// probe hit: the SAME digest is an idempotent re-delivery (`noop`), a
+/// DIFFERENT digest under the same `(action_id, signer, nonce)` is an identity
+/// collision ([`RemoteCasOutcome::IdentityConflict`], never a `noop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpDigest([u8; 32]);
+
+impl OpDigest {
+    /// Digest of `t`'s canonical signed bytes.
+    ///
+    /// # Errors
+    /// The CBOR encode error (pathological input only).
+    pub fn of(t: &crate::identity::sign::SignableTransition<'_>) -> anyhow::Result<Self> {
+        use sha2::{Digest, Sha256};
+        let bytes = crate::identity::sign::canonical_cbor_transition(t)?;
+        Ok(Self(Sha256::digest(&bytes).into()))
+    }
+
+    /// The raw digest bytes (the stored `op_digest` column).
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// #4024 — one inbound federated transition, applied under its operation
+/// identity by [`transition_cas_once`] (sqlite) or
+/// [`crate::store::MemoryStore::action_transition_cas_once`] (either backend).
+#[derive(Debug, Clone, Copy)]
+pub struct RemoteTransition<'a> {
+    /// Target action id.
+    pub action_id: &'a str,
+    /// Expected current state (the CAS guard).
+    pub from: crate::models::ActionState,
+    /// State to move to.
+    pub to: crate::models::ActionState,
+    /// Attested actor written to `claimed_by`.
+    pub claimed_by: Option<&'a str>,
+    /// The op's `updated_at` (epoch seconds) written to the action row.
+    pub now: i64,
+    /// The op's signed identity.
+    pub nonce: OpNonce<'a>,
+    /// Digest of the op's canonical signed bytes (binds the identity row to
+    /// the op that consumed it).
+    pub digest: OpDigest,
+}
+
+/// #4024 — outcome of [`transition_cas_once`].
+#[derive(Debug, Clone)]
+pub enum RemoteCasOutcome {
+    /// The operation identity was NOT previously applied here; carries the CAS
+    /// verdict. The identity was recorded **iff** this is
+    /// [`CasOutcome::Applied`] — every other verdict wrote nothing, so the op
+    /// stays applicable on a retry.
+    Fresh(CasOutcome),
+    /// This `(action_id, nonce)` was already APPLIED on this node: a re-delivery
+    /// (#1805 — a lost ack retried by the sender, or a captured signed op
+    /// re-wrapped in a fresh envelope after a cyclic edge returned the action
+    /// to its `from` state). Nothing written and nothing re-applied — the
+    /// identity probe runs BEFORE the CAS.
+    ///
+    /// The receivers report this as an idempotent `noop` SUCCESS, never
+    /// `skipped` (#4204): `skipped > 0` is the sender's #2341 non-ack, which
+    /// would retry an APPLIED op to DLQ quarantine.
+    AlreadyApplied,
+    /// `(action_id, signer, nonce)` is already recorded but for a DIFFERENT op (the
+    /// stored digest differs from this op's): an identity collision - another
+    /// signer, or the same signer reusing a nonce for different content. The
+    /// op is NOT applied and is NOT acknowledged as a `noop` (that would be an
+    /// acked, never-applied transition); the receivers report it `skipped`
+    /// with a distinct WARN. Nothing written.
+    IdentityConflict,
+}
+
+/// SQL: is `(action_id, nonce)` a durably recorded, applied operation?
+const SELECT_TRANSITION_NONCE_SQL: &str = "SELECT op_digest FROM action_transition_nonces \
+     WHERE action_id = ?1 AND nonce = ?2 AND claimed_by = ?3";
+
+/// SQL: record an applied operation identity (same transaction as the CAS).
+const INSERT_TRANSITION_NONCE_SQL: &str = "INSERT INTO action_transition_nonces \
+     (action_id, nonce, from_state, to_state, recorded_at, op_digest, claimed_by) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
+/// #4024 — compare-and-swap a FEDERATED transition and record its operation
+/// identity **atomically**: one `BEGIN IMMEDIATE` transaction holds the
+/// identity probe, the `UPDATE … WHERE state = from` guard and the identity
+/// `INSERT`, so "applied" and "recorded" commit or roll back together.
+///
+/// - identity already recorded with the SAME op digest →
+///   [`RemoteCasOutcome::AlreadyApplied`], no write (the #1805 replay refusal,
+///   durable across restarts and exact - no cache eviction can reopen it);
+/// - identity recorded with a DIFFERENT digest →
+///   [`RemoteCasOutcome::IdentityConflict`], no write (F1: a nonce collision
+///   must never read as an acknowledged replay of an op that never applied);
+/// - CAS miss / not-found / illegal edge → `Fresh(<verdict>)`, NOTHING written:
+///   a transition that arrived ahead of its causal predecessor keeps its
+///   identity, so the sender's retry applies once the predecessor lands;
+/// - any substrate error (CAS or identity write) → `Err`, the transaction
+///   rolls back: neither the state change nor the identity survives.
+///
+/// Pre-#4024 the receivers recorded the nonce in the in-memory replay cache
+/// BEFORE the CAS, so a miss or an error burned the identity of an op that was
+/// never applied (and a miss was acked as a `noop`).
+///
+/// # Errors
+/// Propagates `rusqlite` errors (including the record-stop refusal and
+/// `SQLITE_BUSY`); the transaction is rolled back on every error path.
+pub fn transition_cas_once(
+    conn: &Connection,
+    t: &RemoteTransition<'_>,
+) -> rusqlite::Result<RemoteCasOutcome> {
+    gate_record_stop_actions(conn)?;
+    let RemoteTransition {
+        action_id: id,
+        from,
+        to,
+        claimed_by,
+        now,
+        nonce,
+        digest,
+    } = *t;
+    // IMMEDIATE: take the write lock up front so no other connection (another
+    // process on the same file) can interleave between the probe and the
+    // writes. A dropped `Transaction` rolls back.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Per-signer nonce namespace (v3d): the identity is `(action_id, signer,
+    // nonce)`, so another node can never occupy this signer's nonce.
+    let signer = identity_signer(claimed_by);
+    let stored: Option<Vec<u8>> = tx
+        .query_row(
+            SELECT_TRANSITION_NONCE_SQL,
+            params![id, nonce.as_bytes(), signer],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(stored) = stored {
+        // Same op (digest equal) = idempotent re-delivery; a different op under
+        // this identity = collision, never a noop (F1).
+        return Ok(if stored.as_slice() == digest.as_bytes().as_slice() {
+            RemoteCasOutcome::AlreadyApplied
+        } else {
+            RemoteCasOutcome::IdentityConflict
+        });
+    }
+    let verdict = transition_cas(&tx, id, from, to, claimed_by, now)?;
+    if matches!(verdict, CasOutcome::Applied(_)) {
+        tx.execute(
+            INSERT_TRANSITION_NONCE_SQL,
+            params![
+                id,
+                nonce.as_bytes(),
+                from.as_str(),
+                to.as_str(),
+                chrono::Utc::now().timestamp(),
+                digest.as_bytes().as_slice(),
+                signer
+            ],
+        )?;
+        tx.commit()?;
+    }
+    // Every non-Applied verdict wrote nothing; the dropped tx releases the lock.
+    Ok(RemoteCasOutcome::Fresh(verdict))
+}
+
+/// #4024 — how many operation identities `action_transition_nonces` holds
+/// (reported in `stats` and `ai-memory doctor`). The table is never pruned
+/// below the replay window, so this is the operator's growth signal. A
+/// database opened before schema v101 has no such table: that is an honest
+/// `0`, never an error.
+///
+/// # Errors
+/// Propagates the `rusqlite` error from the existence probe or the count.
+pub fn count_transition_nonces(conn: &Connection) -> rusqlite::Result<usize> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' \
+         AND name = 'action_transition_nonces')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        return Ok(0);
+    }
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM action_transition_nonces", [], |r| {
+        r.get(0)
+    })?;
+    Ok(usize::try_from(n).unwrap_or(0))
 }
 
 /// List actions filtered by optional `namespace` / `state`, newest-first,
@@ -288,12 +603,44 @@ pub fn list(
 /// - blockers: a `blocks` edge whose `to_action` is the candidate, from a
 ///   blocker that is not yet terminal (`done`/`failed`/`abandoned`), keeps it
 ///   blocked.
+/// - unlockers (#3008): an `unlocks` edge whose `to_action` is the candidate
+///   ("`from` unlocks `to` on completion"), from an unlocker that is not yet
+///   `done`, keeps the candidate blocked. Pre-#3008 `EdgeType::Unlocks` had
+///   ZERO effect on the frontier — a caller modelling a dependency via
+///   `unlocks` got silent no-ordering, even though the edge documents one.
 ///
 /// `?1` is the namespace; the caller appends the ordering + limit binds.
+///
+/// v1.0.0 #3179 — the predicate BODY lives in [`frontier_where_tail_with`],
+/// which the postgres adapter formats with its own `$1` placeholder, so
+/// neither backend can carry a clause the other lacks.
 fn frontier_where_tail() -> String {
+    frontier_where_tail_with(SQLITE_NS_PLACEHOLDER)
+}
+
+/// The sqlite namespace bind placeholder for [`frontier_where_tail_with`].
+const SQLITE_NS_PLACEHOLDER: &str = "?1";
+
+/// v1.0.0 #3179 — the ONE definition of the FRONTIER unblocked predicate,
+/// parameterized by the backend's namespace bind placeholder (`?1` on
+/// sqlite, `$1` on postgres).
+///
+/// This exists because the postgres adapter had a HAND-COPIED twin
+/// (`pg_frontier_where_tail`) that carried only TWO of the three
+/// `NOT EXISTS` clauses: the #3008 `unlocks` clause was added to the sqlite
+/// original and never mirrored, so on a postgres-backed coordination plane
+/// an action whose only dependency was an `EdgeType::Unlocks` edge was
+/// dispatched to agents while sqlite correctly held it back — out-of-order
+/// execution, under a doc comment that claimed the two were "byte-for-byte
+/// the same predicate". Formatting BOTH backends from this one fragment
+/// makes that class of drift structurally impossible: a future `EdgeType`
+/// clause lands on both backends or neither.
+///
+/// The caller appends the ordering + limit binds.
+pub(crate) fn frontier_where_tail_with(ns_placeholder: &str) -> String {
     use crate::models::{ActionState, EdgeType};
     format!(
-        "a.namespace = ?1 AND a.state = '{pending}' \
+        "a.namespace = {ns_placeholder} AND a.state = '{pending}' \
            AND NOT EXISTS ( \
              SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.to_action \
              WHERE e.from_action = a.id \
@@ -302,12 +649,17 @@ fn frontier_where_tail() -> String {
            AND NOT EXISTS ( \
              SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.from_action \
              WHERE e.to_action = a.id AND e.edge_type = '{blocks}' \
-               AND b.state NOT IN ('{done}', '{failed}', '{abandoned}'))",
+               AND b.state NOT IN ('{done}', '{failed}', '{abandoned}')) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.from_action \
+             WHERE e.to_action = a.id AND e.edge_type = '{unlocks}' \
+               AND b.state <> '{done}')",
         pending = ActionState::Pending.as_str(),
         requires = EdgeType::Requires.as_str(),
         gated_by = EdgeType::GatedBy.as_str(),
         done = ActionState::Done.as_str(),
         blocks = EdgeType::Blocks.as_str(),
+        unlocks = EdgeType::Unlocks.as_str(),
         failed = ActionState::Failed.as_str(),
         abandoned = ActionState::Abandoned.as_str(),
     )
@@ -366,24 +718,84 @@ pub fn next_action(
     .optional()
 }
 
+/// Disposition of an [`add_edge`] attempt (#3008). A self-edge or a cycle in
+/// the ordering DAG permanently wedges the frontier (the node can never satisfy
+/// its own prerequisite), so both are refused BEFORE the insert rather than
+/// silently accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddEdgeOutcome {
+    /// The edge was inserted (or already existed — `INSERT OR IGNORE`).
+    Added,
+    /// Refused: `from_action == to_action`. A self-edge (e.g. `A requires A`)
+    /// keeps `A` off its own frontier forever.
+    SelfEdge,
+    /// Refused: the edge would close a cycle in the ordering DAG (e.g.
+    /// `A requires B` with `B requires A` — mutual deadlock; both wedge the
+    /// frontier). Sibling edges impose no ordering and are never cycle-checked.
+    WouldCycle,
+}
+
+/// Whether adding an ordering arc `from_action -> to_action` would close a
+/// cycle — i.e. whether `to_action` already reaches `from_action` via
+/// non-`sibling` arcs. The memory lineage DAG has the analogous acyclicity
+/// guard (#1859); an action cycle wedges the frontier the same way. Sibling
+/// arcs impose no ordering, so they are excluded from the reachability walk.
+///
+/// # Errors
+/// Propagates the `rusqlite` query error (the caller MUST fail closed — an
+/// unresolvable reachability probe cannot be treated as "no cycle").
+fn ordering_edge_would_cycle(
+    conn: &Connection,
+    from_action: &str,
+    to_action: &str,
+) -> rusqlite::Result<bool> {
+    let sql = format!(
+        "WITH RECURSIVE reach(node) AS ( \
+             SELECT ?1 \
+             UNION \
+             SELECT e.to_action FROM action_edges e JOIN reach r ON e.from_action = r.node \
+             WHERE e.edge_type <> '{sibling}') \
+         SELECT 1 FROM reach WHERE node = ?2 LIMIT 1",
+        sibling = crate::models::EdgeType::Sibling.as_str(),
+    );
+    let reachable: Option<i64> = conn
+        .query_row(&sql, params![to_action, from_action], |r| r.get(0))
+        .optional()?;
+    Ok(reachable.is_some())
+}
+
 /// Insert a typed DAG edge between two actions. `INSERT OR IGNORE` so a
 /// duplicate `(from, to, type)` triple is a no-op.
 ///
+/// #3008 — a self-edge or an ordering cycle is REFUSED (returns
+/// [`AddEdgeOutcome::SelfEdge`] / [`AddEdgeOutcome::WouldCycle`], no insert)
+/// rather than silently wedging the frontier. Sibling edges impose no ordering
+/// and skip the cycle check (a self-sibling is still refused as pointless).
+///
 /// # Errors
-/// Propagates the `rusqlite` insert error.
+/// Propagates the `rusqlite` insert / reachability-query error.
 pub fn add_edge(
     conn: &Connection,
     from_action: &str,
     to_action: &str,
     edge_type: crate::models::EdgeType,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<AddEdgeOutcome> {
+    gate_record_stop_actions(conn)?;
+    if from_action == to_action {
+        return Ok(AddEdgeOutcome::SelfEdge);
+    }
+    if edge_type != crate::models::EdgeType::Sibling
+        && ordering_edge_would_cycle(conn, from_action, to_action)?
+    {
+        return Ok(AddEdgeOutcome::WouldCycle);
+    }
     conn.execute(
         "INSERT OR IGNORE INTO action_edges (from_action, to_action, edge_type, created_at) \
          VALUES (?1, ?2, ?3, ?4)",
         params![from_action, to_action, edge_type.as_str(), now],
     )?;
-    Ok(())
+    Ok(AddEdgeOutcome::Added)
 }
 
 /// List every edge touching `action_id` (as either endpoint), oldest-first.
@@ -452,6 +864,28 @@ pub enum LeaseAcquire {
 /// different holder blocks acquisition (`Conflict`); otherwise the lease is
 /// inserted-or-replaced and re-fetched (`Acquired`).
 ///
+/// # Concurrency (v1.0.0 FBL-06)
+/// The whole acquire is ONE atomic `INSERT ... ON CONFLICT ... DO UPDATE`
+/// statement, NOT a `SELECT`-then-`INSERT OR REPLACE` check-then-act. The
+/// prior two-statement form ran as two independent autocommit statements
+/// with no enclosing transaction, so under WAL two connections sharing one
+/// DB (two MCP stdio processes, or an MCP client + the HTTP daemon — both
+/// documented supported topologies) could interleave the conflict `SELECT`
+/// and each observe "no live conflicting lease", then each `INSERT OR
+/// REPLACE` and BOTH be granted the same single-holder lease. SQLite
+/// executes an upsert as a single statement under the write lock, so
+/// exactly one racer wins (the SQLite analogue of the postgres twin's
+/// `SELECT ... FOR UPDATE`, and the same TOCTOU-closing discipline as
+/// `crate::quotas::check_and_record`'s `BEGIN IMMEDIATE`). The
+/// single-conditional-statement form is used here in preference to a
+/// `BEGIN IMMEDIATE` transaction because both production callers pass a
+/// bare `&Connection` (no outer tx), so a nested `BEGIN` is unavailable —
+/// the atomic upsert is the minimal, allocation-free fix. Data-integrity
+/// note (North Star): a double-grant of a single-holder lease is a
+/// correctness/safety violation (two writers believe they hold exclusive
+/// coordination authority); making the grant atomic fails closed — the
+/// worst case is a spurious `Conflict` a caller retries, never two winners.
+///
 /// # Errors
 /// Propagates the `rusqlite` query/insert error.
 pub fn lease_acquire(
@@ -461,28 +895,72 @@ pub fn lease_acquire(
     now: i64,
     expires_at: i64,
 ) -> rusqlite::Result<LeaseAcquire> {
-    // A non-expired lease held by a different holder blocks acquisition.
-    let existing: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT holder, expires_at FROM leases WHERE action_id = ?1",
-            params![action_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((h, exp)) = existing
-        && exp > now
-        && h != holder
-    {
-        return Ok(LeaseAcquire::Conflict);
+    gate_record_stop_actions(conn)?;
+    // The `DO UPDATE` arm's `WHERE` re-derives the acquire predicate against
+    // the EXISTING row (`leases.*` = pre-update values): acquisition is
+    // permitted only when the current lease is EXPIRED (`expires_at <= now`)
+    // OR held by the SAME holder (re-acquire / renew). A live lease held by a
+    // DIFFERENT holder fails the guard, the update is a no-op, and
+    // `changes()` is 0 — the same disposition the old `exp > now && h != holder`
+    // branch produced, now evaluated atomically inside the single statement.
+    // #7098 - one write transaction: the upsert and its audit row commit or
+    // roll back together (`in_write_txn` joins a caller's transaction).
+    in_lease_txn(conn, || {
+        let changed = conn.execute(
+            "INSERT INTO leases \
+                (action_id, holder, acquired_at, expires_at, heartbeat_at) \
+             VALUES (?1, ?2, ?3, ?4, ?3) \
+             ON CONFLICT(action_id) DO UPDATE SET \
+                holder = excluded.holder, \
+                acquired_at = excluded.acquired_at, \
+                expires_at = excluded.expires_at, \
+                heartbeat_at = excluded.heartbeat_at \
+             WHERE leases.expires_at <= ?3 OR leases.holder = ?2",
+            params![action_id, holder, now, expires_at],
+        )?;
+        if changed == 0 {
+            // A non-expired lease is held by a different holder: the `DO UPDATE`
+            // guard rejected the acquire (no row inserted, no row updated).
+            return Ok(LeaseAcquire::Conflict);
+        }
+        let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_ACQUIRE,
+            action_id,
+            holder,
+        )?;
+        Ok(LeaseAcquire::Acquired(lease))
+    })
+}
+
+/// #7098 - run one lease mutation and its audit row in a single write
+/// transaction. Opens `BEGIN IMMEDIATE` when the connection is in autocommit;
+/// joins the caller's transaction otherwise (sqlite has no nested
+/// transactions). An `Err` from `unit` drops the guard, which rolls back.
+fn in_lease_txn<T>(
+    conn: &Connection,
+    unit: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if !conn.is_autocommit() {
+        return unit();
     }
-    conn.execute(
-        "INSERT OR REPLACE INTO leases \
-            (action_id, holder, acquired_at, expires_at, heartbeat_at) \
-         VALUES (?1, ?2, ?3, ?4, ?3)",
-        params![action_id, holder, now, expires_at],
-    )?;
-    let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
-    Ok(LeaseAcquire::Acquired(lease))
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
+    let out = unit()?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// #7098 - append the lease-lifecycle audit row inside the open lease
+/// transaction, failing closed: an append error rolls the lease mutation back.
+fn lease_audit_in_tx(
+    conn: &Connection,
+    event_type: &str,
+    action_id: &str,
+    holder: &str,
+) -> rusqlite::Result<()> {
+    crate::coordination_audit::emit_in_tx(conn, event_type, holder, &[action_id, holder])
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
 }
 
 /// Heartbeat-renew an owned lease (`expires_at` + `heartbeat_at` bump). Returns
@@ -498,16 +976,25 @@ pub fn lease_renew(
     now: i64,
     expires_at: i64,
 ) -> rusqlite::Result<Option<crate::models::Lease>> {
-    let n = conn.execute(
-        "UPDATE leases SET expires_at = ?1, heartbeat_at = ?2 \
-          WHERE action_id = ?3 AND holder = ?4",
-        params![expires_at, now, action_id, holder],
-    )?;
-    if n == 0 {
-        return Ok(None);
-    }
-    let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
-    Ok(Some(lease))
+    gate_record_stop_actions(conn)?;
+    in_lease_txn(conn, || {
+        let n = conn.execute(
+            "UPDATE leases SET expires_at = ?1, heartbeat_at = ?2 \
+              WHERE action_id = ?3 AND holder = ?4",
+            params![expires_at, now, action_id, holder],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_RENEW,
+            action_id,
+            holder,
+        )?;
+        Ok(Some(lease))
+    })
 }
 
 /// Release an owned lease. Returns `true` when a row was deleted, `false` when
@@ -516,11 +1003,23 @@ pub fn lease_renew(
 /// # Errors
 /// Propagates the `rusqlite` delete error.
 pub fn lease_release(conn: &Connection, action_id: &str, holder: &str) -> rusqlite::Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM leases WHERE action_id = ?1 AND holder = ?2",
-        params![action_id, holder],
-    )?;
-    Ok(n > 0)
+    gate_record_stop_actions(conn)?;
+    in_lease_txn(conn, || {
+        let n = conn.execute(
+            "DELETE FROM leases WHERE action_id = ?1 AND holder = ?2",
+            params![action_id, holder],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_RELEASE,
+            action_id,
+            holder,
+        )?;
+        Ok(true)
+    })
 }
 
 /// Read the lease on an action. `None` when no lease row exists.
@@ -535,18 +1034,274 @@ pub fn lease_get(
         .optional()
 }
 
-/// Reclaim (delete) every lease whose `expires_at <= now`, releasing the
-/// action for a fresh holder. Returns the number of leases reclaimed.
+/// #3009 / #3226 / #3360 — shape-validate an OPTIONAL caller-supplied
+/// `claimed_by` and bind it to the live lease holder.
+///
+/// This is the ONE shared control every transition funnel consults (the MCP
+/// `memory_action_transition` handler and both HTTP local-write lanes,
+/// sqlite and postgres). It takes `Option<&str>` deliberately: #3360 found
+/// that every funnel called it inside an `if let Some(cb)`, which made the
+/// lease bind **opt-in** — a caller that simply OMITTED `claimed_by` skipped
+/// the holder check entirely, drove another agent's leased action to any
+/// legal state, and (because `transition`'s `SET claimed_by = ?` writes the
+/// literal `NULL`) erased the recorded owner on the way through. Taking the
+/// `Option` here makes the decision structural: a funnel cannot forget to
+/// ask, because there is no longer a shape in which it does not.
+///
+/// Dispositions:
+/// - `claimed_by = Some(cb)`: `cb` is shape-validated (audit log-injection
+///   guard), must equal the authenticated `principal` (#8759, via
+///   [`crate::coordination_guard::bind_claimed_identity`]; the single-operator
+///   posture names any worker) and must equal the holder of a live
+///   (non-expired) lease, so two agents cannot each believe they own the
+///   action.
+/// - `claimed_by = None` with a LIVE lease: REFUSED. Leases are the
+///   ownership primitive, so a transition on a leased action must name its
+///   holder.
+/// - `claimed_by = None` with no lease (or an expired one): allowed — the
+///   unbound / lease-free flow, unchanged. The background lease sweep
+///   reclaims an expired lease and requeues its action through its own
+///   internal path, so a dead holder never wedges the action here.
 ///
 /// # Errors
-/// Propagates the `rusqlite` delete error.
-pub fn sweep_expired_leases(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM leases WHERE expires_at <= ?1", params![now])
+/// Returns a caller-facing string on a shape mismatch, an acting-identity
+/// mismatch, a holder mismatch, or an unbound transition attempted against a
+/// live lease.
+pub fn authorize_claimed_by(
+    claimed_by: Option<&str>,
+    principal: crate::coordination_guard::ActingPrincipal<'_>,
+    lease: Option<&crate::models::Lease>,
+    now: i64,
+    action_id: &str,
+) -> Result<(), String> {
+    let live_holder = lease
+        .filter(|l| l.expires_at > now)
+        .map(|l| l.holder.as_str());
+    let Some(claimed_by) = claimed_by else {
+        return match live_holder {
+            Some(holder) => Err(format!(
+                "action {action_id} is held by lease holder '{holder}': a transition on a leased \
+                 action must supply claimed_by matching the holder"
+            )),
+            None => Ok(()),
+        };
+    };
+    crate::validate::validate_agent_id(claimed_by).map_err(|e| e.to_string())?;
+    // #8759 — the acting identity is the authenticated principal, never the
+    // request field: a `claimed_by` naming anyone else is refused BEFORE the
+    // lease bind, so naming the live holder no longer lets a non-holder drive
+    // the holder's action (and be audited as the holder).
+    crate::coordination_guard::bind_claimed_identity(
+        crate::mcp::param_names::CLAIMED_BY,
+        claimed_by,
+        principal,
+        crate::coordination_guard::TRANSITION_ACTION_OP,
+    )?;
+    if let Some(holder) = live_holder
+        && holder != claimed_by
+    {
+        return Err(format!(
+            "claimed_by '{claimed_by}' is not the live lease holder '{holder}' on action {action_id}"
+        ));
+    }
+    Ok(())
+}
+
+/// `tracing` target for the lease-expiry reclaim/requeue sweep. Hoisted here
+/// (the lowest layer that logs under it) so the background loop
+/// [`crate::background::lease_sweep`] and this module share ONE spelling of
+/// the target rather than scattering the literal (pm-v3.1 hardcoded-literal
+/// gate).
+pub const LEASE_SWEEP_TRACE_TARGET: &str = "lease.sweep";
+
+/// Requeue an action stranded in `claimed` whose lease has just been reclaimed
+/// by the expiry sweep (#2419).
+///
+/// **Why this exists.** `memory_action_frontier` returns only actions in
+/// `pending`. Before #2419 the sweep DELETEd the expired lease row and left the
+/// action in `claimed`, so a node whose holder died was simultaneously (a) not
+/// leased by anyone and (b) invisible to `frontier` FOREVER — the work was
+/// neither done nor surfaceable. The lease and the state had DIVERGED: the
+/// substrate already considered the action free (any caller could
+/// [`lease_acquire`] it) while the state machine still said "claimed". This
+/// reconverges the two in the same transaction as the lease reclaim.
+///
+/// **No new state, no migration.** `claimed -> pending` is ALREADY a legal edge
+/// in [`crate::models::ActionState::can_transition_to`], so this reuses
+/// [`transition_cas`] — the state guard lives in the `UPDATE ... WHERE state = ?`
+/// predicate, so an action a live worker concurrently advanced to `in_progress`
+/// loses the CAS and is left ALONE (never yanked out from under a worker that
+/// is genuinely progressing). `claimed_by` is cleared (`None`) exactly as a
+/// caller-driven `claimed -> pending` transition would.
+///
+/// **Scope (documented residual).** Only `claimed` is requeued. `in_progress`
+/// has NO legal edge back to `pending` in the state machine, so an
+/// `in_progress` node whose lease expired is NOT auto-requeued here — adding
+/// that edge would be a state-machine change, not a sweep fix. Such a node is
+/// still surfaced: the sweep emits its
+/// [`crate::coordination_audit::LEASE_SWEEP_RECLAIM`] audit row, and the node
+/// remains listable via `memory_action_list { state: "in_progress" }`.
+///
+/// Returns `true` when the requeue applied.
+///
+/// # Errors
+/// Propagates the `rusqlite` update/query error.
+fn requeue_claimed_after_lease_expiry(
+    conn: &Connection,
+    action_id: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    use crate::models::ActionState;
+    Ok(matches!(
+        transition_cas(
+            conn,
+            action_id,
+            ActionState::Claimed,
+            ActionState::Pending,
+            None,
+            now,
+        )?,
+        CasOutcome::Applied(_)
+    ))
+}
+
+/// Reclaim (delete) every lease whose `expires_at <= now`, releasing the
+/// action for a fresh holder, AND requeue any action left stranded in `claimed`
+/// back to `pending` (#2419) so it re-appears on `memory_action_frontier`.
+/// Returns the reclaimed `(action_id, holder, requeued)` triples: the pair the
+/// caller audits plus whether the state requeue applied.
+///
+/// The `DELETE ... RETURNING` is atomic, so the returned set is EXACTLY the rows
+/// removed (no SELECT-then-DELETE TOCTOU where a concurrently renewed lease
+/// could be audited as reclaimed without being deleted). #2419 wraps the delete
+/// AND the requeues in ONE `BEGIN IMMEDIATE` transaction (`WriteTxn` — both
+/// production callers hold a bare autocommit `&Connection`) so a crash can never
+/// leave the substrate with the lease gone but the state still `claimed`, which
+/// is precisely the stranded shape the fix exists to prevent.
+///
+/// # Errors
+/// Propagates the `rusqlite` delete/update/query error.
+fn sweep_expired_leases_reclaim(
+    conn: &Connection,
+    now: i64,
+) -> rusqlite::Result<Vec<(String, String, bool)>> {
+    // BEGIN IMMEDIATE (#5084): write-first, but one rule for every write path.
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
+    let expired = {
+        let mut stmt =
+            conn.prepare("DELETE FROM leases WHERE expires_at <= ?1 RETURNING action_id, holder")?;
+        stmt.query_map(params![now], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?
+    };
+    let mut out = Vec::with_capacity(expired.len());
+    for (action_id, holder) in expired {
+        let requeued = requeue_claimed_after_lease_expiry(conn, &action_id, now)?;
+        // #7098 - the FORCED-revocation audit rows ride the same transaction
+        // as the DELETE and the requeue, failing closed: an append error
+        // returns `Err` here and the guard rolls the whole sweep back.
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_SWEEP_RECLAIM,
+            &action_id,
+            &holder,
+        )?;
+        if requeued {
+            lease_audit_in_tx(
+                conn,
+                crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE,
+                &action_id,
+                &holder,
+            )?;
+        }
+        out.push((action_id, holder, requeued));
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
+/// Reclaim (delete) every lease whose `expires_at <= now`, releasing the
+/// action for a fresh holder. Returns the reclaimed `(action_id, holder)`
+/// pairs so the caller can emit one coordination-audit `signed_events` row per
+/// FORCED reclamation (#2371) — the asymmetric twin of the voluntary
+/// [`lease_release`], which is the ONE lease op that previously left no
+/// forensic trace.
+///
+/// Since #2419 this ALSO requeues any action left stranded in `claimed` back to
+/// `pending` (see [`requeue_claimed_after_lease_expiry`]) in the same
+/// transaction as the lease delete — the requeue lives at THIS primitive, not
+/// only in the audited wrapper, so no caller can reclaim a lease without
+/// reconverging the action state and re-stranding the work.
+///
+/// # Errors
+/// Propagates the `rusqlite` delete/update/query error.
+pub fn sweep_expired_leases(
+    conn: &Connection,
+    now: i64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    gate_record_stop_actions(conn)?;
+    Ok(sweep_expired_leases_reclaim(conn, now)?
+        .into_iter()
+        .map(|(action_id, holder, _requeued)| (action_id, holder))
+        .collect())
+}
+
+/// Reclaim expired leases via [`sweep_expired_leases`] AND emit one
+/// coordination-audit `signed_events` row per reclaimed lease
+/// ([`crate::coordination_audit::LEASE_SWEEP_RECLAIM`]), attributed to the
+/// reclaimed `holder` (the entity losing coordination authority) with the same
+/// `[action_id, holder]` identity the voluntary lease ops use. Returns the
+/// reclaimed count. Since #7098 the audit append is FAIL-CLOSED: the rows are
+/// written inside the reclaim transaction, so an append failure rolls the
+/// DELETE and the requeue back and the error is propagated (the lease stays
+/// reclaimable on the next sweep).
+///
+/// #2419 — an action that the reclaim also requeued `claimed -> pending`
+/// additionally emits [`crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE`].
+/// It is a SEPARATE slug from the lease row (and from the caller-driven
+/// [`crate::coordination_audit::ACTION_TRANSITION`]) for the same reason
+/// `LEASE_SWEEP_RECLAIM` is separate from `LEASE_RELEASE`: a FORCED state
+/// reversion an operator never requested must be distinguishable in the audit
+/// trail from one a caller asked for.
+///
+/// # Errors
+/// Propagates the `rusqlite` delete/update/query error.
+pub fn sweep_expired_leases_audited(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    // Wave-2 B9 — pg `lease_sweep_expired` already gates; the sqlite
+    // audited wrapper used to skip `gate_record_stop_actions` and go
+    // straight to reclaim (coordination read surfaces piggybacked an
+    // ungated lease-reclaim DELETE). ERRORS-09.
+    gate_record_stop_actions(conn)?;
+    let reclaimed = sweep_expired_leases_reclaim(conn, now)?;
+    // #7098 - the audit rows were appended inside the reclaim transaction.
+    let requeued_count = reclaimed
+        .iter()
+        .filter(|(_, _, requeued)| *requeued)
+        .count();
+    if requeued_count > 0 {
+        // obs-structured-fields: the count is a discrete queryable field, not
+        // text baked into the message, so a fleet aggregator can alert on a
+        // rising requeue rate (the signal that workers are dying mid-claim).
+        tracing::info!(
+            target: LEASE_SWEEP_TRACE_TARGET,
+            requeued = requeued_count,
+            reclaimed = reclaimed.len(),
+            "lease sweep requeued stranded claimed actions to pending"
+        );
+    }
+    Ok(reclaimed.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #8759 — the pre-#8759 lease-bind unit cells run under the MCP
+    /// single-operator posture, where the principal bind accepts any named
+    /// worker, so they keep pinning the lease disposition alone.
+    const SINGLE_OP: crate::coordination_guard::ActingPrincipal<'static> =
+        crate::coordination_guard::ActingPrincipal::SingleOperator;
     use crate::models::ActionState;
 
     fn fresh() -> Connection {
@@ -584,6 +1339,73 @@ mod tests {
         assert_eq!(got.agent_id.as_deref(), Some("agent-x"));
         assert_eq!(got.payload, serde_json::json!({"a": 1}));
         assert!(get(&conn, "missing").unwrap().is_none());
+    }
+
+    /// #3191 F-2 — `transition` is a GUARDED compare-and-swap: concurrent
+    /// transitions of ONE pending action yield EXACTLY ONE winner. Pre-fix the
+    /// `SELECT state` + UNGUARDED `UPDATE ... WHERE id = ?` were a read-then-write
+    /// TOCTOU, so N racers all read `pending`, all validated `pending -> claimed`
+    /// legal, and all wrote — "one action, many winners". The `AND state = ?`
+    /// predicate in the UPDATE makes exactly one racer's write apply; the losers
+    /// re-read and reclassify to a NON-`Updated` outcome (never a false success).
+    #[test]
+    fn transition_cross_connection_race_single_winner_3191() {
+        use std::sync::{Arc, Barrier};
+
+        // A file-backed DB is REQUIRED — `:memory:` connections do not share
+        // state. Scratch under a project-local temp dir (never system /tmp).
+        let dir = tempfile::tempdir().expect("temp dir for shared file DB");
+        let db_path = dir.path().join("act3191_transition_race.db");
+        {
+            let writer = crate::storage::open(&db_path).expect("open writer");
+            create(&writer, &sample("race-3191")).expect("create action");
+        }
+
+        const RACERS: usize = 12;
+        let now = 1_700_000_500_i64;
+        let barrier = Arc::new(Barrier::new(RACERS));
+        let path = Arc::new(db_path.clone());
+        let handles: Vec<_> = (0..RACERS)
+            .map(|i| {
+                let barrier = Arc::clone(&barrier);
+                let path = Arc::clone(&path);
+                std::thread::spawn(move || {
+                    let conn = crate::storage::open(path.as_path()).expect("open racer conn");
+                    let claimant = format!("claimant-{i}");
+                    barrier.wait();
+                    // A busy connection may surface `database is locked` under
+                    // extreme contention; a returned Err is NOT a second winner
+                    // (fail-closed), so treat it as a non-winner — as does the
+                    // sibling FBL-06 lease race.
+                    match transition(
+                        &conn,
+                        "race-3191",
+                        ActionState::Claimed,
+                        Some(&claimant),
+                        now,
+                    ) {
+                        Ok(TransitionOutcome::Updated(a)) => a.claimed_by,
+                        Ok(_) | Err(_) => None,
+                    }
+                })
+            })
+            .collect();
+
+        let winners: Vec<String> = handles
+            .into_iter()
+            .filter_map(|h| h.join().expect("racer thread panicked"))
+            .collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one racer may win the pending -> claimed transition; winners={winners:?}"
+        );
+
+        // The persisted row agrees with the sole winner.
+        let verify = crate::storage::open(&db_path).expect("open verify conn");
+        let row = get(&verify, "race-3191").expect("get").expect("row");
+        assert_eq!(row.state, ActionState::Claimed);
+        assert_eq!(row.claimed_by.as_deref(), Some(winners[0].as_str()));
     }
 
     #[test]
@@ -789,6 +1611,90 @@ mod tests {
         );
     }
 
+    /// #3008 — `EdgeType::Unlocks` now gates the frontier: `A unlocks C` keeps
+    /// C off the frontier until A is `done`. Pre-fix the edge was INERT and C
+    /// was on the frontier immediately (silent no-ordering on an ordering edge).
+    #[test]
+    fn unlocks_edge_gates_the_frontier_3008() {
+        use crate::models::EdgeType;
+        let conn = fresh();
+        let a = sample("UA");
+        create(&conn, &a).unwrap();
+        let c = sample("UC");
+        create(&conn, &c).unwrap();
+        // A unlocks C on completion.
+        assert_eq!(
+            add_edge(&conn, "UA", "UC", EdgeType::Unlocks, 1_700_000_000).unwrap(),
+            AddEdgeOutcome::Added
+        );
+        let ids: Vec<String> = frontier(&conn, "_act", 50)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        assert!(
+            !ids.contains(&"UC".to_string()),
+            "C is gated by the not-yet-done unlocker A"
+        );
+        assert!(ids.contains(&"UA".to_string()), "the unlocker A is ready");
+
+        // A reaches Done → C surfaces on the frontier.
+        transition(&conn, "UA", ActionState::Claimed, None, 1_700_000_010).unwrap();
+        transition(&conn, "UA", ActionState::InProgress, None, 1_700_000_020).unwrap();
+        transition(&conn, "UA", ActionState::Done, None, 1_700_000_030).unwrap();
+        let ids: Vec<String> = frontier(&conn, "_act", 50)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        assert!(
+            ids.contains(&"UC".to_string()),
+            "C is unlocked once A is done"
+        );
+    }
+
+    /// #3008 — `add_edge` refuses a self-edge and an ordering cycle (both wedge
+    /// the frontier permanently), instead of silently accepting them.
+    #[test]
+    fn add_edge_rejects_self_edge_and_cycle_3008() {
+        use crate::models::EdgeType;
+        let conn = fresh();
+        create(&conn, &sample("X")).unwrap();
+        create(&conn, &sample("Y")).unwrap();
+
+        // Self-edge refused.
+        assert_eq!(
+            add_edge(&conn, "X", "X", EdgeType::Requires, 1_700_000_000).unwrap(),
+            AddEdgeOutcome::SelfEdge
+        );
+        // X requires Y is fine.
+        assert_eq!(
+            add_edge(&conn, "X", "Y", EdgeType::Requires, 1_700_000_001).unwrap(),
+            AddEdgeOutcome::Added
+        );
+        // Y requires X would close the X<->Y cycle → refused.
+        assert_eq!(
+            add_edge(&conn, "Y", "X", EdgeType::Requires, 1_700_000_002).unwrap(),
+            AddEdgeOutcome::WouldCycle
+        );
+        // A cross-type cycle (X --blocks--> Y already exists via requires; a
+        // Y --unlocks--> X arc also closes the ordering cycle) is refused.
+        assert_eq!(
+            add_edge(&conn, "Y", "X", EdgeType::Unlocks, 1_700_000_003).unwrap(),
+            AddEdgeOutcome::WouldCycle
+        );
+        // A sibling edge imposes no ordering, so even a "back" sibling arc is OK.
+        assert_eq!(
+            add_edge(&conn, "Y", "X", EdgeType::Sibling, 1_700_000_004).unwrap(),
+            AddEdgeOutcome::Added
+        );
+        // But a self-sibling is still refused as pointless.
+        assert_eq!(
+            add_edge(&conn, "X", "X", EdgeType::Sibling, 1_700_000_005).unwrap(),
+            AddEdgeOutcome::SelfEdge
+        );
+    }
+
     #[test]
     fn frontier_honors_active_blocks_edge() {
         use crate::models::EdgeType;
@@ -961,8 +1867,13 @@ mod tests {
             LeaseAcquire::Conflict => panic!("expected Acquired"),
         }
 
-        // The sweep reclaims exactly the one expired lease.
-        assert_eq!(sweep_expired_leases(&conn, now).unwrap(), 1);
+        // The sweep reclaims exactly the one expired lease and RETURNS the
+        // (action_id, holder) pair so the caller can audit the reclamation.
+        let reclaimed = sweep_expired_leases(&conn, now).unwrap();
+        assert_eq!(
+            reclaimed,
+            vec![("sweep-1".to_string(), "holder".to_string())]
+        );
         assert!(lease_get(&conn, "sweep-1").unwrap().is_none());
 
         // A non-expired lease (expires_at = now + 1000) is NOT swept.
@@ -970,7 +1881,203 @@ mod tests {
             LeaseAcquire::Acquired(_) => {}
             LeaseAcquire::Conflict => panic!("expected Acquired"),
         }
-        assert_eq!(sweep_expired_leases(&conn, now).unwrap(), 0);
+        assert!(sweep_expired_leases(&conn, now).unwrap().is_empty());
         assert!(lease_get(&conn, "sweep-1").unwrap().is_some());
+    }
+
+    #[test]
+    fn sweep_expired_leases_audited_emits_one_row_per_reclaimed_lease() {
+        let conn = fresh();
+        let now = 1_700_000_000;
+        create(&conn, &sample("audited-1")).unwrap();
+        create(&conn, &sample("audited-2")).unwrap();
+        // Two expired leases held by distinct holders.
+        lease_acquire(&conn, "audited-1", "holder-a", now, now - 1).unwrap();
+        lease_acquire(&conn, "audited-2", "holder-b", now, now - 1).unwrap();
+
+        assert_eq!(sweep_expired_leases_audited(&conn, now).unwrap(), 2);
+
+        // Exactly one LEASE_SWEEP_RECLAIM row per reclaimed lease, each
+        // attributed to the reclaimed holder.
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
+                params![crate::coordination_audit::LEASE_SWEEP_RECLAIM],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2, "one audit row per reclaimed lease");
+        let holders: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT agent_id) FROM signed_events WHERE event_type = ?1",
+                params![crate::coordination_audit::LEASE_SWEEP_RECLAIM],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(holders, 2, "rows attributed to each reclaimed holder");
+
+        // An idempotent re-sweep reclaims nothing and appends no new rows.
+        assert_eq!(sweep_expired_leases_audited(&conn, now).unwrap(), 0);
+        let count2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
+                params![crate::coordination_audit::LEASE_SWEEP_RECLAIM],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count2, 2, "no-op sweep appends no audit rows");
+    }
+
+    // v1.0.0 FBL-05/FBL-06 regression: `lease_acquire` must be atomic across
+    // SEPARATE connections to one file-backed (WAL) DB — the documented
+    // supported topology of two MCP stdio processes, or an MCP client + the
+    // HTTP daemon, sharing one `AI_MEMORY_DB`. Pre-fix, the conflict `SELECT`
+    // and the `INSERT OR REPLACE` were two independent autocommit statements
+    // with no enclosing transaction, so N racers could each observe "no live
+    // lease" and each be granted the SAME single-holder lease. The single
+    // conditional `INSERT ... ON CONFLICT ... DO UPDATE` statement runs under
+    // the write lock, so EXACTLY ONE contender wins.
+    #[test]
+    fn lease_acquire_cross_connection_race_single_winner_fbl_06() {
+        use std::sync::{Arc, Barrier};
+
+        // A file-backed DB is REQUIRED — `:memory:` connections do not share
+        // state, so the cross-process contention cannot be reproduced there.
+        // Scratch under a project-local temp dir (never system /tmp).
+        let dir = tempfile::tempdir().expect("temp dir for shared file DB");
+        let db_path = dir.path().join("fbl06_lease_race.db");
+
+        // Seed the action row (the lease FK target) on a writer connection.
+        {
+            let writer = crate::storage::open(&db_path).expect("open writer");
+            create(&writer, &sample("race-1")).expect("create action");
+        }
+
+        const RACERS: usize = 12;
+        let now = 1_700_000_000_i64;
+        let expires_at = now + 60;
+        let barrier = Arc::new(Barrier::new(RACERS));
+        let path = Arc::new(db_path.clone());
+
+        let handles: Vec<_> = (0..RACERS)
+            .map(|i| {
+                let barrier = Arc::clone(&barrier);
+                let path = Arc::clone(&path);
+                std::thread::spawn(move || {
+                    // Each racer opens its OWN connection to the shared file.
+                    let conn = crate::storage::open(path.as_path()).expect("open racer conn");
+                    let holder = format!("holder-{i}");
+                    // Line every racer up so they hit the write path together.
+                    barrier.wait();
+                    // A busy connection may surface `database is locked`
+                    // despite the 5s busy_timeout under extreme contention;
+                    // a returned Err is NOT a second grant (fail-closed), so
+                    // treat it as a non-winner.
+                    match lease_acquire(&conn, "race-1", &holder, now, expires_at) {
+                        Ok(LeaseAcquire::Acquired(lease)) => Some(lease.holder),
+                        Ok(LeaseAcquire::Conflict) | Err(_) => None,
+                    }
+                })
+            })
+            .collect();
+
+        let winners: Vec<String> = handles
+            .into_iter()
+            .filter_map(|h| h.join().expect("racer thread panicked"))
+            .collect();
+
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one racer may win the single-holder lease (FBL-06); winners={winners:?}"
+        );
+
+        // The persisted lease holder MUST equal the sole reported winner —
+        // the acquire and the persisted row agree.
+        let verify = crate::storage::open(&db_path).expect("open verify conn");
+        let persisted = lease_get(&verify, "race-1")
+            .expect("lease_get")
+            .expect("a lease is persisted");
+        assert_eq!(
+            persisted.holder, winners[0],
+            "the persisted holder must be the reported winner"
+        );
+    }
+
+    /// #3009 / #3226 — `authorize_claimed_by` shape-validates and binds to
+    /// the live lease holder; an expired or missing lease is unbound.
+    #[test]
+    fn authorize_claimed_by_binds_live_holder_3009() {
+        let live = crate::models::Lease {
+            action_id: "act-1".to_string(),
+            holder: "ai:w1".to_string(),
+            acquired_at: 1,
+            expires_at: 1_000,
+            heartbeat_at: 1,
+        };
+        assert!(authorize_claimed_by(Some("ai:w1"), SINGLE_OP, Some(&live), 10, "act-1").is_ok());
+        let err = authorize_claimed_by(Some("ai:w2"), SINGLE_OP, Some(&live), 10, "act-1")
+            .expect_err("non-holder must be refused");
+        assert!(
+            err.contains("not the live lease holder"),
+            "holder-mismatch wording, got {err}"
+        );
+        // Expired lease is unbound.
+        let expired = crate::models::Lease {
+            expires_at: 5,
+            ..live.clone()
+        };
+        assert!(
+            authorize_claimed_by(Some("ai:w2"), SINGLE_OP, Some(&expired), 10, "act-1").is_ok()
+        );
+        // No lease is unbound.
+        assert!(authorize_claimed_by(Some("ai:w2"), SINGLE_OP, None, 10, "act-1").is_ok());
+        // Control-char claimed_by is refused even with no lease.
+        assert!(authorize_claimed_by(Some("bad\nid"), SINGLE_OP, None, 10, "act-1").is_err());
+    }
+
+    /// #3360 — the lease bind must NOT be opt-in. An OMITTED `claimed_by`
+    /// (`None`) on an action carrying a LIVE lease is refused: pre-fix every
+    /// funnel called this helper inside an `if let Some(cb)`, so a second
+    /// agent could transition another agent's leased action simply by not
+    /// naming a claimer — and `transition`'s `SET claimed_by = ?` then wrote
+    /// NULL over the real owner.
+    #[test]
+    fn omitted_claimed_by_is_refused_while_a_lease_is_live_3360() {
+        let live = crate::models::Lease {
+            action_id: "act-2".to_string(),
+            holder: "ai:alice".to_string(),
+            acquired_at: 1,
+            expires_at: 1_000,
+            heartbeat_at: 1,
+        };
+
+        // DENIED: no claimed_by while alice holds a live lease.
+        let err = authorize_claimed_by(None, SINGLE_OP, Some(&live), 10, "act-2")
+            .expect_err("an unbound transition on a leased action must be refused");
+        assert!(
+            err.contains("is held by lease holder 'ai:alice'"),
+            "must name the blocking holder, got {err}"
+        );
+        assert!(
+            err.contains("must supply claimed_by"),
+            "must state the remedy, got {err}"
+        );
+
+        // ALLOWED: the holder itself still transitions its own action.
+        assert!(
+            authorize_claimed_by(Some("ai:alice"), SINGLE_OP, Some(&live), 10, "act-2").is_ok()
+        );
+
+        // ALLOWED: once the lease has EXPIRED the action is unbound again, so
+        // a dead holder can never wedge it (the sweep reclaims + requeues).
+        let expired = crate::models::Lease {
+            expires_at: 5,
+            ..live.clone()
+        };
+        assert!(authorize_claimed_by(None, SINGLE_OP, Some(&expired), 10, "act-2").is_ok());
+
+        // ALLOWED: the lease-free flow is untouched.
+        assert!(authorize_claimed_by(None, SINGLE_OP, None, 10, "act-2").is_ok());
     }
 }

@@ -35,6 +35,19 @@ pub struct LoadFamilyRequest {
 
 /// v0.7.0 #972 D1.3 (#984) — `McpTool` impl for `memory_load_family`.
 #[allow(dead_code)]
+/// `tracing` target for the `memory_smart_load` routing decision, bound to the
+/// tool-name SSOT rather than repeating the string.
+///
+/// Both emit sites — the sqlite `forward_to_load_family` and the postgres
+/// `handlers::route_1111::smart_load_http_via_store` — reference this const, so
+/// the log target cannot drift from the wire tool name and the literal is not
+/// scattered across production sites (pm-v3.1 / the hardcoded-literal gate).
+pub(crate) const SMART_LOAD_LOG_TARGET: &str = crate::mcp::registry::tool_names::MEMORY_SMART_LOAD;
+
+/// The `memory_smart_load` refusal for a missing/non-string `intent`, shared
+/// by the MCP handler and both HTTP branches so the wording cannot drift.
+pub(crate) const INTENT_REQUIRED: &str = "intent is required";
+
 pub struct LoadFamilyTool;
 
 impl McpTool for LoadFamilyTool {
@@ -319,42 +332,76 @@ pub fn handle_load_family(
     let k = usize::try_from(k_raw).unwrap_or(usize::MAX).clamp(1, 100);
 
     let now = chrono::Utc::now().to_rfc3339();
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, tier, namespace, title, content, tags, priority, confidence, source, \
-                    access_count, created_at, updated_at, last_accessed_at, expires_at, metadata \
-             FROM memories \
-             WHERE (?1 IS NULL OR namespace = ?1) \
-               AND json_extract(metadata, '$.family') = ?2 \
-               AND (expires_at IS NULL OR expires_at > ?3) \
-             ORDER BY priority DESC, updated_at DESC \
-             LIMIT ?4",
-        )
-        .map_err(|e| format!("prepare memory_load_family failed: {e}"))?;
 
-    let rows = stmt
-        .query_map(
-            rusqlite::params![namespace, family_name, now, k],
-            db::row_to_memory,
-        )
-        .map_err(|e| format!("query memory_load_family failed: {e}"))?;
-    let memories: Vec<Memory> = rows
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| format!("collect memory_load_family rows failed: {e}"))?;
+    // #2600 — fail-closed lifecycle allow-list, IDENTICAL to the postgres twin
+    // (`PostgresStore::list` threads `lifecycle_visible_clause` into the SAME
+    // SQL shape). Pre-fix the always-on core-profile loader had NO lifecycle
+    // predicate on sqlite, so it served quarantined + tombstoned rows through
+    // the #1948 gate while postgres filtered them — a cross-backend
+    // data-integrity divergence on an always-on read path. Unqualified column
+    // form (`""`) because the query has no table alias.
+    let lifecycle_vis = crate::models::lifecycle_visible_clause("");
+    let sql = format!(
+        // #3373 — project EVERY column (as `get` does via SELECT *) so `row_to_memory`
+        // reads the REAL confidence_source / cid / version / valid_* etc. row_to_memory
+        // reads by NAME, so `*` is safe; the WHERE/family/lifecycle/ORDER/LIMIT are unchanged.
+        "SELECT * \
+         FROM memories \
+         WHERE (?1 IS NULL OR namespace = ?1) \
+           AND json_extract(metadata, '$.family') = ?2 \
+           AND (expires_at IS NULL OR expires_at > ?3) \
+           {lifecycle_vis} \
+         ORDER BY priority DESC, updated_at DESC, id ASC \
+         LIMIT ?4"
+    );
 
-    // #1555 — scope=private visibility post-filter, parity with the sibling
-    // read tools (list/search/recall) and applied through the canonical
-    // `is_visible_to_caller` predicate so the inbox / target_agent_id carve-out
-    // is honored (a naive `metadata.scope != 'private'` SQL clause would miss
-    // it). `caller == None` is the single-tenant trust-all posture (unchanged).
-    // `count` is recomputed from the filtered set so the wire count stays honest.
-    let memories: Vec<Memory> = match caller {
-        Some(c) => memories
+    // #1555/#2601 — the scope=private visibility filter runs in Rust through
+    // the canonical `is_visible_to_caller` predicate (which carries the #1921
+    // team/unit/org subtree carve-out that has NO SQL twin, so it cannot be a
+    // bare `metadata.scope` clause). Applying it AFTER a bare `LIMIT k`
+    // silently UNDER-returned when hidden rows sat before the boundary. Mirror
+    // the postgres `load_family_handler` escalation: filter, and when the
+    // visible set is short of `k`, re-ask at the historical `LIST_MAX_LIMIT`
+    // window and re-filter so both backends return the same rows up to `k`.
+    // #3498: substrate filtering also applies without a caller, so escalation
+    // must run in both postures. The count tracks the filtered set.
+    let run = |limit: usize| -> Result<Vec<Memory>, String> {
+        let mut stmt = conn.prepare(&sql).map_err(|e| {
+            crate::mcp::error_text::mcp_foreign_err("prepare memory_load_family failed", e)
+        })?;
+        // #3373 (review) — the family read is a DISCOVERY SCAN, like `get_many`
+        // (#2383 N1): now that the projection reaches `encrypted_envelope`, one
+        // sealed row whose envelope will not open must be SKIPPED (WARN +
+        // metric inside the mapper), never fail the whole family for every
+        // caller. `Err` still means a real read failure (missing column,
+        // corrupt row) and is surfaced.
+        let rows = stmt
+            .query_map(
+                rusqlite::params![namespace, family_name, now, limit],
+                db::row_to_memory_scan,
+            )
+            .map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err("query memory_load_family failed", e)
+            })?;
+        let mut memories: Vec<Memory> = Vec::new();
+        for row in rows {
+            let row = row.map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err("collect memory_load_family rows failed", e)
+            })?;
+            let Some(mem) = row else { continue };
+            memories.push(mem);
+        }
+        Ok(memories
             .into_iter()
-            .filter(|m| crate::visibility::is_visible_to_caller(m, c))
-            .collect(),
-        None => memories,
+            .filter(|m| crate::visibility::is_readable_on_query(m, caller, namespace))
+            .collect())
     };
+
+    let mut memories = run(k)?;
+    if memories.len() < k {
+        memories = run(crate::db::LIST_MAX_LIMIT)?;
+        memories.truncate(k);
+    }
 
     Ok(json!({
         "family": family_name,
@@ -409,23 +456,32 @@ pub fn handle_smart_load(
     embedder: Option<&dyn Embed>,
     caller: Option<&str>,
 ) -> Result<Value, String> {
-    let intent_raw = params["intent"].as_str().ok_or("intent is required")?;
+    let intent_raw = params["intent"].as_str().ok_or(INTENT_REQUIRED)?;
     let intent = intent_raw.trim();
+    let (family, score, source) = pick_family_for_intent(intent, embedder);
+    forward_to_load_family(conn, family, score, source, intent, params, caller)
+}
+
+/// #3064 lane L-PGP family F2 — the PURE family-routing half of
+/// [`handle_smart_load`], extracted verbatim so the postgres HTTP branch
+/// (`crate::handlers::route_1111::handle_smart_load_http`) routes an intent
+/// through the SAME keyword-veto + embedder-vote logic instead of a second
+/// copy that could silently drift. It touches no database and no `AppState`;
+/// the caller supplies the already-TRIMMED intent.
+///
+/// Returns `(family, score, chosen_family_source)` — exactly the triple the
+/// wire envelope reports.
+#[must_use]
+pub fn pick_family_for_intent(
+    intent: &str,
+    embedder: Option<&dyn Embed>,
+) -> (crate::profile::Family, f32, &'static str) {
     if intent.is_empty() {
         // Empty intent is the canonical "no signal" case — route to
         // Core and surface `chosen_family_source: "fallback"` so the
         // caller can detect it. `handle_load_family` then runs the same
         // DB query memory_load_family(family=core) would.
-        let resp = forward_to_load_family(
-            conn,
-            crate::profile::Family::Core,
-            0.0,
-            "fallback",
-            intent,
-            params,
-            caller,
-        )?;
-        return Ok(resp);
+        return (crate::profile::Family::Core, 0.0, "fallback");
     }
 
     // Round-4 — keyword-veto strategy. Always run the deterministic
@@ -442,7 +498,7 @@ pub fn handle_smart_load(
     // when it has a signal, fall back to the embedder only when it
     // returns `"fallback"` (no token overlap anywhere).
     let kw_pick = fallback_via_keywords(intent);
-    let (family, score, source) = match embedder {
+    match embedder {
         Some(emb) => match best_family_via_embedder(emb, intent) {
             Some((emb_family, emb_score)) => {
                 if kw_pick.2 == "keyword" && kw_pick.0 != emb_family {
@@ -456,16 +512,18 @@ pub fn handle_smart_load(
             None => kw_pick,
         },
         None => kw_pick,
-    };
-
-    forward_to_load_family(conn, family, score, source, intent, params, caller)
+    }
 }
 
 /// Build the `memory_smart_load` response by forwarding to
 /// [`handle_load_family`] with the chosen family. The forwarded JSON is
 /// flattened into the smart_load response shape so callers see one
 /// payload, not a nested `load_family_response` blob.
-fn forward_to_load_family(
+///
+/// #4089 — `pub(crate)` so the sqlite HTTP branch can route the intent on
+/// the blocking pool BEFORE taking the DB lock and only forward under it
+/// (the MCP dispatch keeps calling [`handle_smart_load`], unchanged).
+pub(crate) fn forward_to_load_family(
     conn: &rusqlite::Connection,
     family: crate::profile::Family,
     score: f32,
@@ -476,7 +534,7 @@ fn forward_to_load_family(
 ) -> Result<Value, String> {
     let family_name = family.name();
     tracing::info!(
-        target: "memory_smart_load",
+        target: SMART_LOAD_LOG_TARGET,
         chosen_family = family_name,
         score = score,
         source = source,
@@ -495,6 +553,27 @@ fn forward_to_load_family(
     }
 
     let inner = handle_load_family(conn, &forward, caller)?;
+    Ok(smart_load_envelope(
+        family_name,
+        score,
+        source,
+        intent,
+        &inner,
+    ))
+}
+
+/// #3064 lane L-PGP family F2 — flatten a `memory_load_family` response into
+/// the `memory_smart_load` wire envelope. Extracted from
+/// [`forward_to_load_family`] so the postgres HTTP branch emits the SAME
+/// bytes as the sqlite path rather than a hand-rebuilt twin.
+#[must_use]
+pub fn smart_load_envelope(
+    family_name: &str,
+    score: f32,
+    source: &str,
+    intent: &str,
+    inner: &Value,
+) -> Value {
     let memories = inner.get("memories").cloned().unwrap_or_else(|| json!([]));
     let count = inner.get("count").cloned().unwrap_or_else(|| json!(0));
     let k = inner
@@ -512,7 +591,7 @@ fn forward_to_load_family(
     let score_rounded = (f64::from(score) * crate::SCORE_DISPLAY_ROUND_FACTOR).round()
         / crate::SCORE_DISPLAY_ROUND_FACTOR;
 
-    Ok(json!({
+    json!({
         "chosen_family": family_name,
         "score": score_rounded,
         "chosen_family_source": source,
@@ -521,7 +600,7 @@ fn forward_to_load_family(
         "k": k,
         "count": count,
         "memories": memories,
-    }))
+    })
 }
 
 /// Embedder-driven family pick. Embeds the intent, scores it against
@@ -542,7 +621,12 @@ fn best_family_via_embedder(
 ) -> Option<(crate::profile::Family, f32)> {
     use crate::profile::Family;
 
-    let intent_vec = emb.embed_query(intent).ok()?;
+    // v1.0.0 #2577 — the family-intent embed is on the `memory_smart_load`
+    // REQUEST path, so it carries the same provider-stall exposure as
+    // recall and routes through the same bounded funnel. `None` already
+    // meant "fall back to the non-embedding family match", so the degrade
+    // wiring is unchanged; only the unbounded wait is removed.
+    let intent_vec = crate::embeddings::recall_query_embedding(emb, intent)?;
     let mut best: Option<(Family, f32)> = None;
     for family in Family::all() {
         let descriptor = family_descriptor(*family);

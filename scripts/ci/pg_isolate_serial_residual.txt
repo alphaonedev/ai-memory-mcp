@@ -1,0 +1,76 @@
+# Test binaries that stay serial on the shared database even with
+# AI_MEMORY_TEST_PG_ISOLATE=1 (#6383 / #6386). One binary name per line.
+# Cross-process state a per-binary database cannot isolate belongs here.
+# Ceilings only fall: remove a name when its binary no longer needs it.
+a2a_campaign_round1
+
+# #9592 B(ii): a clone starts empty and un-migrated (the template holds the
+# age and vector extensions only), and this binary cannot hold on that by design
+# (pinned by scripts/ci/tests/test_pg_isolate_residual_by_design_9592.py):
+# tests/pg_record_stop_write_gate_ttl_3276.rs:75 needs the first write inside
+# the 1000 ms re-check window, which src/store/postgres.rs seeds before
+# the migration ladder; on a fresh clone the ladder uses it up.
+pg_record_stop_write_gate_ttl_3276
+
+# #9592 (3-agent vote (71472661) I-7): every binary below has a hit of
+# scripts/ci/pg_isolate_cluster_audit.py (a wall-time assert or cluster-wide
+# query/DDL, the load-sensitive class of PR 8230 defect 2 / issue 6796,
+# directly or through tests/common/mcp_wait.rs or census_include_10300.rs).
+# The audit is red when a hit binary is missing here.
+agent_id_refusal_9616
+agent_projection_write_sites_8341
+archive_purge_all_callers_allowlist_9945
+as_agent_read_visibility_3499
+atom_columns_r1_10411
+auto_atomise
+capture_turn_identity_3393
+child_stdin_write_report_8734
+cli
+cov_federation_sync_quorum_arms
+curator_reflection_visibility_8850
+enforce_identity_funnel_9341
+envelope_column_type_fail_closed_4133
+failure_injection_backend_unreachable
+failure_injection_hooks_7029
+failure_injection_sigkill
+fed_push_fanout_8741
+federation_pull_read_sites_10037
+federation_sync_seq_9082
+fit_docs_b_false_claims_4000_4009
+governance_agent_id_forms_8760
+identity_lineage_succession
+inference_egress_proxy_redirect_4193
+issue_1317_cli_reflect_wire_layer_preserves_caller_metadata
+issue_1590_default_namespace_write_paths
+key_dir_bind_guard_9730
+lost_update_8890_4034
+mcp_action_transition_principal_8759
+mcp_format_refusal_3803
+mcp_governance_pre_action_1685
+mcp_governance_pre_write_hook_1583
+mcp_initialize_server_signing
+mcp_integration
+mcp_protocol_negotiation_6157
+mcp_stdio_oversize_drain_4064
+mcp_stdio_session_signer_9926
+mcp_update_expected_version_type_4061
+mcp_write_seals_10012
+migration_guard_trigger_rebuild_8341
+owner_gate_two_agent_8771
+pg_native_backup_restore_10021
+postgres_env_cleanup_7031_n1
+process_start_census_10176
+reembed_egress_admission_4122
+role_grounding_r5_8443
+routine_run_authorization_3506
+row_attestations_10040
+secret_screen_g29
+serve_integration
+skill_compositional_context_visibility_4059
+skill_export_yaml_round_trip_4065
+skill_promote_test
+test_child_spawner_isolation_10176
+toon_meta_budget_3802
+transit_encryption_3705
+wake_client_3470
+witness_key_dir_isolation_10421

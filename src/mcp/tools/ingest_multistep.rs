@@ -92,6 +92,9 @@ const REQUIRED_TIER: &str = "smart";
 ///   has no LLM wired (collapses to the tier-locked advisory).
 /// - `tier` — fallback tier for the advisory envelope when `handler`
 ///   is `None`.
+/// - `caller` — the authenticated caller's agent id (#8443). It names the
+///   memory owner in the role-grounding block of every LLM stage; `None`
+///   renders the unidentified-owner form.
 ///
 /// # Errors
 ///
@@ -102,6 +105,7 @@ pub fn handle_ingest_multistep(
     params: &Value,
     handler: Option<&IngestMultistepHandler>,
     tier: FeatureTier,
+    caller: Option<&str>,
 ) -> Result<Value, String> {
     // ── Argument validation ─────────────────────────────────────────
     let content = params
@@ -113,10 +117,14 @@ pub fn handle_ingest_multistep(
         return Err("content must not be empty".to_string());
     }
 
+    // #3171 — VALIDATE at the boundary. The namespace reaches
+    // `IngestExecutor::run` (and from there the retrieval helpers) unchecked,
+    // the same gap #3171 closed on `memory_quota_status`.
     let namespace = params
         .get(param_names::NAMESPACE)
         .and_then(Value::as_str)
         .unwrap_or(crate::DEFAULT_NAMESPACE);
+    crate::validate::validate_namespace(namespace).map_err(|e| e.to_string())?;
 
     // ── Tier gate ───────────────────────────────────────────────────
     if tier == FeatureTier::Keyword || handler.is_none() {
@@ -141,8 +149,11 @@ pub fn handle_ingest_multistep(
     };
 
     // ── Execute ────────────────────────────────────────────────────
-    let executor: IngestExecutor<dyn LlmDispatch> =
+    let mut executor: IngestExecutor<dyn LlmDispatch> =
         IngestExecutor::new(Arc::clone(&handler.dispatch));
+    if let Some(c) = caller {
+        executor = executor.with_owner(c);
+    }
     let trace = executor
         .run(&pipeline, content, &[], None, Some(namespace))
         .map_err(|e| format!("INGEST_MULTISTEP_FAILED: {e}"))?;
@@ -159,7 +170,7 @@ pub fn handle_ingest_multistep(
 
 fn resolve_variant(params: &Value) -> Result<Pipeline, String> {
     let variant_tag = params
-        .get("pipeline_variant")
+        .get(param_names::PIPELINE_VARIANT)
         .and_then(Value::as_str)
         .unwrap_or("two_phase");
     let variant = PipelineVariant::from_str(variant_tag).ok_or_else(|| {
@@ -225,7 +236,9 @@ impl McpTool for IngestMultistepTool {
         "Form 3 multi-step ingest: deterministic helpers + LLM stages."
     }
     fn docs() -> &'static str {
-        "Form 3 (#756): two_phase (FTS + Jaccard -> synthesise) or four_step (load_context -> classify -> enrich -> emit). Helpers run first; LLM stages receive helper output under explicit-trust banner + SHARED PREFIX for cache-key reuse. Response carries trace + cache-key set + final output. Smart+ tier only."
+        "Form 3 (#756): two_phase (FTS + Jaccard -> synthesise) or four_step (load_context -> classify -> enrich -> emit). Helpers run first; LLM stages receive helper output under explicit-trust banner + SHARED PREFIX for cache-key reuse. Response carries trace + cache-key set + final output. Smart+ tier only. #3171: \
+         `ingested_memory_ids` is ALWAYS an empty array — this tool RETURNS a synthesis \
+         trace and stores NOTHING; persist `final_output` yourself with memory_store."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<IngestMultistepRequest>()
@@ -264,21 +277,21 @@ mod tests {
 
     #[test]
     fn missing_content_errors() {
-        let err = handle_ingest_multistep(&json!({}), None, FeatureTier::Smart).unwrap_err();
+        let err = handle_ingest_multistep(&json!({}), None, FeatureTier::Smart, None).unwrap_err();
         assert!(err.contains("content is required"), "got: {err}");
     }
 
     #[test]
     fn non_string_content_errors() {
-        let err =
-            handle_ingest_multistep(&json!({"content": 42}), None, FeatureTier::Smart).unwrap_err();
+        let err = handle_ingest_multistep(&json!({"content": 42}), None, FeatureTier::Smart, None)
+            .unwrap_err();
         assert!(err.contains("must be a string"), "got: {err}");
     }
 
     #[test]
     fn empty_content_errors() {
-        let err =
-            handle_ingest_multistep(&json!({"content": ""}), None, FeatureTier::Smart).unwrap_err();
+        let err = handle_ingest_multistep(&json!({"content": ""}), None, FeatureTier::Smart, None)
+            .unwrap_err();
         assert!(err.contains("must not be empty"), "got: {err}");
     }
 
@@ -289,6 +302,7 @@ mod tests {
             &json!({"content": "hello world"}),
             Some(&h),
             FeatureTier::Keyword,
+            None,
         )
         .expect("tier-locked is informational");
         assert_eq!(
@@ -304,6 +318,7 @@ mod tests {
             &json!({"content": "hello world"}),
             None,
             FeatureTier::Semantic,
+            None,
         )
         .expect("none-handler degrades to advisory");
         assert!(resp["tier-locked"].is_string());
@@ -316,6 +331,7 @@ mod tests {
             &json!({"content": "hi", "pipeline_variant": "magic"}),
             Some(&h),
             FeatureTier::Smart,
+            None,
         )
         .unwrap_err();
         assert!(err.contains("two_phase"), "got: {err}");
@@ -334,6 +350,7 @@ mod tests {
             &json!({"content": "Paris is the capital of France."}),
             Some(&h),
             FeatureTier::Smart,
+            None,
         )
         .expect("ok");
         assert_eq!(resp["variant"], "two_phase");
@@ -355,6 +372,7 @@ mod tests {
             &json!({"content": "Paris", "pipeline_variant": "four_step"}),
             Some(&h),
             FeatureTier::Smart,
+            None,
         )
         .expect("ok");
         assert_eq!(resp["variant"], "four_step");
@@ -382,6 +400,7 @@ mod tests {
             }),
             Some(&h),
             FeatureTier::Smart,
+            None,
         )
         .expect("ok");
         // Helper-only pipeline → final output is the helper payload.

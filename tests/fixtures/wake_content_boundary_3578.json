@@ -1,0 +1,188 @@
+[
+  {
+    "path": "src/wake_hub/allowlist_reload.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "3042ba3a2cac43c1b6e1429a09207fb9f582445b405363ce49c7d26b824f118f"
+  },
+  {
+    "path": "src/wake_hub/codec.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "2d6f0d407fc3c333868179f408a6ef007e0c64a416a73ca17715ef219787ea31"
+  },
+  {
+    "path": "src/wake_hub/conn.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "b19f4585f5887a43e1554835a256c930f6b3e8fd1b97575cb2d617d67986a203"
+  },
+  {
+    "path": "src/wake_hub/delegation_verifier.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "265fc2e2a8a406f1d4fc0e0a06716fe5462ef234b021eb4003907e540d6f8c56"
+  },
+  {
+    "path": "src/wake_hub/frame.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "5d237fbc52e5fff0a8cd7746517c146cb60881d8d3c45ac9644bce173e813d3f"
+  },
+  {
+    "path": "src/wake_hub/health.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "92ac0e799302acaa61d00d973d1793ead7bc97111cf7c1cd24c75046dccde135"
+  },
+  {
+    "path": "src/wake_hub/histogram.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "b326ac30ace061a180f77269704ac566ee1dbb3acbba58870b8e76d46a5f1228"
+  },
+  {
+    "path": "src/wake_hub/identity.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "9680a73deae4616cd0b94ba5a18e961ab4e8f46e7e5ba7fbe1c146d60689b6e9"
+  },
+  {
+    "path": "src/wake_hub/limits.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "d37c0dab8329f70649991e69d07a51d421c4ecbb919da1d504146c4adbdbfc2d"
+  },
+  {
+    "path": "src/wake_hub/metrics.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "4c6dbe9844ba1f437e15c9b7db02c4bf2181f9065940f7312dbace559456a009"
+  },
+  {
+    "path": "src/wake_hub/mod.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "867ae04c0ddef504c7d5bcc4ecbb4895b5960cb74f8c6ca128197e32eb8caa79"
+  },
+  {
+    "path": "src/wake_hub/pending.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "d67386992cfe202578cb5e39f9c612f926b1e883d3f18002c5e4bc6eac16fc50"
+  },
+  {
+    "path": "src/wake_hub/routing.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "6a9db0a05a56f38262cf044a7390c172efccf985d258f85f415911f667984cff"
+  },
+  {
+    "path": "src/wake_hub/server.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "e476357870df9136fd8bdbd5c1c49e17ad5aa5d40aac6e3f12e78599067c72c0"
+  },
+  {
+    "path": "src/wake_hub/snapshot_publish.rs",
+    "role": "#3971 packaging-internal hand-off of the allowlist snapshot file (no-follow walk, fstat proof, O_EXCL temp, renameat); file plane only, carries no wake content and routes nothing.",
+    "mode": "rust-production-tokens",
+    "sha256": "90e1fb88b265e1a0f3310c5e087d205e3f5c4b70887074eb6ed7dd1a022467e7"
+  },
+  {
+    "path": "src/wake_hub/startup.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "b0671b409822027fd665c757b7b289b0d9f33480ae3ef9d30f912a4a38efa592"
+  },
+  {
+    "path": "src/wake_client/bundle.rs",
+    "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
+    "mode": "rust-production-tokens",
+    "sha256": "baadf0ea4cb6fe49154f98d86ea1355c0d739e4eaf2dea5ab0cd8ad9ad70723e"
+  },
+  {
+    "path": "src/wake_client/dial.rs",
+    "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
+    "mode": "rust-production-tokens",
+    "sha256": "3f37db63384f871c4ee8c1ce7c1e7404b6e6efa2c58b91d14211bcdff6a1e4ff"
+  },
+  {
+    "path": "src/wake_client/mod.rs",
+    "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
+    "mode": "rust-production-tokens",
+    "sha256": "5ebacec88ffa48cc4c8200a9bbac56f25f98d1313a3f4e89b62958e2f49dc03c"
+  },
+  {
+    "path": "src/wake_client/session.rs",
+    "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
+    "mode": "rust-production-tokens",
+    "sha256": "448e67401b9a98a2c9acd7de8c1ef3b56d801b2730fc3b1306cc2e640fd919eb"
+  },
+  {
+    "path": "src/wake_sink/boot.rs",
+    "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
+    "mode": "rust-production-tokens",
+    "sha256": "5ba11d7be324b68dea989da871b0ce909b8a2499318f6852211d0c1da5372221"
+  },
+  {
+    "path": "src/wake_sink/in_process.rs",
+    "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
+    "mode": "rust-production-tokens",
+    "sha256": "42292df24015e4524f03e17c7cf1a6c42fe972302299497dc029933699d45d6e"
+  },
+  {
+    "path": "src/wake_sink/mod.rs",
+    "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
+    "mode": "rust-production-tokens",
+    "sha256": "15933df3c33f090e7bb036be7582ee1d43591dfd150c21621fdf273b82b5bb63"
+  },
+  {
+    "path": "src/wake_sink/producer_identity.rs",
+    "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
+    "mode": "rust-production-tokens",
+    "sha256": "0f71cf9153670b6dfc19b6fca50c6923dd3f1755940bb221d46ccc0f67d0db2d"
+  },
+  {
+    "path": "src/wake_sink/uds.rs",
+    "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
+    "mode": "rust-production-tokens",
+    "sha256": "a59b718c88591b2ac619e1d84c760d5cf858e85b1674cb55e80dae5ca4aeacb3"
+  },
+  {
+    "path": "src/cli/wake_listen.rs",
+    "role": "Operator-resolved caller catch_up_read -> handle_inbox; refuses a Postgres store before opening the local sidecar (#3730, control-plane guard ahead of the content path); metadata rendering; operator --exec via audited_tokio_command; #8779 stdout/stderr are unlocked handles that lock per write (no held stdio lock), bytes and content path unchanged.",
+    "mode": "rust-production-tokens",
+    "sha256": "bacdf4dc5c77e10371ccf8ad8ca4df1ec003c99cb7e7353552a1a838c57f8b51"
+  },
+  {
+    "path": "src/inbox_wake.rs",
+    "role": "Already-committed notify -> content-free bus event -> installed sink; no reverse content-write edge.",
+    "mode": "rust-production-tokens",
+    "sha256": "c02eecfb5a3d4c504f2091dc88f72db3b40680c4cdece75bda83a35979e193f2"
+  },
+  {
+    "path": "src/spawn_audit.rs",
+    "role": "Explicit exception: audited operator spawn may open the seeded database and append a content-free signed spawn-audit row.",
+    "mode": "rust-production-tokens",
+    "sha256": "d07729830a90cab8b9322c41fc90b110f63f383b1b4291aed4ce95c25adda6cb"
+  },
+  {
+    "path": "sdk/python/ai_memory/wake.py",
+    "role": "Python decoder -> metadata WakeSignal -> operator-provided on_signal callback; external trust boundary.",
+    "mode": "sdk-source-bytes",
+    "sha256": "3f4a521bbf4aa0bb3e090708dcbe1c134b9b2214296870f803d19997157e93fb"
+  },
+  {
+    "path": "sdk/python/swarm/wake.py",
+    "role": "Python swarm adapter captures a signal and returns it; application read/write decisions remain outside the decoder.",
+    "mode": "sdk-source-bytes",
+    "sha256": "dbc8bb9502b7d24d8503932de69b96950b2e2bafb3a15addf7a9880f05665bfd"
+  },
+  {
+    "path": "sdk/typescript/src/wake.ts",
+    "role": "TypeScript decoder/state machine -> metadata WakeSignal -> operator-provided onSignal callback; external trust boundary.",
+    "mode": "sdk-source-bytes",
+    "sha256": "b376eff3c28438d76fdaed84d4053148aacd7b88fa95c60c80ef0952c6416bcb"
+  }
+]

@@ -48,6 +48,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str, owner: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -89,6 +91,8 @@ fn link(src: &str, tgt: &str) -> MemoryLink {
         valid_from: Some(chrono::Utc::now().to_rfc3339()),
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -164,13 +168,13 @@ async fn kg_invalidate_marks_edge_and_misses_unknown() {
     store.link(&ctx, &link(&a, &b)).await.unwrap();
 
     let found = store
-        .invalidate_link(&a, &b, "related_to", None)
+        .invalidate_link(&a, &b, "related_to", None, None)
         .await
         .expect("invalidate found");
     assert!(found.found);
 
     let miss = store
-        .invalidate_link(&uid("nope"), &uid("nope2"), "related_to", None)
+        .invalidate_link(&uid("nope"), &uid("nope2"), "related_to", None, None)
         .await
         .expect("invalidate miss");
     assert!(!miss.found);
@@ -197,7 +201,7 @@ async fn find_paths_no_route_returns_empty() {
     let paths = MemoryStore::find_paths(&store, &ctx, &a, &b, Some(4), Some(10))
         .await
         .expect("find_paths disconnected");
-    assert!(paths.is_empty());
+    assert_eq!(paths, [] as [std::vec::Vec<std::string::String>; 0]);
 }
 
 // ───────────────────────────────────────────────────────────────────
@@ -321,7 +325,14 @@ async fn reflect_mints_reflection_and_origin() {
 
     // list_recall_observations is a read-only ledger scan.
     let _ = store
-        .list_recall_observations(None, None, None, None, 10)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            None,
+            None,
+            None,
+            None,
+            10,
+        )
         .await
         .expect("list_recall_observations");
 }
@@ -679,10 +690,11 @@ async fn notify_writes_inbox_memory_and_schema_version() {
             "you have mail",
             Some(7),
             Some(&Tier::Mid),
+            None,
         )
         .await
         .expect("notify");
-    assert!(!new_id.is_empty());
+    assert_ne!(new_id, "");
 
     let v = store.schema_version().await.expect("schema_version");
     assert!(v >= 57, "postgres ladder ends at v57+ (got {v})");

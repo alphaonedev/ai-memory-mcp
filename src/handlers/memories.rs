@@ -10,6 +10,8 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
@@ -20,7 +22,6 @@ use axum::{
 use serde_json::json;
 
 use crate::db;
-use crate::identity::sentinels;
 use crate::models::{Tier, UpdateMemory};
 use crate::validate;
 
@@ -32,7 +33,7 @@ use super::store_err_to_response;
 
 pub async fn get_memory(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if let Err(e) = validate::validate_id(&id) {
@@ -41,6 +42,22 @@ pub async fn get_memory(
             Json(json!({"error": e.to_string()})),
         )
             .into_response();
+    }
+
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate BEFORE the
+    // ownership / visibility check.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "get_memory",
+    ) {
+        return resp;
+    }
+
+    // #10646 (G-02) — fail-closed read-freeze gate when record-stop engaged with freeze_reads=true.
+    if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
+        return resp;
     }
 
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
@@ -58,32 +75,46 @@ pub async fn get_memory(
         // `anonymous:req-…` id and see only non-private rows. Bound
         // inside the cfg block so default-features builds don't flag
         // it as unused.
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+        let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
+        };
         let ctx = crate::store::CallerContext::for_agent(&caller);
         return match app.store.get(&ctx, &id).await {
             Ok(mem) => {
-                // List_links surfaces the full edge set (no namespace
-                // filter) so the postgres adapter's `list_links` walks
-                // its `memory_links` table and the local-side filter
-                // narrows to edges anchored at this memory id.
-                let edges = match app.store.list_links(None).await {
-                    Ok(rows) => rows
-                        .into_iter()
-                        .filter(|l| l.source_id == mem.id || l.target_id == mem.id)
-                        .collect::<Vec<_>>(),
+                // #3341a — per-anchor SAL surface (same as GET /links/{id}
+                // FX-C2). Pre-fix this walked `list_links(None)` and
+                // filtered client-side: a full-table scan on every GET.
+                let edges = match app.store.get_links_for_anchor(&mem.id).await {
+                    Ok(rows) => rows,
                     Err(e) => {
                         tracing::warn!(
-                            "store.list_links during get_memory failed: {e}; \
+                            "store.get_links_for_anchor during get_memory failed: {e}; \
                              returning memory with empty links"
                         );
                         Vec::new()
                     }
                 };
-                Json(json!({"memory": mem, "links": edges})).into_response()
+                // #3204 item 1 — the anchor passed the SAL `get` visibility
+                // filter, but every edge names a FAR endpoint that never did:
+                // a caller who owns one memory enumerated the ids (and
+                // relations) of every other tenant's private row linked to
+                // it. Same filter `GET /links/{id}` applies (FX-C2): keep an
+                // edge only when its far endpoint is itself readable by the
+                // caller; a hidden / absent / scope-denied endpoint surfaces
+                // as `Err` from `get` and drops the edge (fail closed).
+                let mut links = Vec::with_capacity(edges.len());
+                for link in edges {
+                    let far = far_endpoint(&link, &mem.id);
+                    let visible = match app.store.get(&ctx, far).await {
+                        Ok(m) => far_endpoint_readable(&m, &caller, &mem),
+                        Err(_) => false,
+                    };
+                    if visible {
+                        links.push(link);
+                    }
+                }
+                Json(json!({"memory": mem, "links": links})).into_response()
             }
             Err(e) => store_err_to_response(e),
         };
@@ -95,11 +126,10 @@ pub async fn get_memory(
     // single-record GET surface didn't extract X-Agent-Id and didn't
     // gate on ownership. Mirrors the postgres SAL branch above which
     // routes through `app.store.get(&ctx, &id)` with caller context.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
 
     // #1580 (PERF, supersedes the PERF-1/FX-3 `db_op` wrap): `get_memory`
     // is a pure read (resolve_id + get_links), so it dispatches through
@@ -109,25 +139,44 @@ pub async fn get_memory(
     // owned Memory so it stays outside the helper; only the SELECTs touch
     // a pool connection.
     let id_clone = id.clone();
+    let caller_for_edges = caller.clone();
     let lookup: Result<
         Option<(crate::models::Memory, Vec<crate::models::MemoryLink>)>,
         anyhow::Error,
-    > = super::read_pool::db_read_op(app.db.clone(), move |conn| {
-        match db::resolve_id(conn, &id_clone) {
-            Ok(Some(mem)) => {
-                // #869 audit (Category B — safe default): a substrate
-                // failure on `get_links` is non-fatal — the memory
-                // body itself was retrieved cleanly. Empty `links`
-                // array degrades graph navigation rather than
-                // failing the GET.
-                let links = db::get_links(conn, &mem.id).unwrap_or_default();
-                Ok(Some((mem, links)))
+    > = super::transport::flatten_db_op(
+        super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            match db::resolve_id(conn, &id_clone) {
+                Ok(Some(mem)) => {
+                    // #869 audit (Category B — safe default): a substrate
+                    // failure on `get_links` is non-fatal — the memory
+                    // body itself was retrieved cleanly. Empty `links`
+                    // array degrades graph navigation rather than
+                    // failing the GET.
+                    //
+                    // #3204 item 1 — sqlite twin of the postgres far-endpoint
+                    // filter above: an edge rides the response only when its
+                    // far endpoint is readable by the caller. `db::get` yields
+                    // `Ok(None)` for a hidden (tombstoned / quarantined) row
+                    // and the edge is dropped with it (fail closed).
+                    let links = db::get_links(conn, &mem.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|link| {
+                            db::get(conn, far_endpoint(link, &mem.id))
+                                .ok()
+                                .flatten()
+                                .as_ref()
+                                .is_some_and(|m| far_endpoint_readable(m, &caller_for_edges, &mem))
+                        })
+                        .collect();
+                    Ok(Some((mem, links)))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
             }
-            Ok(None) => Ok(None),
-            Err(e) => Err(e),
-        }
-    })
-    .await;
+        })
+        .await,
+    );
     match lookup {
         Ok(Some((mem, links))) => {
             // #927 — 404 (not 403) on a private-row read by a non-owner
@@ -139,7 +188,11 @@ pub async fn get_memory(
             // canonical `crate::visibility::is_visible_to_caller`
             // helper. Pre-#951 the inline check duplicated the
             // semantic at risk of drifting from the SAL version.
-            if !crate::visibility::is_visible_to_caller(&mem, &caller) {
+            if !crate::visibility::is_readable_on_query(
+                &mem,
+                Some(&caller),
+                Some(mem.namespace.as_str()),
+            ) {
                 tracing::warn!(
                     target: "ai_memory::visibility",
                     "GET /memories/{{id}} 404-masked: not visible to caller {caller} (id={})",
@@ -183,6 +236,34 @@ pub async fn get_memory(
     }
 }
 
+/// #3204 item 1 — the endpoint of `link` that is NOT the GET anchor. A
+/// self-edge resolves to the anchor itself, which already passed the
+/// anchor's own visibility gate.
+fn far_endpoint<'a>(link: &'a crate::models::MemoryLink, anchor_id: &str) -> &'a str {
+    if link.source_id == anchor_id {
+        &link.target_id
+    } else {
+        &link.source_id
+    }
+}
+
+/// #3204 item 1 — whether a far endpoint may ride the anchor's `links` array.
+/// The canonical read predicate, with the requested-namespace hint carried
+/// ONLY for the anchor itself (mirrors `GET /links/{id}`): a far endpoint in
+/// another tenant's private scope, or in a substrate namespace the request
+/// did not name, is dropped.
+fn far_endpoint_readable(
+    mem: &crate::models::Memory,
+    caller: &str,
+    anchor: &crate::models::Memory,
+) -> bool {
+    crate::visibility::is_readable_on_query(
+        mem,
+        Some(caller),
+        (mem.id == anchor.id).then_some(anchor.namespace.as_str()),
+    )
+}
+
 /// #1628 — extract the stored `version` from the postgres
 /// `update_with_expected_version` conflict detail (shape:
 /// `"VersionConflict: memory <id> expected_version=<e> but stored version=<c>"`,
@@ -200,11 +281,73 @@ fn parse_pg_conflict_stored_version(detail: &str) -> Option<i64> {
         .ok()
 }
 
+/// #4061 — parse the `If-Match` optimistic-concurrency header STRICTLY.
+///
+/// Accepted grammar (the whole received field, every field line):
+/// * absent → `Ok(None)` (no precondition, last-write-wins);
+/// * exactly one field line holding exactly `*` → `Ok(None)` (RFC 9110
+///   §13.1.1 "any current representation");
+/// * exactly one field line holding ONE version: a bare ASCII-digit integer
+///   (`42`) or the same wrapped in exactly one pair of double quotes
+///   (`"42"`, a strong entity-tag) → `Ok(Some(v))`.
+///
+/// Everything else is `Err` and refused before any write (fail closed): a
+/// repeated `If-Match` field line (RFC 9110 §5.2 combines them into a list,
+/// and `*` mixed with a tag is invalid), a comma list, a weak tag (`W/"1"`;
+/// If-Match uses strong comparison), unbalanced or stray quotes (`"1`,
+/// `1"`, `""1""`), signs, whitespace inside the tag, an empty value,
+/// non-ASCII, or an integer outside `i64`. Reading a malformed or combined
+/// field as "no precondition" would silently drop the caller's
+/// compare-and-swap fence.
+fn parse_if_match_version(headers: &HeaderMap) -> Result<Option<i64>, String> {
+    const MSG: &str = "If-Match must be a single integer memory version (42 or \"42\") or *";
+    let mut lines = headers.get_all("if-match").iter();
+    let Some(raw) = lines.next() else {
+        return Ok(None);
+    };
+    if lines.next().is_some() {
+        return Err(format!(
+            "{MSG}; multiple If-Match header fields are not supported"
+        ));
+    }
+    let text = raw.to_str().map_err(|_| MSG.to_string())?.trim();
+    let malformed = || format!("{MSG}, got {text:?}");
+    if text == "*" {
+        return Ok(None);
+    }
+    let digits = match text.strip_prefix('"') {
+        Some(rest) => rest.strip_suffix('"').ok_or_else(malformed)?,
+        None => text,
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(malformed());
+    }
+    digits.parse::<i64>().map(Some).map_err(|_| malformed())
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn update_memory(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
+    Json(body): Json<UpdateMemory>,
+) -> impl IntoResponse {
+    let response = update_memory_write(State(app.clone()), Path(id), headers, Json(body))
+        .await
+        .into_response();
+    super::write_receipt::complete(
+        &app,
+        response,
+        super::write_receipt::WriterConnection::Legacy,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn update_memory_write(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    headers: IdentityHeaders,
     Json(body): Json<UpdateMemory>,
 ) -> impl IntoResponse {
     let state = app.db.clone();
@@ -214,6 +357,15 @@ pub async fn update_memory(
             Json(json!({"error": e.to_string()})),
         )
             .into_response();
+    }
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "update_memory",
+    ) {
+        return resp;
     }
     if let Err(e) = validate::RequestValidator::validate_update(&body) {
         return (
@@ -227,17 +379,21 @@ pub async fn update_memory(
     // a parseable integer, the storage::update_with_expected_version
     // path refuses the mutation with a 409 CONFLICT envelope carrying
     // both expected + current versions when the stored row has
-    // drifted. When the header is absent or unparseable, the legacy
-    // last-write-wins behaviour is preserved.
-    let if_match_version: Option<i64> = headers
-        .get("if-match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| {
-            // Allow both bare integers and quoted ETag-style values
-            // ("42" or 42).
-            let trimmed = s.trim().trim_matches('"');
-            trimmed.parse::<i64>().ok()
-        });
+    // drifted. When the header is absent (or the RFC 9110 wildcard `*`,
+    // "any current representation"), the legacy last-write-wins
+    // behaviour is preserved.
+    //
+    // #4061 (sibling of the MCP `expected_version` defect) — a PRESENT
+    // header that is not a version (`If-Match: not-an-integer`, a weak
+    // `W/"3"` tag, a non-ASCII value) used to be read as "no precondition",
+    // silently dropping the caller's compare-and-swap fence so a stale write
+    // overwrote newer content. It is now REFUSED with 400 before any write.
+    let if_match_version: Option<i64> = match parse_if_match_version(&headers) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+        }
+    };
 
     // v0.7.0 Wave-3 — Postgres-backed daemons take the SAL trait
     // dispatch path. The trait's `update` accepts an `UpdatePatch`
@@ -247,7 +403,7 @@ pub async fn update_memory(
     // the simpler shape until those layers are also trait-routed.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let patch = crate::store::UpdatePatch {
+        let mut patch = crate::store::UpdatePatch {
             title: body.title.clone(),
             content: body.content.clone(),
             tier: body.tier.clone(),
@@ -258,6 +414,8 @@ pub async fn update_memory(
             metadata: body.metadata.clone(),
             // v0.7.0 Provenance Gap 2 (#906) — thread source_uri patch.
             source_uri: body.source_uri.clone(),
+            // v1.0.0 #1834 — thread valid_until patch (valid_from immutable).
+            valid_until: body.valid_until.clone(),
             // v0.7.0 #1423 — thread expires_at patch. Pre-#1423 the
             // postgres branch built UpdatePatch without expires_at so
             // PUT /memories/{id} silently dropped body.expires_at on
@@ -279,7 +437,100 @@ pub async fn update_memory(
         // X-Agent-Id header so update() can authorize against the
         // memory's owner. Pre-fix this hardcoded "ai:http" which made
         // every update appear as if from the legacy daemon principal.
-        let ctx = crate::handlers::parity::http_caller_ctx(&headers, None);
+        let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
+            Ok(ctx) => ctx,
+            Err(refusal) => return refusal,
+        };
+        // FBL-12 residual (#2378) — charge the storage-byte GROWTH of this
+        // in-place update against the row OWNER's per-namespace storage cap
+        // BEFORE the trait write lands, mirroring the sqlite branch below.
+        // The pre-#2378 postgres branch skipped the quota entirely, so an
+        // agent on a postgres daemon could grow each stored row toward
+        // MAX_CONTENT_SIZE while `current_storage_bytes` reflected only the
+        // store-time bytes — the per-agent storage-cap bypass FBL-12
+        // documented, un-fixed on the pg network surface. Keyed on the
+        // immutable row owner (`metadata.agent_id`) + effective namespace;
+        // a legacy-unowned row (empty owner) is uncharged, mirroring the
+        // create path. SAL new-operation recipe (prescribed precedent).
+        // PR 9390 L2 (ERRORS-19) — only NotFound means "not visible"; any
+        // other store error (I/O, lock, decode) is the error, answered with
+        // its own status before anything is written.
+        let existing_for_quota = match app.store.get(&ctx, &id).await {
+            Ok(existing) => Some(existing),
+            Err(crate::store::StoreError::NotFound { .. }) => None,
+            Err(e) => {
+                return super::store_err_to_response_for(
+                    e,
+                    crate::handlers::parity::RowVisibility::from_scoped_lookup(false),
+                );
+            }
+        };
+        // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+        let is_operator =
+            crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
+        let _ = crate::corroboration::apply_update_corroboration_policy(
+            existing_for_quota.as_ref().map(|m| &m.metadata),
+            &mut patch.tier,
+            &mut patch.priority,
+            &mut patch.confidence,
+            &mut patch.metadata,
+            is_operator,
+            crate::corroboration::active_corroboration_config(),
+        );
+        let quota_charge: Option<(String, String, i64)> = match existing_for_quota.as_ref() {
+            Some(existing) => {
+                let owner = existing
+                    .metadata
+                    .get("agent_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if owner.is_empty() {
+                    None
+                } else {
+                    let eff_ns = patch
+                        .namespace
+                        .as_deref()
+                        .unwrap_or(existing.namespace.as_str())
+                        .to_string();
+                    let new_meta = patch.metadata.as_ref().map_or_else(
+                        || existing.metadata.clone(),
+                        |m| crate::identity::preserve_update_provenance_keys(&existing.metadata, m),
+                    );
+                    let new_title = patch.title.as_deref().unwrap_or(existing.title.as_str());
+                    let new_content = patch
+                        .content
+                        .as_deref()
+                        .unwrap_or(existing.content.as_str());
+                    let new_bytes = crate::quotas::coordination_payload_bytes(
+                        &[new_title, new_content],
+                        &[&new_meta],
+                    );
+                    let old_bytes = crate::quotas::coordination_payload_bytes(
+                        &[&existing.title, &existing.content],
+                        &[&existing.metadata],
+                    );
+                    match app
+                        .store
+                        .charge_update_growth(&ctx, &owner, &eff_ns, old_bytes, new_bytes)
+                        .await
+                    {
+                        Ok(0) => None,
+                        Ok(delta) => Some((owner, eff_ns, delta)),
+                        // QuotaExceeded → 429 (full envelope) and every
+                        // other charge error → its typed status, both via
+                        // the shared `store_err_to_response` mapper.
+                        Err(e) => {
+                            return super::store_err_to_response_for(
+                                e,
+                                crate::handlers::parity::RowVisibility::Visible,
+                            );
+                        }
+                    }
+                }
+            }
+            None => None,
+        };
         // #1628 — honor `If-Match` on the postgres branch. Pre-fix the
         // parsed `if_match_version` was silently dropped here (the
         // trait `update` is last-write-wins), so stale writers clobbered
@@ -288,6 +539,8 @@ pub async fn update_memory(
         // `PostgresStore::update_with_expected_version` when a parseable
         // If-Match is present; absent/unparseable headers preserve the
         // legacy last-write-wins trait path, mirroring sqlite.
+        // #8948 — a title/content patch re-embeds after the commit.
+        let content_patched = patch.title.is_some() || patch.content.is_some();
         let update_result: Result<(), crate::store::StoreError> = {
             #[cfg(feature = "sal-postgres")]
             {
@@ -316,6 +569,11 @@ pub async fn update_memory(
                 // row" wire shape.
                 let response_body = match app.store.get(&ctx, &id).await {
                     Ok(mem) => {
+                        let embed_status = if content_patched {
+                            pg_reembed_after_update(&app, &ctx, &mem).await
+                        } else {
+                            crate::embeddings::EmbedStatus::Indexed
+                        };
                         // #950 SECURITY-medium (Track A QC sweep,
                         // 2026-05-20) — fire subscription dispatch on
                         // the postgres update path. Pre-#950 only the
@@ -341,20 +599,54 @@ pub async fn update_memory(
                             None,
                         )
                         .await;
-                        Json(json!(mem)).into_response()
+                        // #9087 — PG update fans out through the funnel
+                        // before it returns (pre-fix it never did).
+                        let mut receipt = json!(mem);
+                        crate::embeddings::attach_embed_status(&mut receipt, &embed_status);
+                        if let Err(resp) = super::fed_fanout::fanout_into(
+                            &app,
+                            super::fed_fanout::FanoutEffect::Store(&mem),
+                            &mut receipt,
+                        )
+                        .await
+                        {
+                            return resp;
+                        }
+                        Json(receipt).into_response()
                     }
                     Err(_) => {
                         // Fallback wire shape — no `Memory` available to
                         // pull namespace/agent_id from. Dispatch is
                         // best-effort; without the namespace the event
                         // would have nowhere to anchor, so skip in this
-                        // tail.
+                        // tail. With federation the peers cannot be sent
+                        // a row the origin cannot read: exact 202 (#9087).
+                        if let Err(resp) = super::fed_fanout::readback_failed(&app, &id) {
+                            return resp;
+                        }
                         Json(json!({"updated": true, "id": id})).into_response()
                     }
                 };
                 response_body
             }
             Err(e) => {
+                // FBL-12 residual (#2378) — refund the growth charge when
+                // the write itself fails (e.g. a VersionConflict) so a
+                // retry storm on a conflicting update cannot slowly inflate
+                // the counter. Best-effort compensating decrement via the
+                // inherent pg helper (downcast, mirroring the If-Match
+                // path); the sqlite branch refunds via `refund_storage_only`.
+                #[cfg(feature = "sal-postgres")]
+                if let Some((ref owner, ref ns, delta)) = quota_charge
+                    && let Some(pg) = app
+                        .store
+                        .as_any()
+                        .downcast_ref::<crate::store::postgres::PostgresStore>()
+                {
+                    pg.refund_update_growth(owner, ns, delta).await;
+                }
+                #[cfg(not(feature = "sal-postgres"))]
+                let _ = &quota_charge;
                 // #1628 — map the version-gated conflict to the SAME
                 // 409 CONFLICT envelope the sqlite branch returns (see
                 // the `VersionConflict` downcast arm below): byte-equal
@@ -386,7 +678,14 @@ pub async fn update_memory(
                     )
                         .into_response();
                 }
-                store_err_to_response(e)
+                // #8994 — the scoped pre-get above decides visibility: a row
+                // the caller cannot read answers like an absent id.
+                super::store_err_to_response_for(
+                    e,
+                    crate::handlers::parity::RowVisibility::from_scoped_lookup(
+                        existing_for_quota.is_some(),
+                    ),
+                )
             }
         };
     }
@@ -419,7 +718,9 @@ pub async fn update_memory(
         }
     };
 
-    let lock = state.lock().await;
+    // #4089 — an OWNED guard, so the post-write embedding regeneration below
+    // can move it into its blocking-pool task (see `regenerate_embedding`).
+    let lock = state.lock_owned().await;
     // Resolve prefix if exact ID not found
     let resolved_id = match db::resolve_id(&lock.0, &id) {
         Ok(Some(mem)) => mem.id,
@@ -456,7 +757,18 @@ pub async fn update_memory(
     // compatibility for boot-time / hook-driven updates that don't
     // route through X-Agent-Id (the audit chain captures the daemon-
     // origin path via signed_events).
-    let existing_for_authz = db::get(&lock.0, &resolved_id).ok().flatten();
+    // PR 9390 L2 (ERRORS-19) — a lookup error is a 500, never "no row".
+    let existing_for_authz = match db::get(&lock.0, &resolved_id) {
+        Ok(existing) => existing,
+        Err(e) => {
+            tracing::error!("update_memory: owner lookup failed: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+            )
+                .into_response();
+        }
+    };
     if let Some(ref existing) = existing_for_authz {
         // #954 (Track A QC sweep, 2026-05-20) — delegated to the
         // canonical DRY helper. The previous inline check has been
@@ -465,92 +777,163 @@ pub async fn update_memory(
         // same 403 wire shape. Inbox carve-out disabled here: the
         // inbox target should NOT be able to mutate an out-of-band
         // sender's row via PUT.
-        if let Some(resp) =
-            crate::handlers::parity::require_caller_owns_memory(existing, &caller, false)
-        {
+        if let Some(resp) = crate::handlers::parity::require_caller_owns_memory(
+            existing,
+            &caller,
+            false,
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::UPDATE,
+            ),
+        ) {
             return resp;
         }
     }
     // Preserve existing agent_id when caller provides new metadata — provenance
     // is immutable after first write (see NHI design in crate::identity).
-    let preserved_metadata = body.metadata.as_ref().map(|new_meta| {
+    let mut preserved_metadata = body.metadata.as_ref().map(|new_meta| {
         let existing_meta = existing_for_authz.as_ref().map_or_else(
             || serde_json::Value::Object(serde_json::Map::new()),
             |m| m.metadata.clone(),
         );
-        crate::identity::preserve_provenance_keys(&existing_meta, new_meta)
+        crate::identity::preserve_update_provenance_keys(&existing_meta, new_meta)
     });
-    match db::update_with_expected_version(
-        &lock.0,
-        &resolved_id,
-        body.title.as_deref(),
-        body.content.as_deref(),
-        body.tier.as_ref(),
-        body.namespace.as_deref(),
-        body.tags.as_ref(),
-        body.priority,
-        body.confidence,
-        body.expires_at.as_deref(),
-        preserved_metadata.as_ref(),
-        body.source_uri.as_deref(),
-        if_match_version,
-    ) {
-        Ok((true, _)) => {
-            // v0.8.0 Pillar 2 (#1726) — apply an optional lifecycle
-            // transition through the self-validating storage primitive. An
-            // illegal edge surfaces as a typed `InvalidTransition` → 409
-            // CONFLICT (byte-parity error detail with the postgres branch's
-            // `StoreError::InvalidTransition`); a request equal to the stored
-            // state is an idempotent no-op. `body.lifecycle_state` was already
-            // shape-validated by `validate_update` above.
-            if let Some(target) = body
+    // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+    let mut effective_tier = body.tier.clone();
+    let mut effective_priority = body.priority;
+    let mut effective_confidence = body.confidence;
+    let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
+    let _ = crate::corroboration::apply_update_corroboration_policy(
+        existing_for_authz.as_ref().map(|m| &m.metadata),
+        &mut effective_tier,
+        &mut effective_priority,
+        &mut effective_confidence,
+        &mut preserved_metadata,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+    );
+    // FBL-12 (v1.0.0 pre-ship 3x7) — charge the storage-byte GROWTH of
+    // this in-place update against the row OWNER's per-namespace storage
+    // cap BEFORE the write lands. Pre-fix the update funnels (this HTTP
+    // PUT path + the MCP `memory_update` twin) skipped the quota entirely
+    // — only `insert` charged it — so an agent could grow each stored row
+    // to MAX_CONTENT_SIZE while its `current_storage_bytes` counter
+    // reflected only the store-time bytes (an unbounded-growth bypass of
+    // the per-agent storage cap). Keyed on the immutable row owner
+    // (`metadata.agent_id`) + effective namespace; a legacy-unowned row
+    // (empty owner) is uncharged, mirroring the create path.
+    let quota_charge: Option<(String, String, i64)> = match existing_for_authz.as_ref() {
+        Some(existing) => {
+            let owner = existing
+                .metadata
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if owner.is_empty() {
+                None
+            } else {
+                let eff_ns = body
+                    .namespace
+                    .as_deref()
+                    .unwrap_or(existing.namespace.as_str())
+                    .to_string();
+                let new_meta = preserved_metadata
+                    .clone()
+                    .unwrap_or_else(|| existing.metadata.clone());
+                let new_title = body.title.as_deref().unwrap_or(existing.title.as_str());
+                let new_content = body.content.as_deref().unwrap_or(existing.content.as_str());
+                let new_bytes = crate::quotas::coordination_payload_bytes(
+                    &[new_title, new_content],
+                    &[&new_meta],
+                );
+                let old_bytes = crate::quotas::coordination_payload_bytes(
+                    &[&existing.title, &existing.content],
+                    &[&existing.metadata],
+                );
+                match crate::quotas::charge_update_growth(
+                    &lock.0, &owner, &eff_ns, old_bytes, new_bytes,
+                ) {
+                    Ok(0) => None,
+                    Ok(delta) => Some((owner, eff_ns, delta)),
+                    Err(crate::quotas::QuotaCheckError::Quota(qe)) => {
+                        return crate::handlers::errors::quota_exceeded_response(&qe);
+                    }
+                    Err(crate::quotas::QuotaCheckError::Sql(se)) => {
+                        tracing::error!("update_memory: quota substrate error: {se}");
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": crate::errors::msg::QUOTA_CHECK_FAILED})),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+        }
+        None => None,
+    };
+    // #3152 — the patch and the optional lifecycle transition are ONE write
+    // transaction (both storage primitives join it), so an illegal edge or a
+    // crash between them leaves the row exactly as it was.
+    let unit = db::in_write_txn(&lock.0, || {
+        let res = db::update_with_expected_version(
+            &lock.0,
+            &resolved_id,
+            body.title.as_deref(),
+            body.content.as_deref(),
+            effective_tier.as_ref(),
+            body.namespace.as_deref(),
+            body.tags.as_ref(),
+            effective_priority,
+            effective_confidence,
+            body.expires_at.as_deref(),
+            preserved_metadata.as_ref(),
+            body.source_uri.as_deref(),
+            if_match_version,
+            // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
+            body.valid_until.as_deref(),
+        )?;
+        // v0.8.0 Pillar 2 (#1726) — apply an optional lifecycle transition
+        // through the self-validating storage primitive. An illegal edge
+        // surfaces as a typed `InvalidTransition` (→ 409 below); a request
+        // equal to the stored state is an idempotent no-op.
+        // `body.lifecycle_state` was already shape-validated by
+        // `validate_update` above.
+        if res.0
+            && let Some(target) = body
                 .lifecycle_state
                 .as_deref()
                 .and_then(crate::models::LifecycleState::from_str)
-                && let Err(e) = db::set_lifecycle_state(&lock.0, &resolved_id, target)
-            {
-                if let Some(it) = e.downcast_ref::<crate::storage::InvalidTransition>() {
-                    return (
-                        StatusCode::CONFLICT,
-                        Json(json!({
-                            "status": "conflict",
-                            "id": resolved_id,
-                            "error": it.to_string(),
-                        })),
-                    )
-                        .into_response();
-                }
-                return crate::handlers::errors::handler_error_500(&e);
-            }
+        {
+            db::set_lifecycle_state(&lock.0, &resolved_id, target)?;
+        }
+        Ok(res)
+    });
+    match unit {
+        Ok((true, _)) => {
             let mem = db::get(&lock.0, &resolved_id).ok().flatten();
             // Issue #219: regenerate the embedding when the searchable text
             // (title/content) changed. Without this, the semantic index keeps
             // pointing at the old vector and stale semantic recall results
             // linger even after the row is updated.
+            // #8907 — the store layer already cleared the stale vector of a
+            // changed document; this re-embed either replaces it or the
+            // response reports the row as degraded.
             let content_changed = body.title.is_some() || body.content.is_some();
             let mut lock_opt = Some(lock);
-            if content_changed && let Some(ref m) = mem {
-                let text = crate::embeddings::embedding_document(&m.title, &m.content);
+            let mut embed_status = crate::embeddings::EmbedStatus::Indexed;
+            if content_changed && mem.is_some() {
                 if let Some(emb) = app.embedder.as_ref().as_ref() {
-                    match emb.embed(&text) {
-                        Ok(vec) => {
-                            if let Some(ref l) = lock_opt
-                                && let Err(e) = db::set_embedding(&l.0, &resolved_id, &vec)
-                            {
-                                tracing::warn!(
-                                    "failed to refresh embedding for {resolved_id}: {e}"
-                                );
-                            }
-                            // Drop DB lock before touching vector index.
-                            lock_opt.take();
-                            let mut idx_lock = app.vector_index.lock().await;
-                            if let Some(idx) = idx_lock.as_mut() {
-                                idx.remove(&resolved_id);
-                                idx.insert(resolved_id.clone(), vec);
-                            }
-                        }
-                        Err(e) => tracing::warn!("embedding regeneration failed: {e}"),
+                    if let Some(guard) = lock_opt.take() {
+                        embed_status = regenerate_embedding(
+                            guard,
+                            emb.clone(),
+                            resolved_id.clone(),
+                            std::sync::Arc::clone(&app.vector_index),
+                        )
+                        .await;
                     }
+                } else {
+                    embed_status = crate::embeddings::no_embedder_status();
                 }
             }
             // Drop the DB lock before fanning out — peers POST back to
@@ -559,20 +942,56 @@ pub async fn update_memory(
             // v0.6.0.1: fan out the mutation to peers so remote readers
             // see the update, not the pre-update row. insert_if_newer on
             // peers sees a newer updated_at and applies.
-            if let (Some(fed), Some(m)) = (app.federation.as_ref(), mem.as_ref())
-                && let Ok(tracker) = crate::federation::broadcast_store_quorum(fed, m).await
-                && let Err(err) = crate::federation::finalise_quorum(&tracker)
-            {
-                // #869 — typed 503 envelope via the shared helper.
-                let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                return super::under_replicated_response(&payload);
+            // #8741 / #9087 — the one fan-out funnel. Pre-fix a broadcast
+            // `Err` and a failed read-back were both a silent 200.
+            let mut receipt = json!(mem);
+            let fanned = match mem.as_ref() {
+                Some(m) => {
+                    super::fed_fanout::fanout_into(
+                        &app,
+                        super::fed_fanout::FanoutEffect::Store(m),
+                        &mut receipt,
+                    )
+                    .await
+                }
+                None => super::fed_fanout::readback_failed(&app, &resolved_id),
+            };
+            if let Err(resp) = fanned {
+                return resp;
             }
-            Json(json!(mem)).into_response()
+            crate::embeddings::attach_embed_status(&mut receipt, &embed_status);
+            Json(receipt).into_response()
         }
         Ok((false, _)) => {
+            // FBL-12 — refund the growth charge when the row vanished
+            // between the charge and the write (the growth never landed).
+            if let Some((ref owner, ref ns, delta)) = quota_charge {
+                let _ = crate::quotas::refund_storage_only(&lock.0, owner, ns, delta);
+            }
             (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
         }
         Err(e) => {
+            // FBL-12 — refund the growth charge when the write itself
+            // fails (e.g. a VersionConflict) so a retry storm on a
+            // conflicting update cannot slowly inflate the counter.
+            if let Some((ref owner, ref ns, delta)) = quota_charge {
+                let _ = crate::quotas::refund_storage_only(&lock.0, owner, ns, delta);
+            }
+            // #1726 — an illegal lifecycle edge is a 409 CONFLICT (byte-parity
+            // error detail with the postgres branch's
+            // `StoreError::InvalidTransition`). #3152 — the patch rolled back
+            // with it, so the refund above is for bytes that never landed.
+            if let Some(it) = e.downcast_ref::<crate::storage::InvalidTransition>() {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "status": "conflict",
+                        "id": resolved_id,
+                        "error": it.to_string(),
+                    })),
+                )
+                    .into_response();
+            }
             // v0.7.0 Provenance Gap 1 (#884) — typed VersionConflict
             // surfaces as 409 with a structured envelope naming both
             // expected + current versions so callers can re-read and
@@ -604,15 +1023,184 @@ pub async fn update_memory(
             if msg.contains("already exists in namespace") {
                 return (StatusCode::CONFLICT, Json(json!({"error": msg}))).into_response();
             }
-            crate::handlers::errors::handler_error_500(&e)
+            crate::handlers::errors::anyhow_error_response(&e)
         }
     }
+}
+
+/// #8948 / #8907 — the store-trait twin of [`regenerate_embedding`] for the
+/// postgres branch. It reads the row's stored document bytes FIRST, then
+/// the text to embed (from those bytes, or the decrypted row for an
+/// encrypted one), embeds, and writes the vector with ONE conditional
+/// statement that lands only while the row still holds those bytes
+/// ([`crate::store::embed_cas`]). Zero rows means a concurrent writer moved
+/// the document on: nothing is written (its vector is never erased) and the
+/// receipt is `Failed`. A text newer than the snapshot can only cost a
+/// false `Failed`, never a foreign vector (I-1 of NOTICE-FIX-9284-r1).
+#[cfg(feature = "sal")]
+async fn pg_reembed_after_update(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    mem: &crate::models::Memory,
+) -> crate::embeddings::EmbedStatus {
+    use crate::embeddings::{EMBED_FAILED_REASON, EmbedStatus};
+    let failed = || EmbedStatus::Failed(EMBED_FAILED_REASON.to_string());
+    let snapshot = match crate::store::embed_cas::read_document_snapshot(&*app.store, &mem.id).await
+    {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return failed(),
+        Err(e) => {
+            tracing::warn!(
+                "update (postgres): document read failed for {}: {e}",
+                mem.id
+            );
+            return failed();
+        }
+    };
+    let text = if snapshot.envelope.is_none() {
+        crate::embeddings::embedding_document(&snapshot.title, &snapshot.content)
+    } else {
+        match app.store.get(ctx, &mem.id).await {
+            Ok(now) => crate::embeddings::embedding_document(&now.title, &now.content),
+            Err(e) => {
+                tracing::warn!(
+                    "update (postgres): document read failed for {}: {e}",
+                    mem.id
+                );
+                return failed();
+            }
+        }
+    };
+    let emb = app.embedder.as_ref().as_ref();
+    let (vector, status) = super::embed_offload::reembed_changed_document(
+        crate::metrics::EMBED_SURFACE_UPDATE,
+        emb,
+        text,
+    )
+    .await;
+    let (Some(vector), Some(emb)) = (vector, emb) else {
+        return status;
+    };
+    match crate::store::embed_cas::update_embedding_if_document(
+        &*app.store,
+        &mem.id,
+        &vector,
+        &emb.space_fingerprint(),
+        &snapshot,
+    )
+    .await
+    {
+        Ok(1) => status,
+        Ok(rows) => {
+            tracing::warn!(
+                "update (postgres): document of {} moved on before its vector write ({rows} rows)",
+                mem.id
+            );
+            failed()
+        }
+        Err(e) => {
+            tracing::warn!("update (postgres): vector write failed for {}: {e}", mem.id);
+            failed()
+        }
+    }
+}
+
+/// Issue #219 + #4089 — regenerate the embedding of a row whose searchable
+/// text (title/content) an update just changed, OFF the runtime worker and
+/// CANCELLATION-SAFE.
+///
+/// The embed is a CPU-bound forward pass (rust-1.98 CONCURRENCY-22), so it
+/// runs on the blocking pool. The whole unit (read the document, embed,
+/// write the vector, release the DB guard, vector index refresh) runs inside
+/// ONE blocking task, which tokio runs to completion even when the awaiting
+/// handler is dropped (CONCURRENCY-23). The DB guard moves in with it; it
+/// serialises the writers of THIS process only.
+///
+/// #8907 — the document is read under the guard and the vector is written
+/// with ONE conditional statement that lands only while the row still holds
+/// those exact bytes, so a writer in ANOTHER process that commits between
+/// the read and the write costs this update its vector (`Failed`, nothing
+/// written) and never leaves a foreign vector or erases the other writer's.
+/// An embed failure leaves the row with no vector (the store layer cleared
+/// it with the text change), drops the id from the vector index, and returns
+/// the degraded [`EmbedStatus`]. A task that did not complete is WARNed +
+/// counted by `embed_offload` (surface `update`) and reported as
+/// [`EMBED_TASK_INCOMPLETE_REASON`].
+///
+/// [`EmbedStatus`]: crate::embeddings::EmbedStatus
+/// [`EMBED_TASK_INCOMPLETE_REASON`]: crate::embeddings::EMBED_TASK_INCOMPLETE_REASON
+async fn regenerate_embedding(
+    guard: tokio::sync::OwnedMutexGuard<(
+        rusqlite::Connection,
+        std::path::PathBuf,
+        crate::config::ResolvedTtl,
+        bool,
+    )>,
+    emb: crate::embeddings::Embedder,
+    id: String,
+    vector_index: std::sync::Arc<
+        tokio::sync::Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>,
+    >,
+) -> crate::embeddings::EmbedStatus {
+    use crate::embeddings::{EMBED_FAILED_REASON, EMBED_TASK_INCOMPLETE_REASON, EmbedStatus};
+    super::embed_offload::on_blocking_pool(crate::metrics::EMBED_SURFACE_UPDATE, move || {
+        let failed = || EmbedStatus::Failed(EMBED_FAILED_REASON.to_string());
+        let (vector, status) = match crate::storage::embed_cas::read_document(&guard.0, &id) {
+            Ok(Some((m, snapshot))) => {
+                let text = crate::embeddings::embedding_document(&m.title, &m.content);
+                let (vector, status) = crate::embeddings::embed_document_with_status(&emb, &text);
+                match vector.map(|v| {
+                    let written = crate::storage::embed_cas::write_embedding(
+                        &guard.0,
+                        &id,
+                        &v,
+                        &emb.space_fingerprint(),
+                        Some(&snapshot),
+                    );
+                    (v, written)
+                }) {
+                    None => (None, status),
+                    Some((v, Ok(1))) => (Some(v), status),
+                    Some((_, Ok(rows))) => {
+                        tracing::warn!(
+                            "document of {id} moved on before its vector write ({rows} rows)"
+                        );
+                        (None, failed())
+                    }
+                    Some((_, Err(e))) => {
+                        tracing::warn!("failed to refresh embedding for {id}: {e}");
+                        (None, failed())
+                    }
+                }
+            }
+            Ok(None) => (None, failed()),
+            Err(e) => {
+                tracing::warn!("failed to read the document of {id}: {e}");
+                (None, failed())
+            }
+        };
+        // Drop the DB guard before touching the vector index (lock order:
+        // never hold both).
+        drop(guard);
+        // A blocking-pool thread is not an async context, so the
+        // synchronous acquire is the correct form here.
+        let mut idx_lock = vector_index.blocking_lock();
+        if let Some(idx) = idx_lock.as_mut() {
+            idx.remove(&id);
+            if let Some(v) = vector {
+                idx.insert(id, v);
+            }
+        }
+        status
+    })
+    .await
+    .unwrap_or_else(|| EmbedStatus::Failed(EMBED_TASK_INCOMPLETE_REASON.to_string()))
 }
 
 #[allow(clippy::too_many_lines)]
 pub async fn delete_memory(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let state = app.db.clone();
@@ -624,11 +1212,29 @@ pub async fn delete_memory(
             .into_response();
     }
 
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate before the
+    // destructive delete.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "delete_memory",
+    ) {
+        return resp;
+    }
+
     // #1924 (CWE-288) — consult the PRE-DELETE enforcement gate before the
     // destructive write, so `enforce_mode = enforce` + required `pre_delete`
     // with no hook DENIES (503) on the HTTP surface as it does on MCP.
+    // #2390 (N9) — the deleted row's namespace is the in-flight namespace; the
+    // payload used to be `{"id": id}` with no namespace at all, so every
+    // namespace-scoped `pre_delete` hook was silently skipped. Resolved through
+    // the SAL trait (sqlite + postgres parity), and only when the gate is armed.
+    let delete_namespaces =
+        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &[id.clone()]).await;
     if let Some(resp) = crate::handlers::create::http_pre_event_gate(
         crate::hooks::HookEvent::PreDelete,
+        delete_namespaces,
         json!({ "id": id }),
     ) {
         return resp;
@@ -641,17 +1247,16 @@ pub async fn delete_memory(
     // The existing `audit::emit(AuditAction::Delete)` further down writes
     // the SIEM-shaped enterprise audit row AFTER the delete commits;
     // these two channels are intentionally complementary.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller_for_forensic = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| sentinels::ANONYMOUS_INVALID.to_string());
+    let caller_for_forensic = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     crate::governance::audit::record_decision(
         &caller_for_forensic,
         "allow",
         crate::mcp::registry::tool_names::MEMORY_DELETE,
         "",
-        json!({ "id": &id }),
+        crate::governance::audit::ForensicPayload::new().ident("id", &id),
     );
 
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
@@ -668,18 +1273,34 @@ pub async fn delete_memory(
         // Resolve the target memory before delete so the audit emit
         // captures namespace + title metadata (Phase 9 — audit emit
         // parity on postgres).
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let agent_id = crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| sentinels::AI_HTTP.to_string());
+        // #9616 — the ONE caller this request resolved above (an unusable
+        // header was already refused there; never the `ai:http` literal).
+        let agent_id = caller_for_forensic.clone();
         // v0.9.0 G10.1 (#1827) — edge-parse the optional
         // `X-AI-Memory-Capability` header ONCE into the caller context;
         // inert unless `[capabilities].enabled`.
-        let ctx = crate::store::CallerContext::for_agent(agent_id.clone()).with_capability(
-            crate::handlers::capability_from_headers(&headers, &agent_id),
-        );
-        let target = app.store.get(&ctx, &id).await.ok();
+        let capability = match crate::handlers::capability_from_headers(&headers, &agent_id) {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+        let ctx =
+            crate::store::CallerContext::for_agent(agent_id.clone()).with_capability(capability);
+        // #3228 — a get() transport/DB fault is 503, never "not found".
+        // `.ok()` collapsed every Err onto None, skipped the governance
+        // consult, and still called delete (ERRORS-19 fail-open).
+        // NotFound stays None so a missing row still 404s at delete.
+        let target = match app.store.get(&ctx, &id).await {
+            Ok(mem) => Some(mem),
+            Err(crate::store::StoreError::NotFound { .. }) => None,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    id = %id,
+                    "postgres delete pre-get failed; refusing (#3228)"
+                );
+                return store_err_to_response(e);
+            }
+        };
 
         // F-A2A1.2 (#700) — governance enforcement on the postgres delete
         // path. Mirrors the sqlite gate at line ~1913 below: a denied
@@ -697,6 +1318,16 @@ pub async fn delete_memory(
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             let payload = json!({"id": mem.id, "title": mem.title});
+            // #2356 (W1A6-03) — `pre_governance_decision` presence consult
+            // BEFORE the governance decision dispatches (postgres branch).
+            if let Some(resp) = super::create::http_pre_governance_decision_gate(
+                &mem.namespace,
+                "delete",
+                &agent_id,
+                Some(&mem.id),
+            ) {
+                return resp;
+            }
             match app
                 .store
                 .enforce_governance_action(
@@ -782,9 +1413,38 @@ pub async fn delete_memory(
                     )
                     .await;
                 }
-                (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response()
+                // #3730 — the SAL `delete` applied the same namespace
+                // retention policy (`inbox_delete_retains`); report it.
+                let archived = target
+                    .as_ref()
+                    .is_some_and(|m| crate::visibility::inbox_delete_retains(&m.namespace));
+                // #9005 / #9087 — the PG delete sends the deletion through
+                // the funnel before it returns (pre-fix it never did).
+                let deleted_id = target.as_ref().map_or(id.as_str(), |m| m.id.as_str());
+                // #9996 — the tombstone is admitted against the row's
+                // namespace; an unread row goes only to all-namespaces peers.
+                let delete_ns = target.as_ref().map_or_else(
+                    crate::federation::outbound_scope::ItemNamespaces::new,
+                    |m| crate::federation::outbound_scope::ItemNamespaces::of(&m.id, &m.namespace),
+                );
+                let mut receipt = json!({"deleted": true, "id": id, "archived": archived});
+                if let Err(resp) = super::fed_fanout::fanout_into(
+                    &app,
+                    super::fed_fanout::FanoutEffect::Delete(deleted_id, &delete_ns),
+                    &mut receipt,
+                )
+                .await
+                {
+                    return resp;
+                }
+                (StatusCode::OK, Json(receipt)).into_response()
             }
-            Err(e) => store_err_to_response(e),
+            // #8994 — the scoped pre-get decides visibility: a row the
+            // caller cannot read answers like an absent id.
+            Err(e) => super::store_err_to_response_for(
+                e,
+                crate::handlers::parity::RowVisibility::from_scoped_lookup(target.is_some()),
+            ),
         };
     }
 
@@ -820,19 +1480,8 @@ pub async fn delete_memory(
     // Task 1.9: governance enforcement (delete-side).
     {
         use crate::models::{GovernanceDecision, GovernedAction};
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-            Ok(a) => a,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-                )
-                    .into_response();
-            }
-        };
+        // #9616 — the one caller resolved at the top of this handler.
+        let agent_id = caller_for_forensic.clone();
         let mem_owner = target
             .metadata
             .get("agent_id")
@@ -848,20 +1497,43 @@ pub async fn delete_memory(
         // PROMOTE (commit 49739bb46) and #938 / #940 / #939+#941.
         //
         // #954 (Track A QC sweep, 2026-05-20) — delegated to the
-        // canonical DRY helper. Inbox carve-out enabled: the
-        // recipient of an inbox message (`metadata.target_agent_id`)
-        // IS permitted to delete that message after consuming it,
-        // per the pre-#954 inline behaviour.
-        if let Some(resp) =
-            crate::handlers::parity::require_caller_owns_memory(&target, &agent_id, true)
-        {
+        // canonical DRY helper. Inbox carve-out: the recipient of an
+        // inbox message (`metadata.target_agent_id`) IS permitted to
+        // delete that message after consuming it, per the pre-#954
+        // inline behaviour — #3730: ONLY for a row `inbox_delete_retains`
+        // archives on delete (the disposition below). The admission is
+        // derived from the namespace, never asserted beside it: a bare
+        // `true` let a non-owner erase any row addressed to it outside an
+        // inbox namespace (pinned by
+        // recipient_gate_derived_from_namespace_3730).
+        if let Some(resp) = crate::handlers::parity::require_caller_owns_memory(
+            &target,
+            &agent_id,
+            crate::visibility::inbox_delete_retains(&target.namespace),
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::DELETE,
+            ),
+        ) {
             return resp;
         }
         let payload = json!({"id": target.id, "title": target.title});
         // v0.9.0 G10.1 (#1827) — edge-parse the optional
         // `X-AI-Memory-Capability` header ONCE; inert unless
         // `[capabilities].enabled`.
-        let capability = crate::handlers::capability_from_headers(&headers, &agent_id);
+        let capability = match crate::handlers::capability_from_headers(&headers, &agent_id) {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+        // #2356 (W1A6-03) — `pre_governance_decision` presence consult
+        // BEFORE the governance decision dispatches (sqlite branch).
+        if let Some(resp) = super::create::http_pre_governance_decision_gate(
+            &target.namespace,
+            "delete",
+            &agent_id,
+            Some(&target.id),
+        ) {
+            return resp;
+        }
         match db::enforce_governance(
             &lock.0,
             GovernedAction::Delete,
@@ -924,7 +1596,15 @@ pub async fn delete_memory(
         }
     }
 
-    let delete_outcome = db::delete(&lock.0, &target.id);
+    // #3730 — retention policy by namespace (`inbox_delete_retains`): an
+    // inbox message is archived, everything else erased; `archived` is on
+    // the wire so the caller can tell which happened.
+    let archived = crate::visibility::inbox_delete_retains(&target.namespace);
+    let delete_outcome = if archived {
+        db::delete_archive_first(&lock.0, &target.id)
+    } else {
+        db::delete(&lock.0, &target.id)
+    };
     // v0.6.4-017 — G9 HTTP webhook parity. Fire `memory_delete` after
     // the row is gone (mirrors the MCP pattern at mcp.rs:2227). Snapshot
     // fields come from the pre-delete `target`. Best-effort,
@@ -964,13 +1644,7 @@ pub async fn delete_memory(
                 .get("agent_id")
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
-                .unwrap_or_else(|| {
-                    headers
-                        .get(crate::HEADER_AGENT_ID)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("anonymous")
-                        .to_string()
-                });
+                .unwrap_or_else(|| caller_for_forensic.clone());
             crate::audit::emit(crate::audit::EventBuilder::new(
                 crate::audit::AuditAction::Delete,
                 crate::audit::actor(owner, crate::audit::synthesis_sources::HTTP_HEADER, None),
@@ -983,25 +1657,33 @@ pub async fn delete_memory(
                 ),
             ));
             // v0.6.0.1: propagate tombstone via sync_push.deletions.
-            if let Some(fed) = app.federation.as_ref()
-                && let Ok(tracker) =
-                    crate::federation::broadcast_delete_quorum(fed, &target.id).await
-                && let Err(err) = crate::federation::finalise_quorum(&tracker)
+            // #8741 — through the one funnel (pre-fix a broadcast `Err`
+            // was a silent 200).
+            let mut receipt = json!({"deleted": true, "archived": archived});
+            let delete_ns = crate::federation::outbound_scope::ItemNamespaces::of(
+                &target.id,
+                &target.namespace,
+            );
+            if let Err(resp) = super::fed_fanout::fanout_into(
+                &app,
+                super::fed_fanout::FanoutEffect::Delete(&target.id, &delete_ns),
+                &mut receipt,
+            )
+            .await
             {
-                // #869 — typed 503 envelope via the shared helper.
-                let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                return super::under_replicated_response(&payload);
+                return resp;
             }
-            Json(json!({"deleted": true})).into_response()
+            Json(receipt).into_response()
         }
-        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
+        Err(e) => crate::handlers::errors::anyhow_error_response(&e),
     }
 }
 
 #[allow(clippy::too_many_lines)]
 pub async fn promote_memory(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
@@ -1013,10 +1695,23 @@ pub async fn promote_memory(
         )
             .into_response();
     }
+    // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "promote_memory",
+    ) {
+        return resp;
+    }
     // #1924 (CWE-288) — consult the PRE-PROMOTE enforcement gate before the
     // tier-promotion write (HTTP parity with the MCP gate).
+    // #2390 (N9) — the promoted row's namespace (see the `pre_delete` note).
+    let promote_namespaces =
+        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &[id.clone()]).await;
     if let Some(resp) = crate::handlers::create::http_pre_event_gate(
         crate::hooks::HookEvent::PrePromote,
+        promote_namespaces,
         json!({ "id": id }),
     ) {
         return resp;
@@ -1070,25 +1765,18 @@ pub async fn promote_memory(
     // reset) and returns 404 — the documented Wave 4 R2 flake.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-            Ok(a) => a,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-                )
-                    .into_response();
-            }
+        let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
         };
         // v0.9.0 G10.1 (#1827) — edge-parse the optional
         // `X-AI-Memory-Capability` header ONCE into the caller context;
         // inert unless `[capabilities].enabled`.
-        let ctx = crate::store::CallerContext::for_agent(&agent_id).with_capability(
-            crate::handlers::capability_from_headers(&headers, &agent_id),
-        );
+        let capability = match crate::handlers::capability_from_headers(&headers, &agent_id) {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+        let ctx = crate::store::CallerContext::for_agent(&agent_id).with_capability(capability);
         // F-A2A1.4 (#700, S16/S49) — bounded retry on NotFound. A
         // freshly-stored row that travelled through a read replica or
         // is still settling in WAL flush can briefly return
@@ -1124,6 +1812,16 @@ pub async fn promote_memory(
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             let payload = json!({"id": target.id});
+            // #2356 (W1A6-03) — `pre_governance_decision` presence consult
+            // BEFORE the governance decision dispatches (postgres branch).
+            if let Some(resp) = super::create::http_pre_governance_decision_gate(
+                &target.namespace,
+                "promote",
+                &agent_id,
+                Some(&target.id),
+            ) {
+                return resp;
+            }
             match app
                 .store
                 .enforce_governance_action(
@@ -1183,34 +1881,33 @@ pub async fn promote_memory(
                 // row at its pre-promote tier and a recall against
                 // `tier=long` on peer-B silently misses it.
                 //
-                // Failure handling: fanout failures surface as 503
-                // with `Retry-After: 2` mirroring sqlite. The local
+                // Failure handling: fanout failures surface as
+                // `202 Accepted` + `quorum_met:false` mirroring sqlite. The local
                 // tier update has already committed — per ADR-0001
                 // we do NOT roll back the local commit on quorum
                 // failure; the sync daemon's eventual-consistency
                 // loop catches stragglers.
-                if let Some(fed) = app.federation.as_ref() {
-                    let promoted_mem = match app.store.get(&ctx, &target.id).await {
-                        Ok(m) => Some(m),
-                        Err(_) => None,
-                    };
-                    if let Some(ref m) = promoted_mem {
-                        match crate::federation::broadcast_store_quorum(fed, m).await {
-                            Ok(tracker) => {
-                                if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                                    // #869 — typed 503 envelope via the shared helper.
-                                    let payload =
-                                        crate::federation::QuorumNotMetPayload::from_err(&err);
-                                    return super::under_replicated_response(&payload);
-                                }
-                            }
-                            Err(err) => {
-                                let payload =
-                                    crate::federation::QuorumNotMetPayload::from_err(&err);
-                                return super::under_replicated_response(&payload);
-                            }
-                        }
+                let mut receipt = json!({
+                    "promoted": true,
+                    "id": target.id,
+                    "tier": Tier::Long.as_str(),
+                    (field_names::STORAGE_BACKEND): "postgres",
+                });
+                // #8741 — the one funnel; a failed read-back is the exact
+                // 202, never a silent skip of the fan-out.
+                let fanned = match app.store.get(&ctx, &target.id).await {
+                    Ok(m) => {
+                        super::fed_fanout::fanout_into(
+                            &app,
+                            super::fed_fanout::FanoutEffect::Store(&m),
+                            &mut receipt,
+                        )
+                        .await
                     }
+                    Err(_) => super::fed_fanout::readback_failed(&app, &target.id),
+                };
+                if let Err(resp) = fanned {
+                    return resp;
                 }
                 // #950 SECURITY-medium (Track A QC sweep, 2026-05-20)
                 // — fire subscription dispatch on the postgres promote
@@ -1229,13 +1926,7 @@ pub async fn promote_memory(
                     None,
                 )
                 .await;
-                Json(json!({
-                    "promoted": true,
-                    "id": target.id,
-                    "tier": Tier::Long.as_str(),
-                    (field_names::STORAGE_BACKEND): "postgres",
-                }))
-                .into_response()
+                Json(receipt).into_response()
             }
             Err(crate::store::StoreError::NotFound { .. }) => {
                 (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
@@ -1275,18 +1966,9 @@ pub async fn promote_memory(
     // Task 1.9: governance enforcement (promote-side).
     {
         use crate::models::{GovernanceDecision, GovernedAction};
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-            Ok(a) => a,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-                )
-                    .into_response();
-            }
+        let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
         };
         let mem_owner = target
             .metadata
@@ -1307,16 +1989,34 @@ pub async fn promote_memory(
         // canonical DRY helper at `parity::require_caller_owns_memory`.
         // Inbox carve-out disabled: the inbox target should not be
         // able to promote / TTL-change the sender's row.
-        if let Some(resp) =
-            crate::handlers::parity::require_caller_owns_memory(&target, &agent_id, false)
-        {
+        if let Some(resp) = crate::handlers::parity::require_caller_owns_memory(
+            &target,
+            &agent_id,
+            false,
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::PROMOTE,
+            ),
+        ) {
             return resp;
         }
         let payload = json!({"id": target.id});
         // v0.9.0 G10.1 (#1827) — edge-parse the optional
         // `X-AI-Memory-Capability` header ONCE; inert unless
         // `[capabilities].enabled`.
-        let capability = crate::handlers::capability_from_headers(&headers, &agent_id);
+        let capability = match crate::handlers::capability_from_headers(&headers, &agent_id) {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+        // #2356 (W1A6-03) — `pre_governance_decision` presence consult
+        // BEFORE the governance decision dispatches (sqlite branch).
+        if let Some(resp) = super::create::http_pre_governance_decision_gate(
+            &target.namespace,
+            "promote",
+            &agent_id,
+            Some(&target.id),
+        ) {
+            return resp;
+        }
         match db::enforce_governance(
             &lock.0,
             GovernedAction::Promote,
@@ -1437,20 +2137,29 @@ pub async fn promote_memory(
                 details,
             );
             drop(lock);
-            if let (Some(fed), Some(m)) = (app.federation.as_ref(), promoted_mem.as_ref())
-                && let Ok(tracker) = crate::federation::broadcast_store_quorum(fed, m).await
-                && let Err(err) = crate::federation::finalise_quorum(&tracker)
-            {
-                // #869 — typed 503 envelope via the shared helper.
-                let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                return super::under_replicated_response(&payload);
+            // #8741 — the one funnel (pre-fix a broadcast `Err` or a failed
+            // read-back was a silent 200).
+            let mut receipt =
+                json!({"promoted": true, "id": resolved_id, "tier": Tier::Long.as_str()});
+            let fanned = match promoted_mem.as_ref() {
+                Some(m) => {
+                    super::fed_fanout::fanout_into(
+                        &app,
+                        super::fed_fanout::FanoutEffect::Store(m),
+                        &mut receipt,
+                    )
+                    .await
+                }
+                None => super::fed_fanout::readback_failed(&app, &resolved_id),
+            };
+            if let Err(resp) = fanned {
+                return resp;
             }
-            Json(json!({"promoted": true, "id": resolved_id, "tier": Tier::Long.as_str()}))
-                .into_response()
+            Json(receipt).into_response()
         }
         Ok((false, _)) => {
             (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
         }
-        Err(e) => crate::handlers::errors::handler_error_500(&e),
+        Err(e) => crate::handlers::errors::anyhow_error_response(&e),
     }
 }

@@ -16,6 +16,7 @@
               "null"
             ]
           },
+          "citations": {},
           "confidence": {
             "format": "double",
             "type": [
@@ -94,6 +95,7 @@
               "null"
             ]
           },
+          "source_span": {},
           "source_uri": {
             "type": [
               "string",
@@ -117,6 +119,18 @@
           },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -128,7 +142,7 @@
       "name": "memory_store"
     },
     {
-      "description": "Recall memories relevant to a",
+      "description": "Recall memories relevant to a context (ranked)",
       "inputSchema": {
         "definitions": {
           "KindsFilter": {
@@ -146,6 +160,13 @@
           }
         },
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "as_agent": {
             "type": [
               "string",
@@ -254,6 +275,13 @@
               "null"
             ]
           },
+          "valid_at": {
+            "title": "1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "verbose_provenance": {
             "type": [
               "boolean",
@@ -352,6 +380,13 @@
           "query": {
             "type": "string"
           },
+          "source_uri": {
+            "title": "3171 — exact `source_uri` filter (honoured but undeclared until the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tier": {
             "type": [
               "string",
@@ -400,6 +435,13 @@
               "string",
               "null"
             ]
+          },
+          "valid_at": {
+            "title": "1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -407,7 +449,7 @@
       "name": "memory_list"
     },
     {
-      "description": "Load top-k recent +",
+      "description": "Load top-k recent + high-priority memories from a Family",
       "inputSchema": {
         "properties": {
           "family": {
@@ -463,7 +505,7 @@
       "name": "memory_smart_load"
     },
     {
-      "description": "Return a hierarchical tree of",
+      "description": "Return a hierarchical tree of namespaces with memory counts",
       "inputSchema": {
         "properties": {
           "depth": {
@@ -580,7 +622,7 @@
       "name": "memory_entity_get_by_alias"
     },
     {
-      "description": "Ordered fact timeline for an",
+      "description": "Ordered fact timeline for an entity (outbound KG links by valid_from)",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -614,9 +656,22 @@
       "name": "memory_kg_timeline"
     },
     {
-      "description": "Mark a KG link as superseded by",
+      "description": "Mark a KG link as superseded by setting its valid_until column",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cascade": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "relation": {
             "type": "string"
           },
@@ -643,7 +698,7 @@
       "name": "memory_kg_invalidate"
     },
     {
-      "description": "Outbound KG traversal from a",
+      "description": "Outbound KG traversal from a source memory (<=5 hops)",
       "inputSchema": {
         "properties": {
           "allowed_agents": {
@@ -652,6 +707,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "as_agent": {
+            "title": "3171 — #151 scope-visibility agent (honoured but undeclared until the",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -775,6 +837,13 @@
       "description": "Delete a memory by ID.",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -796,6 +865,13 @@
       "description": "Promote a memory to long (or",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the governance / capability-binding subject for this promote.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -826,7 +902,7 @@
       "name": "memory_promote"
     },
     {
-      "description": "Bulk delete memories matching a",
+      "description": "Bulk delete memories matching a pattern",
       "inputSchema": {
         "properties": {
           "capability": {
@@ -876,6 +952,13 @@
       "description": "Update an existing memory by ID",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -890,6 +973,24 @@
             ]
           },
           "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_append": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_replace_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_replace_to": {
             "type": [
               "string",
               "null"
@@ -969,6 +1070,12 @@
               "string",
               "null"
             ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -979,9 +1086,16 @@
       "name": "memory_update"
     },
     {
-      "description": "Get a specific memory by ID,",
+      "description": "Get a specific memory by ID",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           }
@@ -997,6 +1111,13 @@
       "description": "Create a typed link between two",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "relation": {
             "type": [
               "string",
@@ -1258,7 +1379,7 @@
       "name": "memory_reflection_origin"
     },
     {
-      "description": "List dependents flagged by the",
+      "description": "List dependents flagged by the L2-3 invalidation walker",
       "inputSchema": {
         "properties": {
           "memory_id": {
@@ -1275,6 +1396,127 @@
         "type": "object"
       },
       "name": "memory_dependents_of_invalidated"
+    },
+    {
+      "description": "Atomically intercept and unwind",
+      "inputSchema": {
+        "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ISSUER of the signed",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "default": false,
+            "type": "boolean"
+          },
+          "freeze_routines": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "include_recall_consumers": {
+            "default": false,
+            "type": "boolean"
+          },
+          "max_depth": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "type": "object"
+      },
+      "name": "memory_swarm_rewind"
+    },
+    {
+      "description": "Record multi-writer",
+      "inputSchema": {
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "model_family": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_memory_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "memory_corroborate"
+    },
+    {
+      "description": "Inspect live per-namespace or per-lineage",
+      "inputSchema": {
+        "properties": {
+          "all_namespaces": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "lineage_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_depth": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "memory_cost"
     },
     {
       "description": "Consolidate multiple memories",
@@ -1317,7 +1559,7 @@
       "name": "memory_consolidate"
     },
     {
-      "description": "Form 3 multi-step ingest:",
+      "description": "Form 3 multi-step ingest",
       "inputSchema": {
         "properties": {
           "content": {
@@ -1348,6 +1590,13 @@
       "description": "Decompose a memory into 2-10",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the id stamped as the owner/actor on every minted atom and",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force_re_atomise": {
             "type": [
               "boolean",
@@ -1381,6 +1630,12 @@
           },
           "target_agent_id": {
             "type": "string"
+          },
+          "why_trace": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1428,7 +1683,7 @@
       "name": "memory_action_create"
     },
     {
-      "description": "Fetch a coordination action by",
+      "description": "Fetch a coordination action by id (#1709)",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1443,7 +1698,7 @@
       "name": "memory_action_get"
     },
     {
-      "description": "State-guarded transition of a",
+      "description": "State-guarded transition of a coordination action (#1709)",
       "inputSchema": {
         "properties": {
           "claimed_by": {
@@ -1456,6 +1711,14 @@
             "type": "string"
           },
           "to": {
+            "enum": [
+              "pending",
+              "claimed",
+              "in_progress",
+              "done",
+              "failed",
+              "abandoned"
+            ],
             "type": "string"
           }
         },
@@ -1468,7 +1731,7 @@
       "name": "memory_action_transition"
     },
     {
-      "description": "List coordination actions by",
+      "description": "List coordination actions by namespace/state (#1709)",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1485,6 +1748,15 @@
             ]
           },
           "state": {
+            "enum": [
+              "pending",
+              "claimed",
+              "in_progress",
+              "done",
+              "failed",
+              "abandoned",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -1496,10 +1768,17 @@
       "name": "memory_action_list"
     },
     {
-      "description": "Add a typed DAG edge between",
+      "description": "Add a typed DAG edge between two coordination actions (#1709)",
       "inputSchema": {
         "properties": {
           "edge_type": {
+            "enum": [
+              "requires",
+              "unlocks",
+              "blocks",
+              "gated_by",
+              "sibling"
+            ],
             "type": "string"
           },
           "from_action": {
@@ -1519,7 +1798,7 @@
       "name": "memory_action_add_edge"
     },
     {
-      "description": "List DAG edges for a",
+      "description": "List DAG edges for a coordination action (#1709)",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1629,7 +1908,7 @@
       "name": "memory_lease_renew"
     },
     {
-      "description": "Release an owned lease on a",
+      "description": "Release an owned lease on a coordination action (#1709)",
       "inputSchema": {
         "properties": {
           "action_id": {
@@ -1648,7 +1927,7 @@
       "name": "memory_lease_release"
     },
     {
-      "description": "Read the lease on a",
+      "description": "Read the lease on a coordination action (#1709)",
       "inputSchema": {
         "properties": {
           "action_id": {
@@ -1687,6 +1966,14 @@
           },
           "reference_ids": {},
           "signal_type": {
+            "enum": [
+              "authorize",
+              "notify",
+              "request",
+              "response",
+              "broadcast",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -1698,6 +1985,13 @@
           "to_agent": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "ttl_secs": {
+            "format": "int64",
+            "type": [
+              "integer",
               "null"
             ]
           }
@@ -1727,7 +2021,7 @@
       "name": "memory_signal_read"
     },
     {
-      "description": "List signals for a",
+      "description": "List UNACKED signals for a namespace/recipient — direct + broadcast (#1709)",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1790,6 +2084,14 @@
         "properties": {
           "condition": {},
           "condition_type": {
+            "enum": [
+              "approval",
+              "external_signal",
+              "condition_predicate",
+              "deadline",
+              "epoch_advance",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -1843,10 +2145,29 @@
               "null"
             ]
           },
+          "resolved_at": {
+            "format": "int64",
+            "title": "3171 / #3007 — the exact `resolved_at` (epoch seconds) the",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "resolved_by": {
             "type": "string"
           },
+          "signature": {
+            "title": "3171 / #3007 — the resolver's DETACHED Ed25519 signature over the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
+            "enum": [
+              "resolved",
+              "rejected"
+            ],
             "type": "string"
           }
         },
@@ -1860,10 +2181,23 @@
       "name": "memory_checkpoint_resolve"
     },
     {
-      "description": "Query checkpoints by",
+      "description": "Query checkpoints by namespace/condition_type/state, newest-first (#1709)",
       "inputSchema": {
         "properties": {
           "condition_type": {
+            "enum": [
+              "approval",
+              "external_signal",
+              "condition_predicate",
+              "deadline",
+              "audit_head_witness",
+              "governance_verdict",
+              "governance_enforcement",
+              "epoch_advance",
+              "peer_head_entanglement",
+              "re_anchor",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -1880,6 +2214,13 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "pending",
+              "resolved",
+              "rejected",
+              "expired",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -1894,7 +2235,7 @@
       "name": "memory_checkpoint_query"
     },
     {
-      "description": "Fetch a checkpoint by id and",
+      "description": "Fetch a checkpoint by id and verify its attested resolution (#1709)",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1909,7 +2250,7 @@
       "name": "memory_checkpoint_verify"
     },
     {
-      "description": "Create a draft routine — a",
+      "description": "Create a draft routine — a parameterised action+edge template (#1709)",
       "inputSchema": {
         "properties": {
           "created_by": {
@@ -1956,6 +2297,13 @@
       "inputSchema": {
         "properties": {
           "arguments": {},
+          "id": {
+            "title": "3171 — legacy alias for `routine_id`. Honoured but undeclared until",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "routine_id": {
             "type": "string"
           }
@@ -1969,9 +2317,16 @@
       "name": "memory_routine_run"
     },
     {
-      "description": "Fetch a routine run by id, with",
+      "description": "Fetch a routine run by id, with its state and created action ids (#1709)",
       "inputSchema": {
         "properties": {
+          "id": {
+            "title": "3171 — legacy alias for `run_id`. Honoured but undeclared until the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "run_id": {
             "type": "string"
           }
@@ -1984,7 +2339,7 @@
       "name": "memory_routine_status"
     },
     {
-      "description": "List a namespace's routines by",
+      "description": "List a namespace's routines by state, newest-first (#1709)",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1998,6 +2353,11 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "draft",
+              "frozen",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -2012,7 +2372,7 @@
       "name": "memory_routine_list"
     },
     {
-      "description": "Scan",
+      "description": "Calibrate confidence baselines",
       "inputSchema": {
         "properties": {
           "days": {
@@ -2034,7 +2394,7 @@
       "name": "memory_calibrate_confidence"
     },
     {
-      "description": "Discover runtime capabilities",
+      "description": "Discover runtime capabilities; full per-tool docs: verbose=true",
       "inputSchema": {
         "properties": {
           "accept": {
@@ -2161,7 +2521,7 @@
       "name": "memory_capture_turn"
     },
     {
-      "description": "LLM-expand a search query into",
+      "description": "LLM-expand a search query into related terms (smart/autonomous tier)",
       "inputSchema": {
         "properties": {
           "query": {
@@ -2194,6 +2554,10 @@
       "description": "LLM-check whether two memories",
       "inputSchema": {
         "properties": {
+          "conserve": {
+            "default": false,
+            "type": "boolean"
+          },
           "id_a": {
             "type": "string"
           },
@@ -2257,6 +2621,20 @@
       "description": "Permanently delete archived",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the owner whose archived rows are purged. DEFAULT SCOPE IS",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "as_admin": {
+            "title": "3171 — CROSS-TENANT escalation (#936): `true` purges EVERY owner's",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "older_than_days": {
             "format": "int64",
             "type": [
@@ -2278,7 +2656,7 @@
       "name": "memory_archive_stats"
     },
     {
-      "description": "Trigger garbage collection on",
+      "description": "Trigger garbage collection on expired memories (archives first WHEN ENABLED)",
       "inputSchema": {
         "properties": {
           "dry_run": {
@@ -2293,9 +2671,16 @@
       "name": "memory_gc"
     },
     {
-      "description": "Auto-recall recent memories on",
+      "description": "Auto-recall recent memories on session start",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "format": {
             "type": [
               "string",
@@ -2321,9 +2706,16 @@
       "name": "memory_session_start"
     },
     {
-      "description": "Set a memory as the",
+      "description": "Set a memory as the standard/policy for a namespace",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the principal the #929/#2541 ownership gate compares against",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "governance": {},
           "id": {
             "type": "string"
@@ -2368,9 +2760,16 @@
       "name": "memory_namespace_get_standard"
     },
     {
-      "description": "Clear the standard/policy for a",
+      "description": "Clear the standard/policy for a namespace",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the principal the #1777 ownership gate compares against the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "namespace": {
             "type": "string"
           }
@@ -2405,7 +2804,7 @@
       "name": "memory_pending_list"
     },
     {
-      "description": "Approve a pending action",
+      "description": "Approve a pending action.",
       "inputSchema": {
         "definitions": {
           "ApproverSignatureArg": {
@@ -2423,6 +2822,13 @@
           }
         },
         "properties": {
+          "agent_id": {
+            "title": "3171 — the APPROVER identity: the subject of the self-approval",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "approvals": {
             "items": {
               "$ref": "#/definitions/ApproverSignatureArg"
@@ -2450,9 +2856,16 @@
       "name": "memory_pending_approve"
     },
     {
-      "description": "Reject a pending action",
+      "description": "Reject a pending action.",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the id written as `decided_by` on the governance-ledger row.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -2471,7 +2884,7 @@
       "name": "memory_pending_reject"
     },
     {
-      "description": "Register an agent in the",
+      "description": "Register an agent in the reserved _agents namespace",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -2480,12 +2893,24 @@
           "agent_type": {
             "type": "string"
           },
+          "caller_agent_id": {
+            "title": "3171 — the id recorded as the ACTOR that registered this agent",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capabilities": {
             "default": [],
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "update": {
+            "default": false,
+            "title": "3372 — allow a re-registration that changes `agent_type` or",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2508,6 +2933,12 @@
       "description": "Send a message from the caller",
       "inputSchema": {
         "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "payload": {
             "type": "string"
           },
@@ -2529,6 +2960,12 @@
           },
           "title": {
             "type": "string"
+          },
+          "why_trace": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2681,7 +3118,7 @@
       "name": "memory_subscription_dlq_list"
     },
     {
-      "description": "Report per-agent +",
+      "description": "Report per-agent + per-namespace quota usage (read-only)",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -2758,6 +3195,13 @@
           "kind": {
             "type": "string"
           },
+          "kind_inner": {
+            "title": "3171 — legacy alias for `custom_kind` (kind=custom). Honoured but",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "path": {
             "type": [
               "string",
@@ -2803,6 +3247,13 @@
       "description": "Register an agentskills",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "folder_path": {
             "type": [
               "string",
@@ -2831,6 +3282,12 @@
               "null"
             ]
           },
+          "include_retired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "namespace": {
             "type": [
               "string",
@@ -2846,6 +3303,13 @@
       "description": "Get full skill activation",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the actor recorded on the `skill.invoked` audit row this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "skill_id": {
             "type": "string"
           }
@@ -2896,9 +3360,16 @@
       "name": "memory_skill_export"
     },
     {
-      "description": "Promote a Reflection into a",
+      "description": "Promote a Reflection into a reusable Agent Skill",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "parameters_schema": {},
           "reflection_id": {
             "type": "string"
@@ -2920,7 +3391,87 @@
       "name": "memory_skill_promote_from_reflection"
     },
     {
-      "description": "Skill body +",
+      "description": "Retire (hide + block",
+      "inputSchema": {
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skill_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unretire": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "memory_skill_retire"
+    },
+    {
+      "description": "Hard-purge an entire skill",
+      "inputSchema": {
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "force": {
+            "default": false,
+            "type": "boolean"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skill_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "memory_skill_delete"
+    },
+    {
+      "description": "Skill body + composes_with_reflections (bounded by max_reflection_depth)",
       "inputSchema": {
         "properties": {
           "budget_tokens": {
@@ -2945,6 +3496,13 @@
       "description": "Offload verbatim content",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the id stamped as the blob's owner. Bound to the caller under",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "content": {
             "type": "string"
           },
@@ -2973,6 +3531,13 @@
       "description": "Dereference a memory_offload",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the principal the blob's ownership gate (SEC-4) compares",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ref_id": {
             "type": "string"
           }

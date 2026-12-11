@@ -29,6 +29,112 @@ use crate::validate;
 /// JSON output field for the base64 public key (#1558 batch 6).
 const PUBLIC_KEY_B64_FIELD: &str = "public_key_b64";
 
+/// #10110 — canonical refusal message when `identity import` targets an agent
+/// that already has a different key on disk. Names the signed succession path
+/// (`ai-memory identity succeed`) so operators never destroy the trust
+/// anchor's verification key for historical rows.
+pub(crate) const IMPORT_REFUSED_DIFFERENT_KEY: &str = "refusing to overwrite existing keypair with a different key: import carries no succession \
+     proof and would orphan historical attestations under the trust anchor; rotate via \
+     `ai-memory identity succeed` instead";
+
+/// Unforgeable proof (private fields, constructible ONLY by
+/// [`decide_import_slot`]) that no different key exists for `kp.agent_id` in
+/// `dir` and that writing `kp` to disk is permitted (#10110, CBC-03/05).
+#[must_use]
+struct FreshImportProof<'a> {
+    dir: &'a Path,
+    kp: &'a keypair::AgentKeypair,
+}
+
+/// Exhaustive decision for `identity import` before touching disk (#10110,
+/// CBC-04). There is no boolean "exists" flag a caller can ignore: the write
+/// helper [`persist_fresh_import`] accepts ONLY [`FreshImportProof`].
+#[must_use]
+enum ImportDecision<'a> {
+    /// No key (or only a matching orphaned private half) exists — safe to write.
+    Fresh(FreshImportProof<'a>),
+    /// The existing public key on disk matches the imported public key — no-op.
+    Identical,
+    /// A different key already exists on disk — refuse and write nothing.
+    RefusedDifferentKey { existing_path: PathBuf },
+}
+
+/// Classify `dir`'s key slot for `kp.agent_id` BEFORE any write (#10110).
+/// Fails closed if existing key files are unreadable, corrupt, or under an
+/// insecure directory chain.
+fn decide_import_slot<'a>(
+    dir: &'a Path,
+    kp: &'a keypair::AgentKeypair,
+) -> Result<ImportDecision<'a>> {
+    let pub_path = keypair::agent_pub_path(dir, &kp.agent_id);
+    match std::fs::symlink_metadata(&pub_path) {
+        Ok(_) => {
+            let existing = keypair::load_public(&kp.agent_id, dir)?;
+            if existing.to_bytes() == kp.public.to_bytes() {
+                Ok(ImportDecision::Identical)
+            } else {
+                Ok(ImportDecision::RefusedDifferentKey {
+                    existing_path: pub_path,
+                })
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let priv_path = keypair::agent_priv_path(dir, &kp.agent_id);
+            match std::fs::symlink_metadata(&priv_path) {
+                Err(pe) if pe.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(ImportDecision::Fresh(FreshImportProof { dir, kp }))
+                }
+                Ok(_) => {
+                    keypair::enforce_key_path_chain_secure(dir, &priv_path)?;
+                    let priv_bytes = zeroize::Zeroizing::new(
+                        keypair::read_raw_key_file(&priv_path).with_context(|| {
+                            format!("reading existing private key {}", priv_path.display())
+                        })?,
+                    );
+                    let existing_pub = SigningKey::from_bytes(&priv_bytes).verifying_key();
+                    if existing_pub.to_bytes() == kp.public.to_bytes() {
+                        Ok(ImportDecision::Fresh(FreshImportProof { dir, kp }))
+                    } else {
+                        Ok(ImportDecision::RefusedDifferentKey {
+                            existing_path: priv_path,
+                        })
+                    }
+                }
+                Err(pe) => Err(pe).with_context(|| {
+                    format!("checking existing private key {}", priv_path.display())
+                }),
+            }
+        }
+        Err(e) => {
+            Err(e).with_context(|| format!("checking existing public key {}", pub_path.display()))
+        }
+    }
+}
+
+/// The sole write funnel for `identity import`: accepts ONLY a
+/// [`FreshImportProof`] minted by [`decide_import_slot`] (#10110).
+fn persist_fresh_import(proof: FreshImportProof<'_>) -> Result<()> {
+    if proof.kp.private.is_some() {
+        keypair::save(proof.kp, proof.dir)
+    } else {
+        keypair::save_public_only(proof.kp, proof.dir)
+    }
+}
+
+/// Exhaustively execute an [`ImportDecision`]: only `Fresh` writes to disk,
+/// `Identical` is a no-op, and `RefusedDifferentKey` bails with
+/// [`IMPORT_REFUSED_DIFFERENT_KEY`] (#10110).
+fn apply_import_decision(decision: ImportDecision<'_>) -> Result<()> {
+    match decision {
+        ImportDecision::Fresh(proof) => persist_fresh_import(proof),
+        ImportDecision::Identical => Ok(()),
+        ImportDecision::RefusedDifferentKey { existing_path } => bail!(
+            "{IMPORT_REFUSED_DIFFERENT_KEY} (existing key at {})",
+            existing_path.display()
+        ),
+    }
+}
+
 #[derive(Args)]
 pub struct IdentityArgs {
     /// Override the default key storage directory.
@@ -45,6 +151,9 @@ pub struct IdentityArgs {
 
 #[derive(Subcommand)]
 pub enum IdentityAction {
+    /// Refresh the public v97 hub allowlist (expires after 60 seconds).
+    /// Omit previously listed principals to revoke them; all decisions are audited.
+    HubCache(crate::cli::identity_hub_cache::HubCacheArgs),
     /// Generate a fresh Ed25519 keypair for `--agent-id` (or the
     /// NHI-hardened default if omitted) and persist it under the key
     /// storage directory with strict 0600/0644 modes on Unix.
@@ -82,6 +191,39 @@ pub enum IdentityAction {
         #[arg(long = "priv", value_name = "PATH")]
         private: Option<PathBuf>,
     },
+    /// v1.0.0 #3468 — mint a SCOPED `a2a-hub/join/v1` delegation: a
+    /// short-lived certificate, signed by this agent's ENROLLED key,
+    /// authorising ONE freshly-generated key to present a hello at ONE
+    /// named `ai-memory wake-hub` as this agent — and nothing else.
+    ///
+    /// The bundle it writes carries the DELEGATED private key, never the
+    /// enrolled `.priv`, so a compromised wake-listener can be woken as
+    /// this agent but can never write its history. The window is bounded
+    /// alongside the refreshed public revocation cache.
+    Delegate {
+        /// Durable identity backend; standard store URL channels take precedence.
+        #[arg(long, value_name = "URL")]
+        store_url: Option<String>,
+        /// Agent identifier. Defaults to the NHI-hardened id.
+        #[arg(long)]
+        agent_id: Option<String>,
+        /// Delegation scope. Only `a2a-hub` is minted by this build; an
+        /// unrecognised scope is refused rather than minted with a name
+        /// nothing checks.
+        #[arg(long, default_value = crate::identity::hub_delegation::A2A_HUB_SCOPE)]
+        scope: String,
+        /// The hub this delegation is valid at. A delegation is not
+        /// portable across hubs.
+        #[arg(long, default_value = crate::wake_hub::DEFAULT_HUB_ID)]
+        hub_id: String,
+        /// Lifetime in seconds. Bounded by the delegation maximum.
+        #[arg(long, default_value_t = crate::cli::identity_delegate::DEFAULT_DELEGATION_TTL_SECS)]
+        ttl_secs: i64,
+        /// Where to write the bundle. Defaults to
+        /// `<key-dir>/<agent-id>.a2a-hub.json`. Always written 0600.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+    },
     /// List every keypair stored under the key storage directory.
     /// Private keys are never loaded — `list` is safe to wire into
     /// dashboards and shell autocompletion.
@@ -108,7 +250,7 @@ pub enum IdentityAction {
         /// Optional base64 Ed25519 recovery public key committed into
         /// the genesis record. Carried for v1.0 forward-compat; the
         /// recovery VERIFY path does NOT exist in v0.9.0.
-        #[arg(long, value_name = "PUBKEY_B64")]
+        #[arg(long, value_name = "PUBKEY_B64", allow_hyphen_values = true)]
         recovery_pubkey: Option<String>,
     },
     /// v0.9.0 G13 (#1828) — rotate the keypair WITH a signed lineage
@@ -132,7 +274,7 @@ pub enum IdentityAction {
         agent_id: Option<String>,
         /// base64 Ed25519 recovery public key (URL-safe-no-pad or
         /// standard padding accepted).
-        #[arg(long, value_name = "PUBKEY_B64")]
+        #[arg(long, value_name = "PUBKEY_B64", allow_hyphen_values = true)]
         recovery_pubkey: String,
     },
     /// v1.0.0 G17 (#1831) — phase 1 of the M-of-N recovery ceremony: mint
@@ -147,7 +289,7 @@ pub enum IdentityAction {
         agent_id: Option<String>,
         /// base64 Ed25519 PUBLIC key of the FRESH primary key that becomes
         /// the new head (generate it with `identity generate` + export-pub).
-        #[arg(long, value_name = "PUBKEY_B64")]
+        #[arg(long, value_name = "PUBKEY_B64", allow_hyphen_values = true)]
         successor_pubkey: String,
         /// Optional: also date a suspected key compromise from this
         /// `signed_events` witness SEQUENCE (a recovery doubling as a
@@ -156,7 +298,7 @@ pub enum IdentityAction {
         from_seq: Option<u64>,
         /// Optional: (re-)register a cold recovery public key on the fresh
         /// head. Absent carries the head's existing commitment forward.
-        #[arg(long, value_name = "PUBKEY_B64")]
+        #[arg(long, value_name = "PUBKEY_B64", allow_hyphen_values = true)]
         recovery_pubkey: Option<String>,
     },
     /// v1.0.0 G17 (#1831) — guardian side of the M-of-N recovery ceremony:
@@ -169,25 +311,32 @@ pub enum IdentityAction {
         #[arg(long)]
         agent_id: Option<String>,
         /// base64 recovery challenge from `recover-prepare`.
-        #[arg(long, value_name = "CHALLENGE_B64")]
+        // #3511: URL-safe base64 can begin with `-`, which clap would parse as
+        // a flag. Plain `//` so the rationale stays out of the operator's help.
+        #[arg(long, value_name = "CHALLENGE_B64", allow_hyphen_values = true)]
         challenge: String,
     },
-    /// v1.0.0 G17 (#1831) — phase 2 of the M-of-N recovery ceremony:
-    /// re-mint the SAME recovery record (pass the `--not-before` echoed by
-    /// `recover-prepare`), assemble the collected guardian attestations, and
-    /// persist it — verifying the M-of-N quorum against the enrolled
-    /// guardian set (`AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS` /
-    /// `AI_MEMORY_RECOVERY_THRESHOLD`) + the committed trust bar in the signed
-    /// record body, ordered by `not_before` anti-rollback monotonicity, BEFORE
-    /// any write. There is NO wall-clock / liveness / dead-man silence-window
-    /// gate (that time-windowed resolution is deferred to a future release).
-    /// On success the fresh key is the new authoritative head.
+    /// v1.0.0 G17 (#1831, #10112 Option B) — phase 2 of the M-of-N recovery
+    /// ceremony: verify the M-of-N guardian quorum against the committed trust
+    /// bar BEFORE any write, arm row attestation (#10040) with `K_new`'s
+    /// private key from `--key-dir`, commit the lineage record, pubkey
+    /// history, `_agents` update, and signed `row_attestations` row in one
+    /// SQLite transaction, archive the lost `K_old` public key under the trust
+    /// anchor as `<agent>.pub.<ts>`, install `K_new` as `<agent>.{pub,priv}`,
+    /// and advance the anchored seal.
+    ///
+    /// Option B contract (#10112, vote V1-RECOVER-REBIND-ATTEST): recovery
+    /// requires a signing arm holding `K_new.priv` inside `--key-dir` (either
+    /// auto-matched by `--successor-pubkey` or named via `--successor-key-id`).
+    /// A verify-only arm (`--verify-only`) or missing `K_new.priv` is refused
+    /// preflight with zero database or anchor changes.
     Recover {
         /// Agent identifier whose identity is being recovered.
         #[arg(long)]
         agent_id: Option<String>,
-        /// The SAME fresh-primary public key passed to `recover-prepare`.
-        #[arg(long, value_name = "PUBKEY_B64")]
+        /// The SAME fresh-primary public key passed to `recover-prepare`
+        /// (must equal both the guardian-signed key and the signing arm's `K_new`).
+        #[arg(long, value_name = "PUBKEY_B64", allow_hyphen_values = true)]
         successor_pubkey: String,
         /// Echo the `not_before` value `recover-prepare` printed (so the
         /// re-minted record is byte-identical to what the guardians signed).
@@ -197,12 +346,27 @@ pub enum IdentityAction {
         #[arg(long, value_name = "SEQ")]
         from_seq: Option<u64>,
         /// The SAME `--recovery-pubkey` (if any) passed to `recover-prepare`.
-        #[arg(long, value_name = "PUBKEY_B64")]
+        #[arg(long, value_name = "PUBKEY_B64", allow_hyphen_values = true)]
         recovery_pubkey: Option<String>,
+        /// Optional keypair label inside `--key-dir` holding `K_new.{pub,priv}`
+        /// (when omitted, `--key-dir` is scanned for the keypair whose public
+        /// key matches `--successor-pubkey`).
+        #[arg(long, value_name = "LABEL")]
+        successor_key_id: Option<String>,
+        /// Explicit verify-only arm posture (always refused on recovery under
+        /// Option B with zero database or anchor changes, #10112 R-8).
+        #[arg(long, default_value_t = false)]
+        verify_only: bool,
         /// A guardian attestation `guardian_pubkey_b64:signature_b64` (from
         /// `sign-recovery`). Repeat once per guardian; M distinct enrolled
         /// signers must be presented.
-        #[arg(long = "attestation", value_name = "PUBKEY_B64:SIG_B64")]
+        // #3511: URL-safe base64 can begin with `-`, which clap would parse as
+        // a flag. Plain `//` so the rationale stays out of the operator's help.
+        #[arg(
+            long = "attestation",
+            value_name = "PUBKEY_B64:SIG_B64",
+            allow_hyphen_values = true
+        )]
         attestations: Vec<String>,
     },
 }
@@ -241,6 +405,7 @@ pub fn run(
 ) -> Result<()> {
     let dir = resolve_key_dir(args.key_dir.as_deref())?;
     match args.action {
+        IdentityAction::HubCache(args) => crate::cli::identity_hub_cache::run(db_path, &args, out),
         IdentityAction::Generate {
             agent_id,
             force,
@@ -251,6 +416,28 @@ pub fn run(
             public,
             private,
         } => import(&dir, &agent_id, &public, private.as_deref(), json_out, out),
+        IdentityAction::Delegate {
+            store_url,
+            agent_id,
+            scope,
+            hub_id,
+            ttl_secs,
+            out: bundle_path,
+        } => {
+            let id = resolve_id(agent_id.as_deref())?;
+            crate::cli::identity_delegate::run(
+                db_path,
+                store_url.as_deref(),
+                &dir,
+                &id,
+                &scope,
+                &hub_id,
+                ttl_secs,
+                bundle_path.as_deref(),
+                json_out,
+                out,
+            )
+        }
         IdentityAction::List => list(&dir, json_out, out),
         IdentityAction::ExportPub { agent_id } => export_pub(&dir, &agent_id, json_out, out),
         IdentityAction::EnrollLineage {
@@ -302,15 +489,22 @@ pub fn run(
             not_before,
             from_seq,
             recovery_pubkey,
+            successor_key_id,
+            verify_only,
             attestations,
         } => recover(
             db_path,
-            agent_id.as_deref(),
-            &successor_pubkey,
-            &not_before,
-            from_seq,
-            recovery_pubkey.as_deref(),
-            &attestations,
+            &dir,
+            &RecoverCmdArgs {
+                explicit_agent_id: agent_id.as_deref(),
+                successor_pubkey: &successor_pubkey,
+                not_before: &not_before,
+                from_seq,
+                recovery_pubkey: recovery_pubkey.as_deref(),
+                successor_key_id: successor_key_id.as_deref(),
+                verify_only,
+                attestations: &attestations,
+            },
             json_out,
             out,
         ),
@@ -380,7 +574,7 @@ fn generate(
             (PUBLIC_KEY_B64_FIELD): kp.public_base64(),
         });
         if let Some(ref ap) = archived_pub {
-            obj["archived_pub"] = serde_json::json!(ap.display().to_string());
+            obj[ARCHIVED_PUB_FIELD] = serde_json::json!(ap.display().to_string());
         }
         writeln!(out.stdout, "{obj}")?;
     } else {
@@ -393,9 +587,16 @@ fn generate(
         writeln!(out.stdout, "  key_dir = {}", dir.display())?;
         writeln!(out.stdout, "  pub_b64 = {}", kp.public_base64())?;
         if let Some(ref ap) = archived_pub {
-            writeln!(out.stdout, "  archived_prior_pub = {}", ap.display())?;
+            write_archived_prior_pub_line(out, ap)?;
         }
     }
+    Ok(())
+}
+
+const ARCHIVED_PUB_FIELD: &str = "archived_pub";
+
+fn write_archived_prior_pub_line(out: &mut CliOutput<'_>, path: &Path) -> Result<()> {
+    writeln!(out.stdout, "  archived_prior_pub = {}", path.display())?;
     Ok(())
 }
 
@@ -435,11 +636,8 @@ fn import(
         public,
         private,
     };
-    if kp.private.is_some() {
-        keypair::save(&kp, dir)?;
-    } else {
-        keypair::save_public_only(&kp, dir)?;
-    }
+    let decision = decide_import_slot(dir, &kp)?;
+    apply_import_decision(decision)?;
 
     if json_out {
         writeln!(
@@ -595,19 +793,7 @@ fn succeed(
 ) -> Result<()> {
     let id = resolve_lineage_id(explicit_agent_id)?;
     let conn = crate::db::open(db_path)?;
-    let recorded: std::cell::RefCell<Option<crate::identity::lineage::LineageRecord>> =
-        std::cell::RefCell::new(None);
-    // Sign-then-rotate seam: the succession is signed by K_old and
-    // durably persisted (body + pubkey sync + witness, one tx) BEFORE
-    // `save` destroys K_old on disk.
-    let outcome = keypair::rotate_with_succession(&id, dir, |k_old, k_new| {
-        let record = crate::db::append_succession(&conn, &id, k_old, &k_new.public_base64(), None)?;
-        recorded.replace(Some(record));
-        Ok(())
-    })?;
-    let record = recorded
-        .into_inner()
-        .context("succession closure did not run")?;
+    let (outcome, record) = succeed_on_conn(&conn, dir, &id)?;
     if json_out {
         writeln!(
             out.stdout,
@@ -617,7 +803,7 @@ fn succeed(
                 "agent_id": id,
                 "epoch": record.epoch,
                 (PUBLIC_KEY_B64_FIELD): record.successor_pubkey_b64,
-                "archived_pub": outcome.archived_pub.display().to_string(),
+                (ARCHIVED_PUB_FIELD): outcome.archived_pub.display().to_string(),
             })
         )?;
     } else {
@@ -627,13 +813,92 @@ fn succeed(
             record.epoch
         )?;
         write_head_pub_line(out, &record.successor_pubkey_b64)?;
-        writeln!(
-            out.stdout,
-            "  archived_prior_pub = {}",
-            outcome.archived_pub.display()
-        )?;
+        write_archived_prior_pub_line(out, &outcome.archived_pub)?;
     }
     Ok(())
+}
+
+fn succeed_on_conn(
+    conn: &rusqlite::Connection,
+    dir: &Path,
+    id: &str,
+) -> Result<(
+    keypair::RotateOutcome,
+    crate::identity::lineage::LineageRecord,
+)> {
+    succeed_on_conn_with_hook(conn, dir, id, |_| Ok(()))
+}
+
+fn succeed_on_conn_with_hook(
+    conn: &rusqlite::Connection,
+    dir: &Path,
+    id: &str,
+    after_arm_hook: impl FnOnce(&rusqlite::Connection) -> Result<()>,
+) -> Result<(
+    keypair::RotateOutcome,
+    crate::identity::lineage::LineageRecord,
+)> {
+    // #10118: fast-fail check BEFORE rotating on disk so a non-racing refusal
+    // preserves the exact canonical order and message without touching disk.
+    let preloaded = keypair::load(id, dir)?;
+    let _prechecked = crate::db::succession_preconditions(conn, id, &preloaded)?;
+    let recorded: std::cell::RefCell<Option<crate::identity::lineage::LineageRecord>> =
+        std::cell::RefCell::new(None);
+    let post_commit_err: std::cell::RefCell<Option<anyhow::Error>> = std::cell::RefCell::new(None);
+    let mut hook_slot = Some(after_arm_hook);
+    // Sign-then-rotate seam: the succession is checked, armed, signed by K_old,
+    // and durably persisted in ONE IMMEDIATE transaction BEFORE `save`
+    // replaces K_old on disk (#10141).
+    let outcome = keypair::rotate_with_succession(id, dir, |k_old, k_new| {
+        // #10141: open the IMMEDIATE WriteTxn FIRST, then validate
+        // preconditions, arm via `TxnArmed`, and append — ALL inside one
+        // atomic unit. Any refusal, error, or panic drops `TxnArmed`, rolling
+        // back cutovers + writes and disarming/poisoning `conn`.
+        let txn = crate::storage::connection::WriteTxn::begin(conn).map_err(|err| {
+            if crate::storage::connection::is_sqlite_busy_or_locked(&err) {
+                anyhow::Error::new(crate::storage::connection::StoreBusyRefusal { source: err })
+            } else {
+                anyhow::Error::new(err).context("succession: begin write transaction (#10141)")
+            }
+        })?;
+        let checked = crate::db::succession_preconditions_in_tx(&txn, id, k_old)?;
+        let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_for_succession_in_dir(
+            txn,
+            &checked,
+            Some(dir),
+        )
+        .context("succession: row attestation could not be armed with K_old (#10089)")?;
+        if let Some(hook) = hook_slot.take() {
+            hook(armed.conn())?;
+        }
+        let record =
+            crate::db::append_succession_in_tx(armed.txn(), checked, &k_new.public_base64(), None)?;
+        match armed
+            .commit()
+            .context("succession: commit transaction (#10141)")?
+        {
+            crate::storage::row_attest::sqlite::TxnCommitOutcome::Clean => {}
+            crate::storage::row_attest::sqlite::TxnCommitOutcome::CommittedPostCommitFailed {
+                error,
+            } => {
+                // #10141 / PR #10207 F2: DB commit is ALREADY DURABLE; let
+                // `rotate_with_succession` finish rotating on-disk keys to
+                // K_new (preventing DB/disk divergence), then surface `error`.
+                post_commit_err.replace(Some(error));
+            }
+        }
+        recorded.replace(Some(record));
+        Ok(())
+    })?;
+    if let Some(err) = post_commit_err.into_inner() {
+        return Err(err.context(
+            "succession committed and on-disk key rotated, but post-commit seal/funnel reconcile failed (#10141)",
+        ));
+    }
+    let record = recorded
+        .into_inner()
+        .context("succession closure did not run")?;
+    Ok((outcome, record))
 }
 
 fn register_recovery_key(
@@ -650,8 +915,24 @@ fn register_recovery_key(
     let conn = crate::db::open(db_path)?;
     // Self-succession: the head key re-signs itself carrying the new
     // recovery commitment — the head does not change, the epoch does.
-    let record =
-        crate::db::append_succession(&conn, &id, &kp, &kp.public_base64(), Some(recovery_pubkey))?;
+    // #10118 / #10141: validate and append inside ONE IMMEDIATE WriteTxn.
+    let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(|err| {
+        if crate::storage::connection::is_sqlite_busy_or_locked(&err) {
+            anyhow::Error::new(crate::storage::connection::StoreBusyRefusal { source: err })
+        } else {
+            anyhow::Error::new(err)
+                .context("register_recovery_key: begin write transaction (#10141)")
+        }
+    })?;
+    let checked = crate::db::succession_preconditions_in_tx(&txn, &id, &kp)?;
+    let record = crate::db::append_succession_in_tx(
+        &txn,
+        checked,
+        &kp.public_base64(),
+        Some(recovery_pubkey),
+    )?;
+    txn.commit()
+        .context("register_recovery_key: commit transaction (#10141)")?;
     if json_out {
         writeln!(
             out.stdout,
@@ -795,25 +1076,94 @@ fn sign_recovery(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Resolve `K_new`'s signing keypair strictly inside `dir` (#10112 Option B,
+/// R-4, R-8, R-14). Never prints, logs, or copies private key material outside
+/// `dir`. Returns `(loaded_keypair, staged_label_if_different_from_agent)`.
+fn resolve_recovery_k_new_in_dir(
+    dir: &Path,
+    agent_id: &str,
+    successor_pubkey: &str,
+    explicit_label: Option<&str>,
+) -> Result<(Option<keypair::AgentKeypair>, Option<String>)> {
+    if let Some(label) = explicit_label {
+        validate::validate_agent_id_shape(label)?;
+        if !keypair::agent_pub_path(dir, label).exists() {
+            // Defer missing-key refusal to `recovery_preconditions` so the
+            // guardian M-of-N quorum is ALWAYS verified first (#10112 R-1).
+            return Ok((None, None));
+        }
+        let kp = keypair::load(label, dir)?;
+        let staged = (label != agent_id).then(|| label.to_string());
+        return Ok((Some(kp), staged));
+    }
+    let target_pub =
+        keypair::decode_public_base64(successor_pubkey).context("decoding --successor-pubkey")?;
+    // First check `<agent_id>` itself (covers idempotent post-commit resume, R-6).
+    if keypair::agent_pub_path(dir, agent_id).exists()
+        && let Ok(kp) = keypair::load(agent_id, dir)
+        && kp.public.to_bytes() == target_pub.to_bytes()
+    {
+        return Ok((Some(kp), None));
+    }
+    // Otherwise scan `dir` for a staged `<label>.pub` matching `target_pub`.
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok((None, None));
+    };
+    let mut labels: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if let Some(stem) = name_str.strip_suffix(keypair::PUB_SUFFIX)
+            && !stem.is_empty()
+            && !stem.contains('.')
+        {
+            labels.push(stem.to_string());
+        }
+    }
+    labels.sort();
+    for label in labels {
+        let Ok(pk) = keypair::load_public(&label, dir) else {
+            continue;
+        };
+        if pk.to_bytes() == target_pub.to_bytes() {
+            let kp = keypair::load(&label, dir)?;
+            let staged = (label != agent_id).then_some(label);
+            return Ok((Some(kp), staged));
+        }
+    }
+    Ok((None, None))
+}
+
+struct RecoverCmdArgs<'a> {
+    explicit_agent_id: Option<&'a str>,
+    successor_pubkey: &'a str,
+    not_before: &'a str,
+    from_seq: Option<u64>,
+    recovery_pubkey: Option<&'a str>,
+    successor_key_id: Option<&'a str>,
+    verify_only: bool,
+    attestations: &'a [String],
+}
+
 fn recover(
     db_path: &Path,
-    explicit_agent_id: Option<&str>,
-    successor_pubkey: &str,
-    not_before: &str,
-    from_seq: Option<u64>,
-    recovery_pubkey: Option<&str>,
-    attestations: &[String],
+    dir: &Path,
+    args: &RecoverCmdArgs<'_>,
     json_out: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
-    let id = resolve_lineage_id(explicit_agent_id)?;
-    if attestations.is_empty() {
+    let id = resolve_lineage_id(args.explicit_agent_id)?;
+    if args.attestations.is_empty() {
         bail!("no --attestation presented — collect M guardian attestations via sign-recovery");
     }
     let mut quorum: Vec<crate::identity::lineage::RecoveryAttestation> =
-        Vec::with_capacity(attestations.len());
-    for att in attestations {
+        Vec::with_capacity(args.attestations.len());
+    for att in args.attestations {
         let (pk, sig) = att.split_once(':').with_context(|| {
             format!("malformed --attestation '{att}' (expected guardian_pubkey_b64:signature_b64)")
         })?;
@@ -825,15 +1175,36 @@ fn recover(
         });
     }
     let conn = crate::db::open(db_path)?;
-    let record = crate::db::append_recovery(
-        &conn,
-        &id,
-        successor_pubkey,
-        &quorum,
-        from_seq,
-        recovery_pubkey,
-        not_before,
-    )?;
+
+    // Resolve signing arm posture strictly inside `dir` (R-4, R-8, R-14).
+    // `recovery_preconditions` ALWAYS verifies the guardian M-of-N quorum
+    // FIRST (R-1) before inspecting `arm`, so a quorum shortfall is never
+    // masked by a missing or mismatched `K_new`.
+    let (loaded_k_new, staged_label) = if args.verify_only {
+        (None, None)
+    } else {
+        resolve_recovery_k_new_in_dir(dir, &id, args.successor_pubkey, args.successor_key_id)?
+    };
+    let arm = if args.verify_only {
+        crate::db::RecoveryArm::VerifyOnly
+    } else if let Some(sk) = loaded_k_new.as_ref().and_then(|kp| kp.private.as_ref()) {
+        crate::db::RecoveryArm::Signing(sk)
+    } else {
+        crate::db::RecoveryArm::MissingPrivateKey
+    };
+
+    let req = crate::db::RecoveryRequest {
+        agent_id: &id,
+        successor_pubkey_b64: args.successor_pubkey,
+        quorum: &quorum,
+        suspected_compromise_from_seq: args.from_seq,
+        recovery_pubkey_b64: args.recovery_pubkey,
+        not_before: args.not_before,
+        staged_key_label: staged_label.as_deref(),
+    };
+    let checked = crate::db::recovery_preconditions(&conn, dir, &req, arm)?;
+    let outcome = crate::db::execute_recovery_rebind(&conn, checked)?;
+    let record = outcome.record;
     if json_out {
         writeln!(
             out.stdout,
@@ -843,6 +1214,7 @@ fn recover(
                 "agent_id": id,
                 "epoch": record.epoch,
                 (PUBLIC_KEY_B64_FIELD): record.successor_pubkey_b64,
+                (ARCHIVED_PUB_FIELD): outcome.archived_pub.display().to_string(),
                 "guardians_presented": quorum.len(),
             })
         )?;
@@ -853,10 +1225,7 @@ fn recover(
             record.epoch
         )?;
         write_head_pub_line(out, &record.successor_pubkey_b64)?;
-        writeln!(
-            out.stdout,
-            "  the lost key is retired; install the fresh keypair on disk under '{id}'"
-        )?;
+        write_archived_prior_pub_line(out, &outcome.archived_pub)?;
     }
     Ok(())
 }
@@ -866,9 +1235,9 @@ mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;
 
-    fn fresh_env() -> (TestEnv, tempfile::TempDir) {
+    pub(super) fn fresh_env() -> (TestEnv, tempfile::TempDir) {
         let env = TestEnv::fresh();
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         (env, dir)
     }
 
@@ -876,7 +1245,11 @@ mod tests {
     /// only the G13 lineage verbs and is opened lazily, so a
     /// never-created placeholder proves the legacy verbs stay DB-free
     /// (opening it would error the test loudly).
-    fn run_nodb(args: IdentityArgs, json_out: bool, out: &mut CliOutput<'_>) -> Result<()> {
+    pub(super) fn run_nodb(
+        args: IdentityArgs,
+        json_out: bool,
+        out: &mut CliOutput<'_>,
+    ) -> Result<()> {
         run(
             Path::new("/nonexistent/ai-memory-identity-h1-verbs-are-db-free.db"),
             args,
@@ -1053,7 +1426,7 @@ mod tests {
         );
         assert!(
             !entries.iter().any(|n| n.contains(".priv.")),
-            "rotation must NOT copy private-key material; got {entries:?}"
+            "rotation must NOT copy private-key material"
         );
     }
 
@@ -1618,7 +1991,7 @@ mod tests {
             run(
                 &db_path,
                 IdentityArgs {
-                    key_dir: Some(dir_path),
+                    key_dir: Some(dir_path.clone()),
                     action: IdentityAction::RegisterRecoveryKey {
                         agent_id: Some("lin-bob".to_string()),
                         recovery_pubkey: recovery.public_base64(),
@@ -1632,6 +2005,35 @@ mod tests {
         let stdout = env.stdout_str().to_string();
         assert!(stdout.contains("registered recovery key"), "got: {stdout}");
         assert!(stdout.contains("v1.0"), "got: {stdout}");
+        // succeed with a keypair on disk that is NOT the enrolled lineage head
+        // must return the lineage precondition refusal rather than an
+        // attestation arming error (#10083 M5).
+        let wrong_key = keypair::generate("lin-bob").unwrap();
+        keypair::save(&wrong_key, &dir_path).unwrap();
+        {
+            let mut out = env.output();
+            let err = run(
+                &db_path,
+                IdentityArgs {
+                    key_dir: Some(dir_path),
+                    action: IdentityAction::Succeed {
+                        agent_id: Some("lin-bob".to_string()),
+                    },
+                },
+                false,
+                &mut out,
+            )
+            .unwrap_err();
+            let rendered = format!("{err:#}");
+            assert!(
+                rendered.contains("not the current lineage head"),
+                "got: {rendered}"
+            );
+            assert!(
+                !rendered.contains("ATTESTATION_FAILED"),
+                "precondition must run before arming"
+            );
+        }
     }
 
     // ----- v1.0.0 G17 (#1831) M-of-N recovery ceremony (CLI) ----------
@@ -1758,6 +2160,8 @@ mod tests {
                 not_before,
                 from_seq: None,
                 recovery_pubkey: None,
+                successor_key_id: None,
+                verify_only: false,
                 attestations,
             },
             true,
@@ -1781,4 +2185,997 @@ mod tests {
             std::env::remove_var(RECOVERY_THRESHOLD_ENV);
         }
     }
+
+    /// Snapshot every regular file (relative path -> raw bytes) under `dir`
+    /// so refusal tests can prove the anchor directory is byte-identical (#10112 R-8).
+    fn snapshot_dir_bytes(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).expect("read dir for snapshot") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            if path.is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                out.insert(name, std::fs::read(&path).expect("read snapshot file"));
+            }
+        }
+        out
+    }
+
+    /// #10112 (Option B, vote V1-RECOVER-REBIND-ATTEST) — red-first end-to-end
+    /// pin beside `recovery_ceremony_cli_end_to_end`:
+    /// 1. Refuses recovery when `K_new.priv` is missing (DB + anchor byte-identical).
+    /// 2. With `K_new.priv` in the key dir (K_old.priv LOST), recovery attests
+    ///    the `_agents` rebind row under `K_new`, archives `K_old` as
+    ///    `<agent>.pub.<ts>`, installs `K_new` as `<agent>.pub`, and leaves
+    ///    `verify_sqlite_with` `Outcome::Clean` (pre-recovery row under K_old
+    ///    and rebind under K_new).
+    /// 3. A later `identity succeed` passes without `REFUSE_ROW_DRIFT`.
+    /// 4. Tampering the pre-recovery row is still detected as `Outcome::Defective`.
+    #[test]
+    fn recovery_rebind_arms_k_new_archives_k_old_and_verifies_history_10112() {
+        use crate::identity::lineage::{RECOVERY_GUARDIAN_PUBKEYS_ENV, RECOVERY_THRESHOLD_ENV};
+        use crate::storage::row_attest::Outcome;
+        use crate::storage::row_attest::anchor::TrustAnchor;
+        use crate::storage::row_attest::sqlite::{
+            REFUSE_RECOVERY_MISSING_PRIV, TxnArmed, verify_sqlite_with,
+        };
+
+        const ROLE_ENV: &str = "AI_MEMORY_TEST_RECOVER_10112_ROLE";
+        const MARKER_ENV: &str = "AI_MEMORY_TEST_RECOVER_10112_MARKER";
+        const GUARDIAN_DIR_ENV: &str = "AI_MEMORY_TEST_RECOVER_10112_GDIR";
+        const TEST_PATH: &str = "cli::identity::tests::recovery_rebind_arms_k_new_archives_k_old_and_verifies_history_10112";
+
+        if std::env::var_os(ROLE_ENV).is_none() {
+            let sandbox = crate::test_support::TestSandbox::new();
+            let guardian_dir = sandbox.root().join("guardians");
+            std::fs::create_dir_all(&guardian_dir).expect("create hermetic subdir");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&guardian_dir, std::fs::Permissions::from_mode(0o700))
+                    .expect("chmod 0700 subdir");
+            }
+            let mut gpubs = Vec::new();
+            for g in ["g10112-0", "g10112-1", "g10112-2"] {
+                let kp = keypair::generate(g).unwrap();
+                keypair::save(&kp, &guardian_dir).unwrap();
+                gpubs.push(kp.public_base64());
+            }
+            let marker = sandbox.root().join("child-ran");
+            let output = crate::test_support::SandboxedTestChild::new(
+                "cli::identity::recovery_rebind_10112",
+                &sandbox,
+            )
+            .args(["--exact", TEST_PATH, "--nocapture"])
+            .env(RECOVERY_GUARDIAN_PUBKEYS_ENV, gpubs.join(","))
+            .env(RECOVERY_THRESHOLD_ENV, "2")
+            .env(GUARDIAN_DIR_ENV, &guardian_dir)
+            .env(ROLE_ENV, "child")
+            .env(MARKER_ENV, &marker)
+            .run_bounded(
+                crate::test_support::TEST_CHILD_TIMEOUT,
+                "recovery_rebind_10112",
+            )
+            .expect("spawn hermetic recovery child");
+            assert!(
+                output.status.success(),
+                "hermetic recovery child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(marker.exists(), "hermetic recovery child must run");
+            return;
+        }
+
+        let mut env = TestEnv::fresh();
+        let dir_path = crate::identity::test_key_dir::install().to_path_buf();
+        let guardian_dir = PathBuf::from(std::env::var_os(GUARDIAN_DIR_ENV).unwrap());
+        let db_path = env.db_path.clone();
+        let agent = "rec-armed-10112";
+
+        let run_action = |env: &mut TestEnv, key_dir: &Path, action: IdentityAction, json: bool| {
+            let mut out = env.output();
+            run(
+                &db_path,
+                IdentityArgs {
+                    key_dir: Some(key_dir.to_path_buf()),
+                    action,
+                },
+                json,
+                &mut out,
+            )
+        };
+
+        // Seed agent + K_old + lineage + armed row attestation + pre-recovery row.
+        {
+            let conn = crate::db::open(&db_path).unwrap();
+            crate::db::register_agent(&conn, agent, "ai:test", &[]).unwrap();
+        }
+        run_action(
+            &mut env,
+            &dir_path,
+            IdentityAction::Generate {
+                agent_id: Some(agent.to_string()),
+                force: false,
+                no_overwrite: false,
+            },
+            false,
+        )
+        .unwrap();
+        let k_old = keypair::load(agent, &dir_path).unwrap();
+        let cold = keypair::generate("cold-10112").unwrap();
+        run_action(
+            &mut env,
+            &dir_path,
+            IdentityAction::EnrollLineage {
+                agent_id: Some(agent.to_string()),
+                recovery_pubkey: Some(cold.public_base64()),
+            },
+            false,
+        )
+        .unwrap();
+
+        // Arm the store with K_old and write an attested pre-recovery memory row.
+        let pre_mem_id = {
+            let conn = crate::db::open(&db_path).unwrap();
+            let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+                &txn,
+                agent,
+                k_old.private.as_ref().unwrap(),
+            )
+            .unwrap();
+            let armed = TxnArmed::arm_with_bound_proof(txn, proof).unwrap();
+            let now = chrono::Utc::now().to_rfc3339();
+            let mut mem = crate::models::Memory::default();
+            mem.namespace = "recovery-10112".to_string();
+            mem.title = "pre-recovery-row".to_string();
+            mem.content = "signed under K_old before loss".to_string();
+            mem.created_at = now.clone();
+            mem.updated_at = now;
+            crate::db::insert(armed.conn(), &mem).unwrap();
+            armed.commit().unwrap().into_result().unwrap();
+            let anchor = TrustAnchor::load_dir(&dir_path);
+            let pre_report = verify_sqlite_with(&conn, &anchor).unwrap();
+            assert!(
+                matches!(pre_report.outcome(), Outcome::Clean),
+                "pre-recovery store must be Clean: {:?}",
+                pre_report.outcome()
+            );
+            mem.id
+        };
+
+        // Simulate key LOSS of K_old: remove `<agent>.priv`, keeping `<agent>.pub`.
+        std::fs::remove_file(dir_path.join(format!("{agent}.priv"))).unwrap();
+
+        // Prepare K_new (initially NOT saved in key dir so K_new.priv is missing).
+        let k_new = keypair::generate("rec-armed-10112-new").unwrap();
+        env.stdout.clear();
+        run_action(
+            &mut env,
+            &dir_path,
+            IdentityAction::RecoverPrepare {
+                agent_id: Some(agent.to_string()),
+                successor_pubkey: k_new.public_base64(),
+                from_seq: None,
+                recovery_pubkey: None,
+            },
+            true,
+        )
+        .unwrap();
+        let prep: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        let challenge = prep["challenge_b64"].as_str().unwrap().to_string();
+        let not_before = prep["not_before"].as_str().unwrap().to_string();
+
+        let mut attestations = Vec::new();
+        for g in ["g10112-0", "g10112-1"] {
+            env.stdout.clear();
+            run_action(
+                &mut env,
+                &guardian_dir,
+                IdentityAction::SignRecovery {
+                    agent_id: Some(g.to_string()),
+                    challenge: challenge.clone(),
+                },
+                true,
+            )
+            .unwrap();
+            let sig: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+            attestations.push(sig["attestation"].as_str().unwrap().to_string());
+        }
+
+        // 1. Missing K_new.priv MUST be refused with exact constant and zero DB or anchor change (R-8).
+        let db_bytes_before = std::fs::read(&db_path).unwrap();
+        let dir_before = snapshot_dir_bytes(&dir_path);
+        let missing_err = run_action(
+            &mut env,
+            &dir_path,
+            IdentityAction::Recover {
+                agent_id: Some(agent.to_string()),
+                successor_pubkey: k_new.public_base64(),
+                not_before: not_before.clone(),
+                from_seq: None,
+                recovery_pubkey: None,
+                successor_key_id: None,
+                verify_only: false,
+                attestations: attestations.clone(),
+            },
+            true,
+        )
+        .expect_err("recovery without K_new.priv in key dir must be refused (#10112 R-8)");
+        let missing_msg = format!("{missing_err:#}");
+        assert!(
+            missing_msg.contains(REFUSE_RECOVERY_MISSING_PRIV),
+            "expected exact REFUSE_RECOVERY_MISSING_PRIV refusal, got: {missing_msg}"
+        );
+        assert_eq!(
+            std::fs::read(&db_path).unwrap(),
+            db_bytes_before,
+            "refused recovery must leave DB byte-identical"
+        );
+        assert_eq!(
+            snapshot_dir_bytes(&dir_path),
+            dir_before,
+            "refused recovery must leave anchor dir byte-identical"
+        );
+
+        // 2. Stage K_new.{pub,priv} inside key dir and complete recovery.
+        keypair::save(&k_new, &dir_path).unwrap();
+        env.stdout.clear();
+        run_action(
+            &mut env,
+            &dir_path,
+            IdentityAction::Recover {
+                agent_id: Some(agent.to_string()),
+                successor_pubkey: k_new.public_base64(),
+                not_before,
+                from_seq: None,
+                recovery_pubkey: None,
+                successor_key_id: None,
+                verify_only: false,
+                attestations,
+            },
+            true,
+        )
+        .unwrap();
+
+        // K_old must be archived under anchor as `<agent>.pub.<ts>` and K_new
+        // installed as `<agent>.pub`.
+        let archived: Vec<_> = std::fs::read_dir(&dir_path)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{agent}.pub."))
+            })
+            .collect();
+        assert_eq!(
+            archived.len(),
+            1,
+            "retired K_old must be archived as <agent>.pub.<ts> under anchor"
+        );
+        assert_eq!(
+            std::fs::read(archived[0].path()).unwrap(),
+            k_old.public.to_bytes().as_slice(),
+            "archived retired key bytes must equal K_old"
+        );
+        assert_eq!(
+            keypair::load_public(agent, &dir_path).unwrap().to_bytes(),
+            k_new.public.to_bytes(),
+            "current anchor key <agent>.pub must equal K_new"
+        );
+
+        // Pre-recovery row (K_old) AND rebind row (K_new) must verify Clean!
+        {
+            let conn = crate::db::open(&db_path).unwrap();
+            let anchor = TrustAnchor::load_dir(&dir_path);
+            let post_report = verify_sqlite_with(&conn, &anchor).unwrap();
+            assert!(
+                matches!(post_report.outcome(), Outcome::Clean),
+                "post-recovery store must verify Clean: {:?}",
+                post_report.outcome()
+            );
+        }
+
+        // 3. A later `identity succeed` must pass without REFUSE_ROW_DRIFT (R-10).
+        env.stdout.clear();
+        run_action(
+            &mut env,
+            &dir_path,
+            IdentityAction::Succeed {
+                agent_id: Some(agent.to_string()),
+            },
+            true,
+        )
+        .expect("later identity succeed after recovery must pass without REFUSE_ROW_DRIFT");
+
+        // 4. Direct-file tampering of the pre-recovery row is STILL detected as Defective.
+        {
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute(
+                "UPDATE memories SET content = 'tampered-after-recovery' WHERE id = ?1",
+                [&pre_mem_id],
+            )
+            .unwrap();
+            drop(raw);
+            let conn = crate::db::open(&db_path).unwrap();
+            let anchor = TrustAnchor::load_dir(&dir_path);
+            let tampered = verify_sqlite_with(&conn, &anchor).unwrap();
+            assert!(
+                matches!(tampered.outcome(), Outcome::Defective { .. }),
+                "tampered pre-recovery row must still be detected as Defective: {:?}",
+                tampered.outcome()
+            );
+        }
+
+        let marker = std::env::var_os(MARKER_ENV).expect("marker env");
+        let durability = crate::storage::snapshot_file::write_replacing(
+            std::path::Path::new(&marker),
+            "hermetic child marker",
+            b"ran",
+        )
+        .expect("write marker");
+        crate::storage::snapshot_file::require_durable(durability).expect("durable marker");
+    }
+
+    const EXPECTED_NO_LINEAGE_SUFFIX_10118: &str = "run enroll-lineage first";
+    const EXPECTED_PUBLIC_ONLY_SUFFIX_10118: &str = "is public-only — cannot sign a succession";
+    const EXPECTED_NOT_HEAD_SUFFIX_10118: &str =
+        "only the head key can hand the identity off (key-LOSS recovery lands in v1.0)";
+    const ATTESTATION_FAILED_MARKER_10118: &str = "ATTESTATION_FAILED";
+
+    pub(super) fn lineage_row_count(db_path: &Path, agent_id: &str) -> i64 {
+        let conn = crate::db::open(db_path).expect("open db for lineage count");
+        conn.query_row(
+            "SELECT COUNT(*) FROM agent_lineage WHERE agent_id = ?1",
+            [agent_id],
+            |r| r.get(0),
+        )
+        .expect("count agent_lineage rows")
+    }
+
+    pub(super) fn signed_attestation_count(db_path: &Path) -> i64 {
+        let conn = crate::db::open(db_path).expect("open db for attestation count");
+        conn.query_row(
+            "SELECT COUNT(*) FROM row_attestations WHERE signature IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count signed row_attestations")
+    }
+
+    pub(super) fn seal_state_for(
+        anchor_dir: &Path,
+        db_path: &Path,
+    ) -> crate::storage::row_attest::seal::SealState {
+        let anchor = crate::storage::row_attest::anchor::TrustAnchor::load_dir(anchor_dir);
+        assert!(
+            matches!(
+                anchor,
+                crate::storage::row_attest::anchor::AnchorLoad::Anchored(_)
+            ),
+            "#10147: sandbox anchor_dir {} must be Anchored before checking seal state, got: {:?}",
+            anchor_dir.display(),
+            anchor
+        );
+        let seal_path = crate::storage::row_attest::seal::path_for(&anchor, Some(db_path))
+            .expect("#10147: anchored sandbox db must resolve a seal path");
+        crate::storage::row_attest::seal::read(&seal_path)
+    }
+
+    /// #10147 — run a test body in an isolated single-test child process with
+    /// explicit throwaway `HOME`, `XDG_CONFIG_HOME`, `AI_MEMORY_WITNESS_KEY_DIR`,
+    /// and `AI_MEMORY_NO_CONFIG=1` so the test never reads or writes live host
+    /// trust anchors, key directories, or witness custody logs (`head-anchor.log`)
+    /// even when invoked under the operator's real `HOME`.
+    fn run_in_hermetic_child(
+        test_path: &str,
+        role_env: &str,
+        marker_env: &str,
+        body: impl FnOnce(),
+    ) {
+        if std::env::var_os(role_env).is_some() {
+            body();
+            let marker = std::env::var_os(marker_env).expect("hermetic child marker env");
+            let durability = crate::storage::snapshot_file::write_replacing(
+                std::path::Path::new(&marker),
+                "hermetic child marker",
+                b"ran",
+            )
+            .expect("write hermetic child marker");
+            crate::storage::snapshot_file::require_durable(durability)
+                .expect("durable hermetic child marker");
+            return;
+        }
+        let sandbox = crate::test_support::TestSandbox::new();
+        let marker = sandbox.root().join("child-ran");
+        let output = crate::test_support::SandboxedTestChild::new(
+            "cli::identity::hermetic_child_10112",
+            &sandbox,
+        )
+        .args(["--exact", test_path, "--nocapture"])
+        .env(role_env, "child")
+        .env(marker_env, &marker)
+        .run_bounded(
+            crate::test_support::TEST_CHILD_TIMEOUT,
+            "identity_hermetic_child_10112",
+        )
+        .expect("spawn hermetic child test");
+        assert!(
+            output.status.success(),
+            "hermetic child {test_path} failed ({}):\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            marker.exists(),
+            "hermetic child {test_path} must execute test body"
+        );
+    }
+
+    pub(super) fn head_summary(db_path: &Path, agent_id: &str) -> Option<(u64, String)> {
+        let conn = crate::db::open(db_path).expect("open db for lineage head");
+        crate::db::lineage_head(&conn, agent_id)
+            .expect("read lineage_head")
+            .map(|(rec, _)| (rec.epoch, rec.successor_pubkey_b64))
+    }
+
+    /// #10118 / #10147 — every succession precondition refusal (no lineage,
+    /// public-only, not head) on `identity succeed` MUST return its own exact
+    /// message before `arm_with_key`, leaving `agent_lineage` count,
+    /// `lineage_head`, on-disk keypair, signed `row_attestations`, and the
+    /// sandbox anchor's seal unchanged. A valid enrolled head still succeeds,
+    /// arms row attestation (#10089), and writes a real `Sealed` seal record.
+    #[test]
+    fn succeed_refusals_precede_attestation_arming_10118() {
+        run_in_hermetic_child(
+            "cli::identity::tests::succeed_refusals_precede_attestation_arming_10118",
+            "AI_MEMORY_TEST_IDENTITY_SUCCEED_10118_ROLE",
+            "AI_MEMORY_TEST_IDENTITY_SUCCEED_10118_MARKER",
+            || {
+                let mut env = TestEnv::fresh();
+                let dir_path = crate::identity::test_key_dir::install().to_path_buf();
+                assert_eq!(
+                    std::env::var_os(keypair::KEY_DIR_ENV).as_deref(),
+                    Some(dir_path.as_os_str()),
+                    "#10147: sandbox AI_MEMORY_KEY_DIR must equal the explicit test anchor_dir"
+                );
+                let db_path = env.db_path.clone();
+                let rec_b64 = keypair::generate("cold-suc-10118").unwrap().public_base64();
+
+                // 1. No lineage enrolled.
+                let agent_noln = "suc-noln-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_noln, "ai:test", &[]).unwrap();
+                }
+                let k0_noln = keypair::generate(agent_noln).unwrap();
+                keypair::save(&k0_noln, &dir_path).unwrap();
+                let signed_before = signed_attestation_count(&db_path);
+                let seal_before = seal_state_for(&dir_path, &db_path);
+                assert_eq!(
+                    seal_before,
+                    crate::storage::row_attest::seal::SealState::NotSealed
+                );
+                let err_noln = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::Succeed {
+                                agent_id: Some(agent_noln.to_string()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_noln = format!("{err_noln:#}");
+                assert!(
+                    msg_noln.contains(&format!(
+                        "no lineage enrolled for '{agent_noln}' — {EXPECTED_NO_LINEAGE_SUFFIX_10118}"
+                    )),
+                    "expected no-lineage refusal, got: {msg_noln}"
+                );
+                assert!(
+                    !msg_noln.contains(ATTESTATION_FAILED_MARKER_10118),
+                    "attestation must not mask no-lineage refusal"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_noln), 0);
+                assert_eq!(head_summary(&db_path, agent_noln), None);
+                assert_eq!(signed_attestation_count(&db_path), signed_before);
+                assert_eq!(seal_state_for(&dir_path, &db_path), seal_before);
+                assert_eq!(
+                    keypair::load(agent_noln, &dir_path)
+                        .unwrap()
+                        .public
+                        .to_bytes(),
+                    k0_noln.public.to_bytes()
+                );
+
+                // 1b. PR #10130 r1 sec F1 / #10147: registered agent whose pubkey IS
+                // bound to the on-disk keypair, with NO lineage enrolled — so
+                // `arm_with_key` would SUCCEED and write a Sealed record under
+                // `dir_path` if invoked before `succession_preconditions`. Assert
+                // the NO_LINEAGE refusal leaves signed attestations and the seal
+                // untouched.
+                let agent_noln_bound = "suc-noln-bound-10118";
+                let k0_bound = keypair::generate(agent_noln_bound).unwrap();
+                keypair::save(&k0_bound, &dir_path).unwrap();
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_noln_bound, "ai:test", &[]).unwrap();
+                    crate::db::bind_agent_pubkey_with_keypair(&conn, agent_noln_bound, &k0_bound)
+                        .unwrap();
+                }
+                let signed_before_bound = signed_attestation_count(&db_path);
+                let seal_before_bound = seal_state_for(&dir_path, &db_path);
+                assert_eq!(
+                    seal_before_bound,
+                    crate::storage::row_attest::seal::SealState::NotSealed
+                );
+                let err_noln_bound = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::Succeed {
+                                agent_id: Some(agent_noln_bound.to_string()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_noln_bound = format!("{err_noln_bound:#}");
+                assert!(
+                    msg_noln_bound.contains(&format!(
+                        "no lineage enrolled for '{agent_noln_bound}' — {EXPECTED_NO_LINEAGE_SUFFIX_10118}"
+                    )),
+                    "expected no-lineage refusal on bound-key fixture, got: {msg_noln_bound}"
+                );
+                assert!(
+                    !msg_noln_bound.contains(ATTESTATION_FAILED_MARKER_10118),
+                    "attestation must not mask no-lineage refusal on bound-key fixture"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_noln_bound), 0);
+                assert_eq!(head_summary(&db_path, agent_noln_bound), None);
+                assert_eq!(
+                    signed_attestation_count(&db_path),
+                    signed_before_bound,
+                    "refused succeed with bound key must not arm row attestation"
+                );
+                assert_eq!(
+                    seal_state_for(&dir_path, &db_path),
+                    seal_before_bound,
+                    "refused succeed with bound key must not advance the row-attestation seal"
+                );
+                assert_eq!(
+                    keypair::load(agent_noln_bound, &dir_path)
+                        .unwrap()
+                        .public
+                        .to_bytes(),
+                    k0_bound.public.to_bytes()
+                );
+
+                // 2. Public-only keypair on disk after enrolling lineage.
+                let agent_pub = "suc-pub-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_pub, "ai:test", &[]).unwrap();
+                }
+                let k0_pub = keypair::generate(agent_pub).unwrap();
+                keypair::save(&k0_pub, &dir_path).unwrap();
+                {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::EnrollLineage {
+                                agent_id: Some(agent_pub.to_string()),
+                                recovery_pubkey: Some(rec_b64.clone()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap();
+                }
+                std::fs::remove_file(dir_path.join(format!("{agent_pub}.priv"))).unwrap();
+                assert!(!keypair::load(agent_pub, &dir_path).unwrap().can_sign());
+                let head_before_pub = head_summary(&db_path, agent_pub);
+                let signed_before_pub = signed_attestation_count(&db_path);
+                let seal_before_pub = seal_state_for(&dir_path, &db_path);
+                let err_pub = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::Succeed {
+                                agent_id: Some(agent_pub.to_string()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_pub = format!("{err_pub:#}");
+                assert!(
+                    msg_pub.contains(&format!(
+                        "keypair for '{agent_pub}' {EXPECTED_PUBLIC_ONLY_SUFFIX_10118}"
+                    )),
+                    "expected shared public-only refusal, got: {msg_pub}"
+                );
+                assert!(
+                    !msg_pub.contains(ATTESTATION_FAILED_MARKER_10118),
+                    "attestation must not mask public-only refusal"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_pub), 1);
+                assert_eq!(head_summary(&db_path, agent_pub), head_before_pub);
+                assert_eq!(signed_attestation_count(&db_path), signed_before_pub);
+                assert_eq!(seal_state_for(&dir_path, &db_path), seal_before_pub);
+
+                // 3. Keypair on disk is NOT the current lineage head.
+                let agent_nothead = "suc-nothead-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_nothead, "ai:test", &[]).unwrap();
+                }
+                let k0_nh = keypair::generate(agent_nothead).unwrap();
+                keypair::save(&k0_nh, &dir_path).unwrap();
+                {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::EnrollLineage {
+                                agent_id: Some(agent_nothead.to_string()),
+                                recovery_pubkey: Some(rec_b64.clone()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap();
+                }
+                let k_other = keypair::generate(agent_nothead).unwrap();
+                keypair::save(&k_other, &dir_path).unwrap();
+                let head_before_nh = head_summary(&db_path, agent_nothead);
+                let signed_before_nh = signed_attestation_count(&db_path);
+                let seal_before_nh = seal_state_for(&dir_path, &db_path);
+                let err_nh = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::Succeed {
+                                agent_id: Some(agent_nothead.to_string()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_nh = format!("{err_nh:#}");
+                assert!(
+                    msg_nh.contains(&format!(
+                        "signing keypair is not the current lineage head for '{agent_nothead}' — {EXPECTED_NOT_HEAD_SUFFIX_10118}"
+                    )),
+                    "expected not-head refusal, got: {msg_nh}"
+                );
+                assert!(
+                    !msg_nh.contains(ATTESTATION_FAILED_MARKER_10118),
+                    "attestation must not mask not-head refusal"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_nothead), 1);
+                assert_eq!(head_summary(&db_path, agent_nothead), head_before_nh);
+                assert_eq!(signed_attestation_count(&db_path), signed_before_nh);
+                assert_eq!(seal_state_for(&dir_path, &db_path), seal_before_nh);
+                assert_eq!(
+                    keypair::load(agent_nothead, &dir_path)
+                        .unwrap()
+                        .public
+                        .to_bytes(),
+                    k_other.public.to_bytes()
+                );
+                // Restore `agent_nothead`'s enrolled head key on disk before
+                // the positive control so #10112 R-7 store-wide anchor check
+                // does not reject the sandbox directory over sub-case 3's
+                // intentionally planted mismatch.
+                keypair::save(&k0_nh, &dir_path).unwrap();
+
+                // 4. Enrolled head still succeeds, arms row attestation (#10089),
+                // and advances the sandbox anchor seal (non-vacuous positive control).
+                let agent_ok = "suc-ok-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_ok, "ai:test", &[]).unwrap();
+                }
+                let k0_ok = keypair::generate(agent_ok).unwrap();
+                keypair::save(&k0_ok, &dir_path).unwrap();
+                {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::EnrollLineage {
+                                agent_id: Some(agent_ok.to_string()),
+                                recovery_pubkey: Some(rec_b64.clone()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap();
+                }
+                {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::Succeed {
+                                agent_id: Some(agent_ok.to_string()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap();
+                }
+                assert_eq!(lineage_row_count(&db_path, agent_ok), 2);
+                assert!(
+                    signed_attestation_count(&db_path) > 0,
+                    "valid succession must still arm row attestation (#10089)"
+                );
+                let seal_after = seal_state_for(&dir_path, &db_path);
+                assert!(
+                    matches!(
+                        seal_after,
+                        crate::storage::row_attest::seal::SealState::Sealed(ref rec) if rec.high_water > 0
+                    ),
+                    "#10147: seal_state_for must observe a real Sealed record after valid succeed (non-vacuous positive control), got: {seal_after:?}"
+                );
+            },
+        );
+    }
+
+    /// #10118 / #10147 — `identity register-recovery-key` MUST return the exact
+    /// same three precondition refusals via the shared function, leaving lineage
+    /// state and attestations untouched, without touching live host state.
+    #[test]
+    fn register_recovery_key_refusals_match_shared_preconditions_10118() {
+        run_in_hermetic_child(
+            "cli::identity::tests::register_recovery_key_refusals_match_shared_preconditions_10118",
+            "AI_MEMORY_TEST_IDENTITY_REGREC_10118_ROLE",
+            "AI_MEMORY_TEST_IDENTITY_REGREC_10118_MARKER",
+            || {
+                let (mut env, dir) = fresh_env();
+                let dir_path = dir.path().to_path_buf();
+                let db_path = env.db_path.clone();
+                let rec_b64 = keypair::generate("cold-rec-10118").unwrap().public_base64();
+
+                // 1. No lineage enrolled.
+                let agent_noln = "rec-noln-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_noln, "ai:test", &[]).unwrap();
+                }
+                let k0 = keypair::generate(agent_noln).unwrap();
+                keypair::save(&k0, &dir_path).unwrap();
+                let signed_before = signed_attestation_count(&db_path);
+                let err_noln = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::RegisterRecoveryKey {
+                                agent_id: Some(agent_noln.to_string()),
+                                recovery_pubkey: rec_b64.clone(),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_noln = format!("{err_noln:#}");
+                assert!(
+                    msg_noln.contains(&format!(
+                        "no lineage enrolled for '{agent_noln}' — {EXPECTED_NO_LINEAGE_SUFFIX_10118}"
+                    )),
+                    "expected no-lineage refusal, got: {msg_noln}"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_noln), 0);
+                assert_eq!(head_summary(&db_path, agent_noln), None);
+                assert_eq!(signed_attestation_count(&db_path), signed_before);
+
+                // 2. Public-only keypair.
+                let agent_pub = "rec-pub-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_pub, "ai:test", &[]).unwrap();
+                }
+                let k0_pub = keypair::generate(agent_pub).unwrap();
+                keypair::save(&k0_pub, &dir_path).unwrap();
+                {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::EnrollLineage {
+                                agent_id: Some(agent_pub.to_string()),
+                                recovery_pubkey: Some(rec_b64.clone()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap();
+                }
+                std::fs::remove_file(dir_path.join(format!("{agent_pub}.priv"))).unwrap();
+                let head_before_pub = head_summary(&db_path, agent_pub);
+                let err_pub = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::RegisterRecoveryKey {
+                                agent_id: Some(agent_pub.to_string()),
+                                recovery_pubkey: rec_b64.clone(),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_pub = format!("{err_pub:#}");
+                assert!(
+                    msg_pub.contains(&format!(
+                        "keypair for '{agent_pub}' {EXPECTED_PUBLIC_ONLY_SUFFIX_10118}"
+                    )),
+                    "expected public-only refusal, got: {msg_pub}"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_pub), 1);
+                assert_eq!(head_summary(&db_path, agent_pub), head_before_pub);
+                assert_eq!(signed_attestation_count(&db_path), signed_before);
+
+                // 3. Not current lineage head.
+                let agent_nh = "rec-nothead-10118";
+                {
+                    let conn = crate::db::open(&db_path).unwrap();
+                    crate::db::register_agent(&conn, agent_nh, "ai:test", &[]).unwrap();
+                }
+                let k0_nh = keypair::generate(agent_nh).unwrap();
+                keypair::save(&k0_nh, &dir_path).unwrap();
+                {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::EnrollLineage {
+                                agent_id: Some(agent_nh.to_string()),
+                                recovery_pubkey: Some(rec_b64.clone()),
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap();
+                }
+                let k_other = keypair::generate(agent_nh).unwrap();
+                keypair::save(&k_other, &dir_path).unwrap();
+                let head_before_nh = head_summary(&db_path, agent_nh);
+                let err_nh = {
+                    let mut out = env.output();
+                    run(
+                        &db_path,
+                        IdentityArgs {
+                            key_dir: Some(dir_path.clone()),
+                            action: IdentityAction::RegisterRecoveryKey {
+                                agent_id: Some(agent_nh.to_string()),
+                                recovery_pubkey: rec_b64,
+                            },
+                        },
+                        false,
+                        &mut out,
+                    )
+                    .unwrap_err()
+                };
+                let msg_nh = format!("{err_nh:#}");
+                assert!(
+                    msg_nh.contains(&format!(
+                        "signing keypair is not the current lineage head for '{agent_nh}' — {EXPECTED_NOT_HEAD_SUFFIX_10118}"
+                    )),
+                    "expected not-head refusal, got: {msg_nh}"
+                );
+                assert_eq!(lineage_row_count(&db_path, agent_nh), 1);
+                assert_eq!(head_summary(&db_path, agent_nh), head_before_nh);
+                assert_eq!(signed_attestation_count(&db_path), signed_before);
+            },
+        );
+    }
+
+    /// #10118 / #10147 — `fresh_env()` MUST produce a `0o700` key directory under
+    /// `umask 0002` so `keypair::save` succeeds whatever the host umask.
+    #[cfg(unix)]
+    #[test]
+    fn fresh_env_keypair_save_succeeds_under_umask_0002_10118() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct UmaskGuard(libc::mode_t);
+        impl UmaskGuard {
+            fn set(mask: libc::mode_t) -> Self {
+                // SAFETY: `umask` has no preconditions and runs inside an
+                // isolated single-test child process.
+                let prev = unsafe { libc::umask(mask) };
+                Self(prev)
+            }
+        }
+        impl Drop for UmaskGuard {
+            fn drop(&mut self) {
+                // SAFETY: restores the prior process umask on normal return
+                // and panic unwind.
+                unsafe {
+                    libc::umask(self.0);
+                }
+            }
+        }
+
+        let mode_of = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("stat dir")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+
+        run_in_hermetic_child(
+            "cli::identity::tests::fresh_env_keypair_save_succeeds_under_umask_0002_10118",
+            "AI_MEMORY_TEST_IDENTITY_UMASK_10118_ROLE",
+            "AI_MEMORY_TEST_IDENTITY_UMASK_10118_MARKER",
+            || {
+                let _umask = UmaskGuard::set(0o002);
+                let control = tempfile::tempdir().expect("control tempdir");
+                assert_eq!(
+                    mode_of(control.path()),
+                    0o775,
+                    "#10118 precondition: umask 0002 must yield 0775 for bare tempdir"
+                );
+                let (_env, dir) = fresh_env();
+                assert_eq!(
+                    mode_of(dir.path()),
+                    0o700,
+                    "#10118: fresh_env() key dir must be mode 0700 under umask 0002"
+                );
+                let kp = keypair::generate("umask-0002-10118").expect("gen");
+                keypair::save(&kp, dir.path())
+                    .expect("#10118: keypair::save must accept fresh_env() dir under umask 0002");
+            },
+        );
+    }
 }
+
+#[cfg(test)]
+mod import_10110_tests;
+#[cfg(test)]
+mod succession_txn_10141_tests;

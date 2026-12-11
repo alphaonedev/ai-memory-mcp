@@ -40,8 +40,12 @@ name: Batman Mode acceptance gate
 # round-trip without touching the immediate file list.
 
 on:
+  # #5447: rehearsal/** is a PR BASE here (the batch landing line). It is added to
+  # pull_request.branches ONLY, never to push.branches: #2506 (both lists edited
+  # together), #2523 and #2508 (push must not overlap a PR head such as
+  # rehearsal/audit-wip, the head of the promotion PR).
   pull_request:
-    branches: [main, develop, "release/**", "feat/**"]
+    branches: [main, develop, "release/**", "feat/**", "rehearsal/**", "chain/**"]
     paths:
       - 'src/governance/**'
       - 'src/cli/rules.rs'
@@ -51,12 +55,12 @@ on:
       - 'src/mcp/tools/namespace.rs'
       - 'src/mcp/tools/persona.rs'
       - 'scripts/install-batman-active.sh'
-      - 'scripts/install-batman-active.ps1'
       - 'scripts/batman-mode-acceptance.sh'
-      - 'scripts/batman-mode-acceptance.ps1'
       - 'scripts/batman-warmup.sh'
       - 'scripts/batman-bench.sh'
       - 'scripts/test/test-batman-mode-suite.sh'
+      - 'scripts/test/test-compose-batman-active.sh'
+      - 'scripts/test/test-set-api-key.sh'
       - 'scripts/templates/**'
       - 'scripts/docker/**'
       - 'tests/issue_800_batman_mode.rs'
@@ -73,6 +77,11 @@ on:
     - cron: "0 8 * * *"  # 08:00 UTC daily
   workflow_dispatch:
 
+# #3591 — explicit GITHUB_TOKEN scope (CodeQL actions/missing-workflow-permissions).
+# Checkout + cargo/scripts only; no PR comments, SARIF, or checks writes.
+permissions:
+  contents: read
+
 # Fork-PR-safe concurrency key: coalesces push + same-branch internal
 # PR events; isolates fork PRs by PR number so they cannot collide
 # with protected-branch keys. See ci.yml for full rationale.
@@ -81,31 +90,79 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # #9509/#9515: no Rust test of this workflow may fetch a model from the
+  # network; the embedder and cross-encoder take the staged offline cache
+  # only (one workflow-level source, held by the 9509 staging pin).
+  AI_MEMORY_EMBED_OFFLINE: "1"
   CARGO_TERM_COLOR: always
+  # #3128 — EXPLICIT, not inherited. `Swatinem/rust-cache` is what used to export
+  # CARGO_INCREMENTAL=0, and it is now skipped on the self-hosted fleet (see the
+  # rust-cache guards below), so the value must be declared here. Incremental
+  # state is the most fragile thing in a `target/` tree, and the fleet's
+  # `target/` is PERSISTENT and reused across branches — leaving incremental on
+  # there would be a worse version of the very inconsistency the guard closes.
+  # Declaring it at workflow level also means no job depends on the runner
+  # `.env` supplying it.
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   rust-integration:
     name: Rust integration (issue_800_batman_mode)
+    # RUNNER PLACEMENT — GitHub-hosted (rule at the head of ci.yml). Linux
+    # warm-cache is no longer a reason to be self-hosted; only the pg tier is.
+    # `cargo build --release` + two `cargo test --release` binaries; the warm
+    # `target/` comes from `Swatinem/rust-cache` below, as it did before #3109.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.99.1
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      # HOSTED ONLY (#3128). On the self-hosted fleet the workspace `target/` is
+      # PERSISTENT and already IS the warm cache, so this action has nothing to
+      # add and two ways to do harm: its restore extracts an archive saved by a
+      # DIFFERENT runner instance OVER the live tree, and its post-step prunes
+      # that tree. Mixed-provenance artifacts are how PR #3116's self-hosted
+      # build died in 18s with `could not parse/generate dep info at:
+      # …/target/debug/deps/getrandom-*.d — No such file or directory` (disk was
+      # fine). `~/.cargo/{registry,git}` persist natively in $HOME on the fleet,
+      # so nothing is lost. CARGO_INCREMENTAL=0 — which this action used to
+      # export — is now declared in the workflow `env:` block above.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: batman-mode-acceptance
+          # #9681: a pull_request or merge_group run restores, never writes.
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build release binary
-        run: cargo build --release --bin ai-memory
+        run: cargo build --locked --release --bin ai-memory
+      - name: Compose stack boot smoke (#3838)
+        # Renders scripts/docker/docker-compose.batman-active.yml, runs its
+        # init-batman script and its mcp `serve` argv exactly as rendered
+        # against this build, and waits for the rendered TLS healthcheck to
+        # answer. The stack shipped three boot failures (`--bind`, `--tier`, a
+        # keyless 0.0.0.0 bind refused with exit 75); only the third survives an
+        # argv-parse check, which is why this runs the daemon.
+        env:
+          AI_MEMORY_BIN: target/release/ai-memory
+        run: bash scripts/test/test-compose-batman-active.sh
+      - name: init-batman api_key rewrite fixtures (#4291)
+        # No Docker: drives scripts/docker/set-api-key.sh over fixture
+        # config.toml files (top-level vs table-scoped vs multi-line-string
+        # api_key lines, the no-false-rotation rule, the scope refusal).
+        run: bash scripts/test/test-set-api-key.sh
       - name: Run Batman Mode regression tests
         env:
           AI_MEMORY_NO_CONFIG: '1'
-        run: cargo test --release --test issue_800_batman_mode -- --test-threads=1
+        run: cargo test --locked --release --test issue_800_batman_mode -- --test-threads=1
       - name: Run Form 7 agent-EXTERNAL wiring tests (regression cordon)
         env:
           AI_MEMORY_NO_CONFIG: '1'
-        run: cargo test --release --test form_7_agent_external_wiring -- --test-threads=1
+        run: cargo test --locked --release --test form_7_agent_external_wiring -- --test-threads=1
       - name: Assert binary refuses /tmp write under R001 end-to-end
         env:
           # #1751 — the v0.9 store-path default REQUIRES attestation; the
@@ -130,7 +187,7 @@ jobs:
           OUT=$($BIN --db "$DB" --json rules check --kind filesystem_write \
               --payload '{"path":"/tmp/ci-test"}' --agent-id ci 2>&1 | grep -v '^ai-memory: loaded' || true)
           echo "rules check output: $OUT"
-          echo "$OUT" | python3 -c "
+          echo "$OUT" | python3 -I -c "
           import sys, json
           d = json.loads(sys.stdin.read())
           if d.get('result', {}).get('decision') != 'refuse':
@@ -141,20 +198,60 @@ jobs:
 
   bash-integration:
     name: Bash integration (test-batman-mode-suite.sh)
+    # RUNNER PLACEMENT — GitHub-hosted (rule at the head of ci.yml). Linux
+    # warm-cache is no longer a reason to be self-hosted; only the pg tier is.
+    # It rebuilds the release binary against the same
+    # `shared-key: batman-mode-acceptance` cache as `rust-integration` above,
+    # which it `needs:`, so the two must share a runner class — they now share
+    # the hosted one, and the shared rust-cache key works again (on the fleet
+    # the cache action was skipped, so the key bought nothing).
     runs-on: ubuntu-latest
     needs: rust-integration
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.99.1
+      # HOSTED ONLY (#3128). On the self-hosted fleet the workspace `target/` is
+      # PERSISTENT and already IS the warm cache, so this action has nothing to
+      # add and two ways to do harm: its restore extracts an archive saved by a
+      # DIFFERENT runner instance OVER the live tree, and its post-step prunes
+      # that tree. Mixed-provenance artifacts are how PR #3116's self-hosted
+      # build died in 18s with `could not parse/generate dep info at:
+      # …/target/debug/deps/getrandom-*.d — No such file or directory` (disk was
+      # fine). `~/.cargo/{registry,git}` persist natively in $HOME on the fleet,
+      # so nothing is lost. CARGO_INCREMENTAL=0 — which this action used to
+      # export — is now declared in the workflow `env:` block above.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: batman-mode-acceptance
-      - name: Install sqlite3 + jq
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 jq
+          # #9681: a pull_request or merge_group run restores, never writes.
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install sqlite3 + jq (bounded+retry #3090/#2960)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # #3090/#2960 — bounded, retried, fail-LOUD apt install (mirrors the
+          # postgresql-client hardening #3091). The old bare
+          # `apt-get update && apt-get install` could hang on a stalled apt
+          # mirror until the job timeout fired. No external Action added.
+          apt_ok=0
+          for attempt in 1 2; do
+            if timeout 180 sudo apt-get update && timeout 180 sudo apt-get install -y sqlite3 jq; then
+              apt_ok=1; break
+            fi
+            echo "apt sqlite3+jq attempt ${attempt} failed; retrying" >&2; sleep 5
+          done
+          [ "${apt_ok}" = 1 ] || { echo "::error::sqlite3 + jq install failed"; exit 1; }
+          sqlite3 --version
+          jq --version
       - name: Build release binary + install to PATH
         run: |
-          cargo build --release --bin ai-memory
+          cargo build --locked --release --bin ai-memory
           mkdir -p "$HOME/.local/bin"
           cp target/release/ai-memory "$HOME/.local/bin/ai-memory"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -163,7 +260,7 @@ jobs:
         timeout-minutes: 10
       - name: Upload .local-runs artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: batman-suite-runs
           path: .local-runs/batman-suite-*/
@@ -174,9 +271,13 @@ jobs:
   # before the test fails with a confusing rustc error.
   surface-stability:
     name: Surface stability (load-bearing symbols)
+    # RUNNER PLACEMENT — GitHub-hosted (rule at the head of ci.yml). Pure
+    # `git ls-files` + `grep` over src/: no toolchain, no cargo, no Postgres.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Assert load-bearing symbols are present
         run: |
           set -euo pipefail

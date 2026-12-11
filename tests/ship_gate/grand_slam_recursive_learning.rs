@@ -149,7 +149,9 @@ fn make_observation(namespace: &str, topic: &str, idx: usize) -> Memory {
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: serde_json::json!({"agent_id": "ai:l3-3"}),
+        // #8850: the pass reads as the curator identity; collective rows
+        // are readable by it.
+        metadata: serde_json::json!({"agent_id": "ai:l3-3", "scope": "collective"}),
         reflection_depth: 0,
         memory_kind: MemoryKind::Observation,
         entity_id: None,
@@ -336,7 +338,20 @@ async fn sg_rl_1_curator_reflection_pass_typed_kind_and_audit_chain() {
     );
 
     // Every persisted reflection carries the typed enum + reflects_on edges.
-    let all = db::list(&conn, Some(ns), None, 100, 0, None, None, None, None, None).expect("list");
+    let all = db::list(
+        &conn,
+        Some(ns),
+        None,
+        100,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("list");
     let reflections: Vec<&Memory> = all
         .iter()
         .filter(|m| m.memory_kind == MemoryKind::Reflection)
@@ -461,6 +476,7 @@ fn sg_rl_3_federation_reflection_replication_with_cross_peer_refusal() {
         .expect("get r2 on A")
         .expect("r2 present on A");
     let cap_b = db::resolve_governance_policy(&conn_b, ns)
+        .expect("#4043: governance policy read")
         .unwrap_or_default()
         .effective_max_reflection_depth();
     assert_eq!(cap_b, 2, "peer B tightened cap = 2");
@@ -542,7 +558,8 @@ fn sg_rl_4_approval_api_flow_for_deep_reflection() {
     src.memory_kind = MemoryKind::Reflection;
     let src_id = db::insert(&conn, &src).expect("insert depth-1 source");
 
-    let threshold = db::resolve_require_approval_above_depth(&conn, ns);
+    let threshold =
+        db::resolve_require_approval_above_depth(&conn, ns).expect("#4043: governance policy read");
     assert_eq!(threshold, Some(1), "L1-8 threshold resolves leaf-first");
 
     // Queue the pending row — what the MCP handler does in lieu of

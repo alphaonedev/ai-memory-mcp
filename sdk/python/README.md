@@ -2,32 +2,161 @@
 
 Typed Python client for the [ai-memory](https://github.com/alphaonedev/ai-memory-mcp)
 HTTP API. Wraps the daemon's `/api/v1/` surface with sync and async clients,
-Pydantic v2 models that mirror the Rust structs, and HMAC-SHA256 webhook
-verification.
+Pydantic v2 models that mirror the Rust structs, Ed25519 write attestation,
+and HMAC-SHA256 webhook verification.
 
-**Status:** `0.6.0-alpha.0` — scaffolding, unpublished. API may change before
-GA.
+**Status:** `1.0.0`
+
+<!-- The version above is checked against ai_memory/_version.py by
+     tests/test_version.py — update the literal there, never here. -->
 
 ## Install
 
 ```bash
-# Not yet published; install from a local checkout:
-pip install -e ./sdk/python
+pip install "ai-memory-mcp[attestation]"
+
+# or from a local checkout:
+pip install -e "./sdk/python[attestation]"
 ```
 
-Requires Python 3.10+.
+Requires Python 3.10+. The `attestation` extra pulls in `cryptography`, which
+you need to **store** against a default-configured daemon — see below.
 
-## Quickstart
+## Trust the daemon's CA
+
+Every daemon listener serves **TLS** — since #3705/#3709 `tls_bind_guard`
+refuses to bind a plaintext listener, loopback included, so there is no
+`http://` endpoint to talk to. Base URLs are `https://` even for
+`localhost`.
+
+On first boot a zero-config daemon generates its own local CA and issues
+itself a server certificate from it. No public root signs that certificate,
+so a client must be handed the CA explicitly:
+
+| What | Where |
+|---|---|
+| CA certificate | `<key_dir>/tls/local-ca.pem` |
+| `<key_dir>` (Linux) | `$AI_MEMORY_KEY_DIR`, else `~/.config/ai-memory/keys` |
+| `<key_dir>` (macOS) | `$AI_MEMORY_KEY_DIR`, else `~/Library/Application Support/ai-memory/keys` |
+
+So on Linux, with no `AI_MEMORY_KEY_DIR` override, the file is
+`~/.config/ai-memory/keys/tls/local-ca.pem`.
+
+Pin it with the client's `verify=` option (the PATH of a CA bundle). Both
+`AiMemoryClient` and `AsyncAiMemoryClient` accept it:
+
+```python
+import os
+from pathlib import Path
+
+from ai_memory import AiMemoryClient
+
+key_dir = Path(os.environ.get("AI_MEMORY_KEY_DIR") or (Path.home() / ".config/ai-memory/keys"))
+ca = key_dir / "tls" / "local-ca.pem"
+
+with AiMemoryClient(base_url="https://localhost:9077", verify=str(ca)) as client:
+    print(client.health())
+```
+
+`verify=` **replaces** the trust store with that bundle; verification stays
+full (chain + hostname — the daemon's leaf carries `localhost`, `127.0.0.1`,
+`::1` and the machine hostname as SANs).
+
+**The SDK never turns TLS verification off** (#6249 #6267 #6306). Whatever you
+pass, the client builds its own private, frozen TLS context, copies the CA
+certificates into it, and checks it again before every handshake. Accepted
+`verify=` forms:
+
+| `verify=` | Trust used |
+|---|---|
+| `None` / `True` (default) | `SSL_CERT_FILE`, else `SSL_CERT_DIR`, else the `certifi` bundle (the same order `httpx` uses) |
+| a `str` or `os.PathLike[str]` naming a PEM file | that bundle (a relative path is resolved when the client is built; at most 16 MiB) |
+| a `str` or `os.PathLike[str]` naming a directory | that OpenSSL `capath` directory |
+| an `ssl.SSLContext` with `CERT_REQUIRED` and `check_hostname` on | a copy of its CA certificates; later changes to your context do not reach the client |
+| a `truststore.SSLContext` with `CERT_REQUIRED` and `check_hostname` on | the platform trust store plus a copy of its CA certificates |
+
+The client's context never verifies more weakly than a context you pass.
+Each stricter setting of your `ssl.SSLContext` is carried onto the client's
+context and read back, or the client refuses to build. Carried: its CA
+certificates, `verify_flags` bits such as `VERIFY_X509_STRICT`, `options`
+bits such as `OP_NO_TLSv1_2`, a higher `minimum_version`, a lower
+`maximum_version`, a higher `security_level`, a cipher list narrowed with
+`set_ciphers()` (the client keeps the ciphers both lists share), and
+`hostname_checks_common_name` turned off. A weaker setting never lowers the
+SDK floor (the `create_default_context()` flags and options, TLS 1.2 minimum).
+
+Refused with `ValueError` when the client is built: `verify=False`, a context
+whose `verify_mode` is `CERT_NONE` or `CERT_OPTIONAL` or whose
+`check_hostname` is off, a context that asks for CRL checking, a context with no
+CA certificate the SDK can copy (certificates in a `capath` directory are
+loaded lazily and cannot be copied: pass the path instead), a context whose
+version range is empty or ends below TLS 1.2, `verify_flags` or `options` bits
+the SDK does not know, a cipher list that shares no cipher with the SDK's, a
+non-default `sni_callback`, TLS 1.3 suites narrowed with `set_ciphersuites()`
+(Python 3.15+; the SDK does not narrow its TLS 1.3 suites, so a narrower
+caller list is refused rather than dropped), a setting whose getter is missing or raises, an
+attribute of your Python's `SSLContext` that the SDK does not classify and that
+differs from a fresh default context, a `truststore.SSLContext` from a
+truststore without the 0.10.5 shape (a re-entrant `_ctx_lock` and its
+verifying socket and SSL-object classes; 0.10.4 and older are refused), a CA
+path that is missing, unreadable, larger than 16 MiB or neither a file nor a
+directory, and any other type.
+
+Never carried, because they cannot change how the server certificate is
+verified or because they only weaken it: `keylog_filename`,
+`post_handshake_auth`, `num_tickets`, the pre-shared-key callbacks, weakening
+`verify_flags` bits such as `VERIFY_X509_PARTIAL_CHAIN`, and the client
+certificate (put it in `cert=`, see mTLS below) together with
+`set_client_sigalgs` (Python 3.15+: the algorithms the client signs with for
+its own certificate, which constrains the client's side of the handshake, not
+how the server is verified). Not readable at all, so not carried (named
+residuals): the ECDH curve (`set_ecdh_curve`), the key-exchange group list
+(`set_groups`, Python 3.15+; `get_groups()` lists the groups OpenSSL
+implements, not the configured list), the signature algorithms the client
+accepts for the server's handshake signature (`set_server_sigalgs`, Python
+3.15+; this does bear on verifying the server, but there is no getter, so the
+client's context keeps OpenSSL's default list, bounded by the carried
+`security_level`) and the NPN protocol list; `httpcore` sets ALPN itself on
+every connect.
+
+Two ways to avoid passing `verify=` per client:
+
+- point `SSL_CERT_FILE` at `local-ca.pem`, or install it into the OS trust
+  store and pass `verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)`;
+- run the daemon with an operator-supplied `--tls-cert`/`--tls-key` pair from
+  a CA your hosts already trust, in which case no pinning is needed at all.
+
+If the CA file is absent, the daemon has not booted yet — it is written
+before the listener binds.
+
+## Storing requires a signature
+
+`POST /api/v1/memories` is the network write surface
+(`WriteSurface::HttpDirect`) and **fails closed by default**: an unsigned
+store is answered with `403 ATTESTATION_FAILED`. Sign the write with an
+Ed25519 key whose public half is bound to the agent:
 
 ```python
 from ai_memory import AiMemoryClient, Tier
+from ai_memory.attestation import AgentSigningKey
 
-with AiMemoryClient(base_url="http://localhost:9077") as client:
+key = AgentSigningKey.generate()          # or .from_file("svc.priv")
+# `.from_file` refuses a key that is not a regular file, is reached through a
+# symlink, has any group/other bit, or is owned by another uid (#3784) — the
+# same standard the daemon applies to `<key_dir>/<agent_id>.priv`.
+
+# `ca` is the daemon CA path resolved in "Trust the daemon's CA" above.
+with AiMemoryClient(base_url="https://localhost:9077", verify=str(ca)) as client:
+    # One-time, admin-gated: enroll the public key for this agent.
+    client.bind_agent_pubkey("svc", key)  # #3464: proves possession
+
     created = client.store(
         title="BIND9 build notes",
         content="Use --with-openssl=/opt/openssl, disable DoH for the lab.",
         tier=Tier.LONG,
         tags=["dns", "bind9"],
+        agent_id="svc",       # required when signing — it is inside the envelope
+        signing_key=key,
     )
     print(created["id"])
 
@@ -36,6 +165,22 @@ with AiMemoryClient(base_url="http://localhost:9077") as client:
         print(memory.title, memory.confidence)
 ```
 
+Notes:
+
+- `agent_id` is **required** when signing: the signature commits to it, so the
+  SDK cannot sign a write whose identity the server would resolve from the
+  `X-Agent-Id` header or an anonymous fallback.
+- The signature also commits to `namespace`, `title`, `kind`, `created_at`,
+  and `sha256(content)`. When `namespace` is omitted the client signs the
+  COMPILED default (`"global"`); a daemon configured with
+  `[storage].default_namespace` would store the row elsewhere and the
+  signature would not verify, so pass `namespace=` explicitly there — the
+  client cannot see a server-side override.
+- Reads (`recall`, `search`, `list`, `get`) need no signature.
+- Omitting `signing_key` works only where the operator has explicitly set
+  `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`, i.e. against a deliberately
+  weakened daemon.
+
 ## Async
 
 ```python
@@ -43,7 +188,8 @@ import asyncio
 from ai_memory import AsyncAiMemoryClient
 
 async def main() -> None:
-    async with AsyncAiMemoryClient(base_url="http://localhost:9077") as client:
+    # `ca`: see "Trust the daemon's CA".
+    async with AsyncAiMemoryClient(base_url="https://localhost:9077", verify=str(ca)) as client:
         resp = await client.recall(context="hello")
         for memory in resp.memories:
             print(memory.title)
@@ -72,14 +218,17 @@ AiMemoryClient(
 )
 ```
 
+`cert=` takes a certificate path or `(certificate, key)` (or
+`(certificate, key, password)`); it is loaded into the SDK's own TLS context.
+
 ### Agent identity (NHI)
 
 Set `agent_id` to stamp the `X-Agent-Id` header on every request. The
-server writes `metadata.agent_id` accordingly (see CLAUDE.md §Agent
+server writes `metadata.agent_id` accordingly (see docs/reference/ARCHITECTURE_REFERENCE.md §Agent
 Identity).
 
 ```python
-AiMemoryClient(base_url="http://localhost:9077", agent_id="ai:claude-opus-4.7@host")
+AiMemoryClient(base_url="https://localhost:9077", verify=str(ca), agent_id="ai:claude-opus-4.7@host")
 ```
 
 ## All methods
@@ -103,12 +252,100 @@ AiMemoryClient(base_url="http://localhost:9077", agent_id="ai:claude-opus-4.7@ho
 | `stats()` | `GET /api/v1/stats` | |
 | `namespaces()` | `GET /api/v1/namespaces` | |
 | `gc()` | `POST /api/v1/gc` | |
-| `export()` / `import_()` | `GET` / `POST /api/v1/export|import` | |
-| `subscribe(req)` / `unsubscribe(id)` / `subscriptions()` | `/api/v1/subscriptions` | Webhook mgmt. |
+| `export()` / `export_pages(limit=None)` / `import_()` | `GET` / `POST /api/v1/export|import` | `export()` is the one-shot body and is refused (413 `EXPORT_PAGING_REQUIRED`) past the daemon's page ceiling; `export_pages()` walks `?limit=&cursor=` for a corpus of any size (#3288). |
+| `subscribe(req)` / `unsubscribe(id)` / `subscriptions()` | `POST` / `DELETE ?id=<id>` / `GET /api/v1/subscriptions` | Webhook mgmt. The delete takes the id in the QUERY STRING — the daemon registers `delete` on the collection path only. |
 | `notify(req)` / `inbox(...)` | `/api/v1/notify`, `/api/v1/inbox` | Agent-to-agent messaging. |
-| `grant(id, agent)` / `revoke(id, agent)` | `/api/v1/memories/{id}/grant|revoke` | Per-memory ACL. |
-| `cluster(req)` | `POST /api/v1/cluster` | Peer management. |
 | `agents()` / `register_agent(...)` | `/api/v1/agents` | NHI registry. |
+| `bind_agent_pubkey(id, key)` | `PUT /api/v1/agents/{id}/pubkey` | Bootstrap/reassert an attestation key (admin). Takes the PRIVATE key and runs the #3464 challenge/response. Distinct rotation requires a current-key-signed lineage succession. |
+| `bind_agent_pubkey_challenge(id, b64)` | `POST /api/v1/agents/{id}/pubkey/challenge` | Take the single-use bind nonce (admin). |
+
+`update(...)` takes an optional `expected_version=` for optimistic
+concurrency; it rides the `If-Match` header (the daemon's only version gate
+for that route) and a stale value raises `ConflictError` (409).
+
+### Removed at v1.0.0 — BREAKING
+
+`grant()`, `revoke()` and `cluster()` are gone from both `AiMemoryClient` and
+`AsyncAiMemoryClient`. They posted to `/api/v1/memories/{id}/grant`,
+`/api/v1/memories/{id}/revoke` and `/api/v1/cluster`, none of which the daemon
+registers — every call 404'd, in every release that shipped them. Replacements:
+
+- **Per-memory access control** — set `metadata.scope` (`"private"` |
+  `"collective"`) on the write, and attach a namespace governance standard for
+  policy. See `docs/governance.md`.
+- **Peer management** — federation peers are configured out of band
+  (`--quorum-peers`, the peer-attestation allowlist,
+  `AI_MEMORY_FED_INVENTORY_PATH`). The HTTP federation surface is
+  `POST /api/v1/sync/push` and `GET /api/v1/sync/since`. See
+  `docs/federation.md`.
+
+`unsubscribe(id)` now issues `DELETE /api/v1/subscriptions?id=<id>` instead of
+`DELETE /api/v1/subscriptions/{id}`. The old form matched no route, so webhook
+teardown appeared to fail safe while leaving the decommissioned endpoint
+receiving signed deliveries indefinitely. The method signature is unchanged;
+check the returned `deleted` flag.
+
+## Waking instead of polling (#3470)
+
+`ai_memory.wake` is a minimal client for the same-host `ai-memory wake-hub`
+wake plane. Instead of polling `GET /api/v1/inbox` on a timer, keep one
+authenticated session on the hub's Unix domain socket and read the inbox when
+there is something to read:
+
+```python
+from ai_memory import AiMemoryClient
+from ai_memory.wake import DelegationBundle, WakeListener
+
+bundle = DelegationBundle.load(
+    "/home/alice/.config/ai-memory/keys/ai:alice.a2a-hub.json",
+    hub_id="ai-memory-wake-hub",
+)
+# `ca` is the daemon CA path — see "Trust the daemon's CA".
+client = AiMemoryClient(base_url="https://localhost:9077", verify=str(ca))
+
+def catch_up(signal):
+    # EXACTLY ONE inbox read per signal — never one per queued hint.
+    for message in client.inbox(agent_id=bundle.agent_id, unread_only=True):
+        handle(message)
+
+WakeListener("/run/user/1000/ai-memory/wake-hub.sock", bundle, catch_up).run()
+```
+
+**The hint is not the message.** A wake carries
+`{inbox_row_id, namespace, sender, digest, seq_high_watermark}` and never a
+body — the v1 protocol has no kind that admits one. The durable ai-memory
+inbox row is the record, and `digest` is the SHA-256 you can verify what you
+read against without the hub ever having seen it.
+
+**One identity root.** The client embeds no identity. It loads the scoped
+`a2a-hub/join/v1` delegation bundle that
+`ai-memory identity delegate --scope a2a-hub` wrote into the key directory —
+a DELEGATED key, never the agent's enrolled one. Every check is a refusal
+with no flag that skips it: mode 0600, caller-owned, not a symlink, a version
+this build understands, scope `a2a-hub`, this hub's id, a private key that is
+the one the certificate authorises, and a window that contains now. The
+certificate's issuer signature is verified authoritatively by the HUB; this
+SDK does not reproduce that pre-image, which is a degrade (it may present a
+bundle the hub refuses) and never a widening.
+
+**A subscription is live when the hub says so, not when you asked.** Pass
+`topics=("#acme/eng",)` to subscribe to a namespace topic your agent provably
+reads. The listener sends the `subscribe` after the welcome and reports the
+subscription live only when the hub ACKNOWLEDGES it — a `WakeReason.SUBSCRIBED`
+signal, after which `listener.subscribed` names the acknowledged topics. The
+hub registers the topics before minting that ack, so once you have seen it any
+topic wake a peer addresses reaches you. Treating the write as liveness would
+lose a peer's hint sent in the gap. `SUBSCRIBED` is a liveness fact, not mail:
+`reason.is_hub_driven` is `False` for it.
+
+**The backstop is always armed.** A bounded poll — at most 60 s
+(`wake_sink::BACKSTOP_POLL_MAX`) — runs whether or not the hub is reachable,
+so a hub that is down, refusing, or was never deployed costs LATENCY and
+nothing else. A `poll_interval` above that bound is REFUSED rather than
+clamped. Reconnects use jittered exponential backoff capped at the same bound.
+
+Requires `cryptography` (`pip install "ai-memory-mcp[attestation]"`) to sign
+the hello.
 
 ## Webhook verification
 
@@ -117,10 +354,17 @@ from ai_memory import verify_webhook_signature
 
 def handle(request) -> None:
     sig = request.headers["X-AI-Memory-Signature"]
-    if not verify_webhook_signature(request.body, sig, secret="..."):
+    ts = request.headers["X-AI-Memory-Timestamp"]
+    if not verify_webhook_signature(request.body, sig, "...", timestamp=ts):
         raise PermissionError("bad signature")
     ...
 ```
+
+The daemon signs `HMAC-SHA256(SHA256(secret), "{timestamp}.{body}")` and sends
+the timestamp in its own header, so `timestamp` is **required** — omitting it
+raises `TypeError` rather than silently verifying the wrong construction.
+Deliveries older than 300s (or more than 60s in the future) are rejected as
+replays even when the MAC is valid; tune with `max_age_secs` / `max_skew_secs`.
 
 `body` must be the raw bytes as received — do not re-encode a parsed JSON
 payload; whitespace differences will break the HMAC.

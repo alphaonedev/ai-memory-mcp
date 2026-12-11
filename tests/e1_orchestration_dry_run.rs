@@ -99,6 +99,10 @@ fn prebuilt_orchestrator() -> Option<PathBuf> {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn build_orchestrator_once() -> PathBuf {
     let manifest_path = repo_root().join("tools/t0-orchestrate/Cargo.toml");
     assert!(
@@ -116,10 +120,8 @@ fn build_orchestrator_once() -> PathBuf {
         .join(".local-runs")
         .join("e1-orchestration-dry-run");
     std::fs::create_dir_all(&scratch_root).ok();
-    let target_dir = scratch_root.join(format!(
-        "ai-memory-t0-orchestrate-target-{}",
-        std::process::id()
-    ));
+    // #7259 — one stable dir, not one per process (nextest = process per test).
+    let target_dir = scratch_root.join("ai-memory-t0-orchestrate-target");
 
     // #1853 — one bounded retry: on the resource-constrained macOS CI
     // runner this nested build intermittently failed on transient
@@ -167,6 +169,10 @@ fn build_orchestrator_once() -> PathBuf {
     bin
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the orchestrator helper binary built from this repo by this test (child env isolation: #10183)"
+)]
 fn run_dry_run() -> String {
     let bin = orchestrator_bin();
     let output = Command::new(bin)

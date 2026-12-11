@@ -38,7 +38,7 @@ fn forget_preview(
         ),
         None => db::forget_matches(conn, namespace, pattern, tier, DRY_RUN_PREVIEW_CAP + 1),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("forget_preview", e))?;
     let truncated = rows.len() > DRY_RUN_PREVIEW_CAP;
     rows.truncate(DRY_RUN_PREVIEW_CAP);
     Ok((rows, truncated))
@@ -76,6 +76,13 @@ fn forget_governance_gate_one_ns(
     // which queues a single reviewable action.
     if crate::config::active_permissions_mode() == crate::config::PermissionsMode::Enforce
         && db::resolve_governance_policy(conn, ns)
+            // #4043 — an unreadable policy refuses the bulk forget.
+            .map_err(|e| {
+                crate::mcp::error_text::mcp_foreign_err(
+                    crate::storage::GOVERNANCE_POLICY_UNREADABLE,
+                    e,
+                )
+            })?
             .is_some_and(|p| matches!(p.core.delete, GovernanceLevel::Approve))
     {
         return Err(crate::governance::deny_message(
@@ -88,6 +95,9 @@ fn forget_governance_gate_one_ns(
     // caller is correct: the owner-scope restricts the match set to
     // caller-owned rows, so the Owner level resolves caller == owner;
     // Registered + signed-rule levels gate here too.
+    // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
+    // consult BEFORE the governance decision dispatches.
+    crate::mcp::consult_pre_governance_decision_gate(ns, "delete", caller, None)?;
     match db::enforce_governance(
         conn,
         GovernedAction::Delete,
@@ -128,8 +138,21 @@ pub(super) fn handle_forget(
 ) -> Result<Value, String> {
     let namespace = params["namespace"].as_str();
     let pattern = params["pattern"].as_str();
-    let tier = params["tier"].as_str().and_then(Tier::from_str);
-    let dry_run = params["dry_run"].as_bool().unwrap_or(false);
+    // v1.0.0 #3130 — FAIL CLOSED on an unrecognised `tier`. This was
+    // `.and_then(Tier::from_str)`: an unparseable value became `None`,
+    // which `db::forget` reads as "no tier constraint", so a typo'd
+    // `memory_forget` erased EVERY tier in scope and answered success.
+    // Refused before the governance gate, before the dry-run preview and
+    // before any delete, so nothing is touched.
+    let tier = Tier::parse_optional(params["tier"].as_str())?;
+    // #3171 — `dry_run` is the SAFETY flag on a bulk DELETE, and there is no
+    // runtime JSON-Schema validation on the MCP path: pre-fix
+    // `.as_bool().unwrap_or(false)` turned `dry_run: "true"` / `dry_run: 1`
+    // (the shapes a hand-rolled or weakly-typed client emits) into a REAL,
+    // irreversible delete when a PREVIEW was requested. Refuse a
+    // present-but-non-boolean value; ABSENT still defaults to `false`.
+    let dry_run = crate::mcp::param_guard::optional_bool(params, crate::mcp::param_names::DRY_RUN)?
+        .unwrap_or(false);
 
     // #1772 — owner gate: when the multi-tenant opt-in is on
     // (`AI_MEMORY_AGENT_ID` set), bulk forget only ever touches the CALLER's
@@ -171,7 +194,8 @@ pub(super) fn handle_forget(
     let capability = crate::governance::capability::parse_presented_token(
         params[crate::mcp::param_names::CAPABILITY].as_str(),
         owner.as_deref().unwrap_or_default(),
-    );
+    )
+    .map_err(|rej| crate::governance::capability::edge_reject_message(&rej))?;
     match (namespace, owner.as_deref()) {
         (Some(ns), Some(caller)) => {
             forget_governance_gate_one_ns(
@@ -190,7 +214,12 @@ pub(super) fn handle_forget(
             if pattern.is_some() || tier.is_some() {
                 let namespaces =
                     db::forget_distinct_namespaces_for_caller(conn, pattern, tier.as_ref(), caller)
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| {
+                            crate::mcp::error_text::mcp_foreign_err(
+                                "forget_distinct_namespaces_for_caller",
+                                e,
+                            )
+                        })?;
                 for ns in &namespaces {
                     forget_governance_gate_one_ns(
                         conn,
@@ -212,7 +241,7 @@ pub(super) fn handle_forget(
             Some(ref c) => db::forget_count_for_caller(conn, namespace, pattern, tier.as_ref(), c),
             None => db::forget_count(conn, namespace, pattern, tier.as_ref()),
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("forget_count", e))?;
         // #1602 — sighted preview: the matched rows (id/title/
         // namespace/tier) ride along with the count so callers can see
         // WHAT a destructive pattern is about to remove. The
@@ -238,11 +267,33 @@ pub(super) fn handle_forget(
     let (matched, truncated) =
         forget_preview(conn, namespace, pattern, tier.as_ref(), owner.as_deref())?;
     let deleted_ids: Vec<String> = matched.into_iter().map(|m| m.id).collect();
+    // v1.0.0 #2446 — the FULL matched id set for the federated erasure
+    // outbox, collected BEFORE the delete commits (same connection,
+    // synchronous dispatch, so the set cannot drift). Deliberately NOT
+    // `deleted_ids` above: that rides the #1602 preview, capped at
+    // `DRY_RUN_PREVIEW_CAP` (50), so reusing it would silently propagate
+    // only the first 50 erasures of a bulk forget. Resolved only when the
+    // deployment is actually drainable, so an unfederated MCP server pays
+    // nothing.
+    let outbox_ids = crate::federation::erasure_outbox::collect_forget_ids(
+        conn,
+        namespace,
+        pattern,
+        tier.as_ref(),
+        owner.as_deref(),
+    );
     let deleted = match owner {
         Some(ref c) => db::forget_for_caller(conn, namespace, pattern, tier.as_ref(), archive, c),
         None => db::forget(conn, namespace, pattern, tier.as_ref(), archive),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("forget", e))?;
+    // v1.0.0 #2446 — queue the erasures for federated fan-out (best-effort;
+    // never fails the forget, writes nothing when undrainable).
+    crate::federation::erasure_outbox::enqueue_erasures(
+        conn,
+        &outbox_ids,
+        crate::federation::erasure_outbox::surfaces::MCP_FORGET,
+    );
     // v0.8.1 W2.2 (#1821 / gap G30) — evict the forgotten vectors from the
     // in-memory HNSW graph so semantic recall returns zero hits immediately
     // (not only after the next rebuild). `VectorIndex::remove` is `&self`
@@ -261,7 +312,8 @@ pub(super) fn handle_forget(
 }
 
 pub(super) fn handle_stats(conn: &rusqlite::Connection, db_path: &Path) -> Result<Value, String> {
-    let stats = db::stats(conn, db_path).map_err(|e| e.to_string())?;
+    let stats = db::stats(conn, db_path)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("stats", e))?;
     serde_json::to_value(stats).map_err(|e| e.to_string())
 }
 
@@ -327,7 +379,13 @@ impl McpTool for ForgetTool {
          permanent hard-delete with no recoverable copy (the response's `archived` \
          field reports which happened). dry_run previews the matched rows \
          (id/title/namespace/tier, capped + truncated flag); live runs return \
-         deleted_ids (same cap)."
+         deleted_ids (same cap of 50 — a live run that deleted more reports only the \
+         first 50 ids). #3171: when AI_MEMORY_AGENT_ID is set the delete is silently \
+         OWNER-SCOPED, and the owner predicate ALSO matches UNOWNED rows \
+         (legacy/unstamped memories are erasable by any caller). Pattern tokens must be \
+         literal search terms: an FTS5 boolean operator (AND/OR/NOT/NEAR), a token that \
+         sanitises to nothing, or more than 128 tokens is REFUSED rather than dropped, \
+         because dropping a token would widen the DELETE beyond the pattern you wrote."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<ForgetRequest>()
@@ -355,7 +413,10 @@ impl McpTool for StatsTool {
         "Get memory store statistics (counts, tier breakdown, sizes)."
     }
     fn docs() -> &'static str {
-        "Totals, per-tier + namespace tallies, archive + DB size."
+        "Totals (physical `total` vs live `live` vs `expired_pending_gc`), per-tier + \
+         per-namespace tallies, `expiring_soon`, `links_count`, `db_size_bytes`, \
+         `dim_violations`, `index_evictions_total`, `action_transition_nonces`. #3171: NO archive counts — use \
+         memory_archive_stats for those."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<StatsRequest>()
@@ -426,6 +487,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier,
             namespace: ns.to_string(),
@@ -531,20 +594,44 @@ mod tests {
         assert_eq!(resp["deleted"].as_u64(), Some(1));
     }
 
-    // Invalid tier string falls back to None (tier not applied).
+    // v1.0.0 #3130 — an invalid tier string is REFUSED, and the refusal
+    // names the valid values. Pre-fix it fell back to `None`, which
+    // `db::forget` reads as "no tier constraint": this very test asserted
+    // `would_delete == 1` for a row the caller's filter excluded, and a
+    // non-dry-run of the same call erased every tier in the namespace.
     #[test]
-    fn forget_with_invalid_tier_string_treated_as_none() {
+    fn forget_with_invalid_tier_string_is_refused_3130() {
         let _envg = crate::identity::agent_id_env_test_lock();
         let conn = fresh_conn();
         let _ = insert_one(&conn, "bad-tier-ns", "x", Tier::Mid);
-        let resp = handle_forget(
+        let err = handle_forget(
             &conn,
             &json!({"namespace": "bad-tier-ns", "tier": "not-a-tier", "dry_run": true}),
             false,
             None,
         )
-        .expect("ok");
-        assert_eq!(resp["would_delete"].as_u64(), Some(1));
+        .expect_err("an unrecognised tier must be refused");
+        assert!(err.contains("invalid tier"), "got: {err}");
+        assert!(
+            err.contains(Tier::VALUES_HINT),
+            "must name the valid tiers: {err}"
+        );
+        // And nothing was erased: the row is still there.
+        let still = crate::storage::list(
+            &conn,
+            Some("bad-tier-ns"),
+            None,
+            10,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("list");
+        assert_eq!(still.len(), 1, "a refused forget must erase nothing");
     }
 
     // Substrate error path: no namespace, no pattern, no tier → error.
@@ -642,6 +729,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: ns.to_string(),
@@ -758,6 +847,8 @@ mod tests {
         }
         let standard = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: format!("_standards-{ns}"),
@@ -1022,5 +1113,53 @@ mod tests {
             "single-operator forget deleted the row"
         );
         crate::config::clear_permissions_mode_override_for_test();
+    }
+
+    // #3761 — a driver fault behind the dry-run count reaches the caller
+    // as the storage class, never as SQL text. RED on the base tree, where
+    // the `match`-arm `.map_err(|e| e.to_string())` rendered
+    // `no such table: memories` verbatim.
+    #[test]
+    fn dry_run_count_fault_renders_closed_3761() {
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let conn = fresh_conn();
+        conn.execute_batch("DROP TABLE memories")
+            .expect("drop memories");
+        let err = handle_forget(
+            &conn,
+            &json!({"namespace": "ns3761", "dry_run": true}),
+            false,
+            None,
+        )
+        .expect_err("a dropped memories table must fail the dry-run count");
+        assert_eq!(
+            err,
+            crate::mcp::error_text::DB_ERROR_TEXT,
+            "the caller gets the class, got: {err}"
+        );
+        assert!(
+            !err.contains("no such table") && !err.contains("memories"),
+            "#3761: driver text must not cross to the caller: {err}"
+        );
+    }
+
+    // #3761 — the live-run preview arm: same closed render, same sink.
+    #[test]
+    fn live_preview_fault_renders_closed_3761() {
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let conn = fresh_conn();
+        conn.execute_batch("DROP TABLE memories")
+            .expect("drop memories");
+        let err = handle_forget(&conn, &json!({"namespace": "ns3761"}), false, None)
+            .expect_err("a dropped memories table must fail the live preview");
+        assert_eq!(
+            err,
+            crate::mcp::error_text::DB_ERROR_TEXT,
+            "the caller gets the class, got: {err}"
+        );
+        assert!(
+            !err.contains("no such table") && !err.contains("memories"),
+            "#3761: driver text must not cross to the caller: {err}"
+        );
     }
 }

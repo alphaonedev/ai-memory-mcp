@@ -42,6 +42,20 @@ use crate::hooks::events::MemoryDelta;
 /// `metadata.governance` key (`crate::META_KEY_GOVERNANCE`).
 pub(crate) const GOVERNANCE_TRACE_TARGET: &str = "governance";
 
+/// Tracing target for the substrate ADMISSION gate
+/// ([`crate::storage::enforce_governance`] and its postgres
+/// `enforce_governance_action` twin). Distinct from
+/// [`GOVERNANCE_TRACE_TARGET`] (the rules-engine / wire-point target);
+/// named here as ONE const so the two backends cannot drift and the
+/// string is not scattered (pm-v3.1 no-scattered-literals discipline).
+pub const GOVERNANCE_GATE_TRACE_TARGET: &str = "ai_memory::governance";
+
+/// #3818 - `tracing` target for rule-engine / audit-emission events
+/// (the `governance.check` suppression under record-stop, inert-matcher
+/// errors). Named once here so the literal is not duplicated across call
+/// sites (pm-v3.1 hardcoded-literal ratchet).
+pub(crate) const GOVERNANCE_RULES_TRACE_TARGET: &str = "governance.rules";
+
 // v0.7.0 (issue #691) — substrate-level agent-action rules engine.
 // The K9 pipeline below gates substrate-INTERNAL ops (memory_store,
 // memory_link, ...). `agent_action` adds the parallel engine for
@@ -58,6 +72,8 @@ pub(crate) const GOVERNANCE_TRACE_TARGET: &str = "governance";
 // `ai-memory governance install-defaults` (one-shot bulk enable)
 // or `ai-memory rules enable <id> --sign` (per-rule).
 pub mod agent_action;
+// #4300 — the single canonical form for a `network_request` host (rule and request side).
+pub mod host;
 // v0.7.0 #697 — Ed25519-signed forensic audit log. Independent of the
 // file-based `audit.rs` chain (which logs memory-substrate ops);
 // `governance::audit` captures every governance DECISION (allow /
@@ -65,12 +81,17 @@ pub mod agent_action;
 // `audit/forensic-<YYYY-MM-DD>.jsonl`. The `ai-memory audit verify
 // --since <ISO_DATE>` CLI walks the chain + signatures.
 pub mod audit;
+// #4477 — the one depth bound on the governance chain (both backends).
+pub mod chain_depth;
+// #4492 — bind-time refusal of a link that pushes an entitled chain past the bound.
+pub mod bind_chain_depth;
 // v0.7.0 Policy-Engine Item 3 — deferred audit-log queue for
 // storage-hook refusals. Closes the cryptographic-log gap on the
 // `GOVERNANCE_PRE_WRITE` path that previously routed through
 // `check_agent_action_no_audit` (no chain-log emit) to avoid a
 // re-entrant `Connection` deadlock. See `deferred_audit.rs` for the
 // architecture.
+pub mod daemon_signer;
 pub mod deferred_audit;
 // v0.7.0 #991 — per-instance cache for enabled-rule lists keyed by
 // `AgentAction::kind`. Owned by the Connection-bearing context
@@ -90,16 +111,23 @@ pub mod rules_store;
 //
 // The daemon `bootstrap_serve` installs ONE shared closure that
 // consults the same `governance_rules` table the storage hook reads,
-// then every wire-point in the daemon-side code paths (skill_export,
-// federation::sync, hooks::executor, llm) calls
-// `wire_check::check(&action)?` to consult it.
+// then every wire-point (skill_export + llm use `check` because they
+// are CLI-reachable; federation::sync + hooks::executor use
+// `check_governed` because they are daemon/MCP-only) consults it.
 pub mod wire_check;
 // #963 — typed governance refusal envelope. Currently exposed as a
 // self-contained module + unit-tested in isolation; the wire-in to
 // `GovernanceDecision::Deny` lands in the follow-up commit per the
 // per-issue end-to-end protocol (see issue #963 body).
 pub mod refusal;
-pub use refusal::{GovernanceRefusal, required_scope_refusal};
+pub use refusal::{
+    ENV_REQUIRE_GOVERNED_NAMESPACE, GovernanceRefusal, UNGOVERNED_NAMESPACE_REASON,
+    require_governed_namespace, required_scope_refusal, ungoverned_namespace_refusal,
+};
+
+// #8760 — the one K9 agent-pattern matcher (rule selection + SSE approval
+// visibility). Any-byte `*`, Deny/Ask case-fold, fail-closed classification.
+pub mod agent_match;
 
 // v0.9.0 G10.1 (#1827) — stateless macaroon capability tokens. The opt-in,
 // attenuation-only Deny/Pending→Allow grant primitive; inert unless
@@ -162,6 +190,18 @@ pub mod action_labels {
     /// KG edge-invalidation action (MCP `memory_kg_invalidate` deny
     /// label + the postgres AGE-fallback warn label).
     pub const KG_INVALIDATE: &str = "kg_invalidate";
+    /// v1.0.0 #3322 (#3266 MVG) — cascade-rewind action (MCP/CLI
+    /// `memory_swarm_rewind` / `swarm-rewind` deny label). Gated symmetrically
+    /// with [`KG_INVALIDATE`] because the rewind's core primitive is
+    /// invalidation/contamination of the root's lineage.
+    pub const SWARM_REWIND: &str = "swarm_rewind";
+    /// #3398 — agent-roster registration (HTTP `POST /api/v1/agents`, MCP
+    /// `memory_agent_register`). Serves as BOTH the `record_decision` kind on
+    /// the #911 admin-action audit row and the `require_admin` endpoint label
+    /// on the #3398 cross-register refusal, so the allow row, the deny row and
+    /// the `admin_role` row an operator correlates after a roster-tampering
+    /// probe all carry one spelling.
+    pub const REGISTER_AGENT: &str = "register_agent";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +363,14 @@ pub struct PermissionContext {
 /// matches across `/` boundaries. An exact string is treated as a
 /// literal match.
 ///
+/// The agent pattern is matched by [`agent_match`] (#8760): Deny and
+/// Ask rules compare letters ASCII-case-insensitively (no case spelling
+/// of an id avoids them), Allow rules compare exactly. A pattern that is
+/// empty, longer than [`agent_match::MAX_AGENT_PATTERN_LEN`] bytes, or
+/// holds a character outside the agent-id alphabet plus `*`, and a
+/// caller id that fails the agent-id shape check, are unclassifiable:
+/// they match every Deny / Ask rule and no Allow rule (fail closed).
+///
 /// `op` is required and matches the [`Op::as_str`] wire form. A
 /// missing `op` fails the loader.
 ///
@@ -331,7 +379,7 @@ pub struct PermissionContext {
 /// whose `namespace_pattern` has the longest non-glob prefix takes
 /// precedence. Within equal namespace specificity, an exact
 /// `agent_pattern` (no `*`) beats a wildcard.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct PermissionRule {
     pub namespace_pattern: String,
     pub op: String,
@@ -349,7 +397,7 @@ fn default_agent_pattern() -> String {
 /// Wire-level rule outcome. Narrower than [`Decision`] because rules
 /// can't return `Modify` — only hook chains can. The `Ask` variant
 /// uses the rule's `reason` field as the prompt text.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleDecision {
     Allow,
@@ -361,63 +409,78 @@ pub enum RuleDecision {
 // Pattern matching
 // ---------------------------------------------------------------------------
 
-/// Tiny glob: `**` matches across `/`, `*` matches a single
+/// Namespace glob: `**` matches across `/`, `*` matches a single
 /// `/`-delimited segment. Exact strings match literally. Empty
 /// pattern matches the empty string only.
+///
+/// Namespaces only. Agent patterns go through
+/// [`agent_match::agent_pattern_matches`] (#8760): an agent id is not
+/// `/`-segmented, so this glob's `*` let `ai:team/a` escape a Deny `*`.
+///
+/// A run of two or more `*` is a `**`; a lone `*` matches any run of
+/// non-`/` bytes (possibly empty).
+///
+/// #4042: this is an authorization decision (`Permissions::evaluate`
+/// selects Deny rules with it), so it must be EXACT for patterns that
+/// mix `**` and `*`. The earlier single-checkpoint backtracker dropped
+/// the `**` alternative once a later `*` was reached, so
+/// `**/secret/*` failed to match `a/secret/b/secret/c` and a
+/// configured Deny silently did not apply (fail-open). The matcher is
+/// now a bounded dynamic program over (pattern token, value offset):
+/// `O(|pattern| * |value|)` time, `O(|value|)` space, no recursion,
+/// and it keeps every wildcard alternative alive.
 #[must_use]
 pub fn glob_matches(pattern: &str, value: &str) -> bool {
     glob_inner(pattern.as_bytes(), value.as_bytes())
 }
 
+/// One lexed glob token.
+#[derive(Clone, Copy)]
+enum GlobToken {
+    Literal(u8),
+    /// `*` — any run of non-`/` bytes.
+    Star,
+    /// `**` — any run of bytes, `/` included.
+    DoubleStar,
+}
+
 fn glob_inner(pat: &[u8], val: &[u8]) -> bool {
-    // Iterative backtracker — avoids unbounded recursion on a
-    // pathological pattern but keeps the implementation < 30 LOC.
-    let (mut p, mut v) = (0usize, 0usize);
-    let (mut star_p, mut star_v): (Option<usize>, usize) = (None, 0);
-    let mut star_double = false;
-    while v < val.len() {
-        if p < pat.len() {
-            // `**` greedy across '/'. `*` greedy within a segment.
-            if pat[p] == b'*' {
-                let double = p + 1 < pat.len() && pat[p + 1] == b'*';
-                star_p = Some(p);
-                star_double = double;
-                p += if double { 2 } else { 1 };
-                star_v = v;
-                continue;
+    // `reach[j]` == "the pattern prefix consumed so far matches val[..j]".
+    let mut reach = vec![false; val.len() + 1];
+    reach[0] = true;
+    let mut next = vec![false; val.len() + 1];
+    let mut p = 0usize;
+    while p < pat.len() {
+        let token = if pat[p] == b'*' {
+            let run = pat[p..].iter().take_while(|b| **b == b'*').count();
+            p += run;
+            if run >= 2 {
+                GlobToken::DoubleStar
+            } else {
+                GlobToken::Star
             }
-            if pat[p] == val[v] {
-                p += 1;
-                v += 1;
-                continue;
-            }
+        } else {
+            p += 1;
+            GlobToken::Literal(pat[p - 1])
+        };
+        next[0] = match token {
+            GlobToken::Literal(_) => false,
+            GlobToken::Star | GlobToken::DoubleStar => reach[0],
+        };
+        for j in 1..=val.len() {
+            let byte = val[j - 1];
+            next[j] = match token {
+                GlobToken::Literal(c) => reach[j - 1] && byte == c,
+                GlobToken::Star => reach[j] || (next[j - 1] && byte != b'/'),
+                GlobToken::DoubleStar => reach[j] || next[j - 1],
+            };
         }
-        // Mismatch: reset to last star and advance value cursor.
-        if let Some(sp) = star_p {
-            // `*` may not consume a '/' — '**' may.
-            if !star_double && val[star_v] == b'/' {
-                return false;
-            }
-            star_v += 1;
-            // Walking past '/' under single-star also fails.
-            if !star_double && star_v <= val.len() && {
-                // Check: if a '/' lies between star_v-1 and star_v we
-                // already failed above; here we just reset cursors.
-                false
-            } {
-                return false;
-            }
-            p = sp + if star_double { 2 } else { 1 };
-            v = star_v;
-            continue;
+        std::mem::swap(&mut reach, &mut next);
+        if !reach.iter().any(|r| *r) {
+            return false;
         }
-        return false;
     }
-    // Trailing pattern must be all '*' / '**'.
-    while p < pat.len() && pat[p] == b'*' {
-        p += 1;
-    }
-    p == pat.len()
+    reach[val.len()]
 }
 
 /// Specificity score for a glob. Higher = more specific. Used as
@@ -641,6 +704,15 @@ impl Permissions {
 /// else too); Advisory and Off both default to Allow. The unified
 /// surface mirrors the v0.6.x semantics: namespaces without an
 /// explicit policy are unaffected.
+///
+/// #3549 ruling 5 (the #3125 Standard-posture statement, recorded in
+/// `SECURITY.md`): the EFFECTIVE unconfigured mode is `Enforce`
+/// (`resolve_v07_default_mode(None)`), and with no rules this function
+/// makes the default decision `Allow` — a default install denies nothing
+/// BY DESIGN, not by downgrade. Ungoverned namespaces stay allow-on-silence
+/// (cutline-protected, `tests/ship_gate_governance_inheritance.rs`); the
+/// fail-closed posture for a GOVERNED tier is the posture-gated knob
+/// `AI_MEMORY_PERMISSIONS_REQUIRE_GOVERNED_NAMESPACE` (#3125 3x7 ruling).
 fn mode_default_for(_mode: PermissionsMode, _ctx: &PermissionContext) -> Decision {
     Decision::Allow
 }
@@ -652,12 +724,15 @@ fn matched_rules<'a>(
     ctx: &PermissionContext,
     rules: &'a [PermissionRule],
 ) -> Vec<&'a PermissionRule> {
+    // #8760: classify the authenticated caller once; every rule's agent
+    // pattern is matched through the one fail-closed matcher.
+    let principal = agent_match::AgentPrincipal::classify(&ctx.agent_id);
     let mut hits: Vec<&PermissionRule> = rules
         .iter()
         .filter(|r| {
             r.op == ctx.op.as_str()
                 && glob_matches(&r.namespace_pattern, &ctx.namespace)
-                && glob_matches(&r.agent_pattern, &ctx.agent_id)
+                && principal.matches(&r.agent_pattern, r.decision)
         })
         .collect();
     hits.sort_by(|a, b| {
@@ -871,6 +946,7 @@ static ACTIVE_PERMISSION_RULES: RwLock<Vec<PermissionRule>> = RwLock::new(Vec::n
 /// daemon bootstrap with the loaded `[[permissions.rules]]`
 /// entries from `config.toml`. Tests call this to seed scenarios.
 pub fn set_active_permission_rules(rules: Vec<PermissionRule>) {
+    agent_match::warn_unclassifiable_patterns(&rules);
     if let Ok(mut w) = ACTIVE_PERMISSION_RULES.write() {
         *w = rules;
     }
@@ -1035,6 +1111,77 @@ mod tests {
         assert!(glob_matches("ai:*", "ai:claude-1"));
         // single-star may not eat '/' — namespace segments preserved.
         assert!(!glob_matches("foo/*", "foo/bar/baz"));
+    }
+
+    /// #4042 red-first: patterns that mix `**` and `*` must keep the
+    /// earlier `**` alternative alive. Each row is (pattern, value, expected).
+    #[test]
+    fn glob_4042_mixed_wildcard_table() {
+        let table: &[(&str, &str, bool)] = &[
+            // The reported defect: `**` must absorb `a/secret/b`.
+            ("**/secret/*", "a/secret/b/secret/c", true),
+            ("**/secret/*", "a/secret/c", true),
+            ("**/secret/*", "secret/c", false),
+            ("**/secret/*", "x/secret/c/d", false),
+            ("**/secret/*", "a/public/c", false),
+            ("a/**/b/*", "a/x/b/y/b/z", true),
+            ("a/**/b/*", "a/b/z", false),
+            ("a/**/b/*", "a//b/z", true),
+            ("a/**/b/*", "a/x/b/y/z", false),
+            ("**/x/*/y/**", "p/x/q/x/r/y/s", true),
+            ("**/x/*/y/**", "p/x/q/r/y/s", false),
+            // Byte-literal semantics: `**` does not absorb its neighbouring
+            // `/`s, so `*/**/*` needs two separators (unchanged behaviour).
+            ("*/**/*", "a/b", false),
+            ("*/**/*", "a//b", true),
+            ("*/**/*", "a/b/c/d", true),
+            ("*/**/*", "ab", false),
+            ("**x*", "a/bxc", true),
+            ("**x*", "a/bxc/d", false),
+            ("**x*/d", "a/xb/xc/d", true),
+            ("*x*", "a/x", false),
+            ("***", "a/b", true),
+            ("a*", "a/b", false),
+            ("a**", "a/b", true),
+            ("", "", true),
+            ("*", "", true),
+            ("**", "", true),
+            ("a/*", "a/", true),
+        ];
+        for (pat, val, want) in table {
+            assert_eq!(
+                glob_matches(pat, val),
+                *want,
+                "glob_matches({pat:?}, {val:?}) must be {want}"
+            );
+        }
+    }
+
+    /// #4042 red-first: a configured Enforce Deny with a mixed-wildcard
+    /// namespace pattern must apply to a namespace it covers.
+    #[test]
+    fn glob_4042_mixed_pattern_deny_rule_applies() {
+        let r = rule("**/secret/*", "memory_store", "*", RuleDecision::Deny);
+        let covered = Permissions::evaluate_with(
+            &ctx(Op::MemoryStore, "a/secret/b/secret/c", "ai:claude"),
+            &[],
+            std::slice::from_ref(&r),
+            PermissionsMode::Enforce,
+        );
+        assert!(
+            matches!(covered, Decision::Deny(_)),
+            "Deny rule must apply to a covered namespace, got {covered:?}"
+        );
+        let control = Permissions::evaluate_with(
+            &ctx(Op::MemoryStore, "a/public/b", "ai:claude"),
+            &[],
+            &[r],
+            PermissionsMode::Enforce,
+        );
+        assert!(
+            matches!(control, Decision::Allow),
+            "non-covered namespace must stay Allow, got {control:?}"
+        );
     }
 
     #[test]

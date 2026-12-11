@@ -37,8 +37,20 @@ pub struct PromoteArgs {
     /// v0.9.0 G10.1 (#1827) — optional macaroon capability token
     /// (`cap1:...`) that may flip a governance Deny/Pending to Allow
     /// within its caveats. Inert unless `[capabilities].enabled`.
+    ///
+    /// SECURITY: a token passed here lands in world-readable
+    /// `/proc/<pid>/cmdline`, `ps auxww` and shell history, where any local
+    /// UID can lift and replay it within its caveats. Prefer
+    /// `--capability-file` (or `AI_MEMORY_CAPABILITY_FILE`); this flag warns
+    /// when used.
     #[arg(long)]
     pub capability: Option<String>,
+    /// Path to a `0600` file whose sole contents are the `cap1:` token — the
+    /// non-argv channel (never in `/proc/<pid>/cmdline`, never in shell
+    /// history), mirroring `--store-url`'s `AI_MEMORY_STORE_URL_FILE` (#1927).
+    /// Conflicts with `--capability`.
+    #[arg(long, conflicts_with = "capability")]
+    pub capability_file: Option<std::path::PathBuf>,
 }
 
 /// `promote` handler.
@@ -53,7 +65,13 @@ pub fn cmd_promote(
     validate::validate_id(&args.id)?;
     if let Some(ref to_ns) = args.to_namespace {
         validate::validate_namespace(to_ns)?;
+        // #2357 (W1A4-08) — vertical promotion clones into `to_ns`; consult
+        // the R22 reserved-namespace refusal.
+        validate::reject_reserved_write_namespace(to_ns)?;
     }
+    // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "promote", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let target = if let Some(m) = db::get(&conn, &args.id)? {
         m
@@ -65,9 +83,56 @@ pub fn cmd_promote(
     };
     let resolved_id = target.id.clone();
 
+    let caller_agent_id = identity::resolve_agent_id(cli_agent_id, None)?;
+    // v0.9.0 G10.1 (#1827) — edge-parse the optional capability token
+    // ONCE; inert unless `[capabilities].enabled`. Resolved through the
+    // NON-argv channels first (`--capability-file` /
+    // `AI_MEMORY_CAPABILITY_FILE`, a 0600 file) so the macaroon need
+    // never sit in `/proc/<pid>/cmdline`; `--capability` still works and
+    // warns. A named-but-unreadable/lax-mode file is a hard error, never
+    // a silent downgrade to "no token".
+    let presented_capability = crate::governance::capability::resolve_capability(
+        args.capability.as_deref(),
+        args.capability_file.as_deref(),
+    )?;
+    let capability = crate::governance::capability::parse_presented_token(
+        presented_capability.as_deref(),
+        &caller_agent_id,
+    )
+    .map_err(|rej| anyhow::anyhow!(crate::governance::capability::edge_reject_message(&rej)))?;
+
+    // #3202 Fable HIGH (2) — dest Store gate FIRST so SOURCE promote:Approve
+    // cannot queue a clone into a dest whose write policy Denies.
+    if let Some(ref to_ns) = args.to_namespace {
+        let dest_payload = serde_json::json!({
+            "id": resolved_id,
+            (crate::models::field_names::TO_NAMESPACE): to_ns,
+            "mode": "vertical",
+        });
+        match enforce_governance(
+            &conn,
+            models::GovernedAction::Store,
+            to_ns,
+            &caller_agent_id,
+            None,
+            None,
+            &dest_payload,
+            capability.as_ref(),
+            json_out,
+            out,
+        )? {
+            GovernanceOutcome::Allow => {}
+            GovernanceOutcome::Deny => {
+                std::process::exit(1);
+            }
+            GovernanceOutcome::Pending => {
+                return Ok(());
+            }
+        }
+    }
+
     {
         use models::GovernedAction;
-        let caller_agent_id = identity::resolve_agent_id(cli_agent_id, None)?;
         let mem_owner = target
             .metadata
             .get("agent_id")
@@ -77,12 +142,6 @@ pub fn cmd_promote(
             "id": resolved_id,
             (crate::models::field_names::TO_NAMESPACE): args.to_namespace,
         });
-        // v0.9.0 G10.1 (#1827) — edge-parse the optional `--capability`
-        // token ONCE; inert unless `[capabilities].enabled`.
-        let capability = crate::governance::capability::parse_presented_token(
-            args.capability.as_deref(),
-            &caller_agent_id,
-        );
         match enforce_governance(
             &conn,
             GovernedAction::Promote,
@@ -106,7 +165,25 @@ pub fn cmd_promote(
     }
 
     if let Some(ref to_ns) = args.to_namespace {
-        let clone_id = db::promote_to_namespace(&conn, &resolved_id, to_ns)?;
+        let clone_id =
+            db::promote_to_namespace(&conn, &resolved_id, to_ns, Some(&caller_agent_id))?;
+        // v1.0.0 #3403 — subscription/webhook fan-out for a CLI-originated
+        // vertical promote, through the shared funnel the MCP twin calls
+        // (`crate::write_events`). `memory_id` is the SOURCE id and the clone
+        // is named in the details block, exactly as the MCP twin reports it.
+        crate::write_events::promote(
+            &conn,
+            db_path,
+            &resolved_id,
+            &target.namespace,
+            crate::write_events::owner_of(&target).as_deref(),
+            &crate::subscriptions::PromoteEventDetails {
+                mode: "vertical".to_string(),
+                tier: None,
+                to_namespace: Some(to_ns.to_string()),
+                clone_id: Some(clone_id.clone()),
+            },
+        );
         if json_out {
             writeln!(
                 out.stdout,
@@ -165,6 +242,22 @@ pub fn cmd_promote(
         writeln!(out.stderr, "{}", crate::errors::msg::not_found(&args.id))?;
         std::process::exit(1);
     }
+    // v1.0.0 #3403 — subscription/webhook fan-out for a CLI-originated tier
+    // promote, through the shared funnel the MCP twin calls
+    // (`crate::write_events`).
+    crate::write_events::promote(
+        &conn,
+        db_path,
+        &resolved_id,
+        &target.namespace,
+        crate::write_events::owner_of(&target).as_deref(),
+        &crate::subscriptions::PromoteEventDetails {
+            mode: "tier".to_string(),
+            tier: Some(landing.as_str().to_string()),
+            to_namespace: None,
+            clone_id: None,
+        },
+    );
     if json_out {
         writeln!(
             out.stdout,
@@ -205,6 +298,7 @@ mod tests {
             to_namespace: None,
             target_tier: None,
             capability: None,
+            capability_file: None,
         }
     }
 
@@ -242,6 +336,8 @@ mod tests {
         }
         let standard = models::Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: format!("_standards-{namespace}"),
@@ -290,6 +386,22 @@ mod tests {
         let conn = db::open(&db).unwrap();
         let mem = db::get(&conn, &id).unwrap().unwrap();
         assert_eq!(mem.tier, Tier::Long);
+    }
+
+    /// #2357 (W1A4-08) — CLI vertical promotion into the write-reserved
+    /// `_peer_head_entanglement` namespace is refused.
+    #[test]
+    fn test_promote_rejects_reserved_to_namespace_2357() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let id = seed_memory(&db, "ns", "reserved-target", "cc");
+        let mut args = promote_args(&id);
+        args.to_namespace =
+            Some(crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE.to_string());
+        let mut out = env.output();
+        let err = cmd_promote(&db, &args, false, Some("test-agent"), &mut out)
+            .expect_err("reserved to_namespace must be refused");
+        assert!(err.to_string().contains("reserved"), "got: {err}");
     }
 
     #[test]
@@ -387,6 +499,8 @@ mod tests {
         }
         let mem = models::Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: "deny-ns".to_string(),

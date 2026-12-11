@@ -24,9 +24,9 @@
 //!    with `actor` matching the authenticated caller, `decision=allow`,
 //!    and `payload.new_agent_id` matching the request body.
 //! 2. `purge_archive_emits_forensic_audit_entry` — DELETE to
-//!    `/api/v1/archive?older_than_days=0` lands a `kind=archive_purge`
-//!    row with `payload.older_than_days = 0`, even when the query
-//!    yields zero rows.
+//!    `/api/v1/archive?older_than_days=30` lands a `kind=archive_purge`
+//!    row with `payload.older_than_days = 30`, even when the query
+//!    yields zero rows (#9945: `0` is not a bound and is refused).
 
 // clippy allows (test scaffolding): pedantic lints with no behavioral impact.
 // `await_holding_lock` mirrors the discipline used in `tests/
@@ -38,9 +38,12 @@
 // load-bearing serialisation.
 #![allow(clippy::missing_panics_doc, clippy::await_holding_lock)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::governance::audit as forensic;
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
@@ -48,7 +51,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ed25519_dalek::SigningKey;
 use rand_core::OsRng;
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 /// Forensic sink is process-global; serialise across the two tests in
@@ -76,8 +79,8 @@ fn fresh_dir() -> TempDir {
 /// over a fresh `SQLite` tempfile. Mirrors the pattern used by the
 /// `handler_postgres_branches_fake_pg` family of tests for the
 /// in-process Axum dispatch.
-fn build_router_fixture() -> (axum::Router, NamedTempFile) {
-    let f = NamedTempFile::new().expect("tempfile");
+fn build_router_fixture() -> (axum::Router, SidecarTempFile) {
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -104,7 +107,7 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -113,17 +116,30 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f)
@@ -160,6 +176,56 @@ fn collect_kind_rows(dir: &std::path::Path, kind: &str) -> Vec<serde_json::Value
     hits
 }
 
+/// #3398 — the REFUSED cross-register is audited too. A denied admin-class
+/// state-change that leaves no forensic trace is indistinguishable from one
+/// that was never attempted, which is exactly what an operator needs to see
+/// after a roster-tampering probe.
+#[tokio::test]
+async fn register_agent_cross_register_refusal_emits_deny_row() {
+    let _g = forensic_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = fresh_dir();
+    forensic::shutdown();
+    forensic::init(dir.path(), None).expect("init forensic sink");
+
+    let (router, _f) = build_router_fixture();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/agents")
+        .header("content-type", "application/json")
+        // A non-admin caller (this fixture's `admin_agent_ids` is empty)
+        // targeting a DIFFERENT principal — the #3398 roster-overwrite vector.
+        .header("x-agent-id", "ai:mallory")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "agent_id": "ai:victim",
+                "agent_type": "human",
+                "capabilities": ["TAMPERED"],
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "a non-admin cross-register must be refused"
+    );
+
+    forensic::shutdown();
+    let rows = collect_kind_rows(dir.path(), "register_agent");
+    assert!(
+        rows.iter().any(|r| {
+            // `ForensicDecision` serialises the principal as `actor`
+            // (`src/governance/audit.rs`), not `agent_id`.
+            r.get("decision").and_then(|d| d.as_str()) == Some("deny")
+                && r.get("actor").and_then(|a| a.as_str()) == Some("ai:mallory")
+        }),
+        "the refusal must land a deny row naming the caller; rows: {rows:?}"
+    );
+}
+
 #[tokio::test]
 async fn register_agent_emits_forensic_audit_entry() {
     let _g = forensic_lock()
@@ -173,8 +239,17 @@ async fn register_agent_emits_forensic_audit_entry() {
     forensic::init(dir.path(), None).expect("init forensic sink");
 
     let (router, _f) = build_router_fixture();
+    // #3398 — `POST /api/v1/agents` now binds the registered principal to the
+    // authenticated caller: a non-admin may register only ITSELF. This fixture
+    // has an EMPTY `admin_agent_ids`, so the pre-#3398 shape here
+    // (`operator-alice` registering `ai:new-tenant-001`) is exactly the
+    // cross-register the fix refuses, and the handler never reached its #911
+    // audit emit. Registering as SELF keeps this test on its own subject — that
+    // the ALLOWED path emits a `kind=register_agent` forensic row — rather than
+    // silently re-purposing it into an authz test. The refused path's `deny`
+    // row is covered in `tests/agents_post_caller_binding_3398.rs`.
     let new_agent_id = "ai:new-tenant-001";
-    let caller = "operator-alice";
+    let caller = new_agent_id;
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/agents")
@@ -256,7 +331,7 @@ async fn purge_archive_emits_forensic_audit_entry() {
     // the one wired in `src/lib.rs:352`.
     let req = Request::builder()
         .method("DELETE")
-        .uri("/api/v1/archive?older_than_days=0")
+        .uri("/api/v1/archive?older_than_days=30")
         .header("x-agent-id", "operator-alice")
         .body(Body::empty())
         .unwrap();
@@ -295,7 +370,7 @@ async fn purge_archive_emits_forensic_audit_entry() {
         row.get("payload")
             .and_then(|p| p.get("older_than_days"))
             .and_then(serde_json::Value::as_i64),
-        Some(0),
-        "payload.older_than_days must equal the query param (0); got row={row}"
+        Some(30),
+        "payload.older_than_days must equal the query param (30); got row={row}"
     );
 }

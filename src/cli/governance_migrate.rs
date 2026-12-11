@@ -48,9 +48,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::CliOutput;
 
-/// Repeated `.expect` label for args validated earlier in the same fn
-/// (#1558 batch 6).
-const EXPECT_CHECKED_ABOVE: &str = "checked above";
+/// Object label passed to `snapshot_file::write_replacing` for config writes (#10257).
+const CONFIG_WRITE_WHAT: &str = "config";
+/// Object label passed to `snapshot_file::write_new_private_unique` for pre-replace backups (#10257).
+const CONFIG_BACKUP_WHAT: &str = "config backup";
+/// UTC timestamp format matching `config migrate` backup naming (`<file>.bak.<UTC %Y%m%d-%H%M%S>`).
+const BACKUP_TIMESTAMP_FMT: &str = "%Y%m%d-%H%M%S";
 
 // ---------------------------------------------------------------------------
 // CLI arg surface
@@ -273,6 +276,236 @@ pub fn merge_in_place(existing: &str, rendered: &str) -> String {
     out
 }
 
+/// Build `<dest>.bak.<UTC %Y%m%d-%H%M%S>` preserving any existing suffix (#10257).
+fn backup_path_for(dest: &Path) -> PathBuf {
+    let timestamp = chrono::Utc::now().format(BACKUP_TIMESTAMP_FMT).to_string();
+    let mut name = dest.as_os_str().to_os_string();
+    name.push(format!(".bak.{timestamp}"));
+    PathBuf::from(name)
+}
+
+/// Write a durable owner-only pre-replace backup of `original_bytes` beside
+/// `dest` via `snapshot_file::write_new_private_unique` (#10257, per
+/// ERRORS-02 / CBC-04 / CBC-05). A backup `Err` or `Durability::NotDurable`
+/// refuses the replace and leaves `dest` untouched.
+fn write_backup_before_replace(dest: &Path, original_bytes: &[u8]) -> Result<PathBuf> {
+    let wanted = backup_path_for(dest);
+    let (written, durability) = crate::storage::snapshot_file::write_new_private_unique(
+        &wanted,
+        CONFIG_BACKUP_WHAT,
+        original_bytes,
+    )
+    .with_context(|| format!("could not write backup {}", wanted.display()))?;
+    crate::storage::snapshot_file::require_durable(durability)?;
+    Ok(written)
+}
+
+#[cfg(test)]
+mod write_hook_seam {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    /// Concrete hook actions for `write_hook_seam` (avoids `dyn FnOnce` in a
+    /// `thread_local!`, keeping `store_url_env_guard_8168` statically resolvable).
+    pub(super) enum WriteHookAction {
+        WriteBytes {
+            path: PathBuf,
+            bytes: Vec<u8>,
+        },
+        RemoveFile(PathBuf),
+        #[cfg(unix)]
+        SwapInode {
+            src: PathBuf,
+            dst: PathBuf,
+            bytes: Vec<u8>,
+        },
+        #[cfg(unix)]
+        ReplaceWithSymlink {
+            target: PathBuf,
+            link: PathBuf,
+        },
+    }
+
+    thread_local! {
+        static BEFORE_BACKUP_READ: RefCell<Option<WriteHookAction>> = const { RefCell::new(None) };
+        static BEFORE_REPLACE: RefCell<Option<WriteHookAction>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn set_before_backup_read(action: WriteHookAction) {
+        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = Some(action));
+    }
+
+    pub(super) fn set_before_replace(action: WriteHookAction) {
+        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = Some(action));
+    }
+
+    pub(super) fn fire_before_backup_read() {
+        let action = BEFORE_BACKUP_READ.with(|slot| slot.borrow_mut().take());
+        if let Some(a) = action {
+            a.run();
+        }
+    }
+
+    pub(super) fn fire_before_replace() {
+        let action = BEFORE_REPLACE.with(|slot| slot.borrow_mut().take());
+        if let Some(a) = action {
+            a.run();
+        }
+    }
+
+    pub(super) fn reset() {
+        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = None);
+        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+/// Snapshot of an existing destination file opened without following symlinks,
+/// tying the backed-up bytes to the exact inode inspected before `write_replacing`
+/// (#10257, per ERRORS-09 / CBC-03).
+struct ExistingFileSnapshot {
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+    bytes: Vec<u8>,
+}
+
+impl ExistingFileSnapshot {
+    fn matches(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        if self.dev_ino != other.dev_ino {
+            return false;
+        }
+        self.bytes == other.bytes
+    }
+}
+
+fn read_existing_err(path: &Path, err: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(err).context(format!(
+        "read existing output {} before backup",
+        path.display()
+    ))
+}
+
+/// Open `path` directly with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` (no separate
+/// check-then-use symlink window, never blocks on a planted FIFO) and read its
+/// bytes + inode identity. Returns `Ok(None)` when `path` does not exist, and
+/// `Err(snapshot_file::symlink_refusal(path))` when a symlink (dangling or
+/// live) sits at `path`. Refuses any non-regular file (directory, FIFO, socket,
+/// device) before reading.
+fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
+    use std::io::Read as _;
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+        match opts.open(path) {
+            Ok(f) => f,
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                anyhow::bail!(crate::storage::snapshot_file::symlink_refusal(path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(read_existing_err(path, e)),
+        }
+    };
+
+    #[cfg(not(unix))]
+    let mut file = {
+        crate::storage::snapshot_file::refuse_symlink(path)?;
+        match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(read_existing_err(path, e)),
+        }
+    };
+
+    let meta = file
+        .metadata()
+        .with_context(|| format!("stat opened output {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!(
+            "refusing to read non-regular file at {} before replacing",
+            path.display()
+        );
+    }
+
+    #[cfg(unix)]
+    let dev_ino = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.dev(), meta.ino())
+    };
+
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| read_existing_err(path, e))?;
+    Ok(Some(ExistingFileSnapshot {
+        #[cfg(unix)]
+        dev_ino,
+        bytes,
+    }))
+}
+
+/// Replace or create `out_path` through `snapshot_file::write_replacing`
+/// (#10257, per ERRORS-02 / ERRORS-09 / CBC-03 / CBC-04 / CBC-05):
+///
+/// 1. Open `out_path` directly with `O_NOFOLLOW | O_CLOEXEC` to refuse symlinks
+///    without a check-then-use window and capture the exact bytes + inode to
+///    back up (#8950).
+/// 2. Back up those exact bytes before replacing when writing in place
+///    (`in_place_original = Some(bytes)`) or when `--config-out` already exists.
+/// 3. Re-verify via `O_NOFOLLOW` that `out_path` did not change or appear
+///    concurrently after the backup was taken, refusing rather than silently
+///    clobbering a concurrent edit.
+/// 4. Stage, fsync file, atomically rename, and fsync parent directory via
+///    `snapshot_file::write_replacing` + `require_durable`.
+fn write_config_safely(
+    out_path: &Path,
+    new_bytes: &[u8],
+    in_place_original: Option<&[u8]>,
+) -> Result<()> {
+    #[cfg(test)]
+    write_hook_seam::fire_before_backup_read();
+    let before = read_existing_nofollow(out_path)?;
+    if let Some(original) = in_place_original {
+        match &before {
+            Some(snap) if snap.bytes == original => {
+                let _backup_path = write_backup_before_replace(out_path, &snap.bytes)?;
+            }
+            _ => {
+                anyhow::bail!(
+                    "refusing to replace {}: file changed concurrently before backup",
+                    out_path.display()
+                );
+            }
+        }
+    } else if let Some(snap) = &before {
+        let _backup_path = write_backup_before_replace(out_path, &snap.bytes)?;
+    }
+    #[cfg(test)]
+    write_hook_seam::fire_before_replace();
+    let after_backup = read_existing_nofollow(out_path)?;
+    match (&before, &after_backup) {
+        (Some(orig), Some(cur)) if orig.matches(cur) => {}
+        (None, None) => {}
+        (None, Some(_)) => {
+            anyhow::bail!(
+                "refusing to replace {}: file appeared concurrently before write",
+                out_path.display()
+            );
+        }
+        (Some(_), _) => {
+            anyhow::bail!(
+                "refusing to replace {}: file changed concurrently after backup",
+                out_path.display()
+            );
+        }
+    }
+    let durability =
+        crate::storage::snapshot_file::write_replacing(out_path, CONFIG_WRITE_WHAT, new_bytes)?;
+    crate::storage::snapshot_file::require_durable(durability)
+}
+
 // ---------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------
@@ -296,24 +529,24 @@ pub fn run(args: MigrateToPermissionsArgs, out: &mut CliOutput<'_>) -> Result<()
 
     // Dry-run is the default. We treat "no --config-out AND no
     // --dry-run" as dry-run too, matching the K11 spec.
-    let dry_run = args.dry_run || args.config_out.is_none();
-    if dry_run {
+    let Some(out_path) = (!args.dry_run)
+        .then_some(args.config_out.as_deref())
+        .flatten()
+    else {
         // Print to stdout. The rendered block already ends in a
         // newline, so no extra `\n` here.
         write!(out.stdout, "{rendered}")?;
         return Ok(());
-    }
+    };
 
     // Write path. Either standalone (different file) or in-place merge
     // (same file as the input). Compare canonical paths so a relative
     // and absolute reference to the same file still take the merge
     // branch.
-    let out_path = args.config_out.clone().expect(EXPECT_CHECKED_ABOVE);
-    let same_file = same_path(&in_path, &out_path);
+    let same_file = same_path(&in_path, out_path);
     if same_file {
         let merged = merge_in_place(&raw, &rendered);
-        std::fs::write(&out_path, merged)
-            .with_context(|| format!("write merged config to {}", out_path.display()))?;
+        write_config_safely(out_path, merged.as_bytes(), Some(raw.as_bytes()))?;
         writeln!(
             out.stdout,
             "merged {} migrated rule(s) into {}",
@@ -321,8 +554,7 @@ pub fn run(args: MigrateToPermissionsArgs, out: &mut CliOutput<'_>) -> Result<()
             out_path.display()
         )?;
     } else {
-        std::fs::write(&out_path, &rendered)
-            .with_context(|| format!("write rendered block to {}", out_path.display()))?;
+        write_config_safely(out_path, rendered.as_bytes(), None)?;
         writeln!(
             out.stdout,
             "wrote {} migrated rule(s) to {}",
@@ -374,28 +606,23 @@ pub fn run_with_paths(
     let block = translate(&legacy);
     let rendered = render_permissions_block(&block);
 
-    let dry = dry_run || config_out.is_none();
-    if dry {
+    let Some(out_path) = (!dry_run).then_some(config_out).flatten() else {
         write!(out.stdout, "{rendered}")?;
         return Ok(rendered);
-    }
+    };
 
-    let out_path = config_out.expect(EXPECT_CHECKED_ABOVE);
     if same_path(in_path, out_path) {
         let merged = merge_in_place(&raw, &rendered);
-        std::fs::write(out_path, merged)
-            .with_context(|| format!("write merged to {}", out_path.display()))?;
-    } else if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create parent of {}", out_path.display()))?;
-        std::fs::write(out_path, &rendered)
-            .with_context(|| format!("write rendered to {}", out_path.display()))?;
+        write_config_safely(out_path, merged.as_bytes(), Some(raw.as_bytes()))?;
     } else {
-        std::fs::write(out_path, &rendered)
-            .with_context(|| format!("write rendered to {}", out_path.display()))?;
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create parent of {}", out_path.display()))?;
+        }
+        write_config_safely(out_path, rendered.as_bytes(), None)?;
     }
     writeln!(
         out.stdout,
@@ -405,6 +632,10 @@ pub fn run_with_paths(
     )?;
     Ok(rendered)
 }
+
+#[cfg(test)]
+#[path = "governance_migrate_10257_tests.rs"]
+mod governance_migrate_10257_tests;
 
 // ---------------------------------------------------------------------------
 // Tests

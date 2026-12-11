@@ -1,0 +1,63 @@
+# PENDING-FIX ledger for scripts/check-docs-vs-ssot.sh
+# (the #2492 generalised numeric-claim scanner).
+#
+# FORMAT, one entry per line, whitespace-separated, everything from the
+# first `#` is commentary:
+#
+#     <doc-file> <RULE_KEY> <claimed-value> #<issue> <note>
+#
+# The key is deliberately (file, rule, claimed-value) and NOT a line
+# number: the document-correction lanes reflow these files, and a
+# line-keyed suppression would silently re-open itself on a reflow.
+#
+# A MALFORMED entry HARD-FAILS the gate — the ledger cannot rot into
+# prose. A STALE entry (one that suppresses nothing, i.e. the claim has
+# been corrected) is a loud NOTICE and NOT a failure, exactly as
+# `dual-trigger-cancel-allow.txt` handles `token-budget.yml`: a stale
+# entry can only suppress a failure that no longer happens, and failing
+# on it would red whichever PR lost the race to the lane that removed
+# the claim. Delete a NOTICE'd line; that is the burn-down.
+#
+# ---------------------------------------------------------------------
+# WHY THIS LEDGER EXISTS AT ALL (2026-08-01, #2492).
+#
+# The 3x7 claims audit (docs/audit/3x7-claims-register-2026-08-01.md)
+# found 71 FALSE/OVERCLAIMED published claims, five of them stale SSOT
+# values on README.md that this gate greened. Widening the pattern set
+# (the fix) makes the gate reject them — correctly — but the DOCUMENTS
+# are being corrected by five sibling lanes IN PARALLEL with this gate.
+# Landing the widened pattern set with an empty ledger would red every
+# one of those PRs on a claim they are already fixing.
+#
+# So every entry below is a claim the widened scanner NOW REJECTS at
+# `03bbd556`, held open only until its correcting lane merges. This
+# gate must merge AFTER them; each merge should turn one or more of
+# these lines into a NOTICE, and the NOTICE is the instruction to
+# delete the line. When the file is empty except this header, the
+# burn-down is complete and the gate is unconditional.
+#
+# The values below are the CANONICAL ones the corrected documents must
+# carry (src/lib.rs:345/:375/:415/:434, src/storage/migrations.rs:867,
+# src/models/memory.rs:1097, src/mcp/registry.rs:295):
+#   routes 96 · unique paths 82 · schema 88 · Memory fields 30
+#   tools at `--profile full` 103 · CLI 91 default / 93 sal
+#   (2026-08-22 #2402: routes 94->96, paths 80->82, CLI 90->91 / 92->93 for
+#    the operator quarantine route-OUT pair + the `quarantine` subcommand.)
+#   current release 1.0.0 (Cargo.toml)
+# ---------------------------------------------------------------------
+
+# --- README.md — BURNED DOWN 2026-08-01 -------------------------------
+# All five README entries were deleted when the README-correction lane
+# merged (#2654). Their NOTICEs were the instruction to delete them, and
+# this is the first live exercise of that loop: the lane landed, the
+# gate went from "5 suppressed" to "5 stale NOTICEs, still green", and
+# the lines came out. The five claims are now HARD-ENFORCED with no
+# suppression: 96 routes / 82 unique paths / 103 tools at
+# `--profile full` / 30-field Memory / schema 88 / 91 CLI default + 93
+# sal, and any paragraph calling itself the current release must name
+# the Cargo.toml version.
+
+# --- ROADMAP.md -------------------------------------------------------
+
+# --- Other DOC_FILES the widened anchors newly reach ------------------
+docs/MIGRATION_QUICKSTART.md EXPECTED_CLI_SUBCOMMANDS_DEFAULT 79            #2492 v0.6->v0.7 comparison table; likely belongs with the three frozen v0.7 guides

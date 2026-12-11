@@ -12,6 +12,11 @@ use clap::Args;
 use models::Tier;
 use std::path::Path;
 
+/// Byte budget of each source excerpt in an auto-consolidated summary. The
+/// cut is moved down to a char boundary (`floor_char_boundary`), so a multi-byte
+/// character at the limit never panics the slice (OWNERSHIP-15).
+const AUTO_CONSOLIDATE_EXCERPT_BYTES: usize = 200;
+
 #[derive(Args)]
 pub struct ConsolidateArgs {
     /// Comma-separated memory IDs
@@ -56,10 +61,47 @@ pub fn run(
         .collect();
     // #1590 — explicit --namespace > configured [storage].default_namespace
     // > git remote > cwd basename > "global" (see `cli::helpers`).
+    let requested_namespace = args.namespace.clone();
     let namespace = crate::cli::helpers::resolve_namespace(args.namespace);
     validate::validate_consolidate(&ids, &args.title, &args.summary, &namespace)?;
+    // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "consolidate", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let consolidator_agent_id = identity::resolve_agent_id(cli_agent_id, None)?;
+    let caller = cli_agent_id
+        .map(str::to_owned)
+        .or_else(identity::resolve_read_visibility_caller);
+    // #3380: validate every source before any derivative write or tombstone.
+    for id in &ids {
+        let mem = db::get(&conn, id)?
+            .ok_or_else(|| anyhow::anyhow!(crate::errors::msg::memory_not_found(id)))?;
+        if !crate::visibility::is_readable_on_query(
+            &mem,
+            caller.as_deref(),
+            requested_namespace.as_deref(),
+        ) {
+            anyhow::bail!(crate::errors::msg::memory_not_found(id));
+        }
+        if caller.as_deref().is_some_and(|c| {
+            !crate::visibility::caller_owns_for_mutation(
+                &mem,
+                c,
+                false,
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::CONSOLIDATE,
+                ),
+            )
+        }) {
+            anyhow::bail!(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY);
+        }
+    }
+
+    // #2121 — the CLI is a CALLER-origin authoring surface for the covenant
+    // clause-1 gate (same posture as CLI `store` / `import`, whose writes are
+    // insert-gated): never substrate-authored. Under
+    // AI_MEMORY_REQUIRE_WHY_TRACE=1 the merged metadata must carry a
+    // why_trace (typically inherited from a gated source row).
     let new_id = db::consolidate(
         &conn,
         &ids,
@@ -69,7 +111,24 @@ pub fn run(
         &Tier::Long,
         "cli",
         &consolidator_agent_id,
+        false,
     )?;
+    // v1.0.0 #3403 — subscription/webhook fan-out for a CLI-originated
+    // consolidation, through the shared funnel the MCP twin calls
+    // (`crate::write_events`). `memory_id` is the NEW row; the merged-away
+    // sources ride in the details block, which is the only record a
+    // subscriber gets of rows that no longer exist.
+    crate::write_events::consolidated(
+        &conn,
+        db_path,
+        &new_id,
+        &namespace,
+        Some(&consolidator_agent_id),
+        &crate::subscriptions::ConsolidatedEventDetails {
+            source_ids: ids.clone(),
+            source_count: ids.len(),
+        },
+    );
     if json_out {
         writeln!(
             out.stdout,
@@ -96,8 +155,15 @@ pub fn run_auto(
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "auto-consolidate", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let consolidator_agent_id = identity::resolve_agent_id(cli_agent_id, None)?;
+    let caller = cli_agent_id
+        .map(str::to_owned)
+        .or_else(identity::resolve_read_visibility_caller);
+
     let tier_filter = if args.short_only {
         Some(Tier::Short)
     } else {
@@ -127,7 +193,30 @@ pub fn run_auto(
             None,
             None,
             None,
+            None, // #1834 valid_at (no as-of)
         )?;
+        // #3380: this discovery surface omits inaccessible and foreign-owned
+        // rows before grouping, including dry-run titles. Never infer an
+        // explicit substrate opt-in from an enumerated namespace.
+        let memories: Vec<_> = memories
+            .into_iter()
+            .filter(|mem| {
+                crate::visibility::is_readable_on_query(
+                    mem,
+                    caller.as_deref(),
+                    args.namespace.as_deref(),
+                ) && caller.as_deref().is_none_or(|c| {
+                    crate::visibility::caller_owns_for_mutation(
+                        mem,
+                        c,
+                        false,
+                        crate::identity::owner_stamp::MutationSite::sqlite(
+                            crate::identity::owner_stamp::funnel::CONSOLIDATE,
+                        ),
+                    )
+                })
+            })
+            .collect();
         if memories.len() < args.min_count {
             continue;
         }
@@ -175,10 +264,20 @@ pub fn run_auto(
                 );
                 let content: String = group
                     .iter()
-                    .map(|m| format!("- {}: {}", m.title, &m.content[..m.content.len().min(200)]))
+                    .map(|m| {
+                        format!(
+                            "- {}: {}",
+                            m.title,
+                            &m.content[..m
+                                .content
+                                .floor_char_boundary(AUTO_CONSOLIDATE_EXCERPT_BYTES)]
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
-                db::consolidate(
+                // #2121 — CLI caller-origin surface (see `run` above):
+                // never substrate-authored.
+                let new_id = db::consolidate(
                     &conn,
                     &ids,
                     &title,
@@ -187,7 +286,22 @@ pub fn run_auto(
                     &Tier::Long,
                     "auto-consolidate",
                     &consolidator_agent_id,
+                    false,
                 )?;
+                // v1.0.0 #3403 — one event per consolidation the sweep
+                // actually commits, through the shared funnel. `--dry-run`
+                // commits nothing and therefore emits nothing.
+                crate::write_events::consolidated(
+                    &conn,
+                    db_path,
+                    &new_id,
+                    &ns.namespace,
+                    Some(&consolidator_agent_id),
+                    &crate::subscriptions::ConsolidatedEventDetails {
+                        source_count: ids.len(),
+                        source_ids: ids.clone(),
+                    },
+                );
                 consolidated_ids.extend(ids);
                 total += group.len();
             }
@@ -376,6 +490,8 @@ mod tests {
         }
         let mem = crate::models::Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: crate::models::Tier::Mid,
             namespace: ns.to_string(),

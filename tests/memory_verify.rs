@@ -17,8 +17,9 @@
 //!    `attest_level="unsigned"`, `signed_by`/`signed_at` both `null`.
 //! 2. Self-signed link (H2 outbound path) → `signature_verified=true`,
 //!    `attest_level="self_signed"`, `signed_by`/`signed_at` populated.
-//! 3. Tampered signature byte → `signature_verified=false`,
-//!    `attest_level="unsigned"`.
+//! 3. Tampered signature byte → `signature_verified=false`, with the
+//!    STORED `attest_level` PRESERVED (#3021 — collapsing a forged
+//!    signature into `"unsigned"` erased the tamper evidence).
 //! 4. Peer-attested link (simulating H3's inbound path) →
 //!    `signature_verified=true`, `attest_level="peer_attested"`.
 //! 5. `link_id` composite form parses identically to explicit-args.
@@ -68,7 +69,7 @@ struct Fixture {
 
 fn setup() -> Fixture {
     let db_tmp = TempDir::new().expect("db tempdir");
-    let keys_tmp = TempDir::new().expect("keys tempdir");
+    let keys_tmp = private_tempdir();
 
     // Point the production-code lookup path at the per-test key dir.
     // SAFETY: caller acquired `ENV_GUARD` before invoking setup.
@@ -165,6 +166,7 @@ fn unsigned_link_reports_unsigned_and_not_verified() {
             "target_id": f.dst_id,
             "relation": "related_to",
         }),
+        None,
     )
     .expect("handle_verify Ok");
 
@@ -205,6 +207,7 @@ fn self_signed_link_verifies_and_reports_self_signed() {
             "target_id": f.dst_id,
             "relation": "related_to",
         }),
+        None,
     )
     .expect("handle_verify Ok");
 
@@ -275,14 +278,23 @@ fn tampered_signature_byte_does_not_verify() {
             "target_id": f.dst_id,
             "relation": "related_to",
         }),
+        None,
     )
     .expect("handle_verify Ok (tampered → false, not Err)");
 
     assert_eq!(body["signature_verified"], json!(false));
+    // #3021 — the FORGED arm must PRESERVE the stored level. Pre-#3021 this
+    // pinned `"unsigned"`, i.e. a forged edge was relabelled "never signed"
+    // and every auditor sweeping `attest_level != 'unsigned'` for signed
+    // edges to re-check skipped exactly the tampered rows. The verdict lives
+    // in `signature_verified` (false) + the null `signed_by`/`signed_at`;
+    // `attest_level` reports what the substrate has RECORDED, which is still
+    // `self_signed` — that is the tamper evidence.
     assert_eq!(
         body["attest_level"],
-        json!("unsigned"),
-        "tampered → on-demand verify reports unsigned regardless of stored column"
+        json!("self_signed"),
+        "tampered → verify preserves the stored attest_level (tamper evidence) \
+         and reports the failure via signature_verified=false"
     );
     assert_eq!(body["signed_by"], json!(null));
     assert_eq!(body["signed_at"], json!(null));
@@ -311,13 +323,16 @@ fn peer_attested_link_verifies_and_reports_peer_attested() {
     };
     kp_mod::save_public_only(&bob_pub, f.keys_tmp.path()).expect("import bob.pub");
 
-    // Bob signs a link off-host.
-    let valid_from = Utc::now().to_rfc3339();
+    // Bob signs a link off-host. `created_at` is attested (#3291) so the
+    // persisted stamp MUST match the pre-image `memory_verify` re-derives.
+    let created_at = Utc::now().to_rfc3339();
+    let valid_from = created_at.clone();
     let signable = sign::SignableLink {
         src_id: &f.src_id,
         dst_id: &f.dst_id,
         relation: "related_to",
         observed_by: Some("bob"),
+        created_at: Some(&created_at),
         valid_from: Some(&valid_from),
         valid_until: None,
     };
@@ -331,12 +346,14 @@ fn peer_attested_link_verifies_and_reports_peer_attested() {
         source_id: f.src_id.clone(),
         target_id: f.dst_id.clone(),
         relation: ai_memory::models::MemoryLinkRelation::RelatedTo,
-        created_at: Utc::now().to_rfc3339(),
+        created_at: created_at.clone(),
         signature: Some(sig),
         observed_by: Some("bob".to_string()),
         valid_from: Some(valid_from.clone()),
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     };
     db::create_link_inbound(&f.conn, &inbound, "peer_attested").expect("create_link_inbound");
     assert_eq!(
@@ -351,6 +368,7 @@ fn peer_attested_link_verifies_and_reports_peer_attested() {
             "target_id": f.dst_id,
             "relation": "related_to",
         }),
+        None,
     )
     .expect("handle_verify Ok");
 
@@ -376,8 +394,8 @@ fn link_id_composite_form_resolves_same_link() {
         .expect("create_link_signed");
 
     let composite = format!("{}--related_to-->{}", f.src_id, f.dst_id);
-    let body =
-        mcp::handle_verify(&f.conn, &json!({ "link_id": composite })).expect("handle_verify Ok");
+    let body = mcp::handle_verify(&f.conn, &json!({ "link_id": composite }), None)
+        .expect("handle_verify Ok");
 
     assert_eq!(body["signature_verified"], json!(false));
     assert_eq!(body["attest_level"], json!("unsigned"));
@@ -403,10 +421,25 @@ fn missing_link_returns_err() {
             "target_id": f.dst_id,
             "relation": "supersedes",
         }),
+        None,
     )
     .unwrap_err();
     assert!(
         err.contains("link not found"),
         "err message should name the failure mode: {err}"
     );
+}
+
+/// #7185 - a key directory must satisfy the #3198 gate whatever the process
+/// umask, so the mode is set on the builder and the directory never exists in a
+/// umask-derived (group-writable) mode.
+fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("keydir-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().expect("private tempdir")
 }

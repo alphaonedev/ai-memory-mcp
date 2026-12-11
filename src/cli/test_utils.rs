@@ -19,7 +19,10 @@
 //!
 //! impl TestEnv {
 //!     /// Allocate a fresh tempdir + DB path. Schema is NOT initialized;
-//!     /// production code paths (db::open) handle migrations idempotently.
+//!     /// write funnels (`db::open`) materialize it. Read-only verbs
+//!     /// (`boot`, `doctor`) refuse a missing file — call
+//!     /// [`materialize_empty_schema`] first when the test wants a
+//!     /// healthy empty store (#3411 / #3434).
 //!     pub fn fresh() -> Self;
 //!
 //!     /// Returns a `CliOutput` borrowing `self.stdout` / `self.stderr`
@@ -79,6 +82,7 @@ use std::path::{Path, PathBuf};
 /// `unsafe` env-var write happens exactly once per test binary.
 pub fn ensure_no_config_env() {
     static INIT: std::sync::Once = std::sync::Once::new();
+    let _ = crate::identity::test_key_dir::install();
     INIT.call_once(|| {
         // SAFETY: `std::env::set_var` is `unsafe` on the 2024 edition
         // because env mutation is process-global. We gate it through
@@ -86,6 +90,10 @@ pub fn ensure_no_config_env() {
         // test thread can read `AI_MEMORY_NO_CONFIG`, which removes
         // the data-race window the unsafety contract is guarding
         // against.
+        // #3198 — doctor Identity (and any other TestEnv consumer) must not
+        // inspect the host `~/.config/ai-memory/keys` (0o775 on umask-0002
+        // self-hosted runners). A missing sandbox would make Identity
+        // CRITICAL and flip doctor exit codes. Never chmod the real store.
         unsafe {
             std::env::set_var("AI_MEMORY_NO_CONFIG", "1");
         }
@@ -103,7 +111,9 @@ pub struct TestEnv {
 
 impl TestEnv {
     /// Allocate a fresh tempdir + DB path. The DB file is *not* created;
-    /// `db::open` will materialize it on first use.
+    /// `db::open` will materialize it on first use. Read-only verbs
+    /// (`boot`, `doctor`) refuse a missing file — use
+    /// [`materialize_empty_schema`] when the test needs an empty store.
     pub fn fresh() -> Self {
         // TEST-5 + TEST-6 — pin `AI_MEMORY_NO_CONFIG=1` for the test
         // process so `AppConfig::load()` never reads the developer's
@@ -115,7 +125,7 @@ impl TestEnv {
         // exercising their actual subject matter (same Once discipline
         // as `ensure_no_config_env` above).
         crate::identity::attest::permissive_attestation_for_lib_tests();
-        let _tmp = tempfile::tempdir().expect("tempdir");
+        let _tmp = crate::identity::test_key_dir::private_tempdir();
         let db_path = _tmp.path().join("ai-memory.db");
         Self {
             db_path,
@@ -149,11 +159,30 @@ impl TestEnv {
     }
 }
 
+/// Materialize an empty schema at `db_path` via the write funnel, then
+/// drop the connection. Read-only verbs (`boot`, `doctor`) refuse a
+/// missing `--db` (#3411 / #3434); tests that want a healthy empty
+/// store must create it here first.
+pub fn materialize_empty_schema(db_path: &Path) {
+    drop(db::open(db_path).expect("materialize empty schema"));
+}
+
 /// Insert one deterministic memory row directly via `db::insert`.
 /// Returns the stored ID (may equal the generated UUID, or a pre-existing
 /// row's id if the upsert merged on hash). Bypasses the CLI entirely.
 pub fn seed_memory(db_path: &Path, namespace: &str, title: &str, content: &str) -> String {
     let conn = db::open(db_path).expect("db::open");
+    seed_memory_on(&conn, namespace, title, content)
+}
+
+/// [`seed_memory`] on a connection the caller already holds (and has
+/// configured — e.g. one whose close must leave its frames in the `-wal`).
+pub fn seed_memory_on(
+    conn: &rusqlite::Connection,
+    namespace: &str,
+    title: &str,
+    content: &str,
+) -> String {
     let now = Utc::now().to_rfc3339();
     let mut metadata = models::default_metadata();
     if let Some(obj) = metadata.as_object_mut() {
@@ -161,9 +190,18 @@ pub fn seed_memory(db_path: &Path, namespace: &str, title: &str, content: &str) 
             "agent_id".to_string(),
             serde_json::Value::String("test-agent".to_string()),
         );
+        // #3176 / Fable #3237 item 4 — CLI reflect routes through MCP
+        // handle_reflect, which now scopes source reads. `collective`
+        // is world-readable so fixtures survive any resolved caller.
+        obj.insert(
+            "scope".to_string(),
+            serde_json::Value::String("collective".to_string()),
+        );
     }
     let mem = models::Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: models::Tier::Mid,
         namespace: namespace.to_string(),
@@ -192,5 +230,5 @@ pub fn seed_memory(db_path: &Path, namespace: &str, title: &str, content: &str) 
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
     };
-    db::insert(&conn, &mem).expect("db::insert")
+    db::insert(conn, &mem).expect("db::insert")
 }

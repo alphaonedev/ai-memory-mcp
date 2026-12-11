@@ -53,6 +53,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -109,18 +111,28 @@ async fn store_with_embedding_then_update_embedding_roundtrip() {
     let dim = usize::try_from(dim_i32).unwrap_or(384);
     let vec: Vec<f32> = (0..dim).map(|i| (i as f32) * 0.001).collect();
     let returned = store
-        .store_with_embedding(&ctx, &m, Some(&vec))
+        .store_with_embedding(&ctx, &m, Some(&vec), Some("test-space#none"))
         .await
         .expect("store_with_embedding");
     assert_eq!(returned, id);
     // update_embedding clears + resets the vector.
     store
-        .update_embedding(&ctx, &id, None)
+        .update_embedding(
+            &ctx,
+            &id,
+            None,
+            &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+        )
         .await
         .expect("clear embedding");
     let vec2: Vec<f32> = (0..dim).map(|i| (i as f32) * 0.002).collect();
     store
-        .update_embedding(&ctx, &id, Some(&vec2))
+        .update_embedding(
+            &ctx,
+            &id,
+            Some(&vec2),
+            &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+        )
         .await
         .expect("reset embedding");
     let got = store.get(&ctx, &id).await.expect("get");
@@ -147,10 +159,11 @@ async fn store_batch_upserts_all_rows_in_order() {
         .collect();
     let ids = store.store_batch(&ctx, &rows).await.expect("store_batch");
     assert_eq!(ids.len(), 5);
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 50,
-        ..Filter::default()
+    let filter = {
+        let mut f = Filter::new();
+        f.namespace = Some(ns.clone());
+        f.limit = 50;
+        f
     };
     let listed = store.list(&ctx, &filter).await.expect("list");
     assert_eq!(listed.len(), 5);
@@ -164,7 +177,7 @@ async fn store_batch_empty_is_noop() {
     };
     let ctx = CallerContext::for_agent("ai:cov4");
     let ids = store.store_batch(&ctx, &[]).await.expect("empty batch");
-    assert!(ids.is_empty());
+    assert_eq!(ids, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -210,6 +223,7 @@ async fn update_all_patch_fields() {
         confidence: Some(0.5),
         metadata: Some(serde_json::json!({"agent_id":"ai:cov4","note":"x"})),
         source_uri: Some("doc:cov4".to_string()),
+        valid_until: None,
         expires_at: None,
         namespace: None,
         lifecycle_state: None,
@@ -450,10 +464,11 @@ async fn recall_hybrid_returns_scored_results() {
         )
         .await
         .unwrap();
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 5,
-        ..Filter::default()
+    let filter = {
+        let mut f = Filter::new();
+        f.namespace = Some(ns.clone());
+        f.limit = 5;
+        f
     };
     let scored = store
         .recall_hybrid(&ctx, &token, None, &filter)
@@ -477,10 +492,11 @@ async fn search_empty_namespace_returns_no_hits() {
     };
     let ctx = CallerContext::for_agent("ai:cov4");
     let ns = uid("cov-empty");
-    let filter = Filter {
-        namespace: Some(ns),
-        limit: 5,
-        ..Filter::default()
+    let filter = {
+        let mut f = Filter::new();
+        f.namespace = Some(ns);
+        f.limit = 5;
+        f
     };
     let hits = store
         .search(&ctx, "nothingmatcheshere", &filter)
@@ -505,6 +521,8 @@ fn link(src: &str, tgt: &str) -> MemoryLink {
         valid_from: None,
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -551,14 +569,14 @@ async fn link_list_links_get_links_for_anchor_and_invalidate() {
 
     // invalidate_link marks the row found.
     let inv = store
-        .invalidate_link(&a, &b, "related_to", None)
+        .invalidate_link(&a, &b, "related_to", None, None)
         .await
         .expect("invalidate_link");
     assert!(inv.found, "existing link must be found on invalidate");
 
     // invalidate of an unknown triple returns found=false.
     let miss = store
-        .invalidate_link(&uid("x"), &uid("y"), "related_to", None)
+        .invalidate_link(&uid("x"), &uid("y"), "related_to", None, None)
         .await
         .expect("invalidate miss");
     assert!(!miss.found);
@@ -586,7 +604,7 @@ async fn link_signed_lands_attest_level() {
         .link_signed(&ctx, &link(&a, &b), None)
         .await
         .expect("link_signed");
-    assert!(!level.is_empty());
+    assert_ne!(level, "");
 }
 
 // ───────────────────────────────────────────────────────────────────

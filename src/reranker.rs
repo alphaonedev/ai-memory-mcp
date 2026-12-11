@@ -11,6 +11,18 @@
 //! - `CrossEncoder::Lexical` — lightweight term-overlap scorer (default).
 //! - `CrossEncoder::Neural` — BERT-based cross-encoder loaded via candle
 //!   from `cross-encoder/ms-marco-MiniLM-L-6-v2` (~80 MB, ONNX-free).
+//!
+//! **Offline / air-gapped installs (#2086).** `AI_MEMORY_EMBED_OFFLINE` /
+//! `HF_HUB_OFFLINE` (the same knob the embedder honors, #1501) makes
+//! [`CrossEncoder::new_neural`] skip the network entirely and resolve the
+//! model files from the hf-hub cache under `$HF_HOME/hub` (else
+//! `$HOME/.cache/huggingface/hub`, the embedder's resolver, #9509). Pre-stage
+//! the three `cross-encoder/ms-marco-MiniLM-L-6-v2` artifacts (`config.json`,
+//! `tokenizer.json`, `model.safetensors`) there for a fully air-gapped
+//! neural-reranker install (see [`CrossEncoder::load_cross_encoder_from_fallback`]
+//! for the exact recipe); an absent file under offline mode bails LOUD and `new_neural`
+//! degrades to `reranker_used = "degraded_lexical"` rather than making a
+//! futile or silent network attempt.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -355,6 +367,7 @@ const CROSS_ENCODER_MODEL_ID: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
 /// Bare configured-model spelling for the default reranker — shared with
 /// the `ai-memory config migrate` template (#1558 batch 6).
 pub(crate) const DEFAULT_RERANKER_MODEL: &str = "ms-marco-MiniLM-L-6-v2";
+
 /// Model-architecture ceiling on the cross-encoder input sequence.
 /// Per-consumer truncation (e.g. the #1604 rerank cap below) may go
 /// tighter, never looser — the resolver clamps against this value.
@@ -402,6 +415,359 @@ pub fn set_rerank_max_seq(tokens: usize) {
 /// The effective rerank sequence cap for this process.
 fn rerank_max_seq() -> usize {
     *RERANK_MAX_SEQ.get().unwrap_or(&RERANK_MAX_SEQ_DEFAULT)
+}
+
+// ---------------------------------------------------------------------------
+// v1.0.0 #2608 — wall-clock budget for the autonomous-tier neural rerank
+// ---------------------------------------------------------------------------
+
+/// #2608 — wall-clock budget for the cross-encoder rerank stage, in
+/// milliseconds. The DATA-lane sibling of the #2577 recall-embed budget
+/// (`AI_MEMORY_RECALL_EMBED_BUDGET_MS`).
+///
+/// **Why the rerank needs its own budget.** On the reference corpus the
+/// cross-encoder forward is the LARGER read-path term (~1,063 ms of a
+/// ~1,290 ms autonomous p50); a long-content corpus pushed warm autonomous
+/// recall to ~4 s (#1588). Left unbounded that is an AVAILABILITY defect,
+/// not merely a latency one, exactly as #2577 documents for the query
+/// embed: on MCP stdio the single-threaded JSON-RPC loop (the #965 audit)
+/// stalls EVERY subsequent tool call, and on the HTTP daemon each recall
+/// holds an admission permit (#2032 M3), so sustained rerank latency sheds
+/// HEALTHY traffic — including durable-truth writes — with 503s.
+///
+/// **Why PRE-FLIGHT admission, not a mid-flight abort.** A candle BERT
+/// forward is a synchronous CPU call with NO yield/cancellation point, and
+/// the pool cap ([`RERANK_POOL_MAX`]) makes each rerank ONE forward over
+/// ≤ 20 candidates (no mid-flight checkpoint). A wall-clock timeout could
+/// only abandon the waiting thread while the forward keeps burning a core —
+/// strictly worse at fleet scale (it converts a latency problem into
+/// CPU-exhaustion, firing hardest when the fleet is busiest). So the budget
+/// is enforced as a PRE-FLIGHT decision: estimate the forward's cost BEFORE
+/// it starts (from candidate count × padded token length, both known up
+/// front) and, when the estimate exceeds the budget, SKIP the neural stage
+/// and ship the pre-rerank hybrid ordering. This is deterministic given the
+/// same inputs (no load-dependent ordering) and never starts an over-budget
+/// forward. The budget GRAMMAR is copied verbatim from #2577; the
+/// ENFORCEMENT differs by necessity — resolved by the 5-agent vote
+/// (`4d3ea1c5`), 4-1 for pre-flight admission over a measured
+/// `recv_timeout` degrade.
+///
+/// On a degrade the recall **stays hybrid** (fewer, FTS/semantic-ranked
+/// results, NOT cross-encoded) and the operator's configured
+/// [`RerankerScoreFloor`] is still applied (the floor lives in the outer
+/// [`BatchedReranker::rerank`], so a skip cannot silently return rows the
+/// operator configured to be dropped). That is a DEGRADE, never a wrong
+/// result — the durable memory text is untouched and recall is pure.
+///
+/// Tri-state, mirroring [`crate::embeddings::ENV_RECALL_EMBED_BUDGET_MS`]:
+/// unset ⇒ [`RERANK_BUDGET_MS_DEFAULT`]; an explicit `0` ⇒ DISABLED (the
+/// pre-#2608 unbounded behaviour); unparseable ⇒ the default + a WARN (an
+/// unrecognised token must never silently WIDEN the failure window — the
+/// #131/FBL-14 rule).
+pub const ENV_RERANK_BUDGET_MS: &str = "AI_MEMORY_RERANK_BUDGET_MS";
+
+/// #2608 — compiled default for [`ENV_RERANK_BUDGET_MS`].
+///
+/// 2000 ms is the substrate's declared read-class ceiling
+/// (`crate::hooks::timeouts::READ_CLASS_DEADLINE_MS`), the same value
+/// #2577 uses for the query-embed budget, so the codebase holds ONE answer
+/// to "how long may a read spend on an out-of-process side quest". On the
+/// #2576 reference corpus (≤ 20 pairs × ~135 padded tokens) the estimate is
+/// ~1,080 ms — comfortably under 2,000 ms — so under the measured
+/// distribution the gate fires on approximately nothing. It is a TAIL
+/// cutter aimed at pathological long-content batches (the #1588 ~4 s case),
+/// not a throughput governor.
+pub const RERANK_BUDGET_MS_DEFAULT: u64 = 2_000;
+
+/// Cached resolution of [`ENV_RERANK_BUDGET_MS`]. Read on the rerank hot
+/// path, so resolved once and cached — the `recall_embed_budget` /
+/// `strict_dim_enabled` direct-read pattern.
+///
+/// Deliberately NOT a boot-seeded `OnceLock`: a seed-based knob is inert in
+/// any process that does not cross the seeding funnel (the #2233
+/// "defaults lie" class). A direct cached read is correct in every process,
+/// including CLI one-shots and library callers.
+///
+/// `u64::MAX` is the uninitialised sentinel (an unreachable budget value).
+static RERANK_BUDGET_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Pure tri-state resolution of the rerank budget (`0` = disabled) from an
+/// already-read env value, so the grammar is testable without touching the
+/// process env (the #2115/#2146 env-lock hazard). Mirrors #2577: `None`
+/// (unset) ⇒ default; explicit `0` ⇒ disabled; a parseable value wins;
+/// unparseable ⇒ default + a WARN (never silently WIDEN the failure window,
+/// the #131/FBL-14 rule).
+fn resolve_rerank_budget_ms(var: Option<&str>) -> u64 {
+    match var {
+        None => RERANK_BUDGET_MS_DEFAULT,
+        Some(raw) => match raw.trim().parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => {
+                tracing::warn!(
+                    target: "rerank.budget",
+                    value = %raw,
+                    default_ms = RERANK_BUDGET_MS_DEFAULT,
+                    "unparseable {ENV_RERANK_BUDGET_MS}; falling back to the \
+                     compiled default (an unrecognised token must never widen the \
+                     failure window)"
+                );
+                RERANK_BUDGET_MS_DEFAULT
+            }
+        },
+    }
+}
+
+/// Resolve the raw configured rerank budget in ms (`0` = disabled),
+/// caching the first read. Tri-state per [`ENV_RERANK_BUDGET_MS`].
+fn rerank_budget_ms_resolved() -> u64 {
+    let cached = RERANK_BUDGET_MS.load(Ordering::Relaxed);
+    if cached != u64::MAX {
+        return cached;
+    }
+    let resolved = resolve_rerank_budget_ms(std::env::var(ENV_RERANK_BUDGET_MS).ok().as_deref());
+    RERANK_BUDGET_MS.store(resolved, Ordering::Relaxed);
+    resolved
+}
+
+/// The effective rerank budget for this process, in ms. `None` when the
+/// operator explicitly disabled it with `0`.
+fn rerank_budget_ms() -> Option<u64> {
+    match rerank_budget_ms_resolved() {
+        0 => None,
+        ms => Some(ms),
+    }
+}
+
+/// The effective rerank budget for this process. `None` when disabled.
+/// Public companion of [`rerank_budget_ms`] for operator diagnostics /
+/// capability reporting, mirroring [`crate::embeddings::recall_embed_budget`].
+#[must_use]
+pub fn rerank_budget() -> Option<std::time::Duration> {
+    rerank_budget_ms().map(std::time::Duration::from_millis)
+}
+
+/// Test-only override for the #2608 budget cache (the
+/// [`crate::embeddings::set_recall_embed_budget_for_test`] twin — avoids
+/// the #2115/#2146 env-lock hazard). `None` re-reads the env on the next
+/// call. Process-global: restore `None` before returning.
+#[doc(hidden)]
+pub fn set_rerank_budget_for_test(forced: Option<u64>) {
+    RERANK_BUDGET_MS.store(forced.unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+/// #2608 — WordPiece byte→token proxy divisor. English WordPiece averages
+/// ~4 bytes per token; used to estimate a tokenized length WITHOUT running
+/// a real tokenizer, so the pre-flight cost estimate is a pure, model-free
+/// function (the property the pre-flight budget requires over an
+/// un-cancellable forward).
+const RERANK_EST_BYTES_PER_TOKEN: usize = 4;
+
+/// #2608 — BERT structural tokens per (query, document) pair
+/// (`[CLS] query [SEP] document [SEP]`).
+const RERANK_EST_STRUCTURAL_TOKENS: usize = 3;
+
+/// #2608 — estimated wall-clock cost of the batched cross-encoder forward,
+/// in nanoseconds per (pair × padded-token). Grounded in the #2608
+/// reference measurement — a ~20-pair × ~135-padded-token rerank measured
+/// ~1,063 ms ⇒ ~0.39 ms per pair-token, rounded UP to 0.4 ms so the
+/// admission gate errs toward protecting availability. This is an ESTIMATE,
+/// not a measured guarantee: CI cannot run the candle forward (no weights),
+/// so the wall-clock budget is a ceiling and this coefficient is the
+/// admission proxy the un-cancellable synchronous forward forces. A named
+/// `const` (not a scattered literal) so it is a single audited, calibratable
+/// knob.
+const RERANK_FORWARD_NANOS_PER_PAIR_TOKEN: u64 = 400_000;
+
+/// #2608 — cheap, deterministic, tokenizer-free proxy for the WordPiece
+/// token length of a string (byte length / [`RERANK_EST_BYTES_PER_TOKEN`],
+/// rounded up).
+fn est_token_len(s: &str) -> usize {
+    s.len().div_ceil(RERANK_EST_BYTES_PER_TOKEN)
+}
+
+/// #2608 — estimate the wall-clock cost (ms) of the batched neural
+/// cross-encoder forward for `candidates`, BEFORE the (synchronous,
+/// un-cancellable) forward runs.
+///
+/// The batched forward pads every row to the LONGEST tokenized length
+/// present in the pooled head (`BatchLongest`, #2576) and truncates at
+/// [`rerank_max_seq`], so cost ≈ pooled_count × padded_seq_len. The padded
+/// length is proxied from byte length via [`est_token_len`] (no real
+/// tokenizer needed). The longest length is taken over ALL candidates
+/// rather than only the top-[`RERANK_POOL_MAX`] scored head: the head is
+/// selected by SCORE and token length is uncorrelated with score, so the
+/// longest doc may sit in the tail — using the corpus-max UPPER-BOUNDS the
+/// true batch-longest of the scored head, which is deliberately CONSERVATIVE
+/// (biases toward degrading, i.e. toward protecting availability; a degrade
+/// is fewer/hybrid results, never a wrong result).
+fn estimate_rerank_forward_ms(query: &str, candidates: &[(Memory, f64)]) -> u64 {
+    if candidates.is_empty() {
+        return 0;
+    }
+    let max_seq = rerank_max_seq();
+    let query_tokens = est_token_len(query);
+    let longest_padded = candidates
+        .iter()
+        .map(|(mem, _)| {
+            // document = "{title} {content}" (embedding_document).
+            let doc_tokens = est_token_len(&mem.title) + est_token_len(&mem.content);
+            (query_tokens + doc_tokens + RERANK_EST_STRUCTURAL_TOKENS).min(max_seq)
+        })
+        .max()
+        .unwrap_or(0);
+    let pooled = candidates.len().min(RERANK_POOL_MAX);
+    let pooled_u64 = u64::try_from(pooled).unwrap_or(u64::MAX);
+    let longest_u64 = u64::try_from(longest_padded).unwrap_or(u64::MAX);
+    let work = pooled_u64.saturating_mul(longest_u64);
+    work.saturating_mul(RERANK_FORWARD_NANOS_PER_PAIR_TOKEN) / 1_000_000
+}
+
+/// #2608 — the pluggable (query, document) relevance scorer seam.
+///
+/// The production neural cross-encoder ([`CrossEncoder`]) implements it, so
+/// its behaviour is byte-identical. A test double implements it to drive the
+/// neural-rerank blend + the budget-degrade branch in CI WITHOUT downloading
+/// the BERT model — on a CI host [`CrossEncoder::new_neural`] always returns
+/// the lexical fallback, so [`CrossEncoder::neural_score_pairs`] would
+/// otherwise have zero coverage. Mirrors the shipped
+/// [`crate::embeddings::Embed`] trait / [`crate::embeddings::Embedder`] enum
+/// swappable-for-tests pattern.
+pub trait PairScorer: Send + Sync {
+    /// Cross-encoder relevance scores for a (already pool-capped) candidate
+    /// slice, one score in `[0, 1]` per candidate in input order.
+    fn score_pairs(&self, query: &str, candidates: &[(Memory, f64)]) -> Vec<f32>;
+
+    /// Whether this scorer runs the (costly, budget-gated) neural forward.
+    /// The pre-flight rerank budget only gates neural scorers — lexical
+    /// scoring is CPU-trivial and never budgeted.
+    fn scorer_is_neural(&self) -> bool;
+}
+
+impl PairScorer for CrossEncoder {
+    fn score_pairs(&self, query: &str, candidates: &[(Memory, f64)]) -> Vec<f32> {
+        self.pair_scores(query, candidates)
+    }
+
+    fn scorer_is_neural(&self) -> bool {
+        self.is_neural()
+    }
+}
+
+/// #2608 — the single-query rerank blend, parameterised over a
+/// [`PairScorer`] so a test double can drive it without a BERT model.
+///
+/// Byte-identical to the pre-#2608 body of
+/// [`CrossEncoder::rerank_with_reflection_boost`] (which now delegates
+/// here) — the L2-8 boost-free equivalence pin
+/// (`rerank == rerank_with_reflection_boost(.., disabled())`) still holds.
+/// The pre-flight budget gate lives in [`BatchedReranker::rerank_unfloored`]
+/// (the production dispatch chokepoint), NOT here, so this core stays a pure
+/// blend usable by both the direct path and the coalesced worker.
+fn rerank_pairs_core(
+    scorer: &dyn PairScorer,
+    query: &str,
+    candidates: Vec<(Memory, f64)>,
+    boost_config: &ReflectionBoostConfig,
+) -> Vec<(Memory, f64)> {
+    let (head, tail) = split_rerank_pool(candidates);
+    let ce_scores = scorer.score_pairs(query, &head);
+    let mut scored: Vec<(Memory, f64)> = head
+        .into_iter()
+        .zip(ce_scores)
+        .map(|((mem, original_score), ce_score)| {
+            let blended =
+                ORIGINAL_WEIGHT * original_score + CROSS_ENCODER_WEIGHT * f64::from(ce_score);
+            let factor = boost_config.factor_for(&mem);
+            (mem, finite_or_floor(blended * factor))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    scored.extend(tail);
+    scored
+}
+
+/// #2608 — the pre-flight budget DEGRADE result: the pre-rerank hybrid
+/// ordering (candidates sorted by their incoming hybrid score descending),
+/// with NO neural forward. The caller ([`BatchedReranker::rerank`]) applies
+/// the operator's [`RerankerScoreFloor`] to this, so the degrade honours
+/// `AI_MEMORY_RERANK_SCORE_FLOOR` exactly as the cross-encoded path does.
+///
+/// Note the floor was calibrated against the BLENDED post-rerank score
+/// (`0.6·original + 0.4·ce`); on the hybrid degrade scale it compares
+/// against the raw incoming score. [`RerankerScoreFloor::RelativeToTop`] is
+/// scale-invariant (safe); [`RerankerScoreFloor::Absolute`] is
+/// scale-sensitive — documented so an operator can reason about the degrade.
+fn degrade_to_hybrid_ordering(mut candidates: Vec<(Memory, f64)>) -> Vec<(Memory, f64)> {
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    candidates
+}
+
+/// v1.0.0 #2576 — should this process construct the neural cross-encoder?
+///
+/// The rerank stage only runs when recall reached `mode == "hybrid"`, and
+/// recall only reaches hybrid when a query embedding was produced. So with
+/// no embedder the cross-encoder is UNREACHABLE — every recall returns
+/// `mode:keyword` — yet pre-#2576 both boot sites decided on
+/// `tier_config.cross_encoder` ALONE, so a deployment whose embedder failed
+/// (#1593) or whose API embedder was refused by
+/// `AI_MEMORY_INFERENCE_EGRESS` (env #131) still paid the ms-marco model
+/// load and its resident memory for a stage that could never fire. On MCP
+/// stdio it also paid that load before it could answer `initialize`.
+///
+/// Gate on the RESOLVED embedder, never on the tier: the tier still reads
+/// "autonomous" when the embedder failed, which is precisely the bug.
+///
+/// Extracted as a pure predicate so the decision is assertable in CI
+/// without model weights: whether `new_neural()` yields the neural or the
+/// degraded lexical variant depends on the cache the host has staged
+/// (#9509), so a test that asserted the resulting VARIANT would test the
+/// host, not this decision.
+#[must_use]
+pub fn should_build_cross_encoder(
+    tier_enables_cross_encoder: bool,
+    embedder_present: bool,
+) -> bool {
+    tier_enables_cross_encoder && embedder_present
+}
+
+/// v1.0.0 #2576 — build the padding + truncation configured tokenizer the
+/// batched cross-encoder forward consumes.
+///
+/// Extracted as a pure function of `(source tokenizer, max_seq)` so the
+/// configuration is assertable in CI without model weights: the neural
+/// forward itself is unreachable on a CI host (no HF cache, no egress), but
+/// the tokenizer configuration that governs its input shape is not.
+///
+/// **Padding is [`tokenizers::PaddingStrategy::BatchLongest`], NOT a fixed
+/// pad to `max_seq`.** This distinction is load-bearing and was mis-stated
+/// in the #1604 rationale: the batch is padded to the longest sequence
+/// *present in that batch*, so a corpus of short memories never pays for
+/// the cap. `max_seq` is a TRUNCATION bound — it only binds when a pair
+/// actually tokenizes longer than the cap, and when it binds it DISCARDS
+/// document tokens the cross-encoder would otherwise have scored.
+///
+/// # Errors
+///
+/// Propagates a tokenizer error from `with_truncation`.
+fn build_batch_tokenizer(source: &Tokenizer, max_seq: usize) -> Result<Tokenizer> {
+    let mut configured = source.clone();
+    let padding = tokenizers::PaddingParams {
+        strategy: tokenizers::PaddingStrategy::BatchLongest,
+        direction: tokenizers::PaddingDirection::Right,
+        pad_id: 0,
+        pad_type_id: 0,
+        pad_token: "[PAD]".to_string(),
+        ..Default::default()
+    };
+    configured.with_padding(Some(padding));
+    let truncation = tokenizers::TruncationParams {
+        max_length: max_seq,
+        ..Default::default()
+    };
+    configured
+        .with_truncation(Some(truncation))
+        .map_err(|e| anyhow::anyhow!("failed to set rerank truncation: {e}"))?;
+    Ok(configured)
 }
 
 /// v0.7.0 L2-8 — default multiplicative boost applied to `Reflection`-kind
@@ -538,6 +904,26 @@ pub enum CrossEncoder {
     Neural {
         model: Arc<BertModel>,
         tokenizer: Arc<Tokenizer>,
+        /// v1.0.0 #2576 — the padding+truncation-configured tokenizer used
+        /// by the batched forward, built at most ONCE per encoder.
+        ///
+        /// Pre-#2576 [`Self::neural_score_pairs`] did
+        /// `tokenizer.clone()` on EVERY rerank call and re-applied
+        /// `with_padding` + `with_truncation` each time — a deep clone of
+        /// the 30k-entry WordPiece vocabulary per recall. The configured
+        /// tokenizer is invariant after boot because [`rerank_max_seq`]
+        /// reads a process-wide `OnceLock`, so the clone is pure waste.
+        ///
+        /// This is a `OnceLock` populated at FIRST USE, deliberately NOT
+        /// at construction: `rerank_max_seq()` is seeded by
+        /// `set_rerank_max_seq` during boot, and building the tokenizer
+        /// eagerly in the constructor would bake whatever value was
+        /// resolved at construction time. Baking it would silently turn
+        /// an operator's `AI_MEMORY_RERANK_MAX_SEQ` into a no-op if a
+        /// future refactor ever moved encoder construction ahead of the
+        /// seed — the "defaults lie" class of #2233. First-use
+        /// initialisation preserves the pre-#2576 read timing exactly.
+        batch_tokenizer: Arc<std::sync::OnceLock<Tokenizer>>,
         classifier_weight: Tensor,
         classifier_bias: Tensor,
         device: Device,
@@ -571,7 +957,47 @@ impl CrossEncoder {
     /// neural→lexical degrade. The eprintln remains for backward-compat
     /// startup logs.
     pub fn new_neural() -> Self {
-        match Self::load_neural() {
+        Self::degrade_on_err(Self::load_neural())
+    }
+
+    /// #9509/#9515 - the neural encoder built from the staged offline cache
+    /// ONLY (the `$HF_HOME/hub` resolver of
+    /// [`Self::load_cross_encoder_from_fallback`]). No network branch exists
+    /// here, whatever the environment holds, so a test that needs the real
+    /// model can never fetch it; a missing cache is the named offline error,
+    /// never a silent lexical fallback. Hidden from the docs: it exists for
+    /// the test suites.
+    ///
+    /// # Errors
+    /// The offline cache-miss error, or a model build error.
+    #[doc(hidden)]
+    pub fn new_neural_staged() -> Result<Self> {
+        Self::load_neural_from(Self::load_cross_encoder_from_fallback()?)
+    }
+
+    /// #9509/#9515 - [`Self::new_neural`] against the hf-hub cache rooted at
+    /// `hub` only: never the network and never the environment, so a test
+    /// over an empty `hub` has exactly one outcome (the degraded lexical
+    /// encoder, through the same degrade path as `new_neural`). Hidden from
+    /// the docs: it exists for the test suites.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new_neural_in(hub: &std::path::Path) -> Self {
+        let repo_dir = crate::embeddings::Embedder::hf_repo_dir(hub, CROSS_ENCODER_MODEL_ID);
+        let files = Self::first_complete_snapshot(&repo_dir).ok_or_else(|| {
+            anyhow::anyhow!(
+                "cross-encoder model files not found in pre-stage dir: {}",
+                repo_dir.display()
+            )
+        });
+        Self::degrade_on_err(files.and_then(Self::load_neural_from))
+    }
+
+    /// The one neural-to-lexical degrade of every neural constructor: a
+    /// load error becomes `Lexical { degraded: true }`, logged as the
+    /// structured `reranker.fallback` event.
+    fn degrade_on_err(loaded: Result<Self>) -> Self {
+        match loaded {
             Ok(ce) => ce,
             Err(e) => {
                 tracing::warn!(
@@ -587,24 +1013,197 @@ impl CrossEncoder {
         }
     }
 
-    fn load_neural() -> Result<Self> {
-        let device = Device::Cpu;
+    /// v1.0.0 #2576 — pay the cross-encoder's first-forward cost HERE
+    /// instead of on the first user recall.
+    ///
+    /// The encoder is constructed at boot ("neural cross-encoder ready"),
+    /// but construction only mmaps the safetensors; the FIRST forward pass
+    /// is what faults the weight pages in and selects the gemm kernels for
+    /// the batch shape. Measured on the #2576 corpus that made the first
+    /// autonomous recall ~6.1 s against a ~1.3 s warm p50 — a 4-5x cold
+    /// cliff paid by whichever caller happened to arrive first.
+    ///
+    /// Runs one tiny synthetic `[1, L]` forward over throwaway text. It
+    /// also populates the `batch_tokenizer` `OnceLock`, so the first real
+    /// recall pays neither the tokenizer build nor the cold forward.
+    ///
+    /// **Never call this on a request thread, and never let it gate a
+    /// readiness signal** — on MCP stdio a multi-second inline warm-up
+    /// before `initialize` answers would be strictly worse than one slow
+    /// recall (a host that times out leaves the operator with no substrate
+    /// at all). Both production call sites dispatch it onto a detached
+    /// background thread.
+    ///
+    /// A no-op on the lexical variant. Failures are logged at debug and
+    /// swallowed: warm-up is an optimisation, and a warm-up that could
+    /// break recall would be a worse defect than the latency it removes.
+    pub fn warm_up(&self) {
+        let Self::Neural { .. } = self else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        // One representative pair. Content length is irrelevant to the
+        // kernels selected (BatchLongest pads to the batch, not to
+        // max_seq), so a short synthetic pair is sufficient to fault in
+        // the weights and warm the gemm path.
+        let scores = self.pair_scores(
+            "warm up query",
+            &[(
+                Memory {
+                    title: "warm up".to_string(),
+                    content: "cross encoder warm up document".to_string(),
+                    ..Memory::default()
+                },
+                0.0,
+            )],
+        );
+        tracing::debug!(
+            target: "reranker.warmup",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            scored = scores.len(),
+            "cross-encoder warm-up forward complete"
+        );
+    }
 
+    /// #2086 (unlock condition (i) named by #1867/#1969) — resolve the
+    /// cross-encoder's config/tokenizer/weights, honoring the substrate-wide
+    /// offline guard ([`crate::embeddings::Embedder::remote_fetch_disabled`],
+    /// `AI_MEMORY_EMBED_OFFLINE`/`HF_HUB_OFFLINE`).
+    ///
+    /// **Offline mode:** resolve from the hf-hub repo cache dir via a plain
+    /// filesystem existence check — no hf-hub API, no network — mirroring
+    /// [`crate::embeddings::Embedder::load_from_fallback`]'s pattern. #2114:
+    /// the resolver scans EVERY `snapshots/*` leaf under the repo dir (not just
+    /// the hand-staged `snapshots/main`), so a cache populated by an earlier
+    /// online run — which hf-hub writes under `snapshots/<commit-hash>/` — is
+    /// resolved as well as the air-gap hand-stage. No complete leaf found bails
+    /// LOUD with an actionable message naming the repo dir + model id (no
+    /// silent network attempt); `new_neural` then surfaces
+    /// `reranker_used = "degraded_lexical"`.
+    ///
+    /// **Online mode:** unconditional hf-hub network fetch, byte-identical
+    /// to the pre-#2086 behavior.
+    fn resolve_cross_encoder_files()
+    -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+        if crate::embeddings::Embedder::remote_fetch_disabled() {
+            return Self::load_cross_encoder_from_fallback();
+        }
         let api = Api::new().context("failed to init HuggingFace Hub API")?;
         let repo = api.repo(Repo::new(
             CROSS_ENCODER_MODEL_ID.to_string(),
             RepoType::Model,
         ));
+        Ok((
+            repo.get(crate::embeddings::HF_CONFIG_FILE)
+                .context("failed to download config.json")?,
+            repo.get(crate::embeddings::HF_TOKENIZER_FILE)
+                .context("failed to download tokenizer.json")?,
+            repo.get(crate::embeddings::HF_WEIGHTS_FILE)
+                .context("failed to download model.safetensors")?,
+        ))
+    }
 
-        let config_path = repo
-            .get(crate::embeddings::HF_CONFIG_FILE)
-            .context("failed to download config.json")?;
-        let tokenizer_path = repo
-            .get(crate::embeddings::HF_TOKENIZER_FILE)
-            .context("failed to download tokenizer.json")?;
-        let weights_path = repo
-            .get(crate::embeddings::HF_WEIGHTS_FILE)
-            .context("failed to download model.safetensors")?;
+    /// #2086 — pure offline (cache-dir-only) assembly of the three
+    /// cross-encoder file paths under the hf-hub repo cache dir. Bails LOUD
+    /// naming the repo dir + the model id when no complete snapshot leaf is
+    /// found — never a silent network attempt, never a silent lexical fallback
+    /// (the caller, [`Self::resolve_cross_encoder_files`], only reaches this
+    /// function when the offline knob is already set).
+    ///
+    /// #2114: resolves BOTH the hand-staged air-gap layout (`snapshots/main`)
+    /// AND a cache populated by an earlier online `hf-hub` fetch
+    /// (`snapshots/<commit-hash>`) by scanning every `snapshots/*` leaf under
+    /// the repo dir, so the documented "ran online once, now offline" path no
+    /// longer silently degrades to lexical.
+    ///
+    /// #9509: the repo dir is `models--cross-encoder--ms-marco-MiniLM-L-6-v2`
+    /// under [`crate::embeddings::Embedder::hf_hub_root`], the resolver the
+    /// embedder uses: `$HF_HOME/hub` when `HF_HOME` is set (the job-private
+    /// home of the CI legs, vote D2-1/D2-3), else
+    /// `$HOME/.cache/huggingface/hub`. A loader that read `HOME` alone would
+    /// miss the staged cache or load the runner user's own one.
+    ///
+    /// **Pre-stage recipe for air-gapped operators / image builds** (with
+    /// `HF_HOME` unset; under `HF_HOME` the hub is `$HF_HOME/hub`):
+    ///
+    /// ```text
+    /// mkdir -p "$HOME/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/main"
+    /// cd "$HOME/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/main"
+    /// # From a networked host (or the vendor artifact mirror), download the
+    /// # three cross-encoder/ms-marco-MiniLM-L-6-v2 files by name into this
+    /// # directory: config.json, tokenizer.json, model.safetensors.
+    /// ```
+    fn load_cross_encoder_from_fallback()
+    -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+        let repo_dir = crate::embeddings::Embedder::hf_repo_dir(
+            &crate::embeddings::Embedder::hf_hub_root(),
+            CROSS_ENCODER_MODEL_ID,
+        );
+        if let Some(files) = Self::first_complete_snapshot(&repo_dir) {
+            return Ok(files);
+        }
+        anyhow::bail!(
+            "offline (AI_MEMORY_EMBED_OFFLINE/HF_HUB_OFFLINE): cross-encoder model \
+             files not found in pre-stage dir: {}. Pre-stage {CROSS_ENCODER_MODEL_ID}'s \
+             config.json/tokenizer.json/model.safetensors under a snapshots/ leaf there \
+             for air-gapped neural reranking, or unset the offline knob to allow a network \
+             fetch (falls back to lexical reranking in the meantime).",
+            repo_dir.display()
+        )
+    }
+
+    /// #2114 — scan `<repo>/snapshots/*` for the first leaf carrying all three
+    /// cross-encoder artifacts. Preference order (a cache may legitimately hold
+    /// several snapshot leaves): the `refs/main`-pointed commit leaf (what an
+    /// online `hf-hub` fetch resolves), then the hand-staged `snapshots/main`
+    /// leaf, then any other complete leaf (sorted for determinism). Returns
+    /// `None` when no leaf holds the full artifact set.
+    fn first_complete_snapshot(
+        repo_dir: &std::path::Path,
+    ) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+        let snapshots = repo_dir.join("snapshots");
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        // 1. The ref-pointed commit leaf (online hf-hub layout): `refs/main`
+        //    holds the commit hash naming the `snapshots/<hash>/` leaf.
+        //    #9509: only a one-component alphanumeric commit counts, so a
+        //    blank or traversing ref never names a dir outside `snapshots/`.
+        if let Some(commit) = crate::embeddings::Embedder::ref_main_commit(repo_dir) {
+            candidates.push(snapshots.join(commit));
+        }
+        // 2. The hand-staged air-gap leaf.
+        candidates.push(snapshots.join("main"));
+        // 3. Every other snapshot leaf, sorted for a deterministic pick.
+        if let Ok(entries) = std::fs::read_dir(&snapshots) {
+            let mut rest: Vec<std::path::PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            rest.sort();
+            candidates.extend(rest);
+        }
+        candidates.into_iter().find_map(|dir| {
+            let config = dir.join(crate::embeddings::HF_CONFIG_FILE);
+            let tokenizer = dir.join(crate::embeddings::HF_TOKENIZER_FILE);
+            let weights = dir.join(crate::embeddings::HF_WEIGHTS_FILE);
+            (config.exists() && tokenizer.exists() && weights.exists())
+                .then_some((config, tokenizer, weights))
+        })
+    }
+
+    fn load_neural() -> Result<Self> {
+        Self::load_neural_from(Self::resolve_cross_encoder_files()?)
+    }
+
+    /// Build the neural encoder from resolved model files.
+    fn load_neural_from(
+        (config_path, tokenizer_path, weights_path): (
+            std::path::PathBuf,
+            std::path::PathBuf,
+            std::path::PathBuf,
+        ),
+    ) -> Result<Self> {
+        let device = Device::Cpu;
 
         // Load BERT config
         let config_data = std::fs::read_to_string(&config_path)
@@ -653,6 +1252,7 @@ impl CrossEncoder {
         Ok(Self::Neural {
             model: Arc::new(model),
             tokenizer: Arc::new(tokenizer),
+            batch_tokenizer: Arc::new(std::sync::OnceLock::new()),
             classifier_weight,
             classifier_bias,
             device,
@@ -671,6 +1271,7 @@ impl CrossEncoder {
                 classifier_weight,
                 classifier_bias,
                 device,
+                ..
             } => {
                 // v0.7.0 #1084 — no mutex acquisition: `Arc<BertModel>`
                 // shared across threads; `BertModel::forward(&self, ...)`
@@ -822,26 +1423,13 @@ impl CrossEncoder {
         candidates: Vec<(Memory, f64)>,
         boost_config: &ReflectionBoostConfig,
     ) -> Vec<(Memory, f64)> {
-        let (head, tail) = split_rerank_pool(candidates);
-
-        let ce_scores = self.pair_scores(query, &head);
-        let mut scored: Vec<(Memory, f64)> = head
-            .into_iter()
-            .zip(ce_scores)
-            .map(|((mem, original_score), ce_score)| {
-                let blended =
-                    ORIGINAL_WEIGHT * original_score + CROSS_ENCODER_WEIGHT * f64::from(ce_score);
-                let factor = boost_config.factor_for(&mem);
-                (mem, finite_or_floor(blended * factor))
-            })
-            .collect();
-
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        // #1597 — uncapped remainder: blended scores untouched, already
-        // sorted descending by `split_rerank_pool`, ranked below the
-        // cross-encoded head.
-        scored.extend(tail);
-        scored
+        // #2608 — the blend lives in ONE place ([`rerank_pairs_core`]),
+        // parameterised over the [`PairScorer`] seam so a test double can
+        // exercise it without a BERT model. Byte-identical to the pre-#2608
+        // inline body (the L2-8 boost-free equivalence pin still holds). The
+        // pre-flight budget gate is applied by [`BatchedReranker`], not here,
+        // so this stays a pure blend shared by the direct + coalesced paths.
+        rerank_pairs_core(self, query, candidates, boost_config)
     }
 
     /// #1597 — cross-encoder scores for an (already capped) candidate
@@ -864,6 +1452,7 @@ impl CrossEncoder {
             Self::Neural {
                 model,
                 tokenizer,
+                batch_tokenizer,
                 classifier_weight,
                 classifier_bias,
                 device,
@@ -880,6 +1469,7 @@ impl CrossEncoder {
                 match Self::neural_score_pairs(
                     model,
                     tokenizer,
+                    batch_tokenizer,
                     classifier_weight,
                     classifier_bias,
                     device,
@@ -946,6 +1536,7 @@ impl CrossEncoder {
             Self::Neural {
                 model,
                 tokenizer,
+                batch_tokenizer,
                 classifier_weight,
                 classifier_bias,
                 device,
@@ -973,6 +1564,7 @@ impl CrossEncoder {
                 match Self::neural_rerank_batch(
                     model,
                     tokenizer,
+                    batch_tokenizer,
                     classifier_weight,
                     classifier_bias,
                     device,
@@ -1038,6 +1630,7 @@ impl CrossEncoder {
     fn neural_rerank_batch(
         model: &BertModel,
         tokenizer: &Tokenizer,
+        batch_tokenizer: &std::sync::OnceLock<Tokenizer>,
         classifier_weight: &Tensor,
         classifier_bias: &Tensor,
         device: &Device,
@@ -1054,6 +1647,7 @@ impl CrossEncoder {
         Self::neural_score_pairs(
             model,
             tokenizer,
+            batch_tokenizer,
             classifier_weight,
             classifier_bias,
             device,
@@ -1069,6 +1663,7 @@ impl CrossEncoder {
     fn neural_score_pairs(
         model: &BertModel,
         tokenizer: &Tokenizer,
+        batch_tokenizer: &std::sync::OnceLock<Tokenizer>,
         classifier_weight: &Tensor,
         classifier_bias: &Tensor,
         device: &Device,
@@ -1078,32 +1673,25 @@ impl CrossEncoder {
             return Ok(Vec::new());
         }
 
-        // Variable-length pairs require padding for a single forward pass.
-        // Clone the tokenizer so we can mutate padding settings without
-        // racing other threads on the shared `Arc<Tokenizer>`.
-        let mut batch_tokenizer = tokenizer.clone();
-        let padding = tokenizers::PaddingParams {
-            strategy: tokenizers::PaddingStrategy::BatchLongest,
-            direction: tokenizers::PaddingDirection::Right,
-            pad_id: 0,
-            pad_type_id: 0,
-            pad_token: "[PAD]".to_string(),
-            ..Default::default()
+        // v1.0.0 #2576 — build the padding+truncation-configured tokenizer
+        // at most ONCE per encoder instead of deep-cloning the 30k-entry
+        // WordPiece vocabulary on every rerank call. `rerank_max_seq()` is
+        // read HERE, on first use, exactly as it was pre-#2576, so a boot
+        // seed that lands after encoder construction is still honoured.
+        let batch_tokenizer = match batch_tokenizer.get() {
+            Some(t) => t,
+            None => {
+                let built = build_batch_tokenizer(tokenizer, rerank_max_seq())?;
+                // Racing initialisers produce byte-identical tokenizers
+                // (same source tokenizer, same process-wide max_seq), so
+                // first-writer-wins is safe and the loser's value is
+                // simply dropped.
+                let _ = batch_tokenizer.set(built);
+                batch_tokenizer
+                    .get()
+                    .expect("batch tokenizer initialised above")
+            }
         };
-        batch_tokenizer.with_padding(Some(padding));
-        // #1604 — rerank inputs truncate at the resolved rerank cap
-        // (default RERANK_MAX_SEQ_DEFAULT), tighter than the
-        // architecture-ceiling CROSS_ENCODER_MAX_SEQ the shared
-        // tokenizer carries: long-content rows otherwise pad the whole
-        // batch to 512 tokens and the candle CPU forward dominates
-        // recall latency (~3.2 s/recall measured on the #1588 re-run).
-        let truncation = tokenizers::TruncationParams {
-            max_length: rerank_max_seq(),
-            ..Default::default()
-        };
-        batch_tokenizer
-            .with_truncation(Some(truncation))
-            .map_err(|e| anyhow::anyhow!("failed to set rerank truncation: {e}"))?;
 
         let encodings = batch_tokenizer
             .encode_batch(
@@ -1371,6 +1959,13 @@ pub struct BatchedReranker {
     /// short-circuit and for callers that explicitly want non-batched
     /// behavior (tests, benchmarks).
     encoder: Arc<CrossEncoder>,
+    /// #2608 — test-only [`PairScorer`] override. `None` in EVERY production
+    /// constructor (production always scores through `encoder`), so the
+    /// resolved scorer is byte-identical to pre-#2608. When `Some` (built via
+    /// [`Self::with_scorer`]) the direct rerank path scores through this stub
+    /// instead of the real cross-encoder, so CI can drive the neural-rerank
+    /// blend + the pre-flight budget-degrade branch without a BERT model.
+    scorer_override: Option<Arc<dyn PairScorer>>,
     /// v0.7.0 L2-8 — reflection-aware boost config the worker hands
     /// down to every batched `rerank` call.  Defaults to
     /// [`ReflectionBoostConfig::default`] (boost = 1.2) so the daemon
@@ -1653,6 +2248,7 @@ impl BatchedReranker {
                 stop,
                 workers,
                 encoder,
+                scorer_override: None,
                 reflection_boost,
                 score_floor,
                 inflight: AtomicUsize::new(0),
@@ -1665,7 +2261,33 @@ impl BatchedReranker {
             stop,
             workers,
             encoder,
+            scorer_override: None,
             reflection_boost,
+            score_floor,
+            inflight: AtomicUsize::new(0),
+            worker_submissions: AtomicUsize::new(0),
+        }
+    }
+
+    /// #2608 — build a worker-less [`BatchedReranker`] that scores through
+    /// an arbitrary [`PairScorer`], for CI coverage of the neural-rerank
+    /// blend + the pre-flight budget-degrade branch WITHOUT a BERT model
+    /// (on a CI host [`CrossEncoder::new_neural`] always degrades to lexical,
+    /// so the real neural path is unreachable). Not a production constructor:
+    /// no coalescing pool, no worker threads — the direct path scores through
+    /// the injected scorer. `rerank` still applies the configured
+    /// [`RerankerScoreFloor`], so the degrade-honours-the-floor invariant is
+    /// exercised end-to-end.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_scorer(scorer: Arc<dyn PairScorer>, score_floor: RerankerScoreFloor) -> Self {
+        Self {
+            sender: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            workers: Vec::new(),
+            encoder: Arc::new(CrossEncoder::new()),
+            scorer_override: Some(scorer),
+            reflection_boost: ReflectionBoostConfig::disabled(),
             score_floor,
             inflight: AtomicUsize::new(0),
             worker_submissions: AtomicUsize::new(0),
@@ -1732,6 +2354,52 @@ impl BatchedReranker {
     /// pin in `g9_batched_reranker_serial_calls_match_rerank`) call
     /// this directly.
     fn rerank_unfloored(&self, query: &str, candidates: Vec<(Memory, f64)>) -> Vec<(Memory, f64)> {
+        // #2608 — resolve the scorer (production `encoder`, or a test-only
+        // override). This is the ONE production dispatch chokepoint the recall
+        // path crosses (`rerank` → `rerank_unfloored`), so the pre-flight
+        // budget gate here covers BOTH the direct and coalesced paths
+        // uniformly (5-agent vote `4d3ea1c5`) — a `recv_timeout` on the worker
+        // reply could only budget the coalesced path, leaving the synchronous
+        // direct path uncontrolled.
+        let default_scorer: &dyn PairScorer = self.encoder.as_ref();
+        let scorer: &dyn PairScorer = self.scorer_override.as_deref().unwrap_or(default_scorer);
+
+        // #2608 — PRE-FLIGHT budget admission. Only the neural forward is
+        // costly enough to budget; lexical scoring is CPU-trivial and never
+        // gated. When the estimated forward would exceed the wall-clock
+        // budget, SKIP it and ship the pre-rerank hybrid ordering (the outer
+        // `rerank` / `rerank_coalesced` still applies the score floor, so the
+        // degrade honours `AI_MEMORY_RERANK_SCORE_FLOOR`). A candle BERT
+        // forward has no cancellation point, so admission is decided BEFORE
+        // the forward starts — deterministic, and it never burns a core on
+        // work it will discard.
+        if scorer.scorer_is_neural()
+            && let Some(budget_ms) = rerank_budget_ms()
+        {
+            let estimate_ms = estimate_rerank_forward_ms(query, &candidates);
+            if estimate_ms > budget_ms {
+                tracing::warn!(
+                    target: "rerank.budget.degraded",
+                    estimate_ms,
+                    budget_ms,
+                    candidates = candidates.len(),
+                    "cross-encoder rerank estimated over budget; degrading to the \
+                     pre-rerank hybrid ordering (#2608). Results are FEWER (no neural \
+                     re-ranking) and stay hybrid-ranked, never wrong — the score floor \
+                     still applies."
+                );
+                crate::metrics::inc_rerank_budget_degraded();
+                return degrade_to_hybrid_ordering(candidates);
+            }
+        }
+
+        // #2608 — test-injected stub scorer: score through the pure core
+        // (no coalescing pool exists on a `with_scorer` reranker), so CI can
+        // exercise the neural blend deterministically.
+        if let Some(stub) = self.scorer_override.as_deref() {
+            return rerank_pairs_core(stub, query, candidates, &self.reflection_boost);
+        }
+
         // #1579 B10 — RAII in-flight guard so a panicking encoder call
         // can't leak the counter and wedge the auto-select high.
         struct InflightGuard<'a>(&'a AtomicUsize);
@@ -1823,6 +2491,15 @@ impl BatchedReranker {
     /// want to bypass the coalescer (tests, benchmarks).
     pub fn encoder(&self) -> &CrossEncoder {
         &self.encoder
+    }
+
+    /// v1.0.0 #2576 — an owned handle to the wrapped encoder, so a boot
+    /// site can hand it to a detached warm-up thread
+    /// ([`CrossEncoder::warm_up`]) without keeping the whole
+    /// [`BatchedReranker`] alive on that thread.
+    #[must_use]
+    pub fn encoder_arc(&self) -> Arc<CrossEncoder> {
+        Arc::clone(&self.encoder)
     }
 
     /// Convenience shortcut for `self.encoder().is_neural()`. Most
@@ -1984,6 +2661,9 @@ fn process_batch(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+mod hf_home_9509_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{Memory, Tier};
@@ -2020,6 +2700,8 @@ mod tests {
     fn make_memory(title: &str, content: &str) -> Memory {
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "test-id".to_string(),
             tier: Tier::Mid,
             namespace: "test".to_string(),
@@ -2219,7 +2901,7 @@ mod tests {
     #[cfg(feature = "test-with-models")]
     #[test]
     fn test_rerank_preserves_input_count_neural_if_available() {
-        let ce = CrossEncoder::new_neural();
+        let ce = CrossEncoder::new_neural_staged().expect("staged cross-encoder");
         let candidates: Vec<(Memory, f64)> = (0..5)
             .map(|i| (make_memory(&format!("t{i}"), &format!("body {i}")), 0.5))
             .collect();
@@ -2456,16 +3138,155 @@ mod tests {
 
     #[test]
     fn pr9i_new_neural_dual_outcome() {
-        // Exercises CrossEncoder::new_neural() (lines 65-79). Behavior is
-        // environment-dependent: with an HF cache or network the call
-        // succeeds and returns Self::Neural; without either it falls back
-        // to Self::Lexical via the documented eprintln + tracing warn
-        // pathway. Both outcomes are acceptable — what matters is the
-        // dispatch is hit. Functionally, both variants score within
-        // [0.0, 1.0].
-        let ce = CrossEncoder::new_neural();
+        // #9509/#9515: one exact outcome. The neural constructor over an
+        // EMPTY hub (never the network, never the host cache) takes the
+        // documented degrade path: the lexical encoder marked degraded,
+        // scoring within [0.0, 1.0].
+        let hub = tempfile::tempdir().expect("empty hub");
+        let ce = CrossEncoder::new_neural_in(hub.path());
+        assert!(
+            !ce.is_neural(),
+            "an empty hub must not build the neural encoder"
+        );
+        assert!(
+            ce.is_degraded_lexical(),
+            "an empty hub must degrade to the lexical encoder"
+        );
         let s = ce.score("query", "title", "content");
         assert!((0.0..=1.0).contains(&s), "score {s} out of bounds");
+    }
+
+    /// Start of the error [`CrossEncoder::load_cross_encoder_from_fallback`]
+    /// returns on a cache miss (#9509: exact reason assertions).
+    const CROSS_ENCODER_CACHE_MISS_PREFIX: &str = "offline (AI_MEMORY_EMBED_OFFLINE/HF_HUB_OFFLINE): \
+         cross-encoder model files not found in pre-stage dir: ";
+
+    /// The hf-hub repo dir of the cross-encoder under the job-private
+    /// `home/hf-home/hub` that `test_support::with_offline_home` points
+    /// `HF_HOME` at (#9509).
+    fn staged_repo_dir(home: &std::path::Path) -> std::path::PathBuf {
+        crate::embeddings::Embedder::hf_repo_dir(
+            &home.join("hf-home").join("hub"),
+            CROSS_ENCODER_MODEL_ID,
+        )
+    }
+
+    /// Write the three placeholder artifacts into `leaf`.
+    fn write_placeholder_artifacts(leaf: &std::path::Path) {
+        std::fs::create_dir_all(leaf).expect("mk snapshot leaf");
+        for name in [
+            crate::embeddings::HF_CONFIG_FILE,
+            crate::embeddings::HF_TOKENIZER_FILE,
+            crate::embeddings::HF_WEIGHTS_FILE,
+        ] {
+            std::fs::write(leaf.join(name), b"{}").expect("write placeholder");
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // #2086 — offline/bundled cross-encoder pre-stage (mirrors the
+    // embedder's FALLBACK_MODEL_SUBDIR pattern in src/embeddings.rs).
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn cross_encoder_fallback_bails_loud_when_uncached_2086() {
+        // Offline + no pre-staged files at all (HOME points at an empty,
+        // freshly-created dir) must bail LOUD naming the pre-stage dir and
+        // the model id — never a silent network attempt, never a silent
+        // lexical downgrade at this layer (that decision belongs to the
+        // caller, new_neural). The `test_support` helper owns HOME, HF_HOME
+        // and the knob under the crate env lock (#2115, #9509).
+        let msg = crate::embeddings::test_support::offline_empty_cache_error(
+            CrossEncoder::load_cross_encoder_from_fallback,
+        );
+        assert!(
+            msg.starts_with(CROSS_ENCODER_CACHE_MISS_PREFIX),
+            "error must be the named cross-encoder cache miss: {msg}"
+        );
+        assert!(
+            msg.contains("offline"),
+            "error must name the offline posture: {msg}"
+        );
+        assert!(
+            msg.contains(CROSS_ENCODER_MODEL_ID),
+            "error must name the model id so an operator knows what to pre-stage: {msg}"
+        );
+        assert!(
+            msg.contains("pre-stage dir"),
+            "error must point at the pre-stage dir: {msg}"
+        );
+    }
+
+    #[test]
+    fn cross_encoder_fallback_succeeds_when_prestaged_2086() {
+        // With the three cross-encoder files present under the documented
+        // pre-stage dir, resolution succeeds with zero network — the
+        // air-gapped pre-stage path this issue exists to provide. The
+        // `test_support` helper owns HOME and HF_HOME (#2115, #9509).
+        let tmp = tempfile::tempdir().expect("pre-stage home");
+        let model_dir = staged_repo_dir(tmp.path()).join("snapshots").join("main");
+        write_placeholder_artifacts(&model_dir);
+        let result = crate::embeddings::test_support::with_offline_home(
+            tmp.path(),
+            CrossEncoder::load_cross_encoder_from_fallback,
+        );
+        let (config, tokenizer, weights) =
+            result.expect("pre-staged cross-encoder files must resolve");
+        assert!(
+            config.starts_with(&model_dir),
+            "must resolve the snapshots/main leaf: {config:?}"
+        );
+        assert!(config.ends_with(crate::embeddings::HF_CONFIG_FILE));
+        assert!(tokenizer.ends_with(crate::embeddings::HF_TOKENIZER_FILE));
+        assert!(weights.ends_with(crate::embeddings::HF_WEIGHTS_FILE));
+    }
+
+    #[test]
+    fn cross_encoder_fallback_resolves_online_populated_hash_snapshot_2114() {
+        // #2114 — a cache populated by an EARLIER ONLINE run: hf-hub writes the
+        // artifacts under `snapshots/<commit-hash>/` (with `refs/main` naming
+        // the commit), NOT `snapshots/main`. The offline resolver must scan the
+        // repo's snapshot leaves and resolve this layout so the documented
+        // "ran online once, now offline" path does not silently degrade to
+        // lexical. The repo dir holds NO `snapshots/main`, only a commit-hash
+        // leaf + `refs/main`, exactly what an online fetch leaves behind.
+        let tmp = tempfile::tempdir().expect("online-cache home");
+        let repo_dir = staged_repo_dir(tmp.path());
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let hash_dir = repo_dir.join("snapshots").join(commit);
+        write_placeholder_artifacts(&hash_dir);
+        std::fs::create_dir_all(repo_dir.join("refs")).expect("mk refs dir");
+        std::fs::write(repo_dir.join("refs").join("main"), commit).expect("write refs/main");
+        let result = crate::embeddings::test_support::with_offline_home(
+            tmp.path(),
+            CrossEncoder::load_cross_encoder_from_fallback,
+        );
+        let (config, tokenizer, weights) =
+            result.expect("online-populated snapshots/<hash>/ cache must resolve offline");
+        assert!(
+            config.starts_with(&hash_dir),
+            "must resolve the hash leaf: {config:?}"
+        );
+        assert!(config.ends_with(crate::embeddings::HF_CONFIG_FILE));
+        assert!(tokenizer.ends_with(crate::embeddings::HF_TOKENIZER_FILE));
+        assert!(weights.ends_with(crate::embeddings::HF_WEIGHTS_FILE));
+    }
+
+    #[test]
+    fn cross_encoder_resolve_files_routes_through_fallback_when_offline_2086() {
+        // resolve_cross_encoder_files() must consult the pre-stage dir (not
+        // attempt a network fetch) whenever the offline knob is set — proves
+        // the #2086 wiring between the public resolver and the fallback
+        // helper, independent of the fallback helper's own two tests above.
+        // The `test_support` helper sets the knob, HOME and HF_HOME under the
+        // crate env lock and asserts the knob is honored (#2115, #9509).
+        let msg = crate::embeddings::test_support::offline_empty_cache_error(
+            CrossEncoder::resolve_cross_encoder_files,
+        );
+        assert!(
+            msg.starts_with(CROSS_ENCODER_CACHE_MISS_PREFIX),
+            "offline empty-cache error must point at the pre-stage dir: {msg}"
+        );
     }
 
     // -----------------------------------------------------------------
@@ -2697,14 +3518,22 @@ mod tests {
 
     #[test]
     fn pr9i_rerank_via_score_returns_blend() {
-        // Even when new_neural() falls back to lexical, rerank() must
-        // still produce a deterministic [0..1] blend. Pins the contract
-        // for both branches of CrossEncoder::score().
-        let ce = CrossEncoder::new_neural();
+        // #9509/#9515: one exact outcome. The neural constructor over an
+        // empty hub degrades to lexical (never the network, never the host
+        // cache), and rerank() must still produce a deterministic [0..1]
+        // blend on that degraded encoder.
+        let hub = tempfile::tempdir().expect("empty hub");
+        let ce = CrossEncoder::new_neural_in(hub.path());
+        assert!(
+            ce.is_degraded_lexical(),
+            "an empty hub must degrade to the lexical encoder"
+        );
         let cands = vec![
             (
                 Memory {
                     cid: None,
+                    valid_from: None,
+                    valid_until: None,
                     id: "a".to_string(),
                     tier: Tier::Mid,
                     namespace: "ns".to_string(),
@@ -2738,6 +3567,8 @@ mod tests {
             (
                 Memory {
                     cid: None,
+                    valid_from: None,
+                    valid_until: None,
                     id: "b".to_string(),
                     tier: Tier::Mid,
                     namespace: "ns".to_string(),
@@ -3098,6 +3929,8 @@ mod mock_tests {
     fn make_memory(title: &str, content: &str) -> Memory {
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "test-id".to_string(),
             tier: Tier::Mid,
             namespace: "test".to_string(),
@@ -3589,8 +4422,8 @@ mod issue_1597_tests {
     }
 
     /// #1597 bench evidence — manual run against the REAL neural
-    /// cross-encoder (resolves from the local HF cache; downloads
-    /// ~80 MB on a cold host):
+    /// cross-encoder, resolved from the staged offline cache only (never a
+    /// download, #9509; stage it with `scripts/ci/stage_hf_cache.py`):
     ///
     /// ```bash
     /// AI_MEMORY_NO_CONFIG=1 cargo test --release --lib \
@@ -3603,7 +4436,7 @@ mod issue_1597_tests {
     #[test]
     #[ignore = "#1597 manual bench evidence: loads the real neural cross-encoder"]
     fn issue_1597_neural_rerank_timing_evidence() {
-        let ce = CrossEncoder::new_neural();
+        let ce = CrossEncoder::new_neural_staged().expect("staged cross-encoder");
         assert!(
             ce.is_neural(),
             "neural encoder failed to load; timing evidence invalid"
@@ -3648,5 +4481,297 @@ mod issue_1597_tests {
             "#1597 timing (50-candidate pool, CPU): BEFORE sequential-full = {before:?}; \
              AFTER capped+batched = {after:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod reranker_budget_seam_2608_tests {
+    //! #2608 — CI coverage of the pluggable [`PairScorer`] seam + the
+    //! pre-flight wall-clock rerank budget. These run WITHOUT a BERT model:
+    //! whether `CrossEncoder::new_neural()` loads depends on the cache the
+    //! host has staged (#9509), so the seam is the only host-independent way
+    //! to exercise the neural-rerank decision path (`neural_score_pairs` and
+    //! its blend) and the budget-degrade branch.
+    use super::{
+        BatchedReranker, PairScorer, RERANK_FORWARD_NANOS_PER_PAIR_TOKEN, RERANK_POOL_MAX,
+        RerankerScoreFloor, degrade_to_hybrid_ordering, est_token_len, estimate_rerank_forward_ms,
+        rerank_budget, resolve_rerank_budget_ms, set_rerank_budget_for_test,
+    };
+    use crate::models::Memory;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // The budget lives in a process-global atomic (`set_rerank_budget_for_test`);
+    // serialise every test that mutates it so parallel runners never race.
+    static BUDGET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn mem(title: &str, content: &str) -> Memory {
+        Memory {
+            title: title.to_string(),
+            content: content.to_string(),
+            ..Memory::default()
+        }
+    }
+
+    /// Deterministic stand-in for the neural cross-encoder. Records call
+    /// count so a test can assert the budget-degrade path SKIPPED scoring.
+    struct StubScorer {
+        neural: bool,
+        calls: AtomicUsize,
+        /// Fixed score returned per candidate, in input order.
+        scores: Vec<f32>,
+    }
+
+    impl PairScorer for StubScorer {
+        fn score_pairs(&self, _query: &str, candidates: &[(Memory, f64)]) -> Vec<f32> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            candidates
+                .iter()
+                .enumerate()
+                .map(|(i, _)| self.scores.get(i).copied().unwrap_or(0.0))
+                .collect()
+        }
+        fn scorer_is_neural(&self) -> bool {
+            self.neural
+        }
+    }
+
+    // ---- tri-state budget grammar (mirrors #2577) -------------------------
+
+    #[test]
+    fn rerank_budget_tri_state_resolution() {
+        // unset ⇒ compiled default.
+        assert_eq!(
+            resolve_rerank_budget_ms(None),
+            super::RERANK_BUDGET_MS_DEFAULT
+        );
+        // explicit 0 ⇒ disabled sentinel (0), distinct from unset.
+        assert_eq!(resolve_rerank_budget_ms(Some("0")), 0);
+        // a parseable value wins, whitespace-trimmed.
+        assert_eq!(resolve_rerank_budget_ms(Some("1500")), 1500);
+        assert_eq!(resolve_rerank_budget_ms(Some("  3000 ")), 3000);
+        // unparseable (and a negative, which u64 rejects) ⇒ default + WARN,
+        // never a silently-widened (0/disabled) window.
+        assert_eq!(
+            resolve_rerank_budget_ms(Some("nonsense")),
+            super::RERANK_BUDGET_MS_DEFAULT
+        );
+        assert_eq!(
+            resolve_rerank_budget_ms(Some("-5")),
+            super::RERANK_BUDGET_MS_DEFAULT
+        );
+    }
+
+    #[test]
+    fn rerank_budget_explicit_zero_disables() {
+        let _guard = BUDGET_LOCK.lock().unwrap();
+        set_rerank_budget_for_test(Some(0));
+        assert!(rerank_budget().is_none(), "explicit 0 disables the budget");
+        set_rerank_budget_for_test(Some(2_000));
+        assert_eq!(rerank_budget().map(|d| d.as_millis()), Some(2_000));
+        set_rerank_budget_for_test(None);
+    }
+
+    // ---- estimate ---------------------------------------------------------
+
+    #[test]
+    fn rerank_estimate_is_zero_for_empty_and_grows_with_work() {
+        assert_eq!(estimate_rerank_forward_ms("q", &[]), 0);
+        // WordPiece byte→token proxy: 4 bytes ≈ 1 token, rounded up.
+        assert_eq!(est_token_len(""), 0);
+        assert_eq!(est_token_len("abcd"), 1);
+        assert_eq!(est_token_len("abcde"), 2);
+
+        // A small, short batch estimates well under the 2000 ms default.
+        let small: Vec<(Memory, f64)> = (0..5)
+            .map(|i| (mem(&format!("t{i}"), "short body"), 0.5))
+            .collect();
+        assert!(
+            estimate_rerank_forward_ms("query", &small) < 2_000,
+            "a small short-content batch must not trip the default budget"
+        );
+
+        // A full pool of long content estimates far higher (the tail-cutter
+        // target): 20 pairs × a document that truncates at max_seq.
+        let long_doc = "x".repeat(4_000);
+        let big: Vec<(Memory, f64)> = (0..RERANK_POOL_MAX + 10)
+            .map(|i| (mem(&format!("t{i}"), &long_doc), 0.5))
+            .collect();
+        let est = estimate_rerank_forward_ms("query", &big);
+        assert!(
+            est > estimate_rerank_forward_ms("query", &small),
+            "more/longer candidates estimate a higher forward cost"
+        );
+        assert!(est > 0);
+        // Coefficient is a real, non-zero named const (calibratable knob).
+        assert!(RERANK_FORWARD_NANOS_PER_PAIR_TOKEN > 0);
+    }
+
+    #[test]
+    fn rerank_degrade_orders_by_hybrid_score_descending() {
+        let out = degrade_to_hybrid_ordering(vec![
+            (mem("a", "aa"), 0.1),
+            (mem("b", "bb"), 0.9),
+            (mem("c", "cc"), 0.5),
+        ]);
+        let scores: Vec<f64> = out.iter().map(|(_, s)| *s).collect();
+        assert_eq!(scores, vec![0.9, 0.5, 0.1], "pre-rerank hybrid order desc");
+    }
+
+    // ---- end-to-end via the seam -----------------------------------------
+
+    #[test]
+    fn rerank_neural_stub_over_budget_degrades_to_hybrid_and_skips_forward() {
+        let _guard = BUDGET_LOCK.lock().unwrap();
+        let stub = Arc::new(StubScorer {
+            neural: true,
+            calls: AtomicUsize::new(0),
+            // ce scores that WOULD reorder if applied (a beats b).
+            scores: vec![1.0, 0.0],
+        });
+        let br = BatchedReranker::with_scorer(
+            stub.clone() as Arc<dyn PairScorer>,
+            RerankerScoreFloor::Off,
+        );
+
+        let before = crate::metrics::registry()
+            .rerank_budget_degraded_total
+            .get();
+        set_rerank_budget_for_test(Some(1)); // 1 ms ⇒ any real batch is over budget
+        let out = br.rerank(
+            "query",
+            vec![(mem("a", "aaaa"), 0.1), (mem("b", "bbbb"), 0.9)],
+        );
+        set_rerank_budget_for_test(None);
+
+        // DEGRADE: pre-rerank hybrid ordering by ORIGINAL score, no ce blend.
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[0].0.title, "b",
+            "highest original score leads on degrade"
+        );
+        assert!(
+            (out[0].1 - 0.9).abs() < 1e-9,
+            "original score preserved, not blended"
+        );
+        assert!((out[1].1 - 0.1).abs() < 1e-9);
+        assert_eq!(
+            stub.calls.load(Ordering::Relaxed),
+            0,
+            "the neural forward MUST NOT run when pre-flight admission degrades"
+        );
+        assert!(
+            crate::metrics::registry()
+                .rerank_budget_degraded_total
+                .get()
+                > before,
+            "a degrade increments the observability counter"
+        );
+    }
+
+    #[test]
+    fn rerank_neural_stub_within_budget_applies_forward_blend() {
+        let _guard = BUDGET_LOCK.lock().unwrap();
+        let stub = Arc::new(StubScorer {
+            neural: true,
+            calls: AtomicUsize::new(0),
+            scores: vec![1.0, 0.0],
+        });
+        let br = BatchedReranker::with_scorer(
+            stub.clone() as Arc<dyn PairScorer>,
+            RerankerScoreFloor::Off,
+        );
+
+        set_rerank_budget_for_test(Some(10_000_000)); // huge ⇒ always admitted
+        let out = br.rerank(
+            "query",
+            vec![(mem("a", "aaaa"), 0.1), (mem("b", "bbbb"), 0.9)],
+        );
+        set_rerank_budget_for_test(None);
+
+        assert_eq!(stub.calls.load(Ordering::Relaxed), 1, "neural forward ran");
+        // Blend applied: a = 0.6*0.1 + 0.4*1.0 = 0.46; b = 0.6*0.9 + 0.4*0.0 = 0.54.
+        // Output is the blended score, not the original — proving the ce path ran.
+        let by_title = |t: &str| {
+            out.iter()
+                .find(|(m, _)| m.title == t)
+                .map(|(_, s)| *s)
+                .unwrap()
+        };
+        assert!(
+            (by_title("a") - 0.46).abs() < 1e-9,
+            "a carries the blended ce score"
+        );
+        assert!(
+            (by_title("b") - 0.54).abs() < 1e-9,
+            "b carries the blended ce score"
+        );
+    }
+
+    #[test]
+    fn rerank_lexical_scorer_is_never_budget_gated() {
+        let _guard = BUDGET_LOCK.lock().unwrap();
+        let stub = Arc::new(StubScorer {
+            neural: false, // lexical — CPU-trivial, never gated
+            calls: AtomicUsize::new(0),
+            scores: vec![0.0, 0.0],
+        });
+        let br = BatchedReranker::with_scorer(
+            stub.clone() as Arc<dyn PairScorer>,
+            RerankerScoreFloor::Off,
+        );
+
+        set_rerank_budget_for_test(Some(1)); // would degrade a neural scorer
+        let out = br.rerank(
+            "query",
+            vec![(mem("a", "aaaa"), 0.1), (mem("b", "bbbb"), 0.9)],
+        );
+        set_rerank_budget_for_test(None);
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            stub.calls.load(Ordering::Relaxed),
+            1,
+            "a non-neural scorer is never gated, so scoring still runs under a 1 ms budget"
+        );
+    }
+
+    #[test]
+    fn rerank_budget_degrade_still_applies_score_floor() {
+        // Data-integrity invariant (#2608): a degrade must NOT silently return
+        // rows the operator configured AI_MEMORY_RERANK_SCORE_FLOOR to drop.
+        let _guard = BUDGET_LOCK.lock().unwrap();
+        let stub = Arc::new(StubScorer {
+            neural: true,
+            calls: AtomicUsize::new(0),
+            scores: vec![0.0, 0.0, 0.0],
+        });
+        // Absolute floor at 0.4: on the pre-rerank hybrid scale the two
+        // sub-0.4 rows are dropped (the top row is always preserved).
+        let br = BatchedReranker::with_scorer(
+            stub.clone() as Arc<dyn PairScorer>,
+            RerankerScoreFloor::Absolute(0.4),
+        );
+
+        set_rerank_budget_for_test(Some(1));
+        let out = br.rerank(
+            "query",
+            vec![
+                (mem("top", "aaaa"), 0.9),
+                (mem("mid", "bbbb"), 0.3),
+                (mem("low", "cccc"), 0.1),
+            ],
+        );
+        set_rerank_budget_for_test(None);
+
+        assert_eq!(
+            stub.calls.load(Ordering::Relaxed),
+            0,
+            "forward skipped on degrade"
+        );
+        // The floor still fired on the degraded (pre-rerank) scores: the two
+        // rows below 0.4 are dropped, the top row survives.
+        assert_eq!(out.len(), 1, "score floor applies on the degrade path");
+        assert_eq!(out[0].0.title, "top");
     }
 }

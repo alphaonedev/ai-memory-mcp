@@ -13,25 +13,35 @@
  * - `agentId` is sent as `X-Agent-Id`. Per-call `agentId` overrides the
  *   constructor default. `.store()` also accepts a body-level `agent_id`
  *   which the server prefers over the header (precedence documented in
- *   `docs/CLAUDE.md` Agent Identity §).
+ *   `docs/reference/ARCHITECTURE_REFERENCE.md` Agent Identity §).
  *
- * mTLS: terminate TLS with client certificates at the reverse proxy (nginx,
- * Caddy, Envoy) in front of ai-memory. The daemon itself is HTTP-only; mTLS
- * is an edge concern. See README for a suggested nginx config.
+ * TLS: every daemon listener serves TLS (#3705/#3709 — `tls_bind_guard`
+ * refuses to bind a plaintext listener, loopback included), so `baseUrl` is
+ * always `https://`. A zero-config daemon serves a certificate issued by the
+ * local CA it wrote to `<key_dir>/tls/local-ca.pem` on first boot; pass that
+ * file's PEM contents as `caCert` to verify it. See README, "Trust the
+ * daemon's CA".
+ *
+ * mTLS: terminate CLIENT certificates at a reverse proxy (nginx, Caddy,
+ * Envoy) in front of ai-memory — client-cert auth is an edge concern. The
+ * proxy's backend hop is HTTPS too. See README for a suggested nginx config.
  */
 
 import { fetch as undiciFetch, Agent, type RequestInit } from "undici";
 
 import { apiErrorFromResponse, NetworkError } from "./errors.js";
+import {
+  attestationFields,
+  signBindChallenge,
+  type AgentSigningKey,
+} from "./attestation.js";
 import type {
   AgentRegistration,
+  BulkCreateResponse,
   ClientOptions,
-  ClusterRequest,
-  ClusterResponse,
   CreateMemoryRequest,
   CreateSubscriptionRequest,
   ForgetRequest,
-  GrantRequest,
   HealthResponse,
   InboxQuery,
   InboxResponse,
@@ -39,14 +49,16 @@ import type {
   ListQuery,
   ListResponse,
   Memory,
+  MemoryWriteReceipt,
+  MemoryDetail,
   MemoryLink,
   MetricsResponse,
   NotifyRequest,
+  NotifyReceipt,
   RecallRequest,
   RecallResponse,
   RegisterAgentRequest,
   RequestOptions,
-  RevokeRequest,
   SearchQuery,
   SearchResponse,
   Stats,
@@ -77,6 +89,75 @@ interface CallOptions<TBody = unknown> {
   asText?: boolean;
 }
 
+/**
+ * The daemon's compiled default namespace for `POST /api/v1/memories`
+ * (`src/models/memory.rs::default_namespace` -> `crate::DEFAULT_NAMESPACE`).
+ *
+ * Needed only when SIGNING: the namespace is inside the signed envelope, so
+ * the client must commit to the exact value the server will store. Operators
+ * who set `[storage].default_namespace` MUST pass `namespace` explicitly on
+ * signed writes — the client cannot know a server-side override.
+ */
+export const DEFAULT_NAMESPACE = "global";
+
+/** The daemon's default `memory_kind` when `kind` is absent. */
+export const DEFAULT_MEMORY_KIND = "observation";
+
+/** Options for {@link AiMemoryClient.store}. */
+export interface StoreOptions extends RequestOptions {
+  /**
+   * Ed25519 key used to attest the write (#2455). Required against a stock
+   * daemon, whose HTTP store surface fails closed. See `./attestation.js`.
+   */
+  signingKey?: AgentSigningKey;
+}
+
+/** Options for {@link AiMemoryClient.update}. */
+export interface UpdateOptions extends RequestOptions {
+  /**
+   * Expected row version, sent as `If-Match`. A stale value yields `409`.
+   */
+  expectedVersion?: number | string;
+}
+
+/**
+ * Strip every trailing `/` in linear time.
+ *
+ * Replaces `String.prototype.replace(/\/+$/, "")` (#3592, CodeQL
+ * `js/polynomial-redos`). The quantified `/` backtracks quadratically on
+ * a long run of slashes; an end-index scan is O(n) with one slice.
+ */
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+/**
+ * undici `connect` options for a caller-supplied trust anchor (#3782).
+ *
+ * `{}` when no `caCert` is given, so the dispatcher keeps undici's default
+ * connector (and the platform trust store) untouched — a spread of `{}` adds
+ * nothing, while `{ connect: { ca: undefined } }` would still replace the
+ * connector build options. Exported for the unit test; not re-exported from
+ * the package index.
+ *
+ * @internal
+ */
+export function connectOptions(
+  caCert: string | string[] | undefined,
+): { connect?: { ca: string | string[] } } {
+  if (caCert === undefined) return {};
+  if (caCert.length === 0) {
+    // An empty PEM is never a trust anchor; accepting it would hand back a
+    // connector that verifies against nothing the caller named.
+    throw new Error("AiMemoryClient: caCert must be non-empty PEM text");
+  }
+  return { connect: { ca: caCert } };
+}
+
 export class AiMemoryClient {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
@@ -90,17 +171,32 @@ export class AiMemoryClient {
     if (!opts.baseUrl) {
       throw new Error("AiMemoryClient: baseUrl is required");
     }
-    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
+    this.baseUrl = trimTrailingSlashes(opts.baseUrl);
     this.apiKey = opts.apiKey;
     this.agentId = opts.agentId;
     this.defaultHeaders = opts.headers ?? {};
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.fetchImpl = fetchImpl ?? (undiciFetch as FetchImpl);
     // A shared Agent gives keep-alive across calls.
-    this.dispatcher =
-      typeof Agent === "function"
-        ? new Agent({ connectTimeout: this.timeoutMs })
-        : undefined;
+    if (typeof Agent === "function") {
+      this.dispatcher = new Agent({
+        connectTimeout: this.timeoutMs,
+        ...connectOptions(opts.caCert),
+      });
+    } else {
+      // No undici Agent on this platform (a browser build). FAIL CLOSED
+      // rather than silently dropping the caller's trust anchor: a
+      // `caCert` that never reaches the TLS layer would leave the
+      // handshake relying on the ambient trust store, which is the
+      // opposite of what was asked for.
+      if (opts.caCert !== undefined) {
+        throw new Error(
+          "AiMemoryClient: caCert requires the undici Agent (Node). On a " +
+            "platform without it, install the CA in the host trust store instead.",
+        );
+      }
+      this.dispatcher = undefined;
+    }
   }
 
   // ---- HTTP plumbing ------------------------------------------------------
@@ -216,52 +312,135 @@ export class AiMemoryClient {
   // Memory CRUD
   // ========================================================================
 
-  /** `POST /api/v1/memories` — create a new memory. */
+  /**
+   * `POST /api/v1/memories` — create a new memory.
+   *
+   * #2455 — this endpoint is `WriteSurface::HttpDirect`, which fails CLOSED
+   * by default: an UNSIGNED store gets `403 ATTESTATION_FAILED` from a stock
+   * daemon. Pass `opts.signingKey` (plus a matching `body.agent_id`) to
+   * attest the write:
+   *
+   * ```ts
+   * import { AiMemoryClient, AgentSigningKey } from "@alphaone/ai-memory";
+   *
+   * const key = AgentSigningKey.fromSeed(readFileSync("svc.priv"));
+   * await client.bindAgentPubkey("svc", key); // once, admin (#3464 proves possession)
+   * await client.store(
+   *   { title: "t", content: "c", agent_id: "svc" },
+   *   { signingKey: key },
+   * );
+   * ```
+   *
+   * Omitting `signingKey` only works where the operator has explicitly set
+   * `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`.
+   *
+   * Signing requires `body.agent_id`: the signature commits to it, so the
+   * client cannot sign a write whose identity the server would resolve from
+   * the `X-Agent-Id` header or an anonymous fallback.
+   */
   async store(
     body: CreateMemoryRequest,
-    opts?: RequestOptions,
-  ): Promise<Memory> {
-    return this.call<Memory, CreateMemoryRequest>({
+    opts?: StoreOptions,
+  ): Promise<MemoryWriteReceipt> {
+    let payload = body;
+    if (opts?.signingKey) {
+      if (body.signature) {
+        throw new TypeError(
+          "pass either opts.signingKey or body.signature, not both",
+        );
+      }
+      if (!body.agent_id) {
+        throw new TypeError(
+          "opts.signingKey requires body.agent_id: the signature commits to " +
+            "the agent_id, so the client cannot sign a write whose identity " +
+            "the server would resolve from the X-Agent-Id header or an " +
+            "anonymous fallback.",
+        );
+      }
+      // Resolve namespace + kind to the exact values that go on the wire
+      // BEFORE signing — the envelope pins both, so signing anything else
+      // yields a 403 that looks like a key-enrollment problem.
+      const namespace = body.namespace ?? DEFAULT_NAMESPACE;
+      const kind = body.kind ?? DEFAULT_MEMORY_KIND;
+      payload = {
+        ...body,
+        namespace,
+        ...attestationFields(opts.signingKey, {
+          agentId: body.agent_id,
+          namespace,
+          title: body.title,
+          content: body.content,
+          kind,
+          ...(body.created_at ? { createdAt: body.created_at } : {}),
+        }),
+      };
+    }
+    return this.call<MemoryWriteReceipt, CreateMemoryRequest>({
       method: "POST",
       path: "/api/v1/memories",
-      body,
+      body: payload,
       requestOpts: opts,
     });
   }
 
-  /** `POST /api/v1/memories/bulk` — batch insert (<=1000). */
+  /**
+   * `POST /api/v1/memories/bulk` — batch insert (<=1000).
+   *
+   * The handler is `Json(bodies): Json<Vec<CreateMemory>>`
+   * (`src/handlers/bulk.rs`), so the body is a BARE JSON ARRAY — an object
+   * wrapper fails axum's `Json` extractor outright. The response is the
+   * per-row ledger envelope ({@link BulkCreateResponse}), NOT a list of
+   * created rows; a partial batch answers 207 and an all-pending batch 202,
+   * both of which `res.ok` accepts (ai-memory#2646).
+   */
   async storeBulk(
     memories: CreateMemoryRequest[],
     opts?: RequestOptions,
-  ): Promise<{ created: Memory[]; count: number }> {
-    return this.call({
+  ): Promise<BulkCreateResponse> {
+    return this.call<BulkCreateResponse, CreateMemoryRequest[]>({
       method: "POST",
       path: "/api/v1/memories/bulk",
-      body: { memories },
+      body: memories,
       requestOpts: opts,
     });
   }
 
   /** `GET /api/v1/memories/:id` — fetch by id. */
-  async get(id: string, opts?: RequestOptions): Promise<Memory> {
-    return this.call<Memory>({
+  async get(id: string, opts?: RequestOptions): Promise<MemoryDetail> {
+    return this.call<MemoryDetail>({
       method: "GET",
       path: `/api/v1/memories/${encodeURIComponent(id)}`,
       requestOpts: opts,
     });
   }
 
-  /** `PUT /api/v1/memories/:id`. */
+  /**
+   * `PUT /api/v1/memories/:id`.
+   *
+   * @param opts.expectedVersion Opt-in optimistic concurrency, sent as
+   *   `If-Match` — the daemon's ONLY version gate for this route
+   *   (`src/handlers/memories.rs:245-260`); there is no `version` body field,
+   *   and adding one would be silently ignored. A stale version yields `409`
+   *   (`ConflictError`) carrying both the expected and current versions.
+   *   Omit for the legacy last-write-wins behaviour.
+   */
   async update(
     id: string,
     body: UpdateMemoryRequest,
-    opts?: RequestOptions,
-  ): Promise<Memory> {
-    return this.call<Memory, UpdateMemoryRequest>({
+    opts?: UpdateOptions,
+  ): Promise<MemoryWriteReceipt> {
+    const requestOpts: RequestOptions | undefined =
+      opts?.expectedVersion === undefined
+        ? opts
+        : {
+            ...opts,
+            headers: { ...(opts.headers ?? {}), "if-match": String(opts.expectedVersion) },
+          };
+    return this.call<MemoryWriteReceipt, UpdateMemoryRequest>({
       method: "PUT",
       path: `/api/v1/memories/${encodeURIComponent(id)}`,
       body,
-      requestOpts: opts,
+      requestOpts,
     });
   }
 
@@ -297,7 +476,7 @@ export class AiMemoryClient {
   // Recall / search / forget
   // ========================================================================
 
-  /** `POST /api/v1/recall` — fuzzy hybrid recall (mutates access_count + TTL). */
+  /** `POST /api/v1/recall` — fuzzy hybrid recall; PURE (writes zero rows to `memories`; access ladders folded from the ledger out of band, #1953). */
   async recall(
     body: RecallRequest,
     opts?: RequestOptions,
@@ -310,7 +489,7 @@ export class AiMemoryClient {
     });
   }
 
-  /** `GET /api/v1/search` — AND keyword search (read-only). */
+  /** `GET /api/v1/search` — keyword OR search (matches any token, read-only). */
   async search(
     query: SearchQuery,
     opts?: RequestOptions,
@@ -419,9 +598,74 @@ export class AiMemoryClient {
     });
   }
 
+  /**
+   * `POST /api/v1/agents/:id/pubkey/challenge` — take a single-use bind nonce.
+   *
+   * ADMIN-GATED (v1.0.0 #3464). The challenge is minted for THIS
+   * `(agentId, pubkeyB64)` pair, both of which ride inside the signed
+   * transcript, so it cannot admit the bind of another agent or another key.
+   */
+  async bindAgentPubkeyChallenge(
+    agentId: string,
+    pubkeyB64: string,
+    opts?: RequestOptions,
+  ): Promise<{ nonce: string; expires_at: string; transcript_b64: string }> {
+    return this.call<
+      { nonce: string; expires_at: string; transcript_b64: string },
+      { pubkey_b64: string }
+    >({
+      method: "POST",
+      path: `/api/v1/agents/${encodeURIComponent(agentId)}/pubkey/challenge`,
+      body: { pubkey_b64: pubkeyB64 },
+      requestOpts: opts,
+    });
+  }
+
+  /**
+   * `PUT /api/v1/agents/:id/pubkey` — bootstrap an attestation public key.
+   *
+   * ADMIN-GATED. Without a bound key the daemon cannot verify a signed store
+   * and still answers `403` — fail-closed by design — so this is the required
+   * one-time step before {@link AiMemoryClient.store} with `signingKey` can
+   * succeed.
+   *
+   * v1.0.0 #3464 — this takes the **private** key, not a bare public one, and
+   * runs the challenge/response the daemon requires: it takes a single-use
+   * nonce, signs the domain-separated transcript, and presents the proof.
+   * Binding a key you cannot sign with is refused by design — an admin who
+   * cannot demonstrate possession must not be able to bind a key to an agent
+   * and then mint `agent_attested` writes as that agent.
+   * Candidate proof permits first bootstrap or same-key reassertion only;
+   * distinct replacement requires the current-key-signed lineage succession.
+   *
+   * @param signingKey The Ed25519 key being enrolled, private half included.
+   */
+  async bindAgentPubkey(
+    agentId: string,
+    signingKey: AgentSigningKey,
+    opts?: RequestOptions,
+  ): Promise<{ bound: boolean; agent_id: string }> {
+    const pubkeyB64 = signingKey.publicKeyBase64();
+    const challenge = await this.bindAgentPubkeyChallenge(agentId, pubkeyB64, opts);
+    const proofB64 = signBindChallenge(signingKey, {
+      agentId,
+      nonce: challenge.nonce,
+      expiresAt: challenge.expires_at,
+    });
+    return this.call<
+      { bound: boolean; agent_id: string },
+      { pubkey_b64: string; nonce: string; proof_b64: string }
+    >({
+      method: "PUT",
+      path: `/api/v1/agents/${encodeURIComponent(agentId)}/pubkey`,
+      body: { pubkey_b64: pubkeyB64, nonce: challenge.nonce, proof_b64: proofB64 },
+      requestOpts: opts,
+    });
+  }
+
   // ========================================================================
-  // v0.6.0.0 new endpoints — subscriptions, notify/inbox, grant/revoke,
-  // cluster, Prometheus metrics. Some may not be merged server-side yet.
+  // Subscriptions, notify/inbox and Prometheus metrics — every route below
+  // is registered by the daemon.
   // ========================================================================
 
   /** `GET /api/v1/metrics` — Prometheus text-format exposition. */
@@ -447,14 +691,25 @@ export class AiMemoryClient {
     });
   }
 
-  /** `DELETE /api/v1/subscriptions/:id` — remove a webhook. */
+  /**
+   * `DELETE /api/v1/subscriptions?id=<id>` — remove a webhook.
+   *
+   * The subscription id rides the QUERY STRING, not the path. The daemon
+   * registers `delete` on the collection path `/api/v1/subscriptions` only
+   * (`src/lib.rs`, `handlers::routes::SUBSCRIPTIONS`) and reads the id from
+   * `UnsubscribeQuery` (`src/handlers/subscriptions.rs`). The pre-v1.0.0 SDK
+   * sent `DELETE /api/v1/subscriptions/:id`, which no route matches: the
+   * teardown answered 405/404 and the decommissioned endpoint kept receiving
+   * signed deliveries indefinitely. Verify the returned `deleted` flag.
+   */
   async unsubscribe(
     id: string,
     opts?: RequestOptions,
   ): Promise<{ deleted: boolean }> {
     return this.call<{ deleted: boolean }>({
       method: "DELETE",
-      path: `/api/v1/subscriptions/${encodeURIComponent(id)}`,
+      path: "/api/v1/subscriptions",
+      query: { id },
       requestOpts: opts,
     });
   }
@@ -470,40 +725,18 @@ export class AiMemoryClient {
     });
   }
 
-  /** `POST /api/v1/memories/:id/grant` — grant another agent access. */
-  async grant(
-    memoryId: string,
-    body: GrantRequest,
-    opts?: RequestOptions,
-  ): Promise<{ granted: boolean }> {
-    return this.call<{ granted: boolean }, GrantRequest>({
-      method: "POST",
-      path: `/api/v1/memories/${encodeURIComponent(memoryId)}/grant`,
-      body,
-      requestOpts: opts,
-    });
-  }
-
-  /** `POST /api/v1/memories/:id/revoke` — revoke access. */
-  async revoke(
-    memoryId: string,
-    body: RevokeRequest,
-    opts?: RequestOptions,
-  ): Promise<{ revoked: boolean }> {
-    return this.call<{ revoked: boolean }, RevokeRequest>({
-      method: "POST",
-      path: `/api/v1/memories/${encodeURIComponent(memoryId)}/revoke`,
-      body,
-      requestOpts: opts,
-    });
-  }
-
+  // `grant()` / `revoke()` were REMOVED at v1.0.0. They posted to
+  // `/api/v1/memories/:id/grant` and `/api/v1/memories/:id/revoke`, which are
+  // not registered by the daemon and never were — every call 404'd. Per-memory
+  // access control is expressed through `metadata.scope` (`private` /
+  // `collective`) on the write, plus namespace governance standards; see
+  // `docs/governance.md`.
   /** `POST /api/v1/notify` — send a message to another agent's inbox. */
   async notify(
     body: NotifyRequest,
     opts?: RequestOptions,
-  ): Promise<{ id: string; sent: boolean }> {
-    return this.call<{ id: string; sent: boolean }, NotifyRequest>({
+  ): Promise<NotifyReceipt> {
+    return this.call<NotifyReceipt, NotifyRequest>({
       method: "POST",
       path: "/api/v1/notify",
       body,
@@ -524,18 +757,11 @@ export class AiMemoryClient {
     });
   }
 
-  /** `POST /api/v1/cluster` — peer management (join/leave/list/status). */
-  async cluster(
-    body: ClusterRequest,
-    opts?: RequestOptions,
-  ): Promise<ClusterResponse> {
-    return this.call<ClusterResponse, ClusterRequest>({
-      method: "POST",
-      path: "/api/v1/cluster",
-      body,
-      requestOpts: opts,
-    });
-  }
+  // `cluster()` was REMOVED at v1.0.0. It posted to `/api/v1/cluster`, which
+  // the daemon does not register and never did — every call 404'd. Federation
+  // peers are configured out of band (`--quorum-peers`, the peer-attestation
+  // allowlist, `AI_MEMORY_FED_INVENTORY_PATH`); the HTTP federation surface is
+  // `/api/v1/sync/push` + `/api/v1/sync/since`. See `docs/federation.md`.
 
   // ========================================================================
   // Low-level escape hatch

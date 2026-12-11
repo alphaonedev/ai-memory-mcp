@@ -49,7 +49,7 @@ async fn build_postgres_app_state(url: &str) -> AppState {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -58,13 +58,21 @@ async fn build_postgres_app_state(url: &str) -> AppState {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -80,6 +88,11 @@ async fn spawn_daemon(
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = build_postgres_app_state(url).await;
     let shutdown = Arc::new(Notify::new());
@@ -157,7 +170,8 @@ async fn pg_single_create_enforces_daily_quota_1795() {
         return;
     };
     let (base, shutdown, handle) = spawn_daemon(&url).await;
-    let client = reqwest::Client::new();
+    // v1.0.0 #3140 — bounded: `reqwest::Client::new()` has no request timeout.
+    let client = common::bounded_test_client();
     let suffix = uuid::Uuid::new_v4();
     let agent = format!("g6-single-{suffix}");
     let ns = format!("g6-single-ns-{suffix}");
@@ -208,7 +222,8 @@ async fn pg_bulk_create_partial_fills_at_quota_1795() {
         return;
     };
     let (base, shutdown, handle) = spawn_daemon(&url).await;
-    let client = reqwest::Client::new();
+    // v1.0.0 #3140 — bounded: `reqwest::Client::new()` has no request timeout.
+    let client = common::bounded_test_client();
     let suffix = uuid::Uuid::new_v4();
     let agent = format!("g6-bulk-{suffix}");
     let ns = format!("g6-bulk-ns-{suffix}");
@@ -232,7 +247,12 @@ async fn pg_bulk_create_partial_fills_at_quota_1795() {
         .send()
         .await
         .expect("bulk POST");
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    // #2588 — a PARTIAL fill is 207, never 200 (this pin asserted 200 before,
+    // which is the #2444/#2490 false-success shape). This is ALSO the live
+    // cross-backend proof: the sqlite branch loops `db::insert` while this one
+    // batches through `store_batch`, and both now report the same status and
+    // the same counters for the same request.
+    assert_eq!(resp.status(), reqwest::StatusCode::MULTI_STATUS);
     let v: Value = resp.json().await.expect("bulk body");
     assert_eq!(
         v["created"], 3,
@@ -243,6 +263,17 @@ async fn pg_bulk_create_partial_fills_at_quota_1795() {
         Some(5),
         "#1795: the 5 over-cap rows are rejected into errors[]: {v}"
     );
+    // #2551 — the reconciliation identity holds on the postgres branch too.
+    assert_eq!(v["sent"], 8, "{v}");
+    assert_eq!(v["updated"], 0, "#2551: all three were fresh inserts: {v}");
+    assert_eq!(v["deduped"], 0, "#2551: no in-batch collapse here: {v}");
+    assert_eq!(v["rejected"], 5, "{v}");
+    // #2552 / #2588 — the quota rejections are indexed and typed rather than
+    // five copies of the opaque "internal error" that hid 31,000 lost rows.
+    for e in v["errors"].as_array().expect("errors[]") {
+        assert_eq!(e["code"], "QUOTA_EXCEEDED", "{v}");
+        assert!(e["index"].is_number(), "{v}");
+    }
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -258,7 +289,8 @@ async fn pg_consolidate_enforces_daily_quota_1795() {
         return;
     };
     let (base, shutdown, handle) = spawn_daemon(&url).await;
-    let client = reqwest::Client::new();
+    // v1.0.0 #3140 — bounded: `reqwest::Client::new()` has no request timeout.
+    let client = common::bounded_test_client();
     let suffix = uuid::Uuid::new_v4();
     let agent = format!("g6-cons-{suffix}");
     let ns = format!("g6-cons-ns-{suffix}");

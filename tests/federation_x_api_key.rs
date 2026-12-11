@@ -159,6 +159,8 @@ fn fed_cfg(
     timeout_ms: u64,
     api_key: Option<String>,
 ) -> FederationConfig {
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let timeout = Duration::from_millis(timeout_ms);
     let client = reqwest::Client::builder()
         .timeout(timeout)
@@ -174,6 +176,8 @@ fn fed_cfg(
         .map(|(i, raw)| PeerEndpoint {
             id: format!("peer-{i}"),
             sync_push_url: format!("{}/api/v1/sync/push", raw.trim_end_matches('/')),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         })
         .collect();
     FederationConfig {
@@ -183,7 +187,6 @@ fn fed_cfg(
         sender_agent_id: "ai:fanout-leader".to_string(),
         api_key,
         signing_key: None,
-        #[cfg(feature = "sal")]
         dlq_sink: None,
     }
 }
@@ -299,6 +302,11 @@ async fn mtls_authenticated_request_bypasses_api_key_check() {
     let state = ai_memory::handlers::ApiKeyState {
         key: Some("operator-secret".to_string()),
         mtls_enforced: true,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app = Router::new()
         .route("/api/v1/sync/push", post(ok_handler))

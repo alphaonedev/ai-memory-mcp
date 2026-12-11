@@ -63,6 +63,8 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::similar_names)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -111,9 +113,9 @@ fn permissive_attestation_for_tests() {
 /// default `StorageBackend::Sqlite`). The `app.store` SqliteStore opens
 /// against the SAME path so seed → read works through both the legacy
 /// `db` path and the SAL trait. Mirrors `tests/cov3_handlers_sqlite.rs`.
-fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
+fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
     permissive_attestation_for_tests();
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -138,7 +140,7 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -147,17 +149,30 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
@@ -195,7 +210,7 @@ async fn pg_router_smart(url: &str) -> axum::Router {
         storage_backend: StorageBackend::Postgres,
         store,
         // llm None on purpose — the no-LLM degradation arm is what we cover.
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -204,17 +219,30 @@ async fn pg_router_smart(url: &str) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![CALLER.to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -501,15 +529,15 @@ async fn sqlite_consolidate_with_summary_ok() {
 }
 
 #[tokio::test]
-async fn sqlite_consolidate_no_summary_deterministic_fallback() {
+async fn sqlite_consolidate_no_summary_is_refused_9018() {
     let (r, _t) = sqlite_router();
     let ns = uniq_ns();
     let id1 = seed_memory(&r, &ns, "fallback src 1", "alpha source body here").await;
     let id2 = seed_memory(&r, &ns, "fallback src 2", "beta source body here").await;
-    // No summary + no LLM wired → resolve_consolidate_summary's
-    // deterministic title-concat fallback (lines 110-118) runs after
-    // fetch_consolidate_source_pairs walks the SQLite db::get arm
-    // (lines 203-225).
+    // No summary + no LLM wired: #9018 removed the title-concat
+    // placeholder, so resolve_consolidate_summary refuses with the exact
+    // error after fetch_consolidate_source_pairs walks the SQLite db::get
+    // arm, and both sources survive.
     let (status, body) = post_json(
         &r,
         "/api/v1/consolidate",
@@ -521,32 +549,36 @@ async fn sqlite_consolidate_no_summary_deterministic_fallback() {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "body={body}");
-    assert!(
-        body["summary"].as_str().is_some_and(|s| !s.is_empty()),
-        "deterministic fallback summary present; body={body}"
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body={body}");
+    assert_eq!(
+        body,
+        json!({"error": ai_memory::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED})
     );
+    for id in [&id1, &id2] {
+        let (status, body) = get(&r, &format!("/api/v1/memories/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "source {id} kept; body={body}");
+    }
 }
 
 #[tokio::test]
-async fn sqlite_consolidate_unknown_source_id_is_400() {
+async fn sqlite_consolidate_unknown_source_id_is_404() {
     let (r, _t) = sqlite_router();
     let ns = uniq_ns();
     // No summary forces the source-pair fetch; a non-existent id in the
-    // SQLite arm surfaces Ok(None) → 400 (lines 208-214).
+    // SQLite arm surfaces Ok(None) → 404 (lines 208-214).
     let ghost = format!("ghost-{}", &uuid::Uuid::new_v4().to_string()[..8]);
     let (status, _b) = post_json(
         &r,
         "/api/v1/consolidate",
         json!({
-            "ids": [ghost],
+            "ids": [ghost, "missing-second-3380"],
             "title": "ghost consolidate",
             "namespace": ns,
             "agent_id": CALLER,
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

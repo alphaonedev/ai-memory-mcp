@@ -41,13 +41,21 @@ AI_MEMORY_NO_CONFIG=1 "$BIN" agents bind-key --agent-id "$AGENT" --pubkey "$PUB"
 echo "INFO: bound pubkey $PUB for $AGENT"
 
 # --- 2. launch daemon: HTTPS + mTLS + attestation REQUIRED --------------------
+# Attestation is tier-independent — it needs NO embedder. The previous
+# XDG_CONFIG_HOME tier=keyword override was inert (#2944: the resolver does
+# not honour that XDG path) so it is REMOVED rather than left as theatre
+# (#3543). AI_MEMORY_NO_CONFIG=1 keeps the serve line from loading the
+# operator config.toml. A 60 s health-poll window covers a slow embedder
+# boot on a loaded host.
 AI_MEMORY_NO_CONFIG=1 AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 \
 "$BIN" serve --host 127.0.0.1 --port "$PORT" --db "$DB" \
   --tls-cert "$OUT/server.crt" --tls-key "$OUT/server.key" \
   --mtls-allowlist "$OUT/allowlist.txt" >"$LOG" 2>&1 &
 DPID=$!
 CC=(--cert "$OUT/client-good.crt" --key "$OUT/client-good.key")
-for i in $(seq 1 40); do
+# Belt-and-suspenders: a 60 s poll window (matching the sibling leg) on top of the
+# real fix, so a heavily-loaded host still clears the fast keyword-tier boot.
+for i in $(seq 1 120); do
   curl -sk "${CC[@]}" "https://127.0.0.1:$PORT/api/v1/health" -o /dev/null && break; sleep 0.5; done
 BASE="https://127.0.0.1:$PORT/api/v1"
 
@@ -71,11 +79,13 @@ if [ "$code" = "201" ] && [ -n "$id" ]; then
   ok "attest POS: signed write accepted 201 (id=$id)"
 else no "attest POS: expected 201, got '$code' ($jsn)"; fi
 
-# confirm attest_level via a fresh CLI read of the same db
+# confirm attest_level via a fresh CLI read of the same db (#3543: mismatch is FAIL)
 if [ -n "${id:-}" ]; then
   lvl=$(AI_MEMORY_NO_CONFIG=1 "$BIN" get "$id" --db "$DB" --json 2>/dev/null | jq -r '.metadata.attest_level // .attest_level // empty')
   if [ "$lvl" = "agent_attested" ]; then ok "attest POS: stored row attest_level=agent_attested"
-  else echo "INFO: attest_level read-back = '${lvl:-<none>}' (201 accept is the primary proof)"; fi
+  else no "attest POS: stored attest_level='${lvl:-<none>}' want agent_attested (201 is not proof)"; fi
+else
+  no "attest POS: no id to read back attest_level"
 fi
 
 # --- NEGATIVE: unsigned write rejected 403 ATTESTATION_FAILED ----------------

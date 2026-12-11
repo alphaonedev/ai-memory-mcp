@@ -52,15 +52,17 @@
 //!    table row count, so a non-admin caller cannot probe the
 //!    queue depth of other tenants.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rusqlite::params;
 use serde_json::Value;
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -121,7 +123,7 @@ fn build_router_fixture_with_admin(
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -130,17 +132,30 @@ fn build_router_fixture_with_admin(
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(admin_ids),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -178,7 +193,7 @@ fn requested_by_set(body: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn non_admin_caller_sees_only_own_pending_958() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_pending(db_path, "p-alice-1", "alice", "ns-a");
     seed_pending(db_path, "p-bob-1", "bob", "ns-b");
@@ -222,7 +237,7 @@ async fn non_admin_caller_sees_only_own_pending_958() {
 
 #[tokio::test]
 async fn admin_caller_sees_every_pending_958() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_pending(db_path, "p-alice-1", "alice", "ns-a");
     seed_pending(db_path, "p-bob-1", "bob", "ns-b");
@@ -257,7 +272,7 @@ async fn admin_caller_sees_every_pending_958() {
 
 #[tokio::test]
 async fn missing_agent_id_header_sees_no_pending_958() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_pending(db_path, "p-alice-1", "alice", "ns-a");
     seed_pending(db_path, "p-bob-1", "bob", "ns-b");
@@ -284,7 +299,7 @@ async fn missing_agent_id_header_sees_no_pending_958() {
 
 #[tokio::test]
 async fn owner_scope_field_present_958() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_pending(db_path, "p-alice-1", "alice", "ns-a");
 
@@ -309,7 +324,7 @@ async fn owner_scope_field_present_958() {
 
 #[tokio::test]
 async fn count_matches_filtered_payload_958() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     // Seed 1 row for alice + 5 rows for bob.
     seed_pending(db_path, "p-alice-1", "alice", "ns-a");
@@ -384,7 +399,7 @@ async fn count_matches_filtered_payload_958() {
 
 #[tokio::test]
 async fn legacy_response_shape_preserved_958() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_pending(db_path, "p-alice-1", "alice", "ns-a");
 

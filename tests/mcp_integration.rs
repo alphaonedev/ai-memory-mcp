@@ -14,20 +14,39 @@
 //! All reads use a worker thread with a bounded timeout so a hung
 //! response surfaces as a test failure rather than a CI hang.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use tempfile::TempDir;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+// #2525 — the per-response bound comes from the shared elastic helper
+// (base x `AI_MEMORY_TEST_TIMING_BUDGET_MULT`, with fail-fast child-death
+// detection) instead of the fixed 10s constant this file used to carry
+// (and that `tests/issue_1317_cli_reflect_wire_layer_preserves_caller_
+// metadata.rs` copied verbatim before it flaked on PR #2522).
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
 
 /// RAII guard for the MCP child. Drops kill the child so a failed
 /// assertion doesn't leak the process.
 struct McpChild {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    stderr: Option<child_stdin_report::StderrCapture>,
+}
+
+impl McpChild {
+    /// Write one request line; a failed write reaps the child and fails with
+    /// its exit status and stderr (#8734).
+    fn write_line(&mut self, what: &str, line: &str) {
+        let (Some(stdin), Some(child)) = (self.stdin.as_mut(), self.child.as_mut()) else {
+            panic!("{what}: the MCP child is already closed");
+        };
+        child_stdin_report::write_line_or_report(stdin, child, self.stderr.as_ref(), what, line);
+    }
 }
 
 impl Drop for McpChild {
@@ -56,9 +75,17 @@ fn permissive_attestation_for_tests() {
 /// Spawn `ai-memory mcp --tier keyword` and return the child + a worker
 /// thread reading stdout line-by-line into an mpsc channel. The caller
 /// can pop responses with a bounded `recv_timeout`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
     permissive_attestation_for_tests();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         // v0.6.4-002: tests written against the v0.6.3 full surface
         // (43 tools, now 45 with v0.7.0 I4 memory_replay + v0.7 H4 memory_verify) — pin
@@ -82,18 +109,10 @@ fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
 
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    // Drain stderr so the child doesn't block writing to it.
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            let mut s = stderr;
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-    }
+    let stderr = child
+        .stderr
+        .take()
+        .map(child_stdin_report::StderrCapture::drain);
 
     let (tx, rx) = mpsc::channel();
     spawn_stdout_reader(stdout, tx);
@@ -101,6 +120,7 @@ fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
         McpChild {
             child: Some(child),
             stdin: Some(stdin),
+            stderr,
         },
         rx,
     )
@@ -126,16 +146,14 @@ fn spawn_stdout_reader(stdout: ChildStdout, tx: mpsc::Sender<String>) {
 /// Send a JSON-RPC request line to the MCP child's stdin, then wait up
 /// to `READ_TIMEOUT` for the next response line.
 fn send_and_recv(
-    stdin: &mut ChildStdin,
+    stdin: &mut McpChild,
     rx: &mpsc::Receiver<String>,
     payload: &serde_json::Value,
 ) -> serde_json::Value {
     let line = serde_json::to_string(payload).unwrap();
-    writeln!(stdin, "{line}").expect("write to mcp stdin");
-    stdin.flush().expect("flush mcp stdin");
-    let resp = rx
-        .recv_timeout(READ_TIMEOUT)
-        .expect("mcp response did not arrive within READ_TIMEOUT");
+    let ctx = payload["method"].as_str().unwrap_or("<unknown method>");
+    stdin.write_line("MCP request", &line);
+    let resp = mcp_wait::recv_mcp_response(rx, ctx);
     serde_json::from_str(&resp).unwrap_or_else(|e| panic!("parse mcp response: {e}: {resp}"))
 }
 
@@ -144,7 +162,7 @@ fn mcp_initialize_handshake_succeeds() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("mcp.db");
     let (mut guard, rx) = spawn_mcp(&db);
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
 
     let resp = send_and_recv(
         stdin,
@@ -154,7 +172,7 @@ fn mcp_initialize_handshake_succeeds() {
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1.0"}
             }
@@ -171,7 +189,7 @@ fn mcp_list_tools_returns_expected_count() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("mcp.db");
     let (mut guard, rx) = spawn_mcp(&db);
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
 
     // initialize first
     let _ = send_and_recv(
@@ -182,7 +200,7 @@ fn mcp_list_tools_returns_expected_count() {
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1.0"}
             }
@@ -223,7 +241,7 @@ fn mcp_call_memory_store_then_memory_recall_roundtrip() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("mcp.db");
     let (mut guard, rx) = spawn_mcp(&db);
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
 
     // initialize
     let _ = send_and_recv(
@@ -234,7 +252,7 @@ fn mcp_call_memory_store_then_memory_recall_roundtrip() {
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1.0"}
             }

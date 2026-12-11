@@ -104,6 +104,24 @@ fn folded_stamp_for_insert() -> i64 {
     0
 }
 
+/// #10646 G-06 (#3930) — canonical predicate for whether a
+/// `recall_observations.agent_id` represents an attributed (non-anonymous)
+/// reader eligible to contribute distinct-reader trust and TTL extension in
+/// `fold_recall_accesses`. Mirrors the SQL predicates in `src/storage/mod.rs`
+/// and `src/store/postgres.rs` identically.
+#[must_use]
+pub fn is_attributed_reader(agent_id: Option<&str>) -> bool {
+    let Some(raw) = agent_id else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower != "anonymous" && !lower.starts_with("anonymous:")
+}
+
 /// Flip the `consumed` flag (and capture `consumed_at` +
 /// `consumed_by_memory_id`) for every `(recall_id, memory_id)` pair
 /// where `memory_id` is in `cited_memory_ids`. Idempotent — replaying
@@ -227,9 +245,16 @@ pub fn mark_consumed_guarded(
 }
 
 /// One row of `recall_observations` as it travels over the read-side
-/// MCP `memory_recall_observations` tool. Mirrors the SQL columns 1:1
-/// plus a derived `consumed` boolean (the SQL column is an INTEGER
-/// 0/1).
+/// MCP `memory_recall_observations` tool + the HTTP mirror. Mirrors the
+/// SQL columns 1:1, with the `consumed` / `folded` INTEGER-0/1 columns
+/// surfaced as booleans.
+///
+/// #2989 — `agent_id` (v58 / #1705 identity binding), `namespace` (v58),
+/// and `folded` (v77 / #1869 recall purity) were STORED by the ledger but
+/// omitted from this read struct, so "who recalled what, in which namespace,
+/// folded or not" was unanswerable through the sanctioned read surface and
+/// the "1:1" doc claim was false. They are now surfaced (both backends), so
+/// the #1705 identity binding is no longer write-only.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Observation {
     pub recall_id: String,
@@ -243,18 +268,68 @@ pub struct Observation {
     pub consumed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consumed_by_memory_id: Option<String>,
+    /// #1705 (schema v58) — the agent that performed the recall this row
+    /// records. Nullable: legacy pre-v58 rows carry `NULL`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// #1705 (schema v58) — the namespace the recall was scoped to.
+    /// Nullable: legacy pre-v58 rows carry `NULL`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// #1869 (schema v77) — recall-purity fold state: `true` once the
+    /// periodic FOLD job has applied this row's access signal to the
+    /// `memories` row.
+    pub folded: bool,
+}
+
+/// #9366 — WHOSE recall-observation rows a ledger read may return. Every
+/// listing surface (HTTP route, MCP tool, CLI, the `MemoryStore` read) names
+/// one, so no caller reaches the ledger unscoped by omission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservationScope<'a> {
+    /// Every row: an enrolled admin, the MCP stdio local operator (the
+    /// single-tenant trust-all posture, #1468) or the CLI on its own file.
+    All,
+    /// Only the rows whose `agent_id` is this principal. A legacy row with a
+    /// `NULL` `agent_id` belongs to no principal and is never returned here.
+    Agent(&'a str),
+}
+
+impl<'a> ObservationScope<'a> {
+    /// The scope the resolved request authority is entitled to: `All` for an
+    /// enrolled admin or the trust-all local operator, otherwise the
+    /// principal's own rows (an HTTP anonymous principal owns none).
+    #[must_use]
+    pub fn for_authority(authority: &'a crate::identity::authority::Authority) -> Self {
+        if authority.is_admin() || authority.read_caller().is_none() {
+            Self::All
+        } else {
+            Self::Agent(authority.principal())
+        }
+    }
+
+    /// The `agent_id` the read is filtered on (`None` = every row).
+    #[must_use]
+    pub fn agent_filter(self) -> Option<&'a str> {
+        match self {
+            Self::All => None,
+            Self::Agent(agent) => Some(agent),
+        }
+    }
 }
 
 /// Read-side query for the `memory_recall_observations` MCP tool.
 ///
-/// Filters compose with AND. Every field is optional; passing all
-/// `None`s returns the full ledger (capped by `limit`, default 200).
+/// Filters compose with AND, inside `scope` (#9366). Every filter is
+/// optional; all `None`s return the whole ledger `scope` admits (capped by
+/// `limit`, default 200).
 ///
 /// # Errors
 ///
 /// Returns the underlying `rusqlite::Error` on SQL failure.
 pub fn list_observations(
     conn: &Connection,
+    scope: ObservationScope<'_>,
     recall_id: Option<&str>,
     consumed: Option<bool>,
     since: Option<&str>,
@@ -263,11 +338,16 @@ pub fn list_observations(
 ) -> Result<Vec<Observation>> {
     let mut sql = String::from(
         "SELECT recall_id, memory_id, retriever, rank, score, consumed, \
-                observed_at, consumed_at, consumed_by_memory_id \
+                observed_at, consumed_at, consumed_by_memory_id, \
+                agent_id, namespace, folded \
            FROM recall_observations \
           WHERE 1=1",
     );
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(agent) = scope.agent_filter() {
+        sql.push_str(" AND agent_id = ?");
+        binds.push(Box::new(agent.to_string()));
+    }
     if let Some(rid) = recall_id {
         sql.push_str(" AND recall_id = ?");
         binds.push(Box::new(rid.to_string()));
@@ -284,7 +364,20 @@ pub fn list_observations(
         sql.push_str(" AND observed_at <= ?");
         binds.push(Box::new(u.to_string()));
     }
-    sql.push_str(" ORDER BY observed_at DESC LIMIT ?");
+    // v1.0.0 #2615 — total order on the append-only P0-1 AUDIT ledger. Every
+    // row a single recall appends shares `observed_at` (= the tx timestamp), so
+    // `ORDER BY observed_at DESC` alone left an ARBITRARY permutation within each
+    // recall_id — a wire-visible non-determinism on an audit surface. `rank`
+    // (the retriever's returned position) then `memory_id` narrow ties within a
+    // single recall_id, but this listing surface also accepts `recall_id =
+    // None` (unfiltered), and the table's actual PRIMARY KEY is
+    // `(recall_id, memory_id)` — `memory_id` is unique only WITHIN a
+    // recall_id partition, so TWO recalls that observe the same memory at the
+    // same rank in the same `observed_at` instant (ms-precision text on
+    // sqlite) leave a residual tie. `recall_id ASC` as the FINAL key gives the
+    // full PK and makes the order genuinely total, byte-identical to the
+    // postgres twin (`PostgresStore::list_recall_observations`).
+    sql.push_str(" ORDER BY observed_at DESC, rank ASC, memory_id ASC, recall_id ASC LIMIT ?");
     let lim_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
     binds.push(Box::new(lim_i64));
 
@@ -301,6 +394,10 @@ pub fn list_observations(
                 observed_at: row.get(6)?,
                 consumed_at: row.get(7).ok(),
                 consumed_by_memory_id: row.get(8).ok(),
+                // #2989 — surface the v58 identity binding + v77 fold state.
+                agent_id: row.get(9).ok(),
+                namespace: row.get(10).ok(),
+                folded: row.get::<_, i64>(11).unwrap_or(0) != 0,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -444,7 +541,16 @@ mod tests {
         let n = record_recall(&conn, "r1", &candidates).expect("record");
         assert_eq!(n, 2);
 
-        let obs = list_observations(&conn, Some("r1"), None, None, None, 10).expect("list");
+        let obs = list_observations(
+            &conn,
+            ObservationScope::All,
+            Some("r1"),
+            None,
+            None,
+            None,
+            10,
+        )
+        .expect("list");
         assert_eq!(obs.len(), 2);
         assert!(obs.iter().any(|o| o.memory_id == "m1"));
         assert!(obs.iter().any(|o| o.memory_id == "m2"));
@@ -466,6 +572,52 @@ mod tests {
         // INSERT OR IGNORE on the composite PK collapses the replay
         // to zero inserts. (Caller's perspective: idempotent.)
         assert_eq!(n, 0);
+    }
+
+    /// #2989 — the read struct + `list_observations` surface the v58 identity
+    /// binding (`agent_id`, `namespace`) + the v77 `folded` fold-state that the
+    /// ledger stores, so "who recalled what, in which namespace, folded or not"
+    /// is answerable through the sanctioned read surface (they were hidden, and
+    /// the "1:1 column mirror" doc claim was false).
+    #[test]
+    fn list_observations_surfaces_identity_and_fold_state_2989() {
+        let conn = fresh();
+        seed_memory(&conn, "m1");
+        record_recall_with_identity(
+            &conn,
+            "r1",
+            &[Candidate {
+                memory_id: "m1",
+                retriever: "hybrid",
+                rank: 1,
+                score: 0.9,
+            }],
+            Some("ai:cert-fed-proxy"),
+            Some("team/eng"),
+        )
+        .expect("record");
+
+        let obs = list_observations(
+            &conn,
+            ObservationScope::All,
+            Some("r1"),
+            None,
+            None,
+            None,
+            10,
+        )
+        .expect("list");
+        assert_eq!(obs.len(), 1);
+        let o = &obs[0];
+        assert_eq!(o.agent_id.as_deref(), Some("ai:cert-fed-proxy"));
+        assert_eq!(o.namespace.as_deref(), Some("team/eng"));
+        assert!(!o.folded, "a fresh recall row lands unfolded (folded=0)");
+
+        // And they travel onto the wire (the MCP tool / HTTP output envelope).
+        let j = serde_json::to_value(o).expect("serialize");
+        assert_eq!(j["agent_id"].as_str(), Some("ai:cert-fed-proxy"));
+        assert_eq!(j["namespace"].as_str(), Some("team/eng"));
+        assert_eq!(j["folded"].as_bool(), Some(false));
     }
 
     #[test]
@@ -504,7 +656,16 @@ mod tests {
         let flipped = mark_consumed(&conn, "r1", &["m1", "m3"], "consumer").expect("mark");
         assert_eq!(flipped, 2);
 
-        let obs = list_observations(&conn, Some("r1"), None, None, None, 10).expect("list");
+        let obs = list_observations(
+            &conn,
+            ObservationScope::All,
+            Some("r1"),
+            None,
+            None,
+            None,
+            10,
+        )
+        .expect("list");
         let m1 = obs.iter().find(|o| o.memory_id == "m1").unwrap();
         let m2 = obs.iter().find(|o| o.memory_id == "m2").unwrap();
         let m3 = obs.iter().find(|o| o.memory_id == "m3").unwrap();
@@ -624,17 +785,43 @@ mod tests {
 
         // Per-recall filter:
         assert_eq!(
-            list_observations(&conn, Some("r1"), None, None, None, 10)
-                .unwrap()
-                .len(),
+            list_observations(
+                &conn,
+                ObservationScope::All,
+                Some("r1"),
+                None,
+                None,
+                None,
+                10
+            )
+            .unwrap()
+            .len(),
             2
         );
         // Consumed=true ⇒ only the one flipped row.
-        let only_consumed = list_observations(&conn, None, Some(true), None, None, 10).unwrap();
+        let only_consumed = list_observations(
+            &conn,
+            ObservationScope::All,
+            None,
+            Some(true),
+            None,
+            None,
+            10,
+        )
+        .unwrap();
         assert_eq!(only_consumed.len(), 1);
         assert_eq!(only_consumed[0].memory_id, "m1");
         // Consumed=false ⇒ the remaining two.
-        let only_pending = list_observations(&conn, None, Some(false), None, None, 10).unwrap();
+        let only_pending = list_observations(
+            &conn,
+            ObservationScope::All,
+            None,
+            Some(false),
+            None,
+            None,
+            10,
+        )
+        .unwrap();
         assert_eq!(only_pending.len(), 2);
     }
 
@@ -664,9 +851,17 @@ mod tests {
         let replay = mark_consumed_guarded(&conn, "r1", &["m1"], "consumer", Some("bob")).unwrap();
         assert_eq!(replay, 0, "cross-agent replay rejected");
         assert_eq!(
-            list_observations(&conn, Some("r1"), Some(true), None, None, 10)
-                .unwrap()
-                .len(),
+            list_observations(
+                &conn,
+                ObservationScope::All,
+                Some("r1"),
+                Some(true),
+                None,
+                None,
+                10
+            )
+            .unwrap()
+            .len(),
             0,
             "no consumed row after a rejected replay"
         );

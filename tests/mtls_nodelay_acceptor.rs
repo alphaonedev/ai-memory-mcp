@@ -29,6 +29,8 @@
 //!    (and really did NOT on the legacy path — proving the bug existed and
 //!    that the behavioural delta is exactly the socket option).
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,7 +54,7 @@ const HANDSHAKE_BUDGET: Duration = Duration::from_secs(10);
 /// the committed fixture cert (`valid_cert.pem`).
 async fn mtls_config_pinning_fixture_cert() -> axum_server::tls_rustls::RustlsConfig {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let allowlist = tempfile::NamedTempFile::new().expect("tempfile");
+    let allowlist = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let fp = std::fs::read_to_string(fixture("valid_cert_sha256.txt"))
         .expect("fixture fingerprint — regenerate via tests/fixtures/tls/regenerate.sh");
     std::fs::write(allowlist.path(), fp).expect("write allowlist");
@@ -65,8 +67,17 @@ async fn mtls_config_pinning_fixture_cert() -> axum_server::tls_rustls::RustlsCo
     .expect("mTLS server config from committed fixtures")
 }
 
-/// Client config presenting the allowlisted fixture cert — the same
-/// production builder the sync-daemon uses for outbound mTLS.
+/// Client config presenting the allowlisted fixture cert.
+///
+/// #2448 — this used to call `tls::build_rustls_client_config`, the
+/// production-dead public builder that installed `DangerousAnyServerVerifier`
+/// by default; that builder is gone. The construction below is semantically
+/// identical for THIS test's purpose (same fixture cert + key as the client
+/// identity, same accept-any SERVER verifier, since the fixture server is
+/// self-signed) and mirrors the sibling `unknown_client_config` /
+/// `certless_client_config` builders. Only the construction changed — every
+/// assertion in this file is untouched, so the mTLS client-cert-pinning
+/// contract this file exists to pin is exercised exactly as before.
 async fn allowlisted_client_config() -> rustls::ClientConfig {
     // Same explicit provider pin as the sibling builders below: under
     // feature graphs where BOTH `ring` and `aws-lc-rs` are present
@@ -74,8 +85,18 @@ async fn allowlisted_client_config() -> rustls::ClientConfig {
     // cannot auto-select a process-level CryptoProvider and panics.
     // Idempotent — `AlreadyInstalled` is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    tls::build_rustls_client_config(&fixture("valid_cert.pem"), &fixture("valid_key_pkcs8.pem"))
+    let cert_pem = tokio::fs::read(fixture("valid_cert.pem"))
         .await
+        .expect("read fixture client cert");
+    let key_pem = tokio::fs::read(fixture("valid_key_pkcs8.pem"))
+        .await
+        .expect("read fixture client key");
+    let certs = tls::rustls_pki_pem_iter_certs(&cert_pem).expect("parse fixture client cert");
+    let key = tls::rustls_pki_pem_parse_private_key(&key_pem).expect("parse fixture client key");
+    rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(tls::DangerousAnyServerVerifier))
+        .with_client_auth_cert(certs, key)
         .expect("client config with allowlisted fixture cert")
 }
 
@@ -258,4 +279,71 @@ async fn mtls_equiv_missing_cert_rejected_on_nodelay_acceptor() {
 async fn mtls_equiv_missing_cert_rejected_on_legacy_acceptor() {
     let outcome = outcome_via_legacy_acceptor(certless_client_config()).await;
     assert_eq!(outcome, Outcome::Rejected);
+}
+
+// ---------------------------------------------------------------------------
+// #2045 L6 — the peer-binding acceptor resolves the presenting client cert's
+// operator-bound peer-id AFTER the real handshake and hands it to the
+// per-connection service. Exercises `serve_rustls_acceptor_with_peer_binding`
+// → `PeerBindingAcceptor::accept` → `resolve_bound_peer_id` →
+// `CertExtensionService` over a live rustls handshake (the glue the in-process
+// oneshot tests in `mtls_cert_peer_binding_2045.rs` cannot reach).
+// ---------------------------------------------------------------------------
+
+/// Drive ONE live mTLS handshake through the peer-binding acceptor and return
+/// the `ClientCertPeerId` it resolved for the presenting cert. `binding_body`,
+/// when `Some`, is a `<sha256-hex> <peer-id>` map file body.
+async fn peer_binding_resolved(
+    client: rustls::ClientConfig,
+    binding_body: Option<&str>,
+) -> tls::ClientCertPeerId {
+    let config = mtls_config_pinning_fixture_cert().await;
+    let bindings = match binding_body {
+        Some(body) => {
+            let f = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
+            std::fs::write(f.path(), body).expect("write binding map");
+            tls::load_cert_peer_binding_map(f.path()).expect("parse binding map")
+        }
+        None => std::collections::HashMap::new(),
+    };
+    let acceptor = tls::serve_rustls_acceptor_with_peer_binding(&config, bindings);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    spawn_client(addr, client);
+    let (tcp, _peer) = listener.accept().await.expect("tcp accept");
+    let accept = tokio::time::timeout(HANDSHAKE_BUDGET, acceptor.accept(tcp, ()));
+    let (_stream, service) = accept
+        .await
+        .expect("handshake within budget")
+        .expect("allowlisted cert must complete the handshake");
+    service.client_cert_peer_id().clone()
+}
+
+#[tokio::test]
+async fn peer_binding_acceptor_resolves_bound_peer_id() {
+    // Bind the fixture cert's fingerprint to "peer-fixture".
+    let fp = std::fs::read_to_string(fixture("valid_cert_sha256.txt"))
+        .expect("fixture fingerprint — regenerate via tests/fixtures/tls/regenerate.sh");
+    let body = format!("{} peer-fixture\n", fp.trim());
+    let bound = peer_binding_resolved(allowlisted_client_config().await, Some(&body)).await;
+    assert_eq!(
+        bound.0.as_deref(),
+        Some("peer-fixture"),
+        "the peer-binding acceptor must resolve the presenting cert's SHA-256 \
+         fingerprint to its operator-bound peer-id (#2045 L6)"
+    );
+}
+
+#[tokio::test]
+async fn peer_binding_acceptor_unbound_cert_is_legacy_none() {
+    // No binding map ⇒ the allowlisted cert has no operator binding ⇒ the
+    // cross-check degrades to WARN when no map is configured.
+    let bound = peer_binding_resolved(allowlisted_client_config().await, None).await;
+    assert_eq!(
+        bound.0, None,
+        "a cert whose fingerprint carries no operator binding resolves to \
+         None (legacy; no ClientCertPeerId) (#2045 L6)"
+    );
 }
