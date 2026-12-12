@@ -74,6 +74,11 @@ pub mod tool_names {
     /// v0.8.0 Pillar 1 (#1709) — verify a checkpoint's attested resolution.
     pub const MEMORY_CHECKPOINT_VERIFY: &str = "memory_checkpoint_verify";
     pub const MEMORY_CONSOLIDATE: &str = "memory_consolidate";
+    /// `#10646` `G-03b` — multi-writer / distinct-model corroboration gate.
+    pub const MEMORY_CORROBORATE: &str = "memory_corroborate";
+    /// v1.0.0 #3323 (G-12) — live per-namespace / per-lineage token & LLM
+    /// spend cost rollups (read-only).
+    pub const MEMORY_COST: &str = "memory_cost";
     pub const MEMORY_DELETE: &str = "memory_delete";
     pub const MEMORY_DEPENDENTS_OF_INVALIDATED: &str = "memory_dependents_of_invalidated";
     pub const MEMORY_DEREF: &str = "memory_deref";
@@ -145,18 +150,24 @@ pub mod tool_names {
     pub const MEMORY_SIGNAL_SEND: &str = "memory_signal_send";
     pub const MEMORY_SIGNAL_THREAD: &str = "memory_signal_thread";
     pub const MEMORY_SKILL_COMPOSITIONAL_CONTEXT: &str = "memory_skill_compositional_context";
+    pub const MEMORY_SKILL_DELETE: &str = "memory_skill_delete";
     pub const MEMORY_SKILL_EXPORT: &str = "memory_skill_export";
     pub const MEMORY_SKILL_GET: &str = "memory_skill_get";
     pub const MEMORY_SKILL_LIST: &str = "memory_skill_list";
     pub const MEMORY_SKILL_PROMOTE_FROM_REFLECTION: &str = "memory_skill_promote_from_reflection";
     pub const MEMORY_SKILL_REGISTER: &str = "memory_skill_register";
     pub const MEMORY_SKILL_RESOURCE: &str = "memory_skill_resource";
+    pub const MEMORY_SKILL_RETIRE: &str = "memory_skill_retire";
     pub const MEMORY_SMART_LOAD: &str = "memory_smart_load";
     pub const MEMORY_STATS: &str = "memory_stats";
     pub const MEMORY_STORE: &str = "memory_store";
     pub const MEMORY_SUBSCRIBE: &str = "memory_subscribe";
     pub const MEMORY_SUBSCRIPTION_DLQ_LIST: &str = "memory_subscription_dlq_list";
     pub const MEMORY_SUBSCRIPTION_REPLAY: &str = "memory_subscription_replay";
+    /// v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade-rewind
+    /// (invalidate root + contaminate derived swarm + freeze routines + signed
+    /// rewind event + lineage cost report).
+    pub const MEMORY_SWARM_REWIND: &str = "memory_swarm_rewind";
     pub const MEMORY_UNSUBSCRIBE: &str = "memory_unsubscribe";
     pub const MEMORY_UPDATE: &str = "memory_update";
     pub const MEMORY_VERIFY: &str = "memory_verify";
@@ -201,6 +212,8 @@ pub mod tool_names {
         MEMORY_CHECKPOINT_RESOLVE,
         MEMORY_CHECKPOINT_VERIFY,
         MEMORY_CONSOLIDATE,
+        MEMORY_CORROBORATE,
+        MEMORY_COST,
         MEMORY_DELETE,
         MEMORY_DEPENDENTS_OF_INVALIDATED,
         MEMORY_DEREF,
@@ -261,18 +274,21 @@ pub mod tool_names {
         MEMORY_SIGNAL_SEND,
         MEMORY_SIGNAL_THREAD,
         MEMORY_SKILL_COMPOSITIONAL_CONTEXT,
+        MEMORY_SKILL_DELETE,
         MEMORY_SKILL_EXPORT,
         MEMORY_SKILL_GET,
         MEMORY_SKILL_LIST,
         MEMORY_SKILL_PROMOTE_FROM_REFLECTION,
         MEMORY_SKILL_REGISTER,
         MEMORY_SKILL_RESOURCE,
+        MEMORY_SKILL_RETIRE,
         MEMORY_SMART_LOAD,
         MEMORY_STATS,
         MEMORY_STORE,
         MEMORY_SUBSCRIBE,
         MEMORY_SUBSCRIPTION_DLQ_LIST,
         MEMORY_SUBSCRIPTION_REPLAY,
+        MEMORY_SWARM_REWIND,
         MEMORY_UNSUBSCRIBE,
         MEMORY_UPDATE,
         MEMORY_VERIFY,
@@ -448,6 +464,7 @@ pub mod tool_names {
                 MEMORY_SKILL_COMPOSITIONAL_CONTEXT,
                 "memory_skill_compositional_context"
             );
+            assert_eq!(MEMORY_SKILL_DELETE, "memory_skill_delete");
             assert_eq!(MEMORY_SKILL_EXPORT, "memory_skill_export");
             assert_eq!(MEMORY_SKILL_GET, "memory_skill_get");
             assert_eq!(MEMORY_SKILL_LIST, "memory_skill_list");
@@ -457,12 +474,15 @@ pub mod tool_names {
             );
             assert_eq!(MEMORY_SKILL_REGISTER, "memory_skill_register");
             assert_eq!(MEMORY_SKILL_RESOURCE, "memory_skill_resource");
+            assert_eq!(MEMORY_SKILL_RETIRE, "memory_skill_retire");
             assert_eq!(MEMORY_SMART_LOAD, "memory_smart_load");
             assert_eq!(MEMORY_STATS, "memory_stats");
             assert_eq!(MEMORY_STORE, "memory_store");
             assert_eq!(MEMORY_SUBSCRIBE, "memory_subscribe");
             assert_eq!(MEMORY_SUBSCRIPTION_DLQ_LIST, "memory_subscription_dlq_list");
             assert_eq!(MEMORY_SUBSCRIPTION_REPLAY, "memory_subscription_replay");
+            assert_eq!(MEMORY_SWARM_REWIND, "memory_swarm_rewind");
+            assert_eq!(MEMORY_COST, "memory_cost");
             assert_eq!(MEMORY_UNSUBSCRIBE, "memory_unsubscribe");
             assert_eq!(MEMORY_UPDATE, "memory_update");
             assert_eq!(MEMORY_VERIFY, "memory_verify");
@@ -731,6 +751,12 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
         RegisteredTool::of::<crate::mcp::persona::PersonaGenerateTool>(),
         RegisteredTool::of::<crate::mcp::reflection_origin::ReflectionOriginTool>(),
         RegisteredTool::of::<crate::mcp::dependents_of_invalidated::DependentsOfInvalidatedTool>(),
+        // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind.
+        RegisteredTool::of::<crate::mcp::swarm_rewind::SwarmRewindTool>(),
+        // #10646 G-03b — multi-writer / distinct-model corroboration gate.
+        RegisteredTool::of::<crate::mcp::corroborate::CorroborateTool>(),
+        // v1.0.0 #3323 (G-12) — read-only live cost observability.
+        RegisteredTool::of::<crate::mcp::cost::CostTool>(),
         RegisteredTool::of::<crate::mcp::consolidate::ConsolidateTool>(),
         RegisteredTool::of::<crate::mcp::ingest_multistep::IngestMultistepTool>(),
         RegisteredTool::of::<crate::mcp::atomise::AtomiseTool>(),
@@ -810,6 +836,8 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
         RegisteredTool::of::<crate::mcp::skill_resource::SkillResourceTool>(),
         RegisteredTool::of::<crate::mcp::skill_export::SkillExportTool>(),
         RegisteredTool::of::<crate::mcp::skill_promote::SkillPromoteFromReflectionTool>(),
+        RegisteredTool::of::<crate::mcp::skill_retire::SkillRetireTool>(),
+        RegisteredTool::of::<crate::mcp::skill_retire::SkillDeleteTool>(),
         RegisteredTool::of::<crate::mcp::skill_compositional_context::SkillCompositionalContextTool>(
         ),
         RegisteredTool::of::<crate::mcp::offload::OffloadTool>(),
@@ -1000,6 +1028,42 @@ pub(crate) fn families_overview(profile: &crate::profile::Profile) -> Value {
 /// - Unknown family → `Err` with diagnostic listing valid families.
 /// - Empty family name → `Err`.
 /// - Allowlist deny → `Err` with structured reason.
+/// #3818 — `tracing` target for the capability-expansion audit gate.
+const CAPABILITIES_TRACE_TARGET: &str = "mcp.capabilities";
+
+/// #3818 (Conductor ruling, option (a) — the established ratio from the 5-agent
+/// vote `4d3ea1c5`): the capability-expansion audit row is an ACCESS AUDIT OF A
+/// READ on a read-only-listed, ALWAYS-ON tool. Under an ENGAGED record-stop it
+/// is SKIPPED and the drilldown CONTINUES — the response never depended on the
+/// row (`record_capability_expansion` swallows its own error), so the schema is
+/// still returned and a DENIED probe is still refused; only the audit row is
+/// withheld, counted + WARNed so the gap is visible. An INDETERMINATE stop state
+/// (#3877) fails closed on the write the same way. Gated at the CALL SITE, so
+/// `record_capability_expansion` itself stays ungated and its B7 allowlist row
+/// stays accurate.
+fn record_capability_expansion_unless_stopped(
+    conn: &rusqlite::Connection,
+    agent_id: Option<&str>,
+    family: &str,
+    granted: bool,
+) {
+    match crate::storage::record_stop::gate_storage_conn(conn) {
+        Ok(()) => crate::db::record_capability_expansion(conn, agent_id, family, granted, None),
+        Err(e) => {
+            crate::metrics::inc_capability_expansion_audit_suppressed();
+            tracing::warn!(
+                target: CAPABILITIES_TRACE_TARGET,
+                agent_id = ?agent_id,
+                family,
+                granted,
+                error = %e,
+                "#3818: capability-expansion audit row SUPPRESSED under record-stop \
+                 (drilldown still served; resume clears)"
+            );
+        }
+    }
+}
+
 pub fn handle_capabilities_family(
     family_name: &str,
     include_schema: bool,
@@ -1034,12 +1098,11 @@ pub fn handle_capabilities_family(
                 // v0.6.4-009 — record the deny so operators can see
                 // attempted-but-blocked expansion patterns.
                 if let Some(conn) = audit_conn {
-                    crate::db::record_capability_expansion(
+                    record_capability_expansion_unless_stopped(
                         conn,
                         agent_id,
                         family.name(),
                         false,
-                        None,
                     );
                 }
                 return Err(format!(
@@ -1057,7 +1120,7 @@ pub fn handle_capabilities_family(
     // Lightweight name-list calls are not audited (they're informational
     // only — no schema material released).
     if include_schema && let Some(conn) = audit_conn {
-        crate::db::record_capability_expansion(conn, agent_id, family.name(), true, None);
+        record_capability_expansion_unless_stopped(conn, agent_id, family.name(), true);
     }
 
     let mut defs = tool_definitions();
@@ -1180,11 +1243,16 @@ fn build_tool_definitions_for_profile(profile: &crate::profile::Profile) -> Valu
 /// applied, in order:
 ///
 /// 1. **Truncate** the top-level tool `description` to the first
-///    sentence (anything before `.` / `;` / first 28 characters,
-///    whichever is shorter). The verbose drilldown
+///    sentence (anything before `.` / `;` / [`COMPACT_DESCRIPTION_MAX`]
+///    bytes, whichever is shorter). A cut that would end on a dangling
+///    preposition or `+` is extended up to
+///    [`COMPACT_DESCRIPTION_EXTEND_MAX`] so the verb-noun gist
+///    survives (#3378). The always-on `memory_capabilities` compact
+///    is the one-time pointer at the verbose drilldown
+///    ([`CAPABILITIES_COMPACT`]; #3378 unit 3). The verbose call
 ///    (`memory_capabilities { verbose=true }`) still carries the
-///    full short-form description; the wire form is now even
-///    shorter so the budget gate at 11000 cl100k tokens (post-D1.6 schemars expansion, was 3500 in pre-D1.6 hand-coded macro) holds.
+///    full short-form description; the wire form stays inside the
+///    budget gate at 11000 cl100k tokens (post-D1.6 schemars expansion, was 3500 in pre-D1.6 hand-coded macro).
 /// 2. **Strip** numeric / boolean schema defaults that match the
 ///    JSON-Schema validation no-op (e.g. `"default": 0` on an
 ///    `integer` with `minimum: 0`). Currently no-op; left as a
@@ -1198,48 +1266,318 @@ fn wire_compact_descriptions(defs: &mut Value) {
         let Some(obj) = tool.as_object_mut() else {
             continue;
         };
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let Some(desc) = obj.get("description").and_then(Value::as_str) else {
             continue;
         };
-        let compact = compact_description(desc);
-        if compact.len() != desc.len() {
+        let compact = compact_tools_list_description(&name, desc);
+        if compact != desc {
             obj.insert("description".to_string(), Value::String(compact));
         }
     }
 }
 
+/// Preferred `tools/list` description budget in bytes (#859).
+const COMPACT_DESCRIPTION_MAX: usize = 32;
+/// Extend budget for a dangling 32-byte cut (#3378). When the preferred
+/// cut would end on a preposition or `+`, the first sentence is kept
+/// if it fits; otherwise the cut walks forward a word at a time.
+const COMPACT_DESCRIPTION_EXTEND_MAX: usize = 80;
+
+/// Last tokens that mean the compact cut landed mid-phrase.
+/// `#3378` named `'Report per-agent +'` / `'Skill body +'`; the rest
+/// are the same class (`"Recall memories relevant to a"`).
+const COMPACT_DANGLING_LAST_TOKENS: &[&str] = &[
+    "+", "-", "/", "to", "for", "of", "with", "from", "a", "an", "the", "and", "or", "per", "by",
+    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via",
+];
+
+/// Compact `tools/list` label for the always-on bootstrap (#3378 unit 3
+/// ruling). One pointer on the wire, zero per-tool suffix cost. This
+/// label **bypasses** [`compact_description`] (it contains `;`, which
+/// would otherwise cut the gist at the first sentence), so the length
+/// pin is [`COMPACT_DESCRIPTION_EXTEND_MAX`] rather than
+/// [`COMPACT_DESCRIPTION_MAX`]. Full prose / schema lives on
+/// `memory_capabilities { verbose=true }`.
+const CAPABILITIES_COMPACT: &str =
+    "Discover runtime capabilities; full per-tool docs: verbose=true";
+
+const _: () = assert!(CAPABILITIES_COMPACT.len() <= COMPACT_DESCRIPTION_EXTEND_MAX);
+
+/// Compact a `tools/list` description. The capabilities bootstrap uses
+/// [`CAPABILITIES_COMPACT`] so the pointer sits once on the always-on
+/// tool; every other tool is a 32/80 gist with no uniform suffix.
+fn compact_tools_list_description(name: &str, desc: &str) -> String {
+    if name == tool_names::MEMORY_CAPABILITIES {
+        CAPABILITIES_COMPACT.to_string()
+    } else {
+        compact_description(desc)
+    }
+}
+
 /// Truncate a tool's short-form description to the first sentence
-/// (or the first 32 characters at a word boundary), preserving at
-/// least the verb-noun gist so display surfaces have a label.
+/// (or a word-boundary cut at [`COMPACT_DESCRIPTION_MAX`]), preserving
+/// the verb-noun gist so display surfaces have a label.
 ///
 /// Strategy:
-/// 1. If the full description is ≤ 32 chars, keep it verbatim (cheap
-///    enough to ship intact).
-/// 2. If there's a sentence terminator (`.` / `;`) at or before the
-///    32-char mark, cut just before it — that's the cleanest break.
-/// 3. Otherwise cut at the last whitespace before 32 chars so we
-///    never split a word in half. If no whitespace exists in the
-///    first 32 chars, fall back to a char-boundary-safe truncation.
+/// 1. If the full description is ≤ [`COMPACT_DESCRIPTION_MAX`] bytes,
+///    keep it verbatim.
+/// 2. If a sentence terminator (`.` / `;`) sits at or before that
+///    mark, cut just before it.
+/// 3. Otherwise cut at the last whitespace before the mark so a word
+///    is never split. The prefix is always a char-boundary-safe slice
+///    (OWNERSHIP-15): a UTF-8 em-dash on the 32-byte edge must not
+///    panic.
+/// 4. If that preferred cut ends on a dangling last token (`+`,
+///    preposition, article, conjunction — #3378), take the first
+///    sentence when it fits in [`COMPACT_DESCRIPTION_EXTEND_MAX`],
+///    else walk forward a word at a time up to that extend cap
+///    (budget-by-tool: only the dangling tools spend the extra bytes).
 fn compact_description(s: &str) -> String {
-    const MAX: usize = 32;
-    if s.len() <= MAX {
+    finish_compact(compact_description_inner(s))
+}
+
+/// Strip trailing `,` / `:` (and surrounding whitespace) from a compact
+/// label. A word-walk can stop on a token that still carries list
+/// punctuation (`memory_forget` shipped `"… a pattern,"` after unit 1).
+fn finish_compact(s: String) -> String {
+    s.trim_end_matches(|c: char| matches!(c, ',' | ':') || c.is_whitespace())
+        .to_string()
+}
+
+fn compact_description_inner(s: &str) -> String {
+    if s.len() <= COMPACT_DESCRIPTION_MAX {
         return s.to_string();
     }
-    // Sentence-terminator path — preserves natural prose boundary.
-    let slice = &s[..MAX.min(s.len())];
+    let preferred = cut_at_sentence_or_word(s, COMPACT_DESCRIPTION_MAX);
+    if !compact_ends_dangling(&preferred) {
+        return preferred;
+    }
+    if let Some(sentence) = first_sentence_if_within(s, COMPACT_DESCRIPTION_EXTEND_MAX)
+        && !compact_ends_dangling(&sentence)
+    {
+        return sentence;
+    }
+    let mut cut = preferred.len();
+    let mut compact = preferred;
+    while compact_ends_dangling(&compact) {
+        let Some(next) = next_word_end(s, cut) else {
+            break;
+        };
+        if next > COMPACT_DESCRIPTION_EXTEND_MAX {
+            break;
+        }
+        cut = next;
+        compact = s[..cut].to_string();
+        if let Some(idx) = compact.find(['.', ';']) {
+            compact = compact[..idx].to_string();
+            break;
+        }
+    }
+    if compact_ends_dangling(&compact) {
+        drop_trailing_dangling(&compact)
+    } else {
+        compact
+    }
+}
+
+/// Byte prefix of `s` ending on a UTF-8 char boundary (OWNERSHIP-15).
+fn byte_prefix(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn cut_at_sentence_or_word(s: &str, max_bytes: usize) -> String {
+    let slice = byte_prefix(s, max_bytes);
     if let Some(idx) = slice.find(['.', ';']) {
         return s[..idx].to_string();
     }
-    // Word-boundary path — never split a word.
     if let Some(idx) = slice.rfind(char::is_whitespace) {
         return s[..idx].to_string();
     }
-    // No whitespace in budget — char-boundary-safe truncation.
-    let mut end = MAX.min(s.len());
-    while !s.is_char_boundary(end) && end > 0 {
-        end -= 1;
+    slice.to_string()
+}
+
+fn first_sentence_if_within(s: &str, max_bytes: usize) -> Option<String> {
+    let slice = byte_prefix(s, max_bytes);
+    slice.find(['.', ';']).map(|idx| s[..idx].to_string())
+}
+
+fn next_word_end(s: &str, cut: usize) -> Option<usize> {
+    let rest = s.get(cut..)?;
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        return None;
     }
-    s[..end].to_string()
+    let skip = rest.len() - trimmed.len();
+    let word_len = trimmed
+        .find(|c: char| c.is_whitespace() || c == '—' || c == '.' || c == ';')
+        .unwrap_or(trimmed.len());
+    if word_len == 0 {
+        return None;
+    }
+    Some(cut + skip + word_len)
+}
+
+fn compact_last_token(s: &str) -> &str {
+    let s = s.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '.' | ';' | ',' | ':' | ')' | '(' | '—' | '-')
+    });
+    s.rsplit(|c: char| c.is_whitespace() || c == '—')
+        .next()
+        .unwrap_or("")
+}
+
+fn compact_ends_dangling(s: &str) -> bool {
+    let tok = compact_last_token(s);
+    COMPACT_DANGLING_LAST_TOKENS
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(tok))
+}
+
+fn drop_trailing_dangling(s: &str) -> String {
+    let tok = compact_last_token(s);
+    if tok.is_empty() {
+        return s.trim().to_string();
+    }
+    let Some(idx) = s.rmatch_indices(tok).next() else {
+        return s.trim().to_string();
+    };
+    s[..idx.0].trim_end().to_string()
+}
+
+#[cfg(test)]
+mod compact_description_3378_tests {
+    use super::{
+        CAPABILITIES_COMPACT, COMPACT_DESCRIPTION_EXTEND_MAX, COMPACT_DESCRIPTION_MAX,
+        compact_description, compact_ends_dangling, compact_tools_list_description, tool_names,
+    };
+
+    #[test]
+    fn quota_status_gist_survives_plus_cut_3378() {
+        let src = "Report per-agent + per-namespace quota usage (read-only).";
+        let got = compact_description(src);
+        assert!(
+            !got.ends_with('+') && !got.ends_with(" +"),
+            "denied: compacted quota description ended on '+': {got:?}"
+        );
+        assert!(
+            got.contains("per-namespace"),
+            "allowed: gist must keep per-namespace, got {got:?}"
+        );
+        assert!(
+            got.len() <= COMPACT_DESCRIPTION_EXTEND_MAX,
+            "extend cap is the budget-by-tool ceiling, got {} bytes",
+            got.len()
+        );
+    }
+
+    #[test]
+    fn skill_body_gist_survives_plus_cut_3378() {
+        let src = "Skill body + composes_with_reflections (bounded by max_reflection_depth).";
+        let got = compact_description(src);
+        assert!(
+            !got.ends_with('+') && !got.ends_with(" +"),
+            "denied: compacted skill description ended on '+': {got:?}"
+        );
+        assert!(
+            got.contains("composes_with_reflections"),
+            "allowed: gist must keep composes_with_reflections, got {got:?}"
+        );
+    }
+
+    #[test]
+    fn preferred_max_still_keeps_a_clean_first_sentence_3378() {
+        let src = "Calibrate confidence baselines. output_format is ignored.";
+        let got = compact_description(src);
+        // First-sentence cut drops the terminator (existing #859 shape).
+        assert_eq!(got, "Calibrate confidence baselines");
+        assert!(got.len() <= COMPACT_DESCRIPTION_MAX);
+    }
+
+    #[test]
+    fn trailing_comma_stripped_from_forget_gist_3378() {
+        let src = "Bulk delete memories matching a pattern, namespace, or tier \
+                   (archived first when archive-on-gc is on, else permanent).";
+        let got = compact_description(src);
+        assert!(
+            !got.ends_with(',') && !got.ends_with(':'),
+            "denied: compacted forget description kept trailing punctuation: {got:?}"
+        );
+        assert!(
+            got.contains("pattern"),
+            "allowed: gist must keep 'pattern', got {got:?}"
+        );
+    }
+
+    #[test]
+    fn multibyte_emdash_on_the_max_edge_does_not_panic_3378() {
+        // 31 ASCII bytes + U+2014 EM DASH (3 bytes) straddles byte 32.
+        let mut src = "a".repeat(31);
+        src.push('—');
+        src.push_str(" scheduled coordination recipe.");
+        let got = compact_description(&src);
+        assert!(!got.is_empty());
+        assert!(
+            src.get(..got.len()).is_some(),
+            "cut must be a char boundary"
+        );
+    }
+
+    #[test]
+    fn dangling_preposition_cut_is_extended_3378() {
+        let src = "Recall memories relevant to a query string.";
+        let got = compact_description(src);
+        assert!(
+            !compact_ends_dangling(&got),
+            "extended cut must not stay dangling: {got:?}"
+        );
+        assert!(
+            got.contains("query"),
+            "gist must include the object: {got:?}"
+        );
+    }
+
+    #[test]
+    fn capabilities_compact_is_the_verbose_pointer_3378() {
+        // Exact Master 01:50Z string; length is pinned by the const assert
+        // next to CAPABILITIES_COMPACT (<= EXTEND_MAX; bypasses compact_description).
+        assert_eq!(
+            CAPABILITIES_COMPACT,
+            "Discover runtime capabilities; full per-tool docs: verbose=true"
+        );
+        assert_eq!(CAPABILITIES_COMPACT.len(), 63);
+        assert!(CAPABILITIES_COMPACT.len() <= COMPACT_DESCRIPTION_EXTEND_MAX);
+    }
+
+    #[test]
+    fn capabilities_compact_overrides_description_gist_3378() {
+        let got = compact_tools_list_description(
+            tool_names::MEMORY_CAPABILITIES,
+            "Discover runtime capabilities; family=<name> drills in.",
+        );
+        assert_eq!(got, CAPABILITIES_COMPACT);
+    }
+
+    #[test]
+    fn ordinary_tool_compact_has_no_uniform_suffix_3378() {
+        let got = compact_tools_list_description(
+            "memory_calibrate_confidence",
+            "Calibrate confidence baselines. output_format is ignored.",
+        );
+        assert_eq!(got, "Calibrate confidence baselines");
+        assert!(
+            !got.contains(tool_names::MEMORY_CAPABILITIES),
+            "ordinary tools must not carry a uniform capabilities suffix, got {got:?}"
+        );
+    }
 }
 
 /// Round-4 — process-level escape hatch from the C4 trim used by
@@ -1253,7 +1591,7 @@ fn tools_verbose_env_enabled() -> bool {
     *CACHED.get_or_init(|| {
         std::env::var("AI_MEMORY_TOOLS_VERBOSE")
             .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .is_some_and(|v| crate::security_profile::is_truthy(&v))
     })
 }
 
@@ -1445,8 +1783,261 @@ mod d1_6_987_tests {
     //! - Description text changed (must be byte-equal)
     //! - `required` array changed
     //! - Type widening or narrowing beyond Option<T>::None nullable
+    //!
+    //! # Amending the snapshot
+    //!
+    //! The byte-pin exists to force a REVIEWED edit, not to freeze an
+    //! inaccuracy forever. When a pinned string is factually wrong about
+    //! the shipped behaviour, correct BOTH the `docs()`/`description()`
+    //! source and this snapshot in the same commit, and record why here.
+    //!
+    //! Amendments to date:
+    //! - 2026-08-22 (claims audit): `memory_link.docs` advertised a
+    //!   5-value relation vocabulary (`related_to | supersedes |
+    //!   contradicts | derived_from | reflects_on`) while the enforced
+    //!   taxonomy has been 9 since v0.8.0 — `MemoryLinkRelation::COUNT
+    //!   == 9` (`src/models/link.rs`), `VALID_RELATIONS`
+    //!   (`src/validate.rs`), and the SQL CHECK constraints. The four
+    //!   omitted relations (`derives_from`, `decomposes_into`,
+    //!   `depends_on`, `advances`) are accepted by the handler, so the
+    //!   string understated the tool's real surface to every MCP client.
+    //!   Corrected to list all 9 plus the `derived_from` /
+    //!   `derives_from` directionality footgun.
+    //! - 2026-09-14 (#3659): `memory_subscription_replay.docs` said only
+    //!   "replay events ordered by delivered_at asc"; each replayed event
+    //!   carries `delivery_status`, and `pending` there can mean the
+    //!   delivery settled but its terminal status write FAILED (the #3659
+    //!   observed gap), not only in flight. The docs now say so at the field
+    //!   the caller reads; the reliable write is #3735 (v1.0.1).
+    //! - 2026-09-14 (#3730): `memory_inbox.docs` advertised `access_count==0`
+    //!   as "the unread marker" — a TOUCH counter that no inbox operation ever
+    //!   advanced (only a namespaced recall plus the periodic fold did), so
+    //!   the marker never meant handled and an inbox drained with `inbox` +
+    //!   `get` re-listed forever. The docs now state the shipped contract:
+    //!   the inbox is the pending set, handled = deleted by the recipient,
+    //!   `unread_only` narrows nothing.
+    //! - 2026-09-10 (#3394): `memory_pending_approve` / `memory_pending_reject`
+    //!   advertised `remember=forever` progressive trust. Forever cannot be
+    //!   honoured durably (process-local `SYNTHETIC_RULES` only; #3580).
+    //!   description()/docs() now refuse forever and keep session.
     use super::*;
     use std::collections::BTreeSet;
+
+    /// Per-tool `inputSchema.properties` ADDITIONS allowed against the
+    /// immutable pre-D1.6 snapshot. The snapshot is never re-blessed; every
+    /// deliberate schema extension since D1.6 is recorded here with the issue
+    /// that introduced it, so the diff between "what shipped in v0.7.0" and
+    /// "what ships now" is readable in one place.
+    ///
+    /// Adding a row here is a WIRE-CONTRACT change: it appears in
+    /// `tools/list`, counts against the token budget
+    /// (`tests/budget_tokens.rs`) and must be re-blessed into the five
+    /// `tests/snapshots/tools_list_*.json` profiles.
+    const PROPERTY_ADDITIONS: &[(&str, &[&str])] = &[
+        // #2258 — bitemporal validity on the write schema.
+        (
+            "memory_store",
+            &["valid_from", "valid_until", "citations", "source_span"],
+        ),
+        // #3011 — optional signal TTL, wiring `signals.expires_at`.
+        ("memory_signal_send", &["ttl_secs"]),
+        // ------------------------------------------------------------------
+        // #3171 (2026-08-22) — tool-contract audit. Every name below was
+        // ALREADY HONOURED by its handler (`params["<name>"]`) but was absent
+        // from the schemars-derived request struct, so no schema-conformant
+        // client could discover it. Declaring them makes the advertised
+        // contract match the enforced one; none of them is newly honoured.
+        // ------------------------------------------------------------------
+        // #3372 (2026-09-15) — `update` was honoured by the handler since the
+        // identity-overwrite refusal landed and undeclared until the sweep's
+        // #3171 gate named it; same disposition as the row above.
+        ("memory_agent_register", &["caller_agent_id", "update"]),
+        ("memory_archive_purge", &["agent_id", "as_admin"]),
+        ("memory_atomise", &["agent_id"]),
+        ("memory_check_agent_action", &["kind_inner"]),
+        ("memory_checkpoint_resolve", &["resolved_at", "signature"]),
+        ("memory_delete", &["agent_id"]),
+        ("memory_deref", &["agent_id"]),
+        ("memory_get", &["agent_id"]),
+        ("memory_kg_invalidate", &["agent_id", "cascade"]),
+        ("memory_kg_query", &["as_agent"]),
+        ("memory_link", &["agent_id"]),
+        ("memory_namespace_clear_standard", &["agent_id"]),
+        ("memory_namespace_set_standard", &["agent_id"]),
+        ("memory_offload", &["agent_id"]),
+        ("memory_pending_approve", &["agent_id"]),
+        ("memory_pending_reject", &["agent_id"]),
+        ("memory_promote", &["agent_id"]),
+        ("memory_recall", &["agent_id"]),
+        ("memory_routine_run", &["id"]),
+        ("memory_routine_status", &["id"]),
+        ("memory_search", &["source_uri"]),
+        ("memory_session_start", &["agent_id"]),
+        ("memory_skill_get", &["agent_id"]),
+        ("memory_skill_promote_from_reflection", &["agent_id"]),
+        ("memory_skill_register", &["agent_id"]),
+        ("memory_update", &["agent_id"]),
+        // #8487 - optional sender idempotency key on memory_notify.
+        ("memory_notify", &["idempotency_key"]),
+        // #10646 (G-07 / #3806) — optional conservation flag on memory_detect_contradiction.
+        ("memory_detect_contradiction", &["conserve"]),
+    ];
+
+    /// Whole TOOLS added to `tool_definitions()` since the immutable pre-D1.6
+    /// snapshot was frozen. The snapshot itself is NEVER rewritten (it is the
+    /// frozen v0.7.0 byte-shape baseline); a genuinely new tool is blessed here
+    /// instead, mirroring how [`PROPERTY_ADDITIONS`] blesses new per-tool
+    /// properties. The count/names pins allow EXACTLY this set of additions and
+    /// still forbid any removal.
+    ///
+    /// Adding a row here is a WIRE-CONTRACT change: the tool appears in
+    /// `tools/list`, counts against the token budget (`tests/budget_tokens.rs`)
+    /// and must be re-blessed into the five `tests/snapshots/tools_list_*.json`
+    /// profiles.
+    const TOOL_ADDITIONS: &[&str] = &[
+        // #3322 (2026-08-31) — memory_swarm_rewind: atomic, resumable
+        // one-command cascade rewind (#3266 MVG). The first whole tool added
+        // since the pre-D1.6 baseline was frozen.
+        "memory_swarm_rewind",
+        // #3323 (2026-12-06, G-12) — memory_cost: read-only per-namespace /
+        // per-lineage token & optional LLM spend cost rollups.
+        "memory_cost",
+        // #10646 (2026-12-06, G-03b) — memory_corroborate: independent
+        // multi-writer / cross-family corroboration gate.
+        "memory_corroborate",
+    ];
+
+    /// Per-tool `inputSchema.properties` REMOVALS allowed against the
+    /// immutable pre-D1.6 snapshot.
+    ///
+    /// #3171 established this mechanism because the pin previously forbade
+    /// removals OUTRIGHT, with no escape hatch — which meant a property the
+    /// audit proved to be a LIE (declared, never read) could not be retired
+    /// even when leaving it advertised was itself the defect.
+    ///
+    /// SAFETY CONTRACT for adding a row. Removing a property from
+    /// `tools/list` is a BREAKING wire change for any client that sends it, so
+    /// all three must hold and be stated in the PR:
+    /// 1. No handler on ANY surface (MCP, HTTP, CLI, federation) reads the
+    ///    key — proven by a repo-wide search, not by inspection of one file.
+    /// 2. The key is NOT in the tool's `required` set (a required property
+    ///    can never be removed without a tool-version bump).
+    /// 3. Senders that still pass it are UNAFFECTED: the MCP path performs no
+    ///    runtime schema validation and every `*Request` struct that carries
+    ///    `deny_unknown_fields` has been checked, so a stale key is ignored
+    ///    rather than refused.
+    ///
+    /// Deliberately EMPTY at #3171: every ignored-parameter row in the audit
+    /// (`memory_signal_send.from_agent`, `memory_capture_turn.tool_calls`,
+    /// `memory_calibrate_confidence.output_format`) was corrected by
+    /// DOCUMENTING the true behaviour rather than by breaking the wire
+    /// contract — condition 3 held, but silently dropping a field a client
+    /// already sends is exactly the kind of unannounced contract change this
+    /// pin exists to prevent.
+    const PROPERTY_REMOVALS: &[(&str, &[&str])] = &[];
+
+    /// #3171 — tools whose long-form `docs()` text was deliberately
+    /// CORRECTED against the immutable pre-D1.6 snapshot.
+    ///
+    /// Why an exception is safe here and not for `description`/properties:
+    /// `docs` is STRIPPED from the wire `tools/list` payload (pinned by
+    /// `tests/c2_tool_docs_field.rs::c2_bare_tools_list_has_no_docs_field`),
+    /// so a docs correction costs ZERO wire tokens and cannot break a client
+    /// — it is pinned only so the text cannot drift UNNOTICED.
+    ///
+    /// Every entry below is an OVERCLAIM the #3171 tool-contract audit proved
+    /// against the code: text that promised behaviour the handler does not
+    /// implement, or omitted a destructive/scoping effect the handler does
+    /// perform. Correcting an overclaim is a data-integrity fix, not cosmetics
+    /// — an agent that trusts "archives first" and gets a crypto-erase has
+    /// lost data on the strength of our documentation.
+    ///
+    /// The pin still asserts the text ACTUALLY changed, so a stale entry here
+    /// fails the build rather than silently unpinning a tool.
+    const DOCS_CORRECTIONS: &[&str] = &[
+        // #8487: the docs now name the optional idempotency_key.
+        "memory_notify",
+        "memory_archive_purge",
+        // #3382: restore preserves original_expires_at; it never cleared expiry.
+        "memory_archive_restore",
+        "memory_calibrate_confidence",
+        // 2026-09-09 (#3380): tombstoned sources retain derived_from links;
+        // the former metadata-only provenance claim was false.
+        "memory_consolidate",
+        "memory_delete",
+        "memory_entity_register",
+        "memory_export_reflection",
+        "memory_forget",
+        "memory_gc",
+        // embed_status / embed_status_reason receipt fields documented on update.
+        "memory_update",
+        // #3730 — advertised `access_count==0` as the unread marker, a touch
+        // counter no inbox operation advanced; the inbox is now the pending
+        // set and the docs say so (handled = deleted by the recipient).
+        "memory_inbox",
+        "memory_ingest_multistep",
+        "memory_kg_invalidate",
+        "memory_lease_release",
+        "memory_lease_renew",
+        "memory_list",
+        "memory_pending_list",
+        "memory_promote",
+        "memory_quota_status",
+        "memory_recall",
+        "memory_search",
+        "memory_session_start",
+        "memory_signal_inbox",
+        "memory_skill_delete",
+        "memory_skill_get",
+        // #3551: source admission replaces missing-source stubs before promotion.
+        "memory_skill_promote_from_reflection",
+        "memory_stats",
+        // #9213 — the docs now name the response-only hook keys
+        // (`autonomy_hook_skipped`, `autonomy_hook_degraded`) a caller reads.
+        "memory_store",
+        // #3659 — `delivery_status` on replayed events: `pending` can mean
+        // the terminal status write failed, not only in flight; the docs
+        // now say so at the field a caller reads.
+        "memory_subscription_replay",
+    ];
+
+    /// #3171 — tools whose short `description()` was deliberately CORRECTED.
+    ///
+    /// Held to a stricter bar than [`DOCS_CORRECTIONS`]: `description` IS on
+    /// the wire and IS counted by the `tools/list` token budget
+    /// (`tests/budget_tokens.rs`), so only a description that is FALSE as
+    /// written — not merely incomplete — earns an entry, and the replacement
+    /// must stay within a few characters of the original.
+    const DESCRIPTION_CORRECTIONS: &[&str] = &[
+        // output_format is advertised on the wire but read by no handler;
+        // the field description is stripped from tools/list (#3397). The
+        // short description was corrected so the FIRST sentence is the
+        // purpose (`compact_description` preferred MAX=32 keeps a clean
+        // first sentence; #3378 only extends a dangling cut) and the second
+        // sentence discloses IGNORED; full disclosure lives in docs().
+        "memory_calibrate_confidence",
+        // "archives first" is unconditional as written; archiving is
+        // conditional on `archive_on_gc`, and with it off the sweep is a
+        // permanent hard-delete + crypto-erase.
+        "memory_gc",
+        // "Operator-facing" claimed a restriction that is not enforced
+        // anywhere on the MCP path.
+        "memory_quota_status",
+        // Returned UNACKED signals only; the description promised the inbox.
+        "memory_signal_inbox",
+    ];
+
+    /// Look up a tool's allowed-diff row, defaulting to "no exception".
+    fn lookup_exception<'a>(
+        table: &'a [(&'a str, &'a [&'a str])],
+        name: &str,
+    ) -> BTreeSet<&'a str> {
+        table
+            .iter()
+            .find(|(tool, _)| *tool == name)
+            .map(|(_, keys)| keys.iter().copied().collect())
+            .unwrap_or_default()
+    }
 
     fn load_snapshot() -> Value {
         let path = "tests/snapshots/tool_definitions_pre_d1_6.json";
@@ -1467,9 +2058,12 @@ mod d1_6_987_tests {
         let pre_count = pre["tools"].as_array().map_or(0, Vec::len);
         let post_count = post["tools"].as_array().map_or(0, Vec::len);
         assert_eq!(
-            pre_count, post_count,
-            "post-D1.6 tool count must match pre-D1.6 snapshot ({pre_count}); \
-             a tool was added or removed."
+            pre_count + TOOL_ADDITIONS.len(),
+            post_count,
+            "post-D1.6 tool count must equal the pre-D1.6 snapshot ({pre_count}) \
+             plus the {} blessed addition(s) in TOOL_ADDITIONS; a tool was added \
+             or removed without updating the pin.",
+            TOOL_ADDITIONS.len()
         );
     }
 
@@ -1490,11 +2084,13 @@ mod d1_6_987_tests {
         };
         let pre_names = names(&pre);
         let post_names = names(&post);
-        let added: Vec<&String> = post_names.difference(&pre_names).collect();
+        let allowed: BTreeSet<String> = TOOL_ADDITIONS.iter().map(|s| (*s).to_string()).collect();
+        let added: BTreeSet<String> = post_names.difference(&pre_names).cloned().collect();
         let removed: Vec<&String> = pre_names.difference(&post_names).collect();
         assert!(
-            added.is_empty() && removed.is_empty(),
-            "post-D1.6 tool name set drifted: added = {added:?}, removed = {removed:?}"
+            added == allowed && removed.is_empty(),
+            "post-D1.6 tool name set drifted: added = {added:?} \
+             (allowed additions = {allowed:?}), removed = {removed:?}"
         );
     }
 
@@ -1525,6 +2121,15 @@ mod d1_6_987_tests {
             let got = post_map
                 .get(name)
                 .unwrap_or_else(|| panic!("post-D1.6 missing tool {name}"));
+            if DESCRIPTION_CORRECTIONS.contains(&name.as_str()) {
+                assert_ne!(
+                    got, want,
+                    "{name} is listed in DESCRIPTION_CORRECTIONS but its \
+                     description is byte-identical to the snapshot; remove \
+                     the stale entry"
+                );
+                continue;
+            }
             assert_eq!(
                 got, want,
                 "post-D1.6 {name}.description drifted from snapshot\n  legacy: {want:?}\n  post-D1.6: {got:?}"
@@ -1558,6 +2163,14 @@ mod d1_6_987_tests {
             let got = post_map
                 .get(name)
                 .unwrap_or_else(|| panic!("post-D1.6 missing tool {name}"));
+            if DOCS_CORRECTIONS.contains(&name.as_str()) {
+                assert_ne!(
+                    got, want,
+                    "{name} is listed in DOCS_CORRECTIONS but its docs are \
+                     byte-identical to the snapshot; remove the stale entry"
+                );
+                continue;
+            }
             assert_eq!(
                 got, want,
                 "post-D1.6 {name}.docs drifted from snapshot\n  legacy: {want:?}\n  post-D1.6: {got:?}"
@@ -1593,17 +2206,40 @@ mod d1_6_987_tests {
         };
         let pre_props = props_by_name(&pre);
         let post_props = props_by_name(&post);
+        // Accumulate EVERY drifting tool and report once: a fail-fast assert
+        // inside the loop reports only the alphabetically-first offender, so a
+        // multi-tool schema change had to be re-run once per tool to discover
+        // its own blast radius.
+        let mut drift: Vec<String> = Vec::new();
         for (name, want) in &pre_props {
             let got = post_props
                 .get(name)
                 .unwrap_or_else(|| panic!("post-D1.6 missing tool {name}"));
-            let added: Vec<&String> = got.difference(want).collect();
-            let removed: Vec<&String> = want.difference(got).collect();
-            assert!(
-                added.is_empty() && removed.is_empty(),
-                "post-D1.6 {name}.inputSchema.properties drifted: added = {added:?}, removed = {removed:?}"
-            );
+            let added: BTreeSet<&str> = got.difference(want).map(String::as_str).collect();
+            let removed: BTreeSet<&str> = want.difference(got).map(String::as_str).collect();
+            let expected_added = lookup_exception(PROPERTY_ADDITIONS, name);
+            let expected_removed = lookup_exception(PROPERTY_REMOVALS, name);
+            if added != expected_added {
+                drift.push(format!(
+                    "  {name}: added = {added:?}, allowed additions = {expected_added:?}"
+                ));
+            }
+            if removed != expected_removed {
+                drift.push(format!(
+                    "  {name}: removed = {removed:?}, allowed removals = {expected_removed:?}"
+                ));
+            }
         }
+        assert!(
+            drift.is_empty(),
+            "post-D1.6 inputSchema.properties drifted from the immutable historical \n\
+             snapshot on {} tool(s):\n{}\n\n\
+             An ADDITION is allowed only after it is entered in \n\
+             `PROPERTY_ADDITIONS` with an issue number; a REMOVAL only via \n\
+             `PROPERTY_REMOVALS` (see the safety contract documented there).",
+            drift.len(),
+            drift.join("\n")
+        );
     }
 
     /// Pre-D1.6 vs. post-D1.6: per-tool `required` array. Order
@@ -1647,5 +2283,42 @@ mod d1_6_987_tests {
                  the D1.6 allowed-diffs do NOT permit required-set changes"
             );
         }
+    }
+
+    /// #3397 — `output_format` is inert and its field description is
+    /// stripped from `tools/list`. compact_description MAX=32 keeps only
+    /// the first sentence of `description()`, so that sentence must be
+    /// the tool PURPOSE (≤32 bytes). The IGNORED disclosure lives in
+    /// `docs()` (verbose drilldown). Denied path: a compacted gist that
+    /// is not the purpose, or docs() that omit the inert-field caveat.
+    #[test]
+    fn calibrate_tools_list_description_keeps_ignored_after_compact_3397() {
+        let defs = super::tool_definitions_for_profile(&crate::profile::Profile::full());
+        let tools = defs["tools"]
+            .as_array()
+            .expect("tools/list emits a tools array");
+        let cal = tools
+            .iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some("memory_calibrate_confidence"))
+            .expect("memory_calibrate_confidence is in the full profile");
+        let desc = cal
+            .get("description")
+            .and_then(Value::as_str)
+            .expect("tools/list description present");
+        let desc_lc = desc.to_ascii_lowercase();
+        assert!(
+            desc_lc.contains("calibrate") && desc_lc.contains("confidence"),
+            "compacted tools/list description must carry the tool purpose, got: {desc:?}"
+        );
+        assert!(
+            desc.len() <= 32,
+            "tools/list description is compacted to ≤32 bytes, got len={} {desc:?}",
+            desc.len()
+        );
+        let docs = crate::mcp::calibrate_confidence::CalibrateConfidenceTool::docs();
+        assert!(
+            docs.contains("IGNORED") || docs.to_ascii_lowercase().contains("ignored"),
+            "docs() must keep the IGNORED disclosure, got: {docs}"
+        );
     }
 }

@@ -21,9 +21,18 @@
 #      audit (ai-memory global/policies memory
 #      2cb15d34-2399-4611-a020-df6ef91683fe).
 #
-# Mirrors the local-developer flow: both `scripts/qc-codegraph-precheck.sh`
+# RUNNER PLACEMENT (the rule is stated at the head of ci.yml). Every job in this
+# workflow is a SCRIPT-ONLY gate: `bash scripts/check-*.sh` over the checked-out
+# tree, no `cargo build`/`cargo test`, no Postgres. None of them benefit from
+# the self-hosted nodes' warm cargo target cache and none of them need the
+# native pg tier, so all of them run on GitHub-hosted `ubuntu-latest` where they
+# fan out in parallel at no slot cost. #3109 re-homed all 22 onto
+# `[self-hosted, linux-fed]`; on a 2-node fleet that put 22 zero-cargo gates
+# into contention with the four required `Check (…)` legs and starved them.
+#
+# Mirrors the local-developer flow: both `scripts/qc-codegraph-precheck.py`
 # and `scripts/check-vendor-literals.sh` are the same scripts CI uses.
-# Run `scripts/qc-codegraph-precheck.sh --update` locally to regenerate
+# Run `scripts/qc-codegraph-precheck.py --update` locally to regenerate
 # the C8 allowlist when you deliberately add a new exception; run
 # `scripts/check-vendor-literals.sh --self-test` locally to confirm the
 # vendor gate still catches a contrived violation.
@@ -31,10 +40,52 @@
 name: c8-precheck
 
 on:
+  # push.branches is deliberately restricted to branches that are NEVER a PR
+  # HEAD (#2523, the #2508 class). It used to include `local/**`, which DOES
+  # overlap PR head-branch names in this repo — `local/install-815-816` was
+  # opened as a PR into `release/v0.7.0`. Every push to such a head branch
+  # fired BOTH a push-event run and a pull_request-event run, and the
+  # concurrency key below resolves to the SAME value for both (the push event
+  # has no `pull_request` context, so the ternary falls through to
+  # `github.ref_name` = the head branch; the same-repo pull_request event
+  # resolves to `head.ref` = the identical string). With
+  # `cancel-in-progress: true` that collision is guaranteed, not occasional,
+  # so one of the two runs was ALWAYS cancelled and the cancelled check-run row
+  # is permanent — a disposition that reads as pass in `gh pr checks` while
+  # branch protection does not count it as satisfied. This workflow carries
+  # EIGHT gate contexts, several of them required, so the latent wedge was
+  # eight contexts wide.
+  #
+  # Narrowing costs no coverage: the pull_request run already gates every PR
+  # (its `branches:` list is a BASE-branch filter, so a PR from any head branch
+  # into main/develop/release/** is still gated), and the PR run is where these
+  # gates' verdicts are consumed. The only runs lost are push-event runs on a
+  # `local/**` branch with no PR open. Same fix #2509 applied to
+  # tool-count-drift.yml; same shape ci.yml and coverage.yml already use.
+  # Statically enforced from here on by rule (d) of
+  # scripts/check-required-contexts.sh, which runs in this very workflow.
   push:
-    branches: [main, develop, "release/**", "local/**"]
-  pull_request:
     branches: [main, develop, "release/**"]
+  # #5447: rehearsal/** is a PR BASE here (the batch landing line). It is added to
+  # pull_request.branches ONLY, never to push.branches: #2506 (both lists edited
+  # together), #2523 and #2508 (push must not overlap a PR head such as
+  # rehearsal/audit-wip, the head of the promotion PR).
+  pull_request:
+    branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]
+  # Merge Queue (#3089) — this workflow carries several REQUIRED gate contexts,
+  # so it MUST report on the `merge_group` ref or the queue wedges. Its jobs
+  # have no docs-only/event `if:` gating (the two event-scoped gates —
+  # cert-expiry and commit-signing-posture — N/A-skip to exit 0 on a non-PR
+  # event, staying green), so every context reports on merge_group unchanged.
+  # No `name:` changed. See ci.yml for the full merge-queue rationale.
+  merge_group:
+    types: [checks_requested]
+
+# #3591 — explicit GITHUB_TOKEN scope (CodeQL actions/missing-workflow-permissions).
+# Default contents: read. The one job that talks to the GitHub API
+# (`external-pr-operator-approval-gate`) widens below.
+permissions:
+  contents: read
 
 # Fork-PR-safe concurrency key: coalesces push + same-branch internal
 # PR events; isolates fork PRs by PR number. See ci.yml for full
@@ -49,16 +100,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run C8 precheck
-        run: bash scripts/qc-codegraph-precheck.sh
+        run: python3 -I scripts/qc-codegraph-precheck.py
 
   vendor-literal-gate:
     name: Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run vendor-literal gate
         run: bash scripts/check-vendor-literals.sh
       - name: Self-test the gate (regression evidence)
@@ -71,8 +126,36 @@ jobs:
         # allowlist, a broken test-boundary heuristic) trips here.
         run: bash scripts/check-vendor-literals.sh --self-test
 
+  # QUOTED (rule e): the job name contains ` #`, which unquoted opens a YAML
+  # comment and truncates the reported check-run name.
+  truthy-grammar-gate:
+    name: "Truthy-grammar consolidation gate (#3200)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run truthy-grammar gate
+        # #3200 — HARD-BLOCK the narrow 2-term truthy/falsy env grammar
+        # (`== "1" || eq_ignore_ascii_case("true")` and the falsy twin) that
+        # silently dropped `yes`/`on`|`no`/`off`. Every env boolean routes
+        # through security_profile::{is_truthy,is_falsy}; the ONE documented
+        # deliberate-narrow exception (governance_fail_open, #3168) is
+        # allowlisted in scripts/qc-allowlists/truthy-grammar-narrow-allow.txt.
+        run: bash scripts/check-truthy-grammar.sh
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-truthy-grammar.sh --self-test
+
   l3-boundary-gate:
-    name: L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853)
+    # QUOTED DELIBERATELY (#2473). Unquoted, the ` #1853)` opened a YAML
+    # comment and the job name parsed as 44 chars — GitHub reported the
+    # check-run as `L3-boundary perma-ban gate (§25.3 S5 / RQ-10` and THAT
+    # truncation was what branch protection required. Quoting is now
+    # MECHANICALLY REQUIRED for any job name containing ` #`: rule (e) of
+    # scripts/check-required-contexts.sh hard-fails the unquoted form
+    # repo-wide, so this cannot silently re-land.
+    name: "L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853)"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # v0.9.0 §25.3 S5 — the epoch-closure lane ships under strictly ruled
@@ -81,14 +164,49 @@ jobs:
     # gate HARD-BLOCKS `rqgm|epoch_manifest|red.?queen` in src/. The
     # ruled public identifiers (SignableEpochManifest, epoch.manifest_applied,
     # EpochAdvance, EPOCH_APPLIED) are gate-clean by construction.
+    #
+    # This job now carries a SECOND perma-banned-string-in-src/ gate (#3119,
+    # below). It rides HERE, as extra steps, rather than in a job of its own
+    # because this job's `name:` is a DECLARED REQUIRED CONTEXT (see
+    # scripts/qc-allowlists/required-contexts-release.txt) — so the new gate is
+    # merge-BLOCKING from the first commit, whereas a fresh job would be an
+    # unrequired context that a merge could ignore. The name is deliberately
+    # NOT changed: it is the exact string branch protection requires, and #2473
+    # is the record of what renaming it costs.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run L3-boundary perma-ban gate
         run: bash scripts/check-l3-boundary.sh
       - name: Self-test the gate (regression evidence)
         # Proves the gate is load-bearing: passes a clean tree, fails on
         # a planted `epoch_manifest` violation in a tmpdir, cleans up.
         run: bash scripts/check-l3-boundary.sh --self-test
+      - name: Run cert removal-proof mutation-marker gate (#3119)
+        # DEFENCE IN DEPTH for the #3118 near-miss.
+        # scripts/check-cert-removal-proof.sh rewrites production security
+        # controls in place to prove they are load-bearing; an aborted run left
+        # `inbound_write_namespace_authorized` short-circuited to always-allow
+        # (a cross-tenant inbound federated-write authorization BYPASS) in the
+        # working tree, and a `git add -A` pushed it to a PR branch. #3119
+        # fixed the harness (EXIT/INT/TERM/HUP trap + start guard + end
+        # assertion); THIS is the independent second line — the marker can
+        # never reach a merged commit under src/, however it got there.
+        run: bash scripts/check-mutation-marker.sh
+      - name: Self-test the mutation-marker gate (regression evidence)
+        # Plants the exact #3118 artefact in a throwaway src/ tree under
+        # .local-runs/ (must FAIL), against a clean near-miss control that
+        # names the harness without carrying the marker (must PASS), and an
+        # empty scan set that must fail CLOSED.
+        run: bash scripts/check-mutation-marker.sh --self-test
+      - name: Prove the harness restores an interrupted run (#3119)
+        # The other half of #3119: the harness's own --self-test drives the
+        # REAL harness against a REAL control under `timeout 2` and under a
+        # re-raised SIGINT, with the cargo step stubbed (no toolchain), and
+        # asserts `git status --porcelain src/` is empty and the marker absent
+        # afterwards. Removing the trap turns these two legs RED.
+        run: bash scripts/check-cert-removal-proof.sh --self-test
 
   hardcoded-literal-gate:
     name: Hardcoded-literal duplication ratchet (pm-v3.1)
@@ -102,13 +220,32 @@ jobs:
     # existing rot is grandfathered, new duplication fails, baseline only
     # shrinks). See ai-memory `no-hardcoded-literals-enforcement`.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run hardcoded-literal gate
         run: bash scripts/check-hardcoded-literals.sh
       - name: Self-test the gate (regression evidence)
         # Injects a brand-new triplicated magic string at a production site,
         # confirms the gate exits non-zero + names the offender, cleans up.
         run: bash scripts/check-hardcoded-literals.sh --self-test
+
+  const-name-literal-gate:
+    # #3122 follow-up: the companion name-literal gate was script-only
+    # and unwired. Mirror hardcoded-literals (run + --self-test). NOT
+    # required at introduction (ledgered in
+    # required-contexts-not-required.txt; promotion is the #3554 lockstep).
+    name: Const-name-literal identifier gate (#3121)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run const-name-literal gate
+        run: bash scripts/check-const-name-literals.sh
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-const-name-literals.sh --self-test
 
   docs-vs-ssot-drift:
     # v0.7.0 (operator directive 2026-05-31: "can we use variables in
@@ -124,15 +261,346 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run docs-vs-SSOT drift gate
         run: bash scripts/check-docs-vs-ssot.sh
+      - name: Reject private home paths in documentation (#8493)
+        run: python3 -I scripts/ci/check_docs_private_paths.py
+      - name: Vendor-neutral provider wording in documentation
+        run: python3 -I scripts/ci/check_no_cn_ai_vendor.py
+      - name: Self-test the vendor-neutral wording gate
+        run: python3 -I scripts/ci/tests/test_check_no_cn_ai_vendor.py
       - name: Self-test the gate (regression evidence)
         # Mirrors the vendor-literal self-test discipline. The
         # --self-test mode stages a contrived stale-claim CLAUDE.md
         # in a tmpdir + invokes the gate against AI_MEMORY_DOCS_GATE_ROOT
         # = tmpdir; the gate must catch the drift.
         run: bash scripts/check-docs-vs-ssot.sh --self-test
+      - name: CLAUDE.md size ceiling (#4507)
+        run: python3 -I scripts/check-claude-md-size.py
+      - name: Self-test the CLAUDE.md size guard
+        run: python3 -I scripts/check-claude-md-size.py --self-test
+      - name: Settings deny-rule guard (#6165)
+        run: python3 -I scripts/check-settings-deny-rules.py
+      - name: Self-test the settings deny-rule guard
+        run: python3 -I scripts/check-settings-deny-rules.py --self-test
+      - name: No comment pairs a quorum miss with 503 (#7278)
+        # A quorum miss answers 202 Accepted + quorum_met:false via
+        # under_replicated_response; comments still describing the old
+        # 503 contract fail here.
+        run: python3 -I scripts/check-comment-quorum-503.py
+      - name: Self-test the quorum/503 comment gate
+        run: python3 -I scripts/check-comment-quorum-503.py --self-test
+
+  doc-symbol-anchor-gate:
+    # Issue #2629 / 3x7 claims register. `check-docs-vs-ssot.sh` pins
+    # VALUES and nothing pinned SYMBOLS, so `file:line` anchors,
+    # `path.rs::symbol` qualifications and `[`sym`](../src/path.rs)`
+    # links rotted silently on every rename and module split. The audit
+    # sampled SIX anchors and found 6/6 MISS at HEAD — including
+    # `decorate_memory`, which has been `decorate_memory_many` since the
+    # recall decorator was batched. The register's ruling: "Anchors that
+    # miss 6/6 are worse than no anchors — they cost the reviewer trust
+    # they cannot get back." Dependency-free (grep/python3 over src/)
+    # because CI has no codegraph; the migration-ladder tip is REUSED
+    # from scripts/check-migration-ladder.sh rather than re-derived.
+    # Burn-down allowlist, where a STALE entry ALSO FAILS (#2494 style).
+    name: Doc symbol/path anchor gate (#2629)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run doc symbol-anchor gate
+        run: python3 -I scripts/check-doc-symbol-anchors.py
+      - name: Check maintained debt-register anchors (#8599)
+        run: python3 -I scripts/ci/check_debt_doc_anchors.py
+      - name: Test maintained debt-register anchors (#8599)
+        run: python3 -I scripts/ci/tests/test_debt_doc_anchors_8599.py
+      - name: Self-test the gate (regression evidence)
+        # Plants the audit's OWN finding (the decorate_memory rename), a
+        # pre-modularisation path, a past-EOF file:line anchor, a stale
+        # `migrate_vNN` tip claim, and a dead markdown symbol link in a
+        # throwaway copy under .local-runs/ — with near-miss controls
+        # (the correct symbol, a `Type::method` brace list, an in-range
+        # anchor, a module link, and CLAUDE.md's deliberate `test ! -f
+        # src/handlers.rs` absent-path assertion) that must each PASS,
+        # so the rule is proven to fire on the defect and not on its
+        # neighbourhood. Both allowlist directions are exercised, and an
+        # empty src/ tree must fail CLOSED rather than green a no-op.
+        run: python3 -I scripts/check-doc-symbol-anchors.py --self-test
+
+  sdk-route-path-gate:
+    # 3x7 claims register 3.3.2 — C-19 and C-20. NOTHING pinned the SDK
+    # READMEs or SDK client sources against `src/handlers/routes.rs`, so
+    # `grant()` / `revoke()` / `cluster()` shipped in BOTH SDKs against
+    # three paths with ZERO hits in routes.rs (they 404 at runtime), and
+    # TS `unsubscribe(id)` targeted `DELETE /api/v1/subscriptions/:id`
+    # when `src/lib.rs` registers delete on the COLLECTION path only and
+    # the id rides the query string. The gate normalises path PARAMETERS
+    # on both sides, which is what makes it catch C-20: a raw-string
+    # membership test passes it (the collection path IS registered) and
+    # a parameter-blind test passes it too.
+    name: SDK-path vs routes.rs membership gate (#2629)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run SDK-route-path gate
+        run: bash scripts/check-sdk-route-paths.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants C-19 in the TS client, the python client and BOTH
+        # READMEs, and C-20 in the TS client and its README, against a
+        # fixture routes.rs carrying the same collection-vs-member
+        # asymmetry as the real one. Near-miss controls that must PASS:
+        # a correctly-templated member path in each SDK dialect, a
+        # collection call with a QUERY STRING (the shape C-20's fix must
+        # adopt), and the bare `/api/v1/` base-URL prefix. An empty sdk
+        # scan set fails CLOSED so the gate cannot no-op to green.
+        run: bash scripts/check-sdk-route-paths.sh --self-test
+
+  sdk-tls-scheme-gate:
+    # #3782 (3x7 adopter lens, workstream G on PR #3769). Since
+    # #3705/#3709 `tls_bind_guard` refuses to bind a plaintext listener,
+    # loopback included, yet both SDK quickstarts, both clients' DEFAULT
+    # base URL and 36 further occurrences under `sdk/` said
+    # `http://localhost:9077` — a scheme no daemon will answer, so every
+    # adopter's FIRST call failed. The gate is a PAIR: the ABSENCE of
+    # `http://localhost` / `http://127.0.0.1` under `sdk/`, and the
+    # PRESENCE in BOTH SDK READMEs of a CA-trust section naming the
+    # daemon-generated CA (`<key_dir>/tls/local-ca.pem`) and the client
+    # option that pins it. Scheme-only would still fail the adopter, at
+    # certificate verification instead of at connect.
+    name: SDK TLS-scheme + CA-trust gate (#3782)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run SDK TLS-scheme gate
+        run: bash scripts/check-sdk-tls-scheme.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants the #3782 defect in an SDK default, an SDK source and a
+        # README quickstart, and plants each PRESENCE failure (no
+        # section, a heading-only stub, the CA file named without the
+        # pinning option, a missing README). Near-miss controls that
+        # must PASS: the corrected https loopback URLs in both host
+        # spellings, an abstract `http://mock` host, a public http URL,
+        # and `http://localhost` OUTSIDE `sdk/`. A scanner fault and an
+        # empty sdk scan set both fail CLOSED.
+        run: bash scripts/check-sdk-tls-scheme.sh --self-test
+
+  sdk-npm-audit-gate:
+    # #7084. `cargo audit` gates the Rust tree; nothing gated the npm
+    # lockfile under `sdk/typescript`, so a new advisory surfaced as GitHub's
+    # Dependabot banner instead of a CI signal. The gate runs
+    # `npm audit --audit-level=high` and exits 1 on any high/critical finding.
+    # Under CI (CI/GITHUB_ACTIONS set) missing `npm` fails closed (exit 2);
+    # locally it prints an escaped `::notice::` and exits 0. The unit tests
+    # feed canned audit JSON / inert local registry, so they need no network.
+    name: SDK npm audit gate (#7084)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test npm audit reports and real npm coverage (inert local registry)
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          python3 -I scripts/test/test_check_npm_audit_sdk.py
+          python3 -I scripts/test/test_npm_audit_report_integrity_7108.py
+          python3 -I scripts/test/test_npm_audit_coverage_7118.py
+          python3 -I scripts/test/test_npm_audit_duplicate_members_7119.py
+      - name: Run npm audit gate over sdk/typescript (runtime and development dependencies)
+        run: python3 -I scripts/check-npm-audit-sdk.py --dir sdk/typescript
+
+  mcp-transport-isolation-gate:
+    # #3829 — MCP transport is stdio-only. The src/mcp stdio JSON-RPC loop
+    # owns stdin/stdout and MUST bind no server socket and construct no
+    # network client for its OWN transport (SECURITY.md "MCP transport is
+    # stdio-only (#3829)"). This gate HARD-BLOCKS a server socket
+    # ((Tcp|Unix)Listener::{bind,from_std}, axum::serve, hyper::server)
+    # anywhere under src/mcp/** production code, and a network CLIENT
+    # (reqwest, TcpStream::connect, hyper::client, hyper_util::client)
+    # except the ONE allowlisted federation-forward client
+    # src/mcp/tools/store/transport.rs (#881/#318, whose outbound TLS to the
+    # HTTP daemon is the documented exception). Deliberately NOT a bare
+    # `.bind(` (rusqlite SQL parameter binds are not socket binds).
+    name: MCP transport-isolation gate (#3829)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run MCP transport-isolation gate
+        run: python3 -I scripts/check-mcp-transport-isolation.py
+      - name: Self-test the gate (regression evidence)
+        # Plants a TcpListener::bind, an axum::serve, and an
+        # out-of-allowlist reqwest client in mcp files (each must RED);
+        # near-miss controls that must PASS: the allowlisted transport.rs
+        # reqwest client, and a rusqlite `.bind(` SQL parameter.
+        run: python3 -I scripts/check-mcp-transport-isolation.py --self-test
+
+  ci-job-claims-gate:
+    # 3x7 claims register 3.3.3 — C-21 / C-23 / C-24 / C-31, all one
+    # shape: "a control was removed and the prose was not". `ci.yml`'s
+    # "Code Coverage" job was removed in #1993 and is still cited as the
+    # live coverage gate in README + ROADMAP; the `postgres-age` nightly
+    # was deleted in da3fb9cc and the release notes still say the stack
+    # is "gated nightly" by it; PERFORMANCE.md cites an AGE job in
+    # bench.yml that has zero `age` hits; and bench.yml — which says of
+    # ITSELF "Bench is advisory (not in required-status-checks)" — is
+    # described as gating every PR.
+    #
+    # EXISTENCE alone would green that last one, which is why the gate
+    # also carries ENFORCEMENT-TRUTHFULNESS: a doc that says a named job
+    # gates / blocks merge / fails the PR must resolve to a context
+    # actually declared in required-contexts-release.txt. That is the
+    # rule that counters the bias the register identified — "the drift
+    # direction is consistently toward MORE CLAIMED ENFORCEMENT THAN
+    # EXISTS." Shipped as a ratchet with a pending-fix ledger because
+    # five document-correction lanes are in flight concurrently.
+    name: Named-CI-job existence + enforcement-truthfulness gate (#2629)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run CI-job-claims gate
+        run: bash scripts/check-ci-job-claims.sh
+      - name: Release feature-set guard (#4480)
+        # The release build, the assert pin, the release-shaped proof job and
+        # the INSTALL "pre-built binaries" claim all follow the one declaration
+        # in scripts/release-features.sh (sal-postgres ships).
+        run: python3 -I scripts/check_release_features.py
+      - name: Release feature-set guard self-test (a broken declaration must fail the build, #4480)
+        run: python3 -I scripts/check_release_features.py --self-test
+      - name: Self-test the gate (regression evidence)
+        # Plants all four historical claims. The C-31 leg is the
+        # load-bearing one: the workflow EXISTS and its job EXISTS, so
+        # it asserts the rejection comes from the ENFORCEMENT rule
+        # specifically, not merely that the exit code was non-zero. Its
+        # paired near-miss — the same workflow described WITHOUT an
+        # enforcement verb — must PASS, so the rule does not ban
+        # mentioning an advisory workflow at all. An empty workflow set
+        # fails CLOSED.
+        run: bash scripts/check-ci-job-claims.sh --self-test
+
+  doc-surface-completeness-gate:
+    # Issue #2839 / 3x7 lane-2 register §E. Gates 4 (docs-vs-SSOT) and 9
+    # (doc-symbol-anchors) both pin whether a CITED value/symbol is RIGHT
+    # — an ACCURACY axis. NEITHER answers "is anything MISSING?" — a
+    # COMPLETENESS axis. #2831 found, by three trivial diffs, that a
+    # reference doc can be a full release behind while every accuracy gate
+    # is GREEN: Command variants absent from CLI_REFERENCE.md (which
+    # asserts it "is kept in sync"), routes.rs consts absent from
+    # API_REFERENCE.md, and the DESTRUCTIVE #2024 memory_skill_* pair
+    # absent from agent-skills.md. Same #2492 overclaim bias, one axis
+    # over. Three set-differences against consts the repo already exports
+    # (no new SSOT): every Command variant is documented (kebab-cased),
+    # every routes.rs path is documented (param-normalised), every
+    # registry tool is named in a live non-frozen doc. Burn-down
+    # allowlist where a STALE entry ALSO FAILS; an EMPTY scan set fails
+    # CLOSED. Dependency-free (grep/python3 over src/), matching the
+    # toolchain-free posture of the other c8-precheck gates.
+    name: Doc surface completeness gate (#2839)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run doc-surface-completeness gate
+        run: bash scripts/check-doc-surface-completeness.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants one real omission per rule (an undocumented subcommand,
+        # an undocumented route, an undocumented tool) in a throwaway copy
+        # under .local-runs/, with near-miss controls that must PASS (a
+        # subcommand documented ONLY inside a code fence; a route
+        # documented with `:id` not `{id}`; a #[command(hide)] variant that
+        # is exempt) and the frozen-exclusion control (a tool named ONLY in
+        # a frozen docs/v0.*/ file, which must NOT count as coverage). Both
+        # allowlist directions are exercised, an injected engine fault must
+        # fail CLOSED, and an empty scan set must fail CLOSED rather than
+        # green a no-op.
+        run: bash scripts/check-doc-surface-completeness.sh --self-test
+
+  capacity-claim-gate:
+    # CERT GATE (TRUTHFULNESS; #2869, following CERT-GATE-2 #2629/#2492). The
+    # 3x7 claims register finding C-12 caught `docs/zero-touch-trust.html` still
+    # shipping the retired "1 to ~1,000,000 AI agents" figure (#2438) in BOTH
+    # its <meta description> and its tagline — while every other claims gate was
+    # GREEN, because NONE policed agent-count / scale-CAPACITY claims. Gate 4
+    # pins VALUES; gates 9/10/11 pin symbols / SDK paths / CI-job claims; this
+    # pins that no doc publishes a single-fleet agent number above the ratified
+    # 500-1000-agent envelope. Structural exemptions (row/corpus counts never
+    # associate with an `agents` noun; retirement notes; frozen doc trees) keep
+    # it aimed at the defect, and a burn-down allowlist (STALE entry hard-fails)
+    # carries the vetted, explicitly-aspirational vision-tier statements.
+    name: Capacity-claim ceiling gate (#2869)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run capacity-claim gate
+        run: bash scripts/check-capacity-claims.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants the exact #2438 1,000,000-agent overclaim (MUST be flagged) +
+        # near-miss controls that MUST pass (the honest 500-1000 envelope, a
+        # corpus-row "1M+ on Postgres", the MAX_ROWS cap, a retirement note, a
+        # bare year, and an "Ed25519 agent" identifier whose interior digit-run
+        # must not read as an agent count), then exercises allowlist coverage,
+        # the stale-entry hard-fail, and the empty-scan fail-closed.
+        run: bash scripts/check-capacity-claims.sh --self-test
+
+  benchmark-claim-gate:
+    # CERT GATE (TRUTHFULNESS; #2879, following #2869 + CERT-GATE-2
+    # #2629/#2492). The final cert vote caught `ROADMAP.md` §9.5 still
+    # publishing the RETIRED Python-shadow-harness keyword figures (R@5
+    # 97.0% / 485-of-500 and 232 q/s) while `README.md` §Benchmark had
+    # already corrected them to the BINARY-FAITHFUL 96.4% (482/500) / 1.2
+    # q/s. Gate 4 pins Rust consts; gates 9/10/11 pin symbols / SDK paths /
+    # CI-job claims; #2869 pins agent-count capacity claims — but NOTHING
+    # policed a published BENCHMARK NUMBER, so a retired-shadow keyword
+    # cell shipped with every claims gate GREEN (the #2444 shape). This
+    # gate parses the canonical binary-faithful keyword-baseline row from
+    # `benchmarks/longmemeval/results.md` (the SSOT README cites) and fails
+    # when a top-level README.md / ROADMAP.md keyword table CELL (recall or
+    # q/s) contradicts it. Retirement/historical notes that quote the
+    # retired figure are exempt; non-keyword (LLM-expanded / semantic /
+    # autonomous) rows use a different canon and are not compared.
+    name: Benchmark-claim canon gate (#2879)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run benchmark-claim gate
+        run: bash scripts/check-benchmark-claims.sh
+      - name: Self-test the gate (regression evidence)
+        # --self-test plants the exact C-01 contradiction (retired keyword
+        # 97.0% R@5 + 98.2% R@10 + 232 q/s as LIVE cells → gate MUST fail)
+        # against the REAL canon results.md, plus near-miss controls that
+        # MUST pass (the corrected binary-faithful cells, the higher
+        # LLM-expanded anchor row, a retirement note quoting the retired
+        # figures, the semantic row, and a header-based keyword table row
+        # with no R@ token), then exercises the empty-scan fail-closed.
+        run: bash scripts/check-benchmark-claims.sh --self-test
 
   cloud-init-ascii-gate:
     # v0.9.0 (issue #1880): a stray non-ASCII byte (U+2014 em-dash) in a
@@ -146,7 +614,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run cloud-init ASCII gate
         run: bash scripts/check-cloud-init-ascii.sh
       - name: Self-test the gate (regression evidence)
@@ -154,3 +624,1198 @@ jobs:
         # byte in a tmpdir + a clean control; the gate must reject the
         # former and pass the latter.
         run: bash scripts/check-cloud-init-ascii.sh --self-test
+
+  declaration-hash-gate:
+    # #3557 (N22) — the §0.2 SLO/RPO/RTO declaration is PRE-REGISTERED: the
+    # Mission-Critical Certification Standard requires it written before
+    # testing, hashed, and never revised after a miss. This gate pins the
+    # declaration's SHA-256 (scripts/qc-allowlists/declaration.sha256), refuses
+    # a change without a `revision:` bump and a dated "revised after miss"
+    # line, refuses a re-pin that does not raise the revision (D1b, against
+    # the base of the helper's range), refuses placeholders, and checks that every N-id the
+    # standard's §6 cites is indexed to a filed issue (§7.4). No toolchain.
+    name: "Declaration hash gate (#3557)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run declaration hash gate
+        env:
+          # D1b compares the pin against its content at the base of the range,
+          # which the script takes only from scripts/ci-commit-range.py (#5604):
+          # an undecidable base (creation push, force-push, merge_group without
+          # base_sha, unknown event) is a red job, never a skipped D1b.
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: bash scripts/check-declaration-hash.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants a softened target without a re-pin (D1), a re-pin without a
+        # revision bump (D1b), a bump without the dated reason (D2), a TBD
+        # placeholder (D3) and a dropped §6 N-id row (D4) in a throwaway
+        # copy under .local-runs/, with the clean and legal-revision
+        # controls that must PASS; each refusal must come from its own rule.
+        run: bash scripts/check-declaration-hash.sh --self-test
+
+  test-stdin-gate:
+    # Issue #1989 — full-suite-wedge regression guard. HARD-BLOCKS any
+    # test-reachable acquisition of the process-global `io::stdin()`
+    # handle outside the sanctioned `with_stdin_lines` helper in
+    # src/cli/shell.rs. The #1989 wedge (root cause commit c10e55b4) was
+    # a test that blocking-read the REAL inherited stdin, which never
+    # EOFs under CI runners / agent harnesses, parking forever while
+    # holding the global Stdin lock and wedging the whole parallel lib
+    # suite until the 1500s watchdog killed it. This gate keeps a new
+    # test from silently re-introducing that class.
+    name: Test-reachable stdin-read gate (#1989)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run test-stdin gate
+        run: bash scripts/check-test-stdin-reads.sh
+      - name: Self-test the gate (regression evidence)
+        # --self-test stages a tests/ file that blocking-reads the real
+        # process stdin in a #[test]; the gate must reject it.
+        run: bash scripts/check-test-stdin-reads.sh --self-test
+
+  test-keydir-mode-gate:
+    # #3733 — a test that creates a directory it uses as a key dir MUST use
+    # tests/common/key_dir_sandbox.rs::mkdir_0700 (create + chmod 0700),
+    # never a bare create_dir[_all]: a bare-created key dir is 0o755 at
+    # umask 022 but 0o775 at umask 0002, and the #3198 key-dir guard
+    # CORRECTLY refuses a group-writable key dir. Three fixtures hit that
+    # shape this release (#3705, #3733, #3582/#3436); this gate keeps the
+    # next one from being mistaken for a product defect.
+    name: Test key-dir mode gate (#3733)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run key-dir mode gate
+        run: bash scripts/check-test-keydir-mode.sh
+      - name: Key-dir mode gate self-test (#4502)
+        # The gate shipped with no self-test, so nothing proved it could still
+        # see a violation -- and its predicate was line-based, which a rustfmt
+        # wrap silently defeats (#4501 class). Seventeen cells, fixtures under
+        # .local-runs/ -- never /tmp, and never a host-specific path: the
+        # scratch directory honours TMPDIR only when it exists and otherwise
+        # lives beside the fixtures, so this step cannot depend on the author's
+        # machine (it did, and would have gone red here on every PR).
+        #
+        # NINE pin the predicate. Must be caught: a bare create of the dir
+        # passed as the key dir; the tmp.path().join("keys") form; the
+        # rustfmt-WRAPPED call; and a second bare-created key dir in a file
+        # that also uses the sandbox helper. Must stay clean: mkdir_0700;
+        # from_mode(0o700); a bare create of an unrelated dir while the key dir
+        # is the TempDir root; a file that never mentions a key dir.
+        #
+        # EIGHT pin the enumeration and the interface, in throwaway git repos
+        # the self-test builds: a broken git dir and an empty candidate set are
+        # errors rather than a clean scan; an untracked new test file is scanned
+        # as well as a tracked one; --only cannot exit 1 on a missing path (1
+        # means "violation found") and cannot name a file outside tests/**/*.rs
+        # as a violator; and a TMPDIR that does not exist -- this runner's own
+        # shape -- does not break the run.
+        #
+        # The run also asserts that at least one cell is caught whole-file and
+        # MISSED by the old line-based form, so the coverage this gate gained
+        # cannot quietly regress.
+        run: bash scripts/check-test-keydir-mode.sh --self-test
+
+  migration-ladder-gate:
+    # v1.0.0 guardrail-D (2x5-vote decision memory b682c76a) — fail-closed
+    # migration-ladder-uniqueness gate. Structurally prevents the silent
+    # migration-ladder-collision class: a PR built on an OLD base adding
+    # `migrations/postgres/0041_v82_*.sql` while release already carries
+    # `0041_v84_*.sql` (the #2036-vs-#2192 shape) produces ZERO git conflict,
+    # git silently keeps BOTH files, and a corrupted/ambiguous ladder ships
+    # fleet-wide. HARD-BLOCKS a duplicate numeric prefix / duplicate schema
+    # version / ladder gap / cross-adapter tip disagreement / orphan file.
+    name: Migration-ladder-uniqueness gate (guardrail-D)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run migration-ladder gate
+        run: bash scripts/check-migration-ladder.sh
+      - name: Self-test the gate (regression evidence)
+        # --self-test plants the EXACT #2036/#2192 same-prefix-different-name
+        # collision AND a same-version-two-arms case in a throwaway copy UNDER
+        # the repo and confirms the gate rejects BOTH, plus a clean control —
+        # proving the gate is load-bearing (pm-v3.2 NO FAIL MISSION discipline).
+        run: bash scripts/check-migration-ladder.sh --self-test
+
+  install-checksum-gate:
+    # Issue #2449 — supply-chain. `install.sh` wrapped its checksum
+    # verification in a fail-OPEN branch (warn and install anyway), and
+    # `release.yml` published no `.sha256` asset for the tarballs the
+    # installer downloads — so the fetch 404'd on every ordinary install,
+    # the fail-open branch fired every time, and the verification step
+    # passed by DOING NOTHING.
+    # HARD-BLOCKS a reintroduced fail-open branch in `install.sh` and
+    # any release artifact published without a sibling `.sha256`.
+    name: Installer checksum fail-closed gate (#2449)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run installer checksum gate
+        run: bash scripts/check-install-checksum.sh
+      - name: Self-test the gate (regression evidence)
+        # Two halves, both load-bearing. BEHAVIOURAL: plants a MISSING and
+        # a MISMATCHED checksum and proves the REAL, unmodified install.sh
+        # rejects both (asserting on its abort token, not merely a
+        # non-zero exit, so a broken harness cannot masquerade as a
+        # correct refusal), plus a valid-checksum accept, a
+        # no-SHA-256-tool abort, and the openssl rung in isolation.
+        # STATIC: plants six regressions — a deleted gate region in each
+        # installer, a restored fail-open phrase, a removed abort branch,
+        # a deleted release.yml checksum sweep, and a dropped sibling
+        # `.sha256` — into a throwaway copy under the repo and confirms
+        # the gate rejects each, with an unmutated control first.
+        run: bash scripts/check-install-checksum.sh --self-test
+
+  conformance-readers-gate:
+    # Issue #2452 — the mandated >=2-non-Rust-reader conformance proof could
+    # silently never run. `tests/conformance_readers.rs` SKIPped-and-PASSed
+    # when python3/node were absent (libtest scores an early `return` as
+    # `ok`, and it CAPTURES the "loud" SKIP note, so the pass was silent),
+    # and `grep -rln conformance .github/workflows/` returned NOTHING — no
+    # environment anywhere was KNOWN to carry both interpreters. A Gate-1
+    # freeze-critical item marked DISCHARGED rested on a test that could
+    # no-op to green. This job is the environment where the guarantee is
+    # actually claimed, so here an absent interpreter is a FAILURE.
+    name: Non-Rust conformance-reader proof gate (#2452)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # The interpreters are PROVISIONED, not assumed. The gate fails closed
+      # when they are missing, so relying on whatever the runner image
+      # happens to ship would make a controlled proof depend on an accident.
+      #
+      # (#3109 replaced these two actions with a `command -v` presence
+      # assertion because on the self-hosted fleet `actions/setup-*` write the
+      # GitHub-hosted RUNNER_TOOL_CACHE default, which the runner user cannot
+      # create. This job is back on `ubuntu-latest` — no cargo, no pg tier —
+      # so the provisioning form is restored with it.)
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      # Needed only by the gate's R-203 / before-after evidence, which
+      # compiles tests/conformance_readers.rs standalone with `rustc --test`
+      # (the harness is deliberately crate-dependency-free — no cargo build).
+      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.99.1
+      - name: Run conformance-reader gate
+        run: bash scripts/check-conformance-readers.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants failures and proves the gate rejects each FOR THE STATED
+        # REASON, not merely with a non-zero exit: a corrupted record, the
+        # MUST-REJECT tampered vector re-labelled VALID (which only a reader
+        # that really checks Ed25519 can catch — the plant that separates
+        # "two interpreters ran" from "a reader verified"), a no-op stub
+        # reader, a reader that prints a plausible N/N summary and nothing
+        # else, a shrunken corpus, an interpreter-free PATH against the REAL
+        # gate, a gutted fail-closed region, a restored SKIP note, a
+        # workflow set that never invokes the gate, and the escape hatch
+        # exported from CI. An unmutated control runs first. Corpus plants
+        # mutate a COPY under .local-runs/ — conformance/ is never written.
+        run: bash scripts/check-conformance-readers.sh --self-test
+
+  test-env-lock-gate:
+    # Issue #2146 — the grep-gate half of issue #2127's Fix section,
+    # not delivered by PR #2142 (Fable pre-merge audit of #2142).
+    # HARD-BLOCKS any src/**/*.rs or tests/**/*.rs file that mutates
+    # the process-global $HOME environment variable
+    # (`std::env::set_var("HOME"` / `std::env::remove_var("HOME"`)
+    # without also referencing the crate-canonical
+    # `crate::config::test_env_lock()` serialization guard somewhere in
+    # the same file. `std::env::set_var` is unsound under concurrent
+    # access; this defect class recurred THREE times (#1998 -> #2115
+    # -> #2127) because a new module kept hand-rolling its own
+    # module-local lock instead of reusing the shared one. This gate
+    # keeps a new module from silently re-introducing that class.
+    name: Test-env $HOME-lock gate (#2146)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run test-env-lock gate
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py census --gate scripts/check-test-env-lock.sh
+      - name: Self-test the gate (regression evidence)
+        # --self-test stages a $HOME-mutating fixture with no
+        # test_env_lock reference (the plain-omission shape) and a
+        # second fixture that hand-rolls its own local lock instead of
+        # the shared one (the #1998/#2115/#2127 recurrent shape); the
+        # gate must reject both and spare a compliant control fixture.
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py selftest --gate scripts/check-test-env-lock.sh
+      - name: Interrupted gate self-tests leave no probe behind (#4292)
+        # This gate's self-test, like five others, must plant probe files
+        # INSIDE the tree (the gate scans src/ and tests/). One interrupted
+        # run (a full disk, ^C, a CI cancel) used to strand them, and a
+        # stranded src/ probe then failed OTHER gates: it turned the #3838
+        # landing gate's check-cert-removal-proof.sh --self-test red on a
+        # clean change. Each self-test is interrupted with SIGINT (process
+        # group, like ^C) and SIGTERM (like timeout/CI cancel) once a probe
+        # appears; git status must be unchanged and the run must not exit 0.
+        # A file already at any declared probe path must make the self-test
+        # refuse (exit 2) and survive byte-identical.
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py interrupt
+      - name: The interrupt harness itself never deletes or strands (#4292 r9)
+        # The harness must hold itself to the same rule: a file someone
+        # else creates in the tree mid-run is reported, never deleted, and
+        # a harness killed by SIGTERM in its sentinel phase removes the
+        # sentinel it planted instead of stranding it at a real probe path.
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py interrupt --harness-self-test
+
+  required-contexts-gate:
+    # Issues #2494 / #2496 — required-status-check SOUNDNESS. The required set
+    # on `release/v1.0.0` read as 22 gates and functioned as far fewer, in
+    # three independent ways, all confirmed on live check-run data:
+    #   * THE WEDGE. `ci.yml`'s `mobile-cross-compile` was BOTH a matrix job
+    #     AND carried a job-level `if:`. GitHub evaluates a job-level `if:`
+    #     BEFORE matrix expansion, so on docs-only commit 45ba8741 it emitted
+    #     ONE check-run named `Cross-compile (${{ matrix.target }})` and the
+    #     two REQUIRED expanded names were never created — pending forever,
+    #     and `enforce_admins: true` means no admin merge clears it.
+    #   * THE FAIL-OPEN. Eight required contexts carry a job-level `if:` and
+    #     report `skipped`, which branch protection COUNTS AS SATISFIED.
+    #   * THE UNREPORTABLE CONTEXT. A `paths:` filter on the carrying
+    #     workflow's `pull_request` trigger wedges the branch identically,
+    #     with no `if:` anywhere in sight.
+    # HARD-BLOCKS all three statically, against a HAND-AUTHORED mirror of the
+    # required set (never generated from live API state — see the mirror's
+    # header for why that distinction is load-bearing). Unconditional: NO
+    # `needs: classify`, no job-level `if:`, no `paths:` filter — a gate that
+    # polices the docs-only short-circuit must not be subject to it.
+    #
+    # Issue #2508 added rule (d), the CANCELLED DUPLICATE: a workflow on BOTH
+    # `push` and `pull_request` whose `push.branches` can match a PR HEAD
+    # branch, under a concurrency group that resolves to the same key for both
+    # events with `cancel-in-progress: true`. Two runs per sha, one always
+    # cancelled, and the cancelled row is permanent — a disposition that reads
+    # as pass in `gh pr checks` while branch protection does not count it as
+    # satisfied. Rule (d) sweeps EVERY workflow here, not only today's
+    # required-context carriers, because that artefact pollutes any PR's
+    # rollup and becomes a wedge the moment the context is required. This
+    # workflow's own `push.branches` lost `local/**` for exactly that reason
+    # (#2523); `tool-count-drift.yml` was fixed in #2509.
+    name: Required-context + classify-base soundness gate (#2494/#2496/#2508)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # #3872 requires complete ancestry, not the merge checkout alone.
+      # #3872: the original PR head must contain the pinned release base.
+      # The synthetic merge checkout would always hide BEHIND geometry.
+      - name: Promotion ancestry soundness (#3872)
+        run: bash scripts/check-promotion-geometry.sh --github-event "$GITHUB_EVENT_PATH"
+      - name: Self-test promotion ancestry (including BEHIND negative control)
+        run: bash scripts/check-promotion-geometry.sh --self-test
+      - name: Run required-contexts gate
+        run: bash scripts/check-required-contexts.sh
+      - name: Declared-vs-live required-context drift (#3554 / #2712)
+        # Compares the hand-authored declaration to live branch protection.
+        # NEVER writes the declaration from live (the #2473 laundering class).
+        # GitHub-hosted GITHUB_TOKEN cannot read the Administration API
+        # (401/403): the step then requires declaration == the committed
+        # live-pin (regenerated only by --pin-from-live). An admin token
+        # compares all three and also asserts enforce_admins=true / strict=true.
+        # Sibling of the soundness gate above — no new required context.
+        # GH_TOKEN is set so `gh` answers 401/403 (pin stand-in) instead of
+        # "set the GH_TOKEN environment variable" (hard fail; first push-campaign
+        # run on 2026-09-11 redded here — plumbing, not drift).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-required-contexts-live.sh
+      - name: Self-test the declared-vs-live drift gate (#3554)
+        # Plants the exact #3554 38-vs-35 shape (MUST fail), extra live
+        # context, enforce_admins=false, strict=false, empty live, missing
+        # declaration/pin, stale pin; spares equal sets and an inline-#
+        # context name. Fixture-only — no network.
+        run: bash scripts/check-required-contexts-live.sh --self-test
+      - name: Self-test the certified-pin non-vacuity ratchet (#3552)
+        # Plants 0-executed, skip:, executed<listed, allowlisted drop,
+        # malformed/stale allow ledger, ANSI log. Fixture-only — no
+        # network, no cargo. The live check rides the cert-postgres-age
+        # / postgres-ignored jobs; this step keeps the checker itself
+        # load-bearing on every PR (the #2444 class).
+        run: bash scripts/check-cert-leg-nonvacuity.sh --self-test
+      - name: One-declaration-source gate (#2534 — branch-protection.yml)
+        # HARD-FAIL if .github/branch-protection.yml re-declares a bare
+        # `required_checks` key. The required-status-check set has ONE
+        # declaration source (required-contexts-release.txt, verified by the
+        # gate above); a second hand-maintained list in branch-protection.yml
+        # is exactly the #2443 defect. Runs as a step of THIS already-required
+        # job (no new required context to add to the mirror).
+        run: bash scripts/check-branch-protection.sh
+      - name: Self-test the one-declaration-source gate (#2534)
+        run: bash scripts/check-branch-protection.sh --self-test
+      - name: Self-test the gate (regression evidence)
+        # --self-test plants each historical shape in a throwaway copy UNDER
+        # the repo (never system /tmp): the (b1) matrix+`if:` wedge, an (a)
+        # mirror context matching no job, a (c) `paths:`-filtered carrier, a
+        # (b3) unguarded step in a `needs: classify` job, a (b4) DECIDER
+        # carrying a job-level `if:` — rejected EVEN WHEN allowlisted, which
+        # is the property that separates (b4) from (b2), because a skipped
+        # decider skips its whole dependent subtree and every skipped member
+        # then counts as satisfied (#2494 residual) — and both directions
+        # of the (b2) burn-down ratchet. The clean control additionally
+        # asserts the parser reproduces BOTH YAML scalar outcomes — ` #`
+        # truncates (the live `§25.3 S5 / RQ-10` context), `(#` does not —
+        # so a laundered mirror cannot make the gate a tautology.
+        # The (d) leg (#2508) plants the VERBATIM pre-#2509
+        # `tool-count-drift.yml` trigger + concurrency block (R-203) and
+        # requires a rejection, alongside FOUR near-miss shapes that must each
+        # PASS — the #2509-narrowed triggers, `cancel-in-progress: false`, a
+        # push-only workflow, and an `event_name`-keyed group — so the rule is
+        # proven to fire on the defect and not on its neighbourhood, plus the
+        # three pending-fix-ledger directions (correct entry passes, an entry
+        # for a DIFFERENT pattern does not absolve, an issue-less entry fails).
+        run: bash scripts/check-required-contexts.sh --self-test
+      - name: Classify-base split behavioural proof (R-203)
+        # The other half of the atomic fix. EXTRACTS the classifier shell block
+        # verbatim from ci.yml and runs it against throwaway git fixtures, then
+        # runs the SAME fixtures against the frozen pre-fix block at
+        # scripts/test/fixtures/ci-classify-prefix-2496.sh. A PR with code
+        # earlier and a docs-only last push must classify docs_only=FALSE
+        # against the live workflow and TRUE against the frozen block — so a
+        # silently-broken extraction cannot make the assertions vacuous.
+        # SECTION C (#2494 residual) additionally pins the four live premises
+        # that make requiring the two DECIDER contexts safe — declared in the
+        # mirror, no job-level `if:`/matrix, `pull_request` covering
+        # `release/**` unfiltered, and a `push:` branch list that cannot match
+        # a PR HEAD branch (the #2508 one-run-per-SHA precondition) — with its
+        # own frozen-pre-fix-mirror regression leg at
+        # scripts/test/fixtures/required-contexts-prefix-2494.txt.
+        run: bash scripts/test/test-ci-workflow-invariants.sh
+      - name: Workflow invariants for the AGE self-heal and tier password check (#6161 #6339)
+        # Python port seed of the shell invariants above (the shell file is not edited: python-not-shell).
+        run: python3 -I scripts/test/test_ci_workflow_invariants_6161.py
+      - name: Release workflow invariants (#3546)
+        # release.yml is workflow_dispatch-only and publishes, so its controls
+        # are proven here instead: check-release-workflow.py pins the
+        # structure (checkouts by verified SHA, `qualify` in every job's
+        # needs, the tag re-assert before each upload, pinned tool
+        # downloads), and the preflight / re-assert / packaging shell blocks
+        # are EXTRACTED VERBATIM from release.yml and driven over throwaway
+        # git repositories, canned check-runs and PATH shims. Every R-203 leg
+        # runs the frozen pre-#3546 copy and must see it ACCEPT what the live
+        # workflow refuses, so the harness cannot pass vacuously.
+        run: python3 -I scripts/test/test_release_hardening.py
+
+      - name: Self-test the evidence-bundle gate (#3547)
+        # Fixture-only: untracked producer refused, run→binary mismatch,
+        # prose verdict, self-report PASS and mean-of-p99 all refused.
+        # #3543: five predicate fixtures (plaintext 401, anon 500,
+        # continuity 200-by-id, attest claimed, swarm pending) fail-closed.
+        run: bash scripts/check-evidence-bundle.sh --self-test
+
+  git-dependency-source-gate:
+    # Issues #2050 / #2512 — SUPPLY-CHAIN reproducibility. `Cargo.toml` pinned
+    # `paste = { git = "https://github.com/alphaonedev/paste", rev = "6a30252" }`
+    # as the RUSTSEC-2024-0436 workaround. On 2026-07-15 the fork REPOSITORY was
+    # deleted out-of-band (`git ls-remote` → "Repository not found"; the API
+    # returns 404), and every cold cargo resolve in this repo began failing
+    # permanently on a rev that can never come back. Nothing in this repo had
+    # changed. `rev` pinning buys immutability of CONTENT, never of EXISTENCE.
+    #
+    # It read as flake before it read as breakage: warm `~/.cargo/git` caches
+    # kept passing, so #2050 was first filed against two unrelated PRs. Then it
+    # SURVIVED ITS OWN FIX for 15 days — #2051 vendored `paste` into
+    # `vendor/paste/` on `release/v1.0.0`, but `main` (the DEFAULT branch, and
+    # therefore the only branch GitHub runs `schedule:` workflows from) never
+    # received it, so `postgres-parity-nightly` stayed hard-red on the identical
+    # error every night and was rediscovered from scratch as #2512.
+    #
+    # This gate makes the #2051 posture STRUCTURAL rather than a convention in a
+    # manifest comment: third-party source we depend on comes from crates.io or
+    # lives in-tree under `vendor/`, where it is reviewable, diffable, and
+    # resolvable with no network at all. Static and offline by design — probing
+    # remotes at PR time would make this repo's CI depend on third-party
+    # availability and teach reviewers to ignore a red gate.
+    name: Git-dependency-source supply-chain gate (#2050/#2512)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run git-dependency-source gate
+        run: bash scripts/check-git-dependency-sources.sh
+      - name: Self-test the gate (regression evidence)
+        # --self-test stages three violation shapes in a tmpdir — the exact
+        # #2050 inline `git`+`rev` pin, the `[dependencies.x]` section form, and
+        # the resolved `source = "git+…"` that outlives a reverted manifest edit
+        # (a Cargo.toml fix with a stale Cargo.lock still breaks `--locked`) —
+        # plus a clean control carrying `repository`/`homepage` URLs and the
+        # post-#2051 `path = "vendor/paste"` shape, which must NOT trip.
+        run: bash scripts/check-git-dependency-sources.sh --self-test
+
+  create-extension-allowlist-gate:
+    # Issue #2648 — SUPPLY-CHAIN. A PostgreSQL extension installs AS
+    # SUPERUSER inside the process that owns the substrate — below the SAL,
+    # below governance, below the signed audit chain — and persists into
+    # `pg_dump`. It is not a dependency in the ordinary sense; it is code
+    # executing beneath every control this release has spent its audit
+    # verifying. This gate HARD-BLOCKS any `CREATE EXTENSION <name>` in the
+    # repo whose <name> is not on the closed `{vector, age}` allowlist —
+    # the same closed-allowlist + self-test + no-`if:` shape the sibling
+    # `vendor-literal-gate` / `git-dependency-source-gate` established, and
+    # it keeps a currently-clean property (zero unallowlisted extension
+    # references at HEAD) clean at tag-cut, which is the cheapest moment.
+    name: "CREATE EXTENSION allowlist gate (#2648)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run CREATE EXTENSION allowlist gate
+        run: bash scripts/check-create-extension-allowlist.sh
+      - name: Self-test the gate (regression evidence)
+        # Per #2635 a supply-chain gate without a self-test has never been
+        # shown to be load-bearing, and per #2641 a gate can print a block
+        # and still exit 0. --self-test plants an off-allowlist extension
+        # named `foo`, asserts the gate exits non-zero + names the `foo`
+        # offender, then plants an allowlisted extension named `vector` and
+        # asserts it PASSES (R-203 near-miss: proves the gate blocks the
+        # off-allowlist NAME, not the mere presence of a create-extension
+        # DDL statement).
+        run: bash scripts/check-create-extension-allowlist.sh --self-test
+
+  commit-signing-posture-gate:
+    # Issue #2486 — [control-integrity] commit-signing posture regressed
+    # SILENTLY on 2026-07-22 (a host-local `git config user.email` drift to
+    # an identity GitHub cannot bind to the enrolled `alphaonedev` account,
+    # e.g. `Claude Opus 5 <noreply@anthropic.com>`) and NOTHING detected it
+    # — no workflow gated COMMIT-signing posture before this job (`sign` DOES
+    # appear elsewhere in `.github/workflows` — e.g. `--sign`/product-signing
+    # flags unrelated to git commit identity; the gap was specifically that
+    # nothing checked WHO signed a PR's own commits).
+    # The #2486 investigation reproduced the identical defect LIVE on the
+    # operating host (this repo's shared `.git/config` carried exactly that
+    # override; fixed as part of this issue) and found 787 local commits
+    # across concurrent worktrees carrying it as of the fix — proving the
+    # class recurs via more than one mechanism (config file AND
+    # GIT_COMMITTER_EMAIL/GIT_AUTHOR_EMAIL env-var overrides, which a
+    # host-side file fix cannot reach) and is not hypothetical.
+    #
+    # For every NON-MERGE commit in the PR's OWN range
+    # (`merge-base(base,HEAD)..HEAD --no-merges`, never a GitHub web-flow
+    # squash/merge artifact — those exist only AFTER merge and are the
+    # separate, explicitly out-of-scope #2486 item 3 "merge-mechanism
+    # decision"): the committer AND author email must each be an enrolled
+    # principal in `scripts/qc-allowlists/enrolled-commit-signers.txt`, AND
+    # `git log --format=%G?` must report exactly `G` (good signature,
+    # principal matched) AND `%GF` — the fingerprint of the key that
+    # ACTUALLY verified — must be a member of the PINNED fingerprint set.
+    # Not merely "some signature is present", which would let an unenrolled
+    # key sign under a spoofed enrolled email and pass (the #2444 "reports
+    # success while doing nothing" shape).
+    #
+    # The `--no-merges` scoping, the `%GF` pin, the hermetic OpenPGP keyring
+    # and the non-vacuity floor below are the #5045 / #5046 / #5047 repair,
+    # per the crossroads verdict `5-agent vote (4d3ea1c5)` (ai-memory
+    # 86c7ae16-2591-461c-a797-dfd779f05edf):
+    #
+    #   * #5045 — git dispatches verification on the signature type carried
+    #     IN THE COMMIT OBJECT, and `gpg.format` does not override that
+    #     dispatch, so an OpenPGP-signed commit is checked against the
+    #     OpenPGP keyring and never against the SSH registry. On a stock
+    #     runner that keyring is EMPTY, so `%G?` is `E` and the gate refused
+    #     67 commits the operator legitimately signed. The gate now builds a
+    #     HERMETIC, job-scoped GNUPGHOME (never the ambient runner keyring,
+    #     never a live GitHub API call) from the hand-enrolled
+    #     `scripts/qc-allowlists/enrolled-gpg-commit-signers.{txt,asc}`, and
+    #     pins `%GF` against the union of the SSH and OpenPGP registries.
+    #     `%GK` is deliberately NEVER pinned: it is read from the UNVERIFIED
+    #     signature packet, is populated even against an empty keyring and on
+    #     commits whose `%GF` is empty, so a `%GK` pin is forgeable.
+    #   * #5046 — the gate's own header has always scoped the rule to the
+    #     PR's source commits, but that carve-out was DOCUMENTED ONLY, so 8
+    #     two-parent web-flow merge commits (committer `GitHub
+    #     <noreply@github.com>`) were refused for unbound-committer-email.
+    #     All 8 of 8 are merges, so `--no-merges` clears them WITHOUT pinning
+    #     GitHub's web-flow key — deliberately, because pinning a third-party
+    #     key would extend this repo's sole-authority trust boundary to a key
+    #     whose continued ownership no self-test can prove.
+    #   * #5047 — an EMPTY range previously PASSED (exit 0, no output): a
+    #     gate reporting success while scanning nothing, inside the very gate
+    #     that exists to close that class. Zero commits scanned is now a FAIL
+    #     (exit 2) with a diagnostic naming the resolved base and head SHAs.
+    #
+    # Exit codes: 0 clean (or non-pull_request event, N/A) · 1 a commit in
+    # range violated the rule · 2 the gate could not do its job and refuses
+    # to report PASS (registry loss, unresolvable range, keyring-setup
+    # failure, zero commits scanned, or `PR_BASE_SHA` unset on a
+    # pull_request event). A wiring fault reports 2, not 1, so it is never
+    # misattributed to the PR author as a commit violation.
+    #
+    # This is #2486's "load-bearing item" (its proposed-fix #1): a CI posture
+    # gate on the release branch's PR range. It does NOT stand in for
+    # `required_signatures` on the live GitHub ruleset, which #2486
+    # separately documents (`.github/branch-protection.yml`) as
+    # self-satisfying under API squash-merges and therefore not a control at
+    # all — that is #2486 proposed-fix #2, docs-only, no live ruleset
+    # mutation. `fetch-depth: 0` is required (default `actions/checkout@v4`
+    # is a shallow single-commit checkout of the PR merge ref, which cannot
+    # walk `${PR_BASE_SHA}..${PR_HEAD_SHA}`).
+    #
+    # DECLARED-BUT-NOT-YET-REQUIRED (#2648 precedent): this job runs
+    # unconditionally on every PR (no `needs:`, no job-level `if:`, no
+    # `paths:` filter) and HARD-FAILS loudly and visibly, but is not yet a
+    # branch-protection-blocking required status check — that needs a live
+    # GitHub ruleset API mutation (Sensitive-class, operator-gated), tracked
+    # as the follow-up. Declared in
+    # `scripts/qc-allowlists/required-contexts-not-required.txt` (dated,
+    # issue-tracked) so rule (f) of `scripts/check-required-contexts.sh`
+    # stays green in the interim rather than defaulting to unenforced.
+    name: Commit-signing posture gate (#2486)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run commit-signing posture gate
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check-commit-signing-posture.sh
+      - name: Self-test the gate (#2486 regression evidence)
+        # --self-test constructs a throwaway repo with TWO ephemeral SSH
+        # keypairs and TWO ephemeral OpenPGP keys (no network, no dependency
+        # on the real enrolled keys) and asserts FORTY-FOUR shapes, printing
+        # each case's observed and expected exit code so the evidence is
+        # readable straight out of this job's log:
+        #
+        #   (a) an enrolled identity with a valid SSH signature PASSES.
+        #   (b) the exact #2486 identity-drift shape (unbound email,
+        #       unsigned) is REJECTED naming both violations independently.
+        #   (c) an enrolled email with NO signature at all is REJECTED
+        #       (isolates the signature check from the email check).
+        #   (d) an enrolled email CLAIMED but signed with a non-enrolled
+        #       ROGUE SSH key is REJECTED (proves verification is against
+        #       the registry, not merely "a signature exists" — the
+        #       spoofed-identity case a bare has-a-signature check misses).
+        #   (e) an unresolvable commit range fails CLOSED with exit 2.
+        #   (f) a MISSING enrolled-signers registry fails CLOSED.
+        #   (g) an EMPTY (zero-principal) registry fails CLOSED. (f) and (g)
+        #       are the explicit `assert_registry_usable` guard (Fable review
+        #       finding L5, #2486): the fail-closed-on-registry-loss property
+        #       was previously ACCIDENTAL (an artifact of `set -e`/`pipefail`
+        #       reacting to grep's no-match exit inside
+        #       `enrolled_principals`), not directly asserted, so a future
+        #       refactor (e.g. `local x=$(...)`, which swallows the
+        #       substitution's exit status, or a stray `|| true`) could have
+        #       silently flipped it fail-open with nothing catching it.
+        #   (g2) the same, for the #5045 OpenPGP fingerprint registry: both
+        #       MISSING and zero-well-formed-fingerprint fail CLOSED, so
+        #       losing the OpenPGP pin cannot degrade into "the SSH half
+        #       still passes, nothing noticed".
+        #   (h) a commit signed with the PINNED OpenPGP key PASSES, in a
+        #       range that also contains an SSH-signed commit — proving both
+        #       verification paths pass under ONE unioned pin (#5045).
+        #   (i) LOAD-BEARING, NEVER DELETE. A fully-verifying (`%G?=G`)
+        #       OpenPGP signature from a key that is IN THE SAME KEYRING but
+        #       NOT PINNED is REJECTED, specifically as
+        #       `signing-key-not-pinned`. This is the only case that fails if
+        #       a future edit drops the `%GF` pin while keeping the keyring
+        #       import — without it the OpenPGP path silently widens from
+        #       "the enrolled operator key" to "ANY key in the runner
+        #       keyring" (#2444 shape). Verified by mutation: deleting the
+        #       `%GF` branch turns (i) red and leaves (a) and (h) green.
+        #   (j) an EMPTY commit range fails CLOSED with exit 2 — the #5047
+        #       non-vacuity floor. This case PASSED before the repair.
+        #   (k) a hermetic keyring really builds from the SHIPPED registry +
+        #       `.asc` material (no ephemeral stand-in) and the shipped pin
+        #       still carries BOTH halves — this is what proves the import
+        #       step the step above depends on is not vapour, and that
+        #       `enrolled-gpg-commit-signers.txt` has not drifted from its
+        #       `.asc` sibling.
+        #   (l) the gate's ENTRY POINT, which no other case reaches: a
+        #       non-pull_request event reports N/A at exit 0, and a
+        #       pull_request event with `PR_BASE_SHA` unset fails CLOSED at
+        #       exit 2 (inoperative — a CI-wiring fault), never 0 and never 1.
+        #       Sibling precedent: check-cert-expiry.sh case (k).
+        #
+        #
+        #   --- #5065 merge-evaluation cases, per 5-agent vote (4d3ea1c5) ---
+        #   The scan no longer passes `--no-merges`. A merge is EXEMPT only
+        #   when all three terms hold: committer is the web-flow identity
+        #   `noreply@github.com`, AND `%P` is exactly two parents, AND the
+        #   recorded tree equals `git merge-tree --write-tree p1 p2`. Every
+        #   other merge is evaluated under the normal rule. The identity term
+        #   alone is NOT sufficient: `GIT_COMMITTER_NAME`/`EMAIL` are plain
+        #   environment variables, so `git commit-tree <any-tree> -p p1 -p p2`
+        #   mints a two-parent merge with the web-flow identity pointing at a
+        #   tree containing content that is in NEITHER parent and in no
+        #   scanned commit. The tree term is the only term an attacker with no
+        #   key cannot set, and it is what substitutes for the GitHub key pin
+        #   that was refused 5-0 (pinning `B5690EEEBB952194` would make a
+        #   third-party key a standing trust root this repo cannot revoke, and
+        #   the key id is forgeable without the keyring import anyway).
+        #   (7a) a two-parent web-flow-identity merge that is UNSIGNED
+        #       (`%G? = N`) with a tree that is NOT the clean automerge is
+        #       REJECTED naming `signature-not-verified`.
+        #   (7b) the same shape carrying a signature that does NOT verify
+        #       (`%G? = E`, populated `%GK`) is REJECTED the same way. This is
+        #       the REALISTIC shape — the real web-flow cohort reads `E` — so
+        #       (7a) alone would be left green by any future `%G? != N` filter
+        #       while the hole stayed open. Both ship; neither may be deleted.
+        #   (7c) LOAD-BEARING POSITIVE, NEVER DELETE. A two-parent web-flow
+        #       merge whose tree EQUALS the automerge stays EXEMPT and is
+        #       counted as exempted. This pins the measured zero-false-refusal
+        #       property (382/382 web-flow merges in reachable history
+        #       reproduce their tree) and records the NAMED RESIDUAL: a forged
+        #       noreply merge whose tree equals the automerge is still exempt.
+        #       It is content-harmless (every byte derives from two parents
+        #       that are themselves scanned; 0 of 202 in-range merge parents
+        #       fall outside the scanned set) and is recorded, not "fixed".
+        #   (5065-octopus) a web-flow merge with THREE parents whose tree
+        #       EQUALS the clean automerge of its first two is EVALUATED, not
+        #       exempted. Terms (1) and (3) both hold on that fixture, so the
+        #       parent-count term alone refuses it: deleting the term, or
+        #       weakening `-ne 2` to `-lt 2`, turns this case red (#5271).
+        #   (5065-local) a NON-web-flow unsigned two-parent merge is REJECTED
+        #       naming `signature-not-verified` and no email violation. This
+        #       is the red-first merge cell: it is impossible to satisfy while
+        #       merges are dropped before evaluation.
+        #   (5065-unpinned-key) a merge whose OpenPGP signature FULLY VERIFIES
+        #       (`%G? = G`) from a key in the same keyring that is NOT pinned
+        #       is REJECTED as `signing-key-not-pinned` — case (i) extended
+        #       across the merge boundary, which `--no-merges` had voided.
+        #   (5065-conflict) an enrolled, SSH-signed, CONFLICT-RESOLVING merge
+        #       whose tree necessarily differs from the automerge PASSES, and
+        #       the case asserts it was counted as EVALUATED. This is the
+        #       false-refusal guard for the operator's own merges (10 such
+        #       merges measured in `4fff967ce..6e3f6066b`, all `%G? = G`, all
+        #       `merge-tree` rc=1 true conflicts) and it also proves a PASS
+        #       cannot be manufactured by an exemption.
+        #   (5065-floor) a range whose only commits are EXEMPTED web-flow
+        #       merges fails CLOSED with exit 2. The #5047 floor at case (j)
+        #       counted NON-MERGE commits, which said nothing about merges
+        #       once merges are evaluated; it now counts EVALUATED commits and
+        #       prints `SCANNED: N commits (M merges evaluated, X merges
+        #       exempted content-neutral web-flow)`, so an all-exempt range
+        #       can never report PASS (#2444 shape).
+        #   (5065-merge-author-email-pipe) a two-parent merge whose AUTHOR
+        #       email is `evil|noreply@github.com` and whose real committer
+        #       is enrolled is REFUSED, counted as EVALUATED, quoted whole as
+        #       an unbound author email, and raises NO committer violation:
+        #       no author-written text can reach exemption term (1).
+        #   (5138-nonmerge-*-email-shift) three UNSIGNED single-parent
+        #       commits whose email fields carry `|` and copy the pinned
+        #       fingerprint are REFUSED as `signature-not-verified (%G?=N)`.
+        #       The walk record is NUL-delimited (`log -z`, `%x00`), so no
+        #       email text can occupy the signature fields. Under the earlier
+        #       `|`-split record these PASSED at bdc0723ae (rc=0) and were
+        #       refused at df880a3f5 (rc=1).
+        #   (5272-walk-*) a walk that exits non-zero, ends short with rc 0,
+        #       tears its last record, carries a value git never emits, ends
+        #       inside an unterminated field, or whose producer dies before
+        #       recording git's exit status is INOPERATIVE (exit 2) with a
+        #       named reason; a two-commit control range through the same seam
+        #       PASSES. The walk's exit status is checked and its record count
+        #       must equal `rev-list --count`.
+        #   (5065-probe-merge-tree-absent / -lies / -probe-git-binary-missing)
+        #       the MANDATORY capability probe exits 2 (INOPERATIVE) when
+        #       `merge-tree --write-tree` is missing (rc=129 + usage on bare
+        #       `ubuntu-latest`, where git is not version-pinned), when it
+        #       returns a well-formed and resolvable but WRONG tree oid, and
+        #       when the git binary cannot be executed at all. The probe
+        #       asserts rc=0, exactly one 40-hex line, that the oid resolves
+        #       as a tree, AND that the tree carries BOTH sides' content. One
+        #       cell reaches each assertion (`-lies` the content check;
+        #       `5277-two-lines`, `-non-hex`, `-ghost-oid` the shape checks)
+        #       and greps that assertion's refusal text, after a pass-through
+        #       call proves the shim executes (#5277).
+        #   (5276-merge-only-range-*) a range whose only commit is one
+        #       evaluated local merge is JUDGED (0 signed, 1 unsigned), never
+        #       INOPERATIVE: the floor counts evaluated commits.
+        #   (5278-webflow-conflict-merge-*) an unsigned web-flow merge of
+        #       CONFLICTING parents that records the conflicted tree is
+        #       EVALUATED and refused, through real git and through a
+        #       merge-tree that prints only the conflicted oid at rc=1.
+        #       There is no `|| true` and no `2>/dev/null` on that call: the
+        #       gate must never degrade to cannot-compute-therefore-exempt.
+        # `gpg(1)` is required: if it is unavailable the self-test fails
+        # CLOSED (exit 2) rather than silently skipping the OpenPGP half.
+        run: bash scripts/check-commit-signing-posture.sh --self-test
+
+  cert-expiry-gate:
+    # Cert §7 expiry trigger (F7 / 2026-08-12 ratification caveat). The
+    # enterprise-federation certification expires on any change to
+    # src/federation/**, the two federation handler files, or the
+    # AI_MEMORY_FED_* identifier surface, unless the same change also
+    # re-issues or voids docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md.
+    # Until this job that sentence was prose-only — a federation-wire
+    # change could merge through green CI while the cert kept being cited
+    # (the #2444 "reports success while doing nothing" shape).
+    #
+    # Diff range is the standard PR diff, NEVER a diff against the cert's
+    # pinned SHA, so unrelated later PRs do not fail forever. On
+    # pull_request (#6137, #6138) the gate judges the MERGE commit this job
+    # checked out (GITHUB_SHA), not the PR head in isolation and not the
+    # payload's PR_BASE_SHA (report-only; it can be stale). It computes NO
+    # merge-base: the range starts at the merge commit's first parent, which
+    # must be on the live base ref (GITHUB_BASE_REF, fetched explicitly if
+    # absent), and the second parent must be PR_HEAD_SHA, else it fails
+    # closed (push a new commit or sync the branch with the base; a re-run
+    # reuses the same GITHUB_SHA). A branch cut before the carrier's banner
+    # fix is judged on the tree that would actually merge. `fetch-depth: 0`
+    # is required (default actions/checkout@v4 is a shallow single-commit
+    # checkout of the PR merge ref, which cannot walk the history to the base
+    # branch; push and override ranges still need merge-base(base, head)).
+    # The Python runs with `-I` (isolated mode, precedent #5163) so a module in
+    # scripts/ can never shadow the standard library.
+    #
+    # No `needs:`, no job-level `if:`, no `paths:` filter — always runs.
+    # Declared REQUIRED in required-contexts-release.txt and live-required
+    # as of #3554 (the companion protection call the original mirror-first
+    # window never made). Watch-set / VOID-banner hardening of the script
+    # itself is #3556.
+    name: Enterprise-federation cert-expiry gate (cert §7 / F7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run enterprise-federation cert-expiry gate
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: python3 -I scripts/check_cert_expiry.py
+      - name: Compliance documents name only existing scripts (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py
+      - name: Self-test the compliance script-name gate (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py --self-test
+      # #7988: case_7988_prefix_replay reads the PR 7393 commits the probes were verified against.
+      - name: Fetch the corpus replay objects (#7988)
+        run: python3 -I scripts/ci/tests/test_check_cert_expiry_corpus.py --print-replay-shas | xargs git fetch --no-tags --depth=1 origin
+      - name: Self-test the gate (regression evidence)
+        # --self-test builds a throwaway repo under .local-runs/ (never a
+        # real branch, never /tmp) and asserts: a watched-path violation
+        # is RED with the required §7 expiry sentence; the same change
+        # plus a cert-doc touch is GREEN; an AI_MEMORY_FED_* identifier
+        # add/rename outside the path watches is RED; docs-only and
+        # unrelated src edits are GREEN; pull_request-without-base
+        # fail-closes; workflow_dispatch and a zero-SHA push skip;
+        # THIS checkout vs origin/release/v1.0.0 is GREEN; and (#3556) an
+        # incidental cert-doc edit does NOT satisfy the hatch, a LIVE
+        # banner over wire drift since its bound SHA is RED on an
+        # unrelated PR, a VOID/EXPIRED record clears it, drift is a tree
+        # diff (a non-ancestor bind is measured, not waved), a decoy or
+        # duplicated banner line fail-closes, deleting the doc alongside a
+        # wire change fail-closes, and a pure banner reformat is GREEN.
+        # (#6137, #6138) A stale-LIVE head banner is GREEN at the
+        # pull_request merge commit when the live base records EXPIRED, a
+        # head that flips the banner is detected over first-parent..merge-
+        # commit, a stale payload base sha is ignored, a stale branch is not
+        # charged for base-side wire changes (pr5), a base that moved by an
+        # unrelated commit stays GREEN (pr4-moved), a PR wire change without
+        # a banner flip is RED (pr6), and a missing or unresolvable base ref /
+        # head / merge commit, a non-hex sha, reversed parents, a second
+        # parent that is not the PR head, an octopus merge, or a first parent
+        # not on the base fail-close with their reason. (#5970) under GitHub
+        # Actions CERT_EXPIRY_BASE/HEAD overrides are refused.
+        run: python3 -I scripts/check_cert_expiry.py --self-test
+
+  foreign-text-to-caller-gate:
+    # #3688 gate 7 (Conductor ruling on the reviewer-f2r secret-to-sink sweep,
+    # 2026-09-13). Keyed on SOURCE x SINK, never on a binding's name: a
+    # FOREIGN value (a backend driver's error Display, a peer's / provider's
+    # response body, a subprocess's stdout, an operator path / DSN label) must
+    # never be RENDERED into a CALLER-FACING sink (an HTTP JSON error body, an
+    # MCP tool error string, a hook Deny.reason, a MemoryError payload, a
+    # stored record a caller reads back). The passing state is rendered from
+    # an allowlist (a typed mapper such as store_err_to_response /
+    # handler_error_500, a msg:: constant, a closed vocabulary) or DROPPED,
+    # never masked: redact_*/mask_*/scrub_* are TRANSPARENT to the taint and a
+    # ledger entry that names one is itself a FAIL. A validator echoing the
+    # CALLER'S OWN input is cleared by provenance, not by name.
+    #
+    # scripts/check-foreign-text-to-caller.py walks every rendered identifier
+    # to its producer (the gate-8 python-core shape). Since #3760 the SINK SET
+    # is DERIVED from the tree on every run, never enumerated: every handler
+    # `src/lib.rs` routes (+ `from_fn` middleware) closed over its
+    # response-shaped callees, and every `register_mcp_tool!` dispatch entry
+    # closed over its verbatim-propagating `Result<_, String>` callees; every
+    # json!() value at ANY key inside them is a sink (the import envelope's
+    # `"errors": [..]` array was invisible to the old `"error"`-keyed, path-
+    # prefixed enumeration). The live findings on the chain-12 tree
+    # (311 instances / 170 keys) are held in
+    # scripts/qc-allowlists/foreign-text-to-caller.txt as `pending:#issue`
+    # under #3713 / #3707 / #3724 / #3708 / #3674 / #3698 (+ #3760 / #3761 /
+    # #3762, what the derivation surfaced); the summary reports
+    # LIVE renders separately from what the ledger holds (a green run says
+    # "tracked", never "none"). A fix lands by deleting the ledger line; a
+    # stale line is a NOTICE (the correction lane may land first).
+    #
+    # No `needs:`, no job-level `if:`, no `paths:` -- always runs. Declared in
+    # required-contexts-not-required.txt at introduction (rule (f) of gate 7
+    # of the lint set); REQUIRE it via the #3554 lockstep (live protection,
+    # --pin-from-live, then the mirror line in the same commit) when the
+    # required set is next revised.
+    name: "Foreign-text-to-caller gate (#3688 gate 7)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run foreign-text-to-caller gate
+        run: bash scripts/check-foreign-text-to-caller.sh
+      - name: Self-test the gate (regression evidence)
+        # Plants the finding classes (a funnel arm carrying an operator path,
+        # a redact_*-masked render, a bare destructured field, a prefix
+        # wrapper, a DLQ record, a Deny.reason) that must stay RED and the
+        # controls (the typed funnels, echo validators, a typed refusal, a
+        # declared mapper, CLI --json) that must pass, plus the ledger legs
+        # (pending holds a sink AND a funnel arm as INFO and is counted LIVE;
+        # a stale entry is a NOTICE; keys are deterministic) in a throwaway
+        # tree under .local-runs/ -- never /tmp.
+        run: bash scripts/check-foreign-text-to-caller.sh --self-test
+
+  external-pr-operator-approval-gate:
+    # 2026-08-26 operator directive — "we want collaboration with rigid security
+    # controls: PRs require Justin's approval and SSH key code signing". The
+    # repository stays OPEN to outside issues, comments and PRs (no interaction
+    # limits); the control sits at the MERGE boundary, where GitHub can enforce
+    # it mechanically.
+    #
+    # RULE. If the PR author is not OWNER / MEMBER / COLLABORATOR, or the head
+    # is a fork, this job HARD-FAILS unless the accountable operator account's
+    # (`alphaonedev`) latest review of the PR's CURRENT head SHA is APPROVED
+    # (#6329: a later CHANGES_REQUESTED or a dismissal fails the next run of
+    # this job; there is no pull_request_review trigger, so a check that
+    # already passed stays green until the job runs again, tracked in #6511).
+    # That review is a native GitHub review the biological operator
+    # submits by hand ("Approve" on the PR); it is NOT a label, NOT a comment,
+    # and NOT something an AI agent acting under the operator's token may
+    # submit (docs/AI_DEVELOPER_GOVERNANCE.md §3.1 — Restricted). A new push
+    # to the PR changes the head SHA and voids the approval, so the operator
+    # re-reviews what will actually merge. Team-authored same-repo PRs pass
+    # unconditionally: the single-authority merge train is untouched.
+    #
+    # EVERY EVENT (#6117 / #6193 / #6227). A push or merge_group run reports
+    # this REQUIRED context on the same sha as the PR run, so it is judged
+    # too: scripts/check_external_pr_approval.py judges the event's own pull
+    # request on pull_request; on merge_group the PR named by the queue ref
+    # (whose sha must equal merge_group.base_sha, the queue commit's
+    # parent; #6325), and only when the base branch's merge_queue rule has
+    # max_entries_to_merge == 1 so no queued PR goes unjudged (#6229); on push
+    # the open PRs whose head is GITHUB_SHA (none: pass). Exit 2 is an
+    # undecidable verdict; any API error fails closed. Residual (#6213): a PR opened LATER
+    # on a sha a push run already judged still sits beside that earlier
+    # run's result.
+    #
+    # Commit signing is enforced separately (live `required_signatures`
+    # ruleset + `Commit-signing posture gate (#2486)`); this job does not
+    # duplicate it. It uses only the default read-scoped GITHUB_TOKEN.
+    #
+    # Shape: no `needs:`, no job-level `if:`, no `paths:` filter — it ALWAYS
+    # runs and always reports (rule (f) of scripts/check-required-contexts.sh).
+    # Declared in scripts/qc-allowlists/required-contexts-release.txt and
+    # held equal to live protection by check-required-contexts-live.sh
+    # (#3554; it was first declared under the pre-#3554 mirror-first order).
+    name: "External-PR operator-approval gate (author outside team => @alphaonedev review)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # #3591 — `Evaluate external-PR approval requirement` calls
+    # `gh api repos/$REPO/pulls/<n>/reviews` and, off pull_request (#6193),
+    # `gh api repos/$REPO/pulls?state=open` and, on merge_group (#6229),
+    # `gh api repos/$REPO/rules/branches/<base>` (all read-only). Job-level
+    # permissions replace the workflow default, so contents: read stays listed.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # #6117 / #6193: the evaluator runs on EVERY event. On pull_request it
+      # judges the event's PR; on merge_group it judges the PR named by
+      # merge_group.head_ref (#6227); on push it judges every OPEN PR whose
+      # head is GITHUB_SHA by the same rule (a push run reports this
+      # REQUIRED context on the same sha as the PR run, so it may never pass
+      # where the PR run fails). Any API error fails closed. The checkout only
+      # supplies the evaluator; it does not keep the token on disk.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Self-test the external-PR approval evaluator (#6193)
+        run: python3 -I scripts/check_external_pr_approval.py --self-test
+      - name: Evaluate external-PR approval requirement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATOR_LOGIN: alphaonedev
+        run: python3 -I scripts/check_external_pr_approval.py
+
+  # ---------------------------------------------------------------------------
+  # #3967 — three gates that existed and ran NOWHERE. Rule (g) of
+  # check-required-contexts.sh now fails a check-*.sh that no workflow
+  # references, so these jobs are the burn-down half of that finding; the one
+  # gate still unwired (`check-shared-namespace-claims.sh`) carries a dated
+  # entry in scripts/qc-allowlists/gates-not-wired.txt with the reason it
+  # cannot run on a PR event today. All three jobs are declared in
+  # required-contexts-not-required.txt (rule (f)) until the branch-protection
+  # call + live-pin update promote them together.
+  url-sink-redaction-gate:
+    # #3688 gate 2 — a URL-shaped value interpolated into a log / error sink
+    # (DSN password, basic-auth userinfo, API key in the query). Written after
+    # the class recurred FOUR times (#3648 #3649 #3667 #3674) and, until
+    # #3967, invoked by nothing.
+    name: "URL-sink redaction gate (#3688 / #3967)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run URL-sink redaction gate
+        run: bash scripts/check-url-sink-redaction.sh
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-url-sink-redaction.sh --self-test
+
+  stale-contract-assertions-gate:
+    # #3688 gate 4 — a lane that changes a string literal in src/ that some
+    # test asserts on must repair the pin in the same change. Cargo-free; runs
+    # over the PR's merge-base..head range (a two-dot diff against the base
+    # SHA would attribute base-only changes to the PR — the #2488 lesson).
+    name: "Stale contract-assertion gate (#3688 / #3967)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run stale contract-assertion gate over the change range
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 -I scripts/ci-commit-range.py)"
+          echo "range=$range"
+          bash scripts/check-stale-contract-assertions.sh --range "$range"
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-stale-contract-assertions.sh --self-test
+
+  count-assertion-declared-gate:
+    # #5499 / #5517 / #5518 (5-agent vote 4d3ea1c5) -- a commit that moves a
+    # shared .len()/.count() count assertion must declare it (own Count: or a
+    # later Count-Declared: trailer). Enforced over the PR's merge-base..head
+    # range only: carrier-history offenders outside a PR range are not checked.
+    name: "Count-assertion declaration gate (#5499)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run count-assertion declaration gate over the change range
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 -I scripts/ci-commit-range.py)"
+          echo "range=$range"
+          bash scripts/check-count-assertion-declared.sh --range "$range"
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-count-assertion-declared.sh --self-test
+      - name: Self-test the range helper (#5579 regression evidence)
+        run: python3 -I scripts/ci-commit-range.py --self-test
+
+  claude-plugin-gate:
+    # The `.claude-plugin/` manifest structural check; existed, ran nowhere.
+    name: Claude plugin manifest gate (#3967)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run Claude plugin manifest gate
+        run: bash scripts/check-claude-plugin.sh
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-claude-plugin.sh --self-test
+
+  docs-no-argv-secrets-gate:
+    # #4577 - a tracked doc, unit, template or script must not put a database
+    # password on the --store-url argv (visible in ps and /proc/<pid>/cmdline).
+    # The store URL has non-argv channels: AI_MEMORY_STORE_URL_FILE, then
+    # AI_MEMORY_STORE_URL, then --store-url (src/store_url.rs:137). The one
+    # allowlisted verb is schema-init, which has no non-argv channel (#4600).
+    name: No-credentials-on-argv gate (#4577)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run no-credentials-on-argv gate
+        run: python3 -I scripts/check-docs-no-argv-secrets.py
+      - name: Self-test the gate (regression evidence)
+        # Red probes: inline, =, quoted, continuation and curator forms.
+        # Green near-misses: file form, no password, redaction tokens,
+        # shell expansion, the schema-init allowlist.
+        run: python3 -I scripts/check-docs-no-argv-secrets.py --self-test
+      - name: Reinit script against stubbed binaries (#5143, #5402, #5600)
+        # Runs scripts/postgres-droplet-reinit.sh with stub ssh, psql, pg_dump,
+        # sudo and ai-memory on PATH: the dry-run store URL pins verify-full and
+        # hides the password, pg_dump pins verify-full and the CA, an ssh-host
+        # run proves a remote verify-full psql connection first, and a refusal
+        # (exit 7) comes before any pg_dump or DROP DATABASE.
+        run: python3 -I scripts/test/test_postgres_droplet_reinit.py
+      - name: hive-1461 pg-age docker build context holds no secret (#5401)
+        # Runs the real docker build line of deploy/hive-1461/provision/20_pg_age.sh
+        # against a fixture /opt/hive/pg-age holding tls-ca/ca.key and .secrets/,
+        # with a stub docker that lists the build context: the context is empty,
+        # and a context directory that is not empty is refused before docker runs.
+        run: python3 -I scripts/test/test_hive_pg_age_build_context.py
+
+  test-env-mutation-gate:
+    # #7347 / #7355: a test binary runs its tests as threads of one process.
+    # Rust std::env reads are guarded by std's own env lock, but the bundled
+    # SQLite calls C getenv (unixTempFileInit) on the first db::open without
+    # it, so an unlocked opener racing a sibling set_var / remove_var can read
+    # a freed environ block and SIGSEGV. A test fn of a tests/*.rs that mutates
+    # the env must hold the writers' lock before it reaches such a reader.
+    # Existing violations are a per-fn ratchet baseline that may only shrink.
+    name: Test env-mutation lock gate (#7347)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run env-mutation lock gate
+        run: python3 -I scripts/check-test-env-mutation.py
+      - name: Env-mutation lock gate unit tests
+        run: python3 -I scripts/ci/tests/test_check_test_env_mutation_7347.py
+
+  sqlite-write-txn-immediate-gate:
+    # #5084 / #5241: a rusqlite DEFERRED transaction that reads then writes
+    # fails with SQLITE_BUSY_SNAPSHOT (517), which busy_timeout never retries.
+    # Every SQLite write transaction in src/ must open via WriteTxn::begin
+    # (BEGIN IMMEDIATE). Fails closed on an unknown or unparseable open.
+    name: SQLite write-transaction IMMEDIATE gate (#5084)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run SQLite write-transaction IMMEDIATE gate
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py
+      - name: Self-test the gate (regression evidence)
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py --self-test
+
+  cloud-init-serve-flags-gate:
+    # #4616/#4657/#4654 - the cloud-init memory templates, as a fail-closed token
+    # allowlist (5-agent vote (4d3ea1c5)), plus do-hive argv-secret and image-pin
+    # regression probes (#4604, #4866, #4678).
+    name: Cloud-init serve-flags gate (#4616)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run cloud-init serve-flags gate
+        run: python3 -I scripts/check-cloud-init-serve-flags.py
+      - name: Self-test the gate (regression evidence)
+        run: python3 -I scripts/check-cloud-init-serve-flags.py --self-test
+      - name: do-hive argv-secret and image-pin regression probes (#4604, #4866, #4678)
+        run: python3 -I scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py
+
+  exec-secret-argv-gate:
+    # #4869 - executable files (shell scripts, workflow run steps, compose
+    # command/healthcheck, Dockerfile RUN/CMD, systemd Exec lines, Makefile
+    # recipes) as a closed-world allowlist gate, the cloud-init gate form
+    # (precedent 19497ef6, fail-closed allowlist gate).
+    #   - Every logical line that names a secret-like thing (assignment, flag,
+    #     expansion, bare word, header, secret path) or that the imported
+    #     check-docs-no-argv-secrets rules flag must match an entry of
+    #     scripts/qc-allowlists/exec-secret-argv-allow.txt, keyed by file, line
+    #     text and count, never by line number. An unknown line is red.
+    #   - Lines unsafe today sit in exec-secret-argv-pending.txt, each with its
+    #     issue: listed, never approved; a stale entry is red.
+    #   - Prose (markdown fences, html pre blocks) is a denylist mode with no
+    #     allowlist.
+    # Known limit: a secret read into a neutrally named variable is not caught.
+    name: Exec-file credentials-on-argv gate (#4869)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # The merge-base check (#4919) needs the base branch history; a depth-1
+          # checkout cannot resolve it and the gate would fault.
+          fetch-depth: 0
+      - name: Run exec-file credentials-on-argv gate
+        # The merge-base rules (#4919, #4996, #5103) run on every event. A pull request names
+        # its base through GITHUB_BASE_REF; a merge group and a push name it here. A push that
+        # creates a branch (before is all zeros) is judged against the default branch. In CI a
+        # missing or unresolvable base is a FAULT: unresolved means red (#4869).
+        env:
+          EXEC_SECRET_ARGV_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || format('origin/{0}', github.event.repository.default_branch)) || '' }}
+        run: python3 -I scripts/check-exec-secret-argv.py
+      - name: Self-test the gate (regression evidence)
+        # Red probes for each form of #4813-#4819, #4826, #4827, #4808, #4859,
+        # header variables and arrays, invented tools no rule knows; green
+        # probes; a mutation of every allow and pending entry on its own line;
+        # the regen refusal cases.
+        run: python3 -I scripts/check-exec-secret-argv.py --self-test
+      - name: Allowlist is what regen would write (idempotent, no stale entry)
+        run: python3 -I scripts/regen-exec-secret-argv-allow.py --check

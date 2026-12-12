@@ -60,7 +60,9 @@ fn insert_observation(conn: &rusqlite::Connection, title: &str, ns: &str, body: 
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: json!({}),
+        // #8832 — owned by the reflecting agent, so a bound reader (the
+        // keystone child) can read its own sources.
+        metadata: json!({ "agent_id": REFLECTION_AGENT_ID }),
         reflection_depth: 0,
         memory_kind: MemoryKind::Observation,
         entity_id: None,
@@ -93,7 +95,7 @@ fn make_reflection(
         priority: 5,
         confidence: 1.0,
         source: "cli".to_string(),
-        agent_id: "test-agent".to_string(),
+        agent_id: REFLECTION_AGENT_ID.to_string(),
         metadata: json!({}),
     };
     db::reflect(conn, &input).expect("reflect should succeed")
@@ -259,6 +261,9 @@ fn threshold_configurable_via_namespace_governance() {
         expires_at: None,
         metadata: json!({
             "governance": {
+                // #4285 — the typed shape requires `write`; an untyped blob is a
+                // CORRUPT level whose raw knobs are not honoured.
+                "write": "any",
                 "skill_promotion_min_depth": 2,
             }
         }),
@@ -298,9 +303,50 @@ fn threshold_configurable_via_namespace_governance() {
     );
 }
 
+/// #8832 (B-10) — the marker env that runs the keystone body in a child.
+const KEYSTONE_CHILD_ENV_8832: &str = "AI_MEMORY_KEYSTONE_CHILD_8832";
+/// #8832 (B-10) — the resolved principal the keystone child promotes and
+/// re-registers as. Promote stamps the process identity into the skill's
+/// scope binding, and register accepts that binding only for a resolved
+/// principal, so the child pins one instead of the host default: the
+/// reflection's own agent (`make_reflection`), so promote can read it.
+const KEYSTONE_AGENT_ID_8832: &str = REFLECTION_AGENT_ID;
+/// The agent `make_reflection` reflects as.
+const REFLECTION_AGENT_ID: &str = "test-agent";
+
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn round_trip_promote_export_reregister_identical_digest() {
-    // KEYSTONE ACCEPTANCE — the round-trip digest match.
+    // KEYSTONE ACCEPTANCE — the round-trip digest match. #8832 — run in a
+    // child with a resolved process identity (never a process-env mutation
+    // in this binary; precedent tests/key_dir_isolation_3355.rs).
+    if std::env::var_os(KEYSTONE_CHILD_ENV_8832).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test exe"))
+            .args([
+                "--exact",
+                "round_trip_promote_export_reregister_identical_digest",
+                "--nocapture",
+            ])
+            .env(KEYSTONE_CHILD_ENV_8832, "1")
+            .env("AI_MEMORY_AGENT_ID", KEYSTONE_AGENT_ID_8832)
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .output()
+            .expect("spawn keystone child");
+        assert!(
+            output.status.success(),
+            "keystone child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "keystone child ran no test: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
     let (conn, _path, dir) = open_test_db();
 
     let s1 = insert_observation(&conn, "src-rt-1", "ns-rt", "body 1");
@@ -321,12 +367,17 @@ fn round_trip_promote_export_reregister_identical_digest() {
     let digest_original = payload["digest"].as_str().expect("digest").to_string();
 
     let export_dir = dir.path().join("exported");
-    let export_payload = mcp::handle_skill_export(
+    // #3357 — the export jail: pin this test's TempDir as the configured
+    // export root (it lives outside the process working directory, which is
+    // the default root) rather than mutating process-global env.
+    let export_payload = mcp::handle_skill_export_in_root(
         &conn,
         &json!({
             "skill_id": skill_id,
             "target_folder": export_dir.to_string_lossy(),
         }),
+        None,
+        dir.path(),
         None,
     )
     .expect("export");
@@ -359,6 +410,7 @@ fn round_trip_promote_export_reregister_identical_digest() {
             "folder_path": export_dir.to_string_lossy(),
         }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("re-register");
     let digest_reregistered = rereg_payload["digest"].as_str().expect("digest");
@@ -510,6 +562,10 @@ fn unknown_reflection_id_returns_not_found() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool skills-ref, which, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn skills_ref_validates_promoted_skill_if_installed() {
     let (conn, _path, dir) = open_test_db();
     let s1 = insert_observation(&conn, "src-val", "ns-val", "body");
@@ -528,12 +584,15 @@ fn skills_ref_validates_promoted_skill_if_installed() {
     let skill_id = payload["skill_id"].as_str().unwrap();
 
     let export_dir = dir.path().join("validate-exported");
-    let _ = mcp::handle_skill_export(
+    // #3357 — see above: this test's TempDir is the configured export root.
+    let _ = mcp::handle_skill_export_in_root(
         &conn,
         &json!({
             "skill_id": skill_id,
             "target_folder": export_dir.to_string_lossy(),
         }),
+        None,
+        dir.path(),
         None,
     )
     .expect("export");
@@ -556,14 +615,23 @@ fn skills_ref_validates_promoted_skill_if_installed() {
                     panic!("skills-ref validate failed: {stderr}");
                 }
                 Err(e) => {
-                    eprintln!("skills-ref invocation error: {e}; treating as skip");
+                    eprintln!("skills-ref invocation error: {e}; external validator unavailable");
                 }
             }
         }
         _ => {
             eprintln!(
-                "skills-ref not installed; external validation of promoted-from-reflection skill skipped (same pattern as tests/skill_test.rs L1-5)."
+                "skills-ref not installed; optional external validation of promoted-from-reflection skill omitted (same pattern as tests/skill_test.rs L1-5)."
             );
         }
     }
 }
+
+// Only the per-test schema helper, not the whole `common` tree: pulling
+// `common` in would add its unrelated unit tests to this target.
+#[cfg(feature = "sal-postgres")]
+#[path = "common/postgres_env.rs"]
+mod postgres_env;
+
+#[path = "skill_promote_visibility_3551/mod.rs"]
+mod visibility_3551;

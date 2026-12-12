@@ -25,14 +25,17 @@
     clippy::similar_names
 )]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 fn local_runs_root() -> PathBuf {
@@ -48,14 +51,14 @@ fn fresh_dir() -> TempDir {
     tempfile::tempdir_in(&root).expect("tempdir under .local-runs")
 }
 
-fn build_router_fixture() -> (axum::Router, NamedTempFile) {
+fn build_router_fixture() -> (axum::Router, SidecarTempFile) {
     // #1570 — these tests model an AUTHENTICATED deployment (api_key
     // configured at boot), the pre-#1570 implicit posture, so the admin
     // header role-claims they assert keep working. The #1570 secure
     // default (bare X-Agent-Id on an UNAUTHENTICATED deployment -> 403)
     // is pinned by tests/admin_header_trust_1570.rs in its own process.
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -80,7 +83,7 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -89,17 +92,30 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![]),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f)
@@ -283,8 +299,24 @@ async fn atomise_http_route_1111() {
 async fn calibrate_confidence_http_route_1111() {
     let _dir = fresh_dir();
     let (router, _f) = build_router_fixture();
-    // No params → substrate uses default window; 200 OK with empty
-    // confidence-shadow table.
+    // v1.0.0 #3507 — the report is a CALLER-SCOPED aggregate, so the route
+    // requires an `X-Agent-Id`. With one, no params → substrate uses the
+    // default window; 200 OK over an empty confidence-shadow table.
+    let (status, body) = post_json_with_agent(
+        &router,
+        "/api/v1/memory_calibrate_confidence",
+        serde_json::json!({}),
+        "ai:calibrate-1111",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "#1111: calibrate_confidence with default window must 200 OK; got {status} {body}"
+    );
+
+    // DENIED half (#3507): no caller header ⇒ refused, never the pre-#3507
+    // cross-namespace global sweep.
     let (status, body) = post_json(
         &router,
         "/api/v1/memory_calibrate_confidence",
@@ -293,8 +325,15 @@ async fn calibrate_confidence_http_route_1111() {
     .await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "#1111: calibrate_confidence with default window must 200 OK; got {status} {body}"
+        StatusCode::FORBIDDEN,
+        "#3507: calibrate_confidence without X-Agent-Id must refuse; got {status} {body}"
+    );
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("caller-scoped aggregate"),
+        "#3507: the refusal must name the caller-scoped posture: {body}"
     );
 }
 

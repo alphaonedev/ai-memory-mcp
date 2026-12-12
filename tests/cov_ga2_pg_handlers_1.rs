@@ -65,6 +65,21 @@ use ai_memory::store::{CallerContext, GovernedAction, MemoryStore};
 /// `admin_agent_ids` so the admin-gated handlers (register / import /
 /// quota-list / bind) admit it past `require_admin`.
 const ADMIN_AGENT: &str = "ai:cov-ga2-pg";
+/// #8494 — the bootstrap pubkey bind needs a key-authenticated admin: this is
+/// the admin's enrolled per-agent api key, sent as `X-API-Key`.
+const ADMIN_TOKEN: &str = "cov-ga2-pg-admin-token-0123456789abcdef";
+
+/// #8494 — live registry holding the admin's enrolled per-agent key.
+fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
+    let registry = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty());
+    registry.mutate(|m| {
+        *m = std::collections::HashMap::from([(
+            ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
+            ADMIN_AGENT.to_string(),
+        )]);
+    });
+    registry
+}
 
 /// A hex-decodable HMAC secret so the approvals path takes the canonical
 /// (hex-decoded) key branch in `hmac_sha256_hex`, not the invalid-hex
@@ -130,7 +145,7 @@ fn router_for(store_concrete: PostgresStore) -> axum::Router {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -139,17 +154,26 @@ fn router_for(store_concrete: PostgresStore) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_AGENT.to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: admin_enrolled_registry(),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: Arc::clone(&app_state.enrolled_agent_keys),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -174,6 +198,7 @@ async fn post_json(router: &axum::Router, uri: &str, body: &Value) -> (StatusCod
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", ADMIN_AGENT)
+        .header("x-api-key", ADMIN_TOKEN)
         .body(Body::from(serde_json::to_vec(body).unwrap()))
         .unwrap();
     decode(router, req).await
@@ -185,6 +210,7 @@ async fn put_json(router: &axum::Router, uri: &str, body: &Value) -> (StatusCode
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", ADMIN_AGENT)
+        .header("x-api-key", ADMIN_TOKEN)
         .body(Body::from(serde_json::to_vec(body).unwrap()))
         .unwrap();
     decode(router, req).await
@@ -196,6 +222,7 @@ async fn delete_json(router: &axum::Router, uri: &str, body: &Value) -> (StatusC
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", ADMIN_AGENT)
+        .header("x-api-key", ADMIN_TOKEN)
         .body(Body::from(serde_json::to_vec(body).unwrap()))
         .unwrap();
     decode(router, req).await
@@ -206,6 +233,7 @@ async fn get(router: &axum::Router, uri: &str) -> (StatusCode, Value) {
         .method("GET")
         .uri(uri)
         .header("x-agent-id", ADMIN_AGENT)
+        .header("x-api-key", ADMIN_TOKEN)
         .body(Body::empty())
         .unwrap();
     decode(router, req).await
@@ -261,7 +289,10 @@ fn signed_approval_request(pending_id: &str, body: &Value) -> Request<Body> {
     let body_bytes = serde_json::to_vec(body).unwrap();
     let body_str = String::from_utf8(body_bytes.clone()).unwrap();
     let ts = chrono::Utc::now().timestamp().to_string();
-    let canonical = format!("{ts}.POST.{pending_id}.{body_str}");
+    let canonical = format!(
+        "{ts}.POST.{}.{body_str}",
+        ai_memory::handlers::agent_api_key::approval_subject(pending_id, ADMIN_AGENT)
+    );
     let key_hash = sha256_hex(HMAC_SECRET_HEX);
     let sig = hmac_sha256_hex(&key_hash, &canonical);
     Request::builder()
@@ -269,6 +300,7 @@ fn signed_approval_request(pending_id: &str, body: &Value) -> Request<Body> {
         .uri(format!("/api/v1/approvals/{pending_id}"))
         .header("content-type", "application/json")
         .header("x-agent-id", ADMIN_AGENT)
+        .header("x-api-key", ADMIN_TOKEN)
         .header("x-ai-memory-signature", format!("sha256={sig}"))
         .header("x-ai-memory-timestamp", ts)
         .body(Body::from(body_bytes))
@@ -287,6 +319,8 @@ fn mem(id: &str, ns: &str, title: &str, owner: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -369,6 +403,25 @@ async fn seed_pending_store(
     }
 }
 
+/// #2287 — shared-DB isolation teardown. The sal-postgres suite shares ONE
+/// `ai_memory_test` database with no per-test schema isolation, and the
+/// `pending_actions` table backs the GLOBAL `GET /api/v1/pending` list that
+/// `serve_postgres_extended::pending_list_returns_structured_empty_on_postgres`
+/// asserts is EMPTY. Every `seed_pending_store` caller must therefore reap its
+/// seeded pending row (+ the approve-policy `namespace_meta` row) so it does
+/// not leak into that global list under a broad impact set. Mirrors the
+/// `cleanup_governance_ns` convention in `src/store/postgres.rs`.
+async fn cleanup_pending_ns(pool: &sqlx::PgPool, ns: &str) {
+    let _ = sqlx::query("DELETE FROM pending_actions WHERE namespace LIKE $1")
+        .bind(format!("{ns}%"))
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM namespace_meta WHERE namespace LIKE $1")
+        .bind(format!("{ns}%"))
+        .execute(pool)
+        .await;
+}
+
 macro_rules! pg_test {
     ($name:ident, $url:ident, $body:block) => {
         #[tokio::test]
@@ -405,6 +458,9 @@ pg_test!(pg_list_pending_admin_sees_seeded_row, url, {
         &format!("/api/v1/pending?status=pending&namespace={ns}&limit=1000"),
     )
     .await;
+    // #2287 — reap the seeded pending row before asserting (survives an
+    // assertion failure) so it never leaks into the global pending list.
+    cleanup_pending_ns(store.pool(), &ns).await;
     assert_eq!(status, StatusCode::OK, "body={body}");
     assert_eq!(body["storage_backend"], "postgres");
     assert_eq!(body["owner_scope"], "admin");
@@ -438,6 +494,9 @@ pg_test!(pg_list_pending_non_admin_filtered_to_caller, url, {
         .body(Body::empty())
         .unwrap();
     let (status, body) = decode(&router, req).await;
+    // #2287 — reap the seeded pending row before asserting (survives an
+    // assertion failure) so it never leaks into the global pending list.
+    cleanup_pending_ns(store.pool(), &ns).await;
     assert_eq!(status, StatusCode::OK, "body={body}");
     assert_eq!(body["storage_backend"], "postgres");
     assert_eq!(body["owner_scope"], "caller");
@@ -507,10 +566,34 @@ pg_test!(pg_bind_agent_pubkey_postgres_arm, url, {
     let kp = ai_memory::identity::keypair::generate(&agent_id).expect("keypair");
     let pubkey_b64 = kp.public_base64();
 
+    // #3464 — the bind now demands proof of possession: request the single-use
+    // challenge, then answer it with the candidate key's private half.
+    let (cs, cb) = post_json(
+        &router,
+        &format!("/api/v1/agents/{agent_id}/pubkey/challenge"),
+        &json!({"pubkey_b64": pubkey_b64}),
+    )
+    .await;
+    assert_eq!(cs, StatusCode::OK, "challenge body={cb}");
+    let challenge = ai_memory::identity::pubkey_bind::BindChallenge {
+        nonce_b64: cb["nonce"].as_str().expect("nonce").to_string(),
+        agent_id: agent_id.clone(),
+        pubkey_b64: pubkey_b64.clone(),
+        expires_at: cb["expires_at"].as_str().expect("expires_at").to_string(),
+    };
+    let proof_b64 = ai_memory::identity::pubkey_bind::sign_bind_challenge(
+        kp.private.as_ref().expect("generated private key"),
+        &challenge,
+    );
+
     let (status, body) = put_json(
         &router,
         &format!("/api/v1/agents/{agent_id}/pubkey"),
-        &json!({"pubkey_b64": pubkey_b64}),
+        &json!({
+            "pubkey_b64": pubkey_b64,
+            "nonce": challenge.nonce_b64,
+            "proof_b64": proof_b64,
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "bind body={body}");
@@ -523,10 +606,32 @@ pg_test!(pg_bind_agent_pubkey_unregistered_is_error, url, {
     let (_store, router) = pg_store_and_router(&url).await;
     let agent_id = uid("ai:cov-ga2-bind-missing");
     let kp = ai_memory::identity::keypair::generate(&agent_id).expect("keypair");
+    let pubkey_b64 = kp.public_base64();
+    let (cs, cb) = post_json(
+        &router,
+        &format!("/api/v1/agents/{agent_id}/pubkey/challenge"),
+        &json!({"pubkey_b64": pubkey_b64}),
+    )
+    .await;
+    assert_eq!(cs, StatusCode::OK, "challenge body={cb}");
+    let challenge = ai_memory::identity::pubkey_bind::BindChallenge {
+        nonce_b64: cb["nonce"].as_str().expect("nonce").to_string(),
+        agent_id: agent_id.clone(),
+        pubkey_b64: pubkey_b64.clone(),
+        expires_at: cb["expires_at"].as_str().expect("expires_at").to_string(),
+    };
+    let proof_b64 = ai_memory::identity::pubkey_bind::sign_bind_challenge(
+        kp.private.as_ref().expect("generated private key"),
+        &challenge,
+    );
     let (status, _body) = put_json(
         &router,
         &format!("/api/v1/agents/{agent_id}/pubkey"),
-        &json!({"pubkey_b64": kp.public_base64()}),
+        &json!({
+            "pubkey_b64": pubkey_b64,
+            "nonce": challenge.nonce_b64,
+            "proof_b64": proof_b64,
+        }),
     )
     .await;
     // Binding an unregistered agent surfaces the SAL InvalidInput →
@@ -777,6 +882,9 @@ pg_test!(pg_approval_decide_approve_postgres_arm, url, {
     let body = json!({"decision": "approve", "remember": "once"});
     let req = signed_approval_request(&pending_id, &body);
     let (status, resp) = decode(&router, req).await;
+    // #2287 — reap the seeded pending row (any status) before asserting so
+    // it never leaks into the global pending list.
+    cleanup_pending_ns(store.pool(), &ns).await;
     // The approve path runs governance_approve_with_consensus +
     // execute_pending_action against real postgres. A single human
     // approver may resolve to Approved (200 with executed=true) or
@@ -797,9 +905,29 @@ pg_test!(pg_approval_decide_deny_postgres_arm, url, {
     let ns = uid("cov-ga2-deny");
     let pending_id = seed_pending_store(&store, &ns, &owner, &requester).await;
 
+    // #3448 / #3582: Human vetoes require a registered non-requester.
+    // Seed this fixture independently of the approve test, which uses the
+    // same ADMIN_AGENT. The deny assertions must also pass on a fresh DB.
+    store
+        .register_agent(
+            &CallerContext::for_admin(ADMIN_AGENT),
+            &AgentRegistration {
+                agent_id: ADMIN_AGENT.to_string(),
+                agent_type: "nhi".to_string(),
+                capabilities: vec!["read".to_string(), "write".to_string()],
+                registered_at: chrono::Utc::now().to_rfc3339(),
+                last_seen_at: chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .await
+        .expect("register admin approver");
+
     let body = json!({"decision": "deny", "remember": "once"});
     let req = signed_approval_request(&pending_id, &body);
     let (status, resp) = decode(&router, req).await;
+    // #2287 — reap the seeded pending row (now rejected) before asserting so
+    // it never leaks into the global pending list.
+    cleanup_pending_ns(store.pool(), &ns).await;
     assert_eq!(status, StatusCode::OK, "deny pg arm body={resp}");
     assert_eq!(resp["rejected"], true);
     assert_eq!(resp["id"], pending_id);
@@ -826,6 +954,7 @@ pg_test!(pg_approval_decide_bad_signature_is_401, url, {
         .uri(format!("/api/v1/approvals/{pending_id}"))
         .header("content-type", "application/json")
         .header("x-agent-id", ADMIN_AGENT)
+        .header("x-api-key", ADMIN_TOKEN)
         .header("x-ai-memory-signature", "sha256=deadbeef")
         .header(
             "x-ai-memory-timestamp",

@@ -30,6 +30,20 @@ pub struct KgInvalidateRequest {
     /// RFC3339 supersession instant. Default now.
     #[serde(default)]
     pub valid_until: Option<String>,
+
+    /// #3171 — operator-as-actor: the id recorded as the ACTOR of this
+    /// operation (audit / provenance). Honoured since before v1.0.0 but
+    /// undeclared until the tool-contract audit. Under the multi-tenant
+    /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+
+    /// G-09b (#10646) — when `true`, atomically stamp downstream memories
+    /// derived from the invalidated edge's endpoints as `Contaminated`
+    /// (bounded by `LINEAGE_MAX_DEPTH`, respecting caller authority). Default
+    /// `false` preserves exact-triple-only invalidation.
+    #[serde(default)]
+    pub cascade: Option<bool>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_kg_invalidate`.
@@ -44,7 +58,13 @@ impl McpTool for KgInvalidateTool {
         "Mark a KG link as superseded by setting its valid_until column."
     }
     fn docs() -> &'static str {
-        "Pillar 2 / Stream C: set valid_until on (source_id, target_id, relation). valid_until defaults to now. Idempotent; response carries previous_valid_until. found:false when no match."
+        "Pillar 2 / Stream C: set valid_until on (source_id, target_id, relation). valid_until \
+         defaults to now. Response carries previous_valid_until; found:false when no match. \
+         #3171: on a SIGNED link this PERMANENTLY clears the signing surface — `signature` is \
+         set to NULL and `attest_level` to `unsigned`, with no archived copy of the original \
+         attestation (a signed audit row records the prior signature). NOT idempotent when \
+         valid_until is omitted: each call re-stamps `now`. Exact-triple only by default; pass \
+         `cascade: true` to propagate `Contaminated` taint to dependent memories."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<KgInvalidateRequest>()
@@ -94,8 +114,17 @@ pub fn handle_kg_invalidate(
             Ok(Some(m)) => m.namespace,
             _ => crate::DEFAULT_NAMESPACE.to_string(),
         };
-        let agent_id = crate::identity::resolve_agent_id(params["agent_id"].as_str(), None)
-            .map_err(|e| e.to_string())?;
+        // #3171 — bind the K9 permission SUBJECT to the enforced-read caller
+        // (see `resolve_governance_subject`). This op NULLs a signed link's
+        // `signature` and resets `attest_level` to `unsigned` permanently, so a
+        // caller-chosen subject means a caller-chosen permission verdict on an
+        // irreversible attestation downgrade.
+        let agent_id = crate::identity::resolve_governance_subject(
+            params[param_names::AGENT_ID].as_str(),
+            None,
+            "invalidate a link",
+        )
+        .map_err(|e| e.to_string())?;
         let ctx = PermissionContext {
             op: Op::MemoryLink,
             namespace: link_ns,
@@ -135,14 +164,44 @@ pub fn handle_kg_invalidate(
     // (`resolve_read_visibility_caller`) so it fires ONLY when AI_MEMORY_AGENT_ID
     // is set (multi-tenant opt-in); single-operator trust-all default unchanged.
     if let Some(caller) = crate::identity::resolve_read_visibility_caller()
-        && let Some(src) = db::get(conn, source_id).map_err(|e| e.to_string())?
-        && !crate::visibility::caller_owns_for_mutation(&src, &caller, false)
+        && let Some(src) = db::get(conn, source_id)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?
+        && !crate::visibility::caller_owns_for_mutation(
+            &src,
+            &caller,
+            false,
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::KG_INVALIDATE,
+            ),
+        )
     {
         return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
     }
 
-    match db::invalidate_link(conn, source_id, target_id, relation, valid_until)
-        .map_err(|e| e.to_string())?
+    // #3203 — stamp the ACTING principal on the `memory_link.invalidated`
+    // audit leaf. Deliberately the ENFORCED read-visibility caller (the
+    // daemon-authenticated identity the #1778 owner gate directly above keys
+    // on), NOT the self-asserted `arguments["agent_id"]` request field — an
+    // audit ACTOR must never be forgeable from the wire. `None` (no enforced
+    // identity configured) records the `system` sentinel rather than
+    // borrowing the edge's original attester, which is what this used to do.
+    let actor = crate::identity::resolve_read_visibility_caller();
+    // #10012 — with a session signer installed, storage decides on the edge
+    // as read inside the invalidation's own transaction: the session's own
+    // verifying edge is re-sealed, a broken or foreign signature is refused,
+    // an unsigned edge stays unsigned (strict mode refuses it). A session
+    // never signs for another agent or over bytes it did not seal.
+    let resign = crate::identity::session_signer::session_keypair();
+    match db::invalidate_link_resigned(
+        conn,
+        source_id,
+        target_id,
+        relation,
+        valid_until,
+        actor.as_deref(),
+        resign.as_ref(),
+    )
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("invalidate_link", e))?
     {
         Some(res) => {
             // v0.7 J4 / G14 — emit `memory_link_invalidated` webhook
@@ -183,14 +242,61 @@ pub fn handle_kg_invalidate(
                 details,
             );
 
-            Ok(json!({
+            let cascade = params
+                .get("cascade")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut resp = json!({
                 "found": true,
                 "source_id": source_id,
                 "target_id": target_id,
                 "relation": relation,
                 (field_names::VALID_UNTIL): res.valid_until,
                 (field_names::PREVIOUS_VALID_UNTIL): res.previous_valid_until,
-            }))
+            });
+            if cascade {
+                let authority = actor.as_deref().map_or(
+                    crate::storage::StampAuthority::Admin,
+                    crate::storage::StampAuthority::Caller,
+                );
+                let mut stamped = crate::storage::stamp_contaminated_descendants_as(
+                    conn,
+                    source_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                )
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("cascade_contaminate", e))?
+                .stamped;
+                if target_id != source_id {
+                    let target_admitted = authority == crate::storage::StampAuthority::Admin
+                        || db::get(conn, target_id).ok().flatten().is_some_and(|t| {
+                            authority.admits(
+                                &t.metadata,
+                                &t.id,
+                                crate::identity::owner_stamp::MutationSite::sqlite(
+                                    crate::identity::owner_stamp::funnel::KG_INVALIDATE,
+                                ),
+                            )
+                        });
+                    if target_admitted {
+                        stamped += crate::storage::stamp_contaminated_descendants_as(
+                            conn,
+                            target_id,
+                            crate::db::LINEAGE_MAX_DEPTH,
+                            authority,
+                        )
+                        .map_err(|e| {
+                            crate::mcp::error_text::mcp_foreign_err("cascade_contaminate", e)
+                        })?
+                        .stamped;
+                    }
+                }
+                resp["cascade"] = json!(true);
+                resp[crate::storage::contamination_marker::CONTAMINATED_STAMPED_FIELD] =
+                    json!(stamped);
+            }
+
+            Ok(resp)
         }
         None => Ok(json!({
             "found": false,

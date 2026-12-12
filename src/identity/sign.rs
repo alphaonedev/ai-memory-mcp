@@ -8,11 +8,11 @@
 //! pieces H2 ships:
 //!
 //! 1. [`canonical_cbor`] — RFC 8949 §4.2.1 deterministic CBOR encoding
-//!    of the six link fields the signature commits to:
-//!    `src_id`, `dst_id`, `relation`, `observed_by`, `valid_from`,
-//!    `valid_until`. Same bytes on every host, every architecture,
-//!    every endianness — the precondition for round-tripping a
-//!    signature through the federation wire.
+//!    of the seven link fields the signature commits to:
+//!    `src_id`, `dst_id`, `relation`, `observed_by`, `created_at`,
+//!    `valid_from`, `valid_until`. Same bytes on every host, every
+//!    architecture, every endianness — the precondition for
+//!    round-tripping a signature through the federation wire.
 //! 2. [`sign`] — wraps `canonical_cbor` + Ed25519 over the resulting
 //!    bytes. Returns the 64-byte signature ready to drop into the
 //!    `signature` BLOB column on `memory_links`.
@@ -47,15 +47,18 @@ use ed25519_dalek::Signer;
 
 use crate::identity::keypair::AgentKeypair;
 
-/// The six fields the link signature commits to.
+/// The seven fields the link signature commits to.
 ///
 /// Decoupled from [`crate::models::MemoryLink`] on purpose: that struct
 /// is the public wire shape for `get_links` (4 columns), while the
 /// signed bundle includes the temporal-validity columns (`valid_from`,
-/// `valid_until`, `observed_by`) added in v0.6.3 schema v15. Keeping
-/// `SignableLink` separate means H3's verifier can deserialize directly
-/// from a row without dragging the entire `MemoryLink` shape — and it
-/// gives the canonical encoder a single, audited shape to commit to.
+/// `valid_until`, `observed_by`) added in v0.6.3 schema v15 plus
+/// `created_at` (#3291 — caller-supplied after #3178, previously
+/// unsigned so a self-signed edge did not attest its own timestamp).
+/// Keeping `SignableLink` separate means H3's verifier can deserialize
+/// directly from a row without dragging the entire `MemoryLink` shape
+/// — and it gives the canonical encoder a single, audited shape to
+/// commit to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignableLink<'a> {
     pub src_id: &'a str,
@@ -65,8 +68,13 @@ pub struct SignableLink<'a> {
     /// was created by an unidentified caller (rare on the signing path
     /// — the keypair's owner is normally the observer).
     pub observed_by: Option<&'a str>,
-    /// RFC3339 instant the link became true. Always present on writes
-    /// produced by `db::create_link` (set to "now" at insert time).
+    /// RFC3339 instant the edge was recorded. Caller-supplied after
+    /// #3178; attested as of #3291 so a forged timestamp fails verify.
+    pub created_at: Option<&'a str>,
+    /// RFC3339 instant the link became true. Caller-supplied after
+    /// #3178 (the insert funnel persists the presented value; it is
+    /// NOT overwritten with "now"). `None` is a legitimate unbounded
+    /// start.
     pub valid_from: Option<&'a str>,
     /// RFC3339 instant the link was invalidated, or `None` if still
     /// valid. Almost always `None` at insert time; set later by
@@ -74,12 +82,13 @@ pub struct SignableLink<'a> {
     pub valid_until: Option<&'a str>,
 }
 
-/// RFC 8949 §4.2.1 deterministic CBOR encoding of the six signable
+/// RFC 8949 §4.2.1 deterministic CBOR encoding of the seven signable
 /// link fields.
 ///
-/// The encoded shape is a CBOR map with 6 entries keyed by the field
-/// names below. Map keys are emitted in sort order (per RFC 8949 §4.2.1
-/// "Core Deterministic Encoding"), integers use the shortest form, and
+/// The encoded shape is a CBOR map with 8 entries (7 payload fields +
+/// the #1931 `_dst` domain tag) keyed by the field names below. Map
+/// keys are emitted in sort order (per RFC 8949 §4.2.1 "Core
+/// Deterministic Encoding"), integers use the shortest form, and
 /// `Option::None` is encoded as CBOR `null`. Encoding the same
 /// `SignableLink` twice (or on a different host) produces identical
 /// bytes — the precondition Ed25519 needs.
@@ -87,8 +96,10 @@ pub struct SignableLink<'a> {
 /// Keys are emitted in true RFC-8949 canonical order via
 /// [`canonical_cbor_map`] (length-first, then bytewise over the encoded
 /// keys) so the bytes match what any conformant CBOR verifier re-derives —
-/// for the link keys that order is `dst_id, src_id, relation, valid_from,
-/// observed_by, valid_until` (#1897).
+/// for the link keys that order is `_dst, dst_id, src_id, relation,
+/// created_at, valid_from, observed_by, valid_until` (#1897, `created_at`
+/// added #3291; domain tag stays `ai-memory/link/v1` — a tag bump plus a
+/// field add would be a double forensic break).
 ///
 /// # Errors
 ///
@@ -110,6 +121,17 @@ mod domain_tags {
     pub const WRITE: &str = "ai-memory/write/v1";
     /// Persona-provenance attestation.
     pub const PERSONA: &str = "ai-memory/persona/v1";
+    /// #3204 item 2 — signed inter-agent signal (`signals.signature`). Added
+    /// after #1931 shipped without it: the Pillar-1 signal lane signed a bare
+    /// map, so #1931's guarantee did not hold for that context.
+    pub const SIGNAL: &str = "ai-memory/signal/v1";
+    /// #3204 item 2 — attested checkpoint resolution (`checkpoints.signature`),
+    /// the separation-of-duties freeze anchor. Same gap as [`SIGNAL`].
+    pub const CHECKPOINT_RESOLUTION: &str = "ai-memory/checkpoint-resolution/v1";
+    /// #3616 — federated action-state transition attestation.
+    pub const TRANSITION: &str = "ai-memory/transition/v1";
+    /// #3616 — persisted, re-signable routine freeze attestation.
+    pub const ROUTINE_FREEZE: &str = "ai-memory/routine-freeze/v1";
 }
 
 /// #1931 — the map key carrying the [`domain_tags`] value. Distinct from every
@@ -132,6 +154,7 @@ pub fn canonical_cbor(link: &SignableLink<'_>) -> Result<Vec<u8>> {
         ("dst_id", ciborium::Value::Text(link.dst_id.to_string())),
         ("relation", ciborium::Value::Text(link.relation.to_string())),
         (field_names::OBSERVED_BY, text_or_null(link.observed_by)),
+        (field_names::CREATED_AT, text_or_null(link.created_at)),
         (field_names::VALID_FROM, text_or_null(link.valid_from)),
         (field_names::VALID_UNTIL, text_or_null(link.valid_until)),
     ]);
@@ -514,6 +537,12 @@ pub struct SignableSignal<'a> {
 /// truncated payload.
 pub fn canonical_cbor_signal(s: &SignableSignal<'_>) -> Result<Vec<u8>> {
     let value = canonical_cbor_map(vec![
+        // #3204 item 2 — the #1931 domain tag this context was missing. A
+        // signal signature can no longer be reinterpreted as any other
+        // attestation, and NOTHING minted before this tag verifies here (the
+        // #1931 fail-closed posture: no untagged fallback, because the
+        // untagged bytes ARE the cross-context-ambiguous shape).
+        domain_separation_pair(domain_tags::SIGNAL),
         ("id", ciborium::Value::Text(s.id.to_string())),
         ("namespace", ciborium::Value::Text(s.namespace.to_string())),
         (
@@ -613,11 +642,16 @@ pub struct SignableTransition<'a> {
 /// [`canonical_cbor_signal`]), so producer and verifier commit to byte-identical
 /// bytes regardless of struct-literal field order.
 ///
+/// #3616 — includes `_dst = "ai-memory/transition/v1"`. Verification rejects
+/// legacy untagged signatures with no fallback; federated peers must upgrade
+/// in lockstep before exchanging newly signed transitions.
+///
 /// # Errors
 /// Returns the `ciborium` encode error on a pathological serialization
 /// failure.
 pub fn canonical_cbor_transition(t: &SignableTransition<'_>) -> Result<Vec<u8>> {
     let value = canonical_cbor_map(vec![
+        domain_separation_pair(domain_tags::TRANSITION),
         ("action_id", ciborium::Value::Text(t.action_id.to_string())),
         ("namespace", ciborium::Value::Text(t.namespace.to_string())),
         (
@@ -625,7 +659,10 @@ pub fn canonical_cbor_transition(t: &SignableTransition<'_>) -> Result<Vec<u8>> 
             ciborium::Value::Text(t.from_state.to_string()),
         ),
         ("to_state", ciborium::Value::Text(t.to_state.to_string())),
-        ("claimed_by", text_or_null(t.claimed_by)),
+        (
+            crate::mcp::param_names::CLAIMED_BY,
+            text_or_null(t.claimed_by),
+        ),
         ("nonce", ciborium::Value::Bytes(t.nonce.to_vec())),
         (
             field_names::CREATED_AT,
@@ -715,6 +752,11 @@ pub fn canonical_cbor_checkpoint_resolution(
     r: &SignableCheckpointResolution<'_>,
 ) -> Result<Vec<u8>> {
     let value = canonical_cbor_map(vec![
+        // #3204 item 2 — see `canonical_cbor_signal`: the freeze anchor
+        // commits its own domain tag; pre-tag resolutions do not re-verify
+        // (a transient K1 `Forged`/withheld window until the next anchor is
+        // emitted under the tagged encoding — the #1930 precedent).
+        domain_separation_pair(domain_tags::CHECKPOINT_RESOLUTION),
         (
             "checkpoint_id",
             ciborium::Value::Text(r.checkpoint_id.to_string()),
@@ -938,6 +980,10 @@ pub struct SignableRoutineFreeze<'a> {
 /// the same `SignableRoutineFreeze` twice (or on a different host) produces
 /// identical bytes — the precondition Ed25519 needs.
 ///
+/// #3616 — includes `_dst = "ai-memory/routine-freeze/v1"`. Legacy untagged
+/// signatures fail verification without fallback. Re-freeze persisted routines
+/// with a signing key to refresh their attestations.
+///
 /// # Errors
 ///
 /// Returns an error only when CBOR serialization fails — in practice
@@ -946,6 +992,7 @@ pub struct SignableRoutineFreeze<'a> {
 /// truncated payload.
 pub fn canonical_cbor_routine_freeze(r: &SignableRoutineFreeze<'_>) -> Result<Vec<u8>> {
     let value = canonical_cbor_map(vec![
+        domain_separation_pair(domain_tags::ROUTINE_FREEZE),
         (
             "routine_id",
             ciborium::Value::Text(r.routine_id.to_string()),
@@ -1005,14 +1052,12 @@ pub fn sign_routine_freeze(
 /// [`crate::identity::cid::CID_DOMAIN`] and `signed_events`'
 /// `CAUSE_PREIMAGE_DOMAIN`.
 ///
-/// This prefix is LOAD-BEARING and deliberately closes the historical
-/// gap that the other `Signable*` types in this module share: their
-/// domain separation is *implicit* in the per-type field set (they all
-/// sign bare canonical CBOR under `verify_strict`). A succession record
-/// hands off an *identity*, so a cross-protocol reinterpretation of its
-/// signature would be catastrophic — the explicit domain byte-string
-/// makes reuse of a succession signature as any other payload (or vice
-/// versa) impossible.
+/// This prefix is LOAD-BEARING: succession signs this prefix followed by
+/// its canonical CBOR body. Preserve these frozen v1 bytes. The explicit
+/// persisted-version migration for epoch manifests and successions is tracked
+/// in #3644 (split from #3616); it must retain v1 verification and select v2
+/// from an explicit version discriminator, never from payload shape or tag
+/// presence. Other tagged maps in this module use [`domain_tags`].
 // M-DOCUMENTED-MAGIC: versioned (`-v1`) so a future pre-image change is
 // a distinct domain rather than a silent collision.
 pub const LINEAGE_DOMAIN: &[u8] = b"agent-lineage-succession-v1\0";
@@ -1223,12 +1268,98 @@ mod tests {
     use crate::identity::keypair;
     use ed25519_dalek::Verifier;
 
+    // Re-encode a canonical map with an absent or substituted domain tag.
+    fn issue_3616_retag(bytes: &[u8], tag: Option<&str>) -> Result<Vec<u8>> {
+        let value: ciborium::Value = ciborium::de::from_reader(bytes)?;
+        let ciborium::Value::Map(mut entries) = value else {
+            anyhow::bail!("expected canonical map");
+        };
+        entries.retain(|(key, _)| key.as_text() != Some(DOMAIN_SEP_KEY));
+        if let Some(tag) = tag {
+            entries.insert(
+                0,
+                (
+                    ciborium::Value::Text(DOMAIN_SEP_KEY.into()),
+                    ciborium::Value::Text(tag.into()),
+                ),
+            );
+        }
+        let mut out = Vec::new();
+        ciborium::ser::into_writer(&ciborium::Value::Map(entries), &mut out)?;
+        Ok(out)
+    }
+
+    /// DENIED: legacy bare maps and another context's tag, even with the
+    /// genuine key. ALLOWED: new signatures over the exact versioned tag.
+    #[test]
+    fn issue_3616_transition_domain_tag_denied_and_allowed() -> Result<()> {
+        use crate::identity::verify::verify_transition;
+        let transition = SignableTransition {
+            action_id: "act-001",
+            namespace: "team/alpha",
+            from_state: "pending",
+            to_state: "claimed",
+            claimed_by: Some("ai:worker"),
+            nonce: &[0xAB, 0xCD, 0xEF],
+            created_at: 1_700_000_000,
+        };
+        let kp = keypair::generate("alice")?;
+        let private = kp.private.as_ref().context("test signing key")?;
+        let pk = kp.public.to_bytes();
+        let bytes = canonical_cbor_transition(&transition)?;
+        for tag in [None, Some("ai-memory/routine-freeze/v1")] {
+            let sig = private.sign(&issue_3616_retag(&bytes, tag)?).to_bytes();
+            assert!(
+                !verify_transition(&transition, &sig, &pk),
+                "legacy or wrong-domain transition must be denied"
+            );
+        }
+        assert_eq!(
+            bytes,
+            issue_3616_retag(&bytes, Some("ai-memory/transition/v1"))?
+        );
+        assert!(
+            verify_transition(&transition, &sign_transition(&kp, &transition)?, &pk),
+            "tagged transition must be allowed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn issue_3616_routine_freeze_domain_tag_denied_and_allowed() -> Result<()> {
+        use crate::identity::verify::verify_routine_freeze;
+        let template = [0x33; 32];
+        let parameters = [0x44; 32];
+        let freeze = routine_freeze_fixture(&template, &parameters);
+        let kp = keypair::generate("alice")?;
+        let private = kp.private.as_ref().context("test signing key")?;
+        let pk = kp.public.to_bytes();
+        let bytes = canonical_cbor_routine_freeze(&freeze)?;
+        for tag in [None, Some("ai-memory/transition/v1")] {
+            let sig = private.sign(&issue_3616_retag(&bytes, tag)?).to_bytes();
+            assert!(
+                !verify_routine_freeze(&freeze, &sig, &pk),
+                "legacy or wrong-domain freeze must be denied"
+            );
+        }
+        assert_eq!(
+            bytes,
+            issue_3616_retag(&bytes, Some("ai-memory/routine-freeze/v1"))?
+        );
+        assert!(
+            verify_routine_freeze(&freeze, &sign_routine_freeze(&kp, &freeze)?, &pk),
+            "tagged freeze must be allowed"
+        );
+        Ok(())
+    }
+
     fn link_fixture() -> SignableLink<'static> {
         SignableLink {
             src_id: "src-001",
             dst_id: "dst-002",
             relation: "related_to",
             observed_by: Some("alice"),
+            created_at: Some("2026-05-04T12:00:00+00:00"),
             valid_from: Some("2026-05-05T00:00:00+00:00"),
             valid_until: None,
         }
@@ -1274,6 +1405,134 @@ mod tests {
             .expect("genuine link signature must still verify (#1931 additive)");
     }
 
+    /// #3204 item 2 (CWE-347) — the two Pillar-1 contexts #1931 left untagged.
+    /// DENIED: a signature over the LEGACY untagged map (byte-identical to the
+    /// pre-#3204 encoding) does NOT verify under either verifier — there is no
+    /// fallback, because the untagged bytes are the cross-context-ambiguous
+    /// shape the tag exists to retire. ALLOWED: a freshly signed signal /
+    /// resolution verifies, and neither context's bytes carry the other's tag.
+    #[test]
+    fn issue_3204_signal_and_checkpoint_domain_tags_committed() {
+        use crate::identity::verify::{verify_checkpoint_resolution, verify_signal};
+        fn contains(hay: &[u8], needle: &[u8]) -> bool {
+            !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+        }
+        let body = body_hash_fixture(0x3a);
+        let signal = signal_fixture(&body);
+        let resolution = resolution_fixture();
+        let signal_bytes = canonical_cbor_signal(&signal).expect("encode signal");
+        let cp_bytes = canonical_cbor_checkpoint_resolution(&resolution).expect("encode cp");
+        assert!(contains(&signal_bytes, domain_tags::SIGNAL.as_bytes()));
+        assert!(!contains(
+            &signal_bytes,
+            domain_tags::CHECKPOINT_RESOLUTION.as_bytes()
+        ));
+        assert!(contains(
+            &cp_bytes,
+            domain_tags::CHECKPOINT_RESOLUTION.as_bytes()
+        ));
+        assert!(!contains(&cp_bytes, domain_tags::SIGNAL.as_bytes()));
+        for tag in [domain_tags::LINK, domain_tags::WRITE, domain_tags::PERSONA] {
+            assert!(
+                !contains(&signal_bytes, tag.as_bytes()),
+                "signal must not carry {tag}"
+            );
+            assert!(
+                !contains(&cp_bytes, tag.as_bytes()),
+                "resolution must not carry {tag}"
+            );
+        }
+
+        let kp = keypair::generate("ai:curator").expect("generate");
+        let signing = kp.private.as_ref().expect("private key");
+        let pk = kp.public.to_bytes();
+
+        // ALLOWED — the tagged round trip.
+        let sig = sign_signal(&kp, &signal).expect("sign signal");
+        assert!(
+            verify_signal(&signal, &sig, &pk),
+            "tagged signal must verify"
+        );
+        let sig = sign_checkpoint_resolution(&kp, &resolution).expect("sign resolution");
+        assert!(
+            verify_checkpoint_resolution(&resolution, &sig, &pk),
+            "tagged resolution must verify"
+        );
+
+        // DENIED — the legacy (pre-#3204) untagged maps, re-derived here
+        // byte-for-byte, signed by the SAME genuine key.
+        let legacy_signal = canonical_cbor_map(vec![
+            ("id", ciborium::Value::Text(signal.id.to_string())),
+            (
+                "namespace",
+                ciborium::Value::Text(signal.namespace.to_string()),
+            ),
+            (
+                "from_agent",
+                ciborium::Value::Text(signal.from_agent.to_string()),
+            ),
+            ("to_agent", text_or_null(signal.to_agent)),
+            ("subject", ciborium::Value::Text(signal.subject.to_string())),
+            (
+                "body_sha256",
+                ciborium::Value::Bytes(signal.body_sha256.to_vec()),
+            ),
+            (
+                "signal_type",
+                ciborium::Value::Text(signal.signal_type.to_string()),
+            ),
+            ("in_reply_to", text_or_null(signal.in_reply_to)),
+            (
+                field_names::CORRELATION_ID,
+                text_or_null(signal.correlation_id),
+            ),
+            (
+                field_names::CREATED_AT,
+                ciborium::Value::Integer(ciborium::value::Integer::from(signal.created_at)),
+            ),
+        ]);
+        let mut legacy_signal_bytes = Vec::new();
+        ciborium::ser::into_writer(&legacy_signal, &mut legacy_signal_bytes).expect("encode");
+        assert_ne!(
+            legacy_signal_bytes, signal_bytes,
+            "the tag must change the bytes"
+        );
+        let legacy_sig = ed25519_dalek::Signer::sign(signing, &legacy_signal_bytes).to_bytes();
+        assert!(
+            !verify_signal(&signal, &legacy_sig, &pk),
+            "a pre-#3204 untagged signal signature must NOT verify (no legacy fallback)"
+        );
+
+        let legacy_cp = canonical_cbor_map(vec![
+            (
+                "checkpoint_id",
+                ciborium::Value::Text(resolution.checkpoint_id.to_string()),
+            ),
+            (
+                "namespace",
+                ciborium::Value::Text(resolution.namespace.to_string()),
+            ),
+            ("state", ciborium::Value::Text(resolution.state.to_string())),
+            (
+                "resolved_by",
+                ciborium::Value::Text(resolution.resolved_by.to_string()),
+            ),
+            ("resolution", text_or_null(resolution.resolution)),
+            (
+                "resolved_at",
+                ciborium::Value::Integer(ciborium::value::Integer::from(resolution.resolved_at)),
+            ),
+        ]);
+        let mut legacy_cp_bytes = Vec::new();
+        ciborium::ser::into_writer(&legacy_cp, &mut legacy_cp_bytes).expect("encode");
+        assert_ne!(legacy_cp_bytes, cp_bytes, "the tag must change the bytes");
+        let legacy_sig = ed25519_dalek::Signer::sign(signing, &legacy_cp_bytes).to_bytes();
+        assert!(
+            !verify_checkpoint_resolution(&resolution, &legacy_sig, &pk),
+            "a pre-#3204 untagged resolution signature must NOT verify (no legacy fallback)"
+        );
+    }
+
     #[test]
     fn canonical_cbor_is_deterministic() {
         // RFC 8949 §4.2.1 — encoding the same logical input three times
@@ -1285,7 +1544,7 @@ mod tests {
         // M2 (v0.7.0 round-2): the encoder reads from a `BTreeMap<&str,
         // ...>` which is sorted by construction, so the bytes only ever
         // come out one way regardless of insertion order. We exercise
-        // that property explicitly by inserting the six fields in three
+        // that property explicitly by inserting the seven fields in three
         // distinct permutations and asserting all three encodes match.
         // If a future ciborium upgrade changes ordering semantics (or
         // someone swaps the `BTreeMap` for a `HashMap`), this test
@@ -1298,6 +1557,7 @@ mod tests {
         let dst_id = "dst-002";
         let relation = "related_to";
         let observed_by = Some("alice");
+        let created_at = Some("2026-05-04T12:00:00+00:00");
         let valid_from = Some("2026-05-05T00:00:00+00:00");
         let valid_until: Option<&str> = None;
 
@@ -1316,6 +1576,7 @@ mod tests {
             dst_id,
             relation,
             observed_by,
+            created_at,
             valid_from,
             valid_until,
         };
@@ -1327,6 +1588,7 @@ mod tests {
         let perm2 = SignableLink {
             valid_until,
             valid_from,
+            created_at,
             observed_by,
             relation,
             dst_id,
@@ -1338,6 +1600,7 @@ mod tests {
             relation,
             src_id,
             valid_from,
+            created_at,
             dst_id,
             valid_until,
             observed_by,
@@ -1375,25 +1638,53 @@ mod tests {
         assert_ne!(a, b, "different relation must produce different bytes");
     }
 
+    /// #3291 — `created_at` is in the attested pre-image, so changing it
+    /// MUST change the canonical bytes (otherwise a forged timestamp
+    /// would still verify).
+    #[test]
+    fn canonical_cbor_differs_on_created_at_change_3291() {
+        let base = link_fixture();
+        let mut altered = base.clone();
+        altered.created_at = Some("2026-05-06T00:00:00+00:00");
+        let a = canonical_cbor(&base).expect("encode base");
+        let b = canonical_cbor(&altered).expect("encode altered");
+        assert_ne!(a, b, "different created_at must produce different bytes");
+    }
+
+    /// #3291 — a signature over one `created_at` must fail verify when
+    /// the verifier re-derives bytes from a different timestamp.
+    #[test]
+    fn tampered_created_at_fails_verify_3291() {
+        let kp = keypair::generate("alice").expect("generate");
+        let link = link_fixture();
+        let sig = sign(&kp, &link).expect("sign");
+        let mut tampered = link.clone();
+        tampered.created_at = Some("2099-01-01T00:00:00+00:00");
+        let err = crate::identity::verify::verify(&kp.public, &tampered, &sig)
+            .expect_err("tampered created_at must fail verify");
+        assert_eq!(err, crate::identity::verify::VerifyError::Tampered);
+    }
+
     /// #1897 — the encoder must emit keys in TRUE RFC 8949 §4.2.1 canonical
     /// order (length-first, then bytewise over the ENCODED keys), NOT the
     /// `BTreeMap<&str>` string-lexicographic order. For the link key set the
-    /// canonical order is `dst_id, src_id, relation, valid_from, observed_by,
-    /// valid_until`. The old BTreeMap order wrongly placed `observed_by`
-    /// before `relation` (lexicographic `o` < `r`), so any conformant CBOR
-    /// verifier would re-derive different bytes and reject the signature.
+    /// canonical order is `_dst, dst_id, src_id, relation, created_at,
+    /// valid_from, observed_by, valid_until` (#3291 added `created_at`).
+    /// The old BTreeMap order wrongly placed `observed_by` before `relation`
+    /// (lexicographic `o` < `r`), so any conformant CBOR verifier would
+    /// re-derive different bytes and reject the signature.
     #[test]
     fn canonical_cbor_uses_rfc8949_key_order() {
         let bytes = canonical_cbor(&link_fixture()).expect("encode");
 
-        // Exact header + first key: since #1931 the map carries a 7th entry —
-        // the domain-separation tag under key "_dst" (a 4-byte text string,
-        // 0x64 '_' 'd' 's' 't') — which sorts FIRST under length-first canonical
-        // ordering (4 < 6). So the map opens 0xA7 then "_dst".
+        // Exact header + first key: since #1931 the map carries the domain
+        // tag under key "_dst" (a 4-byte text string, 0x64 '_' 'd' 's' 't')
+        // which sorts FIRST under length-first canonical ordering (4 < 6).
+        // #3291 adds `created_at` so the map is 8 entries: 0xA8 then "_dst".
         assert_eq!(
             &bytes[0..6],
-            &[0xA7, 0x64, b'_', b'd', b's', b't'],
-            "canonical map must open with 7 entries and the #1931 domain tag key _dst"
+            &[0xA8, 0x64, b'_', b'd', b's', b't'],
+            "canonical map must open with 8 entries and the #1931 domain tag key _dst"
         );
 
         let pos = |needle: &str| {
@@ -1407,6 +1698,7 @@ mod tests {
             "dst_id",
             "src_id",
             "relation",
+            "created_at",
             "valid_from",
             "observed_by",
             "valid_until",
@@ -1420,6 +1712,12 @@ mod tests {
         assert!(
             pos("relation") < pos("observed_by"),
             "shorter key 'relation' must precede longer 'observed_by'"
+        );
+        // #3291 — equal-length `created_at` / `valid_from` (both 10) sort
+        // bytewise: 'c' < 'v'.
+        assert!(
+            pos("created_at") < pos("valid_from"),
+            "equal-length 'created_at' must precede 'valid_from' ('c' < 'v')"
         );
     }
 
@@ -1456,16 +1754,18 @@ mod tests {
     fn canonical_cbor_signal_uses_rfc8949_key_order() {
         let body = [0x11u8; 32];
         let bytes = canonical_cbor_signal(&signal_fixture(&body)).expect("encode");
-        // 10 entries (0xAA), first key the 2-char `id` (0x62 'i' 'd').
+        // 11 entries (0xAB — 10 payload fields + the #3204 `_dst` tag), first
+        // key the 2-char `id` (0x62 'i' 'd'); the 4-char tag key sorts second.
         assert_eq!(
             &bytes[0..4],
-            &[0xAA, 0x62, b'i', b'd'],
-            "canonical map must open with 10 entries and the shortest key `id`"
+            &[0xAB, 0x62, b'i', b'd'],
+            "canonical map must open with 11 entries and the shortest key `id`"
         );
         assert_canonical_order(
             &bytes,
             &[
                 "id",
+                "_dst",
                 "subject",
                 "to_agent",
                 "namespace",
@@ -1499,15 +1799,16 @@ mod tests {
             created_at: 1_700_000_000,
         };
         let bytes = canonical_cbor_transition(&t).expect("encode");
-        // 7 entries (0xA7), first key the 5-char `nonce` (0x65 'n' …).
+        // 8 entries (0xA8): 7 payload fields + the #3616 `_dst` tag.
         assert_eq!(
             &bytes[0..3],
-            &[0xA7, 0x65, b'n'],
-            "canonical map must open with 7 entries and the shortest key `nonce`"
+            &[0xA8, 0x64, b'_'],
+            "canonical map must open with 8 entries and the shortest key `_dst`"
         );
         assert_canonical_order(
             &bytes,
             &[
+                "_dst",
                 "nonce",
                 "to_state",
                 "action_id",
@@ -1529,15 +1830,17 @@ mod tests {
     #[test]
     fn canonical_cbor_checkpoint_resolution_uses_rfc8949_key_order() {
         let bytes = canonical_cbor_checkpoint_resolution(&resolution_fixture()).expect("encode");
-        // 6 entries (0xA6), first key the 5-char `state` (0x65 's' …).
+        // 7 entries (0xA7 — 6 payload fields + the #3204 `_dst` tag), first
+        // key the 4-char tag (0x64 '_' …), then the 5-char `state`.
         assert_eq!(
             &bytes[0..3],
-            &[0xA6, 0x65, b's'],
-            "canonical map must open with 6 entries and the shortest key `state`"
+            &[0xA7, 0x64, b'_'],
+            "canonical map must open with 7 entries and the shortest key `_dst`"
         );
         assert_canonical_order(
             &bytes,
             &[
+                "_dst",
                 "state",
                 "namespace",
                 "resolution",
@@ -1592,15 +1895,16 @@ mod tests {
         let parameters = [0x44u8; 32];
         let bytes = canonical_cbor_routine_freeze(&routine_freeze_fixture(&template, &parameters))
             .expect("encode");
-        // 6 entries (0xA6), first key the 4-char `name` (0x64 'n' …).
+        // 7 entries (0xA7): `_dst` sorts before the equal-length `name`.
         assert_eq!(
             &bytes[0..3],
-            &[0xA6, 0x64, b'n'],
-            "canonical map must open with 6 entries and the shortest key `name`"
+            &[0xA7, 0x64, b'_'],
+            "canonical map must open with 7 entries and the first key `_dst`"
         );
         assert_canonical_order(
             &bytes,
             &[
+                "_dst",
                 "name",
                 "frozen_at",
                 "namespace",
@@ -1656,6 +1960,7 @@ mod tests {
             dst_id: "d",
             relation: "r",
             observed_by: None,
+            created_at: None,
             valid_from: None,
             valid_until: None,
         };

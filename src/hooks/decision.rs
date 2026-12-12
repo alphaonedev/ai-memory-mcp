@@ -91,6 +91,21 @@ pub enum HookDecision {
     /// Rewrite the in-flight payload before the memory operation
     /// runs. Only valid on pre- events; on post- events the
     /// dispatcher logs a warning and degrades to `Allow`.
+    ///
+    /// **v1.0.0 #2427 — NOT every pre-event dispatch site applies the
+    /// delta.** The `hooks.enforce` pre-event gate
+    /// (`crate::mcp::consult_pre_event_gate`, shared by the MCP stdio store
+    /// path and the HTTP `http_pre_event_gate`) and the #1752
+    /// `PreSignalSend` gate both have NO field mapping for the
+    /// memory-shaped [`MemoryDelta`], so they proceed with the ORIGINAL,
+    /// un-rewritten payload. Both now emit a `tracing::warn!` naming the
+    /// event and stating that the delta was not applied, so a redaction /
+    /// normalization / policy-rewrite hook cannot evaporate silently — but
+    /// a hook author MUST NOT treat `Modify` as an enforced control on
+    /// those events. Use an in-process `pre_store` hook to rewrite a
+    /// memory. Honouring the delta on the store path (or withdrawing
+    /// `Modify` from the events whose dispatch sites discard it) is tracked
+    /// as v1.x follow-up work on #2427.
     Modify(ModifyPayload),
     /// Halt the memory operation. `reason` surfaces in the
     /// operator log and (when G7+ wires the executor into the
@@ -345,15 +360,14 @@ pub fn is_pre_event(event: HookEvent) -> bool {
     match event {
         // ---- pre-events: `Modify` decisions ARE honoured -----------------
         HookEvent::PreStore
-        | HookEvent::PreRecall
-        | HookEvent::PreSearch
         | HookEvent::PreDelete
         | HookEvent::PrePromote
         | HookEvent::PreLink
         | HookEvent::PreConsolidate
         | HookEvent::PreGovernanceDecision
-        | HookEvent::PreArchive
-        | HookEvent::PreTranscriptStore
+        // #2758 REMOVED PreRecall + PreSearch (read-path, no op to gate) +
+        // PreTranscriptStore (no production write path) — mirroring #2637's
+        // PreArchive removal.
         // G10: hot-path query expansion fires before the recall
         // call — Modify decisions rewrite the in-flight query.
         | HookEvent::PreRecallExpand
@@ -378,7 +392,8 @@ pub fn is_pre_event(event: HookEvent) -> bool {
         | HookEvent::PostConsolidate
         | HookEvent::PostGovernanceDecision
         | HookEvent::OnIndexEviction
-        | HookEvent::PostTranscriptStore
+        // #2758 REMOVED PostTranscriptStore with the rest of the transcript
+        // hook family (no production transcript-write path).
         | HookEvent::PostReflect
         | HookEvent::OnCompactionRollback
         // v0.8.0 #1709: post_signal_ack is notify-only.
@@ -660,15 +675,11 @@ mod tests {
         // added PreReflect; L1-7 added PreCompaction).
         for ev in [
             HookEvent::PreStore,
-            HookEvent::PreRecall,
-            HookEvent::PreSearch,
             HookEvent::PreDelete,
             HookEvent::PrePromote,
             HookEvent::PreLink,
             HookEvent::PreConsolidate,
             HookEvent::PreGovernanceDecision,
-            HookEvent::PreArchive,
-            HookEvent::PreTranscriptStore,
             HookEvent::PreRecallExpand,
             HookEvent::PreReflect,
             HookEvent::PreCompaction,
@@ -688,7 +699,6 @@ mod tests {
             HookEvent::PostConsolidate,
             HookEvent::PostGovernanceDecision,
             HookEvent::OnIndexEviction,
-            HookEvent::PostTranscriptStore,
             HookEvent::PostReflect,
             HookEvent::OnCompactionRollback,
             HookEvent::PostSignalAck,

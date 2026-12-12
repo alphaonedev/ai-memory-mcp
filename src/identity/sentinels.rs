@@ -36,6 +36,12 @@ pub const DAEMON_PRINCIPAL: &str = "daemon";
 /// stored `metadata.agent_id`.
 pub const ANONYMOUS_INVALID: &str = "anonymous:invalid";
 
+/// Audit-trail actor recorded when the HTTP caller-authority resolver
+/// refuses a request before any principal exists (a malformed or
+/// unreadable `X-Agent-Id`, #984 / #9342). It is an audit label only and
+/// is never stamped on a row.
+pub const ANONYMOUS_RESOLVE_FAILED: &str = "anonymous:resolve-failed";
+
 /// Legacy unowned-marker / system principal stamped on legacy-rewrite
 /// rows by `handlers/hook_subscribers.rs`; also matched as the
 /// unowned-marker sentinel in cross-tenant gates.
@@ -75,7 +81,8 @@ pub const EMBEDDING_BACKFILL: &str = "embedding-backfill";
 /// itself (NOT a privileged carve-out — unlike [`AI_HTTP_INTERNAL`]).
 pub const AI_HTTP: &str = "ai:http";
 
-/// Agent id the curator daemon writes with.
+/// Agent id the curator daemon writes with. Reserved (#8443): a wire caller
+/// cannot claim it, so rows stored under it are always substrate-formed.
 pub const AI_CURATOR: &str = "ai:curator";
 
 /// #1727 (v0.8.0) — principal label for an admin/operator CLI context
@@ -84,6 +91,23 @@ pub const AI_CURATOR: &str = "ai:curator";
 /// tool. A label only — the bypass authority comes from
 /// [`crate::store::CallerContext::for_admin`], not from this string.
 pub const AI_OPERATOR: &str = "ai:operator";
+
+/// v1.0.0 #3469 (EPIC #3466) — the identity a SUBSTRATE-originated
+/// wake is stamped with on the `ai-memory wake-hub` plane.
+///
+/// A wake produced by [`crate::wake_sink`] from the `agent_notified`
+/// bus is NOT stamped with the notifying agent's id: no hub session
+/// ever authenticated that agent for that frame, so putting its id on
+/// the frame's `from` would be a claim the hub never checked. The real
+/// sender rides in the wake METADATA, where it is plainly metadata.
+///
+/// Because the name is a [`crate::validate::RESERVED_AGENT_IDS`]
+/// member, no wire caller can register or claim it, so "may wake any
+/// agent on this host" stays an operator grant to one unclaimable name
+/// rather than something an agent can talk its way into. It is NOT a
+/// privileged store principal: nothing constructs a `CallerContext`
+/// with it and no cross-tenant ownership gate exempts it.
+pub const WAKE_HUB_PRODUCER: &str = "wake-hub-producer";
 
 /// Prefix for per-request synthesized anonymous HTTP principals
 /// (`anonymous:req-<uuid8>` — see
@@ -118,6 +142,8 @@ mod tests {
             EXPORT_INTERNAL,
             GOVERNANCE_INTERNAL,
             EMBEDDING_BACKFILL,
+            WAKE_HUB_PRODUCER,
+            AI_CURATOR,
         ] {
             assert!(
                 crate::validate::RESERVED_AGENT_IDS.contains(&s),

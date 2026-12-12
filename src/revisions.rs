@@ -166,15 +166,25 @@ impl RevisionLeaf {
     }
 
     /// Attach the Ed25519 signature using the same daemon audit key the
-    /// `signed_events` + `forget_tombstones` paths use
-    /// ([`crate::governance::audit::try_sign_audit_payload`]). When the
+    /// `signed_events` + `forget_tombstones` paths use, under
+    /// [`crate::governance::daemon_signer::DaemonDomain::RevisionLeaf`]. When the
     /// daemon has no audit key the leaf stays unsigned (`signature =
     /// None`), exactly as the audit chain does.
     #[must_use]
     pub fn signed(mut self) -> Self {
-        let bytes = self.signable_bytes();
-        self.signature =
-            crate::governance::audit::try_sign_audit_payload(&bytes).map(|(sig, _)| sig);
+        let body = revision_leaf_signing_body(
+            &self.memory_id,
+            self.kind,
+            self.prior_version,
+            &self.namespace,
+            self.agent_id.as_deref(),
+            &self.created_at,
+        );
+        self.signature = crate::governance::daemon_signer::sign(
+            crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+            &body,
+        )
+        .map(|(sig, _)| sig);
         self
     }
 }
@@ -194,12 +204,36 @@ pub fn revision_leaf_signable_bytes(
     agent_id: Option<&str>,
     created_at: &str,
 ) -> Vec<u8> {
-    const DOMAIN: &[u8] = b"memory-revision-v1\x00";
+    crate::governance::daemon_signer::preimage(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &revision_leaf_signing_body(
+            memory_id,
+            kind,
+            prior_version,
+            namespace,
+            agent_id,
+            created_at,
+        ),
+    )
+}
+
+/// #10074 — the revision-leaf body the daemon signs under
+/// [`crate::governance::daemon_signer::DaemonDomain::RevisionLeaf`]; tag plus body is byte-identical to
+/// [`revision_leaf_signable_bytes`], so every stored leaf signature still
+/// verifies.
+#[must_use]
+pub fn revision_leaf_signing_body(
+    memory_id: &str,
+    kind: RecordKind,
+    prior_version: Option<i64>,
+    namespace: &str,
+    agent_id: Option<&str>,
+    created_at: &str,
+) -> Vec<u8> {
     let prior = prior_version.map(|v| v.to_string()).unwrap_or_default();
     let agent = agent_id.unwrap_or("");
     let mut bytes = Vec::with_capacity(
-        DOMAIN.len()
-            + memory_id.len()
+        memory_id.len()
             + kind.as_str().len()
             + prior.len()
             + namespace.len()
@@ -207,7 +241,6 @@ pub fn revision_leaf_signable_bytes(
             + created_at.len()
             + 5,
     );
-    bytes.extend_from_slice(DOMAIN);
     bytes.extend_from_slice(memory_id.as_bytes());
     bytes.push(0);
     bytes.extend_from_slice(kind.as_str().as_bytes());
@@ -341,6 +374,80 @@ pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
             Ok((sequence, digest))
         }
     }
+}
+
+/// v1.0.0 #2202 (CWE-354) — recompute
+/// `SHA-256(canonical_revision_chain_bytes(row, sequence))` as lowercase hex for
+/// the SURVIVING `memory_revisions` row at `sequence`, or `None` when no row
+/// survives there (or its `kind` is unknown → the head-hash lane withholds
+/// `Unknown`). The `memory_revisions` twin of
+/// [`crate::signed_events`]'s `recompute_signed_row_hash_at`: the #1873 witness
+/// head-hash lane compares the witnessed revision head hash against THIS
+/// recompute AT the anchored sequence. `canonical_revision_chain_bytes` excludes
+/// `prev_hash` and rows are append-immutable, so the anchored row's hash is
+/// stable under later appends and comparing whenever `anchored_seq <= db_head`
+/// can never false-positive on a clean chain.
+///
+/// # Errors
+/// Propagates the `rusqlite` query error.
+pub fn recompute_revision_row_hash_at(conn: &Connection, sequence: i64) -> Result<Option<String>> {
+    #[allow(clippy::type_complexity)]
+    let row: Option<(
+        String,
+        String,
+        String,
+        Option<i64>,
+        String,
+        Option<String>,
+        String,
+        Option<Vec<u8>>,
+    )> = conn
+        .query_row(
+            "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
+                    signature \
+             FROM memory_revisions \
+             WHERE sequence = ?1 \
+             LIMIT 1",
+            [sequence],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()
+        .context("recompute memory_revisions row at sequence")?;
+    let Some((id, memory_id, kind_s, prior_version, namespace, agent_id, created_at, signature)) =
+        row
+    else {
+        return Ok(None);
+    };
+    let Some(kind) = RecordKind::from_str_opt(&kind_s) else {
+        return Ok(None);
+    };
+    let leaf = RevisionLeaf {
+        id,
+        memory_id,
+        kind,
+        prior_version,
+        namespace,
+        agent_id,
+        created_at,
+        signature,
+    };
+    let canon = canonical_revision_chain_bytes(&leaf, sequence);
+    let mut hasher = Sha256::new();
+    hasher.update(&canon);
+    Ok(Some(crate::signed_events::hex_lower(
+        hasher.finalize().as_slice(),
+    )))
 }
 
 /// Append ONE signed identity-only leaf to `memory_revisions`, computing

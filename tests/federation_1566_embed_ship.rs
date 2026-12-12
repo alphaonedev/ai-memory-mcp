@@ -20,9 +20,10 @@
 //!    directly on the receiver with ZERO local embed calls.
 //! 3. **Dim-mismatch fallback** — a mismatched vector is ignored and
 //!    the row is embedded by the deferred background path instead.
-//! 4. **Ack-after-commit** — a receiver whose embedder is SLOW
-//!    (mock ollama with a per-call delay) still acks the push well
-//!    inside the deadline; the embeddings land in the background.
+//! 4. **Ack-after-commit** — a receiver whose embedder is HELD behind a
+//!    gate the test owns still acks the push (the ack is observed while
+//!    the embedder has completed zero calls, #8715); after the gate
+//!    opens the embeddings land in the background.
 //! 5. **Signature covers the vector** — the `embeddings` array rides
 //!    inside the Ed25519-signed body bytes, so tampering with one
 //!    vector element invalidates `X-Memory-Sig` (401).
@@ -39,14 +40,19 @@
 // `dim` is the embedder dimension (768), well within f32 mantissa range.
 #![allow(clippy::cast_precision_loss)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, watch};
 use tower::ServiceExt as _;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -89,6 +95,146 @@ async fn mock_ollama_embed(dim: usize, fill: f32, delay: Duration) -> MockServer
     server
 }
 
+/// #8715 hang guard (NOT a performance assertion). Upper bound on how long
+/// the test waits for the `/sync/push` ack while the embedder is held behind
+/// the gate. A correct receiver acks in milliseconds; a receiver that awaits
+/// the embedder inline can never ack, because the gate is closed. Must stay
+/// below the 30 s per-request embed timeout in `src/llm.rs`
+/// (`GENERATE_TIMEOUT`), so an inline embed cannot "finish" by timing out
+/// before this guard fires. The result never depends on how fast the ack is.
+const ACK_HANG_GUARD: Duration = Duration::from_secs(20);
+
+/// #8715 second hang guard. Upper bound on how long the background embed has
+/// to converge once the gate is opened. Bounds a mock that never opens the
+/// gate (or a background path that never embeds) so it fails with its own
+/// message instead of hanging.
+const CONVERGENCE_BOUND: Duration = Duration::from_secs(15);
+
+/// Per-read buffer size for the gated mock's minimal HTTP/1.1 request reader.
+const GATED_READ_CHUNK_BYTES: usize = 4096;
+/// URL scheme prefix of the mock server; spelled through `concat!` so the
+/// count-assertion gate's comment stripper does not read the double slash as a
+/// line comment and swallow the assertions that follow.
+const MOCK_URL_PREFIX: &str = concat!("http:", "/", "/");
+
+/// A mock Ollama `/api/embed` endpoint the TEST owns the clock of (#8715).
+///
+/// Every embed request is parked on a gate until [`Self::open_gate`] is
+/// called; only then is the response written. `completed` counts responses
+/// answered (counted just before the response is written), so "the embedder
+/// has completed zero calls" is a state the test observes, not a duration it
+/// measures (same shape as the atomise gate of #8687 / PR #8694).
+struct GatedEmbedServer {
+    base_url: String,
+    gate: watch::Sender<bool>,
+    completed: Arc<AtomicUsize>,
+    accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl GatedEmbedServer {
+    async fn start(dim: usize, fill: f32) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind gated embed mock");
+        let base_url = format!(
+            "{MOCK_URL_PREFIX}{}",
+            listener.local_addr().expect("mock addr")
+        );
+        let (gate, gate_rx) = watch::channel(false);
+        let completed = Arc::new(AtomicUsize::new(0));
+        let body = serde_json::to_vec(&json!({"embeddings": [vec![fill; dim]]}))
+            .expect("serialize embed body");
+        let done = Arc::clone(&completed);
+        let accept_task = tokio::spawn(async move {
+            // Dropping the JoinSet (when this task is aborted) aborts every
+            // parked connection task with it.
+            let mut conns = tokio::task::JoinSet::new();
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                conns.spawn(serve_gated_embed(
+                    stream,
+                    gate_rx.clone(),
+                    body.clone(),
+                    Arc::clone(&done),
+                ));
+            }
+        });
+        Self {
+            base_url,
+            gate,
+            completed,
+            accept_task,
+        }
+    }
+
+    fn open_gate(&self) {
+        self.gate.send_replace(true);
+    }
+
+    fn gate_is_open(&self) -> bool {
+        *self.gate.borrow()
+    }
+
+    fn completed_calls(&self) -> usize {
+        self.completed.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for GatedEmbedServer {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
+}
+
+/// Read one HTTP/1.1 request (headers plus `Content-Length` body), park on
+/// the gate, then answer `200` with `body` and bump `done`.
+async fn serve_gated_embed(
+    mut stream: TcpStream,
+    mut gate: watch::Receiver<bool>,
+    body: Vec<u8>,
+    done: Arc<AtomicUsize>,
+) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; GATED_READ_CHUNK_BYTES];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+    let content_len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    while buf.len() < header_end + content_len {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    if gate.wait_for(|open| *open).await.is_err() {
+        return;
+    }
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    // Count the call as completed BEFORE the first response byte leaves, so
+    // a client that has read the response can never observe a stale count.
+    done.fetch_add(1, Ordering::SeqCst);
+    if stream.write_all(head.as_bytes()).await.is_ok() {
+        let _ = stream.write_all(&body).await;
+        let _ = stream.flush().await;
+    }
+}
+
 async fn embed_calls(server: &MockServer) -> usize {
     server.received_requests().await.map_or(0, |reqs| {
         reqs.iter().filter(|r| r.url.path() == "/api/embed").count()
@@ -98,14 +244,14 @@ async fn embed_calls(server: &MockServer) -> usize {
 struct Receiver {
     router: axum::Router,
     db: Db,
-    _db_tmp: tempfile::NamedTempFile,
+    _db_tmp: crate::tmp_retain::SidecarTempFile,
 }
 
 /// Build a receiver `AppState` + production router, optionally wired
 /// with a mock-ollama embedder (768-dim nomic shape). Mirrors the
 /// #922 test fixture.
 fn build_receiver(embedder: Option<Embedder>) -> Receiver {
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -119,6 +265,11 @@ fn build_receiver(embedder: Option<Embedder>) -> Receiver {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let app_state = AppState {
         db: db.clone(),
@@ -136,7 +287,7 @@ fn build_receiver(embedder: Option<Embedder>) -> Receiver {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -145,13 +296,21 @@ fn build_receiver(embedder: Option<Embedder>) -> Receiver {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     Receiver {
@@ -313,6 +472,14 @@ fn sync_push_body_decodes_with_and_without_embeddings_field() {
 #[tokio::test(flavor = "multi_thread")]
 async fn push_without_embeddings_field_is_accepted_old_peer_shape() {
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     // SAFETY: env mutation under env_lock; restored semantics by every
     // test in this file setting the vars it needs explicitly.
     unsafe {
@@ -337,12 +504,25 @@ async fn push_without_embeddings_field_is_accepted_old_peer_shape() {
 #[tokio::test(flavor = "multi_thread")]
 async fn shipped_vector_stored_directly_without_receiver_embed() {
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     unsafe {
         std::env::set_var(REQUIRE_SIG_ENV, "0");
     }
     let ollama = mock_ollama_embed(768, 0.5, Duration::ZERO).await;
     let embedder = build_ollama_embedder(&ollama.uri());
     let dim = embedder.dim();
+    // #2168 — the shipped model must fingerprint-MATCH the receiver's
+    // configured embedder or the fingerprint gate defers a local re-embed
+    // (covered by the #2168 suite). A well-behaved peer on the same model
+    // ships its `model_description()`, which is exactly this value.
+    let model_desc = embedder.model_description();
     let rx = build_receiver(Some(embedder));
 
     let mem = sample_memory("ship-direct-1");
@@ -356,7 +536,7 @@ async fn shipped_vector_stored_directly_without_receiver_embed() {
     let shipped_vec: Vec<f32> = vec![1.0_f32 / (dim as f32).sqrt(); dim];
     let shipped = vec![ShippedEmbedding::new(
         mem.id.clone(),
-        "sender-model".to_string(),
+        model_desc.clone(),
         shipped_vec.clone(),
     )];
     let body = push_body(std::slice::from_ref(&mem), Some(&shipped));
@@ -391,6 +571,14 @@ async fn shipped_vector_stored_directly_without_receiver_embed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn dim_mismatch_falls_back_to_deferred_local_embed() {
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     unsafe {
         std::env::set_var(REQUIRE_SIG_ENV, "0");
     }
@@ -434,36 +622,71 @@ async fn dim_mismatch_falls_back_to_deferred_local_embed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_embedder_does_not_delay_sync_push_ack() {
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     unsafe {
         std::env::set_var(REQUIRE_SIG_ENV, "0");
     }
-    // 2s per embed call — the pre-#1566 inline loop would have spent
-    // 2 rows × 2s = 4s INSIDE this request (and inside the sender's
-    // quorum window, which defaults to 2s).
-    let ollama = mock_ollama_embed(768, 0.75, Duration::from_secs(2)).await;
-    let embedder = build_ollama_embedder(&ollama.uri());
+    // #8715: the embedder is held behind a gate the TEST owns. The ack is
+    // proven independent of the embedder by observed order: it must arrive
+    // while the gate is still closed and the mock has completed zero embed
+    // calls. The pre-#1566 inline loop would block here forever (gate
+    // closed), which the hang guard turns into a fixed failure message.
+    let ollama = GatedEmbedServer::start(768, 0.75).await;
+    let embedder = build_ollama_embedder(&ollama.base_url);
     let rx = build_receiver(Some(embedder));
 
     let mems = vec![sample_memory("slow-embed-1"), sample_memory("slow-embed-2")];
     let body = push_body(&mems, None);
 
-    let started = Instant::now();
-    let (status, v) = post_push(&rx.router, serde_json::to_vec(&body).unwrap(), None, None).await;
-    let elapsed = started.elapsed();
+    let acked = tokio::time::timeout(
+        ACK_HANG_GUARD,
+        post_push(&rx.router, serde_json::to_vec(&body).unwrap(), None, None),
+    )
+    .await;
+    let Ok((status, v)) = acked else {
+        panic!(
+            "HANG GUARD: sync_push ack did not arrive within {ACK_HANG_GUARD:?} while the \
+             embedder gate was closed; the ack path is waiting on the embedder"
+        );
+    };
     assert_eq!(status, StatusCode::OK, "push must be acked: {v}");
     assert_eq!(v["applied"], 2, "both rows applied: {v}");
     assert!(
-        elapsed < Duration::from_millis(1500),
-        "ack must NOT wait on the embedder (2 rows × 2s embed); took {elapsed:?}"
+        !ollama.gate_is_open(),
+        "gate must still be closed when the ack arrives"
+    );
+    assert_eq!(
+        ollama.completed_calls(),
+        0,
+        "ack must be returned before the embedder completed any embed call"
     );
 
+    // Release the embedder; the background path must converge both rows.
+    ollama.open_gate();
     // The background path must still converge both rows.
     for mem in &mems {
-        let stored = wait_for_embedding(&rx.db, &mem.id, Duration::from_secs(15))
+        let stored = wait_for_embedding(&rx.db, &mem.id, CONVERGENCE_BOUND)
             .await
-            .unwrap_or_else(|| panic!("background embed must land for {}", mem.id));
+            .unwrap_or_else(|| {
+                panic!(
+                    "background embed must land for {} within {CONVERGENCE_BOUND:?} after the \
+                     gate opened",
+                    mem.id
+                )
+            });
         assert_eq!(stored.len(), 768);
     }
+    assert!(
+        ollama.completed_calls() >= mems.len(),
+        "the embedder must have answered at least one call per row after the gate opened"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -474,6 +697,14 @@ async fn slow_embedder_does_not_delay_sync_push_ack() {
 #[tokio::test(flavor = "multi_thread")]
 async fn signature_covers_shipped_vector_tamper_yields_401() {
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     let key_tmp = TempDir::new().expect("key tempdir");
     // SAFETY: env mutation under env_lock for the test's duration.
     unsafe {
@@ -567,6 +798,14 @@ async fn nan_shipped_vector_rejected_at_json_wire_boundary_1584() {
     // direct-call ingest) that could carry a non-finite component past
     // serde.
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     unsafe {
         std::env::set_var(REQUIRE_SIG_ENV, "0");
     }
@@ -600,12 +839,24 @@ async fn nan_shipped_vector_rejected_at_json_wire_boundary_1584() {
 #[tokio::test(flavor = "multi_thread")]
 async fn non_normalized_shipped_vector_is_stored_normalized_1584() {
     let _g = env_lock();
+    // #3582: isolate vector transport from required namespace authorization.
+    // SAFETY: this binary serializes federation env readers with env_lock.
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
+    }
     unsafe {
         std::env::set_var(REQUIRE_SIG_ENV, "0");
     }
     let ollama = mock_ollama_embed(768, 0.5, Duration::ZERO).await;
     let embedder = build_ollama_embedder(&ollama.uri());
     let dim = embedder.dim();
+    // #2168 — ship the receiver's own model fingerprint so the
+    // fingerprint gate accepts the vector; this test isolates the #1584
+    // normalization behaviour, not the #2168 fingerprint gate.
+    let model_desc = embedder.model_description();
     let rx = build_receiver(Some(embedder));
 
     let mem = sample_memory("ship-bignorm-1584");
@@ -615,7 +866,7 @@ async fn non_normalized_shipped_vector_is_stored_normalized_1584() {
     let shipped_vec: Vec<f32> = vec![5.0_f32; dim];
     let shipped = vec![ShippedEmbedding::new(
         mem.id.clone(),
-        "non-normalized-peer".to_string(),
+        model_desc.clone(),
         shipped_vec,
     )];
     let body = push_body(std::slice::from_ref(&mem), Some(&shipped));

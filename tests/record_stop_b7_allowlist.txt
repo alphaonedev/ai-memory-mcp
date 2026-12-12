@@ -1,0 +1,232 @@
+# Wave-2 B7 reviewed write-SQL exception allowlist (file<TAB>fn).
+# Do NOT add a MUST_BE_GATED name here. Actuator rows keep resume live.
+src/signed_events.rs	append_signed_event_no_tx
+src/storage/record_stop.rs	append_attestation_sqlite
+# Reviewed false positives (f2r 2026-09-22 sweep of ALL 67 rows): NEITHER function writes.
+# `query` is the pure SELECT `CHECKPOINT_SELECT_SQL` (prepare + query_map, zero write SQL);
+# `is_constraint_violation` is a 7-line `matches!` over a `rusqlite::Error` that takes no
+# Connection and executes nothing. KEPT, not deleted, because the boundary heuristic still
+# attributes the adjacent SQL to them — exactly as for `close_timeout_relaxed_conn` and
+# `usd_string` below.
+src/checkpoints/mod.rs	query
+src/checkpoints/mod.rs	is_constraint_violation
+src/actions/mod.rs	sweep_expired_leases_reclaim
+src/storage/mod.rs	touch
+src/storage/mod.rs	touch_many
+src/storage/mod.rs	archive_links_for_memory
+src/storage/mod.rs	restore_links_for_memory
+src/storage/mod.rs	archive_memory_no_tx
+src/storage/mod.rs	archive_memory_insert_only
+src/storage/mod.rs	purge_and_tombstone_forget
+src/storage/mod.rs	forget_scrub_cid_genesis
+src/storage/mod.rs	crypto_erase_record_envelope
+src/storage/mod.rs	tombstone_and_erase
+src/storage/mod.rs	create_link_inbound
+src/storage/mod.rs	set_row_metadata
+src/storage/mod.rs	overwrite_full_row_by_id
+src/storage/mod.rs	purge_archive_matching
+src/storage/mod.rs	load_archived_as_memory
+src/storage/mod.rs	set_lifecycle_state
+src/storage/mod.rs	reverse_conserve_contradiction
+src/storage/mod.rs	reconcile_envelope_owner
+src/storage/mod.rs	capture_turn_idempotent
+# #3587 U4 — auto-index twin of capture_turn_idempotent: the same three-row
+# L4 write funnel (memory INSERT + transcript_line_dedup INSERT + signed
+# event), reached only via handle_capture_turn_inner which applies the K9
+# permission gate + the governance gate BEFORE the transaction, exactly like
+# the sibling above. The index derivation is the only difference.
+src/storage/mod.rs	capture_turn_idempotent_auto
+src/storage/mod.rs	recover_turn_idempotent
+src/storage/mod.rs	stamp_embedding_space_attested
+src/storage/mod.rs	adopt_legacy_embedding_space
+src/storage/mod.rs	sync_state_observe
+src/storage/mod.rs	sync_state_record_push
+# #3711/#3675 — folds a sync_state row from its raw (credential-bearing) peer
+# key onto the allowlist-rendered key; sync bookkeeping, same class as the
+# two rows above (keeps resume live, never record-plane content).
+src/storage/sync_state_rekey.rs	rekey_peer
+# #3655 — per-peer CONTACT stamp (`sync_peer_contact.last_contact_at` +
+# the pulling loop's cadence): the record that a peer ANSWERED a pull just
+# now, written on every 2xx pull — empty window included — apart from the
+# data watermark. It is federation bookkeeping about an exchange that
+# already happened, never record-plane content: no memory, link, event or
+# text crosses it, only a timestamp and a cadence integer, monotonic. The
+# memories the same pull carried are applied through the gated funnels
+# (`insert_if_newer` and siblings) AFTER this stamp, so a record stop still
+# refuses the content while keeping the evidence of WHICH PEERS WERE
+# REACHABLE — the reachability window `doctor` renders (#3654) must not go
+# blind the moment a stop is declared, and a stop that erased its own
+# reachability evidence would hide exactly the peers an operator needs to
+# know about during it. Same class and same argument as the two sync_state
+# rows above and the #3659 delivery-audit rows below. Reviewed (f2r).
+src/storage/mod.rs	sync_peer_record_contact
+src/storage/mod.rs	memories_updated_since_counted
+# Reviewed false positive (f2r 2026-09-22): one `query_row` of
+# `SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL ...` — a read used by `stats`.
+# No write SQL, no `execute`. Kept for the same attribution reason as the rows above.
+src/storage/mod.rs	dim_violations
+src/storage/mod.rs	revoke_agent_api_key
+src/storage/mod.rs	insert_subkey_cert
+src/storage/doctor.rs	record_capability_expansion
+src/storage/model_attest.rs	record_loader_observed
+src/storage/model_attest.rs	enroll_operator_signed
+src/quotas.rs	check_and_record
+src/quotas.rs	refund_op
+src/quotas.rs	check_and_record_storage_only
+src/quotas.rs	refund_storage_only
+src/quotas.rs	record_op
+# #7564: record_memory_batch_in_tx is the store_batch quota charge. Its only caller,
+# SqliteStore::store_batch, runs gate_record_stop() before it opens the transaction, so the
+# gate sits upstream exactly as for the other quotas.rs writers above. Reviewed (#7468 r1).
+src/quotas.rs	record_memory_batch_in_tx
+src/quotas.rs	reset_daily
+# B9 (2026-08-28): postgres.rs methods that write record-plane tables now
+# GATE (reflect_with_hooks, update_embedding, link_internal, charge_update_growth,
+# revoke_*, adopt_legacy_embedding_space, entity_register, backfill_memory_cids,
+# apply_lifecycle_patch, update_with_archive_on_supersede, migrate_embedding_dim_for,
+# kg_invalidate_{cypher,cte}). Remaining postgres.rs rows:
+#   (a) genuine read-bookkeeping (touch/fold/decay/recall-obs)
+#   (b) in-tx FREE FNS with no &self — cannot call gate_record_stop; gated
+#       callers named in the comment above the row
+#   (c) signed-events resume actuator (append stays live so stop can persist)
+src/store/postgres.rs	touch_after_recall
+src/store/postgres.rs	apply_confidence_decay_stamp
+src/store/postgres.rs	recall_observation_insert
+src/store/postgres.rs	recall_observation_prune_guarded
+# in-tx quota helper; callers: gated store/update paths
+src/store/postgres.rs	record_memory_quota_batch_in_tx
+# in-tx free fn; callers: kg_invalidate / kg_invalidate_cte / kg_invalidate_cypher (gated)
+src/store/postgres.rs	pg_invalidate_link_relational_in_tx
+# resume actuator — append_signed_event stays ungated so stop can persist
+src/store/postgres.rs	pg_append_signed_event_with_chain_in_tx
+# in-tx free fn; caller: pg_append_signed_event_with_chain_in_tx (resume)
+src/store/postgres.rs	pg_emit_audit_head_witness_in_tx
+# in-tx free fn; callers: gated store/update/supersede paths
+src/store/postgres.rs	pg_append_revision_leaf_in_tx
+# in-tx free fn; callers: gated store/update paths
+src/store/postgres.rs	reconcile_envelope_owner_known
+# scanner false-positive: this fn has no write-SQL; the next helper's SQL
+# is attributed to it. No record-plane mutation.
+src/store/postgres.rs	close_timeout_relaxed_conn
+src/store/postgres_parity.rs	evict_tombstone_and_erase_in_tx
+src/store/postgres_parity.rs	archive_links_for_memory_in_tx
+# #3064 batch D (2026-08-30, Fable review): pg transcript-write twins. Write
+# ONLY the content-addressed transcript tables (memory_transcripts /
+# memory_transcript_links), NOT the record-stop memory-record plane. Their sqlite
+# twins (transcripts::storage::store/link) sit under src/transcripts/, which
+# skip_path() exempts — these rows preserve that backend parity.
+src/store/postgres_parity.rs	store_transcript
+src/store/postgres_parity.rs	link_memory_transcript
+# v1.0.0 (#3172) — the agent_lineage SCHEMA-masks-data-loss high-water gate.
+# These upsert ONLY the DERIVED `lineage_integrity_watermark` meta table (a
+# regenerable integrity artifact, never the record plane), and they run at
+# db::open / connect BEFORE any record-plane traffic — they are NOT
+# record-stoppable writes. Fable review: bootstrap-time integrity bookkeeping.
+src/storage/schema_integrity.rs	record_lineage_watermark
+src/store/postgres.rs	record_lineage_watermark_pg
+# #2555 — render_poisoned builds an OPERATOR-FACING message that quotes a
+# `DELETE FROM schema_version ...` for the postgres admin recovery; it EXECUTES
+# no SQL (pure string formatting). Reviewed false positive.
+src/storage/schema_guard.rs	render_poisoned
+# #3323 (2026-08-31, Fable GA g4 CI-debt sweep) — usd_string renders a
+# CostRollup micro-USD total as "$D.CC" (pure formatting via format_usd); it
+# EXECUTES no SQL. The B7 boundary heuristic mis-attributes the adjacent
+# module-scope WRITE_UPSERT_SQL const. Reviewed false positive.
+src/cost/mod.rs	usd_string
+# #3659 — webhook delivery-audit bookkeeping, moved out of src/subscriptions.rs
+# (a file this gate EXCLUDES as the dispatch / delivery-audit plane) into the
+# new src/subscriptions/audit_status.rs so its failures are observed, not
+# dropped. Same SQL, same class as before the move: `subscription_events.
+# delivery_status` and `subscriptions.dispatch_count/failure_count` are the
+# audit of a delivery that already happened, never record-plane content; a
+# record stop must not lose the record of what was dispatched. The gate now
+# walks the directory the file lives in, so the exemption the excluded parent
+# file carried implicitly is made explicit and reviewed here.
+src/subscriptions/audit_status.rs	persist_event_status
+src/subscriptions/audit_status.rs	persist_dispatch_counter
+# #7366 / #7708 — failed subscriber-lookup record (src/subscriptions/scan_failure.rs),
+# the same subscription-plane class as audit_status.rs above. `subscription_dlq` holds the
+# delivery state of an event whose subscriber lookup failed: `insert_capped` writes the
+# record, `settle_scan_failure` updates it and `clear_scan_failure` deletes it when a retry
+# recovers. It is never record-plane content, and a record stop must not lose the record of
+# an undelivered event. Narrow rows rather than widening the src/subscriptions skip prefix.
+src/subscriptions/scan_failure.rs	insert_capped
+src/subscriptions/scan_failure.rs	settle_scan_failure
+src/subscriptions/scan_failure.rs	clear_scan_failure
+# #3942 — in-tx free fn. Its `UPDATE memories SET metadata …` is split
+# across a `\` continuation, so the pre-fix single-line predicate never
+# saw it. The fn takes the caller's transaction and has no `&self`, so
+# it cannot call `gate_record_stop`. Both production callers gate before
+# that transaction: `update_with_expected_version_once` (postgres.rs)
+# and `PostgresStore::update`.
+src/store/postgres.rs	pg_apply_entitled_attestation_in_tx
+# #3152 in-tx free fn (takes &mut Transaction, no &self; gating here would need a second
+# pool connection while holding the tx one): callers PostgresStore::update and
+# update_with_expected_version_once, both gate_record_stop at entry (section (b))
+src/store/postgres/lifecycle_tx_3152.rs	apply_lifecycle_patch_in_tx
+# #4078 repair (reviewed): runs only inside the migrate/open repair transaction; visibility pub(super) (#4324) so only crate::storage migrate callers can reach it; clears a regenerable cache (embed_skip), no durable text. Deliberately NOT routed through the record-stop gate: a repair inside the ladder must not consult it.
+src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
+# #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the gate runs under
+# `if !dry_run { .. }` (src/storage/mod.rs:20098) and the dry-run path returns the plan
+# before any UPDATE (:20146). Removed by issue #9438 (lane reown-dry-run-split: the dry
+# run becomes its own fn and the gate a direct statement), which deletes this row.
+src/storage/mod.rs	reown
+# #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the pg twin of
+# `reown`; gate under `if !dry_run` (src/store/postgres/reown_3124.rs:52), dry-run return
+# at :100. Removed by issue #9438 (lane reown-dry-run-split), which deletes this row.
+src/store/postgres/reown_3124.rs	reown_pg
+# PR 9586 r1 Class B (reviewed): the federation anti-replay nonce cache
+# (#1255). B7 never saw these two: its old cut dropped every line after the
+# first `#[cfg(test)] mod tests {` of src/identity/replay.rs, and both sit
+# after it. They write only `federation_nonce_cache` (a peer id, a 32-byte
+# fingerprint, a touch time): security bookkeeping, never record-plane text.
+# Deliberately NOT behind the record-stop gate: refusing them during a stop
+# would drop replay protection for that window (fail-open on security).
+src/identity/replay.rs	prune_nonce_cache_to_per_peer_cap
+src/identity/replay.rs	persist_fingerprint_and_evict
+# #10074 / #10084 — explicit operator CLI order `--mint-legacy-cutoff` appending
+# the single legacy cutoff row to `signed_events` (same audit-chain class as
+# `append_signed_event_no_tx` and `pg_append_signed_event_with_chain_in_tx`).
+src/signed_events.rs	mint_legacy_cutoff_in_tx
+src/store/postgres/legacy_cutoff_10074.rs	mint_legacy_cutoff
+# #10042 / #10046 — explicit operator offline native restore into an empty,
+# freshly migrated Postgres database before any live record-plane traffic.
+src/store/postgres/native_backup.rs	native_restore_pg
+# #10411 / #10452 — admin-only portability restore sidecar helper taking &PgPool
+# (no &self to call PostgresStore::gate_record_stop; sole caller is
+# PostgresStore::apply_atom_columns).
+src/store/postgres_atom_columns.rs	apply
+# #4025 / #10461 — crash-safe pending-approval completion marker recording that
+# an already-approved federated action's effect landed (takes &Connection inside
+# the pending-action completion funnel).
+src/storage/pending_approve_execute_4025.rs	mark_effect_applied
+# #10027 / #10455 — admin-only portability lineage-import gate restamping the
+# registration genesis CID on restore inside the import transaction.
+src/storage/pubkey_history.rs	restamp_registration_genesis_cid
+# #9176 (B7, same class as the #3172 open-time rows above): the sync_seq node-identity /
+# restore bind. Each runs at db::open / connect BEFORE any record-plane traffic and writes
+# ONLY the derived `sync_seq_counter` row (epoch + node_identity: a regenerable sequence
+# fence, never record-plane content) — NOT a record-stoppable write: a stopped plane must
+# still open. Visibility is pinned (tests/sync_seq_record_stop_9176.rs): the sqlite binder
+# is private and reached only via pub(super) bind_at_open from the open funnel; the
+# postgres binder is private and called only from connect and migrate. The RUNTIME
+# writers (regenerate_seq_epoch, sync_pull_seq_set) are gated, never allowlisted.
+src/storage/sync_seq.rs	bind_node_identity
+src/store/postgres.rs	bind_sync_seq_node_identity
+# Internal in-transaction write helpers called strictly inside already-gated
+# WriteTxn/store funnels, open-time/migration repair passes, or recovery-rebind
+# operator transactions (#10012/#10040/#10402/#4216/#4371/#4447/#10029).
+src/identity/session_signer_funnel.rs	seal_stored_row
+src/storage/federation_by_id_4447.rs	record_unheld_delete_tombstone_in_tx
+src/storage/merge_version_4216.rs	bump_if_user_data_changed
+src/storage/recovery_rebind.rs	insert_agent_lineage_row
+src/storage/row_attest/sqlite.rs	insert_row
+src/storage/row_attest/sqlite.rs	sign_cutovers_at
+src/storage/version_repair_4371.rs	clamp_table
+src/store/postgres/lineage_import_10402.rs	stage_and_rebind_lineage_in_tx
+src/store/postgres/lineage_import_10402.rs	restore_lineage_bindings_pg_in_tx
+src/store/postgres/merge_version_4216.rs	bump_if_user_data_changed
+src/store/postgres/pubkey_history.rs	backfill_flat_only_pubkey_version_tx
+src/store/postgres/version_repair_4371.rs	repair_poisoned_versions
+src/store/postgres_atom_columns.rs	apply_in_tx
+src/store/sqlite/archive_migrate_9946.rs	import_archived_sqlite

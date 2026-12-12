@@ -1,9 +1,3 @@
----
-layout: doc
-redirect_from:
-  - /reviews/RED-QUEEN-21-AGENT-VOTE-OPUS.md
----
-
 # Red Queen / RQGM vs ai-memory — 21-Lens Adversarial Assessment (OPUS)
 
 **Status:** FINAL synthesis — **21 isolated lenses across 3 sequential waves of 7 subagents (7-concurrent hard cap)**
@@ -13,8 +7,8 @@ redirect_from:
 **North Star:** [`docs/strategy/moonshot-synthesis.md`](../strategy/moonshot-synthesis.md) §0 (endpoint substrate through AGI→ASI→beyond)
 **Paper:** [The Red Queen Gödel Machine (arXiv:2606.26294)](https://arxiv.org/abs/2606.26294) — [PDF](https://arxiv.org/pdf/2606.26294) (Iacob et al., 24 Jun 2026)
 **Provenance:** Surfaced to the project by **Nick Jensen** — [X post](https://x.com/howtoprompt__/status/2070824205663273175) · [abstract](https://arxiv.org/abs/2606.26294) · [PDF](https://arxiv.org/pdf/2606.26294)
-**Prior art (re-verified, not assumed):** [`RQGM-2606.26294-vs-v0.8.0.md`](RQGM-2606.26294-vs-v0.8.0.html) · [`RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.html) (Grok) · [`RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.html) · GitHub issue #1820
-**Companion:** [`RQGM-2606.26294-vs-v0.8.0-OPUS.md`](RQGM-2606.26294-vs-v0.8.0-OPUS.html) (paper↔code mechanism map)
+**Prior art (re-verified, not assumed):** [`RQGM-2606.26294-vs-v0.8.0.md`](RQGM-2606.26294-vs-v0.8.0.md) · [`RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.md) (Grok) · [`RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-11-AGENT-VOTE-vs-ai-memory.md) · GitHub issue #1820
+**Companion:** [`RQGM-2606.26294-vs-v0.8.0-OPUS.md`](RQGM-2606.26294-vs-v0.8.0-OPUS.md) (paper↔code mechanism map)
 
 ---
 
@@ -49,7 +43,7 @@ This synthesis was itself red-teamed by 7 independent adversarial agents (citati
 
 - **21 lenses · 3 waves × 7 subagents max.** Claude Code caps concurrent subagents at 7, so 21 lenses ran as **three sequential isolated waves of seven**, each wave collected in full before the next launched.
 - **Isolation / anti-groupthink.** Each subagent received only its lens assignment + repo path + the paper links + the Q1–Q5 schema + the placement model to validate/refute. **No prior-wave verdicts and no Grok-doc conclusions were passed in**; subagents were explicitly instructed *not* to read `docs/reviews/RED-QUEEN*` / `RQGM*`. They formed independent judgments from the paper and the code.
-- **CodeGraph as L1 evidence.** The CodeGraph **MCP server** was not connected this session; CodeGraph was driven via its **CLI** (`/Users/fate/.grok/bin/codegraph`, identical query backend; warm index 846 files / 27,062 nodes / 92,578 edges). Every load-bearing claim carries a `file:line` touchpoint. The ai-memory **memory MCP** was likewise unavailable → file-based memory used. Both substitutions are documented per the prime directive's verify-before-claiming rule; no live-daemon behavioral claim is made without a code touchpoint.
+- **CodeGraph as L1 evidence.** The CodeGraph **MCP server** was not connected this session; CodeGraph was driven via its **CLI** (`<home>/.grok/bin/codegraph`, identical query backend; warm index 846 files / 27,062 nodes / 92,578 edges). Every load-bearing claim carries a `file:line` touchpoint. The ai-memory **memory MCP** was likewise unavailable → file-based memory used. Both substitutions are documented per the prime directive's verify-before-claiming rule; no live-daemon behavioral claim is made without a code touchpoint.
 - **Wave timing (parallel within wave):** W1 ≈ 64–107 s/agent · W2 ≈ 47–119 s/agent · W3 ≈ 65–137 s/agent. No lens failed; all 21 returned. No supplemental retry batch needed.
 
 | Wave | Lenses |
@@ -386,7 +380,7 @@ D3-021 enforce (after 012) · D4-015 shadow #1706 · #1705 already FULL parity (
 
 ## Compare / contrast vs the prior Grok 21-agent doc
 
-This Opus run **broadly agrees** with [`RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.html) on the headline (principles yes, RQGM external, quorum+epoch primary, attestation-before-enforce, shadow-before-live). The differences below are where Opus **diverges, corrects, or sharpens** — each with re-verified evidence.
+This Opus run **broadly agrees** with [`RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.md`](RED-QUEEN-21-AGENT-VOTE-vs-ai-memory.md) on the headline (principles yes, RQGM external, quorum+epoch primary, attestation-before-enforce, shadow-before-live). The differences below are where Opus **diverges, corrects, or sharpens** — each with re-verified evidence.
 
 | # | Topic | Grok 21-agent doc | **Opus finding** | Evidence |
 |---|-------|-------------------|------------------|----------|

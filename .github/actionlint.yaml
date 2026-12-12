@@ -8,3 +8,21 @@
 self-hosted-runner:
   labels:
     - ubuntu-24.04-arm
+    # `macos-15-intel` is a real GitHub-hosted x86_64 macOS runner label (the
+    # Intel leg of release.yml's x86_64-apple-darwin build), but actionlint
+    # 1.7.1's built-in label table predates it, so it is reported as an
+    # unknown `runner-label`. Like `ubuntu-24.04-arm` above, it is not a
+    # self-hosted runner; registering it here marks it known.
+    - macos-15-intel
+    # v1.0.0 self-hosted CI (chore/ci-self-hosted-2x2). The enterprise-fed
+    # runner fleet exposes two labels used alongside the built-in
+    # `self-hosted` label: `linux-fed` (host pop-os/f2) and `macos-fed`
+    # (host f1/FROSTYi). Registering them here teaches actionlint 1.7.1 they
+    # are known runner labels; they are real self-hosted runners (unlike
+    # `ubuntu-24.04-arm` above, which is a GitHub-hosted label).
+    - linux-fed
+    - macos-fed
+    # #8174: `fed` is the shared label on every runner of both nodes (f2
+    # linux-fed and f1 macos-fed); the two Postgres workflows use
+    # `runs-on: [self-hosted, fed]` so one run lands on whichever node is free.
+    - fed

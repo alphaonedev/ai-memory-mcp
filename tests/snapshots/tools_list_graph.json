@@ -16,6 +16,7 @@
               "null"
             ]
           },
+          "citations": {},
           "confidence": {
             "format": "double",
             "type": [
@@ -94,6 +95,7 @@
               "null"
             ]
           },
+          "source_span": {},
           "source_uri": {
             "type": [
               "string",
@@ -117,6 +119,18 @@
           },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -128,7 +142,7 @@
       "name": "memory_store"
     },
     {
-      "description": "Recall memories relevant to a",
+      "description": "Recall memories relevant to a context (ranked)",
       "inputSchema": {
         "definitions": {
           "KindsFilter": {
@@ -146,6 +160,13 @@
           }
         },
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "as_agent": {
             "type": [
               "string",
@@ -254,6 +275,13 @@
               "null"
             ]
           },
+          "valid_at": {
+            "title": "1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "verbose_provenance": {
             "type": [
               "boolean",
@@ -312,6 +340,13 @@
           "query": {
             "type": "string"
           },
+          "source_uri": {
+            "title": "3171 — exact `source_uri` filter (honoured but undeclared until the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tier": {
             "type": [
               "string",
@@ -360,6 +395,13 @@
               "string",
               "null"
             ]
+          },
+          "valid_at": {
+            "title": "1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -367,7 +409,7 @@
       "name": "memory_list"
     },
     {
-      "description": "Load top-k recent +",
+      "description": "Load top-k recent + high-priority memories from a Family",
       "inputSchema": {
         "properties": {
           "family": {
@@ -423,7 +465,7 @@
       "name": "memory_smart_load"
     },
     {
-      "description": "Return a hierarchical tree of",
+      "description": "Return a hierarchical tree of namespaces with memory counts",
       "inputSchema": {
         "properties": {
           "depth": {
@@ -508,7 +550,7 @@
       "name": "memory_entity_get_by_alias"
     },
     {
-      "description": "Ordered fact timeline for an",
+      "description": "Ordered fact timeline for an entity (outbound KG links by valid_from)",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -542,9 +584,22 @@
       "name": "memory_kg_timeline"
     },
     {
-      "description": "Mark a KG link as superseded by",
+      "description": "Mark a KG link as superseded by setting its valid_until column",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cascade": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "relation": {
             "type": "string"
           },
@@ -571,7 +626,7 @@
       "name": "memory_kg_invalidate"
     },
     {
-      "description": "Outbound KG traversal from a",
+      "description": "Outbound KG traversal from a source memory (<=5 hops)",
       "inputSchema": {
         "properties": {
           "allowed_agents": {
@@ -580,6 +635,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "as_agent": {
+            "title": "3171 — #151 scope-visibility agent (honoured but undeclared until the",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -700,9 +762,16 @@
       "name": "memory_lineage"
     },
     {
-      "description": "Get a specific memory by ID,",
+      "description": "Get a specific memory by ID",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           }
@@ -718,6 +787,13 @@
       "description": "Create a typed link between two",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "relation": {
             "type": [
               "string",
@@ -822,7 +898,7 @@
       "name": "memory_replay"
     },
     {
-      "description": "Discover runtime capabilities",
+      "description": "Discover runtime capabilities; full per-tool docs: verbose=true",
       "inputSchema": {
         "properties": {
           "accept": {

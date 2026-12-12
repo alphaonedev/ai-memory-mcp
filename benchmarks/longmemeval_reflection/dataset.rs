@@ -195,6 +195,8 @@ pub fn generate_scenarios() -> Vec<Scenario> {
             let ts = (base - Duration::minutes(j_i64)).to_rfc3339();
             observations.push(Memory {
                 cid: None,
+                valid_from: None,
+                valid_until: None,
                 // Deterministic id derived from scenario + j so a
                 // re-materialised snapshot is byte-identical.
                 id: format!("{scenario_id}-obs-{j:02}"),
@@ -221,6 +223,9 @@ pub fn generate_scenarios() -> Vec<Scenario> {
                 metadata: serde_json::json!({
                     "agent_id": "bench-l3-lme-refl",
                     "scenario_id": scenario_id,
+                    // #8850: the curator pass reads as the curator
+                    // identity; collective rows are readable by it.
+                    "scope": "collective",
                 }),
                 reflection_depth: 0,
                 memory_kind: MemoryKind::Observation,

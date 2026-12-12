@@ -82,16 +82,24 @@ pub fn handle_lineage(
         .ok_or(crate::errors::msg::ID_REQUIRED)?;
     validate::validate_id(id).map_err(|e| e.to_string())?;
 
-    // #1800 discipline — when a visibility caller is resolved, gate on the
-    // ROOT memory's ownership: if the root row exists and is not visible to
-    // the caller, refuse rather than leak its provenance neighborhood. A
-    // `None` caller (single-tenant trust-all) or a missing root proceeds
-    // unchanged (mirrors `handle_find_paths`).
-    if let Some(caller) = caller
-        && let Ok(Some(mem)) = db::get(conn, id)
-        && !crate::visibility::is_visible_to_caller(&mem, caller)
+    // #3498: naming an anchor explicitly requests its namespace.
+    // Use the unfiltered row so hidden lifecycle states
+    // cannot skip the source check (#3270); lookup failures fail closed.
     {
-        return Err(crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER.to_string());
+        match db::get_any(conn, id) {
+            Ok(Some(mem))
+                if !crate::visibility::is_readable_on_query(&mem, caller, Some(&mem.namespace)) =>
+            {
+                return Err(crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER.to_string());
+            }
+            // Visible row (incl. the owner's own hidden root) or a genuinely
+            // absent root → proceed unchanged.
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!("handle_lineage: root ownership lookup failed: {e}");
+                return Err(crate::errors::msg::INTERNAL_SERVER_ERROR.to_string());
+            }
+        }
     }
 
     let direction = params[crate::mcp::param_names::DIRECTION]
@@ -112,10 +120,19 @@ pub fn handle_lineage(
             ));
         }
     }
-    // Depth-budget violations surface their message verbatim (the
-    // kg_query/find_paths convention) so callers can tell "you asked for
-    // too much" from a real fault.
-    .map_err(|e| e.to_string())?;
+    // Depth-budget violations keep their message verbatim through the
+    // funnel typed refusal root (the kg_query/find_paths convention) so
+    // callers can tell "you asked for too much" from a real fault; driver
+    // faults render as the storage class.
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("lineage", e))?;
+
+    let nodes: Vec<_> = nodes
+        .into_iter()
+        .filter(|node| {
+            matches!(db::get_any(conn, &node.id), Ok(Some(mem))
+            if crate::visibility::is_readable_on_query(&mem, caller, None))
+        })
+        .collect();
 
     // v1.0.0 R20 (#1958) — surface the root's read-time min-propagated trust
     // tier: min(own attest_level, all recorded ancestors' attest_levels) over
@@ -179,6 +196,8 @@ mod g13_1859_tests {
             id: "22222222-2222-4222-8222-222222222222".to_string(),
             title: "root".to_string(),
             content: "no provenance".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Default::default()
         };
         db::insert(&conn, &mem).unwrap();
@@ -186,5 +205,50 @@ mod g13_1859_tests {
         assert_eq!(out["count"], 0);
         assert_eq!(out["direction"], "ancestors");
         assert!(out["nodes"].as_array().unwrap().is_empty());
+    }
+
+    /// Insert a row owned by `owner`, then raw-tombstone it (bypassing the
+    /// transition gate, exactly as the consolidation / quarantine system
+    /// paths do), so `db::get` hides it but `db::get_any` still sees it.
+    fn seed_owned_tombstoned(conn: &rusqlite::Connection, id: &str, owner: &str) {
+        let mut mem = crate::models::Memory {
+            id: id.to_string(),
+            title: "private root".to_string(),
+            content: "secret ancestry".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            ..Default::default()
+        };
+        mem.metadata = json!({ "agent_id": owner });
+        db::insert(conn, &mem).unwrap();
+        conn.execute(
+            "UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = ?1",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    /// v1.0.0 #3270 — the caller-owns gate is TOTAL over a HIDDEN root. Before
+    /// the fix, `db::get` returned `Ok(None)` for a tombstoned row, so the
+    /// `if let Ok(Some(mem))` chain skipped the gate and a NON-owner walked the
+    /// owner's conserved ancestry. The gate now reads unfiltered: a non-owner
+    /// is refused, the owner still gets through.
+    #[test]
+    fn memory_lineage_hidden_root_refuses_non_owner_and_admits_owner() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let id = "33333333-3333-4333-8333-333333333333";
+        seed_owned_tombstoned(&conn, id, "alice");
+
+        // Non-owner is refused (was: silently walked the hidden root).
+        let err = handle_lineage(&conn, &json!({ "id": id }), Some("bob")).unwrap_err();
+        assert_eq!(
+            err,
+            crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER,
+            "a non-owner must be refused the hidden root's lineage (no cross-principal disclosure)"
+        );
+
+        // Owner keeps access to their own tombstoned root's conserved lineage.
+        let out = handle_lineage(&conn, &json!({ "id": id }), Some("alice")).unwrap();
+        assert_eq!(out["count"], 0);
     }
 }

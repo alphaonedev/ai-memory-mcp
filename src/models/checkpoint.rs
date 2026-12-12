@@ -78,6 +78,20 @@ pub enum ConditionType {
     /// `GovernanceVerdict` precedent). Lives under the reserved
     /// [`crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE`].
     PeerHeadEntanglement,
+    /// v1.0.0 #2004 (R75) — an operator-invoked crypto-agility RE-ANCHOR
+    /// ceremony record. The `re-anchor/v1` signed bridge (spec §5.3,
+    /// [`crate::identity::re_anchor`]) countersigns "the NEW suite key has seen
+    /// the prior-suite `signed_events` chain head H at sequence N," so a future
+    /// crypto-suite rotation (PQ at checkpoint granularity) does not break the
+    /// audit chain. Its `resolution` carries the `ReAnchorRecord` fields + the
+    /// detached `re_anchor` signature; a verify path re-runs
+    /// [`crate::identity::re_anchor::verify_re_anchor`] +
+    /// [`crate::identity::suite::verify_suite_binding`]. Mirrors the
+    /// [`Self::AuditHeadWitness`] off-daemon-custody, K1-pinnable persistence
+    /// (2×5 vote `4d3ea1c5`; verdict A-synthesis). Free-TEXT condition type —
+    /// no schema migration (the SAL enforces the closed set). Universal
+    /// `suite_tag` across all signed classes stays v1.x-deferred.
+    ReAnchor,
 }
 
 impl ConditionType {
@@ -94,6 +108,7 @@ impl ConditionType {
             Self::GovernanceEnforcement => "governance_enforcement",
             Self::EpochAdvance => "epoch_advance",
             Self::PeerHeadEntanglement => "peer_head_entanglement",
+            Self::ReAnchor => "re_anchor",
         }
     }
 
@@ -110,7 +125,74 @@ impl ConditionType {
             "governance_enforcement" => Some(Self::GovernanceEnforcement),
             "epoch_advance" => Some(Self::EpochAdvance),
             "peer_head_entanglement" => Some(Self::PeerHeadEntanglement),
+            "re_anchor" => Some(Self::ReAnchor),
             _ => None,
+        }
+    }
+
+    /// Every variant, declaration order. MCP `tools/list` enum lists
+    /// (#3378) iterate this so the wire vocabulary cannot drift from
+    /// [`Self::from_str`] / [`Self::as_str`].
+    pub const ALL: [Self; 10] = [
+        Self::Approval,
+        Self::ExternalSignal,
+        Self::ConditionPredicate,
+        Self::Deadline,
+        Self::AuditHeadWitness,
+        Self::GovernanceVerdict,
+        Self::GovernanceEnforcement,
+        Self::EpochAdvance,
+        Self::PeerHeadEntanglement,
+        Self::ReAnchor,
+    ];
+
+    /// Variants a caller may mint via `memory_checkpoint_create`.
+    /// Matches `federation::receive_auth::condition_type_is_reserved`
+    /// inverted: reserved substrate anchors are emitted by the
+    /// substrate itself, never by a caller. `EpochAdvance` is
+    /// caller-mintable (federated freeze-anchor).
+    pub const CALLER_MINTABLE: [Self; 5] = [
+        Self::Approval,
+        Self::ExternalSignal,
+        Self::ConditionPredicate,
+        Self::Deadline,
+        Self::EpochAdvance,
+    ];
+
+    /// Index of this variant in [`Self::ALL`] (declaration order, 0..N).
+    /// Completeness pin (#3378 unit 3): exhaustive so a new variant fails
+    /// to compile, and the const block below asserts `ALL.len() == N` and
+    /// `ALL[i].variant_index() == i` so ALL cannot silently omit it.
+    const fn variant_index(self) -> usize {
+        match self {
+            Self::Approval => 0,
+            Self::ExternalSignal => 1,
+            Self::ConditionPredicate => 2,
+            Self::Deadline => 3,
+            Self::AuditHeadWitness => 4,
+            Self::GovernanceVerdict => 5,
+            Self::GovernanceEnforcement => 6,
+            Self::EpochAdvance => 7,
+            Self::PeerHeadEntanglement => 8,
+            Self::ReAnchor => 9,
+        }
+    }
+
+    /// Completeness pin (#3378 unit 3): a new variant must be classified
+    /// as caller-mintable or reserved, so [`Self::CALLER_MINTABLE`] cannot
+    /// silently omit it.
+    const fn caller_mintable_exhaustive(self) -> bool {
+        match self {
+            Self::Approval
+            | Self::ExternalSignal
+            | Self::ConditionPredicate
+            | Self::Deadline
+            | Self::EpochAdvance => true,
+            Self::AuditHeadWitness
+            | Self::GovernanceVerdict
+            | Self::GovernanceEnforcement
+            | Self::PeerHeadEntanglement
+            | Self::ReAnchor => false,
         }
     }
 }
@@ -157,7 +239,63 @@ impl CheckpointState {
             _ => None,
         }
     }
+
+    /// Every variant, declaration order. MCP `tools/list` enum lists
+    /// (#3378) iterate this so the wire vocabulary cannot drift from
+    /// [`Self::from_str`] / [`Self::as_str`].
+    pub const ALL: [Self; 4] = [Self::Pending, Self::Resolved, Self::Rejected, Self::Expired];
+
+    /// Values `memory_checkpoint_resolve.state` accepts (`resolved` /
+    /// `rejected`). Pending/expired are lifecycle observations, not
+    /// caller-supplied resolutions.
+    pub const RESOLUTION: [Self; 2] = [Self::Resolved, Self::Rejected];
+
+    /// Index of this variant in [`Self::ALL`] (declaration order, 0..N).
+    /// Completeness pin (#3378 unit 3): exhaustive so a new variant fails
+    /// to compile, and the const block below asserts `ALL.len() == N` and
+    /// `ALL[i].variant_index() == i` so ALL cannot silently omit it.
+    const fn variant_index(self) -> usize {
+        match self {
+            Self::Pending => 0,
+            Self::Resolved => 1,
+            Self::Rejected => 2,
+            Self::Expired => 3,
+        }
+    }
+
+    /// Completeness pin (#3378 unit 3): a new variant must be classified
+    /// as a caller-supplied resolution or a lifecycle observation.
+    const fn resolution_exhaustive(self) -> bool {
+        match self {
+            Self::Resolved | Self::Rejected => true,
+            Self::Pending | Self::Expired => false,
+        }
+    }
 }
+
+const _: () = {
+    const N: usize = 10;
+    assert!(ConditionType::ALL.len() == N);
+    let mut i = 0;
+    while i < N {
+        assert!(ConditionType::ALL[i].variant_index() == i);
+        i += 1;
+    }
+};
+
+const _: fn(ConditionType) -> bool = ConditionType::caller_mintable_exhaustive;
+
+const _: () = {
+    const N: usize = 4;
+    assert!(CheckpointState::ALL.len() == N);
+    let mut i = 0;
+    while i < N {
+        assert!(CheckpointState::ALL[i].variant_index() == i);
+        i += 1;
+    }
+};
+
+const _: fn(CheckpointState) -> bool = CheckpointState::resolution_exhaustive;
 
 /// A conditional coordination gate — one row in the Pillar-1 `checkpoints`
 /// table. Mirrors the v61 `checkpoints` table 1:1.
@@ -194,19 +332,36 @@ mod tests {
 
     #[test]
     fn condition_type_roundtrips_str() {
-        for c in [
-            ConditionType::Approval,
-            ConditionType::ExternalSignal,
-            ConditionType::ConditionPredicate,
-            ConditionType::Deadline,
-            ConditionType::AuditHeadWitness,
-            ConditionType::GovernanceVerdict,
-            ConditionType::GovernanceEnforcement,
-            ConditionType::EpochAdvance,
-            ConditionType::PeerHeadEntanglement,
-        ] {
+        assert_eq!(ConditionType::ALL.len(), 10);
+        for (i, c) in ConditionType::ALL.into_iter().enumerate() {
+            assert_eq!(c.variant_index(), i);
             assert_eq!(ConditionType::from_str(c.as_str()), Some(c));
         }
+    }
+
+    #[test]
+    fn caller_mintable_is_exactly_the_non_reserved_kinds() {
+        for c in ConditionType::ALL {
+            let mintable = ConditionType::CALLER_MINTABLE.contains(&c);
+            let reserved = matches!(
+                c,
+                ConditionType::AuditHeadWitness
+                    | ConditionType::GovernanceVerdict
+                    | ConditionType::GovernanceEnforcement
+                    | ConditionType::PeerHeadEntanglement
+                    | ConditionType::ReAnchor
+            );
+            assert_eq!(
+                mintable, !reserved,
+                "CALLER_MINTABLE drifted from reserved-kind SSOT for {c:?}"
+            );
+            assert_eq!(
+                mintable,
+                c.caller_mintable_exhaustive(),
+                "CALLER_MINTABLE drifted from caller_mintable_exhaustive for {c:?}"
+            );
+        }
+        assert_eq!(ConditionType::CALLER_MINTABLE.len(), 5);
     }
 
     #[test]
@@ -223,13 +378,21 @@ mod tests {
 
     #[test]
     fn checkpoint_state_roundtrips_str() {
-        for s in [
-            CheckpointState::Pending,
-            CheckpointState::Resolved,
-            CheckpointState::Rejected,
-            CheckpointState::Expired,
-        ] {
+        assert_eq!(CheckpointState::ALL.len(), 4);
+        for (i, s) in CheckpointState::ALL.into_iter().enumerate() {
+            assert_eq!(s.variant_index(), i);
             assert_eq!(CheckpointState::from_str(s.as_str()), Some(s));
+        }
+        assert_eq!(
+            CheckpointState::RESOLUTION,
+            [CheckpointState::Resolved, CheckpointState::Rejected]
+        );
+        for s in CheckpointState::ALL {
+            assert_eq!(
+                CheckpointState::RESOLUTION.contains(&s),
+                s.resolution_exhaustive(),
+                "RESOLUTION drifted from resolution_exhaustive for {s:?}"
+            );
         }
     }
 

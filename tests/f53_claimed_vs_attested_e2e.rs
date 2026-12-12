@@ -26,6 +26,8 @@
 //! Deliberately NO detect→evict round-trip — the FED-RQ-02 equivocation
 //! runtime (auto-eviction) is DEFERRED to v1.x (see ADR-002).
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
@@ -57,9 +59,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     )));
     #[cfg(feature = "sal")]
     let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         std::sync::Arc::new(ai_memory::store::sqlite::SqliteStore::open(&p).expect("open store"))
     };
     let app_state = ai_memory::handlers::AppState {
@@ -76,7 +78,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -85,18 +87,31 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let router = ai_memory::build_router(
         ai_memory::handlers::ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         },
         app_state,
     );
@@ -105,6 +120,12 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
 
 fn reset_env() {
     unsafe {
+        // #3582: explicit Standard namespace opt-out lets this downstream
+        // control run; the required-scope refusal is pinned in its own suite.
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
         std::env::set_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0");
         std::env::remove_var("AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS");
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
@@ -150,7 +171,7 @@ async fn stored_attest_level(db: &ai_memory::handlers::Db, id: &str) -> Option<S
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn write_attestation_claimed_vs_agent_attested() {
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
 
@@ -161,11 +182,15 @@ async fn write_attestation_claimed_vs_agent_attested() {
     {
         let lock = db.lock().await;
         ai_memory::storage::register_agent(&lock.0, author, "nhi", &[]).expect("register");
-        ai_memory::storage::bind_agent_pubkey(&lock.0, author, &kp.public_base64()).expect("bind");
+        ai_memory::storage::bind_agent_pubkey_with_keypair(&lock.0, author, &kp).expect("bind");
     }
 
     let ns = "f53-write";
-    let created_at = chrono::Utc::now().to_rfc3339();
+    // #3422 — the attestation funnel accepts ONLY the canonical
+    // storage-stable rendering (UTC, `+00:00`, microsecond-truncated):
+    // it is the one form both backends return byte-for-byte, so the
+    // signature stays re-derivable from the persisted row.
+    let created_at = ai_memory::identity::attest::now_attestable_rfc3339();
     let content = "F-53 write-attestation body, long enough to be meaningful prose.";
     let title = "f53 attested write";
 
@@ -234,7 +259,6 @@ async fn write_attestation_claimed_vs_agent_attested() {
     });
     let (status2, _) = post_push(&router, &claimed_body, author).await;
     assert_eq!(status2, StatusCode::OK, "unsigned relay accepts (claimed)");
-    drop(guard);
 
     assert_eq!(
         stored_attest_level(&db, &signed_id).await.as_deref(),
@@ -330,14 +354,14 @@ async fn checkpoint_attestation_claimed_vs_attested() {
     // Attested: signed by the resolver's enrolled key → Accept (both modes).
     assert_eq!(
         authorize_remote_checkpoint_resolution(&r, &sig, Some(&resolver.public), true),
-        CheckpointResolutionAuthz::Accept,
+        CheckpointResolutionAuthz::Accept(resolver.public),
         "signed + enrolled → attested Accept (fail-closed mode)"
     );
 
     // Claimed lane: unsigned → permissive Accept, fail-closed RejectUnsigned.
     assert_eq!(
         authorize_remote_checkpoint_resolution(&r, &[], None, false),
-        CheckpointResolutionAuthz::Accept,
+        CheckpointResolutionAuthz::AcceptUnverified,
         "unsigned → permissive Accept (claimed data lane)"
     );
     assert_eq!(
@@ -377,7 +401,7 @@ async fn policy_refuse_stale_vs_current() {
     );
 
     // Persisted E2E: stale push over HTTP is refused 409 with the typed tag.
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     {
@@ -385,10 +409,12 @@ async fn policy_refuse_stale_vs_current() {
         let signing = kp.private.as_ref().expect("op private");
         let lock = db.lock().await;
         for _ in 0..3 {
+            // Autocommit connection: the append is committed on return (#7241).
             ai_memory::governance::policy_version::append_policy_advance_no_tx(
                 &lock.0, signing, "operator",
             )
-            .expect("advance policy");
+            .expect("advance policy")
+            .emit_after_commit();
         }
     }
     let sender = "ai:f53-stale-peer";
@@ -408,7 +434,6 @@ async fn policy_refuse_stale_vs_current() {
         "dry_run": false,
     });
     let (status, body) = post_push(&router, &stale, sender).await;
-    drop(guard);
     assert_eq!(
         status,
         StatusCode::CONFLICT,

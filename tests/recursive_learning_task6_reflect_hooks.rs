@@ -288,7 +288,10 @@ fn pre_reflect_deny_veto_refuses_reflection_and_writes_nothing() {
     }
 
     // Only the original src memory should exist; no reflection row landed.
-    let all = db::list(&conn, None, None, 1000, 0, None, None, None, None, None).unwrap();
+    let all = db::list(
+        &conn, None, None, 1000, 0, None, None, None, None, None, None,
+    )
+    .unwrap();
     assert_eq!(all.len(), 1, "veto must leave the DB unchanged");
     assert_eq!(all[0].id, src_id);
 
@@ -592,13 +595,16 @@ fn reflect_result_wire_shape_is_serde_clean() {
 // ─────────────────────────────────────────────────────────────────────
 
 #[test]
-fn hook_event_count_grows_to_23_with_pre_and_post_reflect() {
+fn reflect_hook_subset_encodes_to_unique_snake_case() {
+    // The v0.7.0 Task 6/8 subset (through PostReflect; excludes the
+    // v0.8.0 signal events + the L1-7 compaction events). #2637 removed
+    // the never-fired PreArchive (23 → 22); #2758 removed the never-fired
+    // PreRecall + PreSearch + the whole transcript hook family
+    // (PreTranscriptStore + PostTranscriptStore), so this subset is now 18.
     let all = [
         HookEvent::PreStore,
         HookEvent::PostStore,
-        HookEvent::PreRecall,
         HookEvent::PostRecall,
-        HookEvent::PreSearch,
         HookEvent::PostSearch,
         HookEvent::PreDelete,
         HookEvent::PostDelete,
@@ -611,17 +617,15 @@ fn hook_event_count_grows_to_23_with_pre_and_post_reflect() {
         HookEvent::PreGovernanceDecision,
         HookEvent::PostGovernanceDecision,
         HookEvent::OnIndexEviction,
-        HookEvent::PreArchive,
-        HookEvent::PreTranscriptStore,
-        HookEvent::PostTranscriptStore,
         HookEvent::PreRecallExpand,
         HookEvent::PreReflect,
         HookEvent::PostReflect,
     ];
     assert_eq!(
         all.len(),
-        23,
-        "v0.7.0 Task 6/8 raises the count from 21 to 23"
+        18,
+        "v0.7.0 Task 6/8 subset is 18 after #2637 removed pre_archive and \
+         #2758 removed pre_recall + pre_search + the transcript hook family"
     );
     // Every variant encodes to a unique snake_case string.
     let mut tags: Vec<String> = all
@@ -630,7 +634,7 @@ fn hook_event_count_grows_to_23_with_pre_and_post_reflect() {
         .collect();
     tags.sort();
     tags.dedup();
-    assert_eq!(tags.len(), 23, "every HookEvent serialises uniquely");
+    assert_eq!(tags.len(), 18, "every HookEvent serialises uniquely");
 }
 
 // ---------------------------------------------------------------------------

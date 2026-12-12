@@ -29,6 +29,12 @@ use crate::hooks::EvictionEvent;
 /// Tracing target for the HNSW eviction worker (#1558 tracing-target SSOT).
 const EVICTION_TRACE_TARGET: &str = "hnsw.eviction";
 
+/// Machine-tag for capacity evictions (`EvictionEvent.reason`) — the
+/// SSOT shared by every `VectorSearchIndex` backend (the default
+/// index here + the #1860 vectorlite backend) so hook consumers see
+/// one vocabulary regardless of the active backend.
+pub const EVICTION_REASON_MAX_ENTRIES: &str = "max_entries_reached";
+
 /// Maximum overflow entries before triggering a rebuild.
 const REBUILD_THRESHOLD: usize = 200;
 
@@ -159,6 +165,53 @@ pub fn set_strict_dim_for_test(forced: Option<bool>) {
         Some(true) => 2,
     };
     STRICT_DIM_STATE.store(v, Ordering::Relaxed);
+}
+
+/// v1.0.0 #2167 — env flag that puts embedding-space provenance into
+/// STRICT mode: a strict operator demands explicit attestation of the
+/// vector space (`ai-memory reembed` / `reembed --stamp-only`), so the
+/// [G1] boot-adoption of legacy NULL rows is DISABLED (§5) and a
+/// heterogeneous boot census degrades semantic recall to keyword
+/// (§6, the #1593 fail-closed posture). Truthy set (`1`/`true`/`yes`/
+/// `on`) mirrors the `AI_MEMORY_REQUIRE_*` gate family. Default: unset
+/// ⇒ permissive (adoption enabled, homogeneous corpora unchanged).
+pub const ENV_REQUIRE_EMBED_MODEL_MATCH: &str = "AI_MEMORY_REQUIRE_EMBED_MODEL_MATCH";
+
+/// #2167 strict embed-model-match cache. Read at a handful of boot /
+/// recall-degrade decision points, so cached behind an atomic exactly
+/// like [`STRICT_DIM_STATE`]. Tri-state: 0 = uninitialised (read env),
+/// 1 = off, 2 = on. Tests flip it via [`set_strict_embed_model_match_for_test`].
+static STRICT_EMBED_MODEL_MATCH_STATE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+/// `true` when [`ENV_REQUIRE_EMBED_MODEL_MATCH`] strict mode is on
+/// (#2167 [G1] / §6). Read at boot (adoption + census gates) and on
+/// the recall-degrade decision — a cold path, one env read cached.
+#[must_use]
+pub fn strict_embed_model_match_enabled() -> bool {
+    match STRICT_EMBED_MODEL_MATCH_STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = env_flag_truthy(ENV_REQUIRE_EMBED_MODEL_MATCH);
+            STRICT_EMBED_MODEL_MATCH_STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Test-only override for the #2167 strict embed-model-match cache
+/// ([`set_strict_dim_for_test`] twin; avoids the #2115 env-lock
+/// hazard). `Some(v)` forces the mode; `None` re-reads the env on the
+/// next check. Process-global — restore `None` before returning.
+#[doc(hidden)]
+pub fn set_strict_embed_model_match_for_test(forced: Option<bool>) {
+    let v = match forced {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    STRICT_EMBED_MODEL_MATCH_STATE.store(v, Ordering::Relaxed);
 }
 
 /// v0.9 #1005 (G4) — typed record of a dimension mismatch caught at
@@ -482,13 +535,15 @@ pub struct VectorIndex {
     /// drain in `insert()` pushes an [`EvictionEvent`] onto this
     /// channel for each evicted id; a hook-aware observer above this
     /// layer drains the channel and fires the `on_index_eviction`
-    /// chain off the hot path. Wired by the daemon at startup
-    /// (`daemon_runtime`) via [`Self::set_eviction_sink`]. Optional —
-    /// CLI / test builds that never bring up the hooks pipeline leave
-    /// it `None` and the sink-push is a no-op so eviction throughput
-    /// is unaffected. Closes the G2 / G8 "fire site exists but not
-    /// wired" gap that the prior `tracing::warn!`-only implementation
-    /// left open.
+    /// chain off the hot path. Production wiring is the vectorlite
+    /// adapter (`vectorlite.rs` forwards onto the inner index via
+    /// [`Self::set_eviction_sink`]); `spawn_eviction_observer` is
+    /// test-only. `daemon_runtime` does **not** populate this sink —
+    /// a prior comment that claimed it did was the stale other half of
+    /// the "never connected" claims-audit finding. Optional — CLI
+    /// builds that never bring up the hooks pipeline leave it `None`
+    /// and the sink-push is a no-op so eviction throughput is
+    /// unaffected.
     ///
     /// `Mutex` (not `RwLock`) because writes happen exactly twice in
     /// the process lifetime (`set_eviction_sink` at startup and
@@ -711,6 +766,44 @@ impl VectorSearchIndex for VectorIndex {
 #[must_use]
 pub fn boxed_default_index(capacity: usize, hard_fail_at_cap: bool) -> Box<dyn VectorSearchIndex> {
     Box::new(VectorIndex::empty_with_capacity(capacity, hard_fail_at_cap))
+}
+
+/// v1.0.0 #1860 — backend-RESOLVING funnel: the single seam the daemon
+/// boot path calls. Default build: identical to
+/// [`boxed_default_index`]. Under the OFF-by-default `vectorlite`
+/// feature it first offers the boot to the opt-in vectorlite backend
+/// ([`crate::vectorlite::boxed_from_env`]), which selects itself ONLY
+/// when the operator set `AI_MEMORY_VECTORLITE_EXTENSION` AND the
+/// extension loads + smoke-verifies — any failure falls closed to the
+/// default backend here (degrade, never corrupt; the ANN index is a
+/// derived artifact either way).
+#[must_use]
+pub fn boxed_configured_index(
+    capacity: usize,
+    hard_fail_at_cap: bool,
+) -> Box<dyn VectorSearchIndex> {
+    #[cfg(feature = "vectorlite")]
+    if let Some(idx) = crate::vectorlite::boxed_from_env(capacity, hard_fail_at_cap) {
+        return idx;
+    }
+    boxed_default_index(capacity, hard_fail_at_cap)
+}
+
+/// v1.0.0 #1860 — the `Arc`-shaped twin of [`boxed_configured_index`]
+/// for the MCP stdio boot path (which shares its index with the warm
+/// thread via `Arc<dyn VectorSearchIndex>`). Same resolution + same
+/// fail-closed fallback; both funnels share
+/// `crate::vectorlite::from_env` so the semantics cannot drift.
+#[must_use]
+pub fn arc_configured_index(
+    capacity: usize,
+    hard_fail_at_cap: bool,
+) -> std::sync::Arc<dyn VectorSearchIndex> {
+    #[cfg(feature = "vectorlite")]
+    if let Some(idx) = crate::vectorlite::from_env(capacity, hard_fail_at_cap) {
+        return std::sync::Arc::new(idx);
+    }
+    std::sync::Arc::new(VectorIndex::empty_with_capacity(capacity, hard_fail_at_cap))
 }
 
 impl VectorIndex {
@@ -962,7 +1055,7 @@ impl VectorIndex {
                 tracing::warn!(
                     target: EVICTION_TRACE_TARGET,
                     evicted_id = %evicted_id,
-                    reason = "max_entries_reached",
+                    reason = EVICTION_REASON_MAX_ENTRIES,
                     max_entries = max_entries,
                     "hnsw index evicting oldest entry: cap reached"
                 );
@@ -974,7 +1067,7 @@ impl VectorIndex {
                     let payload = EvictionEvent::new(
                         evicted_id.clone(),
                         String::new(), // namespace not in scope at hnsw layer
-                        "max_entries_reached",
+                        EVICTION_REASON_MAX_ENTRIES,
                     );
                     let _ = sink.send(payload);
                 }
@@ -1086,7 +1179,30 @@ impl VectorIndex {
             Err(poisoned) => poisoned.into_inner(),
         };
         state.all_entries.retain(|(eid, _)| eid != id);
+        let overflow_len_before = state.overflow.len();
         state.overflow.retain(|(eid, _)| eid != id);
+        // v1.0.0 FBL-05 — bump the overflow generation whenever a remove
+        // actually drops an entry from `overflow`. `try_swap_warming` trims
+        // overflow by COUNT (`drain(..overflow_at_snapshot)`), assuming the
+        // first N entries are exactly the snapshot-covered ones now in the
+        // rebuilt graph. A `retain` that removes an entry from within that
+        // covered prefix SHIFTS every later overflow entry left by one, so a
+        // positional drain would reap a post-snapshot insert that is NOT in
+        // the new graph — silently dropping it from BOTH overflow and the
+        // graph (a searchability data-loss), while `is_fully_searchable`
+        // still reads true because `graph_entry_count` counts the
+        // removed-but-in-graph entry. Bumping the generation makes the
+        // in-flight rebuild's snapshot detected as stale at swap time
+        // (`result.overflow_generation != state.overflow_generation`), so the
+        // warming result is DROPPED without draining and the next rebuild
+        // captures the post-remove state cleanly — mirroring the eviction
+        // `overflow.clear()` guard (#1074). Only bump when overflow actually
+        // shrank: a remove that touched only `all_entries` (id absent from
+        // overflow) leaves overflow positions intact and must not needlessly
+        // discard a valid in-flight rebuild.
+        if state.overflow.len() != overflow_len_before {
+            state.overflow_generation = state.overflow_generation.wrapping_add(1);
+        }
         // v0.7.0 #1087 — invalidate cached valid_ids set after remove.
         state.valid_ids_cache = None;
         // Note: the HNSW index itself is immutable — removed IDs are filtered
@@ -2384,6 +2500,108 @@ mod d1_968_tests {
         assert!(
             gen_after > gen_initial,
             "eviction-clear path must bump overflow_generation (#1074)"
+        );
+    }
+
+    // v1.0.0 FBL-05 — `remove()` that drops an entry from `overflow` must
+    // bump `overflow_generation` (the same invariant eviction's
+    // `overflow.clear()` upholds). A `retain` that removes an overflow entry
+    // shifts every later overflow position left by one; the positional
+    // `try_swap_warming` drain would then reap a DIFFERENT entry than the
+    // snapshot covered. Only a remove that actually shrinks overflow bumps —
+    // a remove of a graph-only entry (absent from overflow) leaves positions
+    // intact and must NOT needlessly discard an in-flight rebuild.
+    #[test]
+    fn remove_from_overflow_bumps_generation_fbl_05() {
+        let idx = VectorIndex::empty();
+        idx.insert("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0]));
+        idx.insert("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0]));
+        let gen_before = idx.inner.lock().unwrap().overflow_generation;
+
+        // Removing an entry PRESENT in overflow shrinks it → generation bumps.
+        idx.remove("alpha");
+        let gen_after_present = idx.inner.lock().unwrap().overflow_generation;
+        assert!(
+            gen_after_present > gen_before,
+            "remove() of an overflow-resident entry must bump overflow_generation (FBL-05)"
+        );
+
+        // Removing an ABSENT id does not touch overflow → generation stable.
+        idx.remove("never-existed");
+        let gen_after_absent = idx.inner.lock().unwrap().overflow_generation;
+        assert_eq!(
+            gen_after_absent, gen_after_present,
+            "remove() of an absent id must NOT bump the generation (no wasted rebuild)"
+        );
+    }
+
+    // v1.0.0 FBL-05 regression — a `remove()` during an in-flight rebuild
+    // must NOT let the double-buffer swap silently drop a post-snapshot
+    // insert. The swap trims overflow POSITIONALLY (`drain(..N)` where N is
+    // the snapshot-time overflow length), assuming the first N entries are
+    // exactly the snapshot-covered ones now in the rebuilt graph. A remove
+    // inside that prefix shifts a post-snapshot insert INTO the drained
+    // window, so a stale swap would reap it from BOTH overflow and the graph.
+    // With the generation guard, the mid-rebuild remove bumps the generation,
+    // the swap detects its snapshot as stale, and DROPS the warming result
+    // without draining — the post-snapshot insert survives (searchable via
+    // the overflow linear scan) and the next rebuild captures cleanly.
+    #[test]
+    fn remove_during_rebuild_does_not_drop_post_snapshot_insert_fbl_05() {
+        let idx = VectorIndex::empty();
+        // `alpha` + `beta` are the snapshot-covered prefix (overflow_at_snapshot
+        // = 2); `gamma` is the post-snapshot insert that is NOT in the graph.
+        idx.insert("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0]));
+        idx.insert("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0]));
+        idx.insert("gamma".to_string(), make_embedding(&[0.0, 0.0, 1.0, 0.0]));
+
+        // Capture the generation the (fictional) rebuild snapshot would carry
+        // BEFORE the racing remove — exactly what `rebuild_async` records.
+        let snapshot_generation = idx.inner.lock().unwrap().overflow_generation;
+
+        // A remove() lands mid-rebuild, dropping `alpha` from the snapshot
+        // prefix. `beta` + `gamma` shift left; with the FBL-05 fix the
+        // generation bumps so the snapshot below is now stale.
+        idx.remove("alpha");
+
+        // Park a warming result carrying the PRE-remove snapshot generation +
+        // the snapshot-time overflow length (2) — the shape `rebuild_async`
+        // would have produced had it completed just as the remove landed.
+        {
+            let mut w = idx.warming.lock().unwrap();
+            *w = Some(RebuildResult {
+                hnsw: None,
+                overflow_at_snapshot: 2,
+                overflow_generation: snapshot_generation,
+                entries_in_graph: 2,
+            });
+        }
+
+        // The swap MUST refuse (stale-by-generation) and MUST NOT drain.
+        let swapped = idx.try_swap_warming();
+        assert!(
+            !swapped,
+            "a remove() mid-rebuild must invalidate the snapshot so the swap is dropped (FBL-05)"
+        );
+
+        // `gamma` — the post-snapshot insert — must still be searchable. Under
+        // the pre-fix positional drain it would have been reaped out of
+        // overflow (and it is not in any graph), i.e. silently lost.
+        let hits = idx.search(&make_embedding(&[0.0, 0.0, 1.0, 0.0]), 5);
+        assert!(
+            hits.iter().any(|h| h.id == "gamma"),
+            "the post-snapshot insert must survive a remove-during-rebuild (FBL-05); hits={:?}",
+            hits.iter().map(|h| &h.id).collect::<Vec<_>>()
+        );
+        // `beta` (also shifted by the remove) survives too.
+        assert!(
+            idx.inner
+                .lock()
+                .unwrap()
+                .overflow
+                .iter()
+                .any(|(id, _)| id == "beta"),
+            "beta must remain in overflow (no positional drain occurred)"
         );
     }
 

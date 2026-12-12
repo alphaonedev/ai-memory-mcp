@@ -33,14 +33,16 @@
 
 #![cfg(feature = "sal")]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::models::{
     ConfidenceSource, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
 use ai_memory::store::{CallerContext, Filter, MemoryStore, sqlite::SqliteStore};
 use serde_json::json;
-use tempfile::NamedTempFile;
 
 const NS: &str = "shared-ns-sal-910";
 
@@ -77,8 +79,8 @@ fn make_memory(title: &str, content: &str, owner: &str, scope: &str) -> Memory {
     }
 }
 
-async fn fixture() -> (Arc<dyn MemoryStore>, NamedTempFile, String, String) {
-    let f = NamedTempFile::new().expect("tempfile");
+async fn fixture() -> (Arc<dyn MemoryStore>, SidecarTempFile, String, String) {
+    let f = SidecarTempFile::new().expect("tempfile");
     let store: Arc<dyn MemoryStore> =
         Arc::new(SqliteStore::open(f.path()).expect("open SqliteStore"));
     let alice_ctx = CallerContext::for_agent("alice");
@@ -114,10 +116,11 @@ async fn fixture() -> (Arc<dyn MemoryStore>, NamedTempFile, String, String) {
 async fn bob_list_excludes_alice_private_910_sal() {
     let (store, _f, _pid, _cid) = fixture().await;
     let bob = CallerContext::for_agent("bob");
-    let filter = Filter {
-        namespace: Some(NS.to_string()),
-        limit: 100,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(NS.to_string());
+        __f.limit = 100;
+        __f
     };
     let rows = store.list(&bob, &filter).await.expect("list");
     assert_eq!(
@@ -143,10 +146,11 @@ async fn bob_list_excludes_alice_private_910_sal() {
 async fn alice_list_includes_own_private_910_sal() {
     let (store, _f, _pid, _cid) = fixture().await;
     let alice = CallerContext::for_agent("alice");
-    let filter = Filter {
-        namespace: Some(NS.to_string()),
-        limit: 100,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(NS.to_string());
+        __f.limit = 100;
+        __f
     };
     let rows = store.list(&alice, &filter).await.expect("list");
     assert_eq!(
@@ -164,10 +168,11 @@ async fn alice_list_includes_own_private_910_sal() {
 async fn bob_search_excludes_alice_private_910_sal() {
     let (store, _f, _pid, _cid) = fixture().await;
     let bob = CallerContext::for_agent("bob");
-    let filter = Filter {
-        namespace: Some(NS.to_string()),
-        limit: 100,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(NS.to_string());
+        __f.limit = 100;
+        __f
     };
     let rows = store.search(&bob, "body", &filter).await.expect("search");
     for r in &rows {
@@ -188,10 +193,11 @@ async fn bob_search_excludes_alice_private_910_sal() {
 async fn alice_search_includes_own_private_910_sal() {
     let (store, _f, _pid, _cid) = fixture().await;
     let alice = CallerContext::for_agent("alice");
-    let filter = Filter {
-        namespace: Some(NS.to_string()),
-        limit: 100,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(NS.to_string());
+        __f.limit = 100;
+        __f
     };
     let rows = store
         .search(&alice, "private", &filter)
@@ -211,10 +217,11 @@ async fn alice_search_includes_own_private_910_sal() {
 async fn bob_recall_excludes_alice_private_910_sal() {
     let (store, _f, _pid, _cid) = fixture().await;
     let bob = CallerContext::for_agent("bob");
-    let filter = Filter {
-        namespace: Some(NS.to_string()),
-        limit: 100,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(NS.to_string());
+        __f.limit = 100;
+        __f
     };
     let results = store
         .recall_hybrid(&bob, "body", None, &filter)
@@ -293,6 +300,8 @@ async fn bob_find_paths_drops_invisible_nodes_910_sal() {
         observed_by: None,
         signature: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     };
     store.link(&alice_ctx, &link).await.expect("link");
 
@@ -355,7 +364,12 @@ fn effective_principal_prefers_as_agent_over_agent_id() {
 
 #[test]
 fn is_visible_to_caller_predicate_truth_table() {
-    use ai_memory::store::is_visible_to_caller;
+    // #3549 — the bare predicate is retired; the truth table is asserted
+    // through the ONE public read funnel with the row's own namespace named
+    // (which lifts the #3348 ambient gate — byte-identical to the old call).
+    let is_visible_to_caller = |row: &ai_memory::models::Memory, caller: &str| {
+        ai_memory::visibility::is_readable_on_query(row, Some(caller), Some(row.namespace.as_str()))
+    };
 
     let private_alice = make_memory("t-1", "c", "alice", "private");
     let collective = make_memory("t-2", "c", "alice", "collective");

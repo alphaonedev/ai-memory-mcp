@@ -30,18 +30,23 @@
 //!    soft-wrap copy-paste artefacts surface a clear "unexpected character"
 //!    error rather than a misleading length error further down.
 //!
-//! 3. **Layer 2 (client side)** — `build_rustls_client_config` builds a
-//!    `rustls::ClientConfig` with client-cert auth and a "dangerously-accept-
-//!    any-server-cert" verifier. Used by the sync-daemon to present its
-//!    client cert on every outbound request while connecting to peers with
-//!    self-signed server certs. Peer authenticity is established on the
-//!    other direction (they verify us via `--mtls-allowlist`).
+//! 3. **Layer 2b (client side)** — outbound peer SERVER-cert verification.
+//!    [`select_sync_tls_mode`] is the single decision point: server-cert
+//!    PINNING (`AI_MEMORY_FED_PEER_FINGERPRINTS`, fail-closed for unpinned
+//!    hosts) wins; otherwise the secure default is normal CA validation
+//!    (`SyncTlsMode::CaValidated`, #1794). The accept-ANY disposition is
+//!    reachable ONLY when the operator BOTH passes
+//!    `--insecure-skip-server-verify` (itself gated on an mTLS client cert)
+//!    AND explicitly sets `AI_MEMORY_FED_REQUIRE_SERVER_VERIFY` to a falsy
+//!    token (#2448) — otherwise the mode selector REFUSES, so federation
+//!    never pushes plaintext memory content to an unauthenticated server by
+//!    default or by a single flag.
 //!
 //! Every public symbol below is move-extracted byte-for-byte from `main.rs`
 //! at the W3 commit, with `pub` added for cross-module visibility. Behaviour
 //! must remain bit-for-bit identical at the call sites.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -61,6 +66,154 @@ pub const FED_PEER_FINGERPRINTS_ENV: &str = "AI_MEMORY_FED_PEER_FINGERPRINTS";
 /// a const so the no-hardcoded-literal gate sees one named site, not the
 /// same string scattered across the parser's bail arms.
 const PEER_FP_LABEL: &str = "peer fingerprint file";
+
+/// #9954 — the read cap on the peer server-cert pin file. One pin line is
+/// about 80 bytes, so 64 KiB holds roughly 800 pins: far above any real
+/// federation. A file larger than this is refused (fail closed), never
+/// read to the end.
+pub const PEER_FP_FILE_MAX_BYTES: u64 = 64 * 1024;
+
+/// #9954 — the shared pin-file case table (loader and doctor-row tests).
+#[cfg(test)]
+pub(crate) mod pin_file_cases;
+
+/// **[#2448, v1.0.0]** Env var gating the outbound federation accept-ANY
+/// server-cert disposition. Defaults **ON** (fail-closed): with it enabled,
+/// [`select_sync_tls_mode`] REFUSES to resolve
+/// [`SyncTlsMode::AcceptAny`], so `--insecure-skip-server-verify` no longer
+/// suffices on its own to disable peer server-cert verification.
+///
+/// Federation replicates PLAINTEXT memory content and is NOT end-to-end
+/// encrypted (`src/encryption/mod.rs`, #1968), so an unauthenticated server
+/// on that wire is a direct content-disclosure surface for a DNS/BGP-position
+/// adversary. The compensating control the accept-any posture historically
+/// leaned on — the peer fingerprint-pinning OUR client cert via
+/// `--mtls-allowlist` — protects the PEER from an impostor client; it does
+/// not protect US from an impostor SERVER, and that is the direction that
+/// governs content confidentiality.
+///
+/// Setting an explicit falsy token (`0`/`false`/`no`/`off`) is the
+/// staged-rollout escape hatch (the `AI_MEMORY_FED_REQUIRE_WRITE_SIG` #94 /
+/// `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG` #125 shape). It is strictly
+/// ADDITIVE to the pre-existing requirements, never a cheaper path: accept-any
+/// still ALSO requires `--insecure-skip-server-verify` plus BOTH
+/// `--client-cert` and `--client-key`. Under the `asi-hard` posture the knob
+/// is PINNED to `1` by `security_profile::KNOBS`, so the escape hatch itself
+/// is no-disable there (a falsy override refuses boot).
+pub const FED_REQUIRE_SERVER_VERIFY_ENV: &str = "AI_MEMORY_FED_REQUIRE_SERVER_VERIFY";
+
+/// The canonical falsy token for [`FED_REQUIRE_SERVER_VERIFY_ENV`] — the
+/// staged-rollout escape hatch value. Named so the one place an in-tree caller
+/// legitimately disables server-cert verification (the mTLS-allowlist
+/// integration test, whose subject IS client-cert pinning) reads as a
+/// deliberate opt-out rather than a bare `"0"`, and so a future grep for the
+/// escape hatch finds every site.
+pub const FED_REQUIRE_SERVER_VERIFY_OFF: &str = "0";
+
+/// Whether outbound peer server-cert verification is REQUIRED (#2448).
+///
+/// Uses the house default-ON federation-knob grammar: disabled only by an
+/// explicit falsy token (`0`/`false`/`no`/`off`, trimmed); every other value —
+/// including unset, the empty string, or an unknown word — keeps it enabled.
+/// Delegates to [`crate::federation::receive_auth::env_flag_default_on`], the
+/// ONE grammar SSOT for default-ON federation knobs (#3033). `receive_auth`
+/// has been in the default build since it landed (#1718, no `cfg`); an
+/// earlier doc claimed it was `--features sal`-gated and justified a local
+/// copy of the grammar on that false premise (#3987).
+#[must_use]
+pub fn server_verify_required() -> bool {
+    crate::federation::receive_auth::env_flag_default_on(FED_REQUIRE_SERVER_VERIFY_ENV)
+}
+
+/// #2477 — the staged-rollout escape hatch for the plaintext-peer refusal.
+///
+/// PERMISSIVE knob (default OFF), the inverse shape of
+/// [`FED_REQUIRE_SERVER_VERIFY_ENV`]: truthy means "I accept plaintext
+/// federation transport to a NON-loopback peer". Pinned to its hard floor
+/// (unset / falsy) by `security_profile::KNOBS` under `asi-hard`, so the
+/// hatch itself is no-disable there.
+pub const FED_ALLOW_PLAINTEXT_PEERS_ENV: &str = "AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS";
+
+/// #2477 → #3705 — the plaintext-peer acknowledgement is a REMOVED downgrade
+/// path: nothing can open plaintext federation transport any more, loopback
+/// included. A truthy [`FED_ALLOW_PLAINTEXT_PEERS_ENV`] refuses boot
+/// ([`crate::transit_encryption::enforce_no_downgrade_paths`]), so this
+/// resolver always answers `false`. The env name is kept so the refusal,
+/// the `asi-hard` pin (which requires it unset) and the docs can name it.
+#[must_use]
+pub fn plaintext_peers_allowed() -> bool {
+    false
+}
+
+/// The loopback host set. SSOT shared by the daemon's inbound bind guard
+/// (`daemon_runtime::host_is_loopback`, #1458/#2032 M2) and the outbound
+/// federation peer-scheme guard (#2477) so the two cannot drift.
+///
+/// Deliberately LITERAL loopback only. A container-bridge hostname such as
+/// `http://alice:9077` resolves onto an interceptable virtual NIC and is
+/// NOT loopback — treating "feels local" as "is local" is exactly the
+/// category error this control exists to prevent.
+#[must_use]
+pub fn host_is_loopback(host: &str) -> bool {
+    host == "127.0.0.1"
+        || host == "::1"
+        || host == "localhost"
+        || host == "0:0:0:0:0:0:0:1"
+        || host == "[::1]"
+}
+
+/// #2477 — refuse a federation peer URL that would carry **plaintext**
+/// memory content across the network.
+///
+/// Federation replicates memory content that is NOT end-to-end encrypted
+/// (`src/encryption/mod.rs`; #1968 open), so an `http://` peer is a direct
+/// content-disclosure surface for anyone on the path — and it bypassed the
+/// entire four-condition opt-in ceremony #2448 built for the strictly
+/// WEAKER "accept any server cert" case. Pre-#2477 neither peer-URL door
+/// validated the scheme at all: `FederationConfig::build` formatted the raw
+/// operator string straight into `sync_push_url`, and
+/// `cli::sync::build_sync_client` applied the #2448 ceremony over whatever
+/// scheme it was handed.
+///
+/// Disposition (#3705 — "only encrypted data in transit"):
+/// * `https://` — accepted.
+/// * `http://` to ANY host, loopback included — REFUSED. Loopback is shared
+///   by every local process on a multi-agent host; *peer is loopback* is
+///   not *peer is trusted* (the #2502 ruling). The former
+///   [`FED_ALLOW_PLAINTEXT_PEERS_ENV`] acknowledgement is a removed
+///   downgrade path (setting it refuses boot).
+/// * anything else (`ws://`, `file://`, a scheme-less `peer.example:9077`)
+///   — REFUSED. A scheme-less peer already failed at request time with an
+///   opaque relative-URL error; refusing at boot is strictly clearer.
+///
+/// # Errors
+///
+/// Returns the operator-facing refusal string when `raw` would carry
+/// plaintext, or does not name a usable scheme.
+pub fn validate_peer_url_scheme(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    // #3705 review — refusals render the origin only (never path, query or
+    // userinfo: a peer URL can carry a credential).
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| {
+        format!(
+            "federation peer URL {} is not a valid absolute URL ({e}). \
+             Peers must be given as `https://host:port`.",
+            crate::transit_encryption::url_origin_for_refusal(trimmed)
+        )
+    })?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => Err(crate::transit_encryption::plaintext_url_refusal(
+            "federation peer",
+            trimmed,
+        )),
+        other => Err(format!(
+            "refusing federation peer {}: unsupported scheme {other:?}. \
+             Federation peers speak HTTPS.",
+            crate::transit_encryption::url_origin_for_refusal(trimmed)
+        )),
+    }
+}
 
 /// v0.7.0 H3 — pin the rustls protocol-version floor to TLS 1.2 with TLS 1.3
 /// preferred. Listed in descending preference order; rustls negotiates the
@@ -233,6 +386,364 @@ pub fn serve_rustls_acceptor(
         .acceptor(axum_server::accept::NoDelayAcceptor::new())
 }
 
+// ---------------------------------------------------------------------------
+// #2045 L6 — mTLS client-cert ↔ X-Peer-Id cross-check.
+//
+// The inbound federation `/sync/*` path trusted a verbatim `X-Peer-Id`
+// header: any holder of ANY allowlisted client cert could assert any peer
+// identity (the deferred fix flagged in `transport.rs`). This section binds
+// the presenting client cert to the peer identity it is allowed to assert.
+//
+// TRUST MODEL. mTLS here is fingerprint-pinning of (typically self-signed)
+// peer certs (`FingerprintAllowlistVerifier`), so a certificate's own
+// Subject / SAN fields are attacker-chosen and MUST NOT be trusted as the
+// peer identity — an enrolled peer could mint a cert whose SAN names a
+// victim. The trustworthy anchor is the operator-declared fingerprint, so
+// identity is bound through an operator-authored `<sha256-hex> <peer-id>`
+// map file — the same operator-declares-the-pin model as the outbound
+// `load_peer_fingerprint_map` (#1678) — rather than parsing a self-asserted
+// cert SAN.
+// ---------------------------------------------------------------------------
+
+/// Env var naming an operator-authored file that binds each pinned mTLS
+/// client-cert SHA-256 fingerprint to the ONE `x-peer-id` that cert is
+/// allowed to assert on the inbound federation `/sync/*` path (#2045 L6).
+/// Unset / empty ⇒ no bindings ⇒ the peer-binding acceptor is not
+/// installed and the cross-check is inert (even if the mode is `enforce`).
+/// See [`load_cert_peer_binding_map`].
+pub const FED_CERT_PEER_BINDING_MAP_ENV: &str = "AI_MEMORY_FED_CERT_PEER_BINDING_MAP";
+
+/// Env var selecting the enforcement posture of the mTLS cert↔`X-Peer-Id`
+/// cross-check (#2045 L6): `off` | `warn` | `enforce`. Independent of
+/// `AI_MEMORY_FED_REQUIRE_SIG` — it is the compensating control for the
+/// `FED_REQUIRE_SIG=0` window. Default (UNSET) `warn` — the documented
+/// `standard` posture default; `asi-hard` pins to `enforce` (#3201).
+/// The "one release, then `enforce`" flip of the *unset* default is
+/// **not** taken here (would silently tighten `standard`).
+pub const FED_CERT_PEER_BINDING_ENV: &str = "AI_MEMORY_FED_CERT_PEER_BINDING";
+
+/// Error-prefix label for the cert-peer-binding map parser (one named site
+/// for the no-hardcoded-literal gate).
+const CERT_PEER_BINDING_LABEL: &str = "cert peer-binding map";
+
+/// Enforcement posture for the mTLS cert↔`X-Peer-Id` cross-check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertPeerBindingMode {
+    /// Cross-check disabled — verbatim `X-Peer-Id` (pre-#2045 behaviour).
+    Off,
+    /// A mismatch is logged at WARN but the request proceeds (default).
+    Warn,
+    /// A mismatch is rejected with `401 peer_id_cert_mismatch`.
+    Enforce,
+}
+
+impl CertPeerBindingMode {
+    /// Parse the posture token (case-insensitive, trimmed).
+    ///
+    /// - `off` → [`Self::Off`]
+    /// - `warn` → [`Self::Warn`]
+    /// - `enforce` → [`Self::Enforce`]
+    /// - anything else (typo `enforc`, empty string, unknown word) → `Err`
+    ///   (fail-loud — #3289). An empty assignment is a common "leave
+    ///   default" idiom and must NOT silently become Enforce (A1). A typo
+    ///   must NOT be honoured as Enforce either (A5).
+    ///
+    /// UNSET is **not** parsed here; [`cert_peer_binding_mode`] maps a missing
+    /// env var to [`Self::Warn`], which remains the documented `standard`
+    /// posture default. `asi-hard` pins the env to `enforce` (#3201); it
+    /// does not change the unset default.
+    ///
+    /// # Errors
+    /// Returns an error for an unrecognised token (including empty).
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "warn" => Ok(Self::Warn),
+            "enforce" => Ok(Self::Enforce),
+            other => bail!(
+                "unrecognised {FED_CERT_PEER_BINDING_ENV} value {other:?} \
+                 (expected \"off\", \"warn\", or \"enforce\")"
+            ),
+        }
+    }
+}
+
+/// Resolve the cross-check posture from `AI_MEMORY_FED_CERT_PEER_BINDING`
+/// (default `warn`). Read per request — the env is cheap and re-reading
+/// lets an operator flip posture without a restart (mirrors the other
+/// direct-read federation knobs).
+///
+/// Missing **or unparseable** (empty / typo) values hold the documented
+/// `standard` default [`CertPeerBindingMode::Warn`] rather than silently
+/// tightening to Enforce (#3289 A1/A5). `asi-hard` still refuses unknown
+/// tokens at boot via [`crate::security_profile`] (`meets_floor` is exact
+/// `enforce` only).
+#[must_use]
+pub fn cert_peer_binding_mode() -> CertPeerBindingMode {
+    match std::env::var(FED_CERT_PEER_BINDING_ENV) {
+        Err(_) => CertPeerBindingMode::Warn,
+        Ok(v) => match CertPeerBindingMode::parse(&v) {
+            Ok(mode) => mode,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "invalid AI_MEMORY_FED_CERT_PEER_BINDING; holding standard default warn (#3289)"
+                );
+                CertPeerBindingMode::Warn
+            }
+        },
+    }
+}
+
+/// Parse an operator-authored cert-peer-binding map: one
+/// `<sha256-hex> <peer-id>` per line. `#` comments, blank lines and inline
+/// trailing `# …` comments are tolerated (mirrors the allowlist parser);
+/// the fingerprint field accepts the same grammar as the allowlist
+/// (`sha256:` marker + optional `:` separators). Several fingerprints may
+/// bind the same peer-id (cert rotation); a single fingerprint binding two
+/// DIFFERENT peer-ids is a fail-closed parse error (an ambiguous binding
+/// would silently weaken the check).
+pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], String>> {
+    let text = std::fs::read_to_string(path).with_context(|| {
+        format!(
+            "failed to read {CERT_PEER_BINDING_LABEL} from {}",
+            path.display()
+        )
+    })?;
+    let mut map: HashMap<[u8; 32], String> = HashMap::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let lineno = idx + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (fp_token, peer_id) = two_whitespace_fields(
+            line,
+            CERT_PEER_BINDING_LABEL,
+            "`<sha256-hex> <peer-id>`",
+            lineno,
+        )?;
+        let fp = parse_fingerprint_token(fp_token, CERT_PEER_BINDING_LABEL, lineno)?;
+        // Reuse the wire agent-id shape check so a binding cannot smuggle
+        // CRLF / control bytes into the peer-id (same discipline as
+        // `extract_peer_id`).
+        if crate::validate::validate_agent_id(peer_id).is_err() {
+            anyhow::bail!(
+                "{CERT_PEER_BINDING_LABEL} line {lineno}: `{peer_id}` is not a valid peer-id \
+                 (agent-id shape)"
+            );
+        }
+        if let Some(existing) = map.get(&fp) {
+            if existing != peer_id {
+                anyhow::bail!(
+                    "{CERT_PEER_BINDING_LABEL} line {lineno}: fingerprint already bound to \
+                     `{existing}`, cannot re-bind to `{peer_id}`"
+                );
+            }
+        } else {
+            map.insert(fp, peer_id.to_string());
+        }
+    }
+    Ok(map)
+}
+
+/// Resolve the cert-peer-binding map from
+/// `AI_MEMORY_FED_CERT_PEER_BINDING_MAP`. `Ok(None)` ⇒ env unset / empty ⇒
+/// no bindings (the byte-identical pre-#2045 path; the peer-binding
+/// acceptor is not installed).
+pub fn cert_peer_binding_map_from_env() -> Result<Option<HashMap<[u8; 32], String>>> {
+    let Some(raw) = std::env::var_os(FED_CERT_PEER_BINDING_MAP_ENV) else {
+        return Ok(None);
+    };
+    let path = std::path::PathBuf::from(raw);
+    if path.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(load_cert_peer_binding_map(&path)?))
+}
+
+/// Per-request extension injected by [`PeerBindingAcceptor`] on the inbound
+/// mTLS `/sync/*` path (#2045 L6). Carries the operator-bound peer identity
+/// resolved from the presenting client cert's SHA-256 fingerprint:
+///   - `Some(peer_id)` — the fingerprint is bound to exactly this id;
+///   - `None` — the fingerprint has NO binding ("legacy" cert): the
+///     cross-check degrades to WARN (no `ClientCertPeerId` to enforce).
+///
+/// Absence of the extension entirely means the request did not arrive over
+/// the peer-binding mTLS acceptor (plain HTTP / no binding map configured),
+/// so the cross-check is skipped.
+#[derive(Debug, Clone)]
+pub struct ClientCertPeerId(pub Option<String>);
+
+/// Compute the SHA-256(DER) fingerprint of the leaf client cert on a
+/// completed TLS connection and resolve its operator-bound peer-id from
+/// `bindings`. `None` when the peer presented no client cert (non-mTLS) or
+/// the fingerprint carries no binding.
+fn resolve_bound_peer_id(
+    peer_certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
+    bindings: &HashMap<[u8; 32], String>,
+) -> Option<String> {
+    bindings.get(&leaf_fingerprint(peer_certs)?).cloned()
+}
+
+/// SHA-256(DER) of the leaf client certificate on a completed TLS
+/// connection; `None` when the peer presented no certificate.
+fn leaf_fingerprint(
+    peer_certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
+) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let leaf = peer_certs?.first()?;
+    Some(Sha256::digest(leaf.as_ref()).into())
+}
+
+/// Per-connection `tower` service wrapper that inserts a [`ClientCertPeerId`]
+/// extension (#2045 L6, only when a cert-peer-binding map is configured) and
+/// a [`crate::mtls_agent_binding::ClientCertAgentBinding`] extension (#8357,
+/// only when an agent binding table is active) into every request handled
+/// on the connection.
+#[derive(Clone)]
+pub struct CertExtensionService<S> {
+    inner: S,
+    cert_peer_id: ClientCertPeerId,
+    insert_peer: bool,
+    cert_agent: Option<crate::mtls_agent_binding::ClientCertAgentBinding>,
+}
+
+impl<S> CertExtensionService<S> {
+    /// The [`ClientCertPeerId`] this wrapper injects into every request it
+    /// serves — the operator-bound peer identity [`PeerBindingAcceptor`]
+    /// resolved from the presenting client cert. Read accessor so the
+    /// acceptor's post-handshake resolution is assertable end-to-end.
+    #[must_use]
+    pub fn client_cert_peer_id(&self) -> &ClientCertPeerId {
+        &self.cert_peer_id
+    }
+
+    /// The certificate-to-agent binding this wrapper injects (#8357);
+    /// `None` when no agent binding table is active on the listener.
+    #[must_use]
+    pub fn client_cert_agent_binding(
+        &self,
+    ) -> Option<&crate::mtls_agent_binding::ClientCertAgentBinding> {
+        self.cert_agent.as_ref()
+    }
+}
+
+impl<S, B> tower_service::Service<axum::http::Request<B>> for CertExtensionService<S>
+where
+    S: tower_service::Service<axum::http::Request<B>>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: axum::http::Request<B>) -> Self::Future {
+        if self.insert_peer {
+            req.extensions_mut().insert(self.cert_peer_id.clone());
+        }
+        if let Some(agent) = &self.cert_agent {
+            req.extensions_mut().insert(agent.clone());
+        }
+        self.inner.call(req)
+    }
+}
+
+/// mTLS acceptor that, after the rustls handshake completes, resolves the
+/// presenting client cert's operator-bound peer identity and injects it as
+/// a [`ClientCertPeerId`] request extension (#2045 L6). Wraps the same
+/// `NoDelayAcceptor`-fronted rustls acceptor as [`serve_rustls_acceptor`]
+/// so the `TCP_NODELAY` fix (#1581) and the verifier chain are preserved
+/// verbatim — this ONLY adds the post-handshake extension injection.
+#[derive(Clone)]
+pub struct PeerBindingAcceptor {
+    inner: axum_server::tls_rustls::RustlsAcceptor<axum_server::accept::NoDelayAcceptor>,
+    bindings: Option<Arc<HashMap<[u8; 32], String>>>,
+    agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
+}
+
+impl<S> axum_server::accept::Accept<tokio::net::TcpStream, S> for PeerBindingAcceptor
+where
+    S: Send + 'static,
+{
+    type Stream = <axum_server::tls_rustls::RustlsAcceptor<
+        axum_server::accept::NoDelayAcceptor,
+    > as axum_server::accept::Accept<tokio::net::TcpStream, S>>::Stream;
+    type Service = CertExtensionService<S>;
+    type Future = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::io::Result<(Self::Stream, Self::Service)>> + Send,
+        >,
+    >;
+
+    fn accept(&self, stream: tokio::net::TcpStream, service: S) -> Self::Future {
+        let inner = axum_server::accept::Accept::accept(&self.inner, stream, service);
+        let bindings = self.bindings.clone();
+        let agent_table = self.agent_table.clone();
+        Box::pin(async move {
+            let (tls_stream, service) = inner.await?;
+            // `get_ref().1` is the rustls `ServerConnection`; its
+            // `peer_certificates()` is the client cert the verifier already
+            // fingerprint-pinned. Resolved by inference — no tokio-rustls
+            // type is named.
+            let peer_certs = tls_stream.get_ref().1.peer_certificates();
+            let bound = bindings
+                .as_ref()
+                .and_then(|map| resolve_bound_peer_id(peer_certs, map));
+            let cert_agent = agent_table
+                .as_ref()
+                .map(|table| table.binding_for(leaf_fingerprint(peer_certs).as_ref()));
+            let service = CertExtensionService {
+                inner: service,
+                cert_peer_id: ClientCertPeerId(bound),
+                insert_peer: bindings.is_some(),
+                cert_agent,
+            };
+            Ok((tls_stream, service))
+        })
+    }
+}
+
+/// Build a [`PeerBindingAcceptor`] over the production mTLS config — the
+/// [`serve_rustls_acceptor`] sibling used when an operator has configured a
+/// cert-peer-binding map (#2045 L6). Verifier chain + `TCP_NODELAY` are
+/// identical to [`serve_rustls_acceptor`].
+#[must_use]
+pub fn serve_rustls_acceptor_with_peer_binding(
+    config: &axum_server::tls_rustls::RustlsConfig,
+    bindings: HashMap<[u8; 32], String>,
+) -> PeerBindingAcceptor {
+    serve_rustls_acceptor_with_bindings(config, Some(bindings), None)
+}
+
+/// Build a [`PeerBindingAcceptor`] carrying the #2045 cert-peer-binding map
+/// and/or the #8357 certificate-to-agent binding table. Each extension is
+/// injected only when its source is `Some`, so a listener with only one of
+/// the two configured behaves exactly as before for the other. Verifier
+/// chain + `TCP_NODELAY` are identical to [`serve_rustls_acceptor`].
+#[must_use]
+pub fn serve_rustls_acceptor_with_bindings(
+    config: &axum_server::tls_rustls::RustlsConfig,
+    peer_bindings: Option<HashMap<[u8; 32], String>>,
+    agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
+) -> PeerBindingAcceptor {
+    PeerBindingAcceptor {
+        inner: serve_rustls_acceptor(config),
+        bindings: peer_bindings.map(Arc::new),
+        agent_table,
+    }
+}
+
 /// Parse the allowlist file: one SHA-256 fingerprint per line, case-insensitive
 /// hex with optional `:` separators. Empty lines and `#` comments are skipped.
 pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>> {
@@ -269,7 +780,7 @@ pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>
 /// hex chars with optional `:` separators. Ultrareview #338: any non-hex,
 /// non-colon character — including embedded whitespace/tabs — is rejected
 /// rather than silently stripped, so copy-paste artefacts fail loudly.
-fn parse_fingerprint_token(token: &str, label: &str, lineno: usize) -> Result<[u8; 32]> {
+pub(crate) fn parse_fingerprint_token(token: &str, label: &str, lineno: usize) -> Result<[u8; 32]> {
     let hex_part = token.strip_prefix("sha256:").unwrap_or(token);
     if let Some(bad) = hex_part
         .chars()
@@ -293,6 +804,30 @@ fn parse_fingerprint_token(token: &str, label: &str, lineno: usize) -> Result<[u
             .with_context(|| format!("{label} line {lineno}: invalid hex"))?;
     }
     Ok(bytes)
+}
+
+/// Split a comment-stripped, non-empty pin-file line into EXACTLY two
+/// whitespace-delimited fields, or bail with `label` / `grammar` / `lineno`
+/// context. Shared by the two `<a> <b>` pin-file parsers
+/// ([`load_peer_fingerprint_map`] #1678, [`load_cert_peer_binding_map`]
+/// #2045) so the "exactly two fields" grammar lives in one place.
+pub(crate) fn two_whitespace_fields<'a>(
+    line: &'a str,
+    label: &str,
+    grammar: &str,
+    lineno: usize,
+) -> Result<(&'a str, &'a str)> {
+    let mut parts = line.split_whitespace();
+    let first = parts
+        .next()
+        .expect("non-empty line has at least one whitespace-delimited field");
+    let Some(second) = parts.next() else {
+        anyhow::bail!("{label} line {lineno}: expected {grammar}, got only `{first}`");
+    };
+    if parts.next().is_some() {
+        anyhow::bail!("{label} line {lineno}: expected exactly two fields {grammar}");
+    }
+    Ok((first, second))
 }
 
 /// Normalise an operator-written host token into the canonical key used by
@@ -322,15 +857,47 @@ fn server_name_host_key(server_name: &rustls::pki_types::ServerName<'_>) -> Opti
     }
 }
 
+/// Extract the canonical pin-map host key from a federation peer URL using the
+/// exact same `ServerName` -> [`server_name_host_key`] conversion that
+/// `FingerprintPinServerVerifier::verify_server_cert` uses at runtime (#10378).
+///
+/// # Errors
+/// Returns an error if `raw_url` is not a valid URL, has no host, or its host
+/// cannot form a `rustls::pki_types::ServerName`.
+pub(crate) fn peer_url_host_key(raw_url: &str) -> Result<String> {
+    let shown = crate::url_display::url_origin(raw_url);
+    let url = reqwest::Url::parse(raw_url)
+        .with_context(|| format!("invalid federation peer URL {shown:?}"))?;
+    let host_str = url
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("federation peer URL has no host: {shown:?}"))?;
+    // `Url::host_str()` wraps IPv6 literals in `[...]`; `ServerName::try_from`
+    // expects the bare address.
+    let bare = host_str
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_str);
+    let server_name = rustls::pki_types::ServerName::try_from(bare.to_string())
+        .map_err(|e| anyhow::anyhow!("invalid TLS server name {bare:?}: {e}"))?;
+    server_name_host_key(&server_name)
+        .ok_or_else(|| anyhow::anyhow!("unsupported TLS server name variant for {bare:?}"))
+}
+
 /// Parse a peer server-cert pin file: one `<host> <sha256-hex>` per line.
 /// `#` comments and blank lines are skipped; inline trailing `# …` comments
 /// are dropped (mirrors the allowlist parser). A host may appear on several
 /// lines to pin multiple acceptable fingerprints (rotation). Fail-closed:
 /// an empty result errors, because the pinning verifier rejects every
 /// unpinned host and an empty map would silently break ALL federation.
-pub fn load_peer_fingerprint_map(path: &Path) -> Result<HashMap<String, HashSet<[u8; 32]>>> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {PEER_FP_LABEL} from {}", path.display()))?;
+///
+/// #9954: this is the ONE parser for the pin file. The runtime verifier and
+/// the `doctor --posture enterprise-federation` row both call it, so they
+/// can never disagree. The file is opened once and every check runs on that
+/// open handle (no TOCTOU): a directory, a FIFO or other non-regular file,
+/// a file over [`PEER_FP_FILE_MAX_BYTES`] and non-UTF-8 bytes are refused
+/// with their own reason.
+pub fn load_peer_fingerprint_map(path: &Path) -> Result<PinnedFingerprints> {
+    let text = read_pin_file_capped(path)?;
     let mut map: HashMap<String, HashSet<[u8; 32]>> = HashMap::new();
     for (idx, raw) in text.lines().enumerate() {
         let lineno = idx + 1;
@@ -342,20 +909,8 @@ pub fn load_peer_fingerprint_map(path: &Path) -> Result<HashMap<String, HashSet<
         if line.is_empty() {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let host = parts
-            .next()
-            .expect("non-empty line has at least one whitespace-delimited field");
-        let Some(fp_token) = parts.next() else {
-            anyhow::bail!(
-                "{PEER_FP_LABEL} line {lineno}: expected `<host> <sha256-hex>`, got only `{host}`"
-            );
-        };
-        if parts.next().is_some() {
-            anyhow::bail!(
-                "{PEER_FP_LABEL} line {lineno}: expected exactly two fields `<host> <sha256-hex>`"
-            );
-        }
+        let (host, fp_token) =
+            two_whitespace_fields(line, PEER_FP_LABEL, "`<host> <sha256-hex>`", lineno)?;
         let fp = parse_fingerprint_token(fp_token, PEER_FP_LABEL, lineno)?;
         map.entry(normalize_host_key(host)).or_default().insert(fp);
     }
@@ -367,21 +922,136 @@ pub fn load_peer_fingerprint_map(path: &Path) -> Result<HashMap<String, HashSet<
             path.display()
         );
     }
-    Ok(map)
+    PinnedFingerprints::try_from_map(map)
+}
+
+/// Read the pin file through ONE open handle, refusing a non-regular file
+/// and any file over [`PEER_FP_FILE_MAX_BYTES`] (#9954).
+fn read_pin_file_capped(path: &Path) -> Result<String> {
+    use std::io::Read as _;
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A FIFO with no writer would block `open` forever; O_NONBLOCK makes
+        // the open return so the regular-file check below refuses it.
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let read_failed = || format!("failed to read {PEER_FP_LABEL} from {}", path.display());
+    let file = opts.open(path).with_context(read_failed)?;
+    let meta = file.metadata().with_context(read_failed)?;
+    if meta.is_dir() {
+        anyhow::bail!(
+            "{PEER_FP_LABEL} {} is a directory, not a pin file",
+            path.display()
+        );
+    }
+    if !meta.is_file() {
+        anyhow::bail!("{PEER_FP_LABEL} {} is not a regular file", path.display());
+    }
+    let over_cap = || {
+        anyhow::anyhow!(
+            "{PEER_FP_LABEL} {} exceeds the {PEER_FP_FILE_MAX_BYTES}-byte cap",
+            path.display()
+        )
+    };
+    if meta.len() > PEER_FP_FILE_MAX_BYTES {
+        return Err(over_cap());
+    }
+    // The file may grow after `metadata`; read at most cap + 1 bytes and
+    // re-check the length actually read.
+    let mut bytes = Vec::new();
+    file.take(PEER_FP_FILE_MAX_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(read_failed)?;
+    let read_len = u64::try_from(bytes.len()).map_err(|_| over_cap())?;
+    if read_len > PEER_FP_FILE_MAX_BYTES {
+        return Err(over_cap());
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("{PEER_FP_LABEL} {} is not valid UTF-8", path.display()))
+}
+
+/// A parsed, NON-EMPTY outbound peer server-cert pin set (#9954, CBC-03).
+///
+/// The field is private and the only constructors refuse an empty map, so
+/// "pinning on with zero pins" (which would reject every peer) cannot be
+/// represented. Both the runtime verifier and the doctor row hold this type.
+#[derive(Debug, Clone)]
+pub struct PinnedFingerprints {
+    map: HashMap<String, HashSet<[u8; 32]>>,
+}
+
+impl PinnedFingerprints {
+    /// Build from an already-parsed host map (keys must already be
+    /// normalized host keys). Refuses an empty map and a host with no pin.
+    ///
+    /// # Errors
+    /// The map is empty, or a host maps to an empty fingerprint set.
+    pub fn try_from_map(map: HashMap<String, HashSet<[u8; 32]>>) -> Result<Self> {
+        if map.is_empty() {
+            anyhow::bail!("{PEER_FP_LABEL} pin set is empty");
+        }
+        if let Some(host) = map.iter().find_map(|(h, s)| s.is_empty().then_some(h)) {
+            anyhow::bail!("{PEER_FP_LABEL} host `{host}` has no pinned fingerprint");
+        }
+        Ok(Self { map })
+    }
+
+    /// The pinned fingerprints of a normalized host key.
+    #[must_use]
+    pub fn get(&self, host: &str) -> Option<&HashSet<[u8; 32]>> {
+        self.map.get(host)
+    }
+
+    /// Number of distinct pinned hosts (always at least 1).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Always `false`: the constructors refuse an empty map. Kept so
+    /// existing `is_empty` callers compile unchanged.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Total pinned fingerprints across all hosts (always at least 1).
+    #[must_use]
+    pub fn pin_count(&self) -> usize {
+        self.map.values().map(HashSet::len).sum()
+    }
+
+    /// Iterate over every normalized pinned host key (#10378).
+    pub fn host_keys(&self) -> impl Iterator<Item = &str> {
+        self.map.keys().map(String::as_str)
+    }
 }
 
 /// Resolve the outbound peer server-cert pin map from
 /// `AI_MEMORY_FED_PEER_FINGERPRINTS`. `Ok(None)` ⇒ pinning OFF (env unset
 /// or empty), so callers leave the pre-#1678 client path byte-identical.
-pub fn peer_fingerprint_map_from_env() -> Result<Option<HashMap<String, HashSet<[u8; 32]>>>> {
-    let Some(raw) = std::env::var_os(FED_PEER_FINGERPRINTS_ENV) else {
+pub fn peer_fingerprint_map_from_env() -> Result<Option<PinnedFingerprints>> {
+    peer_fingerprint_map_from_value(std::env::var_os(FED_PEER_FINGERPRINTS_ENV).as_deref())
+}
+
+/// The resolver behind [`peer_fingerprint_map_from_env`], given the env
+/// value as read once (#9954). `None` or an exactly-empty value ⇒ pinning
+/// OFF; any other value is a path used as written (no trimming). The doctor
+/// row calls this with the same single read it displays.
+pub fn peer_fingerprint_map_from_value(
+    raw: Option<&std::ffi::OsStr>,
+) -> Result<Option<PinnedFingerprints>> {
+    let Some(raw) = raw else {
         return Ok(None);
     };
-    let path = std::path::PathBuf::from(raw);
-    if path.as_os_str().is_empty() {
+    if raw.is_empty() {
         return Ok(None);
     }
-    Ok(Some(load_peer_fingerprint_map(&path)?))
+    Ok(Some(load_peer_fingerprint_map(Path::new(raw))?))
 }
 
 /// Disposition for a peer host with NO pin entry (mixed-mode rollout).
@@ -416,13 +1086,13 @@ pub enum UnpinnedHostPolicy {
 /// handshake. (#1678 — 5-agent vote 4d3ea1c5.)
 #[derive(Debug)]
 pub struct FingerprintPinServerVerifier {
-    pins: HashMap<String, HashSet<[u8; 32]>>,
+    pins: PinnedFingerprints,
     unpinned: UnpinnedHostPolicy,
 }
 
 impl FingerprintPinServerVerifier {
     #[must_use]
-    pub fn new(pins: HashMap<String, HashSet<[u8; 32]>>, unpinned: UnpinnedHostPolicy) -> Self {
+    pub fn new(pins: PinnedFingerprints, unpinned: UnpinnedHostPolicy) -> Self {
         Self { pins, unpinned }
     }
 }
@@ -505,7 +1175,7 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
 /// pinning the fingerprint replaces CA trust for pinned hosts, and unpinned
 /// hosts are refused regardless of CA.
 pub fn build_rustls_pinning_client_config(
-    pins: HashMap<String, HashSet<[u8; 32]>>,
+    pins: PinnedFingerprints,
     client_cert_path: Option<&Path>,
     client_key_path: Option<&Path>,
 ) -> Result<rustls::ClientConfig> {
@@ -680,96 +1350,24 @@ fn allowlist_contains_ct(allowlist: &HashSet<[u8; 32]>, fp: &[u8; 32]) -> bool {
     bool::from(found)
 }
 
-/// Build a rustls `ClientConfig` with client-cert auth and a
-/// "dangerously-accept-any-server-cert" verifier. Used by the
-/// sync-daemon to present its client cert on every outbound request
-/// while connecting to peers with self-signed server certs. Peer
-/// authenticity is established on the other direction (they verify
-/// us via `--mtls-allowlist`).
-pub async fn build_rustls_client_config(
-    cert_path: &Path,
-    key_path: &Path,
-) -> Result<rustls::ClientConfig> {
-    warn_if_key_perms_loose(key_path);
-    let cert_pem = tokio::fs::read(cert_path)
-        .await
-        .with_context(|| format!("failed to read client cert from {}", cert_path.display()))?;
-    let key_pem = tokio::fs::read(key_path)
-        .await
-        .with_context(|| format!("failed to read client key from {}", key_path.display()))?;
-
-    let certs = rustls_pki_pem_iter_certs(&cert_pem)?;
-    let key = rustls_pki_pem_parse_private_key(&key_pem)?;
-
-    // #1678 — Layer-2b server-cert pinning. When the operator sets
-    // `AI_MEMORY_FED_PEER_FINGERPRINTS`, pin peer SERVER certs by SNI host
-    // (mixed-mode: an unpinned host keeps the prior accept-any disposition
-    // on THIS CLI sync path, so pinning only strengthens pinned hosts and
-    // never downgrades). With pinning OFF the verifier + WARN below are
-    // byte-identical to the pre-#1678 path.
-    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
-        match peer_fingerprint_map_from_env()? {
-            Some(pins) => {
-                tracing::info!(
-                    target: "federation::tls",
-                    pinned_hosts = pins.len(),
-                    "federation client TLS: server-cert PINNING active (#1678); \
-                     unpinned hosts keep accept-any on the sync CLI path"
-                );
-                Arc::new(FingerprintPinServerVerifier::new(
-                    pins,
-                    UnpinnedHostPolicy::AcceptAny,
-                ))
-            }
-            None => {
-                // SAFETY: we accept any server cert because the server
-                // authenticates US via our client cert fingerprint (Layer 2's
-                // trust anchor), not via server-cert validation.
-                //
-                // v0.7.0 S6-LOW1 de-silencing: emit a once-per-process
-                // operator-visible warn so the disabled server-cert verification
-                // posture is observable in the daemon log rather than buried in
-                // the source. The compensating control (peer client-cert
-                // fingerprint pinning via `--mtls-allowlist`) is documented on
-                // `DangerousAnyServerVerifier`; the stronger control is now
-                // `AI_MEMORY_FED_PEER_FINGERPRINTS` (#1678).
-                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-                WARN_ONCE.call_once(|| {
-                    tracing::warn!(
-                        target: "federation::tls",
-                        "federation client TLS accepts ANY server certificate (server-cert \
-                         verification is OFF); peer authenticity relies entirely on the peer \
-                         fingerprint-pinning our client cert via --mtls-allowlist. Set \
-                         AI_MEMORY_FED_PEER_FINGERPRINTS to pin peer server certs (#1678), or \
-                         front the federation port with a server-cert-pinning reverse proxy on \
-                         hostile networks. See docs/runbook/federation-tls.md (#224)."
-                    );
-                });
-                Arc::new(DangerousAnyServerVerifier)
-            }
-        };
-    let config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_client_auth_cert(certs, key)
-        .context("failed to build rustls ClientConfig with client cert")?;
-    Ok(config)
-}
-
 /// #1794 (5-agent vote 4d3ea1c5) — the outbound TLS verification mode the CLI
 /// `ai-memory sync` path selects for a peer connection. Precedence mirrors the
 /// production quorum client (`federation/peer.rs`): server-cert PINNING
 /// (`AI_MEMORY_FED_PEER_FINGERPRINTS`) wins; then the explicit
 /// `--insecure-skip-server-verify` accept-any opt-out; otherwise the secure
 /// default — normal CA validation (reqwest's bundled webpki roots, plus any
-/// `--ca-cert` the operator adds for a self-signed peer).
+/// `--ca-cert` the operator adds for a self-signed peer). **[#2448]** the
+/// accept-any arm additionally requires an explicit falsy
+/// [`FED_REQUIRE_SERVER_VERIFY_ENV`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncTlsMode {
     /// `AI_MEMORY_FED_PEER_FINGERPRINTS` set → per-host server-cert pinning,
     /// fail-closed for unpinned hosts.
     Pinning,
-    /// `--insecure-skip-server-verify` → accept ANY server cert (the explicit,
-    /// loud opt-out; gated on an mTLS client cert as the compensating control).
+    /// Accept ANY server cert. Reachable only when the operator supplies ALL
+    /// of: `--insecure-skip-server-verify`, BOTH `--client-cert` and
+    /// `--client-key` (the pre-existing mTLS gate), AND an explicit falsy
+    /// [`FED_REQUIRE_SERVER_VERIFY_ENV`] (#2448). Four conditions, not one.
     AcceptAny,
     /// Secure default → CA-validate the peer server cert (bundled webpki roots
     /// + optional `--ca-cert`).
@@ -781,62 +1379,83 @@ pub enum SyncTlsMode {
 /// change the mode (still `CaValidated`); it only adds an extra trusted root.
 /// Pure + total so the decision is unit-testable independently of the opaque
 /// rustls/reqwest config it drives.
-#[must_use]
+///
+/// **[#2448]** `server_verify_required` (from [`server_verify_required`], i.e.
+/// [`FED_REQUIRE_SERVER_VERIFY_ENV`], default **ON**) is the fail-closed gate
+/// on the accept-ANY arm. The refusal lives HERE rather than at the call site
+/// so it is structural: no present or future caller can resolve
+/// [`SyncTlsMode::AcceptAny`] without explicitly threading a `false` through,
+/// and federation therefore cannot push plaintext memory content to an
+/// unauthenticated server on a single flag. Pinning still wins outright — a
+/// pinned host is verified by fingerprint, so `--insecure-skip-server-verify`
+/// alongside an active pin map is a no-op, not a refusal.
+///
+/// # Errors
+/// Returns an error when `insecure_skip_server_verify` is set, pinning is
+/// inactive, and server verification is required — naming the two SECURE
+/// remedies first (`--ca-cert`, `AI_MEMORY_FED_PEER_FINGERPRINTS`) and the
+/// staged-rollout escape hatch last.
 pub fn select_sync_tls_mode(
     insecure_skip_server_verify: bool,
     pinning_active: bool,
-) -> SyncTlsMode {
+    server_verify_required: bool,
+) -> Result<SyncTlsMode> {
     if pinning_active {
-        SyncTlsMode::Pinning
-    } else if insecure_skip_server_verify {
-        SyncTlsMode::AcceptAny
-    } else {
-        SyncTlsMode::CaValidated
+        return Ok(SyncTlsMode::Pinning);
     }
+    if insecure_skip_server_verify {
+        if server_verify_required {
+            anyhow::bail!(
+                "--insecure-skip-server-verify is refused: it disables peer SERVER-certificate \
+                 verification while federation replicates PLAINTEXT memory content, so a \
+                 DNS/BGP-position adversary can read everything this node pushes. Pinning our \
+                 client cert on the peer side does NOT protect this direction. Fix it with \
+                 `--ca-cert <peer-ca.pem>` for a self-signed / private-CA peer, or set \
+                 {FED_PEER_FINGERPRINTS_ENV} to pin the peer's server cert by SHA-256 \
+                 (strongest). Only if you must keep the insecure posture for a staged-rollout \
+                 window, set {FED_REQUIRE_SERVER_VERIFY_ENV}=0 (refused under the asi-hard \
+                 security posture). (#2448)"
+            );
+        }
+        return Ok(SyncTlsMode::AcceptAny);
+    }
+    Ok(SyncTlsMode::CaValidated)
 }
 
-/// `ServerCertVerifier` that accepts any peer certificate. Safe ONLY when
-/// paired with a strong reverse authentication channel — in our case the
-/// peer's `--mtls-allowlist` fingerprint-pins our client cert.
+/// `ServerCertVerifier` that accepts ANY peer certificate — it performs no
+/// server-identity check whatsoever.
 ///
-/// # v0.7.0 S6-LOW1 — threat model and compensating control
+/// # Threat model (#224 → #1678 → #1794 → #2448)
 ///
-/// This verifier is intentionally permissive on the SERVER cert and is
-/// the documented compensating-with-mTLS control for issue #224. The
-/// security argument has three legs that must all hold for the
-/// resulting channel to remain trustworthy:
+/// The historical compensating argument was that the PEER fingerprint-pins
+/// OUR client cert via `--mtls-allowlist`, so a spoofed server that lacks our
+/// client key is filtered at the peer's `ClientCertVerifier`. **That argument
+/// is directionally incomplete and no longer load-bearing** (#2448): it
+/// protects the PEER from an impostor CLIENT; it does not protect US from an
+/// impostor SERVER. Since federation replicates PLAINTEXT memory content
+/// (NOT end-to-end encrypted — `src/encryption/mod.rs`, #1968), an adversary
+/// in DNS or BGP position who presents any certificate would complete the
+/// handshake and receive everything this node pushes. Confidentiality, not
+/// integrity, is what breaks: inbound content is separately authenticated by
+/// `AI_MEMORY_FED_REQUIRE_SIG` (#29) / `_WRITE_SIG` (#94) / nonce (#30) /
+/// peer enrollment (#43).
 ///
-/// 1. **Client cert is the actual authn primitive.** The peer
-///    fingerprint-pins our client cert via `--mtls-allowlist`. A
-///    misbehaving server cannot complete the TLS handshake unless our
-///    client cert's SHA-256 is on its allowlist; an attacker who has
-///    spoofed DNS but lacks our client key is filtered at the peer's
-///    `ClientCertVerifier`.
-/// 2. **Sync traffic is single-purpose.** The federation channel only
-///    carries `/api/v1/sync/push` + `/api/v1/sync/since` payloads. The
-///    receiver still validates every memory through
-///    `validate::validate_memory`, signs/verifies every link through
-///    the H3 verify path, and gates every write through the per-agent
-///    quota (S6-M2). A man-in-the-middle would gain nothing by
-///    impersonating a server we'd already authenticate ourselves to.
-/// 3. **Pinning server certs is a v0.8.0 refinement.** Layer-2b
-///    server-cert pinning lands when the `--peer-fingerprint` flag is
-///    added (tracked in #224 follow-up). At that point this verifier
-///    is replaced with a fingerprint allowlist-checking variant. Until
-///    then, operators are explicitly informed via the operator runbook
-///    (`docs/runbook/federation-tls.md`) that:
-///       - both peers MUST set `--mtls-allowlist` to fingerprint-pin
-///         each other's CLIENT cert,
-///       - server-cert presentation is not currently authenticated
-///         beyond TLS handshake completion,
-///       - any deployment that exposes the federation port to a
-///         hostile network MUST front the daemon with a reverse proxy
-///         that performs server-side cert pinning.
+/// # Current status — production-unreachable by default
 ///
-/// **Do not use this verifier outside the federation sync-daemon
-/// path.** The MCP / CLI / HTTP-app paths use the default rustls
-/// verifier with platform roots. Removing the `Dangerous` prefix from
-/// the type name would obscure the trade-off and is rejected.
+/// - Outbound peer server-cert PINNING (`AI_MEMORY_FED_PEER_FINGERPRINTS`,
+///   #1678) shipped at v0.8.0 and is the strongest control.
+/// - The CLI sync path CA-validates by default (#1794).
+/// - #2448 removed the last production constructor that installed this
+///   verifier by default, and gated the remaining accept-any disposition
+///   behind [`FED_REQUIRE_SERVER_VERIFY_ENV`] (default ON ⇒ refused).
+///
+/// In-tree, this type now survives for TEST harnesses that must speak to a
+/// self-signed fixture server (`tests/mtls_nodelay_acceptor.rs`). **Do not
+/// wire it into any production path**; the MCP / CLI / HTTP-app clients use
+/// the default rustls verifier with platform roots. Removing the `Dangerous`
+/// prefix from the type name would obscure the trade-off and is rejected.
+/// Operator guidance lives in `docs/federation.md` §"Outbound peer
+/// server-cert pinning".
 #[derive(Debug)]
 pub struct DangerousAnyServerVerifier;
 
@@ -913,8 +1532,8 @@ mod tests {
 
     /// Convenience: write `body` to a temp file and return the temp file
     /// (kept so the caller can `tmp.path()`).
-    fn write_tmp(body: &str) -> tempfile::NamedTempFile {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+    fn write_tmp(body: &str) -> crate::test_tmp_retain::SidecarTempFile {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), body).unwrap();
         tmp
     }
@@ -1348,14 +1967,14 @@ mod tests {
     }
 
     /// Build a single-host pin map: `host` → SHA-256(`cert_bytes`).
-    fn pin_map(host: &str, cert_bytes: &[u8]) -> HashMap<String, HashSet<[u8; 32]>> {
+    fn pin_map(host: &str, cert_bytes: &[u8]) -> PinnedFingerprints {
         use sha2::{Digest, Sha256};
         let fp: [u8; 32] = Sha256::digest(cert_bytes).into();
         let mut set = HashSet::new();
         set.insert(fp);
         let mut map = HashMap::new();
         map.insert(normalize_host_key(host), set);
-        map
+        PinnedFingerprints::try_from_map(map).expect("one host, one pin")
     }
 
     #[test]
@@ -1434,8 +2053,10 @@ mod tests {
     fn pin_verifier_signature_methods_are_not_stubbed() {
         use rustls::client::danger::ServerCertVerifier;
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let verifier =
-            FingerprintPinServerVerifier::new(HashMap::new(), UnpinnedHostPolicy::Reject);
+        let verifier = FingerprintPinServerVerifier::new(
+            pin_map("peer.example", b"some other cert"),
+            UnpinnedHostPolicy::Reject,
+        );
         assert!(!verifier.supported_verify_schemes().is_empty());
         let cert = rustls::pki_types::CertificateDer::from(vec![0u8; 32]);
         let dss = bogus_dss();
@@ -1487,13 +2108,14 @@ mod tests {
         let tmp = write_tmp(&body);
         let map = load_peer_fingerprint_map(tmp.path()).unwrap();
         assert_eq!(map.len(), 2, "two distinct hosts");
+        assert_eq!(map.pin_count(), 3, "three pins in all");
         assert_eq!(
-            map["peer-one.example"].len(),
-            2,
+            map.get("peer-one.example").map(HashSet::len),
+            Some(2),
             "host one has two pinned fps"
         );
         assert!(
-            map.contains_key("peer-two.example"),
+            map.get("peer-two.example").is_some(),
             "host key is lowercased"
         );
     }
@@ -1505,6 +2127,79 @@ mod tests {
         assert!(
             err.to_string().contains("contained no entries"),
             "got: {err}"
+        );
+    }
+
+    /// #9954 / #8950 / #10381 behavioural read-only proof for
+    /// `read_pin_file_capped`:
+    /// 1. A `0o400` read-only pin file inside a `0o500` read-only directory
+    ///    loads cleanly and its bytes, length, and mtime are unchanged
+    ///    (any `O_WRONLY`/`O_RDWR`/`O_APPEND`/`O_TRUNC` flag fails on a `0o400`
+    ///    file for a non-root runner, and any `O_CREAT`/temp-file write fails
+    ///    in a `0o500` directory).
+    /// 2. A missing path inside both a `0o500` read-only directory and a
+    ///    writable `0o700` directory returns `Err` without creating any file
+    ///    (proving no `O_CREAT`/`create_new` flag is set).
+    #[cfg(unix)]
+    #[test]
+    fn pin_file_open_is_read_only_8950_9954() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let body = pin_file_cases::valid_pin_line();
+
+        // 1. Read-only file (0o400) inside a read-only directory (0o500).
+        let ro_dir = tempfile::tempdir().expect("ro tempdir");
+        let pin_path = ro_dir.path().join("pins.txt");
+        std::fs::write(&pin_path, &body).expect("write pins");
+        std::fs::set_permissions(&pin_path, std::fs::Permissions::from_mode(0o400))
+            .expect("chmod 0400 pin file");
+        let meta_before = std::fs::metadata(&pin_path).expect("metadata before");
+        std::fs::set_permissions(ro_dir.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("chmod 0500 dir");
+
+        let pins =
+            load_peer_fingerprint_map(&pin_path).expect("read-only pin file in 0500 dir loads");
+        assert_eq!((pins.len(), pins.pin_count()), (1, 1));
+        assert_eq!(
+            std::fs::read_to_string(&pin_path).expect("re-read"),
+            body,
+            "the pin file bytes must be unchanged"
+        );
+        let meta_after = std::fs::metadata(&pin_path).expect("metadata after");
+        assert_eq!(meta_before.len(), meta_after.len(), "length unchanged");
+        assert_eq!(
+            meta_before.modified().ok(),
+            meta_after.modified().ok(),
+            "mtime unchanged"
+        );
+
+        // 2a. Missing file in 0o500 directory fails without creating anything.
+        let missing_ro = ro_dir.path().join("does-not-exist.txt");
+        assert!(
+            load_peer_fingerprint_map(&missing_ro).is_err(),
+            "missing pin file in 0500 dir must fail"
+        );
+        assert!(
+            !missing_ro.exists(),
+            "read-only open must never create a missing file in 0500 dir"
+        );
+
+        // Restore writable perms so TempDir cleanup succeeds.
+        std::fs::set_permissions(ro_dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore dir perms");
+        std::fs::set_permissions(&pin_path, std::fs::Permissions::from_mode(0o600))
+            .expect("restore file perms");
+
+        // 2b. Missing file in a writable 0o700 directory also fails and is never created.
+        let rw_dir = tempfile::tempdir().expect("rw tempdir");
+        let missing_rw = rw_dir.path().join("must-not-be-created.txt");
+        assert!(
+            load_peer_fingerprint_map(&missing_rw).is_err(),
+            "missing pin file in 0700 dir must fail"
+        );
+        assert!(
+            !missing_rw.exists(),
+            "read-only open must never create a missing file in 0700 dir"
         );
     }
 
@@ -1535,15 +2230,128 @@ mod tests {
         assert!(peer_fingerprint_map_from_env().unwrap().is_none());
     }
 
+    /// #9954 — every degenerate pin-file form is refused by the runtime
+    /// loader with its exact reason, every valid form is accepted, and no
+    /// row blocks past the row deadline (a FIFO with no writer, a 100K+
+    /// file). The expected column is written by hand in `pin_file_cases`.
+    #[cfg(unix)]
+    #[test]
+    fn peer_fingerprint_loader_degenerate_table_9954() {
+        use pin_file_cases::{
+            CASE_ROWS, OVERSIZE_100K_BYTES, OVERSIZE_REFUSAL_CEILING, build_cases, loader_verdict,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cases = build_cases(dir.path());
+        assert_eq!(cases.len(), CASE_ROWS, "pin-file table row count");
+        let mut wrong = Vec::new();
+        for case in &cases {
+            let started = std::time::Instant::now();
+            let got = loader_verdict(&case.path);
+            let elapsed = started.elapsed();
+            if got != case.expect {
+                wrong.push(format!(
+                    "{}: got {got:?}, want {:?}",
+                    case.name, case.expect
+                ));
+            }
+            if case.name == "100K+ input" && elapsed > OVERSIZE_REFUSAL_CEILING {
+                wrong.push(format!(
+                    "{}: {OVERSIZE_100K_BYTES}-byte refusal took {elapsed:?}",
+                    case.name
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "loader rows wrong:\n{}", wrong.join("\n"));
+    }
+
+    /// #9954 — `PinnedFingerprints` cannot hold an empty pin set (CBC-03):
+    /// both empty shapes are refused with their exact reason.
+    #[test]
+    fn pinned_fingerprints_refuses_empty_shapes_9954() {
+        let empty = PinnedFingerprints::try_from_map(HashMap::new()).map(|_| ());
+        assert_eq!(
+            empty.map_err(|e| format!("{e:#}")),
+            Err("peer fingerprint file pin set is empty".to_string())
+        );
+        let hollow = PinnedFingerprints::try_from_map(HashMap::from([(
+            "peer.example".to_string(),
+            HashSet::new(),
+        )]))
+        .map(|_| ());
+        assert_eq!(
+            hollow.map_err(|e| format!("{e:#}")),
+            Err("peer fingerprint file host `peer.example` has no pinned fingerprint".to_string())
+        );
+    }
+
     #[test]
     fn select_sync_tls_mode_precedence_1794() {
-        // Pinning wins over the insecure opt-out.
-        assert_eq!(select_sync_tls_mode(true, true), SyncTlsMode::Pinning);
-        assert_eq!(select_sync_tls_mode(false, true), SyncTlsMode::Pinning);
-        // Explicit insecure opt-out when pinning is off.
-        assert_eq!(select_sync_tls_mode(true, false), SyncTlsMode::AcceptAny);
+        // Pinning wins over the insecure opt-out — a pinned host is verified
+        // by fingerprint, so #2448's require-flag never refuses it.
+        assert_eq!(
+            select_sync_tls_mode(true, true, true).unwrap(),
+            SyncTlsMode::Pinning
+        );
+        assert_eq!(
+            select_sync_tls_mode(false, true, true).unwrap(),
+            SyncTlsMode::Pinning
+        );
+        // Explicit insecure opt-out when pinning is off — only reachable once
+        // the operator ALSO clears the #2448 require-flag.
+        assert_eq!(
+            select_sync_tls_mode(true, false, false).unwrap(),
+            SyncTlsMode::AcceptAny
+        );
         // Secure default — CA validation.
-        assert_eq!(select_sync_tls_mode(false, false), SyncTlsMode::CaValidated);
+        assert_eq!(
+            select_sync_tls_mode(false, false, true).unwrap(),
+            SyncTlsMode::CaValidated
+        );
+        assert_eq!(
+            select_sync_tls_mode(false, false, false).unwrap(),
+            SyncTlsMode::CaValidated
+        );
+    }
+
+    /// #2448 — the accept-ANY arm is fail-closed at the mode selector, so no
+    /// caller can resolve it while server verification is required. The
+    /// refusal must name the SECURE remedies before the escape hatch.
+    #[test]
+    fn select_sync_tls_mode_refuses_accept_any_when_verify_required_2448() {
+        let err = select_sync_tls_mode(true, false, true)
+            .expect_err("insecure opt-out must be refused while verification is required");
+        let msg = err.to_string();
+        assert!(msg.contains("--insecure-skip-server-verify"), "{msg}");
+        // Secure remedies first…
+        assert!(msg.contains("--ca-cert"), "{msg}");
+        assert!(msg.contains(FED_PEER_FINGERPRINTS_ENV), "{msg}");
+        // …escape hatch named last, so an operator reading the refusal is
+        // steered to fix the posture rather than to disable the control.
+        assert!(msg.contains(FED_REQUIRE_SERVER_VERIFY_ENV), "{msg}");
+        assert!(
+            msg.find("--ca-cert").unwrap() < msg.find(FED_REQUIRE_SERVER_VERIFY_ENV).unwrap(),
+            "the secure remedy must precede the escape hatch: {msg}"
+        );
+    }
+
+    /// #2448 — the require-flag follows the house default-ON federation-knob
+    /// grammar: only an explicit falsy token disables it.
+    #[test]
+    fn server_verify_required_default_on_grammar_2448() {
+        let _guard = fed_pin_env_lock();
+        // SAFETY: the process-wide env mutation is serialized by the shared
+        // federation-TLS test lock taken above.
+        unsafe { std::env::remove_var(FED_REQUIRE_SERVER_VERIFY_ENV) };
+        assert!(server_verify_required(), "unset ⇒ required (fail-closed)");
+        for falsy in ["0", "false", "no", "off", " off "] {
+            unsafe { std::env::set_var(FED_REQUIRE_SERVER_VERIFY_ENV, falsy) };
+            assert!(!server_verify_required(), "{falsy:?} ⇒ permissive");
+        }
+        for truthy in ["1", "true", "yes", "on", "", "banana"] {
+            unsafe { std::env::set_var(FED_REQUIRE_SERVER_VERIFY_ENV, truthy) };
+            assert!(server_verify_required(), "{truthy:?} ⇒ required");
+        }
+        unsafe { std::env::remove_var(FED_REQUIRE_SERVER_VERIFY_ENV) };
     }
 
     #[test]
@@ -1568,27 +2376,6 @@ mod tests {
         let cfg = build_rustls_pinning_client_config(pin_map("peer.example", b"x"), None, None)
             .expect("pinning client config with no client auth must build");
         drop(cfg);
-    }
-
-    // -----------------------------------------------------------------------
-    // build_rustls_client_config — exercises the sync-daemon's outbound
-    // TLS config path. Covers both the happy and the missing-cert error
-    // paths so the entire function body is reached by unit tests.
-    // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_build_rustls_client_config_happy_path() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/tls/valid_cert.pem");
-        let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/tls/valid_key_pkcs8.pem");
-        let config = build_rustls_client_config(&cert, &key)
-            .await
-            .expect("client config build with valid cert+key");
-        // The returned ClientConfig is opaque; if the ?-cascade above
-        // returned Ok, every parser branch and the builder ran.
-        drop(config);
     }
 
     // -----------------------------------------------------------------------
@@ -1689,6 +2476,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_warn_if_key_perms_loose_emits_warn_on_world_readable() {
+        // #4088: the `tracing` callsite-interest cache is process-global; a
+        // sibling test with no subscriber can pin a callsite to `never` and this
+        // capture then reads nothing (the #3426 mechanism). Run alone in a child.
+        if crate::config::run_env_isolated_child_or_spawn(
+            "tls::tests::test_warn_if_key_perms_loose_emits_warn_on_world_readable",
+        ) {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt as _;
         use tracing::Level;
 
@@ -1700,7 +2495,7 @@ mod tests {
             .without_time()
             .finish();
 
-        let key = tempfile::NamedTempFile::new().unwrap();
+        let key = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(key.path(), b"dummy keymat").unwrap();
         std::fs::set_permissions(key.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -1722,6 +2517,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_warn_if_key_perms_loose_silent_on_0600() {
+        // #4088: the `tracing` callsite-interest cache is process-global; a
+        // sibling test with no subscriber can pin a callsite to `never` and this
+        // capture then reads nothing (the #3426 mechanism). Run alone in a child.
+        if crate::config::run_env_isolated_child_or_spawn(
+            "tls::tests::test_warn_if_key_perms_loose_silent_on_0600",
+        ) {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt as _;
         use tracing::Level;
 
@@ -1733,7 +2536,7 @@ mod tests {
             .without_time()
             .finish();
 
-        let key = tempfile::NamedTempFile::new().unwrap();
+        let key = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(key.path(), b"dummy keymat").unwrap();
         std::fs::set_permissions(key.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
 
@@ -1780,20 +2583,6 @@ mod tests {
         assert!(!allowlist_contains_ct(&allowlist, &[0u8; 32]));
     }
 
-    #[tokio::test]
-    async fn test_build_rustls_client_config_missing_cert_errors() {
-        let cert = std::path::PathBuf::from("/does/not/exist/cert.pem");
-        let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/tls/valid_key_pkcs8.pem");
-        let err = build_rustls_client_config(&cert, &key)
-            .await
-            .expect_err("missing client cert must error");
-        assert!(
-            err.to_string().contains("failed to read client cert"),
-            "got: {err}"
-        );
-    }
-
     // -----------------------------------------------------------------------
     // C-5 (#699): close the `load_mtls_rustls_config` gap.
     //
@@ -1814,7 +2603,7 @@ mod tests {
         // into a [u8; 32] which goes into the verifier. Hex content is
         // irrelevant to the builder — it just needs to be non-empty so
         // the empty-allowlist refusal does not trip.
-        let allowlist = tempfile::NamedTempFile::new().unwrap();
+        let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(allowlist.path(), format!("{}\n", "a".repeat(64))).unwrap();
 
         let config = load_mtls_rustls_config(&cert, &key, allowlist.path())
@@ -1834,7 +2623,7 @@ mod tests {
             .join("tests/fixtures/tls/valid_cert.pem");
         let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tls/valid_key_pkcs8.pem");
-        let allowlist = tempfile::NamedTempFile::new().unwrap();
+        let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         // Comment-only allowlist — parses successfully, but the set is empty.
         std::fs::write(allowlist.path(), "# nothing here\n").unwrap();
 
@@ -1854,7 +2643,7 @@ mod tests {
         let cert = std::path::PathBuf::from("/does/not/exist/mtls-cert.pem");
         let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tls/valid_key_pkcs8.pem");
-        let allowlist = tempfile::NamedTempFile::new().unwrap();
+        let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(allowlist.path(), format!("{}\n", "b".repeat(64))).unwrap();
 
         let err = load_mtls_rustls_config(&cert, &key, allowlist.path())
@@ -1872,7 +2661,7 @@ mod tests {
         let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tls/valid_cert.pem");
         let key = std::path::PathBuf::from("/does/not/exist/mtls-key.pem");
-        let allowlist = tempfile::NamedTempFile::new().unwrap();
+        let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(allowlist.path(), format!("{}\n", "c".repeat(64))).unwrap();
 
         let err = load_mtls_rustls_config(&cert, &key, allowlist.path())
@@ -1902,5 +2691,146 @@ mod tests {
             err.to_string().contains("failed to read mTLS allowlist"),
             "got: {err}"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // #2045 L6 — cert-peer-binding acceptor glue.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn resolve_bound_peer_id_matches_and_degrades() {
+        use sha2::{Digest, Sha256};
+        let leaf = rustls::pki_types::CertificateDer::from(vec![1u8, 2, 3, 4]);
+        let fp: [u8; 32] = Sha256::digest([1u8, 2, 3, 4]).into();
+        let mut map: HashMap<[u8; 32], String> = HashMap::new();
+        map.insert(fp, "peer-x".to_string());
+        // Presenting leaf's fingerprint is bound → its operator peer-id.
+        assert_eq!(
+            resolve_bound_peer_id(Some(std::slice::from_ref(&leaf)), &map).as_deref(),
+            Some("peer-x")
+        );
+        // No client cert at all (non-mTLS) → None.
+        assert_eq!(resolve_bound_peer_id(None, &map), None);
+        assert_eq!(resolve_bound_peer_id(Some(&[]), &map), None);
+        // Cert present but its fingerprint carries no binding (legacy) → None.
+        let other = rustls::pki_types::CertificateDer::from(vec![9u8, 9, 9]);
+        assert_eq!(
+            resolve_bound_peer_id(Some(std::slice::from_ref(&other)), &map),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn cert_extension_service_injects_extension() {
+        use tower::ServiceExt as _;
+        // Inner service echoes back whatever ClientCertPeerId the wrapper
+        // inserted into the request extensions.
+        let inner = tower::service_fn(|req: axum::http::Request<()>| async move {
+            let got = req.extensions().get::<ClientCertPeerId>().cloned();
+            Ok::<_, std::convert::Infallible>(got)
+        });
+        let svc = CertExtensionService {
+            inner,
+            cert_peer_id: ClientCertPeerId(Some("peer-x".to_string())),
+            insert_peer: true,
+            cert_agent: None,
+        };
+        let echoed = svc
+            .oneshot(axum::http::Request::new(()))
+            .await
+            .expect("inner service infallible");
+        assert_eq!(
+            echoed.expect("extension must be present").0.as_deref(),
+            Some("peer-x"),
+            "CertExtensionService::call must inject the ClientCertPeerId extension"
+        );
+    }
+
+    #[test]
+    fn two_whitespace_fields_enforces_exactly_two() {
+        assert_eq!(
+            two_whitespace_fields("a  b", "L", "`<a> <b>`", 1).unwrap(),
+            ("a", "b")
+        );
+        assert!(
+            two_whitespace_fields("a", "L", "`<a> <b>`", 1)
+                .unwrap_err()
+                .to_string()
+                .contains("got only")
+        );
+        assert!(
+            two_whitespace_fields("a b c", "L", "`<a> <b>`", 1)
+                .unwrap_err()
+                .to_string()
+                .contains("exactly two")
+        );
+    }
+
+    /// #2677 — `host_is_loopback` exactness is load-bearing for the #2477
+    /// plaintext exemption. A future refactor to `starts_with("127.")` or
+    /// `contains("localhost")` would accept spoof hosts while every happy-
+    /// path test still passed (false-success class).
+    #[test]
+    fn host_is_loopback_exact_only_refuses_spoof_shapes_2677() {
+        for good in ["127.0.0.1", "::1", "localhost", "0:0:0:0:0:0:0:1", "[::1]"] {
+            assert!(
+                host_is_loopback(good),
+                "literal loopback must match: {good}"
+            );
+        }
+        for bad in [
+            "127.0.0.1.evil.com",
+            "localhost.evil.com",
+            "127.0.0.2",
+            "127.1",
+            "0.0.0.0",
+            "evil-localhost",
+            "localhostx",
+            "2130706433",
+            "0x7f000001",
+            "",
+            "example.com",
+        ] {
+            assert!(
+                !host_is_loopback(bad),
+                "spoof/encoded host must NOT be loopback: {bad}"
+            );
+        }
+    }
+
+    /// #2677 → #3705 — the scheme guard refuses EVERY http:// peer: the
+    /// spoofed-loopback shapes as before, and (since the mandate) the
+    /// literal loopback forms too, hatch or no hatch.
+    #[test]
+    fn validate_peer_url_refuses_every_http_peer_3705() {
+        let _g = fed_pin_env_lock();
+        // SAFETY: single-threaded unit test under process-wide pin lock.
+        unsafe {
+            std::env::set_var(FED_ALLOW_PLAINTEXT_PEERS_ENV, "1");
+        }
+        for peer in [
+            "http://127.0.0.1.evil.com:9077",
+            "http://localhost.evil.com:9077",
+            "http://evil.com/?x=127.0.0.1",
+            "http://127.0.0.2:9077",
+            "http://127.0.0.1:9077",
+            "http://localhost:9077",
+            "http://[::1]:9077",
+            "http://2130706433/",
+            "http://0x7f000001/",
+        ] {
+            let err = validate_peer_url_scheme(peer)
+                .expect_err("#3705: every http:// peer must be REFUSED, loopback included");
+            assert!(
+                err.contains(crate::transit_encryption::ISSUE_TAG) && err.contains("https://"),
+                "{peer}: {err}"
+            );
+        }
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var(FED_ALLOW_PLAINTEXT_PEERS_ENV);
+        }
+        assert!(validate_peer_url_scheme("https://127.0.0.1:9077").is_ok());
+        assert!(!plaintext_peers_allowed(), "the hatch is closed for good");
     }
 }

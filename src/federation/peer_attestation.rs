@@ -72,8 +72,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Env var carrying the operator's per-peer attestation allowlist
-/// (JSON). Absent / parse-error = empty allowlist (default-deny on
-/// `/sync/since` unless [`SYNC_TRUST_PEER_ENV`] is set).
+/// (JSON). **Absent / empty** = no configured authorization
+/// ([`PeerAttestationConfig::has_allowlist`] is false). Default-required
+/// namespace checks refuse writes; Standard permits an explicit opt-out.
+/// **Present but unparseable** = configured-broken posture (#2504):
+/// `has_allowlist` is true with an empty peer map so destructive
+/// inbound lanes fail closed rather than degrading to "trust everyone".
 pub const PEER_ATTESTATION_ENV: &str = "AI_MEMORY_FED_PEER_ATTESTATION";
 
 /// Env var that, when set to `"1"`, disables the #238 attestation
@@ -107,6 +111,7 @@ pub const PEER_ID_HEADER: &str = "x-peer-id";
 /// in the codebase: `*` matches a single segment, `**` matches any
 /// suffix. Empty = peer may not pull any namespace (default-deny).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PeerScope {
     /// Exact `body.sender_agent_id` values this peer may claim on
     /// `/sync/push`. Empty = only the peer-id itself.
@@ -134,12 +139,26 @@ pub struct PeerScope {
 /// }
 /// ```
 ///
-/// The empty map (`{}` or no env var at all) is a valid state. It
-/// triggers the default-deny posture on `/sync/since` and the
-/// "header must equal body" posture on `/sync/push`.
+/// ## Zero-config vs present-but-broken (#2504)
+///
+/// - **Env unset / empty string** — absent authorization: `has_allowlist()`
+///   is false. Default-required inbound namespace checks refuse writes and
+///   deletes (#3582); Standard's explicit require-scope `0` retains the
+///   legacy namespace opt-out. Key enrollment remains a separate check.
+/// - **Env set to valid JSON (including `{}`)** — configured posture:
+///   `has_allowlist()` is true. An empty peer map means no peer is enrolled
+///   (fail closed for namespace + TOFU), **not** zero-config.
+/// - **Env set but unparseable** — same as configured-with-empty-map for the
+///   gate switch, so a typo cannot disable the federated-delete namespace
+///   gate by falling through to zero-config (#2504).
 #[derive(Clone, Debug, Default)]
 pub struct PeerAttestationConfig {
     pub peers: HashMap<String, PeerScope>,
+    /// #2504 — true when `AI_MEMORY_FED_PEER_ATTESTATION` was present
+    /// (non-empty). Distinguishes Unset from `{}` / parse-error.
+    env_present: bool,
+    /// Only malformed configured input sets this; `{}` is a valid deny-all map.
+    broken: bool,
 }
 
 /// Reason a body-claimed `sender_agent_id` failed attestation against
@@ -171,31 +190,125 @@ impl AttestError {
 }
 
 impl PeerAttestationConfig {
+    /// Construct a configured allowlist (tests + programmatic loaders).
+    /// Marks the config as **present** so `has_allowlist()` is true even
+    /// when `peers` is empty (`{}` posture).
+    #[must_use]
+    pub fn from_peers(peers: HashMap<String, PeerScope>) -> Self {
+        Self {
+            peers,
+            env_present: true,
+            broken: false,
+        }
+    }
+
     /// Load the allowlist from the [`PEER_ATTESTATION_ENV`] env var.
-    /// Missing env var = empty config (default-deny). Parse error =
-    /// empty config + a `tracing::warn!` so the operator sees the
-    /// typo immediately. Refusing to start on a malformed allowlist
-    /// would be a self-DOS hazard during config rollouts.
+    ///
+    /// - **Unset env** ([`VarError::NotPresent`](std::env::VarError::NotPresent))
+    ///   → zero-config (`has_allowlist() == false`). This is the ONLY
+    ///   zero-config path.
+    /// - **Present but empty / whitespace-only** → documented-intentional
+    ///   zero-config (F-2), with a one-shot WARN distinguishing it from a
+    ///   genuine unset (the realistic producer is an unexpanded
+    ///   `AI_MEMORY_FED_PEER_ATTESTATION="${FED_PEERS}"` shell reference).
+    /// - **Valid JSON** (including `{}`) → configured posture (`has_allowlist()
+    ///   == true`); empty peer map fails closed for enrollment.
+    /// - **Parse error / unknown fields** → configured-broken (#2504): peers
+    ///   empty but `has_allowlist() == true` so destructive lanes do **not**
+    ///   degrade to faith-based replication. WARN states the real per-lane
+    ///   consequence (delete is NOT default-deny under the old fallback).
+    /// - **Present but not valid UTF-8**
+    ///   ([`VarError::NotUnicode`](std::env::VarError::NotUnicode)) →
+    ///   configured-broken (#2722), identical posture to a parse error. On
+    ///   Linux env values are arbitrary bytes, so a mis-encoded (e.g. Latin-1)
+    ///   `EnvironmentFile` reaches the daemon here; it MUST fail closed, not
+    ///   silently disable the allowlist by falling through to zero-config.
+    ///
+    /// The `Err` arms are matched EXHAUSTIVELY (not via a catch-all `_`) so a
+    /// future [`std::env::VarError`] variant is a compile error rather than a
+    /// silent fall-through to zero-config (rust-skills `pat-exhaustive-enum`).
     #[must_use]
     pub fn from_env() -> Self {
         match std::env::var(PEER_ATTESTATION_ENV) {
-            Ok(s) if !s.trim().is_empty() => {
-                match serde_json::from_str::<HashMap<String, PeerScope>>(&s) {
-                    Ok(peers) => Self { peers },
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "federation::peer_attestation",
-                            env = PEER_ATTESTATION_ENV,
-                            error = %e,
-                            "failed to parse peer-attestation env var as JSON — \
-                             falling back to empty allowlist (default-deny on \
-                             /sync/since, header-must-equal-body on /sync/push)"
-                        );
-                        Self::default()
-                    }
-                }
+            // Present, non-empty value — valid JSON, `{}`, or a parse error
+            // routed to the CONFIGURED-BROKEN posture (#2504).
+            Ok(s) if !s.trim().is_empty() => Self::from_present_value(&s),
+            // Present but empty / whitespace-only — documented-intentional
+            // zero-config (F-2). Emit ONE informational WARN (deduped so a
+            // per-request `from_env` — `federation_receive.rs` — does not
+            // spam it) then fall through to zero-config.
+            Ok(_) => {
+                warn_present_but_empty_once();
+                Self::default()
             }
-            _ => Self::default(),
+            // #2722 — `std::env::var` returns `NotUnicode` when the variable
+            // IS PRESENT but not valid UTF-8 (Linux env values are arbitrary
+            // bytes). Route it into the SAME CONFIGURED-BROKEN branch as a
+            // JSON parse error so a mis-encoded `EnvironmentFile` fails closed
+            // (unenrolled peers refused; federated DELETE not wide-open)
+            // instead of silently disabling the allowlist.
+            Err(std::env::VarError::NotUnicode(_)) => {
+                tracing::warn!(
+                    target: "federation::peer_attestation",
+                    env = PEER_ATTESTATION_ENV,
+                    "peer-attestation env var is present but NOT valid UTF-8 \
+                     — treating as CONFIGURED-BROKEN (#2722): confinement \
+                     gates stay ON with an empty peer map (unenrolled peers \
+                     refused; federated DELETE is NOT wide-open). Linux env \
+                     values are arbitrary bytes — a mis-encoded (e.g. Latin-1) \
+                     EnvironmentFile lands here. Fix the encoding and supply \
+                     a valid, nonempty namespace allowlist. Removing the env \
+                     var does not disable default-required namespace checks; \
+                     asi-hard refuses boot with configured peers and no usable \
+                     allowlist (#3582)."
+                );
+                Self::configured_broken()
+            }
+            // The ONLY zero-config path: the variable is genuinely unset.
+            Err(std::env::VarError::NotPresent) => Self::default(),
+        }
+    }
+
+    /// Parse a present, non-empty env value into a config. Valid JSON
+    /// (including `{}`) yields the configured posture; a parse error / unknown
+    /// field yields the CONFIGURED-BROKEN posture (#2504).
+    fn from_present_value(s: &str) -> Self {
+        match serde_json::from_str::<HashMap<String, PeerScope>>(s) {
+            Ok(peers) => Self {
+                peers,
+                env_present: true,
+                broken: false,
+            },
+            Err(e) => {
+                tracing::warn!(
+                    target: "federation::peer_attestation",
+                    env = PEER_ATTESTATION_ENV,
+                    error = %e,
+                    "failed to parse peer-attestation env var as JSON — \
+                     treating as CONFIGURED-BROKEN (#2504): confinement \
+                     gates stay ON with an empty peer map (unenrolled \
+                     peers refused; federated DELETE is NOT wide-open). \
+                     Fix the JSON and supply a valid, nonempty namespace \
+                     allowlist. Removing the env var does not disable \
+                     default-required namespace checks; asi-hard refuses boot \
+                     with configured peers and no usable allowlist (#3582). \
+                     deny_unknown_fields is enabled on PeerScope — typo'd \
+                     keys fail here too."
+                );
+                Self::configured_broken()
+            }
+        }
+    }
+
+    /// #2504 / #2722 — env was present but yielded no usable peer map (parse
+    /// error, unknown field, or non-UTF-8 bytes). `has_allowlist()` stays
+    /// true with an empty peer map so destructive inbound lanes fail closed
+    /// rather than degrading to "trust everyone".
+    fn configured_broken() -> Self {
+        Self {
+            peers: HashMap::new(),
+            env_present: true,
+            broken: true,
         }
     }
 
@@ -206,15 +319,62 @@ impl PeerAttestationConfig {
         self.peers.get(peer_id)
     }
 
-    /// v0.7.0 #1056 — whether the operator has enrolled at least
-    /// one peer in the allowlist. Used by the federation handlers
-    /// to distinguish the zero-config posture (no allowlist set =
-    /// trust signed peer-ids on faith) from the configured posture
-    /// (allowlist set = refuse any peer-id not in the map).
+    /// Whether the operator has an **active** peer-attestation config.
+    ///
+    /// - **false** only for genuine zero-config (env unset/empty AND no
+    ///   programmatic peers). Namespace gates still consult the default-on
+    ///   require-scope flag; absence alone grants no write permission (#3582).
+    /// - **true** when the env var was present (even if JSON was `{}` or
+    ///   unparseable — #2504) OR when peers were supplied programmatically.
+    ///
+    /// #1056 TOFU and #2447/#2488 namespace confinement both key off this
+    /// switch; #2504 ensures a typo cannot flip it to false.
     #[must_use]
     pub fn has_allowlist(&self) -> bool {
-        !self.peers.is_empty()
+        self.env_present || !self.peers.is_empty()
     }
+
+    /// Whether configured input could not be parsed (#3582).
+    #[must_use]
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// #2504 — env was present but peers are empty (parse error or `{}`).
+    #[must_use]
+    pub fn is_configured_empty(&self) -> bool {
+        self.env_present && self.peers.is_empty()
+    }
+}
+
+/// Emit the "present but empty" zero-config WARN at most once per process.
+///
+/// F-2 — `from_env` is called per inbound push (`federation_receive.rs`), so a
+/// naive `tracing::warn!` would fire on every request; the [`std::sync::Once`]
+/// guard collapses it to a single informational line. The present-but-empty
+/// case is documented-intentional zero-config, so — unlike the CONFIGURED-BROKEN
+/// security WARNs (parse error / #2722 non-UTF-8), which stay per-call to keep
+/// the misconfiguration loud — this benign notice is deduped.
+fn warn_present_but_empty_once() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            target: "federation::peer_attestation",
+            env = PEER_ATTESTATION_ENV,
+            "peer-attestation env var is present but empty / whitespace-only \
+             — no allowlist (has_allowlist() == false). Default-required \
+             namespace checks refuse writes; only Standard's explicit \
+             AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE=0 opt-out permits \
+             absent-allowlist namespace authorization. Other identity and \
+             authorship gates still apply. Asi-hard refuses boot with \
+             configured peers and no usable allowlist (#3582). The value \
+             may be an unexpanded shell reference (e.g. \
+             AI_MEMORY_FED_PEER_ATTESTATION=\"${{FED_PEERS}}\" with FED_PEERS \
+             unset): set a valid, nonempty JSON namespace allowlist. Removing \
+             the empty env var silences this notice but grants no namespace \
+             permission."
+        );
+    });
 }
 
 /// Whether the operator has explicitly opted out of #238 attestation
@@ -380,7 +540,19 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
             .collect();
-        PeerAttestationConfig { peers }
+        PeerAttestationConfig::from_peers(peers)
+    }
+
+    #[test]
+    fn empty_and_broken_configs_have_distinct_boot_state_3582() {
+        for value in ["{}", "invalid-json", r#"{"peer":{"unknown":true}}"#] {
+            let config = PeerAttestationConfig::from_present_value(value);
+            assert!(config.has_allowlist());
+            assert!(config.is_configured_empty());
+            assert_eq!(config.is_broken(), value != "{}");
+        }
+        assert!(!PeerAttestationConfig::default().is_broken());
+        assert!(!PeerAttestationConfig::from_peers(HashMap::new()).is_broken());
     }
 
     // ---- attest_sender ---------------------------------------------------
@@ -616,11 +788,140 @@ mod tests {
     }
 
     #[test]
-    fn from_env_parse_error_is_empty() {
+    fn from_env_parse_error_is_empty_but_has_allowlist_2504() {
         let _g = lock_env();
         unsafe { std::env::set_var(PEER_ATTESTATION_ENV, "not json{{") };
         let cfg = PeerAttestationConfig::from_env();
         unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
+        assert!(cfg.peers.is_empty(), "parse error yields no peer rows");
+        assert!(
+            cfg.has_allowlist(),
+            "#2504: parse error MUST NOT degrade to zero-config has_allowlist=false"
+        );
+        assert!(cfg.is_configured_empty());
+    }
+
+    #[test]
+    fn from_env_empty_object_is_configured_not_zero_config_2504() {
+        let _g = lock_env();
+        unsafe { std::env::set_var(PEER_ATTESTATION_ENV, "{}") };
+        let cfg = PeerAttestationConfig::from_env();
+        unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
         assert!(cfg.peers.is_empty());
+        assert!(
+            cfg.has_allowlist(),
+            "#2504 X9d: `{{}}` is present config — fail closed, not faith replication"
+        );
+    }
+
+    #[test]
+    fn from_env_typo_scope_key_is_parse_error_2504() {
+        // X9e — misspelled `allowed_namespace` (singular) used to serde-default
+        // into enrolled-unscoped with no warning. deny_unknown_fields refuses it.
+        let _g = lock_env();
+        let body = r#"{"peer-1": {"allowed_namespace": ["public/*"]}}"#;
+        unsafe { std::env::set_var(PEER_ATTESTATION_ENV, body) };
+        let cfg = PeerAttestationConfig::from_env();
+        unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
+        assert!(
+            cfg.peers.is_empty() && cfg.has_allowlist(),
+            "#2504 X9e: typo'd PeerScope key must fail closed, not silent unscoped enroll"
+        );
+    }
+
+    #[test]
+    fn parse_error_does_not_namespace_allow_any_peer_2504() {
+        let _g = lock_env();
+        unsafe { std::env::set_var(PEER_ATTESTATION_ENV, "{not-json") };
+        let cfg = PeerAttestationConfig::from_env();
+        unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
+        assert!(
+            !namespace_allowed(Some("stranger"), "secure/ops", &cfg),
+            "#2504: under parse-error posture no peer may pull/delete out-of-map"
+        );
+    }
+
+    #[test]
+    fn from_env_present_but_empty_is_zero_config_f2() {
+        // F-2 — a present-but-empty value (the realistic
+        // `AI_MEMORY_FED_PEER_ATTESTATION="${FED_PEERS}"`-with-FED_PEERS-unset
+        // producer) is documented-intentional zero-config: it must NOT flip
+        // into the configured-broken posture, so `has_allowlist()` stays false
+        // while default-required namespace checks still refuse writes (#3582).
+        let _g = lock_env();
+        unsafe { std::env::set_var(PEER_ATTESTATION_ENV, "   ") };
+        let cfg = PeerAttestationConfig::from_env();
+        unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
+        assert!(cfg.peers.is_empty());
+        assert!(
+            !cfg.has_allowlist(),
+            "F-2: present-but-empty env is zero-config, has_allowlist()=false"
+        );
+        assert!(!cfg.is_configured_empty());
+    }
+
+    // #2722 — `std::env::var` returns `Err(VarError::NotUnicode(_))` when the
+    // variable IS PRESENT but not valid UTF-8. On Linux env values are
+    // arbitrary bytes, so a mis-encoded (e.g. Latin-1) EnvironmentFile with a
+    // single non-ASCII byte reaches the daemon here. Before the fix that
+    // landed in the `_` arm alongside `NotPresent` and silently disabled the
+    // allowlist (env_present=false → federated-delete confinement OFF, TOFU
+    // OFF, faith-based attribution ON) — quieter than the parse-error case
+    // #2504 was written to fix. The fix routes it to CONFIGURED-BROKEN.
+    #[cfg(unix)]
+    #[test]
+    fn from_env_non_utf8_is_configured_broken_2722() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let _g = lock_env();
+        // 0xFF is never a valid UTF-8 byte on its own, so this OsStr is a
+        // present-but-non-UTF-8 value → VarError::NotUnicode from `env::var`.
+        let non_utf8 = OsStr::from_bytes(&[b'{', 0xFF, b'}']);
+        unsafe { std::env::set_var(PEER_ATTESTATION_ENV, non_utf8) };
+        // Guard the invariant this test relies on: the value really is
+        // non-UTF-8 (so `env::var` yields NotUnicode, not Ok).
+        assert!(
+            matches!(
+                std::env::var(PEER_ATTESTATION_ENV),
+                Err(std::env::VarError::NotUnicode(_))
+            ),
+            "#2722 fixture must be present-but-non-UTF-8 (VarError::NotUnicode)"
+        );
+        let cfg = PeerAttestationConfig::from_env();
+        unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
+        assert!(cfg.peers.is_empty(), "#2722: non-UTF-8 yields no peer rows");
+        assert!(
+            cfg.has_allowlist(),
+            "#2722: non-UTF-8 env MUST fail closed (has_allowlist()=true), \
+             NOT silently degrade to zero-config"
+        );
+        assert!(
+            cfg.is_configured_empty(),
+            "#2722: non-UTF-8 env is the configured-broken (env_present) posture"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_env_refuses_out_of_map_peer_2722() {
+        // The security-relevant consequence: under the non-UTF-8
+        // configured-broken posture, the delete/pull lanes must refuse a
+        // peer that is not in the (empty) map — NOT fall through to the
+        // pre-#2504 faith-based allow.
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let _g = lock_env();
+        unsafe { std::env::remove_var(SYNC_TRUST_PEER_ENV) };
+        let non_utf8 = OsStr::from_bytes(&[0xFE, 0xFF]);
+        unsafe { std::env::set_var(PEER_ATTESTATION_ENV, non_utf8) };
+        let cfg = PeerAttestationConfig::from_env();
+        unsafe { std::env::remove_var(PEER_ATTESTATION_ENV) };
+        assert!(
+            !namespace_allowed(Some("stranger"), "secure/ops", &cfg),
+            "#2722: under non-UTF-8 configured-broken posture no peer may \
+             pull/delete out-of-map"
+        );
     }
 }

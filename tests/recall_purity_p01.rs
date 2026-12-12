@@ -42,6 +42,12 @@ use ai_memory::models::{Memory, Tier};
 use rusqlite::Connection;
 use serde_json::json;
 
+/// The doc section that names the declared read-path side-effect set
+/// (`gc_if_needed` probe, `recall_observations` append, background fold
+/// of recall accesses). `scripts/check-docs-vs-ssot.sh` resolves this
+/// citation against the heading in `docs/USER_GUIDE.md` (#3566).
+const READ_PATH_SIDE_EFFECTS_DOC: &str = "docs/USER_GUIDE.md, section 'Read-path side effects'";
+
 /// Process-global env serialization: every test in this binary that
 /// reads OR writes `AI_MEMORY_CONFIDENCE_DECAY` /
 /// `AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS` takes this lock.
@@ -249,6 +255,7 @@ fn purity_pure_default_all_sqlite_entry_paths() {
             false,
             None,
             None,
+            None, // #1834 valid_at
         )
         .expect("db::recall");
         let ids: Vec<String> = rows.iter().map(|(m, _)| m.id.clone()).collect();
@@ -277,6 +284,8 @@ fn purity_pure_default_all_sqlite_entry_paths() {
             false,
             None,
             None,
+            None,
+            None, // #1834 valid_at
         )
         .expect("db::recall_hybrid");
         let hids: Vec<String> = hrows.iter().map(|(m, _)| m.id.clone()).collect();
@@ -334,6 +343,7 @@ fn purity_pure_default_all_sqlite_entry_paths() {
             tags: None,
             since: None,
             until: None,
+            valid_at: None,
             tier: Some("keyword".to_string()),
             as_agent: None,
             budget_tokens: None,
@@ -369,10 +379,11 @@ fn purity_pure_default_all_sqlite_entry_paths() {
         let store =
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore");
         let ctx = ai_memory::store::CallerContext::for_agent("ai:purity-test");
-        let filter = ai_memory::store::Filter {
-            namespace: Some("purity-ns".to_string()),
-            limit: 10,
-            ..Default::default()
+        let filter = {
+            let mut __f = ai_memory::store::Filter::new();
+            __f.namespace = Some("purity-ns".to_string());
+            __f.limit = 10;
+            __f
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -391,7 +402,8 @@ fn purity_pure_default_all_sqlite_entry_paths() {
     let post_dump = dump_all_but_ledger(&conn);
     assert_eq!(
         pre_dump, post_dump,
-        "PURITY VIOLATION: recall mutated a table other than recall_observations"
+        "PURITY VIOLATION: recall mutated a table other than recall_observations \
+         (declared read-path side-effect set: {READ_PATH_SIDE_EFFECTS_DOC})"
     );
     // (c) Ledger grew by exactly the returned-row total of the
     // ledger-writing entry paths, all rows unfolded (pure default).
@@ -453,7 +465,7 @@ async fn purity_pure_default_http_entry_path() {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -462,18 +474,31 @@ async fn purity_pure_default_http_entry_path() {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let router = ai_memory::build_router(
         ai_memory::handlers::ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         },
         app_state,
     );
@@ -515,7 +540,8 @@ async fn purity_pure_default_http_entry_path() {
     let post_dump = dump_all_but_ledger(&conn);
     assert_eq!(
         pre_dump, post_dump,
-        "PURITY VIOLATION: HTTP recall mutated a table other than recall_observations"
+        "PURITY VIOLATION: HTTP recall mutated a table other than recall_observations \
+         (declared read-path side-effect set: {READ_PATH_SIDE_EFFECTS_DOC})"
     );
     assert_eq!(ledger_count(&conn) - pre_ledger, expected_growth);
     assert_eq!(unfolded_count(&conn), expected_growth);
@@ -556,7 +582,7 @@ fn purity_decay_variant_confidence_untouched_on_recall_then_stamped_by_fold() {
         None,
     )
     .expect("mcp recall");
-    assert!(!resp["memories"].as_array().unwrap().is_empty());
+    assert_ne!(resp["memories"].as_array().unwrap().len(), 0);
 
     let (recall_conf, recall_stamp): (f64, Option<String>) = conn
         .query_row(
@@ -608,9 +634,10 @@ fn fold_applies_ladders_exactly_once_and_is_idempotent() {
     let ttl = ttl();
     let scoring = scoring();
 
-    // 3 pure recalls via the MCP path → 3 unfolded rows per returned id.
-    for _ in 0..3 {
-        ai_memory::mcp::handle_recall(
+    // 3 pure recalls by 3 distinct attributed readers → 3 unfolded rows per returned id.
+    for k in 0..3 {
+        let reader = format!("ai:purity-reader-{k}");
+        ai_memory::mcp::handle_recall_caller(
             &conn,
             &json!({"context": "purityfox", "namespace": "purity-ns", "limit": 50}),
             None,
@@ -620,6 +647,7 @@ fn fold_applies_ladders_exactly_once_and_is_idempotent() {
             &ttl,
             &scoring,
             None,
+            Some(&reader),
         )
         .expect("mcp recall");
     }
@@ -681,9 +709,10 @@ fn fold_twin_db_equivalence_with_touch_many() {
     for _ in 0..3 {
         db::touch_many(&conn_a, &["twin-mid", "twin-short"], SHORT, MID).unwrap();
     }
-    // DB B — pure: 3 ledger observations per id, then one fold.
+    // DB B — pure: 3 distinct attributed ledger observations per id, then one fold.
     for k in 0..3 {
-        ai_memory::observations::record_recall(
+        let reader = format!("ai:twin-{k}");
+        ai_memory::observations::record_recall_with_identity(
             &conn_b,
             &format!("twin-r{k}"),
             &[
@@ -700,6 +729,8 @@ fn fold_twin_db_equivalence_with_touch_many() {
                     score: 0.8,
                 },
             ],
+            Some(&reader),
+            Some("twin"),
         )
         .unwrap();
     }
@@ -718,8 +749,14 @@ fn fold_twin_db_equivalence_with_touch_many() {
         let (ac_a, tier_a, pr_a, exp_a, la_a) = read(&conn_a);
         let (ac_b, tier_b, pr_b, exp_b, la_b) = read(&conn_b);
         assert_eq!(ac_a, ac_b, "{id}: access_count equivalence");
-        assert_eq!(tier_a, tier_b, "{id}: tier equivalence (promotion)");
-        assert_eq!(pr_a, pr_b, "{id}: priority equivalence (decade ladder)");
+        assert_eq!(
+            tier_a, tier_b,
+            "{id}: tier equivalence (both stay put post-R2)"
+        );
+        assert_eq!(
+            pr_a, pr_b,
+            "{id}: priority equivalence (neither bumps post-R2)"
+        );
         // Timestamps: legacy anchors on touch-call time, fold on
         // observed_at — both within this test's execution window, so
         // compare with a small tolerance (or exact NULL equality).
@@ -741,14 +778,17 @@ fn fold_twin_db_equivalence_with_touch_many() {
             "{id}: last_accessed_at ≈ ({la_a:?} vs {la_b:?})"
         );
     }
-    // Sanity on the fixture itself: the mid row promoted, the short
-    // row crossed a decade.
+    // Sanity on the fixture itself (v1.0.0 Boids item 1, 5-agent vote
+    // 4d3ea1c5): the mid row's 3 folds cross the historical promotion
+    // threshold and the short row's crosses a decade, yet NEITHER
+    // escalates any more — tier stays `mid`, priority stays 5. Access
+    // still folds (asserted equivalent above).
     let tier: String = conn_b
         .query_row("SELECT tier FROM memories WHERE id = 'twin-mid'", [], |r| {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(tier, "long", "mid row promoted at PROMOTION_THRESHOLD");
+    assert_eq!(tier, "mid", "R2: fold no longer auto-promotes the mid row");
     let pr: i64 = conn_b
         .query_row(
             "SELECT priority FROM memories WHERE id = 'twin-short'",
@@ -756,28 +796,29 @@ fn fold_twin_db_equivalence_with_touch_many() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(
-        pr, 6,
-        "short row crossed the 10-access decade → priority 5→6"
-    );
+    assert_eq!(pr, 5, "R2: fold no longer bumps priority across a decade");
 }
 
 #[test]
-fn fold_promotion_priority_and_cap_edges() {
+fn fold_access_cap_edges_without_escalation() {
     let _g = env_lock();
     clear_flags();
     let (conn, _dir) = fresh_db();
     let created = chrono::Utc::now().to_rfc3339();
-    // (id, tier, access_count, priority, n_observations)
+    // (id, tier, access_count, priority, n_observations). v1.0.0 Boids
+    // item 1 (5-agent vote 4d3ea1c5): the fold NO LONGER escalates —
+    // these fixtures cross the historical promotion threshold and decade
+    // boundaries yet tier + priority stay put; only access_count folds
+    // (and still caps at 1M).
     let fixtures: &[(&str, &str, i64, i64, usize)] = &[
-        // Crosses BOTH the promotion threshold (5) and a decade (10)
-        // inside a single fold window.
+        // Would have crossed BOTH the promotion threshold (5) and a
+        // decade (10): now neither fires.
         ("edge-both", "mid", 2, 5, 9),
-        // Priority already at the cap: stays 10.
+        // Long row, priority 10: unchanged (no bump path any more).
         ("edge-prcap", "long", 9, 10, 1),
         // Access ceiling: MIN(999_998 + 5, 1_000_000) = 1_000_000.
         ("edge-accap", "long", 999_998, 5, 5),
-        // Multiple decades in one window: 0 → 25 crosses 10 and 20.
+        // Would have crossed multiple decades (0 → 25): priority stays 5.
         ("edge-2dec", "long", 0, 5, 25),
     ];
     for (id, tier, ac, pr, _) in fixtures {
@@ -791,7 +832,8 @@ fn fold_promotion_priority_and_cap_edges() {
     }
     for (id, _, _, _, n) in fixtures {
         for k in 0..*n {
-            ai_memory::observations::record_recall(
+            let reader = format!("ai:edge-{k}");
+            ai_memory::observations::record_recall_with_identity(
                 &conn,
                 &format!("edge-{id}-{k}"),
                 &[ai_memory::observations::Candidate {
@@ -800,6 +842,8 @@ fn fold_promotion_priority_and_cap_edges() {
                     rank: 1,
                     score: 0.5,
                 }],
+                Some(&reader),
+                Some("edge"),
             )
             .unwrap();
         }
@@ -817,18 +861,21 @@ fn fold_promotion_priority_and_cap_edges() {
         .unwrap()
     };
     let (ac, tier, pr, exp) = read("edge-both");
-    assert_eq!(ac, 11);
-    assert_eq!(tier, "long", "promoted at >= 5");
-    assert_eq!(pr, 6, "one decade crossed (2 → 11)");
-    assert!(exp.is_none(), "promotion clears expires_at");
+    assert_eq!(ac, 11, "access still folds (2 + 9)");
+    assert_eq!(
+        tier, "mid",
+        "R2: no auto-promote despite crossing threshold 5"
+    );
+    assert_eq!(pr, 5, "R2: no priority bump despite crossing a decade");
+    assert!(exp.is_none(), "seeded with no expiry; fold leaves it NULL");
     let (ac, _, pr, _) = read("edge-prcap");
     assert_eq!(ac, 10);
-    assert_eq!(pr, 10, "priority capped at 10");
+    assert_eq!(pr, 10, "priority unchanged (no bump path any more)");
     let (ac, _, _, _) = read("edge-accap");
-    assert_eq!(ac, 1_000_000, "access_count capped at 1M");
+    assert_eq!(ac, 1_000_000, "access_count still caps at 1M");
     let (ac, _, pr, _) = read("edge-2dec");
     assert_eq!(ac, 25);
-    assert_eq!(pr, 7, "two decades crossed (0 → 25) → priority 5→7");
+    assert_eq!(pr, 5, "R2: no priority bump despite crossing two decades");
 }
 
 #[test]
@@ -853,8 +900,8 @@ fn fold_chunk_boundary_beyond_chunk_limit() {
         let mut ostmt = conn
             .prepare(
                 "INSERT INTO recall_observations \
-                    (recall_id, memory_id, retriever, rank, score, observed_at) \
-                 VALUES (?1, ?2, 'fts5', 1, 0.5, ?3)",
+                    (recall_id, memory_id, retriever, rank, score, observed_at, agent_id) \
+                 VALUES (?1, ?2, 'fts5', 1, 0.5, ?3, 'ai:chunk')",
             )
             .unwrap();
         for i in 0..total {
@@ -881,12 +928,15 @@ fn fold_chunk_boundary_beyond_chunk_limit() {
 }
 
 #[test]
-fn fold_flips_inbox_unread_marker() {
-    // Consumer condition (vote gap 9): the agent-inbox unread marker is
-    // `access_count == 0` (`memory_inbox` docs: "access_count==0 is the
-    // unread marker"). With recall pure, read-marking is eventually
-    // consistent — the FOLD is what flips a recalled inbox message to
-    // read.
+fn fold_bumps_access_count_but_never_hides_an_inbox_message_3730() {
+    // Was `fold_flips_inbox_unread_marker` (vote gap 9): it pinned that the
+    // FOLD is what flipped a recalled inbox message to "read"
+    // (`access_count == 0` was the unread marker). #3730 retired that marker:
+    // `access_count` counts TOUCHES, handled = deleted by the recipient, and
+    // `unread_only` narrows nothing. What is still true — and still pinned
+    // here — is the purity half: recall alone never writes, the fold is the
+    // only writer of `access_count`. What changed: a folded message must
+    // STILL list under `unread_only`, because a touch is not a handling.
     let _g = env_lock();
     clear_flags();
     let (conn, _dir) = fresh_db();
@@ -894,12 +944,12 @@ fn fold_flips_inbox_unread_marker() {
         "notify: purity ping",
         "hello from alice",
         Tier::Short,
-        "_messages/ai:bob",
+        "_inbox/ai:bob",
     );
     let id = db::insert(&conn, &m).expect("insert inbox message");
     assert_eq!(access_count(&conn, &id), 0, "fresh message is unread");
 
-    ai_memory::observations::record_recall(
+    ai_memory::observations::record_recall_with_identity(
         &conn,
         "inbox-r1",
         &[ai_memory::observations::Candidate {
@@ -908,6 +958,8 @@ fn fold_flips_inbox_unread_marker() {
             rank: 1,
             score: 0.5,
         }],
+        Some("ai:bob"),
+        Some("_inbox/ai:bob"),
     )
     .unwrap();
     assert_eq!(
@@ -918,9 +970,41 @@ fn fold_flips_inbox_unread_marker() {
     assert_eq!(db::fold_recall_accesses(&conn, 3600, 86_400).unwrap(), 1);
     assert!(
         access_count(&conn, &id) > 0,
-        "fold flips the access_count==0 unread marker"
+        "the fold is the only writer of access_count"
+    );
+    // #3730 — a touched message is NOT a handled one: it still lists.
+    let inbox = ai_memory::mcp::handle_inbox(
+        &conn,
+        &serde_json::json!({"agent_id": "ai:bob", "unread_only": true}),
+        None,
+        Some("ai:bob"),
+    )
+    .expect("inbox");
+    assert_eq!(
+        inbox["messages"].as_array().map(Vec::len),
+        Some(1),
+        "#3730: a recalled-and-folded message must still list under unread_only; got={inbox}"
+    );
+    assert_eq!(inbox["messages"][0]["id"], serde_json::json!(id));
+    assert!(
+        inbox["messages"][0].get("read").is_none(),
+        "no read field on the wire"
     );
 }
+
+/// v1.0.0 #3140 — TTL given to the two racing rows in
+/// `fold_before_gc_retains_recalled_expiring_row`.
+const RACE_EXPIRY_MS: i64 = 900;
+
+/// v1.0.0 #3140 — how long the test sleeps before running gc.
+///
+/// Was 1200 ms against a 900 ms TTL: a 1.33x margin, thin enough that a
+/// scheduler stall or a backwards system-clock step (the TTL comparison is
+/// wall-clock `chrono`, the sleep is monotonic) could leave the control row
+/// un-expired and fail a test with no defect behind it. 5x keeps the exact
+/// property under test — un-recalled rows expire, folded ones survive — and
+/// removes the timing knife-edge.
+const RACE_EXPIRY_MARGIN: u32 = 5;
 
 #[test]
 fn fold_before_gc_retains_recalled_expiring_row() {
@@ -928,7 +1012,7 @@ fn fold_before_gc_retains_recalled_expiring_row() {
     clear_flags();
     let (conn, _dir) = fresh_db();
     let created = chrono::Utc::now().to_rfc3339();
-    let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(900)).to_rfc3339();
+    let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(RACE_EXPIRY_MS)).to_rfc3339();
     // Two identical short rows expiring in <1s; only one is recalled.
     for id in ["race-recalled", "race-control"] {
         conn.execute(
@@ -939,7 +1023,7 @@ fn fold_before_gc_retains_recalled_expiring_row() {
         )
         .unwrap();
     }
-    ai_memory::observations::record_recall(
+    ai_memory::observations::record_recall_with_identity(
         &conn,
         "race-r1",
         &[ai_memory::observations::Candidate {
@@ -948,11 +1032,15 @@ fn fold_before_gc_retains_recalled_expiring_row() {
             rank: 1,
             score: 0.5,
         }],
+        Some("ai:race-1"),
+        Some("race"),
     )
     .unwrap();
     // Fold BEFORE gc (the load-bearing ordering).
     assert_eq!(db::fold_recall_accesses(&conn, 3600, 86_400).unwrap(), 1);
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    std::thread::sleep(std::time::Duration::from_millis(
+        RACE_EXPIRY_MS.unsigned_abs() * u64::from(RACE_EXPIRY_MARGIN),
+    ));
     db::gc(&conn, false).expect("gc");
     let exists = |id: &str| -> i64 {
         conn.query_row("SELECT COUNT(*) FROM memories WHERE id = ?1", [id], |r| {
@@ -969,6 +1057,144 @@ fn fold_before_gc_retains_recalled_expiring_row() {
         exists("race-control"),
         0,
         "un-recalled control row expired as scheduled"
+    );
+}
+
+#[test]
+fn gc_if_needed_folds_pending_extension_before_evicting_2308() {
+    // #2308 (FBL-04) regression — the `db::gc_if_needed` sites (MCP
+    // recall + the CLI store/recall/crud/io hot paths) and the MCP
+    // `memory_gc` real-run route ALL evict through `db::gc`, which must
+    // fold pending recall-access TTL extensions BEFORE evaluating
+    // expiry. Pre-#2308, MCP stdio (which spawns no fold loop) reaped a
+    // hot short-tier row here despite its pending extension — silent
+    // crypto-erasure when archive_on_gc=false.
+    let _g = env_lock();
+    clear_flags();
+    let (conn, _dir) = fresh_db();
+    // Two short-tier rows whose BASE 6h TTL has already lapsed
+    // (created 7h ago, expired 30min ago); only one is recalled.
+    let created = (chrono::Utc::now() - chrono::Duration::hours(7)).to_rfc3339();
+    let lapsed = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+    for id in ["fbl04-recalled", "fbl04-control"] {
+        conn.execute(
+            "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at, \
+                                   expires_at) \
+             VALUES (?1, 'short', 'fbl04', ?1, 'c', ?2, ?2, ?3)",
+            rusqlite::params![id, created, lapsed],
+        )
+        .unwrap();
+    }
+    // Pure recalls by 2 distinct attributed readers append unfolded ledger rows
+    // whose pending short-tier floor-extension (observed_at + 1h, capped at
+    // created_at + 24h under #10646 G-06) pushes the row's expiry past the lapsed base TTL.
+    for (rid, agent) in [("fbl04-r1", "ai:fbl04-a"), ("fbl04-r2", "ai:fbl04-b")] {
+        ai_memory::observations::record_recall_with_identity(
+            &conn,
+            rid,
+            &[ai_memory::observations::Candidate {
+                memory_id: "fbl04-recalled",
+                retriever: "fts5",
+                rank: 1,
+                score: 0.5,
+            }],
+            Some(agent),
+            Some("fbl04"),
+        )
+        .unwrap();
+    }
+    assert_eq!(unfolded_count(&conn), 2, "extensions are pending, unfolded");
+
+    // The hot-path eviction entry: must fold-then-evict, never
+    // evict-then-lose-the-extension.
+    db::gc_if_needed(&conn, false).expect("gc_if_needed");
+
+    let exists = |id: &str| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM memories WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        exists("fbl04-recalled"),
+        1,
+        "recalled row survived gc_if_needed: its pending TTL extension was folded before eviction"
+    );
+    assert_eq!(
+        exists("fbl04-control"),
+        0,
+        "un-recalled control row expired as scheduled"
+    );
+    // The fold was really applied (not merely a reap-skip): the ledger
+    // drained and the row's expiry now lies in the future.
+    assert_eq!(unfolded_count(&conn), 0, "gc consumed the pending fold");
+    let expires_at: String = conn
+        .query_row(
+            "SELECT expires_at FROM memories WHERE id = 'fbl04-recalled'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        expires_at > chrono::Utc::now().to_rfc3339(),
+        "folded expiry must lie in the future (got {expires_at})"
+    );
+}
+
+#[test]
+fn gc_prunes_expired_folded_ledger_rows_2358() {
+    // #2358 regression — `db::gc` is the shared eviction chokepoint hit
+    // by the daemon gc tick, CLI `gc`, MCP `memory_gc`, and every
+    // `gc_if_needed` hot-path caller. Pre-#2358 it folded pending
+    // recall-access signal (#2308 FBL-04) but never called
+    // `observations::gc::prune` — the ONLY sqlite production caller of
+    // the pruner was the serve daemon's dedicated gc loop
+    // (`spawn_gc_loop_with_shadow_retention_tracked`), so MCP-stdio and
+    // CLI-only topologies (no background daemon) never pruned the
+    // `recall_observations` ledger, growing it unbounded despite the
+    // documented `AI_MEMORY_OBSERVATIONS_TTL_DAYS` contract.
+    let _g = env_lock();
+    clear_flags();
+    let (conn, _dir) = fresh_db();
+    let created = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at) \
+         VALUES ('gc2358-mem', 'long', 'gc2358', 'gc2358-mem', 'c', ?1, ?1)",
+        rusqlite::params![created],
+    )
+    .unwrap();
+    // A FOLDED ledger row whose observed_at is well past the (default 7
+    // day) TTL — the pruner's steady-state target.
+    let stale = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    conn.execute(
+        "INSERT INTO recall_observations \
+            (recall_id, memory_id, retriever, rank, score, observed_at, folded) \
+         VALUES ('gc2358-r1', 'gc2358-mem', 'fts5', 1, 0.5, ?1, 1)",
+        rusqlite::params![stale],
+    )
+    .unwrap();
+    assert_eq!(ledger_count(&conn), 1, "stale folded row seeded");
+
+    db::gc(&conn, false).expect("gc");
+
+    assert_eq!(
+        ledger_count(&conn),
+        0,
+        "db::gc must prune the stale folded recall_observations row directly, \
+         not only via the serve daemon's dedicated gc loop"
+    );
+    // The eviction chokepoint pruned the ledger, not the memory row —
+    // the ledger-vs-memory-lifecycle distinction stays intact.
+    let mem_exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE id = 'gc2358-mem'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mem_exists, 1,
+        "the long-tier memory row itself is untouched"
     );
 }
 
@@ -993,7 +1219,7 @@ async fn gc_loop_folds_first_even_when_dedicated_interval_disabled() {
     let db_path = dir.path().join("purity.db");
     let m = mem("gctickfox", "gctickfox content", Tier::Long, "gctick");
     let id = db::insert(&conn, &m).expect("insert");
-    ai_memory::observations::record_recall(
+    ai_memory::observations::record_recall_with_identity(
         &conn,
         "gctick-r1",
         &[ai_memory::observations::Candidate {
@@ -1002,6 +1228,8 @@ async fn gc_loop_folds_first_even_when_dedicated_interval_disabled() {
             rank: 1,
             score: 0.5,
         }],
+        Some("ai:gctick"),
+        Some("gctick"),
     )
     .unwrap();
     drop(conn);
@@ -1055,10 +1283,13 @@ fn v77_migration_backfills_preexisting_rows_folded() {
     let dir = tempfile::tempdir_in(&root).expect("tempdir");
     let path = dir.path().join("v77.db");
 
-    // Fresh open reaches the current tip (v80, #1949 custody-class +
-    // signed revocation) with the v77 `folded` column present.
+    // Fresh open reaches the current tip
+    // with the v77 `folded` column present.
     let conn = db::open(&path).expect("open");
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 81);
+    // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
+    // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
+    // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 109);
     let version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",
@@ -1066,7 +1297,12 @@ fn v77_migration_backfills_preexisting_rows_folded() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, 81, "fresh open reaches the v81 tip");
+    assert_eq!(
+        version,
+        db::migrations::current_schema_version_for_tests(),
+        "fresh open reaches the current tip (compared against the canonical \
+         accessor, not a literal, so a ladder bump needs no hand-edit here — #3464)"
+    );
     assert!(
         conn.prepare("SELECT folded FROM recall_observations LIMIT 0")
             .is_ok(),

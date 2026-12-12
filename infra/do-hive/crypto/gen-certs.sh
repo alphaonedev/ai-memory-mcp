@@ -26,7 +26,18 @@
 # Postgres verify-full DOES use the CA chain + hostname, so pg-server is CA-
 # signed and its SAN must match the host the daemon connects to ($PG_HOST).
 #
-# Ed25519 leaf keys (fast, small). Postgres/rustls both accept them.
+# Key algorithm: RSA (CA 4096 / leaf 2048), matching the certified pg-TLS lane
+# deploy/do-1461/provision/15_tls.sh. This is NOT a "fast/small" nicety — it is
+# REQUIRED for the Postgres leg. Under sslmode=verify-full + scram-sha-256 with
+# channel binding (tls-server-end-point, RFC 5929), libpq hashes the server
+# certificate using the digest named in its signatureAlgorithm. An Ed25519
+# certificate has NO such digest (its signatureAlgorithm carries no separate
+# hash OID), so libpq aborts the handshake with
+#   "could not find digest for NID UNDEF"
+# before it ever authenticates. RSA/SHA-256 (and EC/P-256/SHA-256) carry a real
+# digest and bind cleanly. rustls (the API/federation mTLS legs) accepts RSA
+# leaves just as it did Ed25519, so one RSA chain serves every leg. See
+# test-pg-verifyfull.sh's scram+channel-binding leg for the guarding regression.
 # Usage:
 #   ./gen-certs.sh                        # localhost-only material
 #   EXTRA_SAN_IP=167.71.175.191 EXTRA_SAN_DNS=hive-substrate \
@@ -46,20 +57,22 @@ cd "$OUT_DIR"
 fp() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 | awk '{print $NF}'; }
 
 # --- Root CA -----------------------------------------------------------------
-openssl genpkey -algorithm ed25519 -out ca.key
-openssl req -x509 -new -key ca.key -days "$DAYS" -out ca.crt \
+# RSA/SHA-256 chain (see header): required for the pg scram + channel-binding
+# leg, accepted by rustls for the mTLS legs.
+openssl genrsa -out ca.key 4096
+openssl req -x509 -new -key ca.key -sha256 -days "$DAYS" -out ca.crt \
   -subj "/CN=ai-memory-do-round-CA"
 
 # helper: mint a leaf cert <name> <CN> <SAN-extfile-body>
 mint() {
   local name="$1" cn="$2" san="$3"
-  openssl genpkey -algorithm ed25519 -out "${name}.key"
+  openssl genrsa -out "${name}.key" 2048
   openssl req -new -key "${name}.key" -out "${name}.csr" -subj "/CN=${cn}"
   cat > "${name}.ext" <<EOF
 subjectAltName=${san}
 EOF
   openssl x509 -req -in "${name}.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
-    -days "$DAYS" -out "${name}.crt" -extfile "${name}.ext"
+    -days "$DAYS" -sha256 -out "${name}.crt" -extfile "${name}.ext"
   rm -f "${name}.csr" "${name}.ext"
   chmod 600 "${name}.key"
 }
@@ -100,6 +113,65 @@ fp peerA.crt > peerB.allowlist          # peerB trusts peerA's client cert
     printf '%-14s %s\n' "$c" "$(fp ${c}.crt)"
   done
 } > fingerprints.txt
+
+# --- Track D hive nodes (ADDITIVE; skipped unless HIVE_NODE_IPS is set) ------
+# HIVE_NODE_IPS="10.20.0.5 10.20.0.6" mints one leaf per DO memory droplet
+# (hive-node-1..N, CN = the droplet name, SAN = localhost + 127.0.0.1 + that
+# node's PRIVATE VPC ip) and writes a per-node allowlist. Unset => this block
+# does nothing and the output is byte-identical to the legacy
+# localhost/peerA/peerB set, so every existing crypto leg keeps its exact
+# material.
+#
+# Each hive-node-N.allowlist pins exactly TWO classes of fingerprint, and no
+# more -- every additional entry is one more key whose loss opens the mesh:
+#   * every OTHER node  -- the mutually authenticated quorum channel
+#   * the node ITSELF   -- its own client cert is the ONLY one it holds, and
+#                          both the on-droplet fed-bootstrap and federate.sh's
+#                          post-boot assertions probe :9077 with it (the
+#                          assertions run ON a node over ssh, because the
+#                          peer URLs are PRIVATE VPC addresses that are not
+#                          routable from the orchestrator host). Trusting your
+#                          own client cert grants an attacker nothing new:
+#                          holding it means already holding the server key
+#                          sitting beside it.
+# There is deliberately NO separate operator/bastion client cert: nothing needs
+# one, and an unused trust anchor is a liability, not a convenience.
+if [ -n "${HIVE_NODE_IPS:-}" ]; then
+  # The off-DO Phase-A client is minted by the same CA but is admitted only
+  # when `federate.sh loadgen` appends its fingerprint on every node.
+  mint hive-loadgen-f2 "ai:hive-loadgen-f2" "DNS:ai-hive-loadgen-f2"
+  read -r -a hive_public_ips <<< "${HIVE_NODE_PUBLIC_IPS:-}"
+  hive_idx=0
+  for hive_ip in $HIVE_NODE_IPS; do
+    hive_idx=$((hive_idx + 1))
+    hive_public_ip="${hive_public_ips[$((hive_idx - 1))]:-}"
+    hive_sans="DNS:localhost,IP:127.0.0.1,IP:$hive_ip"
+    [ -n "$hive_public_ip" ] && hive_sans="$hive_sans,IP:$hive_public_ip"
+    mint "hive-node-$hive_idx" "ai-memory-hive-memory-$hive_idx" \
+      "$hive_sans"
+  done
+
+  hive_total=$hive_idx
+  hive_idx=0
+  for _hive_ip in $HIVE_NODE_IPS; do
+    hive_idx=$((hive_idx + 1))
+    : > "hive-node-$hive_idx.allowlist"
+    hive_j=0
+    while [ "$hive_j" -lt "$hive_total" ]; do
+      hive_j=$((hive_j + 1))
+      fp "hive-node-$hive_j.crt" >> "hive-node-$hive_idx.allowlist"
+    done
+  done
+
+  {
+    echo "# Track D hive-node fingerprints generated $(date -u)"
+    hive_idx=0
+    for _hive_ip in $HIVE_NODE_IPS; do
+      hive_idx=$((hive_idx + 1))
+      printf '%-14s %s\n' "hive-node-$hive_idx" "$(fp "hive-node-$hive_idx.crt")"
+    done
+  } >> fingerprints.txt
+fi
 
 echo "OK — crypto material in $OUT_DIR"
 cat fingerprints.txt

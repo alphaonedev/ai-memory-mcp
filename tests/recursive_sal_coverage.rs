@@ -14,6 +14,8 @@
 // an empty test target.
 #![cfg(feature = "sal")]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::models::{
     Checkpoint, CheckpointState, ConditionType, ConfidenceSource, Memory, MemoryKind, Routine,
     RoutineRun, RoutineRunState, RoutineState, Signal, SignalType, Tier,
@@ -28,6 +30,8 @@ fn base_memory(id: &str, namespace: &str, title: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: namespace.to_string(),
@@ -142,7 +146,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
     // exercises the read path AND the recall_id predicate.
     let absent_recall = format!("sal-cov-absent-recall-{}", uuid_like());
     let obs = store
-        .list_recall_observations(Some(&absent_recall), None, None, None, 50)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            Some(&absent_recall),
+            None,
+            None,
+            None,
+            50,
+        )
         .await
         .expect("list_recall_observations ok");
     assert!(
@@ -171,7 +182,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         "one identity-stamped ledger row written via the SAL trait"
     );
     let listed = store
-        .list_recall_observations(Some(&rid), None, None, None, 10)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            Some(&rid),
+            None,
+            None,
+            None,
+            10,
+        )
         .await
         .expect("list after record ok");
     assert_eq!(listed.len(), 1, "the written row is listed");
@@ -203,7 +221,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         .expect("mark_recall_consumed ok");
     assert_eq!(flipped, 1, "the owning agent's citation flips the row");
     let consumed = store
-        .list_recall_observations(Some(&rid), Some(true), None, None, 10)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            Some(&rid),
+            Some(true),
+            None,
+            None,
+            10,
+        )
         .await
         .expect("list consumed ok");
     assert_eq!(
@@ -568,14 +593,33 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         next.namespace, TEST_NS,
         "action_next returns an action in the requested namespace"
     );
-    // The unowned action is reachable for an arbitrary caller too.
+    // #3359 — the SAL create funnel now attributes every action to the
+    // resolved actor exactly as the MCP path always did (an omitted
+    // `agent_id` resolves to the ambient identity so the write is
+    // quota-charged), so there is no such thing as an unowned action any
+    // more on either backend. The `agent_id`-narrowed `next` therefore
+    // returns the row for its attributed actor and NOTHING for a different
+    // caller; both halves are pinned so the attribution and the narrowing
+    // cannot drift apart again.
+    let attributed = next
+        .agent_id
+        .clone()
+        .expect("#3359 attributes every created action to an actor");
     let next_owned = store
-        .action_next(&ctx, TEST_NS, Some("sal-cov-some-agent"))
+        .action_next(&ctx, TEST_NS, Some(attributed.as_str()))
         .await
         .expect("action_next owned ok");
     assert!(
         next_owned.is_some(),
-        "the unowned action is visible to any caller"
+        "the attributed actor sees its own action in the narrowed frontier"
+    );
+    let next_other = store
+        .action_next(&ctx, TEST_NS, Some("sal-cov-some-other-agent"))
+        .await
+        .expect("action_next other ok");
+    assert!(
+        next_other.is_none(),
+        "a different caller is narrowed away from an action attributed to another actor"
     );
 
     // #1709 Pillar 1 — signal_send / signal_get / signal_inbox / signal_ack
@@ -691,7 +735,7 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
             .apply_remote_signal(&ctx, &signed_remote)
             .await
             .expect("apply_remote_signal signed ok"),
-        "self_signed"
+        ai_memory::store::RemoteSignalApply::Inserted(ai_memory::models::AttestLevel::SelfSigned)
     );
     assert!(
         ai_memory::signals::verify(
@@ -703,11 +747,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         ),
         "applied remote signal verifies"
     );
-    // Replay → idempotent no-op (still present, no error).
-    store
-        .apply_remote_signal(&ctx, &signed_remote)
-        .await
-        .expect("apply_remote_signal replay ok");
+    // Replay → idempotent no-op (still present, no error, nothing written).
+    assert_eq!(
+        store
+            .apply_remote_signal(&ctx, &signed_remote)
+            .await
+            .expect("apply_remote_signal replay ok"),
+        ai_memory::store::RemoteSignalApply::AlreadyPresent
+    );
     // Forged → refused (signature present but does not verify).
     let forged_id = format!("sal-cov-forged-{}", uuid_like());
     let mut forged = make_signal(&forged_id);
@@ -733,7 +780,7 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
             .apply_remote_signal(&ctx, &unsigned)
             .await
             .expect("apply_remote_signal unsigned ok"),
-        "unsigned"
+        ai_memory::store::RemoteSignalApply::Inserted(ai_memory::models::AttestLevel::Unsigned)
     );
 
     // #1709 Pillar 1 — checkpoint_create / checkpoint_get / checkpoint_list /
@@ -800,8 +847,12 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
             Some(&kp),
         )
         .await
-        .expect("checkpoint_resolve ok")
-        .expect("resolve returns the updated row");
+        .expect("checkpoint_resolve ok");
+    // #2995 — checkpoint_resolve now returns a first-resolution-wins outcome.
+    let resolved_cp = match resolved_cp {
+        ai_memory::checkpoints::ResolveOutcome::Resolved(cp) => *cp,
+        other => panic!("expected Resolved, got {other:?}"),
+    };
     assert_eq!(resolved_cp.state, CheckpointState::Resolved);
     assert_eq!(resolved_cp.resolved_by.as_deref(), Some(TEST_AGENT));
     assert_eq!(resolved_cp.resolution.as_deref(), Some("approved"));
@@ -926,7 +977,7 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
     mi_local.priority = 3;
     mi_local.updated_at = "2026-06-16T00:00:00+00:00".to_string();
     let stored_id = store
-        .merge_inbound(&ctx, &mi_local)
+        .merge_inbound(&ctx, &mi_local, false)
         .await
         .expect("merge_inbound fresh-insert ok");
     assert_eq!(stored_id, mi_id, "fresh merge_inbound returns the row id");
@@ -936,7 +987,7 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
     mi_inbound.priority = 5;
     mi_inbound.updated_at = "2026-06-16T09:00:00+00:00".to_string();
     let merged_id = store
-        .merge_inbound(&ctx, &mi_inbound)
+        .merge_inbound(&ctx, &mi_inbound, false)
         .await
         .expect("merge_inbound divergent same-id ok");
     assert_eq!(merged_id, mi_id, "merge returns the existing row id");
@@ -963,7 +1014,13 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         .expect("store reown row");
 
     let dry = store
-        .reown(&ctx, &reown_ns, "reown-new-owner", false, true)
+        .reown(
+            &ctx,
+            Some(&reown_ns),
+            "reown-new-owner",
+            ai_memory::storage::ReownSelect::Owned,
+            true,
+        )
         .await
         .expect("reown dry-run");
     assert_eq!(dry.matched, 1, "dry-run matches the one seeded row");
@@ -971,7 +1028,13 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
     assert!(dry.dry_run);
 
     let live = store
-        .reown(&ctx, &reown_ns, "reown-new-owner", false, false)
+        .reown(
+            &ctx,
+            Some(&reown_ns),
+            "reown-new-owner",
+            ai_memory::storage::ReownSelect::Owned,
+            false,
+        )
         .await
         .expect("reown live");
     assert_eq!(live.matched, 1);
@@ -1001,7 +1064,7 @@ fn uuid_like() -> String {
 
 #[tokio::test]
 async fn sqlite_sal_recursive_surface_roundtrips() {
-    let f = tempfile::NamedTempFile::new().expect("tempfile");
+    let f = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let store: Arc<dyn MemoryStore> =
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(f.path()).expect("open SqliteStore"));
     exercise_sal_surface(store.as_ref()).await;

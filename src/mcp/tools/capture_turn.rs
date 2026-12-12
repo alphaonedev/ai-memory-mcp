@@ -80,7 +80,7 @@ use crate::signed_events::{self, SignedEvent};
 /// Mirrors the `AI_MEMORY_ADMIN_AGENT_IDS` shape — an operator-
 /// curated allowlist read at call time, no daemon-restart required
 /// for enrollment changes (each call re-reads the env). Documented
-/// in CLAUDE.md §"Environment Variables".
+/// in `docs/reference/ARCHITECTURE_REFERENCE.md` §"Environment Variables".
 pub(crate) const L4_HOST_PUBKEY_ALLOWLIST_ENV: &str = "AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST";
 
 /// #1558 batch 5 wave 3 — action label for the L4 capture-turn write
@@ -141,12 +141,13 @@ pub struct MemoryCaptureTurnRequest {
     #[serde(default)]
     pub host_version: Option<String>,
 
-    /// Optional summary of tool invocations within this assistant
-    /// turn. Each entry is `{tool: string, brief: string}`. The
-    /// substrate preserves the list verbatim but does not (at v0.7.0)
-    /// classify or index per-tool-call. Reserved for v0.7.x atom-
-    /// per-tool indexing; the field is wire-stable today so hosts
-    /// can already populate it without breakage.
+    /// **IGNORED** (#3171). Each entry is `{tool: string, brief: string}`.
+    /// The field is parsed and wire-stable so hosts can populate it without
+    /// breakage, but it is NOT persisted anywhere — the earlier claim that
+    /// "the substrate preserves the list verbatim" was false; nothing reads
+    /// it after deserialization. Reserved for the atom-per-tool indexing
+    /// that will give it meaning; until then, anything you send here is
+    /// dropped.
     #[serde(default)]
     #[allow(dead_code)]
     pub tool_calls: Vec<ToolCallSummary>,
@@ -310,16 +311,82 @@ pub fn handle_capture_turn(
     params: &Value,
     caller_agent_id: Option<&str>,
 ) -> Result<Value, String> {
-    let start = Instant::now();
-    let req: MemoryCaptureTurnRequest =
-        serde_json::from_value(params.clone()).map_err(|e| format!("INVALID_INPUT: {e}"))?;
+    // #3587 U4 — the shared implementation is `anyhow`-typed so the new
+    // auto-index surface adds NO legacy String-typed handler signature
+    // (QUAL-6 ratchet: new handlers must use `anyhow`/`MemoryError`). The
+    // legacy MCP envelope keeps its `String` error via `Display`.
+    handle_capture_turn_inner(conn, params, caller_agent_id, false)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_capture_turn_inner", e))
+}
 
-    // v0.7.0 #1413 — resolve effective caller for the agent_id agreement
-    // check + signed_events row attribution. MCP stdio captures the host
-    // identity at `initialize.clientInfo.name`; when present, the
-    // dispatcher threads it via `ctx.mcp_client`. When absent, we still
-    // mint a per-request fallback so audit attribution is never empty.
-    let caller = caller_agent_id.unwrap_or("anonymous:mcp-unknown");
+/// v1.0.0 #3587 U4 — auto-index twin of [`handle_capture_turn`] for the
+/// `ai-memory capture-turn` CLI surface when the host Stop payload
+/// carries no turn index.
+///
+/// Identical gates and envelope; the only difference is that the
+/// per-session `host_turn_index` is derived inside the write
+/// transaction (`crate::storage::capture_turn_idempotent_auto`) so two
+/// concurrent Stop hooks on one session cannot collide.
+///
+/// # Errors
+///
+/// Same contract as [`handle_capture_turn`].
+pub fn handle_capture_turn_auto(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    caller_agent_id: Option<&str>,
+) -> anyhow::Result<Value> {
+    handle_capture_turn_inner(conn, params, caller_agent_id, true)
+}
+
+fn handle_capture_turn_inner(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    caller_agent_id: Option<&str>,
+    auto_index: bool,
+) -> anyhow::Result<Value> {
+    let mut receipt = capture_turn_write(conn, params, caller_agent_id, auto_index)?;
+    crate::write_receipt::WriteDurability::sqlite(conn)?.attach(&mut receipt)?;
+    Ok(receipt)
+}
+
+#[allow(clippy::too_many_lines)]
+fn capture_turn_write(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    caller_agent_id: Option<&str>,
+    auto_index: bool,
+) -> anyhow::Result<Value> {
+    let start = Instant::now();
+    let req: MemoryCaptureTurnRequest = serde_json::from_value(params.clone())
+        .map_err(|e| crate::errors::invalid_input(format!("INVALID_INPUT: {e}")))?;
+
+    // v0.7.0 #1413 → v1.0.0 #3393 — the caller is the RESOLVED principal,
+    // never a client-chosen string. MCP dispatch hands in the #3549
+    // authority principal (env/config first; the handshake
+    // `clientInfo.name` only through the canonical durable derivation);
+    // the CLI hands in its clap/env-resolved id. A caller that is not a
+    // valid agent id is REFUSED, never stamped; an absent caller resolves
+    // through the same canonical ladder (env > host > anonymous) instead of
+    // a sentinel that no identity can ever read back.
+    let resolved_caller: String = match caller_agent_id {
+        Some(id) => {
+            crate::validate::validate_agent_id_shape(id).map_err(|e| {
+                crate::errors::invalid_input(format!(
+                    "INVALID_INPUT: caller {id:?} is not a usable agent identity ({e}); set \
+                     AI_MEMORY_AGENT_ID (#3393)"
+                ))
+            })?;
+            id.to_string()
+        }
+        None => crate::identity::resolve_agent_id(None, None).map_err(|e| {
+            crate::errors::invalid_input(format!(
+                "INVALID_INPUT: caller identity could not be resolved ({e}); set \
+                 AI_MEMORY_AGENT_ID (#3393)"
+            ))
+        })?,
+    };
+    let caller = resolved_caller.as_str();
 
     // v0.7.0 #1416 — all validation (agent_id agreement #1413,
     // signature verification #1414) + Memory/SignedEvent construction
@@ -327,7 +394,9 @@ pub fn handle_capture_turn(
     // dedup-lookup + atomic three-row transaction is the sqlite SSOT
     // `crate::storage::capture_turn_idempotent` (also reached by
     // `SqliteStore::capture_turn_idempotent` through the SAL trait).
-    let write = prepare_capture_turn(&req, caller)?;
+    // #3713 — `prepare_capture_turn`'s errors are OUR slugs (`INVALID_INPUT:`,
+    // `HOST_PUBKEY_NOT_ENROLLED:`); a typed root keeps them on the wire.
+    let write = prepare_capture_turn(&req, caller).map_err(crate::errors::invalid_input)?;
     let attest_level = write.signed_event.attest_level.clone();
 
     // v0.7.0 H1 (HIGH) — write-gate parity for the mutating
@@ -359,11 +428,11 @@ pub fn handle_capture_turn(
         match Permissions::evaluate(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
-                return Err(crate::governance::deny_message(
+                return Err(anyhow::Error::msg(crate::governance::deny_message(
                     ACTION_CAPTURE_TURN,
                     crate::governance::DenyGate::PermissionRule,
                     &reason,
-                ));
+                )));
             }
             crate::permissions::Decision::Ask(prompt) => {
                 return Ok(json!({
@@ -379,7 +448,19 @@ pub fn handle_capture_turn(
         // v0.9.0 G10.1 (#1827) — edge-parse the optional `capability`
         // param ONCE; inert unless `[capabilities].enabled`.
         let capability =
-            crate::governance::capability::parse_presented_token(req.capability.as_deref(), caller);
+            crate::governance::capability::parse_presented_token(req.capability.as_deref(), caller)
+                .map_err(|rej| {
+                    crate::errors::refusal(crate::governance::capability::edge_reject_message(&rej))
+                })?;
+        // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
+        // consult BEFORE the governance decision dispatches.
+        crate::mcp::consult_pre_governance_decision_gate(
+            &gate_namespace,
+            "store",
+            caller,
+            Some(&write.memory.id),
+        )
+        .map_err(crate::errors::refusal)?;
         match crate::db::enforce_governance(
             conn,
             GovernedAction::Store,
@@ -390,15 +471,19 @@ pub fn handle_capture_turn(
             &gate_payload,
             capability.as_ref(),
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| anyhow::anyhow!("{e}"))?
         {
             GovernanceDecision::Allow => {}
             GovernanceDecision::Deny(refusal) => {
-                return Err(crate::governance::deny_message(
-                    ACTION_CAPTURE_TURN,
-                    crate::governance::DenyGate::Governance,
-                    &refusal.reason,
-                ));
+                // #3292 M7 — unowned-standard remedy: Owner + no resolvable
+                // ns owner must not lock capture_turn for every caller.
+                if !refusal.is_unowned_owner_lock() {
+                    return Err(crate::errors::refusal(crate::governance::deny_message(
+                        ACTION_CAPTURE_TURN,
+                        crate::governance::DenyGate::Governance,
+                        &refusal.reason,
+                    )));
+                }
             }
             GovernanceDecision::Pending(pending_id) => {
                 return Ok(json!({
@@ -412,14 +497,43 @@ pub fn handle_capture_turn(
         }
     }
 
-    let result = crate::storage::capture_turn_idempotent(conn, &write)?;
+    // #2121 — `memory_capture_turn` is a TENANT-callable tool storing
+    // verbatim caller content, so it never claims the substrate-authored
+    // why_trace exemption (`substrate_authored = false`); under
+    // AI_MEMORY_REQUIRE_WHY_TRACE=1 the caller supplies
+    // `metadata.why_trace` or the write is refused at the insert gate.
+    //
+    // v1.0.0 #3587 U4 — the auto path derives the per-session index inside
+    // the transaction; every gate above ran on the placeholder-index
+    // `write`, which is identical in namespace + content (the only fields
+    // the gates read), so gating stays uniform across both paths.
+    let result = if auto_index {
+        let req_for_build = req.clone();
+        crate::storage::capture_turn_idempotent_auto(
+            conn,
+            &req.host_session_id,
+            &req.content,
+            false,
+            |derived_index| {
+                let mut indexed = req_for_build.clone();
+                indexed.host_turn_index = derived_index;
+                prepare_capture_turn(&indexed, caller)
+            },
+        )
+        .map_err(anyhow::Error::msg)?
+    } else {
+        crate::storage::capture_turn_idempotent(conn, &write, false).map_err(anyhow::Error::msg)?
+    };
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
+    // #3393 — the envelope names the identity the row was attributed to,
+    // so a caller can SEE what was stamped instead of trusting it.
     if result.dedup_hit {
         Ok(json!({
             "memory_id": result.memory_id,
             "dedup_hit": true,
             "layer": "L4",
+            (param_names::AGENT_ID): caller,
             (field_names::ELAPSED_MS): elapsed_ms,
         }))
     } else {
@@ -427,10 +541,31 @@ pub fn handle_capture_turn(
             "memory_id": result.memory_id,
             "dedup_hit": false,
             "layer": "L4",
+            (param_names::AGENT_ID): caller,
             (field_names::ATTEST_LEVEL): attest_level,
             (field_names::ELAPSED_MS): elapsed_ms,
         }))
     }
+}
+
+/// v1.0.0 #3393 — the MCP `tools/call` entry: the caller is the #3549
+/// authority principal (`AI_MEMORY_AGENT_ID` first; the handshake
+/// `clientInfo.name` only through the canonical `ai:<client>@<hostname>`
+/// derivation), exactly like every other write tool — never the raw
+/// handshake string.
+///
+/// # Errors
+/// Same contract as [`handle_capture_turn`], typed: this entry returns the
+/// `anyhow`-typed inner result directly (the #3587 U4 shape — a new handler
+/// adds NO legacy String-typed signature, QUAL-6); the MCP dispatcher in
+/// `src/mcp/mod.rs` renders it into the legacy envelope via `Display` at
+/// the one String-typed boundary.
+pub(crate) fn handle_capture_turn_mcp(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    authority: &crate::identity::authority::Authority,
+) -> anyhow::Result<Value> {
+    handle_capture_turn_inner(conn, params, Some(authority.principal()), false)
 }
 
 /// v0.7.0 #1416 — backend-agnostic preparation of an L4 capture write.
@@ -511,9 +646,30 @@ pub(crate) fn prepare_capture_turn(
     // verbatim when present with a matching agent_id (checked above).
     let metadata = {
         let mut m = req.metadata.clone().unwrap_or_else(|| json!({}));
+        // #8443 (arXiv 2610.38209): `content_principal` is server-stamped; a
+        // caller-supplied value is dropped on this ingress too (MCP, HTTP, CLI
+        // and both backends share this builder).
+        crate::role_grounding::strip_content_principal(&mut m);
         if let Some(obj) = m.as_object_mut() {
             obj.entry("agent_id".to_string())
                 .or_insert_with(|| Value::String(caller.to_string()));
+            // #3548 — persist the L4 write attestation this path COMPUTES
+            // (`self_signed` for an unsigned capture, `signed_by_peer` for a
+            // host-signed one) onto the memory's OWN `metadata.attest_level`,
+            // matching this fn's documented contract and the `signed_events`
+            // row / response envelope that already carry it. Before this the
+            // captured memory carried NO attest_level, so recall's
+            // `content_attestation` (a verbatim pass-through of this field)
+            // under-reported every captured turn as `claimed` — the stamp was
+            // missing at the WRITER, not misread at the reader.
+            // The value passes the OWNER's gate (`identity::verify`): a member
+            // of the closed memory stamp set or a refused write — never an
+            // unlisted fifth value stamped by accident (#3548).
+            let stamped = crate::identity::verify::memory_stamp_value(&attest_level)?;
+            obj.insert(
+                field_names::ATTEST_LEVEL.to_string(),
+                Value::String(stamped.to_string()),
+            );
         }
         // v1.0.0 (#1945, spec §4) — a captured turn's `Observation` kind is
         // assigned by the L4 capture channel, not caller-declared:
@@ -1072,6 +1228,182 @@ mod handler_tests {
         });
         let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("wrong len");
         assert!(err.contains("must decode to 32 bytes"), "got: {err}");
+    }
+
+    /// #3393 — an absent caller resolves through the canonical ladder (env
+    /// first), never the pre-#3393 `anonymous:mcp-unknown` sentinel, and
+    /// the envelope + the stored row + the signed_events row all carry it.
+    /// FAILS ON HEAD: the row is stamped `anonymous:mcp-unknown`.
+    #[test]
+    fn capture_turn_none_caller_resolves_canonically_not_sentinel_3393() {
+        let _id = crate::identity::test_agent_id::AgentIdOverride::set("ai:env-owner");
+        let conn = fresh_conn();
+        let resp = handle_capture_turn(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-none",
+                "host_turn_index": 0,
+                "role": "user",
+                "content": "env identity wins"
+            }),
+            None,
+        )
+        .expect("ok");
+        assert_eq!(resp["agent_id"].as_str(), Some("ai:env-owner"));
+        let id = resp["memory_id"].as_str().expect("memory_id");
+        let mem = crate::db::get(&conn, id).expect("get").expect("stored");
+        assert_eq!(mem.metadata["agent_id"].as_str(), Some("ai:env-owner"));
+        let attributed: String = conn
+            .query_row(
+                "SELECT agent_id FROM signed_events WHERE event_type = 'memory_capture_turn' \
+                 ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("signed_events row");
+        assert_eq!(attributed, "ai:env-owner");
+    }
+
+    /// #3393 — a caller string that is not a valid agent id is REFUSED,
+    /// not stamped. FAILS ON HEAD: the raw string lands in `metadata.agent_id`.
+    #[test]
+    fn capture_turn_invalid_raw_caller_is_refused_not_stamped_3393() {
+        let conn = fresh_conn();
+        let err = handle_capture_turn(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-raw",
+                "host_turn_index": 0,
+                "role": "user",
+                "content": "raw handshake name"
+            }),
+            Some("Claude Code (beta)!"),
+        )
+        .expect_err("a non-identity caller must be refused");
+        assert!(err.contains("INVALID_INPUT"), "{err}");
+        assert!(err.contains("AI_MEMORY_AGENT_ID"), "{err}");
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(n, 0, "nothing may be stamped on refusal");
+    }
+
+    /// #3393 — the MCP entry resolves through the #3549 authority: the
+    /// configured env identity wins over the handshake name.
+    #[test]
+    fn capture_turn_mcp_uses_env_identity_over_client_info_3393() {
+        let _id = crate::identity::test_agent_id::AgentIdOverride::set("ai:env-owner");
+        let authority = crate::identity::authority::Authority::resolve_mcp(Some("claude-code"))
+            .expect("authority");
+        let conn = fresh_conn();
+        let resp = handle_capture_turn_mcp(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-env",
+                "host_turn_index": 1,
+                "role": "assistant",
+                "content": "env over clientInfo"
+            }),
+            &authority,
+        )
+        .expect("ok");
+        assert_eq!(resp["agent_id"].as_str(), Some("ai:env-owner"));
+        let id = resp["memory_id"].as_str().expect("memory_id");
+        let mem = crate::db::get(&conn, id).expect("get").expect("stored");
+        assert_eq!(mem.metadata["agent_id"].as_str(), Some("ai:env-owner"));
+    }
+
+    /// #3393 — with no configured identity the handshake name is only a
+    /// VALIDATED, `ai:`-prefixed durable derivation, never the raw string.
+    #[test]
+    fn capture_turn_mcp_client_info_fallback_is_prefixed_and_valid_3393() {
+        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
+        let authority = crate::identity::authority::Authority::resolve_mcp(Some("claude-code"))
+            .expect("authority");
+        let conn = fresh_conn();
+        let resp = handle_capture_turn_mcp(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-fallback",
+                "host_turn_index": 2,
+                "role": "user",
+                "content": "derived identity"
+            }),
+            &authority,
+        )
+        .expect("ok");
+        let stamped = resp["agent_id"].as_str().expect("agent_id in envelope");
+        assert!(stamped.starts_with("ai:claude-code@"), "{stamped}");
+        assert_ne!(stamped, "claude-code");
+        crate::validate::validate_agent_id(stamped).expect("derived id is valid");
+        let id = resp["memory_id"].as_str().expect("memory_id");
+        let mem = crate::db::get(&conn, id).expect("get").expect("stored");
+        assert_eq!(mem.metadata["agent_id"].as_str(), Some(stamped));
+    }
+
+    /// #3393 — a handshake name the id grammar forbids does not reach the
+    /// row raw: the canonical derivation sanitises it into a VALID durable
+    /// id (the contract `identity::resolve_agent_id` already implements).
+    #[test]
+    fn capture_turn_mcp_invalid_client_info_is_never_stamped_raw_3393() {
+        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
+        let raw = "Claude Code (beta)!";
+        let authority =
+            crate::identity::authority::Authority::resolve_mcp(Some(raw)).expect("authority");
+        let conn = fresh_conn();
+        let resp = handle_capture_turn_mcp(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-invalid",
+                "host_turn_index": 3,
+                "role": "user",
+                "content": "sanitised identity"
+            }),
+            &authority,
+        )
+        .expect("ok");
+        let stamped = resp["agent_id"].as_str().expect("agent_id in envelope");
+        assert_ne!(stamped, raw);
+        assert!(stamped.starts_with("ai:"), "{stamped}");
+        crate::validate::validate_agent_id(stamped).expect("derived id is valid");
+    }
+
+    /// #3393 — the #1413 agreement check compares `metadata.agent_id` with
+    /// the RESOLVED principal: the raw handshake name no longer agrees with
+    /// itself. FAILS ON HEAD: raw == raw passed.
+    #[test]
+    fn capture_turn_mcp_agreement_check_uses_resolved_id_3393() {
+        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
+        let authority = crate::identity::authority::Authority::resolve_mcp(Some("claude-code"))
+            .expect("authority");
+        let conn = fresh_conn();
+        let err = handle_capture_turn_mcp(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-agree",
+                "host_turn_index": 4,
+                "role": "user",
+                "content": "raw name claimed",
+                "metadata": {"agent_id": "claude-code"}
+            }),
+            &authority,
+        )
+        .expect_err("the raw handshake name must not agree with the resolved caller")
+        .to_string();
+        assert!(err.contains("does not match resolved caller"), "{err}");
+        let resp = handle_capture_turn_mcp(
+            &conn,
+            &json!({
+                "host_session_id": "s3393-agree",
+                "host_turn_index": 5,
+                "role": "user",
+                "content": "resolved name claimed",
+                "metadata": {"agent_id": authority.principal()}
+            }),
+            &authority,
+        )
+        .expect("the resolved principal agrees");
+        assert_eq!(resp["agent_id"].as_str(), Some(authority.principal()));
     }
 
     #[test]

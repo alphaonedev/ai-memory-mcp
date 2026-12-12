@@ -91,7 +91,7 @@
     },
     {
       "group": "p2_3_swarm",
-      "name": "glm53_memory_converged_9_peers_and_cross_continent_corroborated",
+      "name": "flash_llm_memory_converged_9_peers_and_cross_continent_corroborated",
       "pass": true,
       "detail": "seen=9/9 cor_st=200"
     },

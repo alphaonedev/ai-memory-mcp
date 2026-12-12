@@ -12,8 +12,8 @@
 //!
 //! - The **inherent** (non-trait) public methods reachable only via the
 //!   concrete `PostgresStore`: `search_with_source_uri`,
-//!   `list_by_source_uri`, `find_paths` / `find_paths_cte` /
-//!   `find_paths_cypher` (both KG backends), `kg_query_with_history` with
+//!   `list_by_source_uri`, `find_paths` / `find_paths_cte`
+//!   (CTE-served on both KG backends, #2613), `kg_query_with_history` with
 //!   `include_invalidated`, `get_links`, `recall_observation_insert` +
 //!   `recall_observation_gc`, `taxonomy_namespaces`, `list_archived_pg`,
 //!   `list_pending_actions`, `current_embedding_dim`.
@@ -88,6 +88,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -129,6 +131,8 @@ fn link(src: &str, tgt: &str) -> MemoryLink {
         valid_from: Some(chrono::Utc::now().to_rfc3339()),
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 
@@ -152,14 +156,15 @@ async fn search_with_source_uri_filters_on_provenance() {
     m.source_uri = Some(uri.clone());
     store.store(&ctx, &m).await.expect("store with source_uri");
 
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 10,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 10;
+        __f
     };
     // With the matching source_uri the row surfaces.
     let hits = store
-        .search_with_source_uri(&token, &filter, Some(&uri))
+        .search_with_source_uri(&ctx, &token, &filter, Some(&uri))
         .await
         .expect("search_with_source_uri match");
     assert!(
@@ -170,7 +175,7 @@ async fn search_with_source_uri_filters_on_provenance() {
 
     // A non-matching source_uri filter excludes it (the $6 predicate arm).
     let none = store
-        .search_with_source_uri(&token, &filter, Some("doc:nonexistent-ga2"))
+        .search_with_source_uri(&ctx, &token, &filter, Some("doc:nonexistent-ga2"))
         .await
         .expect("search_with_source_uri miss");
     assert!(
@@ -181,10 +186,150 @@ async fn search_with_source_uri_filters_on_provenance() {
 
     // None (no source_uri narrowing) still matches on the FTS query alone.
     let any = store
-        .search_with_source_uri(&token, &filter, None)
+        .search_with_source_uri(&ctx, &token, &filter, None)
         .await
         .expect("search_with_source_uri no-uri");
     assert!(any.iter().any(|r| r.title == token));
+}
+
+// #3110 SECURITY (2026-08) — the pg `search_with_source_uri`
+// reciprocal-provenance surface MUST apply the SAL #910 scope=private
+// visibility gate, exactly as the pg `search` trait method and the
+// fail-closed sqlite twin do. Pre-fix the pg inherent method carried NO
+// caller/scope predicate: a `scope=private` row owned by ANOTHER agent
+// leaked to any caller through the `?source_uri=` compose path. This
+// pins: (a) a non-owner is fail-closed, (b) the owner is exempt, (c) the
+// #3070 `target_agent_id` inbox carve-out surfaces a row addressed TO
+// the caller, (d) `bypass_visibility` (admin) sees the private row.
+//
+// NOTE on what actually enforces this: the `$7` SQL arm is only a COARSE
+// private-row pre-filter — it is WIDER than
+// `visibility::is_visible_to_caller` for every non-private scope (no subtree
+// test for team/unit/org per #1921, and an unrecognised `scope` token reads
+// as non-private there per #2633). The in-process `is_visible_to_caller`
+// re-filter is LOAD-BEARING: it is what makes these assertions hold, and
+// deleting it would reopen the leak even with the SQL arm intact. This test
+// therefore guards that call as much as it guards the predicate.
+#[tokio::test]
+async fn search_with_source_uri_enforces_scope_private_gate_3110() {
+    let Some(store) = connect().await else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let alice = CallerContext::for_agent("ai:alice-3110");
+    let bob = CallerContext::for_agent("ai:bob-3110");
+    let ns = uid("s3110-uri");
+    let token = format!("s3110tok{}", uuid::Uuid::new_v4().simple());
+    let uri = format!("doc:s3110/{}", uuid::Uuid::new_v4().simple());
+
+    // (1) alice's PRIVATE row (scope=private, owner=alice).
+    let priv_id = uid("s3110-priv");
+    // DISTINCT titles: pg `store` upserts `ON CONFLICT (title, namespace)`, so
+    // two fixtures sharing a (title, namespace) key would make the SECOND
+    // store UPDATE the FIRST row instead of inserting a second one — leaving
+    // ONE row carrying the inbox metadata, which bob may legitimately see via
+    // the carve-out. The shared FTS `token` lives in the CONTENT of both rows
+    // so a single query still matches them both.
+    let mut m_priv = mem(
+        &priv_id,
+        &ns,
+        &format!("{token}-priv"),
+        &format!("private body about {token}"),
+    );
+    m_priv.source_uri = Some(uri.clone());
+    m_priv.metadata = serde_json::json!({"agent_id": "ai:alice-3110", "scope": "private"});
+    store.store(&alice, &m_priv).await.expect("store private");
+
+    // (2) alice's row addressed TO bob (inbox carve-out, #3070).
+    let inbox_id = uid("s3110-inbox");
+    let mut m_inbox = mem(
+        &inbox_id,
+        &ns,
+        &format!("{token}-inbox"),
+        &format!("inbox body about {token}"),
+    );
+    m_inbox.source_uri = Some(uri.clone());
+    m_inbox.metadata = serde_json::json!({
+        "agent_id": "ai:alice-3110",
+        "scope": "private",
+        "target_agent_id": "ai:bob-3110",
+    });
+    store.store(&alice, &m_inbox).await.expect("store inbox");
+
+    // Guard the FIXTURE itself: if the upsert collapsed the two rows into one,
+    // every visibility assertion below would be vacuous. Assert BOTH ids are
+    // live and distinct BEFORE testing the gate.
+    let seeded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE id = ANY($1)")
+        .bind(vec![priv_id.clone(), inbox_id.clone()])
+        .fetch_one(store.pool())
+        .await
+        .expect("count fixture rows");
+    assert_eq!(
+        seeded, 2,
+        "fixture must seed TWO distinct rows (pg upserts ON CONFLICT (title, \
+         namespace), so the two fixtures' titles must differ)"
+    );
+
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 10;
+        __f
+    };
+
+    // (a) bob (non-owner, non-recipient of the private row) is FAIL-CLOSED
+    //     on alice's private row, but (c) DOES see the row addressed to him.
+    let bob_hits = store
+        .search_with_source_uri(&bob, &token, &filter, Some(&uri))
+        .await
+        .expect("bob search");
+    let bob_ids: Vec<&str> = bob_hits.iter().map(|m| m.id.as_str()).collect();
+    let bob_leak = bob_ids.contains(&priv_id.as_str());
+    let bob_sees_inbox = bob_ids.contains(&inbox_id.as_str());
+
+    // (b) alice (owner) sees BOTH of her rows.
+    let alice_hits = store
+        .search_with_source_uri(&alice, &token, &filter, Some(&uri))
+        .await
+        .expect("alice search");
+    let alice_ids: Vec<&str> = alice_hits.iter().map(|m| m.id.as_str()).collect();
+    let alice_sees_priv = alice_ids.contains(&priv_id.as_str());
+    let alice_sees_inbox = alice_ids.contains(&inbox_id.as_str());
+
+    // (d) admin (bypass_visibility) sees the private row.
+    let mut admin = CallerContext::for_agent("ai:operator-3110");
+    admin.bypass_visibility = true;
+    let admin_hits = store
+        .search_with_source_uri(&admin, &token, &filter, Some(&uri))
+        .await
+        .expect("admin search");
+    let admin_sees_priv = admin_hits.iter().any(|m| m.id == priv_id);
+
+    // Teardown BEFORE asserting (#2287) so a failed assertion never strands
+    // fixture rows on a persistent DB.
+    for id in [&priv_id, &inbox_id] {
+        let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
+            .bind(id)
+            .execute(store.pool())
+            .await;
+    }
+
+    assert!(
+        !bob_leak,
+        "#3110: bob MUST NOT see alice's scope=private row via source_uri search"
+    );
+    assert!(
+        bob_sees_inbox,
+        "#3110: bob MUST see the row addressed to him (target_agent_id carve-out)"
+    );
+    assert!(
+        alice_sees_priv && alice_sees_inbox,
+        "#3110: alice (owner) MUST see both of her rows"
+    );
+    assert!(
+        admin_sees_priv,
+        "#3110: bypass_visibility (admin) MUST see the private row"
+    );
 }
 
 #[tokio::test]
@@ -283,11 +428,11 @@ async fn find_paths_inherent_connected_and_cte_branch() {
         .find_paths_cte(&a, &iso, Some(4), Some(10))
         .await
         .expect("find_paths_cte disconnected");
-    assert!(none.is_empty());
+    assert_eq!(none, [] as [std::vec::Vec<std::string::String>; 0]);
 }
 
 #[tokio::test]
-async fn find_paths_cypher_branch_when_age_present() {
+async fn find_paths_dispatch_branch_when_age_present() {
     let Some(store) = connect().await else {
         return;
     };
@@ -305,19 +450,21 @@ async fn find_paths_cypher_branch_when_age_present() {
         .unwrap();
     store.link(&ctx, &link(&a, &b)).await.unwrap();
 
-    // find_paths_cypher is public; on an AGE-backed fixture it exercises
-    // the Cypher enumeration + agtype-string peeling. On a CTE-only DB the
-    // call may surface a backend error — tolerate it (the goal is to drive
-    // the entry path; the parity test pins identical output elsewhere).
-    match store.find_paths_cypher(&a, &b, Some(4), Some(5)).await {
+    // #2613 — drive the `find_paths` DISPATCHER (what production serves).
+    // Since #2582 it routes to the relational recursive-CTE over the durable
+    // `memory_links` on BOTH KG backends (the AGE `find_paths_cypher` reader
+    // was deleted), so on an AGE fixture the linked a->b edge yields at least
+    // one path with no Cypher invoked. Tolerate a surfaced backend error to
+    // keep the coverage driver robust across fixtures.
+    match store.find_paths(&a, &b, Some(4), Some(5)).await {
         Ok(paths) => {
-            // When AGE answers, the a→b edge yields at least one path.
+            // The a->b edge yields at least one path via the CTE.
             let _ = paths;
         }
         Err(StoreError::BackendUnavailable { .. } | StoreError::InvalidInput { .. }) => {
-            // CTE-only fixture: the cypher path is legitimately unavailable.
+            // Fixture-dependent backend error — tolerated.
         }
-        Err(other) => panic!("unexpected find_paths_cypher error: {other:?}"),
+        Err(other) => panic!("unexpected find_paths error: {other:?}"),
     }
 }
 
@@ -346,6 +493,68 @@ async fn find_paths_rejects_zero_and_oversized_depth() {
     assert!(matches!(trait_zero, Err(StoreError::InvalidInput { .. })));
 }
 
+/// v1.0.0 #3196 — a dense clique explodes the path-prefix count past the
+/// materialised-prefix budget inside the depth ceiling, so both the inherent
+/// `find_paths_cte` and the trait-level `find_paths` must REFUSE with the
+/// typed `TraversalBudgetExceeded` (byte-parity with the sqlite twin) rather
+/// than run an unbounded traversal. This is the Postgres half of the #3196
+/// cross-backend budget guarantee (the sqlite half lives in
+/// `src/storage/mod.rs::find_paths_dense_clique_refuses_with_typed_budget_error_3196`).
+#[tokio::test]
+async fn find_paths_dense_clique_refuses_with_budget_3196() {
+    let Some(store) = connect().await else {
+        return;
+    };
+    let ctx = CallerContext::for_agent("ai:ga2");
+    let ns = uid("ga2-fpbudget");
+    let n = 14usize;
+    let ids: Vec<String> = (0..n).map(|i| uid(&format!("bud{i}"))).collect();
+    for (i, id) in ids.iter().enumerate() {
+        store
+            .store(&ctx, &mem(id, &ns, &format!("clique {i}"), "body"))
+            .await
+            .unwrap();
+    }
+    // Complete graph: every distinct pair linked once.
+    for i in 0..n {
+        for j in (i + 1)..n {
+            store.link(&ctx, &link(&ids[i], &ids[j])).await.unwrap();
+        }
+    }
+
+    // Inherent relational path (the universal fallback, CTE-served name).
+    let via_cte = store
+        .find_paths_cte(&ids[0], &ids[n - 1], Some(7), Some(50))
+        .await;
+    assert!(
+        matches!(via_cte, Err(StoreError::TraversalBudgetExceeded { .. })),
+        "dense clique at depth 7 must trip the prefix budget on find_paths_cte, got: {via_cte:?}"
+    );
+
+    // Trait-level dispatcher — the surface the HTTP `kg_find_paths` route
+    // drives — must refuse identically.
+    let via_trait =
+        MemoryStore::find_paths(&store, &ctx, &ids[0], &ids[n - 1], Some(7), Some(50)).await;
+    assert!(
+        matches!(via_trait, Err(StoreError::TraversalBudgetExceeded { .. })),
+        "trait find_paths must also trip the budget, got: {via_trait:?}"
+    );
+
+    // Within budget: a trivial 2-node lookup on the SAME dense fixture still
+    // succeeds (the budget refuses only the explosive traversal, and the
+    // fix does not break ordinary queries).
+    let shallow = store
+        .find_paths_cte(&ids[0], &ids[1], Some(1), Some(5))
+        .await
+        .expect("depth-1 lookup stays within budget");
+    assert!(
+        shallow
+            .iter()
+            .any(|p| p == &vec![ids[0].clone(), ids[1].clone()]),
+        "direct edge must be enumerated within budget"
+    );
+}
+
 // ───────────────────────────────────────────────────────────────────
 // kg_query_with_history — include_invalidated arm
 // ───────────────────────────────────────────────────────────────────
@@ -371,7 +580,7 @@ async fn kg_query_with_history_includes_invalidated_edges() {
 
     // Invalidate the edge — the "current view" must then drop it.
     let inv = store
-        .invalidate_link(&a, &b, "related_to", None)
+        .invalidate_link(&a, &b, "related_to", None, None)
         .await
         .expect("invalidate_link");
     assert!(inv.found);
@@ -592,7 +801,11 @@ async fn set_embeddings_batch_empty_is_noop_and_writes_vectors() {
 
     // Empty entries → early-return 0, no transaction opened.
     let zero = store
-        .set_embeddings_batch(&ctx, &[])
+        .set_embeddings_batch(
+            &ctx,
+            &[],
+            &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+        )
         .await
         .expect("set_embeddings_batch empty");
     assert_eq!(zero, 0);
@@ -610,7 +823,11 @@ async fn set_embeddings_batch_empty_is_noop_and_writes_vectors() {
         .unwrap_or(384);
     let vec: Vec<f32> = (0..dim).map(|i| (i as f32) * 0.0005).collect();
     let written = store
-        .set_embeddings_batch(&ctx, &[(id.clone(), vec)])
+        .set_embeddings_batch(
+            &ctx,
+            &[(id.clone(), vec)],
+            &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+        )
         .await
         .expect("set_embeddings_batch write");
     assert_eq!(written, 1, "one row's embedding written");
@@ -619,7 +836,11 @@ async fn set_embeddings_batch_empty_is_noop_and_writes_vectors() {
     // scan-and-write count==0 path).
     let ghost_vec: Vec<f32> = (0..dim).map(|_| 0.1_f32).collect();
     let ghost = store
-        .set_embeddings_batch(&ctx, &[(uid("ghost"), ghost_vec)])
+        .set_embeddings_batch(
+            &ctx,
+            &[(uid("ghost"), ghost_vec)],
+            &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+        )
         .await
         .expect("set_embeddings_batch ghost");
     assert_eq!(ghost, 0, "missing id contributes zero rows_affected");
@@ -694,10 +915,10 @@ async fn via_store_dispatchers_round_trip() {
     let pend = list_pending_actions_via_store(&store, Some("pending"), Some(&ns), 50)
         .await
         .expect("list_pending_actions_via_store");
-    assert!(pend.is_empty());
+    assert_eq!(pend, [] as [serde_json::Value; 0]);
 
     // kg_invalidate_via_store marks the edge.
-    let inv = kg_invalidate_via_store(&store, &a, &b, "related_to", None)
+    let inv = kg_invalidate_via_store(&store, &a, &b, "related_to", None, None)
         .await
         .expect("kg_invalidate_via_store");
     assert!(inv.found);
@@ -732,8 +953,8 @@ async fn archive_and_list_archived_via_store() {
         .await
         .expect("archive_stats_via_store");
     assert!(
-        stats.get("total_archived").is_some(),
-        "archive_stats carries a total_archived field"
+        stats.get("archived_total").is_some(),
+        "archive_stats carries an archived_total field"
     );
     assert!(
         stats.get("by_namespace").is_some(),
@@ -829,7 +1050,7 @@ async fn store_batch_empty_and_single_round_trip() {
     let ctx = CallerContext::for_agent("ai:ga2");
     // Empty batch → early-return empty ids.
     let none = store.store_batch(&ctx, &[]).await.expect("empty batch");
-    assert!(none.is_empty());
+    assert_eq!(none, [] as [std::string::String; 0]);
 
     // Single-row batch round-trips one id.
     let ns = uid("ga2-batch1");

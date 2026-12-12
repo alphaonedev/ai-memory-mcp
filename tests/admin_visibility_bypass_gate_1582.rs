@@ -25,14 +25,16 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::admin_role::{
     ENV_ADMIN_HEADER_TRUST, is_admin_caller, is_admin_caller_trusted, mark_request_authn_configured,
 };
 use ai_memory::handlers::{AppState, Db};
-use tempfile::NamedTempFile;
 
 const ADMIN_ID: &str = "ai:operator-alice";
 const NON_ADMIN_ID: &str = "ai:tenant-bob";
@@ -40,8 +42,8 @@ const NON_ADMIN_ID: &str = "ai:tenant-bob";
 /// Build an `AppState` with `ADMIN_ID` allowlisted and NO `api_key`
 /// (the unauthenticated default install) — same shape as the #1570
 /// fixture.
-fn build_state() -> (AppState, NamedTempFile) {
-    let f = NamedTempFile::new().expect("tempfile");
+fn build_state() -> (AppState, SidecarTempFile) {
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -66,7 +68,7 @@ fn build_state() -> (AppState, NamedTempFile) {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -75,13 +77,21 @@ fn build_state() -> (AppState, NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_ID.to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     (state, f)
 }
@@ -109,12 +119,20 @@ fn admin_visibility_bypass_is_authn_gated_1582() {
     mark_request_authn_configured(false);
     unsafe { std::env::remove_var(ENV_ADMIN_HEADER_TRUST) };
     assert!(
-        !is_admin_caller_trusted(&state, ADMIN_ID),
+        !is_admin_caller_trusted(
+            &state,
+            &ai_memory::handlers::identity_binding::IdentityHeaders::default(),
+            ADMIN_ID
+        ),
         "#1582: a self-asserted admin header on a keyless deployment \
          (trust flag off) must NOT receive the visibility bypass"
     );
     assert!(
-        !is_admin_caller_trusted(&state, NON_ADMIN_ID),
+        !is_admin_caller_trusted(
+            &state,
+            &ai_memory::handlers::identity_binding::IdentityHeaders::default(),
+            NON_ADMIN_ID
+        ),
         "non-admin never trusted"
     );
 
@@ -122,11 +140,19 @@ fn admin_visibility_bypass_is_authn_gated_1582() {
     // restores the legacy trust-the-header posture.
     unsafe { std::env::set_var(ENV_ADMIN_HEADER_TRUST, "1") };
     assert!(
-        is_admin_caller_trusted(&state, ADMIN_ID),
+        is_admin_caller_trusted(
+            &state,
+            &ai_memory::handlers::identity_binding::IdentityHeaders::default(),
+            ADMIN_ID
+        ),
         "#1582: explicit header-trust opt-in honors the allowlisted admin"
     );
     assert!(
-        !is_admin_caller_trusted(&state, NON_ADMIN_ID),
+        !is_admin_caller_trusted(
+            &state,
+            &ai_memory::handlers::identity_binding::IdentityHeaders::default(),
+            NON_ADMIN_ID
+        ),
         "trust flag still does not admit a non-allowlisted name"
     );
     unsafe { std::env::remove_var(ENV_ADMIN_HEADER_TRUST) };
@@ -136,11 +162,19 @@ fn admin_visibility_bypass_is_authn_gated_1582() {
     // presented, so the header role-claim is honored.
     mark_request_authn_configured(true);
     assert!(
-        is_admin_caller_trusted(&state, ADMIN_ID),
+        is_admin_caller_trusted(
+            &state,
+            &ai_memory::handlers::identity_binding::IdentityHeaders::default(),
+            ADMIN_ID
+        ),
         "#1582: on an authenticated deployment the allowlisted admin is trusted"
     );
     assert!(
-        !is_admin_caller_trusted(&state, NON_ADMIN_ID),
+        !is_admin_caller_trusted(
+            &state,
+            &ai_memory::handlers::identity_binding::IdentityHeaders::default(),
+            NON_ADMIN_ID
+        ),
         "authn does not admit a non-allowlisted name"
     );
 

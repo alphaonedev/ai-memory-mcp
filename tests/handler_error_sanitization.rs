@@ -103,7 +103,7 @@ fn build_router() -> axum::Router {
             ai_memory::store::sqlite::SqliteStore::open(std::path::Path::new(":memory:"))
                 .expect("open SqliteStore"),
         ),
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -112,17 +112,30 @@ fn build_router() -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -249,10 +262,15 @@ async fn bulk_create_with_invalid_row_returns_sanitized_errors() {
         .body(Body::from(body.to_string()))
         .unwrap();
     let (status, body) = run_request(router, req).await;
+    // #2588 — a bulk call in which NOTHING was persisted is not a success.
+    // Pre-#2588 this asserted 200; a batch whose every row was rejected (here
+    // by validation, at corpus scale by the per-agent write quota) returned
+    // `200 {"created":0,...}` and a fleet loader had no signal to retry or
+    // back off. The status is now the dominant cause's typed status.
     assert_eq!(
         status,
-        StatusCode::OK,
-        "bulk_create returns 200 with partial errors: body={body}"
+        StatusCode::BAD_REQUEST,
+        "bulk_create with zero persisted rows returns the dominant cause: body={body}"
     );
     assert_no_leaks("bulk_create_with_invalid_row", &body);
     // Specifically: the prior shape was `format!("{}: {}", body.title, e)`,
@@ -263,9 +281,11 @@ async fn bulk_create_with_invalid_row_returns_sanitized_errors() {
     let errors = parsed["errors"].as_array().expect("errors[] present");
     assert!(!errors.is_empty(), "expected at least one error row");
     for e in errors {
-        let s = e.as_str().expect("error entries are strings");
-        // The sanitizer collapses every validate / db / fanout error
-        // into one of these five fixed labels.
+        // #2552 — entries are objects `{index, code, field?, error}`. The
+        // `error` value keeps the #851 allowlist verbatim; `index` + `code`
+        // are the NEW axes (the caller could not previously tell WHICH row
+        // failed or WHY, so a 1000-row batch yielded 1000 identical strings).
+        let s = e["error"].as_str().expect("error entries carry `error`");
         assert!(
             matches!(
                 s,
@@ -274,9 +294,18 @@ async fn bulk_create_with_invalid_row_returns_sanitized_errors() {
                     | "not found"
                     | "forbidden"
                     | "replication unavailable"
+                    | "quota exceeded"
                     | "internal error"
             ),
             "bulk_create error entry not in allowlist: {s:?}"
+        );
+        assert!(
+            e["index"].is_number(),
+            "per-row error carries its input index"
+        );
+        assert!(
+            e["code"].is_string(),
+            "per-row error carries a machine code"
         );
     }
 }

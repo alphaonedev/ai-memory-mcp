@@ -44,6 +44,8 @@ fn reflection(namespace: &str, title: &str, content: &str, metadata: serde_json:
     let now = Utc::now().to_rfc3339();
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: namespace.to_string(),
@@ -142,7 +144,7 @@ async fn store_with_embedding_reflection_with_metadata_entity_id_populates_menti
 
     let ctx = CallerContext::for_agent("ai:i1383-test".to_string());
     let id = store
-        .store_with_embedding(&ctx, &mem, None)
+        .store_with_embedding(&ctx, &mem, None, None)
         .await
         .expect("store_with_embedding");
 

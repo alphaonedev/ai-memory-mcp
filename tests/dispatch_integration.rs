@@ -51,8 +51,16 @@ use tempfile::TempDir;
 /// goes through this so `AI_MEMORY_NO_CONFIG=1` is set uniformly and
 /// the global `--db` flag is wired before the subcommand argv. The
 /// returned `Command` still needs the subcommand and any extra args.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         // #1751 — permissive attestation opt-out for unsigned store dispatches.
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
@@ -62,8 +70,16 @@ fn ai_memory(db: &Path) -> Command {
 
 /// Same shape but without a `--db` flag for tests where the DB is not
 /// load-bearing (install, help, unknown-command).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory_bare() -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1");
     cmd
 }
@@ -89,7 +105,7 @@ fn boot_dispatch_emits_header() {
     assert!(
         text.starts_with("# ai-memory boot:"),
         "expected header prefix, got first 80 chars: {:?}",
-        &text.chars().take(80).collect::<String>()
+        text.chars().take(80).collect::<String>()
     );
 }
 
@@ -122,12 +138,26 @@ fn boot_dispatch_no_header_suppresses_prefix() {
 fn boot_dispatch_quiet_exits_zero_on_missing_db() {
     // --quiet is the load-bearing flag for the SessionStart hook
     // contract: a missing DB must NOT block the agent's first turn.
+    // #3411: that also means empty stdout AND empty stderr.
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("definitely-does-not-exist.db");
-    ai_memory(&db)
+    let out = ai_memory(&db)
         .args(["boot", "--namespace", "audit-test", "--quiet"])
         .assert()
-        .success();
+        .success()
+        .get_output()
+        .clone();
+    assert!(
+        out.stdout.is_empty(),
+        "--quiet missing-db must yield empty stdout, got: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "--quiet missing-db must yield empty stderr, got: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!db.exists(), "boot --quiet must not create a missing --db");
 }
 
 #[test]
@@ -621,13 +651,11 @@ fn cli_agent_id_flag_propagates_to_subcommand() {
 
 #[test]
 fn cli_db_passphrase_file_flag_accepted() {
-    // `--db-passphrase-file <PATH>` is global. On non-sqlcipher builds
-    // the env var is read but ignored — what we want to assert here is
-    // that the flag *parses* and the dispatch *reads the file* without
-    // erroring out. An empty passphrase is rejected; a non-empty one
-    // round-trips through to the env without affecting the (standard
-    // sqlite) DB. We use `stats` because it's a no-op subcommand that
-    // doesn't depend on passphrase contents.
+    // `--db-passphrase-file <PATH>` is global. Wave-1 S1 / Wave-2 B3:
+    // a non-sqlcipher build must REFUSE the flag (fail-closed — never
+    // persist plaintext while a passphrase was requested). The flag
+    // still *parses*; the refuse is the S1 boot gate, not clap. Do NOT
+    // weaken `refuse_at_rest_requested_without_sqlcipher`.
     let tmp = TempDir::new().unwrap();
     let pass = tmp.path().join("passphrase.txt");
     std::fs::write(&pass, b"correct-horse-battery-staple\n").unwrap();
@@ -641,15 +669,33 @@ fn cli_db_passphrase_file_flag_accepted() {
         std::fs::set_permissions(&pass, std::fs::Permissions::from_mode(0o400)).unwrap();
     }
     let db = tmp.path().join("passphrase-flag.db");
-    ai_memory(&db)
-        .args([
-            "--db-passphrase-file",
-            pass.to_str().unwrap(),
-            "--json",
-            "stats",
-        ])
-        .assert()
-        .success();
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        ai_memory(&db)
+            .args([
+                "--db-passphrase-file",
+                pass.to_str().unwrap(),
+                "--json",
+                "stats",
+            ])
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::contains("sqlcipher").or(predicate::str::contains("passphrase")),
+            );
+    }
+    #[cfg(feature = "sqlcipher")]
+    {
+        ai_memory(&db)
+            .args([
+                "--db-passphrase-file",
+                pass.to_str().unwrap(),
+                "--json",
+                "stats",
+            ])
+            .assert()
+            .success();
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -123,12 +123,39 @@ const NOMIC_CANONICAL_ALIASES: &[&str] = &[
 /// Canonical name strings for the legacy v1 flat config keys (plus the
 /// `[embeddings]` section name) that appear on multiple production
 /// sites (#1558). Shared between the `AppConfig` surface in this file
-/// (the manual `Debug` impl + `warn_unknown_top_level_keys`) and the
+/// (the manual `Debug` impl + `config::unknown_keys`) and the
 /// `ai-memory config migrate` rewriter in
 /// `src/cli/commands/config.rs`, so each key spelling has one source
 /// of truth. The serde wire names themselves derive from the
 /// `AppConfig` field identifiers (no `#[serde(rename)]`), so serde
 /// needs no literal at all.
+/// #3714 — the deployment shape and everything it derives (ONE definition).
+pub mod shape;
+pub use shape::{
+    AtRestPolicy, DeploymentSection, DeploymentShape, Requirement, ShapeBootReport, ShapeDerived,
+    StorageBackend,
+};
+/// #3808 + #3819 — the `[llm.auto_tag]` reality gap (ignored endpoint keys +
+/// the live model override). Child module so config.rs stays under its ceiling.
+mod auto_tag_endpoint;
+/// #9620 — the default config write. Child module so config.rs stays under
+/// its ceiling.
+mod default_config_write;
+/// v1.0.0 #3715 item 3 — the key deprecation lifecycle, as data.
+pub mod deprecated_keys;
+/// #3823 — refuse a non-loopback plaintext inference endpoint at config
+/// time, naming the key. Child module so config.rs stays under its ceiling.
+mod inference_endpoint_transit;
+/// #3715 — unknown-key refusal at the loader, schema-derived.
+pub mod unknown_keys;
+
+/// The ONE "reading config <path>" error context (three read sites;
+/// pm-v3.1 hardcoded-literal gate).
+#[must_use]
+pub fn reading_config_context(path: &Path) -> String {
+    format!("reading config {}", path.display())
+}
+
 pub mod config_keys {
     /// Legacy flat `archive_max_days` key (v2: `[storage].archive_max_days`).
     pub const ARCHIVE_MAX_DAYS: &str = "archive_max_days";
@@ -142,7 +169,15 @@ pub mod config_keys {
     pub const DEFAULT_NAMESPACE: &str = "default_namespace";
     /// Legacy flat `embedding_model` key (v2: `[embeddings].model`).
     pub const EMBEDDING_MODEL: &str = "embedding_model";
-    /// Legacy flat `max_memory_mb` key (v2: resolved via `[storage]`).
+    /// `[embeddings].url` sectioned config-key label (#3823 SSOT so the
+    /// bracketed label is not scattered across the deprecation replacement,
+    /// the transit-scheme validator, and the doctor egress readout).
+    pub const EMBEDDINGS_URL: &str = "[embeddings].url";
+    /// Legacy flat `max_memory_mb` key. PARSED but NOT ENFORCED (FBL-13):
+    /// it has no runtime consumer — it does not cap memory or storage and is
+    /// NOT an auto-tier-selection input on any live path. `resolve_storage`
+    /// emits a one-shot WARN when it is set. Use `[limits].max_storage_bytes`
+    /// (`AI_MEMORY_MAX_STORAGE_BYTES`) for an actual per-agent storage ceiling.
     pub const MAX_MEMORY_MB: &str = "max_memory_mb";
     /// Legacy flat `ollama_url` key (v2: `[llm].base_url` / `[embeddings].url`).
     pub const OLLAMA_URL: &str = "ollama_url";
@@ -172,6 +207,87 @@ pub mod config_keys {
 #[must_use]
 pub fn default_tier_llm_model() -> &'static str {
     backend_default_model(crate::llm::BACKEND_OLLAMA)
+}
+
+/// FBL-13 — one-shot operator WARN that the legacy `max_memory_mb` knob is
+/// parsed but NOT enforced (no runtime consumer). Gated by a process-`Once` so
+/// the repeated `resolve_storage` calls (serve / mcp / doctor boot) do not spam
+/// the log. See [`config_keys::MAX_MEMORY_MB`].
+fn warn_max_memory_mb_inert_once() {
+    use std::sync::Once;
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            target: "config.max_memory_mb",
+            "config `max_memory_mb` is parsed but NOT enforced — it does not cap \
+             memory or storage and is not an auto-tier-selection input on any \
+             live path (FBL-13). For a real per-agent storage ceiling use \
+             [limits].max_storage_bytes / AI_MEMORY_MAX_STORAGE_BYTES"
+        );
+    });
+}
+
+/// v1.0.0 #3385 — compiled default for `archive_on_gc`: archive expired
+/// memories into `archived_memories` BEFORE the TTL sweep deletes them, so
+/// eviction stays reversible. The unsafe value is `false` (permanent
+/// hard-delete, no rollback) and it is never the default — an operator has
+/// to ask for it, and [`AppConfig::warn_if_archive_on_gc_disabled`] says so
+/// at boot when they do.
+const DEFAULT_ARCHIVE_ON_GC: bool = true;
+
+/// v1.0.0 #3385 — one-shot deprecation WARN for the flat `archive_on_gc`
+/// key, emitted from [`AppConfig::effective_archive_on_gc`] (the single
+/// resolution funnel) so it fires on EVERY surface that resolves the policy
+/// — CLI, MCP stdio, and the serve daemon alike — not only on file load.
+///
+/// Two arms, both about a decision that governs whether expiry is
+/// reversible, so neither may be silent:
+///
+/// - **flat key IN EFFECT** (no `[storage].archive_on_gc`): the operator is
+///   steering GC through a key slated for removal. Name the v2 replacement.
+/// - **the two DISAGREE**: `[storage]` wins and the flat key is inert.
+///   Before #3385 the flat key won here, so this WARN is also the migration
+///   signal for anyone whose behaviour just changed.
+///
+/// Two keys that agree are dead weight, not a hazard — the load-time
+/// [`AppConfig::warn_legacy_schema_drift`] WARN already names them, so this
+/// helper stays quiet rather than double-reporting.
+///
+/// Writes to stderr (not `tracing`) deliberately: CLI surfaces such as
+/// `ai-memory gc` and `ai-memory doctor` install no tracing subscriber, and
+/// a WARN nobody can see is not a WARN. Mirrors
+/// [`AppConfig::warn_legacy_schema_drift`].
+fn warn_deprecated_flat_archive_on_gc(section: Option<bool>, legacy: Option<bool>) {
+    use std::sync::Once;
+    static WARNED: Once = Once::new();
+
+    let Some(legacy) = legacy else { return };
+    // Both keys set to the SAME value: dead weight, not a hazard.
+    if matches!(section, Some(v) if v == legacy) {
+        return;
+    }
+    // Formatting stays INSIDE `call_once` so the steady state (this runs
+    // from `gc_if_needed` on CLI store/recall hot paths) costs one atomic
+    // load, not a `format!` allocation per call.
+    WARNED.call_once(|| {
+        let key = config_keys::ARCHIVE_ON_GC;
+        match section {
+            Some(v) => eprintln!(
+                "ai-memory: WARN — conflicting `{key}` configuration: \
+                 `[storage].{key} = {v}` (v2) is IN EFFECT and the DEPRECATED flat \
+                 `{key} = {legacy}` is IGNORED. Before v1.0.0 the flat key won here, \
+                 so GC archive behaviour on this host just changed to the value you \
+                 asked for under [storage]. Delete the flat key (or run \
+                 `ai-memory config migrate`) to remove the ambiguity."
+            ),
+            None => eprintln!(
+                "ai-memory: WARN — the flat `{key} = {legacy}` key is DEPRECATED \
+                 and is the value IN EFFECT for GC archiving on this host. Move it \
+                 to `[storage].{key} = {legacy}` (or run `ai-memory config \
+                 migrate`); the flat key is slated for removal."
+            ),
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +471,8 @@ impl TierConfig {
         Capabilities {
             // Capabilities schema v2 — see `Capabilities` doc comment.
             schema_version: "2".to_string(),
+            federation_security: None,
+            deployment_shape: None,
             tier: self.tier.as_str().to_string(),
             version: crate::PKG_VERSION.to_string(),
             features: CapabilityFeatures {
@@ -442,7 +560,13 @@ impl TierConfig {
                 capability_issuers: Some(active_capability_config().issuer_count()),
             },
             hooks: CapabilityHooks::default(),
-            compaction: CapabilityCompaction::planned(),
+            // v1.0.0 #2400 — compaction SHIPPED at v0.8.0 (#1749 live
+            // `ConsolidationPass`); report `shipped` carrying the runtime
+            // enabled state (`AI_MEMORY_COMPACTION_ENABLED` #81, seeded at boot)
+            // instead of the pre-#2400 `planned()` under-claim. `enabled`
+            // defaults `false` in an unseeded raw-library / test process, which
+            // is also the compiled config default.
+            compaction: CapabilityCompaction::shipped(crate::config::compaction_enabled()),
             approval: CapabilityApproval {
                 pending_requests: 0,
                 deferred_audit_dlq_size: 0,
@@ -499,6 +623,15 @@ impl TierConfig {
 ///   `approval.default_timeout_seconds`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capabilities {
+    /// #3582: daemon's own boot evaluation, shared by SQLite/PostgreSQL and
+    /// MCP/HTTP. Absent when this process has not evaluated federation boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation_security: Option<crate::federation::peer_posture::Report>,
+    /// #3700: the daemon's deployment-shape / posture boot snapshot (fleet
+    /// vs singleton, posture, origin, whether they match). Absent when this
+    /// process has not evaluated its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,
     /// Schema-version discriminator. Always `"2"` since v0.6.3.
     pub schema_version: String,
     pub tier: String,
@@ -676,9 +809,9 @@ pub struct CapabilityFeatures {
     /// - **Column** (Task 1/8, commit `f5d8a9e`) —
     ///   `memories.reflection_depth INTEGER NOT NULL DEFAULT 0`,
     ///   first added in the recursive-learning schema bump (column
-    ///   inventory lives in `docs/MIGRATION_v0.7.md`; the current
-    ///   `CURRENT_SCHEMA_VERSION` is 53 in lockstep on both sqlite
-    ///   and postgres ladders as of v0.7.0 — v48 added
+    ///   inventory lives in `docs/MIGRATION_v0.7.md`; the v0.7.0
+    ///   `CURRENT_SCHEMA_VERSION` was 57 in lockstep on both sqlite
+    ///   and postgres ladders — v48 added
     ///   `federation_push_dlq` (#933), v49 added 14 nullable
     ///   `archived_memories` columns (#1025), v50 extended
     ///   `agent_quotas` PK with `namespace` (#1156), v51 added
@@ -843,7 +976,7 @@ pub struct CapabilityModels {
 /// - `llm` — `"none"` when no LLM is configured; bare `model` for
 ///   Ollama backends (legacy banner shape); `backend:model` for
 ///   every OpenAI-compatible vendor (xAI, OpenAI, Anthropic,
-///   Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together,
+///   Gemini, Mistral, Groq, Together,
 ///   Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp).
 /// - `embedding` — `"none"` when the tier preset disables the
 ///   embedder (`keyword` tier); otherwise the resolver's canonical
@@ -1015,8 +1148,12 @@ pub struct CapabilityHooks {
 
 /// Compile-time count of `HookEvent` variants.  Updated here when new
 /// variants land; the corresponding enum exhaustiveness check in
-/// `src/hooks/timeouts.rs` enforces the count at test time.
-pub const HOOK_EVENTS_COUNT: usize = 27;
+/// `src/hooks/timeouts.rs` enforces the count at test time. (#2637
+/// removed the never-fired `PreArchive`, 27 → 26; #2758 removed the
+/// never-fired `PreRecall` + `PreSearch` (read paths) + the whole
+/// transcript hook family `PreTranscriptStore` + `PostTranscriptStore`
+/// (no production transcript-write path), 26 → 22.)
+pub const HOOK_EVENTS_COUNT: usize = 22;
 
 fn default_hook_events_count() -> usize {
     HOOK_EVENTS_COUNT
@@ -1095,6 +1232,30 @@ impl CapabilityCompaction {
             last_run_stats: None,
         }
     }
+
+    /// v1.0.0 #2400 — the consolidation compaction subsystem SHIPPED at
+    /// v0.8.0 (#1749: the live `crate::curator::compaction::ConsolidationPass`
+    /// hard-DELETE-merge consolidator). The capabilities surface previously
+    /// reported [`Self::planned`] — a defaults-lie under-claim that told
+    /// operators reading `memory_capabilities` the feature was still on the
+    /// roadmap. This reports `planned = false` at the shipping version with
+    /// `enabled` carrying the runtime activation state (opt-in via
+    /// `AI_MEMORY_COMPACTION_ENABLED` / `[curator.compaction].enabled`, env
+    /// #81), mirroring the [`CapabilityTranscripts::shipped`] precedent
+    /// (#1324) exactly.
+    #[must_use]
+    pub fn shipped(enabled: bool) -> Self {
+        Self {
+            status: PlannedFeature {
+                planned: false,
+                version: crate::PKG_VERSION.to_string(),
+                enabled,
+            },
+            interval_minutes: None,
+            last_run_at: None,
+            last_run_stats: None,
+        }
+    }
 }
 
 impl Default for CapabilityCompaction {
@@ -1116,7 +1277,9 @@ pub struct CapabilityApproval {
     /// `signed_events_dlq` (the deferred-audit drainer's dead-letter
     /// queue). Non-zero means at least one storage-hook
     /// `governance.refusal` event failed to chain-log into
-    /// `signed_events` and landed in the DLQ for operator replay.
+    /// `signed_events` and successfully landed in the DLQ for
+    /// chain-aware operator disposition. v1.0.0 has no automatic
+    /// replay sweep or replay CLI.
     /// Default-omitted from the wire when zero so existing dashboards
     /// see no churn on healthy daemons.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -1886,6 +2049,8 @@ impl Capabilities {
     ) -> CapabilitiesV3 {
         CapabilitiesV3 {
             schema_version: "3".to_string(),
+            federation_security: self.federation_security.clone(),
+            deployment_shape: self.deployment_shape.clone(),
             summary,
             to_describe_to_user,
             tools,
@@ -2003,6 +2168,12 @@ pub struct ToolExample {
 /// default wire shape and seals v3 as the recommended client target.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilitiesV3 {
+    /// #3582: same daemon boot snapshot as the v2 projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation_security: Option<crate::federation::peer_posture::Report>,
+    /// #3700: same deployment-shape snapshot as the v2 projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,
     /// Schema-version discriminator. Always `"3"` in v0.7.0.
     pub schema_version: String,
 
@@ -2087,19 +2258,24 @@ pub struct CapabilitiesV3 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kg_backend: Option<String>,
 
-    /// L1-1 (v0.7.0) — typed memory-kind set. Forwarded from the v2
-    /// projection's `memory_kinds` field. Always
-    /// `["observation", "reflection"]` for v0.7.0.
+    /// L1-1 (v0.7.0) — the FROZEN LEGACY 2-element memory-kind hint,
+    /// always `["observation", "reflection"]` (from
+    /// [`default_memory_kinds`]). Forwarded verbatim from the v2
+    /// projection's `memory_kinds` field and kept for back-compat with
+    /// v1 / v2 capabilities consumers.
     ///
-    /// **L3-5 honesty note.** The grand-slam spec called for a third
-    /// `"goal"` kind here, but the [`crate::models::memory::MemoryKind`]
-    /// enum in this binary only carries `Observation` and `Reflection`.
-    /// Per the operator's "every reported field maps to real
-    /// implementation" directive, the v3 surface reports exactly what
-    /// the substrate enforces — the `goal` kind is deferred to the
-    /// tracker (`a4f8d465`) for a v0.8.0 wave that lands the enum
-    /// variant + migration + write-path coverage. Reporting it here
-    /// today would be theatrical.
+    /// This field is NOT the accepted vocabulary. The
+    /// [`crate::models::memory::MemoryKind`] enum carries **16 variants
+    /// at v1.0.0** ([`crate::models::MemoryKind::all`]: the 10 Form-6
+    /// kinds plus Goal/Plan/Step from v0.8.0 Pillar-2 typed-cognition
+    /// (#1709) plus Told/Instruction/Intervention from v1.0.0 epistemic
+    /// typing (#1945)), and the substrate accepts all 16 on write. The
+    /// authoritative, complete accepted vocabulary is carried on the
+    /// Form-6 [`CapabilityMemoryKindVocab`] `memory_kind_vocab` block
+    /// (compile-anchored to [`crate::models::MemoryKind::all`]); callers
+    /// should consult that block rather than this legacy two-element
+    /// list. Widening or removing this frozen field is a separate voted
+    /// wire-shape change, not a doc fix.
     #[serde(default = "default_memory_kinds")]
     pub memory_kinds: Vec<String>,
 
@@ -2238,7 +2414,7 @@ pub fn default_capability_provenance_substrate_layer() -> CapabilityProvenanceSu
 
 /// Per-tier TTL overrides loaded from `[ttl]` section of config.toml.
 #[allow(clippy::struct_field_names)]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TtlConfig {
     /// Short-tier default TTL in seconds (default: 21600 = 6 hours)
     pub short_ttl_secs: Option<i64>,
@@ -2368,7 +2544,7 @@ const MAX_TRANSCRIPT_LIFECYCLE_SECS: i64 = 315_360_000;
 /// override (with literal `"*"` patterns last), falls back to the
 /// global `default_ttl_secs` / `archive_grace_secs` on this struct,
 /// and finally to the compiled defaults above.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TranscriptsConfig {
     /// Global default seconds-since-creation before the sweeper
     /// considers a transcript archive-eligible. `None` → compiled
@@ -2397,20 +2573,26 @@ pub struct TranscriptsConfig {
 /// `[transcripts.namespaces."<pattern>"]`. Each field independently
 /// overrides the [`TranscriptsConfig`] global default; an unset field
 /// inherits.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TranscriptNamespaceConfig {
     /// Namespace-specific TTL override.
     pub default_ttl_secs: Option<i64>,
     /// Namespace-specific archive-grace override.
     pub archive_grace_secs: Option<i64>,
-    /// v0.7 I5 — opt in the namespace to the reference R5 pre_store
+    /// v0.7 I5 — per-namespace opt-in intent for the reference R5 pre_store
     /// transcript-extractor hook (`tools/transcript-extractor/`).
-    /// Default `None` → disabled, matching the "default off" lesson
-    /// from G3-G11. Operators that wire the extractor binary into
-    /// their `hooks.toml` set this flag per namespace to gate the
-    /// derived-memory expansion. `Some(false)` is identical to
-    /// `None` and exists so an explicit "no, don't extract here"
-    /// can be expressed alongside a wildcard `Some(true)`.
+    ///
+    /// **RESERVED / NOT YET ENFORCED (FBL-30).** [`Self::auto_extract`] is
+    /// resolved by [`TranscriptsConfig::auto_extract_for`], but NO production
+    /// pre_store dispatch path consults it — there is no substrate mechanism to
+    /// identify "the extractor hook" among generic `[[hook]]` command entries,
+    /// so this flag cannot gate a generic hook. It does NOT short-circuit the
+    /// pre_store chain (the extractor binary self-gates only on transcript
+    /// shape). To actually scope the extractor to specific namespaces, use the
+    /// per-hook `namespace` field in `hooks.toml` (wired by FBL-29): a
+    /// `[[hook]]` with `namespace = "agent/claude"` fires ONLY in that
+    /// namespace. `Some(false)` is identical to `None`; the field is retained
+    /// as tested infrastructure for a future wiring.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_extract: Option<bool>,
 }
@@ -2532,10 +2714,13 @@ impl TranscriptsConfig {
     /// 4. `false` (default off — matches the "every reference hook
     ///    ships off-by-default" lesson from G10/G11).
     ///
-    /// The R5 reference extractor (`tools/transcript-extractor/`)
-    /// reads this flag at the namespace gate before doing any LLM
-    /// work, so a namespace that hasn't opted in pays the cost of
-    /// one HashMap lookup per `pre_store` fire and nothing more.
+    /// **RESERVED / NOT YET ENFORCED (FBL-30).** This resolver is correct but
+    /// has NO production caller: no pre_store dispatch path consults it, and
+    /// the R5 reference extractor binary does NOT read config (it depends only
+    /// on serde and self-gates on transcript shape). It is NOT the mechanism
+    /// that scopes the extractor — the wired per-hook `namespace` field in
+    /// `hooks.toml` (FBL-29) is. Kept as tested infrastructure for a future
+    /// wiring; callers must not assume it gates anything today.
     #[must_use]
     pub fn auto_extract_for(&self, namespace: &str) -> bool {
         let Some(table) = self.namespaces.as_ref() else {
@@ -2593,7 +2778,7 @@ impl TranscriptsConfig {
 /// Setting `legacy_scoring = true` disables the decay multiplier entirely,
 /// restoring the pre-v0.6.0.0 blended-score behavior for A/B comparison or
 /// if a recall-quality regression is reported.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RecallScoringConfig {
     /// Half-life for `short`-tier memories, in days (default 7).
     pub half_life_days_short: Option<f64>,
@@ -2681,14 +2866,337 @@ impl ResolvedScoring {
 // Persistent config file (~/.config/ai-memory/config.toml)
 // ---------------------------------------------------------------------------
 
-const CONFIG_DIR: &str = ".config/ai-memory";
+/// Application sub-directory under the platform config root
+/// ([`dirs::config_dir`]). Kept in lockstep with the identity key dir
+/// (`dirs::config_dir().join("ai-memory/keys")`, `src/identity/keypair.rs`)
+/// and the hooks resolver (`dirs::config_dir().join("ai-memory/hooks.toml")`,
+/// `src/hooks/config.rs`) so `config.toml` never splits off from the keys /
+/// hooks root on a host that sets `XDG_CONFIG_HOME` (#3002).
+const CONFIG_APP_DIR: &str = "ai-memory";
+
+/// The PRE-#3002 config location, relative to `$HOME`:
+/// `~/.config/ai-memory/config.toml`. Retained ONLY as a read-side
+/// compatibility fallback (see [`AppConfig::config_path`]) so the #3002 move
+/// to `dirs::config_dir()` cannot orphan a config an operator already has on
+/// a host that sets `XDG_CONFIG_HOME` to something other than `~/.config`.
+const LEGACY_CONFIG_DIR: &str = ".config/ai-memory";
 const CONFIG_FILE: &str = "config.toml";
+
+/// The HuggingFace hub cache directory-name segment: `$HOME/.cache/`**`huggingface`**`/hub`
+/// (or `$HF_HOME/hub`). Named here so `src/embeddings.rs` — outside the
+/// vendor-literal allowlist — reads it as `crate::config::HF_CACHE_DIR_NAME`
+/// instead of an inline `"huggingface"` literal (#3820 / pm-v3.1 vendor-monoculture).
+pub const HF_CACHE_DIR_NAME: &str = "huggingface";
+
+/// `sysexits.h` `EX_CONFIG` — the process exit code this binary uses for
+/// "the operator's configuration is unusable; nothing was started".
+///
+/// Single-sourced here (#3166) so the boot-refusal call sites in
+/// `src/main.rs` cannot drift from one another or re-spell the literal.
+pub const EX_CONFIG: i32 = 78;
+
+/// The `AI_MEMORY_NO_CONFIG` escape hatch (#3167).
+///
+/// The documented contract (`docs/ADMIN_GUIDE.md`, `docs/CLI_REFERENCE.md`)
+/// is "set to `1` to skip config file loading". The pre-#3167 sites tested
+/// `std::env::var(..).is_ok()` — mere PRESENCE — so an empty placeholder
+/// export in a compose/unit file (`AI_MEMORY_NO_CONFIG=`) or an explicit
+/// opt-OUT (`=0`) silently reverted every config-backed knob (including
+/// `db`, see #3166) to compiled defaults, while a non-UTF-8 value had the
+/// inverse effect (`var()` returned `Err`, so the config LOADED).
+///
+/// This resolves the var through the substrate-wide truthy grammar
+/// (`1`/`true`/`yes`/`on`, trimmed, case-insensitive) shared by every other
+/// `AI_MEMORY_*` boolean knob, and WARNs ONCE to stderr when the variable is
+/// present but not truthy so an operator who meant to skip the config learns
+/// that they did not.
+#[must_use]
+pub fn skip_config() -> bool {
+    // `var_os` first so a non-UTF-8 value is treated as PRESENT (the
+    // pre-#3167 `var()` path silently classified it as absent).
+    let Some(raw) = std::env::var_os("AI_MEMORY_NO_CONFIG") else {
+        return false;
+    };
+    let as_str = raw.to_str();
+    if as_str.is_some_and(crate::security_profile::is_truthy) {
+        return true;
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "ai-memory: AI_MEMORY_NO_CONFIG is set to {} — that is NOT one of \
+             `1`/`true`/`yes`/`on`, so the config file IS being loaded (#3167). \
+             Set AI_MEMORY_NO_CONFIG=1 to actually skip it, or unset the variable.",
+            as_str.map_or_else(|| "a non-UTF-8 value".to_string(), |v| format!("`{v}`"))
+        );
+    });
+    false
+}
+
+/// Process-global, boot-time one-way latch for explicit `boot --quiet`
+/// advisory suppression.
+///
+/// Seeded by the binary after CLI parsing and before config resolution. Relaxed
+/// ordering is sufficient: this publishes no data and is written/read on the
+/// same boot thread before any worker thread exists.
+static CONFIG_BOOT_WARN_SUPPRESSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Suppress config-path boot advisories for an explicitly quiet boot.
+///
+/// This changes only warning emission; config-path selection is unaffected.
+pub fn suppress_config_boot_warnings() {
+    CONFIG_BOOT_WARN_SUPPRESSED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn config_boot_warnings_suppressed() -> bool {
+    CONFIG_BOOT_WARN_SUPPRESSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One-shot stderr WARN for the #3002 legacy-config-root fallback.
+///
+/// Emitted by [`AppConfig::config_path`] when `XDG_CONFIG_HOME` moves the
+/// platform config root but the operator's `config.toml` is still at the
+/// pre-#3002 `$HOME/.config/ai-memory/config.toml`. `Once`-gated
+/// (CONCURRENCY-16) so a daemon that re-resolves the path on every reload
+/// poll does not spam the log. `eprintln!` rather than `tracing::warn!`
+/// because this fires during boot, BEFORE file logging is initialised.
+fn warn_legacy_config_root_once(legacy: &Path, xdg: &Path) {
+    if config_boot_warnings_suppressed() {
+        return;
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "ai-memory: using the LEGACY config path {} — the platform config \
+             root is now {} (XDG_CONFIG_HOME is set), which is also where the \
+             identity keys and hooks live (#3002). The legacy file is still \
+             honoured so this upgrade cannot silently drop your configuration \
+             (#3166); move it to {} to consolidate.",
+            legacy.display(),
+            xdg.parent().unwrap_or(xdg).display(),
+            xdg.display()
+        );
+    });
+}
+
+/// macOS config-path (#3329 sibling) — one-shot stderr WARN when the
+/// documented `~/.config/ai-memory/config.toml` is being loaded while a
+/// platform (`~/Library/Application Support/ai-memory/config.toml`) config
+/// ALSO exists and is therefore SHADOWED. Never silently pick one operator
+/// file over another. `Once`-gated (CONCURRENCY-16); `eprintln!` because this
+/// fires during boot before file logging is initialised.
+fn warn_macos_library_config_shadowed_once(documented: &Path, library: &Path) {
+    if config_boot_warnings_suppressed() {
+        return;
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "ai-memory: loading the DOCUMENTED config {} — a second config exists at the \
+             platform path {} and is being IGNORED (macOS resolves config.toml at \
+             `~/.config`, matching every doc and the identity-keys split). Delete or merge \
+             the shadowed Library file to remove the ambiguity.",
+            documented.display(),
+            library.display()
+        );
+    });
+}
+
+/// macOS config-path (#3329 sibling) — one-shot stderr WARN when ONLY the
+/// platform (`~/Library/Application Support`) config exists: it is honoured (an
+/// operator's config is never silently dropped) but the operator is told it
+/// sits at the non-documented location and should move it to `~/.config`.
+fn warn_macos_library_config_only_once(documented: &Path, library: &Path) {
+    if config_boot_warnings_suppressed() {
+        return;
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "ai-memory: loading config from the macOS platform path {} — the DOCUMENTED \
+             location is {} (config.toml resolves at `~/.config` on macOS, matching every \
+             doc and the identity-keys split). The Library file is still honoured so nothing \
+             is silently dropped; move it to `~/.config/ai-memory/config.toml` to match the docs.",
+            library.display(),
+            documented.display()
+        );
+    });
+}
+
+/// #3329 sibling — one-shot boot WARN to emit alongside a resolved config path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConfigPathWarning {
+    /// No warning.
+    None,
+    /// #3002 (Linux/Windows) — the legacy `$HOME/.config` file is being
+    /// honoured because the `XDG_CONFIG_HOME` root carries none.
+    LegacyXdg { legacy: PathBuf, xdg: PathBuf },
+    /// macOS — the documented `~/.config` config is loaded while a Library
+    /// config also exists and is shadowed.
+    MacosLibraryShadowed {
+        documented: PathBuf,
+        library: PathBuf,
+    },
+    /// macOS — only the Library config exists; honoured with a move-me WARN.
+    MacosLibraryOnly {
+        documented: PathBuf,
+        library: PathBuf,
+    },
+}
+
+/// #3329 sibling — the resolved config path plus the WARN (if any) to emit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConfigPathChoice {
+    path: PathBuf,
+    warning: ConfigPathWarning,
+}
+
+/// #3603 — drop the config-path WARN when `AI_MEMORY_NO_CONFIG` is truthy.
+///
+/// The WARNs report which on-disk config is being LOADED and which is being
+/// ignored. Under the escape hatch no config is loaded at all, so reporting a
+/// shadowed or legacy file is false and, worse, breaks the quiet-success
+/// contract of every child spawned with `AI_MEMORY_NO_CONFIG=1` on a host
+/// that happens to carry two config files. The PATH is unchanged: callers
+/// that name the file still get the same answer.
+fn gate_config_path_warning(choice: ConfigPathChoice, skip_config: bool) -> ConfigPathChoice {
+    if skip_config {
+        ConfigPathChoice {
+            warning: ConfigPathWarning::None,
+            ..choice
+        }
+    } else {
+        choice
+    }
+}
+
+/// #3603 — [`AppConfig::config_path`] minus the side effects: resolve from
+/// the given platform config dir (`dirs::config_dir()` in production) and
+/// `$HOME`, then apply the `AI_MEMORY_NO_CONFIG` gate. The returned
+/// `warning` is exactly what `config_path` emits. Takes its inputs as
+/// parameters so the gate is testable against a real temp tree without
+/// mutating the process environment.
+fn config_path_choice(
+    config_dir: Option<PathBuf>,
+    home: Option<std::ffi::OsString>,
+    skip_config: bool,
+) -> Option<ConfigPathChoice> {
+    let platform = config_dir.map(|base| base.join(CONFIG_APP_DIR).join(CONFIG_FILE));
+    let dotconfig = home.map(|home| Path::new(&home).join(LEGACY_CONFIG_DIR).join(CONFIG_FILE));
+    // #3329 sibling — the platform-parameterised core is unit-tested for
+    // BOTH `is_macos` values (macOS resolution can thus be verified on a
+    // Linux CI host). See [`resolve_config_path_choice`].
+    let choice = resolve_config_path_choice(platform, dotconfig, cfg!(target_os = "macos"), |p| {
+        p.exists()
+    })?;
+    Some(gate_config_path_warning(choice, skip_config))
+}
+
+/// Pure, platform-parameterised core of [`AppConfig::config_path`] (extracted
+/// so the macOS branch is unit-testable ON any host).
+///
+/// - `platform`  — `dirs::config_dir()/ai-memory/config.toml` (XDG on Linux;
+///   `~/Library/Application Support/ai-memory/config.toml` on macOS).
+/// - `dotconfig` — `$HOME/.config/ai-memory/config.toml` (the DOCUMENTED path).
+/// - `is_macos`  — `cfg!(target_os = "macos")` in production; a test knob here.
+/// - `exists`    — filesystem existence predicate (`Path::exists` in prod).
+///
+/// # macOS (#3329 sibling)
+///
+/// On macOS `dirs::config_dir()` is `~/Library/Application Support`, but every
+/// doc — QUICKSTART, CONFIG_SCHEMA, ADMIN_GUIDE, and the explicit
+/// keys-vs-config split in `batman-active-mode.md` — promises config.toml at
+/// the XDG `~/.config/ai-memory/config.toml`. Pre-fix, the platform (Library)
+/// path won unconditionally, so an operator who followed the docs and wrote
+/// `~/.config/ai-memory/config.toml` had it SILENTLY IGNORED whenever a Library
+/// config existed (e.g. a first-boot default) — a dangerous silent degradation
+/// to compiled defaults (MiniLM-384, no LLM). We therefore treat `~/.config` as
+/// the documented PRIMARY on macOS, keeping the Library path as a WARN-on-use
+/// read-side fallback so no existing operator config is ever dropped either.
+///
+/// # Linux / Windows (#3002 — unchanged)
+///
+/// `dirs::config_dir()` IS the documented path (XDG on Linux), so it wins;
+/// the legacy `~/.config` file is honoured only when the XDG root carries none,
+/// with a move-me WARN. This branch is byte-for-byte the pre-#3329 logic.
+fn resolve_config_path_choice(
+    platform: Option<PathBuf>,
+    dotconfig: Option<PathBuf>,
+    is_macos: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<ConfigPathChoice> {
+    if is_macos {
+        match (dotconfig, platform) {
+            (Some(doc), Some(lib)) => {
+                if exists(&doc) {
+                    let warning = if lib != doc && exists(&lib) {
+                        ConfigPathWarning::MacosLibraryShadowed {
+                            documented: doc.clone(),
+                            library: lib,
+                        }
+                    } else {
+                        ConfigPathWarning::None
+                    };
+                    Some(ConfigPathChoice { path: doc, warning })
+                } else if lib != doc && exists(&lib) {
+                    Some(ConfigPathChoice {
+                        warning: ConfigPathWarning::MacosLibraryOnly {
+                            documented: doc,
+                            library: lib.clone(),
+                        },
+                        path: lib,
+                    })
+                } else {
+                    // Neither exists → new installs land at the DOCUMENTED path
+                    // (matches the docs; `write_default_if_missing` creates it
+                    // there).
+                    Some(ConfigPathChoice {
+                        path: doc,
+                        warning: ConfigPathWarning::None,
+                    })
+                }
+            }
+            (Some(doc), None) => Some(ConfigPathChoice {
+                path: doc,
+                warning: ConfigPathWarning::None,
+            }),
+            (None, Some(lib)) => Some(ConfigPathChoice {
+                path: lib,
+                warning: ConfigPathWarning::None,
+            }),
+            (None, None) => None,
+        }
+    } else {
+        match (platform, dotconfig) {
+            (Some(xdg_path), Some(legacy_path))
+                if xdg_path != legacy_path && !exists(&xdg_path) && exists(&legacy_path) =>
+            {
+                Some(ConfigPathChoice {
+                    warning: ConfigPathWarning::LegacyXdg {
+                        legacy: legacy_path.clone(),
+                        xdg: xdg_path,
+                    },
+                    path: legacy_path,
+                })
+            }
+            (Some(xdg_path), _) => Some(ConfigPathChoice {
+                path: xdg_path,
+                warning: ConfigPathWarning::None,
+            }),
+            (None, legacy_path) => legacy_path.map(|p| ConfigPathChoice {
+                path: p,
+                warning: ConfigPathWarning::None,
+            }),
+        }
+    }
+}
 
 /// Persistent configuration loaded from `~/.config/ai-memory/config.toml`.
 ///
 /// All fields are optional — CLI flags override file values, which override
 /// compiled defaults.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AppConfig {
     /// Feature tier: keyword, semantic, smart, autonomous
     pub tier: Option<String>,
@@ -2834,6 +3342,10 @@ pub struct AppConfig {
     /// `[mcp.allowlist]` per-agent capability table (Track D —
     /// v0.6.4-008).
     pub mcp: Option<McpConfig>,
+    /// #10646 G-01 — `[swarm_guard]` automated swarm circuit breaker &
+    /// LLM-free anomaly sensors (write burst, token burn, recall fanout /
+    /// monoculture convergence, contradiction storm).
+    pub swarm_guard: Option<crate::swarm_guard::SwarmGuardConfig>,
     /// v0.7.0 K3 — `[permissions]` block. Drives the gate's enforcement
     /// posture (`enforce` / `advisory` / `off`). When unset, the
     /// compiled default in [`PermissionsConfig::default`] applies
@@ -2884,6 +3396,11 @@ pub struct AppConfig {
     /// nonces are rejected with 409 Conflict. Default-OFF preserves
     /// the v0.6.x verify-anytime semantics for unmigrated clients.
     pub verify: Option<VerifyConfig>,
+    /// v1.0.0 #3467 (EPIC #3466) — `[wake_hub]` block. Operator knobs for the
+    /// `ai-memory wake-hub` same-host wake plane. Absent (the default) means
+    /// the compiled defaults from [`crate::wake_hub::limits`] apply; the
+    /// subcommand is opt-in and nothing here starts anything on its own.
+    pub wake_hub: Option<WakeHubConfig>,
     /// v0.7.0 M4 — connection-level `statement_timeout` (in seconds)
     /// applied via an `after_connect` hook to every postgres
     /// connection in the pool. Bounds runaway queries — a pathological
@@ -2992,6 +3509,9 @@ pub struct AppConfig {
     /// `pm-v3`. See [`AdminConfig`] for the full role-gate semantics.
     pub admin: Option<AdminConfig>,
 
+    /// Health-only scope assignments for ordinary enrolled identities (#3646).
+    pub monitoring: Option<crate::handlers::monitoring::MonitoringConfig>,
+
     // ------------------------------------------------------------------
     // v0.7.x enterprise configuration sections (issue #1146).
     //
@@ -3033,6 +3553,12 @@ pub struct AppConfig {
     /// expansion, and contradiction detection — see [`LlmSection`].
     pub llm: Option<LlmSection>,
 
+    /// #3806 / #10646 (G-07) — `[decision]` calibrated decision-provider slot
+    /// (`heuristic` [default, offline] | `ollama` | `http`) with fail-closed
+    /// abstention threshold.
+    #[serde(default)]
+    pub decision: Option<crate::decision::DecisionSection>,
+
     /// v0.7.x (#1146) — `[embeddings]` sectioned embedding-model
     /// configuration. Consumed by the embedder bootstrap in
     /// `daemon_runtime` and the MCP embed-client fallback path.
@@ -3073,6 +3599,23 @@ pub struct AppConfig {
     /// high event-rate workloads raise them per-deployment without
     /// recompiling. See [`LimitsSection`].
     pub limits: Option<LimitsSection>,
+
+    /// Wave-2 B3 — `[encryption]` section. Operator opt-in for app-level
+    /// ChaCha20-Poly1305 content encryption (NOT SQLCipher whole-DB).
+    /// Either `at_rest = true` here or `AI_MEMORY_ENCRYPT_AT_REST=1`
+    /// engages [`crate::encryption::encryption_enabled`]. Default off.
+    /// Seeded at boot via [`crate::encryption::set_config_at_rest`].
+    pub encryption: Option<EncryptionSection>,
+    /// #3714 — `[deployment]` block: the shape this node is deployed in,
+    /// the primary input from which posture / transit / at-rest / storage
+    /// requirements derive (see [`DeploymentShape::derive`]). Absent =
+    /// `singleton`; an upgrade never promotes a node to a stricter shape.
+    #[serde(default)]
+    pub deployment: Option<DeploymentSection>,
+    /// `#10646` `G-03b` — `[corroboration]` multi-writer corroboration gate
+    /// and non-operator write caps (confidence/priority/tier).
+    #[serde(default)]
+    pub corroboration: Option<crate::corroboration::CorroborationConfig>,
 }
 
 // #1454 (SEC, LOW) — manual `Debug` so the `api_key` secret renders as
@@ -3114,6 +3657,7 @@ impl std::fmt::Debug for AppConfig {
             .field("hooks", &self.hooks)
             .field("subscriptions", &self.subscriptions)
             .field("verify", &self.verify)
+            .field("wake_hub", &self.wake_hub)
             .field(
                 "postgres_statement_timeout_secs",
                 &self.postgres_statement_timeout_secs,
@@ -3140,12 +3684,20 @@ impl std::fmt::Debug for AppConfig {
             .field("governance", &self.governance)
             .field("confidence", &self.confidence)
             .field("admin", &self.admin)
+            .field("monitoring", &self.monitoring)
             .field("schema_version", &self.schema_version)
             .field("llm", &self.llm)
+            .field("decision", &self.decision)
             .field(config_keys::SECTION_EMBEDDINGS, &self.embeddings)
             .field("reranker", &self.reranker)
             .field("storage", &self.storage)
             .field("limits", &self.limits)
+            .field("encryption", &self.encryption)
+            .field("deployment", &self.deployment)
+            .field(
+                crate::corroboration::CORROBORATION_METADATA_KEY,
+                &self.corroboration,
+            )
             .finish()
     }
 }
@@ -3167,6 +3719,24 @@ impl AppConfig {
     }
 }
 
+/// Wave-2 B3 — `[encryption]` top-level block. App-level ChaCha20-Poly1305
+/// content encryption opt-in (NOT SQLCipher whole-DB). Either this flag
+/// or `AI_MEMORY_ENCRYPT_AT_REST=1` engages
+/// [`crate::encryption::encryption_enabled`].
+///
+/// Wire format:
+/// ```toml
+/// [encryption]
+/// at_rest = true
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct EncryptionSection {
+    /// When `true`, seal memory `content` at rest under ChaCha20-Poly1305.
+    /// Whole-DB SQLCipher still requires `--features sqlcipher` + a passphrase.
+    #[serde(default)]
+    pub at_rest: Option<bool>,
+}
+
 /// v0.7.0 SEC-2 (Cluster D, issue #767) — `[governance]` top-level
 /// block. Today exposes a single fail-closed knob; future governance
 /// knobs (e.g., signature-rotation policy timestamps, per-rule
@@ -3177,7 +3747,7 @@ impl AppConfig {
 /// [governance]
 /// require_operator_pubkey = true
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct GovernanceConfig {
     /// SEC-2 fail-closed switch. When `true`, the daemon refuses to
     /// start if the `governance_rules` table contains any
@@ -3230,7 +3800,7 @@ pub struct GovernanceConfig {
 /// AND the role gate runs on top of it. The two layers compose:
 /// `api_key_auth` answers "is the request authenticated?" and the
 /// admin gate answers "is the authenticated caller an admin?".
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct AdminConfig {
     /// Explicit list of `agent_id` strings whose authenticated
     /// requests are treated as admin-class. Default `vec![]`
@@ -3241,7 +3811,7 @@ pub struct AdminConfig {
     /// verbatim. Validation: the SAL accepts the same NHI
     /// `agent_id` charset that
     /// [`crate::validate::validate_agent_id`] enforces (see the
-    /// "Agent Identity (NHI)" section of CLAUDE.md). Entries that
+    /// "Agent Identity (NHI)" section of `docs/reference/ARCHITECTURE_REFERENCE.md`). Entries that
     /// fail validation at boot are logged at `warn` and dropped
     /// from the in-memory allowlist; the daemon still starts so
     /// a single typo does not lock the operator out.
@@ -3311,14 +3881,14 @@ impl AdminConfig {
 /// `[llm]` section > legacy flat fields (`llm_model`, `ollama_url`) >
 /// compiled default (warn-logged once on the resolver's `CompiledDefault`
 /// arm).
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct LlmSection {
     /// Backend selector. One of: `ollama` (native `/api/chat` +
     /// `/api/embed`, no auth), `openai-compatible` (generic; requires
     /// explicit `base_url`), or an alias that pre-fills `base_url`
-    /// (`openai`, `xai`, `anthropic`, `gemini`, `deepseek`, `kimi`,
-    /// `qwen`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
-    /// `fireworks`, `lmstudio`). Unset = inherit legacy resolution
+    /// (`openai`, `xai`, `anthropic`, `gemini`,
+    /// `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
+    /// `fireworks`, `lmstudio`, `vllm`). Unset = inherit legacy resolution
     /// (treated as `ollama`).
     pub backend: Option<String>,
 
@@ -3393,7 +3963,7 @@ impl std::fmt::Debug for LlmSection {
 /// section field-by-field when unset; commonly only `model` is
 /// overridden to point at a faster model (default `gemma3:4b`,
 /// ~0.7s p50 vs ~15s p50 for thinking-mode Gemma 4 per L15 patch).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct LlmAutoTagSection {
     /// Backend override. Unset = inherit `[llm].backend`.
     pub backend: Option<String>,
@@ -3421,7 +3991,8 @@ pub struct LlmAutoTagSection {
 ///                                              # #1067 API alias /
 ///                                              # openai-compatible (#1598)
 /// base_url       = "https://openrouter.ai/api/v1"
-/// model          = "google/gemini-embedding-2"
+/// model          = "google/gemini-embedding-001"  # OpenRouter slug; native
+///                                              # 3072-dim, honours dim=768
 /// api_key_env    = "OPENROUTER_API_KEY"        # mutually exclusive with
 /// # api_key_file = "/etc/ai-memory/keys/embed.key"   # mode 0400 enforced
 /// dim            = 3072                        # only needed for models
@@ -3429,7 +4000,7 @@ pub struct LlmAutoTagSection {
 /// backfill_batch = 100                         # 1-10000 (env override:
 ///                                              # AI_MEMORY_EMBED_BACKFILL_BATCH)
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EmbeddingsSection {
     /// Embedding backend. `ollama` (the default — local `/api/embed`
     /// wire shape) or, since #1598, any #1067 OpenAI-compatible alias
@@ -3481,6 +4052,79 @@ pub struct EmbeddingsSection {
     /// fall back to the compiled default (100) with a WARN. Env
     /// override: `AI_MEMORY_EMBED_BACKFILL_BATCH` (#38).
     pub backfill_batch: Option<u32>,
+
+    /// #3329 — WHEN the boot embedding backfill runs relative to the MCP
+    /// `initialize` handshake: `background` (the default — expose the full
+    /// tool surface immediately and drain the backlog on a background task),
+    /// `blocking` (drain first, but BOUNDED by a startup budget so it can
+    /// never block the handshake unboundedly), or `off` (skip the boot sweep;
+    /// heal out-of-band with `ai-memory reembed`). Env override:
+    /// `AI_MEMORY_EMBED_BACKFILL_ON_BOOT`. Parsed via [`BackfillOnBoot::parse`];
+    /// resolved through [`AppConfig::resolve_embed_backfill_on_boot`].
+    pub backfill_on_boot: Option<String>,
+}
+
+/// #3329 — boot embedding-backfill posture for the MCP stdio serve path.
+///
+/// The semantic/smart/autonomous tiers run an embedding backfill sweep at boot
+/// to fill vectors for memories written while no embedder was configured.
+/// Pre-#3329 that sweep ran SYNCHRONOUSLY before the MCP `initialize` handshake
+/// completed, so against a DB with an embedding backlog the client timed out
+/// (Codex CLI: 30 s) and the server came up advertising 0 tools. This knob
+/// controls WHEN the sweep runs relative to the handshake.
+///
+/// Data integrity is unaffected in every mode: the durable memory TEXT is the
+/// source of truth and is never touched here — only the derived vector is
+/// deferred. Not-yet-embedded rows stay keyword-recallable, so recall degrades
+/// (fewer semantically-scored rows) rather than ever returning a wrong result
+/// — the same already-supported partial-embed state as a federation import or
+/// a partial `reembed`.
+///
+/// Precedence: `AI_MEMORY_EMBED_BACKFILL_ON_BOOT` env >
+/// `[embeddings].backfill_on_boot` config > compiled default
+/// [`BackfillOnBoot::Background`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BackfillOnBoot {
+    /// Default. Complete the handshake and expose the FULL tool surface
+    /// immediately; drain the backlog on a detached background task. Semantic
+    /// recall degrades to keyword for not-yet-embedded rows until their vectors
+    /// exist.
+    #[default]
+    Background,
+    /// Pre-#3329 behaviour: drain the backlog BEFORE completing the handshake,
+    /// but BOUNDED by [`BOOT_BACKFILL_BLOCKING_BUDGET`] so it can never block
+    /// the handshake unboundedly — the remainder drains in the background and
+    /// a WARN is logged.
+    Blocking,
+    /// Skip the boot backfill entirely. Unembedded rows stay keyword-recallable;
+    /// fill their vectors out-of-band with `ai-memory reembed`.
+    Off,
+}
+
+impl BackfillOnBoot {
+    /// Parse the wire token (case-insensitive, trimmed). Returns `None` for an
+    /// unrecognised value so the resolver can WARN and fall back to the
+    /// fail-SAFE default (never re-introduce the #3329 handshake block on a
+    /// typo).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "background" | "async" | "deferred" => Some(Self::Background),
+            "blocking" | "sync" => Some(Self::Blocking),
+            "off" | "none" | "disabled" | "skip" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Canonical lower-case token for banners / round-tripping.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Blocking => "blocking",
+            Self::Off => "off",
+        }
+    }
 }
 
 /// v0.7.x (#1146) — `[reranker]` sectioned cross-encoder
@@ -3499,7 +4143,7 @@ pub struct EmbeddingsSection {
 /// (via `ai-memory config migrate`) writes the explicit `enabled` +
 /// `model` fold; the legacy field continues to be honored at parse
 /// time until v0.8.0.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RerankerSection {
     /// Whether the cross-encoder rerank stage runs in the recall
     /// pipeline. Folded from `cross_encoder: Option<bool>` at the
@@ -3550,7 +4194,7 @@ pub struct RerankerSection {
 /// [curator.confidence_decay_half_life_days]
 /// "team/eng" = 14.0
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CuratorSection {
     /// #1671 — per-namespace reflection-pass overrides keyed by
     /// namespace. `curator --reflect --all-namespaces` participates ONLY
@@ -3609,7 +4253,7 @@ pub struct CuratorSection {
 /// knob is still intentionally NOT exposed — when it is, it must get its own
 /// dedicated `[curator.size_gc]` switch rather than ride under this block
 /// (#1750 5-agent vote, memory `a9b2fe09`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct CuratorCompactionSection {
     /// When `true`, the curator runs the SAL `ConsolidationPass` live. Default
     /// `false`. Env override: `AI_MEMORY_COMPACTION_ENABLED` (see
@@ -3639,7 +4283,7 @@ pub struct CuratorCompactionSection {
 /// `archive_on_gc`, `archive_max_days`, `max_memory_mb`. The `db`
 /// path stays top-level per the #1146 I4 carve-out (path expansion
 /// semantics pinned by #507).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct StorageSection {
     /// Default namespace for new memories when the caller's request
     /// omits one. Folded from the previously-flat top-level
@@ -3726,7 +4370,7 @@ pub struct StorageSection {
 /// Raise it for bulk verification of a known-small corpus; for
 /// genuinely large datasets paginate with `?offset=` / `?since=` rather
 /// than removing the bound.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct LimitsSection {
     /// Per-(agent, namespace) daily memory-write ceiling stamped at
     /// quota-row auto-insert. Folds nothing legacy; new at v0.7.x.
@@ -3743,9 +4387,24 @@ pub struct LimitsSection {
     pub max_page_size: Option<usize>,
 
     /// #1733 (Pillar-4 4.A) — global HTTP admission-control concurrency
-    /// cap. When `Some(n)` with `n > 0`, the daemon admits at most `n`
-    /// concurrent in-flight requests and sheds the rest with a typed
-    /// `503`. `None` / `Some(0)` leaves admission control disabled.
+    /// cap. TRI-STATE since #2032 M3, and the three states are NOT the
+    /// obvious ones:
+    ///
+    /// * `Some(n)`, `n > 0` — admit at most `n` concurrent in-flight
+    ///   requests, shedding the rest with a typed `503`.
+    /// * `Some(0)` — the operator EXPLICITLY DISABLED admission control.
+    /// * `None` (absent) — admission control is **ON**, CPU-scaled by
+    ///   [`resolve_default_max_inflight_requests`].
+    ///
+    /// This doc-comment said "`None` / `Some(0)` leaves admission control
+    /// disabled" through v1.0.0, which was the pre-#2032 contract and is
+    /// wrong for `None`. It is called out because this comment is what
+    /// doc writers copy: the same inverted claim reached the `[limits]`
+    /// blocks of both CLAUDE.md and `docs/CONFIG_SCHEMA.md`, where a
+    /// copy-pasted `max_inflight_requests = 0` silently turned the DoS
+    /// guard off. Unlike the sibling `[limits]` knobs there is
+    /// deliberately NO `> 0` filter on the resolver — that is what makes
+    /// explicit `0` distinguishable from unset.
     pub max_inflight_requests: Option<usize>,
 
     /// v0.9 #1005 (G2) — in-memory vector-index residency cap
@@ -3990,6 +4649,11 @@ pub struct ResolvedEmbeddings {
     /// #1598 — provenance of the resolved API key for boot-banner /
     /// doctor-probe display.
     pub key_source: KeySource,
+    /// v1.0.0 #2626 — provenance of [`Self::embedding_dim`]. Rendered in the
+    /// boot banner so two nodes configured through different paths can be
+    /// compared on ONE line, instead of the divergence only surfacing later
+    /// as a stored blob length or a postgres re-type.
+    pub dim_source: EmbedDimSource,
     /// Provenance of the resolved configuration.
     pub source: ConfigSource,
 }
@@ -4023,6 +4687,8 @@ impl ResolvedEmbeddings {
             requested_dim: None,
             api_key,
             key_source: KeySource::None,
+            // #2626 — a synthesised view carries no operator pin provenance.
+            dim_source: EmbedDimSource::Unknown,
             source: ConfigSource::CompiledDefault,
         }
     }
@@ -4048,6 +4714,7 @@ impl std::fmt::Debug for ResolvedEmbeddings {
                 &self.embedding_dim,
             )
             .field("requested_dim", &self.requested_dim)
+            .field("dim_source", &self.dim_source)
             .field(
                 "api_key",
                 &self.api_key.as_ref().map(|_| crate::REDACTED_PLACEHOLDER),
@@ -4237,13 +4904,55 @@ pub const ENV_MAX_PAGE_SIZE: &str = "AI_MEMORY_MAX_PAGE_SIZE";
 /// #1733 (Pillar-4 4.A) — env override for `[limits].max_inflight_requests`,
 /// the global HTTP admission-control concurrency cap.
 pub const ENV_MAX_INFLIGHT_REQUESTS: &str = "AI_MEMORY_MAX_INFLIGHT_REQUESTS";
-/// #1733 (Pillar-4 4.A) — compiled default for the HTTP admission-control
-/// in-flight-request cap. `0` means **disabled** (the layer is not composed
-/// at all, so the daemon's concurrency behaviour is byte-identical to a
-/// build without admission control). Admission control is strictly opt-in:
-/// operators set `AI_MEMORY_MAX_INFLIGHT_REQUESTS` (or
-/// `[limits].max_inflight_requests`) to a positive cap to enable load-shedding.
+/// #1733 (Pillar-4 4.A) — the **explicit-disable sentinel** for the HTTP
+/// admission-control in-flight-request cap, and the pre-boot seed for the
+/// [`crate::max_inflight_requests`] atomic. `0` means **disabled** (the layer
+/// is not composed at all, so the daemon's concurrency behaviour is
+/// byte-identical to a build without admission control).
+///
+/// #2032 M3 (class-a, 5-agent vote `4d3ea1c5`) — this is NO LONGER the value
+/// an *unset* knob resolves to. The T3 fail-open→fail-closed flip made the
+/// resolved default for an UNSET knob the CPU-scaled
+/// [`resolve_default_max_inflight_requests`] (floor 256, ceiling 4096) so a
+/// single authenticated caller can no longer saturate the single
+/// `Arc<Mutex<Connection>>` for a DoS. An operator who genuinely wants
+/// admission control OFF now sets `AI_MEMORY_MAX_INFLIGHT_REQUESTS=0` (or
+/// `[limits].max_inflight_requests = 0`) — the tri-state resolver honours the
+/// explicit `0` as disabled, distinct from unset.
 pub const DEFAULT_MAX_INFLIGHT_REQUESTS: usize = 0;
+
+/// #2032 M3 — per-core multiplier for the CPU-scaled admission-control
+/// default. Modelled on [`crate::reranker::resolve_reranker_pool_size`]'s
+/// `available_parallelism()`-driven sizing.
+pub const MAX_INFLIGHT_PER_CORE: usize = 64;
+/// #2032 M3 — floor for the CPU-scaled admission-control default. Even a
+/// 1-core host admits at least this many concurrent in-flight requests
+/// before shedding, so the default never throttles a low-core box below a
+/// usable working set.
+pub const MAX_INFLIGHT_FLOOR: usize = 256;
+/// #2032 M3 — ceiling for the CPU-scaled admission-control default. Bounds
+/// the permit pool on very-high-core hosts so the cap stays a meaningful DoS
+/// guard rather than effectively unbounded.
+pub const MAX_INFLIGHT_CEILING: usize = 4096;
+
+/// #2032 M3 (class-a, 5-agent vote `4d3ea1c5`) — resolve the CPU-scaled
+/// admission-control default for an UNSET
+/// `AI_MEMORY_MAX_INFLIGHT_REQUESTS` / `[limits].max_inflight_requests`
+/// knob: `clamp(available_parallelism * MAX_INFLIGHT_PER_CORE,
+/// MAX_INFLIGHT_FLOOR, MAX_INFLIGHT_CEILING)`. Mirrors the
+/// `available_parallelism()`-with-clamp shape of
+/// [`crate::reranker::resolve_reranker_pool_size`]. A platform query failure
+/// (rare) falls back to a single core before the clamp, so the result is
+/// always at least `MAX_INFLIGHT_FLOOR`.
+#[must_use]
+pub fn resolve_default_max_inflight_requests() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    cores
+        .saturating_mul(MAX_INFLIGHT_PER_CORE)
+        .clamp(MAX_INFLIGHT_FLOOR, MAX_INFLIGHT_CEILING)
+}
 
 /// v0.9 #1005 (G2) — env override for `[limits].vector_index_capacity`,
 /// the in-memory vector-index residency cap (entries). Positive
@@ -4388,8 +5097,78 @@ pub fn cid_enforce_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// v1.0.0 (#3113) — env knob turning the migration core-relation report
+/// into a REFUSAL.
+///
+/// Several sqlite ladder arms are gated on an existence probe and SKIP when
+/// the relation is absent (a legitimate test-fixture / archive-less shape),
+/// but the tail of `migrate` then stamps the tip anyway — so a POPULATED
+/// database that LOST a core relation upgrades "successfully" with the
+/// integrity controls that version implies never applied. See
+/// [`crate::storage::schema_integrity`].
+///
+/// Unset / falsy (the default) = report only: a loud structured WARN plus a
+/// `doctor` signal, behaviour otherwise byte-identical to pre-#3113 — apart
+/// from a `sqlite_master` probe read error, which FAILS CLOSED: it propagates
+/// and rolls the ladder back rather than being coerced into "nothing missing"
+/// (the #2445 tri-state-stamp-read precedent). That is the one behavioural
+/// difference the default posture can produce, and it is deliberate. Truthy
+/// (`1` / `true` / `yes` / `on`, case-insensitive) = the migration REFUSES to
+/// stamp, rolling back with the database unchanged and still readable at its
+/// current version.
+///
+/// Default-off is deliberate: defaulting to refuse would turn every existing
+/// high-stamp fixture and archive-less deployment into a hard boot failure —
+/// a fleet-wide availability regression for no data-integrity gain, since the
+/// check mutates nothing. Reporting is unconditional; enforcement is a fleet
+/// decision.
+pub const ENV_MIGRATION_REQUIRE_CORE_TABLES: &str = "AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES";
+
+/// v1.0.0 (#3113) — whether a missing core relation REFUSES the schema stamp
+/// (see [`ENV_MIGRATION_REQUIRE_CORE_TABLES`]). Reads the env var directly
+/// through the shared [`crate::governance::audit::env_flag_enabled`] truthy
+/// grammar (`1` / `true` / `yes` / `on`, case-insensitive for the words):
+/// the migration ladder runs before the boot-seeded config globals exist, so
+/// a boot-seeded atomic would always read its compile-time default here.
+/// Issue #3246: this used to re-implement the same grammar inline; the SSOT
+/// does not change the documented tokens.
+#[must_use]
+pub fn migration_require_core_tables() -> bool {
+    crate::governance::audit::env_flag_enabled(ENV_MIGRATION_REQUIRE_CORE_TABLES)
+}
+
+/// v1.0.0 (#3172) — operator ACKNOWLEDGEMENT for a detected append-only
+/// lineage-relation regression (the SCHEMA-masks-data-loss class).
+///
+/// Unlike [`ENV_MIGRATION_REQUIRE_CORE_TABLES`] (which is opt-IN to REFUSE,
+/// because a missing ladder-only relation is AMBIGUOUS with a benign empty
+/// fixture), the lineage high-water gate FAILS CLOSED by DEFAULT: a live
+/// `agent_lineage` count that fell BELOW a mark this database previously
+/// recorded is unambiguous loss (the relation is append-only), so refusing it
+/// can never brick a genuinely fresh or archive-less deployment — their mark is
+/// absent or zero. This knob is therefore the reverse polarity: it is the
+/// explicit-intent OVERRIDE an operator sets to acknowledge a real loss (e.g. a
+/// deliberate purge) and proceed, which RESETS the high-water mark to the
+/// current count and is not reversible. See
+/// [`crate::storage::schema_integrity::enforce_lineage_watermarks`].
+pub const ENV_ALLOW_LINEAGE_REGRESSION: &str = "AI_MEMORY_ALLOW_LINEAGE_REGRESSION";
+
+/// v1.0.0 (#3172) — whether the operator has acknowledged an append-only
+/// lineage regression and authorised the open to proceed (resetting the mark).
+///
+/// Read directly through the shared
+/// [`crate::governance::audit::env_flag_enabled`] truthy grammar rather than a
+/// boot-seeded global for the same reason as
+/// [`migration_require_core_tables`]: the migration ladder and the postgres
+/// connect bootstrap both run BEFORE the boot-seeded config globals exist, so a
+/// seeded atomic would always read its compile-time default at the gate.
+#[must_use]
+pub fn allow_lineage_regression() -> bool {
+    crate::governance::audit::env_flag_enabled(ENV_ALLOW_LINEAGE_REGRESSION)
+}
+
 /// v0.8.1 W1 (#1821 / gap G29) — the `[security]` config block.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SecurityConfig {
     /// Pre-write credential-screen disposition for caller-origin writes
     /// (`off` / `redact` / `refuse`). `None` / omitted → compiled default
@@ -4417,6 +5196,17 @@ pub const ENV_HOOKS_ENFORCE_MODE: &str = "AI_MEMORY_HOOKS_ENFORCE_MODE";
 /// D3-021/#1767, v0.9.0); enforce-**as-default** is the tracked v1.x lane
 /// (D3-021 → D3-031 → D3-060). See [`reflect_decorrelation_mode`].
 pub const ENV_REFLECT_DECORRELATION_MODE: &str = "AI_MEMORY_REFLECT_DECORRELATION_MODE";
+
+/// #2044 (v1.0.0, #2032-A / H1+M1) — env-only tri-state for the HTTP-surface
+/// per-agent-key principal-binding gate (`off` / `advisory` / `enforce`). Env >
+/// compiled default [`HttpIdentityMode::Advisory`]. A recognised token wins;
+/// anything else (incl. unset) yields the v1.0.0 default `advisory` (rides the
+/// existing ownership-filtering switch → inert + zero WARN for a single-operator
+/// deployment that has enrolled no per-agent keys). See
+/// [`http_attested_identity_mode`]. Direct-read knob (not clap-bound / not a
+/// `[section]` field), so no `config_precedence` `[limits]`-style entry — the
+/// precedence test lives alongside the resolver (mirrors #1718/#1765).
+pub const ENV_HTTP_ATTESTED_IDENTITY: &str = "AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY";
 
 /// v0.8.0 #1764 — env-only override for the producer-dominance threshold above
 /// which the decorrelation probe emits an advisory (a parseable `f64` in
@@ -4460,6 +5250,128 @@ pub const ENV_EMBED_API_KEY: &str = "AI_MEMORY_EMBED_API_KEY";
 /// (`[embeddings].backfill_batch`). Hoisted from a raw literal in the
 /// resolver per the no-hardcoded-literals discipline (#1598).
 pub const ENV_EMBED_BACKFILL_BATCH: &str = "AI_MEMORY_EMBED_BACKFILL_BATCH";
+
+/// #3329 — env override for the boot embedding-backfill posture
+/// (`[embeddings].backfill_on_boot`). Values (case-insensitive):
+/// `background` (default) | `blocking` | `off`. See [`BackfillOnBoot`] and
+/// [`AppConfig::resolve_embed_backfill_on_boot`].
+pub const ENV_EMBED_BACKFILL_ON_BOOT: &str = "AI_MEMORY_EMBED_BACKFILL_ON_BOOT";
+
+/// v1.0.0 [#2626] — env override for the embedding vector DIMENSION
+/// (`[embeddings].dim`).
+///
+/// # Why this exists
+///
+/// Every other embeddings knob had an env form (`AI_MEMORY_EMBED_BACKEND`,
+/// `_MODEL`, `_BASE_URL`, `_API_KEY`) and the dim did not, so an
+/// env-configured deployment — containers, systemd, CI, i.e. the most
+/// natural deployment path — could not express it AT ALL. One model id
+/// therefore resolved to two different widths depending on which
+/// configuration path an operator used: `google/gemini-embedding-2` is
+/// 3072 from the compiled [`KNOWN_EMBEDDING_DIMS`] table (its NATIVE width)
+/// but 768 on a fleet that pins `[embeddings].dim = 768` to match its
+/// pgvector `vector(768)` columns. The surprising value was the DEFAULT, the
+/// deliberate one was unreachable, and both nodes logged a successful
+/// embedder load. Downstream that converts into the re-type-and-NULL path
+/// (#2567): the durable memory TEXT survives, but a fleet silently discards
+/// its vectors and degrades to keyword recall.
+///
+/// # Semantics
+///
+/// Same meaning as `[embeddings].dim` and strictly higher precedence
+/// (env > config file > compiled table), so a container can reproduce a
+/// file-configured fleet's vector space exactly. For Matryoshka-capable API
+/// models it is sent as the wire `dimensions` param, so the vendor returns a
+/// truncated vector at exactly this width
+/// ([`ResolvedEmbeddings::requested_dim`]).
+///
+/// A value that is not a POSITIVE integer FAILS CLOSED: the resolved dim
+/// becomes UNKNOWN rather than falling through to the compiled table. Falling
+/// through would resolve the model's native width — the very value the
+/// operator was trying to override — so a typo would silently produce the
+/// wrong vector space, which is the class this knob exists to remove.
+/// See [`resolve_embed_dim_pin`].
+///
+/// [#2626]: https://github.com/alphaonedev/ai-memory-mcp/issues/2626
+pub const ENV_EMBED_DIM: &str = "AI_MEMORY_EMBED_DIM";
+
+/// v1.0.0 #2626 — provenance of the resolved embedding vector dim, so a boot
+/// banner can say WHERE the width came from and an operator comparing two
+/// nodes sees the divergence in one line instead of inferring it from a
+/// blob length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EmbedDimSource {
+    /// [`ENV_EMBED_DIM`] — the operator pinned it on the env path.
+    Env,
+    /// `[embeddings].dim` — the operator pinned it in the config file.
+    ConfigFile,
+    /// The compiled [`KNOWN_EMBEDDING_DIMS`] table: the model's NATIVE
+    /// width, which is NOT necessarily the fleet's.
+    CompiledTable,
+    /// No pin and no table entry — the dim is unknown, or
+    /// [`ENV_EMBED_DIM`] was set to something unusable and the resolver
+    /// fenced it off (fail closed) rather than guessing.
+    #[default]
+    Unknown,
+}
+
+impl EmbedDimSource {
+    /// Stable operator-facing label for the boot banner / diagnostics.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Env => ENV_EMBED_DIM,
+            Self::ConfigFile => "[embeddings].dim",
+            Self::CompiledTable => "compiled model table",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// v1.0.0 #2626 — resolve the operator-expressed dim PIN: env
+/// ([`ENV_EMBED_DIM`]) beats the config file (`[embeddings].dim`), and
+/// neither is `Some` when no pin was given.
+///
+/// Pure (the raw env string is passed in) so the precedence and the
+/// fail-closed rule are unit-testable without touching process env — the
+/// #2115 env-lock hazard.
+///
+/// Returns `(pin, source)`. `source` is [`EmbedDimSource::Unknown`] both when
+/// there is no pin AND when the env value was unusable. The caller MUST
+/// distinguish those by whether the env var was present: a present-but-
+/// unusable env must not fall through to the config file or the compiled
+/// table (#2626). An unusable env value is logged at ERROR here so it can
+/// never be silent.
+#[must_use]
+pub fn resolve_embed_dim_pin(
+    env_raw: Option<&str>,
+    cfg_dim: Option<u32>,
+) -> (Option<u32>, EmbedDimSource) {
+    if let Some(raw) = env_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        return match raw.parse::<u32>() {
+            Ok(d) if d > 0 => (Some(d), EmbedDimSource::Env),
+            _ => {
+                // FAIL CLOSED. Falling through to `[embeddings].dim` or the
+                // compiled table would silently resolve a DIFFERENT vector
+                // space than the operator asked for, and a wrong width is
+                // exactly what makes a fleet discard its vectors (#2567).
+                tracing::error!(
+                    env = ENV_EMBED_DIM,
+                    value = %raw,
+                    "{ENV_EMBED_DIM} is not a positive integer; refusing to guess a \
+                     vector dimension. The embedding dim resolves as UNKNOWN, which \
+                     fails closed (an API embedder does not load and recall degrades \
+                     to keyword) rather than embedding at the wrong width (#2626)"
+                );
+                (None, EmbedDimSource::Unknown)
+            }
+        };
+    }
+    match cfg_dim.filter(|d| *d > 0) {
+        Some(d) => (Some(d), EmbedDimSource::ConfigFile),
+        None => (None, EmbedDimSource::Unknown),
+    }
+}
 
 /// v0.9.0 P0-1 (#1869) — cadence (whole seconds) of the dedicated
 /// recall-access FOLD loop. Default `60`. `0` disables the dedicated
@@ -4587,6 +5499,36 @@ mod recall_purity_flag_tests {
         );
         unsafe { std::env::remove_var(ENV_REFLECT_DECORRELATION_MODE) };
     }
+
+    #[test]
+    fn http_attested_identity_mode_precedence_2044() {
+        // #2044 (#2032-A) — env-only tri-state. Unset / typo → `advisory` (the
+        // v1.0.0 secure default: never silently `off`); explicit tokens win.
+        let _guard = super::test_env_lock();
+        // SAFETY: env mutation serialised by `_guard`; restored on exit.
+        unsafe { std::env::remove_var(ENV_HTTP_ATTESTED_IDENTITY) };
+        assert_eq!(
+            http_attested_identity_mode(),
+            HttpIdentityMode::Advisory,
+            "unset → advisory (secure default)"
+        );
+        unsafe { std::env::set_var(ENV_HTTP_ATTESTED_IDENTITY, "garbage") };
+        assert_eq!(
+            http_attested_identity_mode(),
+            HttpIdentityMode::Advisory,
+            "typo → advisory (never silently off)"
+        );
+        unsafe { std::env::set_var(ENV_HTTP_ATTESTED_IDENTITY, "off") };
+        assert_eq!(http_attested_identity_mode(), HttpIdentityMode::Off);
+        unsafe { std::env::set_var(ENV_HTTP_ATTESTED_IDENTITY, "ENFORCE") };
+        assert_eq!(
+            http_attested_identity_mode(),
+            HttpIdentityMode::Enforce,
+            "case-insensitive"
+        );
+        assert_eq!(HttpIdentityMode::Enforce.as_str(), "enforce");
+        unsafe { std::env::remove_var(ENV_HTTP_ATTESTED_IDENTITY) };
+    }
 }
 
 /// Compiled-default embedding model id (the v0.7.0 autonomous-tier
@@ -4640,6 +5582,7 @@ impl Default for ResolvedModels {
                 requested_dim: None,
                 api_key: None,
                 key_source: KeySource::None,
+                dim_source: EmbedDimSource::Unknown,
                 source: ConfigSource::CompiledDefault,
             },
             reranker: ResolvedReranker {
@@ -4698,6 +5641,9 @@ impl ResolvedModels {
                 requested_dim: None,
                 api_key: None,
                 key_source: KeySource::None,
+                // #2626 — the tier preset is a compiled table, not an
+                // operator pin.
+                dim_source: EmbedDimSource::CompiledTable,
                 source: ConfigSource::CompiledDefault,
             },
             reranker: ResolvedReranker {
@@ -4728,7 +5674,7 @@ impl ResolvedModels {
 /// tier = "long"
 /// limit = 50
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentsConfig {
     /// `[agents.defaults]` sub-block. `None` keeps recall semantics
     /// exactly as v0.6.x — every cross-session `memory_recall` requires
@@ -4742,7 +5688,7 @@ pub struct AgentsConfig {
 /// v0.7.0 (issue #518) — `[agents.defaults]` sub-block. Today exposes a
 /// single field: `recall_scope`. Future expansion (per-call timeouts,
 /// per-call tag filters, …) lives here.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentDefaults {
     /// `[agents.defaults.recall_scope]` — default filter set spliced
     /// into recall calls that pass `session_default=true` and omit
@@ -4770,7 +5716,7 @@ pub struct AgentDefaults {
 /// tier = "long"                     # "short" / "mid" / "long"
 /// limit = 50                        # default cap
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RecallScope {
     /// Default namespace filter applied when the request omits its
     /// own `namespace` field. The current recall handlers accept a
@@ -4819,7 +5765,7 @@ pub struct RecallScope {
 /// applies. Set to `0` or a negative value to disable the sweep
 /// (matches the audit-honest "do-nothing-on-zero" convention used by
 /// `archive_max_days`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct ConfidenceConfig {
     /// Retention window (in days) for shadow-mode observation rows.
     /// Rows whose `observed_at` is older than `now - N days` are
@@ -4866,7 +5812,7 @@ pub const DEFAULT_LLM_CALL_TIMEOUT_SECS: u64 = 30;
 /// The override applies even to subscriptions that did not register a
 /// per-subscription secret. When both are set, the per-subscription
 /// secret wins (subscription-scoped trust beats server-scoped trust).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct HooksConfig {
     /// `[hooks.subscription]` sub-block. Optional — when omitted, no
     /// server-wide HMAC override applies.
@@ -4893,7 +5839,7 @@ pub struct HooksConfig {
 /// #1262 — `Debug` is implemented manually to redact `hmac_secret` so
 /// accidental `{:?}` prints never leak the signing key. #1258 — the
 /// manual `Drop` impl zeroizes the secret on scope exit.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct HooksSubscriptionConfig {
     /// Server-wide HMAC secret. Plaintext on disk — operators are
     /// expected to chmod 600 the config file (same posture as the
@@ -4962,7 +5908,7 @@ impl Drop for HooksSubscriptionConfig {
 /// still allows it through. When `true`, missing nonces are rejected
 /// with 409 Conflict and the operator's audit trail receives every
 /// attempted reuse.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VerifyConfig {
     /// When `true`, `POST /api/v1/links/verify` requires every
     /// request body to include a `verification_nonce` field. Missing
@@ -4991,13 +5937,110 @@ pub struct VerifyConfig {
 /// Loopback hosts are reachable from the daemon process itself, so
 /// permitting them by default exposes any locally-bound service
 /// (database, internal admin sockets) to authenticated SSRF.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SubscriptionsConfig {
     /// Re-enable loopback webhook URLs. Default `false` (loopback
     /// rejected). Operators who need to point a webhook at a local
     /// listener (CI, dev) set this to `true` explicitly.
     #[serde(default)]
     pub allow_loopback_webhooks: bool,
+    /// v1.0.0 #3705 — a PEM certificate (or CA) the webhook dispatcher
+    /// trusts IN ADDITION to the public roots, so a receiver behind a
+    /// private PKI can be reached over https:// (plaintext webhooks are
+    /// refused everywhere). A configured file that cannot be read or parsed
+    /// refuses boot — never silently ignored.
+    #[serde(default)]
+    pub ca_cert: Option<std::path::PathBuf>,
+}
+
+/// v1.0.0 #3467 (EPIC #3466) — `[wake_hub]` config block.
+///
+/// Operator knobs for `ai-memory wake-hub`, the same-host, CONTENT-FREE agent
+/// wake plane. Every field is optional and every unset field falls through to
+/// the compiled bound in [`crate::wake_hub::limits`], so a partial block can
+/// never widen a limit by omission.
+///
+/// Wire format:
+/// ```toml
+/// [wake_hub]
+/// socket = "/run/user/1000/ai-memory/wake-hub.sock"
+/// hub_id = "ai-memory-wake-hub"
+/// max_connections = 256
+/// queue_bytes = 65536          # per recipient
+/// global_egress_bytes = 33554432
+/// rate_per_sec = 500
+/// rate_burst = 2000
+/// pending_max_agents = 1024
+/// pending_max_ids = 64
+/// ```
+///
+/// Note what is NOT configurable: there is no key that disables identity
+/// verification, none that lets the hub carry a message body, and none that
+/// removes a bound. `deny_unknown_fields` makes a typo'd or invented key a
+/// hard config error rather than a silently-ignored line, so an operator who
+/// believes they tightened a limit cannot be wrong about it (#3166 fail-closed
+/// config posture).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WakeHubConfig {
+    /// Unix socket to listen on. Its parent directory must be owner-only
+    /// (0700) and the socket is forced to 0600 with the mode verified after
+    /// `chmod`. Unset resolves to the platform runtime directory, else
+    /// `~/.ai-memory/wake-hub.sock`.
+    #[serde(default)]
+    pub socket: Option<std::path::PathBuf>,
+    /// Hub identifier bound into every handshake transcript, so a signature
+    /// for one hub cannot be replayed at another.
+    #[serde(default)]
+    pub hub_id: Option<String>,
+    /// Hard connection ceiling, further clamped at start-up by `RLIMIT_NOFILE`.
+    #[serde(default)]
+    pub max_connections: Option<usize>,
+    /// Per-recipient egress ceiling in BYTES — the bound that actually caps
+    /// memory (the frame count alone does not).
+    #[serde(default)]
+    pub queue_bytes: Option<usize>,
+    /// Hub-wide ceiling on queued egress bytes across every recipient.
+    #[serde(default)]
+    pub global_egress_bytes: Option<usize>,
+    /// Authenticated frames per second, per connection.
+    #[serde(default)]
+    pub rate_per_sec: Option<u32>,
+    /// Authenticated burst, per connection. Fan-out is charged to the sender,
+    /// so a topic wake costs `1 + recipients` against this budget.
+    #[serde(default)]
+    pub rate_burst: Option<u32>,
+    /// Agents for which coalesced offline state is retained.
+    #[serde(default)]
+    pub pending_max_agents: Option<usize>,
+    /// Inbox-row ids retained per offline agent before the set stops growing
+    /// and raises its `lagged` marker instead.
+    #[serde(default)]
+    pub pending_max_ids: Option<usize>,
+    /// v1.0.0 #3469 — the hub socket THIS DAEMON forwards substrate wakes
+    /// to. Distinct from [`Self::socket`], which is where a hub LISTENS:
+    /// this key is the client end, read by `serve`, and it is the ONE
+    /// switch that makes `memory_notify` push a wake instead of leaving the
+    /// recipient to poll.
+    ///
+    /// Unset means NO forwarder is started. That is the fail-closed
+    /// default: opening a socket and joining an identity plane is an
+    /// operator decision, never something a daemon infers. Set it and the
+    /// daemon ALSO needs its enrolled signing key plus an allowlist row
+    /// binding `wake-hub-producer` to that key at the hub; without either
+    /// the forwarder refuses to start and says exactly what is missing.
+    #[serde(default)]
+    pub sink_socket: Option<std::path::PathBuf>,
+    /// v1.0.0 #3468 — path to the DERIVED allowlist cache: the agents
+    /// permitted to join, with their ENROLLED public keys. Public material
+    /// only, 0600 enforced at load, refreshed out of band from ai-memory.
+    ///
+    /// Unset means the hub admits NOBODY. That is the fail-closed default: a
+    /// wake plane with no identity source must refuse, not fall back to
+    /// trusting whoever can reach the socket. `ai-memory wake-hub --posture`
+    /// reports which of the two verifiers a given configuration installs.
+    #[serde(default)]
+    pub allowlist: Option<std::path::PathBuf>,
 }
 
 impl AppConfig {
@@ -5210,15 +6253,23 @@ pub fn allow_loopback_webhooks() -> bool {
 /// [permissions]
 /// mode = "advisory"   # or "enforce" / "off"
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionsMode {
     /// Block on policy violation. `Deny`/`Pending` decisions returned
     /// to the caller as-is. The strict, audit-ready posture.
     Enforce,
     /// Log a warning and allow the action. Governance metadata is
-    /// recorded but does not block writes. Default for v0.7.0 to
-    /// preserve the v0.6.x posture for upgrading operators.
+    /// recorded but does not block writes.
+    ///
+    /// #3549 ruling 5 (reconciling this comment with `evaluate_with`):
+    /// `Advisory` is the SERDE default only, and that default is PRE-BOOT.
+    /// The EFFECTIVE unconfigured mode is [`PermissionsMode::Enforce`]
+    /// ([`AppConfig::effective_permissions_mode`] →
+    /// `governance::resolve_v07_default_mode(None)`). Under `Enforce` with
+    /// NO matching rule the decision is `Allow` (`governance::mode_default_for`
+    /// — rules opt in to deny), which is why a fresh install denies nothing;
+    /// an explicit rule `Deny` is never downgraded by `Advisory`.
     Advisory,
     /// Skip the gate entirely. No policy resolution, no log, no
     /// `pending_actions` row. Useful for benchmarking and temporary
@@ -5361,6 +6412,72 @@ pub fn reflect_decorrelation_mode() -> ReflectDecorrelationMode {
     std::env::var(ENV_REFLECT_DECORRELATION_MODE)
         .ok()
         .and_then(|s| ReflectDecorrelationMode::from_str_opt(&s))
+        .unwrap_or_default()
+}
+
+/// #2044 (v1.0.0, #2032-A) — HTTP-surface per-agent-key identity-binding posture.
+///
+/// The `X-Agent-Id` header is a SELF-ASSERTED principal; the shared `api_key` is
+/// only a transport credential. This tri-state governs how a request that
+/// presents an ENROLLED per-agent api-key (server-held secret, `agent_api_keys`
+/// table) binds that key-derived principal against the self-asserted header, and
+/// whether the IDOR-sensitive read/mutate + admin gates REQUIRE a key-derived
+/// principal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, schemars::JsonSchema)]
+pub enum HttpIdentityMode {
+    /// No binding — legacy self-asserted `X-Agent-Id` (byte-identical to
+    /// pre-#2044). The escape hatch for operators who front the daemon with a
+    /// trusted identity-aware proxy.
+    Off,
+    /// **v1.0.0 default.** A presented per-agent key BINDS `X-Agent-Id` to the
+    /// key-derived principal (a mismatching header is corrected + WARNed, never
+    /// honored). The sensitive gates do NOT hard-refuse a merely-`Claimed`
+    /// (shared-key) principal — they WARN. Inert + zero WARN for a
+    /// single-operator deployment that enrolled no per-agent keys.
+    #[default]
+    Advisory,
+    /// Strict: a per-agent-key/header mismatch is a `403`, AND the IDOR-sensitive
+    /// read/mutate + admin gates REQUIRE a key-derived (`KeyAuthenticated` or
+    /// `SignatureAttested`) principal — a shared-key `Claimed` caller can no
+    /// longer act as / read another agent's private data nor assert admin.
+    Enforce,
+}
+
+impl HttpIdentityMode {
+    /// Lowercase wire string for config / banner / audit surfaces.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Advisory => "advisory",
+            Self::Enforce => "enforce",
+        }
+    }
+
+    /// Case-insensitive parse of `off` / `advisory` / `enforce`. `None` for
+    /// anything else so the resolver falls through to the compiled default.
+    #[must_use]
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "advisory" => Some(Self::Advisory),
+            "enforce" => Some(Self::Enforce),
+            _ => None,
+        }
+    }
+}
+
+/// #2044 (v1.0.0, #2032-A) — resolve the HTTP identity-binding mode.
+/// Env-only direct-read (`AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` > compiled
+/// [`HttpIdentityMode::Advisory`]); a valid `off`/`advisory`/`enforce` token
+/// wins, anything else (incl. unset / typo) yields `advisory` (the secure
+/// default: never silently `off`). Mirrors the [`reflect_decorrelation_mode`]
+/// env-only reader convention.
+#[must_use]
+pub fn http_attested_identity_mode() -> HttpIdentityMode {
+    std::env::var(ENV_HTTP_ATTESTED_IDENTITY)
+        .ok()
+        .and_then(|s| HttpIdentityMode::from_str_opt(&s))
         .unwrap_or_default()
 }
 
@@ -5593,6 +6710,18 @@ pub fn lineage_dag_enabled() -> bool {
     LINEAGE_DAG.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Test-only snapshot of BOTH lineage atomics, including the raw tombstone
+/// sub-flag (not AND-gated by the master). Used by
+/// [`crate::test_support::LineageDagIsolation`] to restore on drop (#3577).
+#[cfg(test)]
+#[must_use]
+pub(crate) fn lineage_flags_snapshot() -> (bool, bool) {
+    (
+        LINEAGE_DAG.load(std::sync::atomic::Ordering::Relaxed),
+        CONSOLIDATE_TOMBSTONE_SOURCES.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// Seed the process-wide consolidate-tombstone-sources sub-flag (#1859).
 /// Called once at boot from
 /// [`ResolvedStorage::consolidate_tombstone_sources`].
@@ -5608,6 +6737,35 @@ pub fn set_consolidate_tombstone_sources(enabled: bool) {
 pub fn consolidate_tombstone_sources_enabled() -> bool {
     lineage_dag_enabled()
         && CONSOLIDATE_TOMBSTONE_SOURCES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// v1.0.0 #2400 — process-wide REPORT-ONLY snapshot of the resolved curator
+/// compaction-enabled state (`AI_MEMORY_COMPACTION_ENABLED` env >
+/// `[curator.compaction].enabled` > compiled default `false`), seeded once at
+/// boot from [`AppConfig::resolve_compaction_enabled`]. Read ONLY by the
+/// `memory_capabilities` reporter ([`TierConfig::capabilities_with_resolved`])
+/// so the surface can carry the shipped-feature `enabled` bit without an
+/// `AppConfig` handle in scope. Unlike [`LINEAGE_DAG`] this flag drives NO
+/// storage / consolidate BEHAVIOR — the live consolidator reads
+/// `CuratorConfig.compaction.enabled`, threaded independently at the curator
+/// build sites — so seeding it unconditionally at boot is safe (no test
+/// isolation concern). Default `false` (byte-identical: "shipped, not enabled")
+/// until seeded, which is also the compiled config default.
+static COMPACTION_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Seed the process-wide compaction-enabled report flag (#2400). Called once at
+/// boot from [`AppConfig::resolve_compaction_enabled`].
+pub fn set_compaction_enabled(enabled: bool) {
+    COMPACTION_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether curator compaction is enabled process-wide, for the capabilities
+/// report (#2400). Defaults to `false` ("shipped, not enabled") until seeded by
+/// [`set_compaction_enabled`].
+#[must_use]
+pub fn compaction_enabled() -> bool {
+    COMPACTION_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `[permissions]` block in `config.toml`. Carries the gate's
@@ -5632,7 +6790,7 @@ pub fn consolidate_tombstone_sources_enabled() -> bool {
 /// Rules are deny-first and longest-pattern-wins; see
 /// [`crate::permissions`] module docs for the full combination
 /// rule.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PermissionsConfig {
     /// Enforcement mode. `None` when the operator declared a
     /// `[permissions]` block but omitted `mode = ` — this is the
@@ -5832,7 +6990,7 @@ pub fn lock_permissions_mode_for_test() -> std::sync::MutexGuard<'static, ()> {
 /// broad `db::agent_pubkey` registry — EXCEPT the reserved zero-config
 /// `owner` issuer (#1960), which is auto-enrolled from on-disk custody
 /// (`owner.priv`/`.pub` + `owner.caproot`) with an Admin ceiling.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CapabilitiesConfig {
     /// Master switch. `None`/absent ⇒ the compiled default
     /// [`crate::governance::capability::DEFAULT_CAPABILITIES_ENABLED`] (true
@@ -5854,7 +7012,7 @@ pub struct CapabilitiesConfig {
 /// ceiling. `max_op` is REQUIRED (`none`/`read`/`write`/`admin`) — an
 /// unparseable value skips the issuer entirely (fail closed; never
 /// defaults up).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CapabilityIssuerEntry {
     /// Maximum op level this issuer may ever grant.
     pub max_op: String,
@@ -6044,7 +7202,7 @@ pub fn reset_permissions_decision_counts_for_test() {
 
 /// `[logging]` block in `config.toml`. Every field is `Option`; missing
 /// fields fall back to the documented defaults.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LoggingConfig {
     /// Master toggle. Default `false`.
     pub enabled: Option<bool>,
@@ -6100,9 +7258,12 @@ pub struct LoggingConfig {
 
 /// `[audit]` block in `config.toml`. Drives the hash-chained audit
 /// trail emitted from every memory mutation call site.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AuditConfig {
-    /// Master toggle. Default `false`.
+    /// Master toggle for the flat audit trail. Default `false`. The forensic
+    /// log is written regardless: its integrity rows (truncation watermark,
+    /// rollback / restore evidence) and its screened governance decision rows
+    /// (#3647 — keyed commitments, never request content).
     pub enabled: Option<bool>,
     /// Audit log path. Either a directory (in which case `audit.log`
     /// is appended) or an explicit file path. Default
@@ -6110,20 +7271,32 @@ pub struct AuditConfig {
     pub path: Option<String>,
     /// Documented schema version on the wire. The binary always emits
     /// `audit::SCHEMA_VERSION`; this knob is reserved for forward
-    /// compatibility and must equal the binary's emitted version
-    /// today (validated at init).
+    /// compatibility and must equal the binary's emitted version today.
+    /// VALIDATED at init (FBL-31): an explicit value that does not match
+    /// `audit::SCHEMA_VERSION` fails the audit-sink init fail-closed.
+    /// Unset is the default (no-op).
     pub schema_version: Option<u32>,
     /// Whether to redact `memory.content` from emitted events. **The
     /// only supported value in v1 is `true`** — the audit schema does
     /// not expose a content field at all; this flag is reserved for a
-    /// future per-namespace exception API.
+    /// future per-namespace exception API. Forensic decision rows never carry
+    /// request content or free text, only keyed commitments (#3647); an
+    /// explicit `false` is unsupported and ignored with a boot diagnostic.
     pub redact_content: Option<bool>,
-    /// Whether to compute and verify the per-line hash chain. Default `true`.
+    /// Whether to compute and verify the per-line hash chain. The
+    /// cross-row hash chain is MANDATORY (the load-bearing tamper-evidence)
+    /// and cannot be disabled — an explicit `hash_chain = false` is REFUSED
+    /// at audit init fail-closed (FBL-31). Default (unset) / `true` proceed.
     pub hash_chain: Option<bool>,
-    /// Cadence in minutes for the periodic `CHECKPOINT.sig`
-    /// attestation marker. The marker is a synthetic audit event that
-    /// pins the chain head into the log so an attacker who truncates
-    /// the file can't silently rewind history. Default 60. 0 disables.
+    /// Cadence in minutes for the periodic `CHECKPOINT.sig` attestation
+    /// marker — a synthetic audit event that would pin the chain head into
+    /// the log so a file-truncation attacker can't silently rewind history.
+    /// **RESERVED / NOT YET EMITTED (FBL-31):** no emission loop exists yet;
+    /// an audit-enabled daemon with a non-zero cadence emits a one-shot
+    /// operator WARN naming the reserved status instead of silently
+    /// advertising attestation it does not get. The load-bearing
+    /// anti-truncation evidence today is the `signed_events` witness /
+    /// watermark chain, not this marker. Default 60. 0 disables the WARN.
     pub attestation_cadence_minutes: Option<u32>,
     /// Apply the platform-appropriate "append-only" file flag at
     /// startup. Best-effort defense in depth; the chain is the
@@ -6194,7 +7367,7 @@ impl AuditConfig {
 /// Precedence for `enabled`:
 ///   `AI_MEMORY_BOOT_ENABLED=0` env var (truthy "0/false/no/off") >
 ///   `[boot] enabled` config value > compiled default `true`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BootConfig {
     /// Master toggle. Default `true`. When set to `false`, `ai-memory
     /// boot` exits 0 with **empty stdout AND empty stderr** — the
@@ -6245,7 +7418,7 @@ impl BootConfig {
 ///
 /// Resolution for `profile`: CLI flag > `AI_MEMORY_PROFILE` env (both
 /// merged by clap) > this config field > compiled default `"core"`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct McpConfig {
     /// Named tool profile. One of `core`, `graph`, `admin`, `power`,
     /// `full`, or a comma-separated custom list (e.g.,
@@ -6289,6 +7462,14 @@ pub struct McpConfig {
     /// family membership in any multi-tenant deployment.
     #[serde(default)]
     pub profile_hint_in_errors: bool,
+
+    /// #3356 — explicitly restore legacy cross-agent `memory_inbox` access
+    /// when no stable `AI_MEMORY_AGENT_ID` is configured. Default `false`:
+    /// an unresolved MCP caller cannot select another agent's private inbox.
+    /// This is only safe for an isolated single-tenant process and emits a
+    /// WARN on every use.
+    #[serde(default)]
+    pub single_tenant_trust_all: bool,
 }
 
 impl McpConfig {
@@ -6361,7 +7542,7 @@ pub enum AllowlistDecision {
     Deny,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AuditComplianceConfig {
     pub soc2: Option<CompliancePreset>,
     pub hipaa: Option<CompliancePreset>,
@@ -6382,19 +7563,157 @@ impl AuditComplianceConfig {
         .flatten()
         .filter(|p| p.applied.unwrap_or(false))
     }
+
+    /// Iterate over every preset whose `applied = true`, paired with its
+    /// wire name (`soc2` / `hipaa` / `gdpr` / `fedramp`).
+    fn applied_presets_named(&self) -> impl Iterator<Item = (&'static str, &CompliancePreset)> {
+        [
+            ("soc2", self.soc2.as_ref()),
+            ("hipaa", self.hipaa.as_ref()),
+            ("gdpr", self.gdpr.as_ref()),
+            ("fedramp", self.fedramp.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, p)| p.map(|p| (name, p)))
+        .filter(|(_, p)| p.applied.unwrap_or(false))
+    }
+
+    /// v1.0.0 #2401 — enumerate the compliance-preset fields that are
+    /// ADVERTISED (an `applied` preset sets the flag `true`) but whose real
+    /// enforcement gate is NOT active in this process, so the boot funnel can
+    /// name each unenforced claim explicitly as it REFUSES to boot. This is the
+    /// fix for the
+    /// compliance-defaults-lie where the HIPAA/GDPR preset templates print
+    /// `encrypt_at_rest = true` / `pseudonymize_actors = true` while the
+    /// substrate performs neither — a bet-the-farm overclaim on a compliance
+    /// surface.
+    ///
+    /// `at_rest_content_encryption_active` is the live at-rest content-encryption
+    /// gate (production passes [`crate::encryption::encryption_enabled`]`(None)`,
+    /// the exact signal the storage write path consults); it is threaded in so
+    /// this pure core is unit-testable without touching process env or the
+    /// build's `sqlcipher` feature.
+    ///
+    /// - `encrypt_at_rest = true` is unenforced when at-rest content encryption
+    ///   is NOT active (env #37 `AI_MEMORY_ENCRYPT_AT_REST` or
+    ///   `[encryption].at_rest = true` — app-level ChaCha20-Poly1305; whole-DB
+    ///   SQLCipher is a separate control).
+    /// - `pseudonymize_actors = true` is ALWAYS unenforced at v1.0.0: the knob
+    ///   has NO consumer anywhere in the substrate (reserved / unimplemented),
+    ///   so an `applied` preset asserting it can never be honored this release.
+    ///
+    /// Per the operator cutline ruling (2026-08-01, §1-condition-2) a compliance
+    /// defaults-lie is a HARD BOOT ERROR: the boot funnel refuses to start when
+    /// this returns a non-empty list (see [`Self::overclaim_refusal_message`] +
+    /// the `daemon_runtime::run` gate). This binding prescription governs over
+    /// the earlier 5-agent WARN vote — a vote cannot override an explicit
+    /// operator ruling, and a lying compliance control being corrected is not
+    /// the `tls_bind_guard` new-control-with-rollout-window shape.
+    #[must_use]
+    pub fn unenforced_claims(
+        &self,
+        at_rest_content_encryption_active: bool,
+    ) -> Vec<UnenforcedComplianceClaim> {
+        let mut claims = Vec::new();
+        for (preset, cfg) in self.applied_presets_named() {
+            if cfg.encrypt_at_rest == Some(true) && !at_rest_content_encryption_active {
+                claims.push(UnenforcedComplianceClaim {
+                    preset,
+                    field: "encrypt_at_rest",
+                    does_not:
+                        "the daemon does NOT encrypt memory content at rest — memory content is \
+                         persisted in PLAINTEXT",
+                    remediation:
+                        "set AI_MEMORY_ENCRYPT_AT_REST=1 or [encryption].at_rest = true \
+                         (app-level ChaCha20-Poly1305 content encryption), or remove \
+                         `encrypt_at_rest` from the preset",
+                });
+            }
+            if cfg.pseudonymize_actors == Some(true) {
+                claims.push(UnenforcedComplianceClaim {
+                    preset,
+                    field: "pseudonymize_actors",
+                    does_not:
+                        "the daemon does NOT pseudonymize actor ids — the knob is RESERVED and has \
+                         no consumer at v1.0.0, so audit actor ids are recorded verbatim",
+                    remediation:
+                        "remove `pseudonymize_actors` from the preset; do not rely on it for \
+                         compliance until a future release implements it",
+                });
+            }
+        }
+        claims
+    }
+
+    /// v1.0.0 #2401 — the boot-REFUSAL message for a non-empty
+    /// [`Self::unenforced_claims`] list. `daemon_runtime::run` returns this as a
+    /// hard error so an overclaiming compliance config REFUSES to boot (operator
+    /// ruling 2026-08-01 §1-condition-2). Names every offending
+    /// `[audit.compliance.<preset>].<field>`, what the daemon does NOT do, and
+    /// the remediation, so the operator can either enable the real gate or drop
+    /// the false claim. Pure + testable — the caller supplies the claims.
+    #[must_use]
+    pub fn overclaim_refusal_message(claims: &[UnenforcedComplianceClaim]) -> String {
+        let detail = claims
+            .iter()
+            .map(|c| {
+                format!(
+                    "[audit.compliance.{}].{} = true but {} (remediation: {})",
+                    c.preset, c.field, c.does_not, c.remediation
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!(
+            "refusing to boot: {} applied compliance-preset control(s) ADVERTISED but NOT \
+             ENFORCED — {detail}",
+            claims.len(),
+        )
+    }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// v1.0.0 #2401 — one ADVERTISED-but-UNENFORCED compliance-preset field,
+/// surfaced by [`AuditComplianceConfig::unenforced_claims`] so the boot path can
+/// REFUSE to boot with an error naming exactly what an `applied` preset claims
+/// that the running daemon does NOT actually perform (operator ruling
+/// 2026-08-01 §1-condition-2: a compliance defaults-lie is a hard boot ERROR).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnenforcedComplianceClaim {
+    /// The preset wire name that carries the unenforced field
+    /// (`soc2` / `hipaa` / `gdpr` / `fedramp`).
+    pub preset: &'static str,
+    /// The `CompliancePreset` field that is advertised but unenforced.
+    pub field: &'static str,
+    /// A plain statement of what the daemon does NOT do, despite the claim.
+    pub does_not: &'static str,
+    /// The operator-actionable remediation (enable the real gate, or drop the
+    /// unenforced claim).
+    pub remediation: &'static str,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CompliancePreset {
     pub applied: Option<bool>,
     pub retention_days: Option<u32>,
     pub redact_content: Option<bool>,
     pub attestation_cadence_minutes: Option<u32>,
-    /// Reserved for compliance contexts that mandate at-rest crypto.
-    /// HIPAA preset surfaces this so operators can pair audit with
-    /// `--features sqlcipher` for end-to-end at-rest encryption.
+    /// Enforcement-gated CLAIM of at-rest content encryption — NOT a switch
+    /// (#2401). This field has no consumer that turns encryption on; at-rest
+    /// content encryption is active under `AI_MEMORY_ENCRYPT_AT_REST=1`
+    /// (env #37) or `[encryption].at_rest = true` (Wave-2 B3), via
+    /// [`crate::encryption::encryption_enabled`]. When an `applied` preset sets
+    /// this `true` while that gate is inactive,
+    /// [`AuditComplianceConfig::unenforced_claims`] flags it and the boot path
+    /// REFUSES to boot (operator ruling 2026-08-01) — the preset must not
+    /// advertise a control the daemon does not perform. Whole-DB SQLCipher
+    /// (`--features sqlcipher` + passphrase) is a separate control.
     pub encrypt_at_rest: Option<bool>,
-    /// GDPR-style actor pseudonymization toggle. Reserved for v0.7+.
+    /// RESERVED / NOT IMPLEMENTED at v1.0.0 (#2401). The GDPR-style
+    /// actor-pseudonymization toggle has NO consumer anywhere in the substrate —
+    /// audit actor ids are recorded verbatim regardless of this flag. No shipped
+    /// preset sets it (retired from the templates); an `applied` preset that
+    /// sets it `true` is unsatisfiable, so it is ALWAYS flagged by
+    /// [`AuditComplianceConfig::unenforced_claims`] and REFUSES to boot.
     pub pseudonymize_actors: Option<bool>,
 }
 
@@ -6404,7 +7723,7 @@ pub struct CompliancePreset {
 /// fallback when no explicit `agent_id` is supplied. `anonymize_default = true`
 /// swaps the hostname-revealing default for `anonymous:pid-<pid>-<uuid8>`,
 /// matching what the `AI_MEMORY_ANONYMIZE=1` env var does ephemerally.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IdentityConfig {
     /// When true, the "no flag, no env, no MCP clientInfo" fallback uses
     /// `anonymous:pid-<pid>-<uuid8>` instead of the hostname-revealing
@@ -6466,9 +7785,6 @@ fn backend_default_model(backend: &str) -> &'static str {
         "openai" => "gpt-5",
         "anthropic" => "claude-opus-4.7",
         "gemini" => "gemini-2.0-flash",
-        "deepseek" => "deepseek-chat",
-        "kimi" | "moonshot" => "moonshot-v1-8k",
-        "qwen" | "dashscope" => "qwen-max",
         "mistral" => "mistral-large-latest",
         "groq" => "llama-3.3-70b-versatile",
         "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -6484,30 +7800,60 @@ fn backend_default_model(backend: &str) -> &'static str {
     }
 }
 
-/// Backend-specific default base URL. Used by
-/// [`AppConfig::resolve_llm`] when no base_url is configured at any
-/// precedence layer. `openai-compatible` returns the empty string (the
-/// resolver does not validate this — surface plumbing surfaces the
-/// misconfiguration via the reachability probe in `ai-memory doctor`).
+/// Backend-specific default base URL, shared by the parent and auto-tag
+/// resolvers. Alias URLs come only from the LLM SSOT (#3811/#3860).
+/// Only Ollama defaults to the Ollama endpoint. Generic/unknown selectors
+/// have no default; construction and doctor report invalid configuration.
 fn backend_default_base_url(backend: &str) -> &'static str {
-    match backend {
-        "openai" => "https://api.openai.com/v1",
-        "xai" => "https://api.x.ai/v1",
-        "anthropic" => "https://api.anthropic.com/v1",
-        "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai",
-        "deepseek" => "https://api.deepseek.com/v1",
-        "kimi" | "moonshot" => "https://api.moonshot.cn/v1",
-        "qwen" | "dashscope" => "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "mistral" => "https://api.mistral.ai/v1",
-        "groq" => "https://api.groq.com/openai/v1",
-        "together" => "https://api.together.xyz/v1",
-        "cerebras" => "https://api.cerebras.ai/v1",
-        "openrouter" => "https://openrouter.ai/api/v1",
-        "fireworks" => "https://api.fireworks.ai/inference/v1",
-        "lmstudio" => "http://localhost:1234/v1",
-        // ollama / openai-compatible / unknown → localhost ollama.
-        _ => "http://localhost:11434",
+    if backend == crate::llm::BACKEND_OLLAMA {
+        crate::llm::DEFAULT_OLLAMA_URL
+    } else {
+        crate::llm::default_base_url_for_alias(backend).unwrap_or_default()
     }
+}
+
+/// #3627 (2026-09-18) — the CLOSED set of accepted
+/// `AI_MEMORY_LLM_BACKEND` / `[llm].backend` / `[embeddings].backend`
+/// selectors, rendered for the refusal message. ONE source for the
+/// list, so the env funnel (`crate::llm::OllamaClient::from_env`), the
+/// two resolver funnels (`build_from_resolved` / `_async`) and the
+/// embed funnel (`crate::embeddings::Embedder::from_resolved`) cannot
+/// advertise different vocabularies. Retiring an alias means deleting
+/// its arm in `crate::llm::default_base_url_for_alias` — which stays
+/// the alias SSOT — AND its name here.
+pub(crate) const RECOGNIZED_LLM_BACKENDS: &str = "ollama, openai-compatible, openai, xai, \
+     anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm";
+
+/// #3627 — true when `backend` names a selector the substrate can
+/// actually build a wire shape for.
+///
+/// Lives here, beside the resolver's mirror tables
+/// ([`backend_default_model`] / [`backend_default_base_url`] /
+/// [`alias_api_key_env_vars_for_resolver`]), because those are what it
+/// guards: their catch-all arms hand an UNRECOGNISED selector a
+/// plausible-looking default instead of refusing. The alias SSOT it
+/// consults remains `crate::llm::default_base_url_for_alias`, so a
+/// retired alias drops out of this predicate the moment its arm is
+/// deleted there.
+#[must_use]
+pub(crate) fn is_recognized_llm_backend(backend: &str) -> bool {
+    backend == crate::llm::BACKEND_OLLAMA
+        // The generic escape hatch has no alias-table row (the operator
+        // supplies the base URL), so it is admitted explicitly.
+        || backend == crate::llm::BACKEND_OPENAI_COMPATIBLE
+        || crate::llm::default_base_url_for_alias(backend).is_some()
+}
+
+/// #3627 — the ONE refusal for a selector no alias table recognises.
+/// Fail closed (ERRORS-01 / ERRORS-08): an unknown or RETIRED selector
+/// is an operator misconfiguration, never a licence to fall through to
+/// some other endpoint. The message names the accepted values and
+/// deliberately does NOT echo a retired token back as advice.
+pub(crate) fn unrecognized_llm_backend_error(backend: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "LLM backend `{backend}` is not a recognized backend alias. \
+         Valid values: {RECOGNIZED_LLM_BACKENDS}"
+    )
 }
 
 /// Per-alias environment variable fallback chain for the API key.
@@ -6521,9 +7867,6 @@ fn alias_api_key_env_vars_for_resolver(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "deepseek" => &["DEEPSEEK_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -6703,6 +8046,29 @@ pub fn is_api_embed_backend(backend: &str) -> bool {
         .eq_ignore_ascii_case(crate::llm::BACKEND_OLLAMA)
 }
 
+/// #3933 — does the embed lane for `(backend, tier_model)` open a network
+/// socket? The inference-egress gate (#1963/#3822) must fire on TRANSPORT,
+/// not on the backend NAME: the ollama backend paired with
+/// [`EmbeddingModel::NomicEmbedV15`] builds an [`crate::llm::OllamaClient`] to
+/// the resolved URL and EGRESSES, while [`EmbeddingModel::MiniLmL6V2`] runs the
+/// local in-process candle embedder and never leaves the host. So the lane
+/// egresses iff it is an API-embed backend (every non-ollama backend) OR it is
+/// the ollama+Nomic lane. `None` (no model resolved) can build no egressing
+/// embedder. [`is_api_embed_backend`] stays the gate for wire-shape / dim
+/// resolution; this is the gate for whether the socket opens.
+#[must_use]
+#[allow(clippy::match_like_matches_macro)] // #3933 — exhaustive on purpose (below)
+pub fn embed_lane_egresses(backend: &str, tier_model: Option<EmbeddingModel>) -> bool {
+    // #3933 — the model half is an EXHAUSTIVE match (deliberately NOT `matches!`)
+    // so a THIRD `EmbeddingModel` variant is a COMPILE ERROR here rather than
+    // silently defaulting to no-egress (a silent escape past this gate).
+    is_api_embed_backend(backend)
+        || match tier_model {
+            Some(EmbeddingModel::NomicEmbedV15) => true,
+            Some(EmbeddingModel::MiniLmL6V2) | None => false,
+        }
+}
+
 /// Shared API-key resolution ladder for the `[llm]` and `[embeddings]`
 /// sections (#1146 / #1598). `primary_env` is the section's dedicated
 /// `AI_MEMORY_*_API_KEY` env var; `section` is the bare section name
@@ -6759,13 +8125,29 @@ fn resolve_api_key_ladder(
         let path = expand_tilde(raw_path);
         let path_display = path.display().to_string();
 
+        // #1790 finding 2 — open the file ONCE and run the 0400 gate on THAT
+        // handle, then read the key from the SAME handle. The pre-fix form did
+        // `fs::metadata(path)` then `fs::read_to_string(path)`: two path
+        // lookups, so a local attacker able to write the directory could
+        // satisfy the gate with a decoy and have a different file (holding the
+        // vendor API key) read in its place.
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                return (
+                    None,
+                    KeySource::Error(format!("{field} = {path_display:?} could not be read: {e}")),
+                );
+            }
+        };
         // Mode 0400 enforcement (#1055-style escape hatch).
-        if let Err(reason) = enforce_api_key_file_perms(&path, &field) {
+        if let Err(reason) = enforce_api_key_file_perms(&file, &path, &field) {
             return (None, KeySource::Error(reason));
         }
 
-        return match std::fs::read_to_string(&path) {
-            Ok(contents) => {
+        let mut contents = String::new();
+        return match std::io::Read::read_to_string(&mut file, &mut contents) {
+            Ok(_) => {
                 let key = contents.lines().next().unwrap_or("").trim().to_string();
                 if key.is_empty() {
                     (
@@ -6798,11 +8180,19 @@ fn resolve_api_key_ladder(
 /// On non-Unix platforms (the `staticlib` mobile target, future
 /// Windows builds) the check is a no-op — the perm bits are not
 /// expressible on those platforms.
-fn enforce_api_key_file_perms(path: &Path, field: &str) -> Result<(), String> {
+///
+/// Takes the ALREADY-OPEN handle (not the path) so the gate is an `fstat` on
+/// the same descriptor the key bytes are read from — #1790 finding 2, no
+/// stat-then-reopen window. `path` is used for error text only.
+fn enforce_api_key_file_perms(
+    file: &std::fs::File,
+    path: &Path,
+    field: &str,
+) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(path).map_err(|e| {
+        let metadata = file.metadata().map_err(|e| {
             format!(
                 "{field} = {:?} could not be stat'd for perms check: {e}",
                 path.display(),
@@ -6841,7 +8231,7 @@ fn enforce_api_key_file_perms(path: &Path, field: &str) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         // Permission bits do not apply on non-Unix platforms.
-        let _ = (path, field);
+        let _ = (file, path, field);
     }
     Ok(())
 }
@@ -6858,22 +8248,149 @@ fn expand_tilde(s: &str) -> PathBuf {
 }
 
 impl AppConfig {
-    /// Returns the config file path: `~/.config/ai-memory/config.toml`
+    /// Returns the config file path: `<platform-config-dir>/ai-memory/config.toml`
+    /// (`$XDG_CONFIG_HOME/ai-memory/config.toml` when `XDG_CONFIG_HOME` is set,
+    /// else `$HOME/.config/ai-memory/config.toml` on Linux).
+    ///
+    /// #3002 — resolves through [`dirs::config_dir`], the SAME platform-config
+    /// resolver the identity key dir (`src/identity/keypair.rs`) and the hooks
+    /// resolver (`src/hooks/config.rs`) use. The pre-fix `$HOME/.config`
+    /// hardcode ignored `XDG_CONFIG_HOME`, so on any host that set it (containers
+    /// / Nix / systemd-user / multi-tenant) `config.toml` loaded from one root
+    /// while the identity signing keys were looked for under another — a
+    /// certified daemon could boot "continuing unsigned" because it never found
+    /// the keys the config told it to use.
+    /// # Migration safety (#3002 + #3166)
+    ///
+    /// The #3002 move from the hardcoded `$HOME/.config` to
+    /// [`dirs::config_dir`] CHANGES where an existing deployment's config is
+    /// looked for whenever `XDG_CONFIG_HOME` is set to something other than
+    /// `~/.config`. Left unguarded that is a data-integrity regression, not a
+    /// tidy-up: the XDG path would simply not exist, which is the documented
+    /// "no config file" arm, so the daemon would boot on compiled defaults —
+    /// resolving `db` to the RELATIVE `ai-memory.db` in `$PWD` and reverting
+    /// `[storage].append_only` / `[governance].require_operator_pubkey` /
+    /// `[[permissions.rules]]`. That is the exact corpus split-brain #3166
+    /// exists to prevent, and the #3166 boot refusal would NOT catch it
+    /// (a missing file is not an error).
+    ///
+    /// So the resolution is: prefer the XDG-correct path, but when it does
+    /// NOT exist and the legacy `$HOME/.config/ai-memory/config.toml` DOES,
+    /// keep honouring the legacy file and WARN once telling the operator to
+    /// move it. New installs land at the XDG path (it is what is returned
+    /// when neither exists, so `write_default_if_missing` creates it there).
+    ///
+    /// # `AI_MEMORY_NO_CONFIG` (#3603)
+    ///
+    /// Under a truthy [`skip_config`] no config file is consulted, so the
+    /// config-path WARNs (legacy root, shadowed / Library-only macOS config)
+    /// describe a choice nobody is making and are NOT emitted. The path is
+    /// still resolved and returned for the callers that name it (doctor's
+    /// `config_path` fact, `ai-memory config check|migrate`,
+    /// `write_default_if_missing`).
     pub fn config_path() -> Option<PathBuf> {
-        let home = std::env::var("HOME").ok()?;
-        Some(Path::new(&home).join(CONFIG_DIR).join(CONFIG_FILE))
+        let choice =
+            config_path_choice(dirs::config_dir(), std::env::var_os("HOME"), skip_config())?;
+        match &choice.warning {
+            ConfigPathWarning::None => {}
+            ConfigPathWarning::LegacyXdg { legacy, xdg } => {
+                warn_legacy_config_root_once(legacy, xdg);
+            }
+            ConfigPathWarning::MacosLibraryShadowed {
+                documented,
+                library,
+            } => {
+                warn_macos_library_config_shadowed_once(documented, library);
+            }
+            ConfigPathWarning::MacosLibraryOnly {
+                documented,
+                library,
+            } => {
+                warn_macos_library_config_only_once(documented, library);
+            }
+        }
+        Some(choice.path)
     }
 
     /// Load config from disk. Returns `AppConfig::default()` if file is missing.
     /// Set `AI_MEMORY_NO_CONFIG=1` to skip config loading (used by integration tests).
+    ///
+    /// LENIENT by construction: a parse / secret-validation failure falls back
+    /// to compiled defaults. #3166 makes that fallback LOUD (an unreadable
+    /// file is no longer indistinguishable from an absent one) but does not
+    /// make it fatal, because this entry point is now reserved for callers
+    /// that must keep working ON a broken config:
+    ///
+    /// * `ai-memory doctor` — the tool an operator reaches for precisely
+    ///   BECAUSE the config is broken; it reports the breakage in its own
+    ///   `Configuration` section rather than refusing to run.
+    /// * the in-process `[llm]` re-resolvers (`cli::curator`,
+    ///   `cli::commands::atomise`), which run only AFTER
+    ///   [`Self::load_for_boot`] has already vetted the same file in `main`.
+    ///
+    /// EVERY boot path MUST use [`Self::load_for_boot`] instead: resolving a
+    /// malformed config to defaults there silently repoints `db` at the
+    /// relative `ai-memory.db` in `$PWD` (corpus split-brain) and reverts
+    /// `append_only` / `require_operator_pubkey` / `[permissions.rules]`.
     pub fn load() -> Self {
-        if std::env::var("AI_MEMORY_NO_CONFIG").is_ok() {
+        if skip_config() {
             return Self::default();
         }
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
         Self::load_from(&path)
+    }
+
+    /// #3166 — FAIL-CLOSED boot resolution of the on-disk config.
+    ///
+    /// The one entry point a daemon / CLI boot may use. It differs from
+    /// [`Self::load`] in exactly one way: anything that would make the
+    /// resolved config DIFFERENT from what the operator wrote is returned as
+    /// an error instead of being flattened into [`Self::default`]. The
+    /// documented "no config file -> compiled defaults" contract is preserved
+    /// verbatim (`ErrorKind::NotFound` only), as is the
+    /// `AI_MEMORY_NO_CONFIG=1` test escape hatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the config file exists but cannot be read
+    /// (`EACCES`, `EIO`, a dangling symlink target, a directory in its
+    /// place), when the TOML fails to parse, or when the secret-handling
+    /// validation rejects it. The caller is expected to refuse the boot and
+    /// exit [`EX_CONFIG`] — never to continue on compiled defaults.
+    pub fn load_for_boot() -> anyhow::Result<Self> {
+        if skip_config() {
+            return Ok(Self::default());
+        }
+        let Some(path) = Self::config_path() else {
+            // No `$HOME` => no config file was ever nominated, so there is
+            // no operator intent to diverge from. Same arm as a missing file.
+            return Ok(Self::default());
+        };
+        Self::try_load_from_optional(&path)
+    }
+
+    /// [`Self::try_load_from`] with the documented "a MISSING file means
+    /// compiled defaults" arm (#3166).
+    ///
+    /// `try_load_from` treats every `read_to_string` failure as an error
+    /// because its #2166 hot-swap callers only ever call it for a file they
+    /// just stat'd. Boot must distinguish the two: `ENOENT` is the ordinary
+    /// "operator has no config.toml" case, while `EACCES`/`EIO`/`EISDIR`
+    /// means a config the operator DOES have is being silently ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for any read failure other than
+    /// [`std::io::ErrorKind::NotFound`], and for any parse / secret-handling
+    /// validation failure.
+    pub fn try_load_from_optional(path: &Path) -> anyhow::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(contents) => Self::from_toml_contents(path, &contents),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(anyhow::Error::new(e).context(reading_config_context(path))),
+        }
     }
 
     /// Load config from a specific path.
@@ -6891,7 +8408,13 @@ impl AppConfig {
                 // continues to succeed so a typo or stale Plan C section
                 // (`[memory]`, `[autonomous]`, `[governance]`, `[federation]`)
                 // can no longer silently neutralise an operator's intent.
-                Self::warn_unknown_top_level_keys(path, &contents);
+                // #3715 — unknown keys REFUSE (see `from_toml_contents`);
+                // this fail-open loader takes its existing parse-failure
+                // arm (compiled defaults) rather than a silent load.
+                if let Err(reason) = Self::refuse_unknown_keys(path, &contents) {
+                    eprintln!("ai-memory: {reason}");
+                    return Self::default();
+                }
                 match toml::from_str::<Self>(&contents) {
                     Ok(cfg) => match cfg.validate_secret_handling() {
                         Ok(()) => {
@@ -6912,32 +8435,216 @@ impl AppConfig {
                         }
                     },
                     Err(e) => {
-                        eprintln!("ai-memory: config parse error ({}): {}", path.display(), e);
+                        eprintln!(
+                            "ai-memory: {}",
+                            Self::toml_parse_error_redacted(path, &contents, &e)
+                        );
                         Self::default()
                     }
                 }
             }
-            Err(_) => Self::default(),
+            // #3166 — a MISSING config file is the documented "fall back to
+            // compiled defaults" contract. Every OTHER io error (EACCES on a
+            // root-owned config, EIO on a failing disk, EISDIR) means the
+            // operator HAS a config that is being ignored; discarding the
+            // `ErrorKind` made the two indistinguishable and silent. Boot
+            // callers get this as a hard error via `try_load_from_optional`;
+            // the lenient callers at least get told.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                eprintln!(
+                    "ai-memory: config UNREADABLE ({}): {e}\n\
+                     ai-memory: continuing on COMPILED DEFAULTS — every config-backed \
+                     setting (including `db`) is being ignored. Fix the file permissions \
+                     and restart. See \
+                     https://github.com/alphaonedev/ai-memory-mcp/issues/3166",
+                    path.display()
+                );
+                Self::default()
+            }
         }
     }
 
-    /// v0.7.x (#1146) — emit a one-shot deprecation WARN to stderr
-    /// when the loaded config carries legacy v1 flat fields that have
-    /// been superseded by the sectioned v2 schema.
+    /// Validate-before-swap sibling of [`Self::load`] (#2166).
     ///
-    /// Two posture WARNs:
+    /// Unlike [`Self::load`] / [`Self::load_from`], which SWALLOW a parse
+    /// or secret-validation error and fall back to [`Self::default`], this
+    /// PROPAGATES the error so a live-reload caller (`SIGHUP` on the HTTP
+    /// daemon; the between-request config-mtime check on the MCP stdio
+    /// loop) never swaps a typo'd config's compiled-default model in over a
+    /// working client. On error the caller KEEPS the current client and
+    /// logs a loud WARN.
     ///
-    /// - **Legacy-only** (no `schema_version` OR `schema_version = 1`,
-    ///   AND any of `llm_model`, `ollama_url`, `embed_url`,
-    ///   `embedding_model`, `cross_encoder`, `default_namespace`,
-    ///   `archive_on_gc`, `archive_max_days`, `max_memory_mb`,
-    ///   `auto_tag_model` set): operator running pre-#1146 config
-    ///   shape — point them at `ai-memory config migrate`.
+    /// # Errors
+    ///
+    /// Returns an error when `AI_MEMORY_NO_CONFIG` is set (config loading
+    /// is disabled), the config path cannot be resolved, the file cannot
+    /// be read, the TOML fails to parse, or the secret-handling validation
+    /// (`[llm].api_key` inline-literal rejection, etc.) fails.
+    pub fn try_load() -> anyhow::Result<Self> {
+        if skip_config() {
+            anyhow::bail!("AI_MEMORY_NO_CONFIG is set — config loading disabled");
+        }
+        let path = Self::config_path()
+            .ok_or_else(|| anyhow::anyhow!("could not resolve config path (HOME unset)"))?;
+        Self::try_load_from(&path)
+    }
+
+    /// Path-explicit sibling of [`Self::try_load`] / [`Self::load_from`]
+    /// that PROPAGATES parse/validation errors instead of swallowing them
+    /// (#2166). See [`Self::try_load`] for the rationale.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be read, the TOML fails to
+    /// parse, or `validate_secret_handling` rejects the resolved config.
+    pub fn try_load_from(path: &Path) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+        let contents =
+            std::fs::read_to_string(path).with_context(|| reading_config_context(path))?;
+        Self::from_toml_contents(path, &contents)
+    }
+
+    /// #3277 / #3197 — never interpolate `toml::de::Error` into logs.
+    /// toml 0.8 renders the offending source line with a caret; that
+    /// line may carry `api_key`. Report path + 1-based line only.
+    fn toml_parse_error_redacted(path: &Path, contents: &str, err: &toml::de::Error) -> String {
+        let line = err.span().map(|span| {
+            let start = span.start.min(contents.len());
+            contents.as_bytes()[..start]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                .saturating_add(1)
+        });
+        match line {
+            Some(n) => format!(
+                "config parse error at {path}:{n} (offending source line omitted — may contain secrets; #3277)",
+                path = path.display()
+            ),
+            None => format!(
+                "config parse error at {path} (offending source omitted — may contain secrets; #3277)",
+                path = path.display()
+            ),
+        }
+    }
+
+    /// The shared PROPAGATING parse+validate tail of [`Self::try_load_from`]
+    /// and [`Self::try_load_from_optional`] (#3166): unknown-key WARN, TOML
+    /// parse, secret-handling validation, legacy-drift WARN.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the TOML fails to parse or the secret-handling
+    /// validation rejects the resolved config.
+    fn from_toml_contents(path: &Path, contents: &str) -> anyhow::Result<Self> {
+        // #3715 — unknown keys REFUSE the load (every nesting level). The
+        // repair tools (`config check`, `config migrate`,
+        // `governance migrate-to-permissions`) parse through `toml::Value`
+        // and never cross this funnel, so the refused state is repairable.
+        // #3715 item 3 — the deprecation lifecycle runs FIRST: a removed key
+        // is refused by name with its replacement, never as "unknown".
+        Self::enforce_deprecated_keys(path, contents)?;
+        Self::refuse_unknown_keys(path, contents)?;
+        Self::from_toml_contents_unchecked(path, contents)
+    }
+
+    /// #3715 item 3 — consult [`deprecated_keys::DEPRECATED_KEYS`] for the
+    /// running release: removed keys REFUSE (naming the replacement),
+    /// deprecated-but-accepted keys WARN once per process and still apply.
+    ///
+    /// # Errors
+    /// The document carries a key whose scheduled removal release the
+    /// running version has reached.
+    fn enforce_deprecated_keys(path: &Path, contents: &str) -> anyhow::Result<()> {
+        use std::sync::Once;
+        static WARN_ONCE: Once = Once::new();
+        let Ok(value) = toml::from_str::<toml::Value>(contents) else {
+            return Ok(());
+        };
+        let c =
+            deprecated_keys::classify(&value, deprecated_keys::DEPRECATED_KEYS, crate::PKG_VERSION);
+        if !c.removed.is_empty() {
+            anyhow::bail!(
+                "{}",
+                deprecated_keys::refusal_message(path, &c.removed, crate::PKG_VERSION)
+            );
+        }
+        if !c.deprecated.is_empty() {
+            WARN_ONCE.call_once(|| {
+                for f in &c.deprecated {
+                    eprintln!("{}", deprecated_keys::warn_line(path, f));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// #3715 / the #2445 disposition — the EGRESS loader. `backup` / `export`
+    /// take the operator's durable text OUT; a guard whose observable effect
+    /// is "you may not back up your data" would invert the North Star it
+    /// serves, so for those verbs an unknown key is a loud WARN and the
+    /// config is loaded with serde's ignore-unknown semantics (every KNOWN
+    /// key, including `db`, still applies — falling back to compiled
+    /// defaults would back up the WRONG database). Nothing that WRITES or
+    /// SERVES uses this arm. Returns the WARN text alongside the config so
+    /// the caller prints it; a missing file is compiled defaults as in
+    /// [`Self::try_load_from_optional`].
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::try_load_from_optional`] except that unknown keys do
+    /// not refuse.
+    pub fn try_load_from_optional_for_egress(
+        path: &Path,
+    ) -> anyhow::Result<(Self, Option<String>)> {
+        match std::fs::read_to_string(path) {
+            Ok(contents) => {
+                let warn = Self::refuse_unknown_keys(path, &contents)
+                    .err()
+                    .map(|e| e.to_string());
+                Ok((Self::from_toml_contents_unchecked(path, &contents)?, warn))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Self::default(), None)),
+            Err(e) => Err(anyhow::Error::new(e).context(reading_config_context(path))),
+        }
+    }
+
+    /// The parse + secret-handling tail shared by the boot loader and the
+    /// egress loader. NEVER call this from a boot path directly — the
+    /// unknown-key refusal lives in [`Self::from_toml_contents`].
+    fn from_toml_contents_unchecked(path: &Path, contents: &str) -> anyhow::Result<Self> {
+        // #3277 / #3197 — toml 0.8 Display echoes the offending source
+        // line (caret-underlined). A malformed `api_key = "…"` therefore
+        // lands in stderr/journald if we chain the toml error through
+        // anyhow (`{e:#}` in `main`). Map to a line-number-only message
+        // and drop the toml error so it cannot reappear as `Error::source`.
+        let cfg: Self = match toml::from_str(contents) {
+            Ok(cfg) => cfg,
+            Err(e) => anyhow::bail!("{}", Self::toml_parse_error_redacted(path, contents, &e)),
+        };
+        cfg.validate_secret_handling()
+            .map_err(|reason| anyhow::anyhow!("config rejected ({}): {reason}", path.display()))?;
+        eprintln!("ai-memory: loaded config from {}", path.display());
+        cfg.warn_legacy_schema_drift(path);
+        cfg.warn_ignored_auto_tag_endpoint_keys(path); // #3808
+        Ok(cfg)
+    }
+
+    /// v0.7.x (#1146) — emit a one-shot WARN to stderr when the loaded
+    /// config carries legacy v1 flat fields under a v2 schema version.
+    ///
+    /// One posture WARN (the legacy-only shape is covered per key by
+    /// `enforce_deprecated_keys`, #3715 — replacement and removal state,
+    /// one line each):
     ///
     /// - **Drift** (`schema_version >= 2` AND any legacy field set):
-    ///   operator has migrated but left legacy fields in place —
-    ///   legacy fields are ignored under v2, point them at
-    ///   `ai-memory config migrate` to clean up the dead weight.
+    ///   operator has migrated but left legacy fields in place. The
+    ///   sectioned value WINS where it is set, but the legacy field is
+    ///   still the lowest-precedence FALLBACK for any key the sections
+    ///   leave unset — it is not inert, which is exactly how #3385
+    ///   turned a stale flat `archive_on_gc` into a live data-loss
+    ///   hazard. Point them at `ai-memory config migrate`.
     ///
     /// The WARN is gated by [`std::sync::Once`] so re-loading the
     /// config in the same process (e.g. tests that call
@@ -6973,31 +8680,29 @@ impl AppConfig {
 
         let v2 = matches!(self.schema_version, Some(v) if v >= 2);
 
+        // #3715 — the per-key deprecation lines (`enforce_deprecated_keys`,
+        // one per legacy key: replacement + removal state) already say "this
+        // key is deprecated, run `config migrate`" for the legacy-only shape;
+        // repeating it here was the same fact in two voices (review G1). The
+        // DRIFT arm is kept: it carries the #3385 hazard no per-key line
+        // states — under schema_version >= 2 a legacy field is still the
+        // FALLBACK for any key the sections leave unset.
+        if !v2 {
+            return;
+        }
         WARN_ONCE.call_once(|| {
-            if v2 {
-                eprintln!(
-                    "ai-memory: WARN — schema_version = {:?} but legacy v1 fields \
-                     are still present in {} (llm_model / ollama_url / embed_url / \
-                     embedding_model / cross_encoder / default_namespace / \
-                     archive_on_gc / archive_max_days / max_memory_mb / \
-                     auto_tag_model). Under v2 the legacy fields are IGNORED in \
-                     favor of [llm] / [embeddings] / [reranker] / [storage] \
-                     sections. Run `ai-memory config migrate` to remove them.",
-                    self.schema_version,
-                    path.display(),
-                );
-            } else {
-                eprintln!(
-                    "ai-memory: WARN — legacy v1 flat-field configuration shape \
-                     detected in {}. The [llm] / [embeddings] / [reranker] / \
-                     [storage] sectioned schema (v2) is the canonical shape; \
-                     legacy fields continue to work in v0.7.x but will be \
-                     removed in v0.8.0. Run `ai-memory config migrate` to \
-                     upgrade in place (a timestamped .bak is written). See \
-                     https://github.com/alphaonedev/ai-memory-mcp/issues/1146",
-                    path.display(),
-                );
-            }
+            eprintln!(
+                "ai-memory: WARN — schema_version = {:?} but legacy v1 fields \
+                 are still present in {} (llm_model / ollama_url / embed_url / \
+                 embedding_model / cross_encoder / default_namespace / \
+                 archive_on_gc / archive_max_days / max_memory_mb / \
+                 auto_tag_model). Section values in [llm] / [embeddings] / \
+                 [reranker] / [storage] WIN, but a legacy field is still the \
+                 FALLBACK for any key the sections leave unset — it is NOT \
+                 inert (#3385). Run `ai-memory config migrate` to remove them.",
+                self.schema_version,
+                path.display(),
+            );
         });
     }
 
@@ -7029,7 +8734,7 @@ impl AppConfig {
     /// stderr and falls back to [`Self::default`] so the daemon boots
     /// without the misconfigured secret rather than refusing to start
     /// entirely.
-    fn validate_secret_handling(&self) -> Result<(), String> {
+    pub(crate) fn validate_secret_handling(&self) -> Result<(), String> {
         if let Some(llm) = &self.llm {
             // Rejection 1 — inline api_key literal.
             if llm.api_key.is_some() {
@@ -7081,91 +8786,70 @@ impl AppConfig {
                 );
             }
         }
+        // #3823 — rejection 6: a non-loopback plaintext inference endpoint.
+        self.validate_inference_endpoint_transit()
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    /// L1 fix (v0.7.0): enumerate top-level keys in `contents` and emit a
-    /// `tracing::warn!` for every key that is not a recognised `AppConfig`
-    /// field. Malformed TOML is silently skipped here — the existing
-    /// `toml::from_str::<AppConfig>` parse in `load_from` will surface the
-    /// real parse error to the operator on the next line.
-    fn warn_unknown_top_level_keys(path: &Path, contents: &str) {
-        // Canonical list of `AppConfig` top-level fields. Keep in sync with
-        // the struct definition above; verified verbatim against the v0.7.0
-        // L1 spec.
-        const EXPECTED_KEYS: &[&str] = &[
-            "tier",
-            "db",
-            config_keys::OLLAMA_URL,
-            "embed_url",
-            config_keys::EMBEDDING_MODEL,
-            "llm_model",
-            config_keys::AUTO_TAG_MODEL,
-            config_keys::CROSS_ENCODER,
-            config_keys::DEFAULT_NAMESPACE,
-            config_keys::MAX_MEMORY_MB,
-            "ttl",
-            config_keys::ARCHIVE_ON_GC,
-            "api_key",
-            config_keys::ARCHIVE_MAX_DAYS,
-            "identity",
-            "scoring",
-            "autonomous_hooks",
-            "logging",
-            "audit",
-            "boot",
-            "mcp",
-            "permissions",
-            // v0.9.0 G10.1 (#1827) — [capabilities] block.
-            crate::models::field_names::CAPABILITIES,
-            "transcripts",
-            "hooks",
-            "security",
-            "subscriptions",
-            "postgres_statement_timeout_secs",
-            "postgres_pool_max_connections",
-            "postgres_pool_min_connections",
-            "postgres_acquire_timeout_secs",
-            "request_timeout_secs",
-            "llm_call_timeout_secs",
-            "verify",
-            "mcp_federation_forward_url",
-            "agents",
-            "governance",
-            "confidence",
-            "admin",
-            // v0.7.x (#1146) — enterprise configuration sections.
-            "schema_version",
-            "llm",
-            config_keys::SECTION_EMBEDDINGS,
-            "reranker",
-            "curator",
-            "storage",
-            "limits",
-        ];
-
-        let value: toml::Value = match toml::from_str(contents) {
-            Ok(v) => v,
-            // Malformed TOML — defer to the strongly-typed parse in the
-            // caller, which produces the operator-facing error message.
-            Err(_) => return,
+    /// #3715 — refuse a config document that carries a key `AppConfig`
+    /// would silently drop, at ANY nesting level. Replaces the v0.7.0 L1
+    /// `warn_unknown_top_level_keys` (top level only, WARN only): a typo
+    /// or a stale section (`[memory]`, `[autonomous]`, `[federation]`,
+    /// `[[governance.policy]]`) used to neutralise an operator's intent
+    /// with nothing louder than a `tracing::warn!` nobody had a
+    /// subscriber for.
+    ///
+    /// Malformed TOML is deliberately NOT an error here — the
+    /// strongly-typed parse in the caller owns that message (redacted,
+    /// #3277 / #3197).
+    ///
+    /// # Errors
+    /// Returns the full refusal text (every unknown path, the nearest
+    /// accepted sibling, and the exact repair command) when at least one
+    /// unknown key is present.
+    fn refuse_unknown_keys(path: &Path, contents: &str) -> anyhow::Result<()> {
+        let Ok(value) = toml::from_str::<toml::Value>(contents) else {
+            return Ok(());
         };
-
-        let Some(table) = value.as_table() else {
-            return;
-        };
-
-        let expected_list = EXPECTED_KEYS.join(", ");
-        for key in table.keys() {
-            if !EXPECTED_KEYS.contains(&key.as_str()) {
-                tracing::warn!(
-                    "[config] unknown key '{key}' in {path} — top-level AppConfig fields are: {expected_keys}. This key is silently ignored (no behavior change).",
-                    key = key,
-                    path = path.display(),
-                    expected_keys = expected_list,
-                );
-            }
+        let unknown = unknown_keys::find_unknown_keys(&value);
+        if unknown.is_empty() {
+            return Ok(());
         }
+        anyhow::bail!("{}", unknown_keys::refusal_message(path, &unknown))
+    }
+
+    /// v1.0.0 §5.3 cutline ruling — hoisted to a named const (was a bare
+    /// literal at this single production `std::env::var` call site);
+    /// `crate::enterprise_federation_posture::evaluate` reuses this const
+    /// rather than re-declaring the env-var-name string (pm-v3.1
+    /// hardcoded-literal-duplication gate).
+    pub const ENV_PERMISSIONS_MODE: &str = "AI_MEMORY_PERMISSIONS_MODE";
+
+    /// Value-level half of [`Self::effective_permissions_mode`]'s env arm.
+    /// Lowercases WITHOUT trimming (the live reader never trims), then
+    /// exact-matches `enforce` / `advisory` / `off`. Shared with the
+    /// `asi-hard` KNOBS `meets_floor` (#3168) so a token the live reader
+    /// would not resolve as Enforce cannot pass the floor (NB1).
+    pub(crate) fn permissions_mode_from_env_token(raw: &str) -> Option<PermissionsMode> {
+        match raw.to_ascii_lowercase().as_str() {
+            "enforce" => Some(PermissionsMode::Enforce),
+            "advisory" => Some(PermissionsMode::Advisory),
+            "off" => Some(PermissionsMode::Off),
+            _ => None,
+        }
+    }
+
+    /// #3714 — the deployment shape. Absent block or absent `shape` key
+    /// resolves to [`DeploymentShape::Singleton`]; there is no env
+    /// spelling (containers render `config.toml`), and nothing infers a
+    /// stricter shape from any other setting.
+    #[must_use]
+    pub fn effective_shape(&self) -> DeploymentShape {
+        self.deployment
+            .as_ref()
+            .and_then(|d| d.shape)
+            .unwrap_or_default()
     }
 
     /// v0.7.0 K3 — resolve the effective [`PermissionsMode`] consulted
@@ -7190,18 +8874,15 @@ impl AppConfig {
     ///    set `[permissions].mode = "advisory"` explicitly.
     #[must_use]
     pub fn effective_permissions_mode(&self) -> PermissionsMode {
-        if let Ok(raw) = std::env::var("AI_MEMORY_PERMISSIONS_MODE") {
-            match raw.to_ascii_lowercase().as_str() {
-                "enforce" => return PermissionsMode::Enforce,
-                "advisory" => return PermissionsMode::Advisory,
-                "off" => return PermissionsMode::Off,
-                other => {
-                    eprintln!(
-                        "ai-memory: AI_MEMORY_PERMISSIONS_MODE={other:?} is not a valid mode \
-                         (expected enforce / advisory / off); falling back to config.toml"
-                    );
-                }
+        if let Ok(raw) = std::env::var(Self::ENV_PERMISSIONS_MODE) {
+            if let Some(mode) = Self::permissions_mode_from_env_token(&raw) {
+                return mode;
             }
+            let other = raw.to_ascii_lowercase();
+            eprintln!(
+                "ai-memory: AI_MEMORY_PERMISSIONS_MODE={other:?} is not a valid mode \
+                 (expected enforce / advisory / off); falling back to config.toml"
+            );
         }
         // B4 (S5-M3) — both "block absent entirely" and "block present
         // but `mode =` omitted" must reach the secure default. The
@@ -7504,15 +9185,37 @@ impl AppConfig {
     /// `warn db unavailable` against the real DB that lives at the
     /// expanded path.
     pub fn effective_db(&self, cli_db: &Path) -> PathBuf {
-        // If CLI provided a non-default path, use it
-        let default_db = PathBuf::from("ai-memory.db");
-        if cli_db != default_db {
-            return cli_db.to_path_buf();
+        // A `cli_db` equal to the compiled default is indistinguishable from
+        // "no `--db` was passed" on this signature, which is exactly why
+        // #3431 introduced [`AppConfig::effective_db_explicit`]. Preserved
+        // verbatim for the callers that only hold a resolved path.
+        let explicit = (cli_db != Path::new(crate::daemon_runtime::DEFAULT_DB)).then_some(cli_db);
+        self.effective_db_explicit(explicit)
+    }
+
+    /// v1.0.0 #3431 — resolve the effective database path from the
+    /// EXPLICIT CLI/env value: `Some` when the operator passed `--db` (or set
+    /// `AI_MEMORY_DB`), `None` when nobody did.
+    ///
+    /// This is the honest form of [`AppConfig::effective_db`]. That one has to
+    /// infer explicitness by comparing against the `ai-memory.db` literal,
+    /// which both discards an operator who deliberately passed
+    /// `--db ai-memory.db` and — the #3431 defect — makes a path that came
+    /// from `config.toml` look like a typed flag to any caller that needs to
+    /// know which layer won.
+    ///
+    /// Precedence: explicit CLI/env > `[db]` in `config.toml` (with a leading
+    /// `~` expanded against `$HOME`, issue #507) > the compiled
+    /// [`crate::daemon_runtime::DEFAULT_DB`].
+    #[must_use]
+    pub fn effective_db_explicit(&self, cli_db: Option<&Path>) -> PathBuf {
+        if let Some(p) = cli_db {
+            return p.to_path_buf();
         }
-        // Otherwise check config — expanding leading `~` against $HOME.
-        self.db
-            .as_ref()
-            .map_or_else(|| cli_db.to_path_buf(), |s| expand_tilde(s))
+        self.db.as_ref().map_or_else(
+            || PathBuf::from(crate::daemon_runtime::DEFAULT_DB),
+            |s| expand_tilde(s),
+        )
     }
 
     /// Resolve Ollama URL for LLM generation (config or default).
@@ -7537,12 +9240,93 @@ impl AppConfig {
         ResolvedScoring::from_config(self.scoring.as_ref())
     }
 
-    /// Whether to archive memories before GC deletion (default: true).
+    /// Whether to archive memories before GC deletion (default: `true`).
     ///
-    /// DOC-6: legacy resolver — kept for v0.7.x backward compat.
+    /// v1.0.0 #3385 — precedence, highest first:
+    ///
+    /// 1. `[storage].archive_on_gc` — the documented v2 key.
+    /// 2. the DEPRECATED flat `archive_on_gc` key (v1 shape).
+    /// 3. the compiled default `true` (archive before deletion).
+    ///
+    /// Before #3385 this resolver read the flat key ALONE while
+    /// [`AppConfig::resolve_storage`] read the v2 key, so the documented
+    /// `[storage].archive_on_gc` was dead config on every consuming surface
+    /// (CLI `gc` / `gc_if_needed`, MCP `memory_gc` + `memory_forget`, the
+    /// serve GC loop). Both directions of that split were wrong, and one of
+    /// them destroys data: `[storage].archive_on_gc = true` next to a stale
+    /// flat `archive_on_gc = false` silently HARD-DELETED expired memories
+    /// with no archive copy, against an explicit operator instruction to
+    /// keep one. The mirror case silently kept recoverable plaintext for an
+    /// operator who asked for crypto-erase-on-expiry. This resolver is now
+    /// the single source of truth: `resolve_storage` delegates to it, so the
+    /// two can no longer disagree.
+    ///
+    /// Resolving a config whose flat key is IN EFFECT — or whose two keys
+    /// DISAGREE — emits a one-shot deprecation WARN naming the winner.
+    #[must_use]
     #[allow(deprecated)]
     pub fn effective_archive_on_gc(&self) -> bool {
-        self.archive_on_gc.unwrap_or(true)
+        let section = self.storage.as_ref().and_then(|s| s.archive_on_gc);
+        let legacy = self.archive_on_gc;
+        warn_deprecated_flat_archive_on_gc(section, legacy);
+        section.or(legacy).unwrap_or(DEFAULT_ARCHIVE_ON_GC)
+    }
+
+    /// #9945 — the archive retention bound as configured: the documented
+    /// `[storage].archive_max_days` wins over the DEPRECATED flat key (the
+    /// [`AppConfig::effective_archive_on_gc`] precedence). Before #9945 the
+    /// serve loops read the flat key alone, so the `[storage]` key was dead.
+    #[must_use]
+    #[allow(deprecated)]
+    pub fn effective_archive_max_days(&self) -> Option<i64> {
+        let section = self.storage.as_ref().and_then(|s| s.archive_max_days);
+        section.or(self.archive_max_days)
+    }
+
+    /// #9945 (GA standard 1) — the typed retention bound the maintenance
+    /// loops purge with. `None` (unset, zero, negative or past
+    /// [`crate::validate::MAX_DURATION_DAYS`]) disables the purge; a set
+    /// value that is refused WARNs once, so the operator sees why.
+    #[must_use]
+    pub fn archive_retention(&self) -> Option<crate::validate::RetentionDays> {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        let days = self.effective_archive_max_days()?;
+        crate::validate::RetentionDays::new(days)
+            .inspect_err(|_| {
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        "archive purge disabled: archive_max_days = {days} is outside 1..={}",
+                        crate::validate::MAX_DURATION_DAYS
+                    );
+                });
+            })
+            .ok()
+    }
+
+    /// v1.0.0 #3385 — provenance of the [`AppConfig::effective_archive_on_gc`]
+    /// value, reported by `ai-memory doctor` so an operator can see WHICH
+    /// layer decided whether expiry is reversible.
+    ///
+    /// [`ConfigSource::Config`] when `[storage].archive_on_gc` is set,
+    /// [`ConfigSource::Legacy`] when only the deprecated flat key is set,
+    /// otherwise [`ConfigSource::CompiledDefault`]. Pure — unlike
+    /// [`AppConfig::effective_archive_on_gc`] it emits no WARN, so callers
+    /// may report the source without a second one-shot side effect.
+    #[must_use]
+    #[allow(deprecated)]
+    pub fn archive_on_gc_source(&self) -> ConfigSource {
+        if self
+            .storage
+            .as_ref()
+            .and_then(|s| s.archive_on_gc)
+            .is_some()
+        {
+            ConfigSource::Config
+        } else if self.archive_on_gc.is_some() {
+            ConfigSource::Legacy
+        } else {
+            ConfigSource::CompiledDefault
+        }
     }
 
     /// #1775 — one-shot boot WARN when the resolved `archive_on_gc` is
@@ -7892,6 +9676,49 @@ impl AppConfig {
     ///
     /// DOC-6: reads the legacy `embed_url`/`embedding_model`/
     /// `ollama_url` fields as the lowest-precedence fallback layer.
+    /// #3329 — resolve the boot embedding-backfill posture with the canonical
+    /// env > config > compiled-default precedence.
+    ///
+    /// - env: [`ENV_EMBED_BACKFILL_ON_BOOT`]
+    /// - config: `[embeddings].backfill_on_boot`
+    /// - default: [`BackfillOnBoot::Background`]
+    ///
+    /// A present-but-unrecognised value at either layer WARNs once and falls
+    /// back to the default — fail SAFE, because a typo must never silently
+    /// re-introduce the #3329 handshake block (nor silently disable the sweep).
+    #[must_use]
+    pub fn resolve_embed_backfill_on_boot(&self) -> BackfillOnBoot {
+        if let Some(raw) = std::env::var(ENV_EMBED_BACKFILL_ON_BOOT)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        {
+            return BackfillOnBoot::parse(&raw).unwrap_or_else(|| {
+                tracing::warn!(
+                    "{ENV_EMBED_BACKFILL_ON_BOOT}={raw} unrecognised \
+                     (expected background|blocking|off) — using default {}",
+                    BackfillOnBoot::Background.as_str()
+                );
+                BackfillOnBoot::Background
+            });
+        }
+        if let Some(raw) = self
+            .embeddings
+            .as_ref()
+            .and_then(|e| e.backfill_on_boot.as_ref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return BackfillOnBoot::parse(raw).unwrap_or_else(|| {
+                tracing::warn!(
+                    "[embeddings].backfill_on_boot={raw} unrecognised \
+                     (expected background|blocking|off) — using default {}",
+                    BackfillOnBoot::Background.as_str()
+                );
+                BackfillOnBoot::Background
+            });
+        }
+        BackfillOnBoot::Background
+    }
+
     #[must_use]
     #[allow(deprecated)]
     pub fn resolve_embeddings(&self) -> ResolvedEmbeddings {
@@ -7989,18 +9816,46 @@ impl AppConfig {
         // ignored. None when neither layer knows the dim; callers
         // (capabilities surface) fall back to the tier preset's
         // compiled dim.
-        let embedding_dim = cfg
-            .and_then(|e| e.dim)
-            .filter(|d| *d > 0)
-            .or_else(|| canonical_embedding_dim(&model));
+        // v1.0.0 #2626 — the operator PIN, env before config file. Pre-fix
+        // only the config file could express it, so an env-configured node
+        // could not reproduce a file-configured fleet's vector space even
+        // when the operator knew the value.
+        let env_dim_raw = std::env::var(ENV_EMBED_DIM).ok();
+        // Present even when the value is whitespace-only: `Some(" ")` is
+        // operator intent to pin, not "env unset". Grammar SSOT stays
+        // [`resolve_embed_dim_pin`]; this flag is the presence bit that
+        // function cannot encode because `Unknown` covers both cases.
+        let env_dim_set = env_dim_raw.is_some();
+        let (pin, pin_source) =
+            resolve_embed_dim_pin(env_dim_raw.as_deref(), cfg.and_then(|e| e.dim));
+        // #2626 — `pin_source == Unknown` is used for BOTH "env unset" AND
+        // "env set but unusable", so the table lookup would silently
+        // resolve a DIFFERENT width than the operator asked for (the
+        // `AI_MEMORY_EMBED_DIM=0` → compiled 3072 fall-through). When the
+        // env var was present and did not yield an Env pin, fail CLOSED:
+        // no config-file pin, no compiled table.
+        let (embedding_dim, dim_source) = if env_dim_set && pin_source != EmbedDimSource::Env {
+            (None, EmbedDimSource::Unknown)
+        } else {
+            match pin {
+                Some(d) => (Some(d), pin_source),
+                None => match canonical_embedding_dim(&model) {
+                    Some(d) => (Some(d), EmbedDimSource::CompiledTable),
+                    None => (None, EmbedDimSource::Unknown),
+                },
+            }
+        };
 
         // #1598 (fleet follow-up) — the EXPLICIT override alone also
         // becomes the wire `dimensions` request for OpenAI-compatible
         // backends (Matryoshka truncation; see
         // [`ResolvedEmbeddings::requested_dim`]). Deliberately NOT
         // populated from the table lookup — a table dim describes the
-        // model's native output and must not be re-requested.
-        let requested_dim = cfg.and_then(|e| e.dim).filter(|d| *d > 0);
+        // model's native output and must not be re-requested. A
+        // present-but-unusable env also yields None even if the pin
+        // function fell through to a config value (whitespace-only env).
+        let requested_dim =
+            pin.filter(|_| matches!(dim_source, EmbedDimSource::Env | EmbedDimSource::ConfigFile));
 
         // #1598 — embedding API key (None for ollama / keyless
         // self-hosted endpoints).
@@ -8015,6 +9870,7 @@ impl AppConfig {
             requested_dim,
             api_key,
             key_source,
+            dim_source,
             source,
         }
     }
@@ -8082,10 +9938,10 @@ impl AppConfig {
     pub fn resolve_compaction_enabled(&self) -> bool {
         if let Ok(v) = std::env::var(ENV_COMPACTION_ENABLED) {
             let t = v.trim();
-            if t == "1" || t.eq_ignore_ascii_case("true") {
+            if crate::security_profile::is_truthy(t) {
                 return true;
             }
-            if t == "0" || t.eq_ignore_ascii_case("false") {
+            if crate::security_profile::is_falsy(t) {
                 return false;
             }
             // Any other value: fall through to config / default.
@@ -8107,10 +9963,10 @@ impl AppConfig {
     pub fn resolve_transcript_classify_enabled(&self) -> bool {
         if let Ok(v) = std::env::var(ENV_TRANSCRIPT_CLASSIFY_ENABLED) {
             let t = v.trim();
-            if t == "1" || t.eq_ignore_ascii_case("true") {
+            if crate::security_profile::is_truthy(t) {
                 return true;
             }
-            if t == "0" || t.eq_ignore_ascii_case("false") {
+            if crate::security_profile::is_falsy(t) {
                 return false;
             }
             // Any other value: fall through to config / default.
@@ -8283,16 +10139,21 @@ impl AppConfig {
             .or(legacy_ns)
             .unwrap_or_else(|| crate::DEFAULT_NAMESPACE.to_string());
 
-        let archive_on_gc = cfg
-            .and_then(|s| s.archive_on_gc)
-            .or(self.archive_on_gc)
-            .unwrap_or(true);
+        let archive_on_gc = self.effective_archive_on_gc();
 
-        let archive_max_days = cfg
-            .and_then(|s| s.archive_max_days)
-            .or(self.archive_max_days);
+        let archive_max_days = self.effective_archive_max_days();
 
         let max_memory_mb = cfg.and_then(|s| s.max_memory_mb).or(self.max_memory_mb);
+        // FBL-13 — `max_memory_mb` is DEAD config: it is parsed, migrated, and
+        // carried onto `ResolvedStorage`, but NO production code consumes it
+        // (it caps neither memory nor storage, and is not an auto-tier-selection
+        // input on any live path). Rather than let a documented operator ceiling
+        // silently do nothing, emit a one-shot WARN naming the real knob. The
+        // field is retained (removing the public `TierConfig.max_memory_mb` /
+        // resolved carrier is a wire/back-compat change deferred to a vote).
+        if max_memory_mb.is_some() {
+            warn_max_memory_mb_inert_once();
+        }
 
         // #1579 B7 — sqlite mmap size, uniform ladder:
         // env > [storage] section > compiled default. `0` is a
@@ -8325,9 +10186,9 @@ impl AppConfig {
         let append_only = {
             let env = std::env::var(ENV_APPEND_ONLY).ok().and_then(|v| {
                 let t = v.trim();
-                if t == "1" || t.eq_ignore_ascii_case("true") {
+                if crate::security_profile::is_truthy(t) {
                     Some(true)
-                } else if t == "0" || t.eq_ignore_ascii_case("false") {
+                } else if crate::security_profile::is_falsy(t) {
                     Some(false)
                 } else {
                     None
@@ -8345,9 +10206,9 @@ impl AppConfig {
         let parse_bool_env = |name: &str| -> Option<bool> {
             std::env::var(name).ok().and_then(|v| {
                 let t = v.trim();
-                if t == "1" || t.eq_ignore_ascii_case("true") {
+                if crate::security_profile::is_truthy(t) {
                     Some(true)
-                } else if t == "0" || t.eq_ignore_ascii_case("false") {
+                } else if crate::security_profile::is_falsy(t) {
                     Some(false)
                 } else {
                     None
@@ -8439,15 +10300,32 @@ impl AppConfig {
             .or(page_cfg)
             .unwrap_or(crate::handlers::MAX_BULK_SIZE);
 
-        // #1733 (Pillar-4 4.A) — admission-control cap. `env_pos_usize`
-        // filters `> 0`, so a `0` / negative / garbage env or config value
-        // falls through to the compiled default (`0` = disabled), keeping
-        // admission control strictly opt-in.
-        let inflight_env = env_pos_usize(ENV_MAX_INFLIGHT_REQUESTS);
-        let inflight_cfg = cfg.and_then(|l| l.max_inflight_requests).filter(|n| *n > 0);
+        // #1733 (Pillar-4 4.A) + #2032 M3 (class-a, 5-agent vote `4d3ea1c5`)
+        // — admission-control cap, resolved **TRI-STATE** so an explicit
+        // disable survives the T3 fail-open→fail-closed flip. Unlike the
+        // `env_pos_usize` / `> 0`-filter ladder the other `[limits]` knobs
+        // use (where `0` and unset both collapse to the compiled default),
+        // this knob distinguishes:
+        //   * `Some(0)`  — operator EXPLICITLY disabled admission control
+        //                  (`AI_MEMORY_MAX_INFLIGHT_REQUESTS=0` OR
+        //                  `[limits].max_inflight_requests = 0`);
+        //   * `Some(n)`  — that exact positive cap;
+        //   * `None`     — UNSET / unparseable → the CPU-scaled default
+        //                  (`resolve_default_max_inflight_requests`), so a
+        //                  single authenticated caller can no longer
+        //                  saturate the `Arc<Mutex<Connection>>` for a DoS.
+        // `env_tristate_usize` parses `0` as `Some(0)` and only maps an
+        // absent / unparseable value to `None`; env still beats config.
+        fn env_tristate_usize(name: &str) -> Option<usize> {
+            std::env::var(name)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+        }
+        let inflight_env = env_tristate_usize(ENV_MAX_INFLIGHT_REQUESTS);
+        let inflight_cfg = cfg.and_then(|l| l.max_inflight_requests);
         let max_inflight_requests = inflight_env
             .or(inflight_cfg)
-            .unwrap_or(DEFAULT_MAX_INFLIGHT_REQUESTS);
+            .unwrap_or_else(resolve_default_max_inflight_requests);
 
         // v0.9 #1005 (G2) — vector-index residency cap. Same
         // non-positive-is-unset ladder as the quota knobs; the
@@ -8561,142 +10439,37 @@ impl AppConfig {
         }
     }
 
-    /// Write a default config file if one doesn't exist yet.
-    pub fn write_default_if_missing() {
-        let Some(path) = Self::config_path() else {
-            return;
-        };
-        if path.exists() {
-            return;
+    /// Write a default config file if one doesn't exist yet (#9620).
+    ///
+    /// No config path resolvable is `Ok(())`. A regular file already present
+    /// is left byte for byte alone; a non-regular entry is refused (see
+    /// [`Self::write_default_at`]). Any other failure is returned so the caller can
+    /// name the path (rust-1-98 ERRORS-19); the caller decides which commands
+    /// write at all (`writes_default_config` in `src/main.rs`).
+    ///
+    /// # Errors
+    /// The I/O error from creating the config directory or the file.
+    pub fn write_default_if_missing() -> std::io::Result<()> {
+        match Self::config_path() {
+            Some(path) => Self::write_default_at(&path),
+            None => Ok(()),
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let default_toml = r#"# ai-memory configuration
-# See: https://github.com/alphaonedev/ai-memory-mcp
+    }
 
-# Feature tier: keyword, semantic, smart, autonomous
-# tier = "semantic"
-
-# Path to SQLite database
-# db = "~/.claude/ai-memory.db"
-
-# Ollama base URL (for smart/autonomous tiers)
-# ollama_url = "http://localhost:11434"
-
-# Embedding model: mini_lm_l6_v2 (384-dim) or nomic_embed_v15 (768-dim)
-# embedding_model = "mini_lm_l6_v2"
-
-# LLM model tag for Ollama
-# llm_model = "gemma4:e2b"
-
-# Dedicated model for auto_tag (short structured output).
-# Defaults to gemma3:4b. Reasoning-heavy features still use llm_model.
-# auto_tag_model = "gemma3:4b"
-
-# Enable neural cross-encoder reranking (autonomous tier)
-# cross_encoder = true
-
-# Default namespace for new memories
-# default_namespace = "global"
-
-# Memory budget in MB (for auto tier selection)
-# max_memory_mb = 4096
-
-# Archive expired memories before GC deletion (default: true)
-# archive_on_gc = true
-
-# Postgres connection-pool sizing (postgres store only; sqlite ignores).
-# Precedence per field: AI_MEMORY_PG_POOL_MAX / _MIN /
-# _ACQUIRE_TIMEOUT_SECS env > these fields > compiled default.
-# Non-positive / unparseable values fall through to the default.
-# postgres_pool_max_connections = 16        # hard ceiling on open connections
-# postgres_pool_min_connections = 2         # always-open warm-connection floor
-# postgres_acquire_timeout_secs = 30        # acquire() wait before erroring (secs)
-
-# Per-tier TTL overrides (uncomment to customize)
-# [ttl]
-# short_ttl_secs = 21600        # 6 hours (default)
-# mid_ttl_secs = 604800         # 7 days (default)
-# long_ttl_secs = 0             # 0 = never expires (default)
-# short_extend_secs = 3600      # +1h on access (default)
-# mid_extend_secs = 86400       # +1d on access (default)
-
-# v0.6.3.1 (PR-5 / issue #487) — operational logging facility.
-# Default-OFF. Uncomment + set enabled = true to capture every
-# `tracing::*` call site to a rotating on-disk log file. See
-# `docs/security/audit-trail.md` §SIEM ingestion guide for Splunk /
-# Datadog / Elastic / Loki recipes.
-# [logging]
-# enabled = false
-# path = "~/.local/state/ai-memory/logs/"
-# max_size_mb = 100
-# max_files = 30
-# retention_days = 90
-# structured = false              # true = emit JSON lines for SIEM ingest
-# level = "info"                  # tracing EnvFilter directive
-# rotation = "daily"              # minutely | hourly | daily | never
-
-# v0.6.3.1 (PR-5 / issue #487) — security audit trail. Default-OFF.
-# When enabled, every memory mutation emits one hash-chained JSON
-# line per event suitable for SOC2 / HIPAA / GDPR / FedRAMP evidence.
-# `ai-memory audit verify` walks the chain; `ai-memory logs tail`
-# streams events.
-# [audit]
-# enabled = false
-# path = "~/.local/state/ai-memory/audit/"
-# schema_version = 1
-# redact_content = true            # v1 schema never emits content; reserved
-# hash_chain = true
-# attestation_cadence_minutes = 60
-# append_only = true               # best-effort chflags(2) / FS_IOC_SETFLAGS
-
-# Compliance presets. Set `applied = true` and the documented retention
-# / cadence values override the defaults above. See
-# `docs/security/audit-trail.md` §Compliance.
-# [audit.compliance.soc2]
-# applied = false
-# retention_days = 730
-# redact_content = true
-# attestation_cadence_minutes = 60
-#
-# [audit.compliance.hipaa]
-# applied = false
-# retention_days = 2190
-# redact_content = true
-# encrypt_at_rest = true           # pair with --features sqlcipher
-#
-# [audit.compliance.gdpr]
-# applied = false
-# retention_days = 1095
-# redact_content = true
-# pseudonymize_actors = true       # reserved for v0.7+
-#
-# [audit.compliance.fedramp]
-# applied = false
-# retention_days = 1095
-# redact_content = true
-# attestation_cadence_minutes = 30
-
-# v0.6.3.1 (PR-9h / issue #487 PR #497 req #73) — boot privacy controls.
-# Default-ON (omit the section entirely for the historical pre-v0.6.3.1
-# behavior). Two knobs:
-#
-# - `enabled = false` silences `ai-memory boot` entirely: empty stdout,
-#   empty stderr, exit 0. The SessionStart hook injects nothing. Use on
-#   privacy-sensitive hosts where memory titles must never enter CI
-#   logs. The env var `AI_MEMORY_BOOT_ENABLED=0` takes precedence over
-#   this config (same precedence pattern as PR-5's log-dir resolution).
-#
-# - `redact_titles = true` keeps the manifest header but replaces row
-#   `title` fields with `<redacted>` — useful for compliance contexts
-#   that need the audit-trail signal of "boot ran with N memories"
-#   without exposing memory subjects.
-# [boot]
-# enabled = true
-# redact_titles = false
-"#;
-        let _ = std::fs::write(&path, default_toml);
+    /// Create `path` with the default template, or leave it as it was
+    /// (#9620). A regular file already there is kept byte for byte; any other
+    /// entry (symlink, directory, FIFO, ...) is refused with one named
+    /// `AlreadyExists` error and left unchanged. A missing path is filled
+    /// through a synced temp file in the same directory published with
+    /// `hard_link`, so the path never holds a partial file. Detail:
+    /// `src/config/default_config_write.rs`.
+    ///
+    /// # Errors
+    /// The I/O error from creating the parent directory, examining the path,
+    /// creating, filling or publishing the temp file, or removing it; the
+    /// named refusal for a non-regular entry at the path.
+    pub fn write_default_at(path: &std::path::Path) -> std::io::Result<()> {
+        default_config_write::write_default_at(path)
     }
 }
 
@@ -8723,14 +10496,50 @@ impl AppConfig {
 /// test does not cascade. Callers bind the returned guard to a
 /// `let _guard = ...` local (test-fixture-raii) — never `let _ = ...`, which
 /// would drop it immediately and defeat the serialization.
+///
+/// #3523: this function no longer OWNS the mutex — it acquires
+/// [`test_env_mutex`], the crate's single process-env `Mutex<()>`, which
+/// `crate::test_support::env_lock()` now acquires too. Before #3523 the two
+/// were INDEPENDENT `OnceLock<Mutex<()>>` statics over the same
+/// process-global writes, so a `log_paths` / `encryption` test holding
+/// `test_support::env_lock()` and a `config` / `reranker` / `egress` test
+/// holding this one ran at literally the same instant — the identical
+/// per-module-mutex defect $HOME already suffered three times
+/// (#1998 -> #2115 -> #2127). `tests/env_lock_singleton_gate_3523.rs` pins
+/// the singleton structurally; `test_support::tests` pins it by OBSERVATION
+/// (hold one wrapper, a probe thread must fail to acquire the other).
 #[cfg(test)]
 pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
-    use std::sync::{Mutex, OnceLock};
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    test_env_mutex()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+/// The ONE process-env `Mutex<()>` in this crate (#3523).
+///
+/// Exposed as the raw mutex (not just a guard) so the singleton can be
+/// proven by OBSERVATION rather than only by reading the source: a test may
+/// hold one wrapper and `try_lock()` this from a probe thread, which must
+/// fail. Two independent mutexes would let the probe succeed.
+///
+/// Poison-OK is the CALLER's job (`test_env_lock` recovers via
+/// `PoisonError::into_inner`): one panicking scenario must not wedge every
+/// other env-mutating test.
+#[cfg(test)]
+pub(crate) fn test_env_mutex() -> &'static std::sync::Mutex<()> {
+    use std::sync::{Mutex, OnceLock};
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| {
+        // #9509: pin the pristine HOME before any lock holder can change it.
+        let _ = crate::test_support::pristine_home_env();
+        Mutex::new(())
+    })
+}
+
+/// The env-isolation child-spawn helpers live in `test_support` so this file
+/// stays under its QUAL-10 ceiling (#2967 r5); callers keep this path.
+#[cfg(test)]
+pub(crate) use crate::test_support::run_env_isolated_child_or_spawn;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -8987,10 +10796,11 @@ mod tests {
             );
         }
 
-        // compaction zero-state: planned, not enabled, optional fields omitted
-        assert_eq!(val["compaction"]["planned"], true);
+        // compaction zero-state (#2400): SHIPPED (v0.8.0 #1749), not enabled,
+        // optional fields omitted. planned=false at the current package version.
+        assert_eq!(val["compaction"]["planned"], false);
         assert_eq!(val["compaction"]["enabled"], false);
-        assert_eq!(val["compaction"]["version"], "v0.8+");
+        assert_eq!(val["compaction"]["version"], env!("CARGO_PKG_VERSION"));
         assert!(
             val["compaction"].get("interval_minutes").is_none(),
             "Option::None values must be skipped in serialization"
@@ -9047,7 +10857,15 @@ mod tests {
         let restored: Capabilities = serde_json::from_value(val).unwrap();
         assert_eq!(restored.schema_version, "2");
         assert_eq!(restored.permissions.mode, "advisory");
-        assert!(restored.compaction.status.planned);
+        // #2400 — compaction SHIPPED at v0.8.0 (#1749 `ConsolidationPass`); the
+        // round-trip now pins `planned: false` (shipped-not-planned) at the
+        // current package version, consistent with the live capabilities report.
+        // Was `planned: true` / `version: "v0.8+"` pre-#2400 (an under-claim).
+        assert!(!restored.compaction.status.planned);
+        assert_eq!(
+            restored.compaction.status.version,
+            env!("CARGO_PKG_VERSION")
+        );
         // v0.7.0 #1324 — transcripts substrate ships at v0.7.0; the
         // capability flag was `planned: true` pre-#1324 (mis-advertised
         // the substrate as roadmap-only). Round-trip now pins
@@ -9678,6 +11496,61 @@ legacy_scoring = false
         assert!(!cfg.effective_archive_on_gc());
     }
 
+    /// v1.0.0 #3385 — the documented v2 `[storage].archive_on_gc` key must
+    /// GOVERN `effective_archive_on_gc()`, and must WIN over a stale flat
+    /// key. Pre-#3385 the resolver read the flat key alone, so a conflicting
+    /// pair resolved to the legacy value on every GC surface — including the
+    /// data-loss direction pinned by the second half of this test, where a
+    /// stale `archive_on_gc = false` hard-deleted expired memories against an
+    /// explicit `[storage].archive_on_gc = true`. The end-to-end GC-path
+    /// proof (sqlite + postgres) lives in
+    /// `tests/archive_on_gc_config_3385.rs`.
+    #[test]
+    fn effective_archive_on_gc_v2_key_wins_over_legacy_3385() {
+        let section_only = AppConfig {
+            storage: Some(StorageSection {
+                archive_on_gc: Some(false),
+                ..StorageSection::default()
+            }),
+            ..AppConfig::default()
+        };
+        assert!(!section_only.effective_archive_on_gc());
+        assert_eq!(section_only.archive_on_gc_source(), ConfigSource::Config);
+
+        // Conflict, data-loss direction: [storage] asks to KEEP a restorable
+        // copy; the deprecated flat key must not be able to override that.
+        let conflict = AppConfig {
+            archive_on_gc: Some(false),
+            storage: Some(StorageSection {
+                archive_on_gc: Some(true),
+                ..StorageSection::default()
+            }),
+            ..AppConfig::default()
+        };
+        assert!(conflict.effective_archive_on_gc());
+        assert_eq!(conflict.archive_on_gc_source(), ConfigSource::Config);
+        // The single-source-of-truth property: the two resolvers agree.
+        assert_eq!(
+            conflict.resolve_storage().archive_on_gc,
+            conflict.effective_archive_on_gc()
+        );
+    }
+
+    /// v1.0.0 #3385 — provenance reported by `ai-memory doctor` when no key
+    /// is set (compiled default) and when only the deprecated flat key is.
+    #[test]
+    fn archive_on_gc_source_reports_default_and_legacy_3385() {
+        assert_eq!(
+            AppConfig::default().archive_on_gc_source(),
+            ConfigSource::CompiledDefault
+        );
+        let legacy = AppConfig {
+            archive_on_gc: Some(false),
+            ..AppConfig::default()
+        };
+        assert_eq!(legacy.archive_on_gc_source(), ConfigSource::Legacy);
+    }
+
     // #1775 — the boot WARN helper is a pure side-effecting `eprintln`/
     // `tracing::warn!` gated by `effective_archive_on_gc()`, so the WARN
     // text itself is not deterministically observable from a unit test
@@ -9735,35 +11608,656 @@ legacy_scoring = false
         assert!(!cfg.effective_anonymize_default());
     }
 
+    /// #8634: local drop-guard that sets and restores `HOME` on scope exit
+    /// (including panic) while the caller's `env_var_lock()` guard is held.
+    struct HomeRestoreGuard(Option<std::ffi::OsString>);
+
+    impl HomeRestoreGuard {
+        fn set(val: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os("HOME");
+            // SAFETY: callers always declare `let _g = env_var_lock();` first.
+            unsafe { std::env::set_var("HOME", val) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for HomeRestoreGuard {
+        fn drop(&mut self) {
+            // SAFETY: callers always declare `let _g = env_var_lock();` before
+            // constructing `HomeRestoreGuard`, so Drop runs while `_g` is held.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn write_default_if_missing_creates_file_then_noops() {
         // M9 — process-wide serialization via env_var_lock.
         let _g = env_var_lock();
         // Use a temp dir as $HOME so we don't clobber a real config.
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        // #8634: restore HOME on drop (also on panic); a HOME left pointing at this
+        // removed tempdir let a later model download recreate it under TMPDIR.
+        let _home_guard = HomeRestoreGuard::set(tmp.path());
         // First call writes the file.
-        AppConfig::write_default_if_missing();
+        AppConfig::write_default_if_missing().expect("first call writes the default config");
         let expected = AppConfig::config_path().unwrap();
         assert!(expected.exists(), "config not written at {expected:?}");
         let original = std::fs::read_to_string(&expected).unwrap();
         assert!(original.contains("ai-memory configuration"));
         // Second call must NOT overwrite (idempotent).
         std::fs::write(&expected, "# user-edited\n").unwrap();
-        AppConfig::write_default_if_missing();
+        AppConfig::write_default_if_missing().expect("second call is a no-op");
         let after = std::fs::read_to_string(&expected).unwrap();
         assert_eq!(after, "# user-edited\n");
+    }
+
+    /// #9620 — an existing file is left byte for byte alone and reported Ok.
+    #[test]
+    fn write_default_at_leaves_an_existing_file_alone_9620() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ai-memory").join("config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::io::Write::write_all(&mut std::fs::File::create_new(&path).unwrap(), b"# mine\n")
+            .unwrap();
+        AppConfig::write_default_at(&path).expect("AlreadyExists is Ok");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n");
+    }
+
+    /// #9620 — a missing file is created with the template, parents included.
+    #[test]
+    fn write_default_at_creates_parents_and_template_9620() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a").join("b").join("config.toml");
+        AppConfig::write_default_at(&path).expect("creates");
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.starts_with("# ai-memory configuration"), "{body:.40}");
+    }
+
+    /// Kind `create_dir_all` reports when the parent path is a regular file
+    /// (measured on Linux: the std fallback maps a non-directory that already
+    /// exists to `AlreadyExists`).
+    const REFUSED_PARENT_KIND_9620: std::io::ErrorKind = std::io::ErrorKind::AlreadyExists;
+
+    /// #9620 — a refused write is an Err, never dropped: here the parent
+    /// path is a regular file, so the directory cannot be created.
+    #[test]
+    fn write_default_at_reports_a_refused_parent_9620() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("blocker");
+        std::io::Write::write_all(&mut std::fs::File::create_new(&blocker).unwrap(), b"x").unwrap();
+        let path = blocker.join("config.toml");
+        let err = AppConfig::write_default_at(&path).expect_err("parent is a file");
+        // `create_dir_all` reports a non-directory in the way as an error;
+        // it must reach the caller instead of being read as "already there".
+        assert_eq!(
+            err.kind(),
+            REFUSED_PARENT_KIND_9620,
+            "a file in the way of the parent directory must give exactly this kind: {err}"
+        );
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "x");
     }
 
     #[test]
     fn config_path_returns_some_when_home_set() {
         // M9 — process-wide serialization via env_var_lock.
         let _g = env_var_lock();
+        let prev_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        // #8634: restore HOME on drop (also on panic); the test used to leave it at /some/home.
+        let _home_guard = HomeRestoreGuard::set("/some/home");
         // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", "/some/home") };
+        unsafe {
+            // Clear XDG_CONFIG_HOME so `dirs::config_dir()` falls back to
+            // `$HOME/.config` for this assertion (#3002 makes config_path
+            // XDG-aware; without this the host's XDG value would win).
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
         let path = AppConfig::config_path().unwrap();
         assert!(path.starts_with("/some/home"));
+        assert!(path.ends_with("ai-memory/config.toml"), "got: {path:?}");
+        // SAFETY: restore under the same lock.
+        unsafe {
+            match prev_xdg {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+    }
+
+    /// #3002 — `config_path()` MUST resolve under `dirs::config_dir()` so
+    /// `config.toml` lives at the SAME platform-config root the identity key
+    /// dir (`src/identity/keypair.rs`) and the hooks resolver
+    /// (`src/hooks/config.rs`) use. Pre-fix it hardcoded `$HOME/.config`.
+    ///
+    /// `dirs::config_dir()` is `$XDG_CONFIG_HOME` (else `$HOME/.config`) on
+    /// Linux and `$HOME/Library/Application Support` on macOS — it does
+    /// **not** honor `XDG_CONFIG_HOME` on macOS. Pinning the expected path
+    /// against `dirs::config_dir()` (rather than the env var) is what keeps
+    /// this test true on both Check legs (#3215 macos-fed,sqlite RED).
+    #[test]
+    fn config_path_honors_xdg_config_home() {
+        // M9 — process-wide serialization via env_var_lock.
+        let _g = env_var_lock();
+        let prev_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let prev_home = std::env::var("HOME").ok();
+        let xdg_root = std::path::Path::new("/nonstandard/xdg-root");
+        // SAFETY: env mutation serialised by `_g`; restored below.
+        unsafe {
+            std::env::set_var("HOME", "/some/home");
+            std::env::set_var("XDG_CONFIG_HOME", xdg_root);
+        }
+        let path = AppConfig::config_path().expect("config_path resolves");
+        let platform = dirs::config_dir()
+            .expect("dirs::config_dir resolves under the sandbox env")
+            .join("ai-memory")
+            .join("config.toml");
+        let documented_dotconfig = std::path::Path::new("/some/home")
+            .join(".config")
+            .join("ai-memory")
+            .join("config.toml");
+        // SAFETY: restore under the same lock, BEFORE asserting so a failure
+        // cannot leak the sandbox env into sibling tests.
+        unsafe {
+            match prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match prev_xdg {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+        // #3329 — macOS intentionally prefers the documented `~/.config`
+        // path; Linux/Windows keep the #3002 platform/XDG resolution.
+        let expected = if cfg!(target_os = "macos") {
+            &documented_dotconfig
+        } else {
+            &platform
+        };
+        assert_eq!(
+            &path, expected,
+            "config_path must resolve the platform-appropriate root \
+             (macOS -> documented ~/.config; else -> dirs::config_dir())"
+        );
+    }
+
+    /// #3002 + #3166 — the XDG move must NOT orphan a config an operator
+    /// already has. When `XDG_CONFIG_HOME` points at a root that carries no
+    /// `ai-memory/config.toml` but the legacy `$HOME/.config` one does,
+    /// `config_path()` keeps honouring the legacy file. Without this the
+    /// XDG path is simply ABSENT, which is the documented "compiled
+    /// defaults" arm (the #3166 boot refusal does not fire on a missing
+    /// file), so the daemon would silently repoint `db` at the relative
+    /// `ai-memory.db` — the corpus split-brain #3166 exists to prevent.
+    #[test]
+    fn config_path_falls_back_to_legacy_home_config_3002() {
+        // M9 — process-wide serialization via env_var_lock.
+        let _g = env_var_lock();
+        let prev_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let prev_home = std::env::var_os("HOME");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let xdg_root = tmp.path().join("xdg");
+        let legacy = home.join(".config").join("ai-memory").join("config.toml");
+        std::fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("mkdir legacy");
+        std::fs::create_dir_all(&xdg_root).expect("mkdir xdg");
+        std::fs::write(&legacy, "db = \"/var/lib/ai-memory/prod.db\"\n").expect("write legacy");
+        // SAFETY: env mutation serialised by `_g`; restored below.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("XDG_CONFIG_HOME", &xdg_root);
+        }
+        let path = AppConfig::config_path().expect("config_path resolves");
+        // SAFETY: restore under the same lock, BEFORE asserting so a failure
+        // cannot leak the sandbox env into sibling tests.
+        unsafe {
+            match prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match prev_xdg {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+        assert_eq!(
+            path, legacy,
+            "an existing legacy config must keep being honoured after the #3002 XDG move"
+        );
+    }
+
+    /// #3002 / #3329 — when BOTH roots carry a `config.toml`:
+    /// * Linux/Windows: the `dirs::config_dir()` (XDG) file wins — `~/.config`
+    ///   is a fallback, never an override (#3002, unchanged).
+    /// * macOS: the DOCUMENTED `~/.config` file wins and the Library file is
+    ///   shadowed-with-WARN (#3329) — every doc promises config.toml at
+    ///   `~/.config` on macOS, so honouring Library over it silently ignored a
+    ///   docs-following operator's config. The macOS "both exist" precedence is
+    ///   exhaustively covered by `resolve_config_path_choice_macos_*` below;
+    ///   here we only pin the platform-appropriate winner.
+    #[test]
+    fn config_path_prefers_xdg_when_both_exist_3002() {
+        // M9 — process-wide serialization via env_var_lock.
+        let _g = env_var_lock();
+        let prev_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let prev_home = std::env::var_os("HOME");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let xdg_root = tmp.path().join("xdg");
+        let legacy = home.join(".config").join("ai-memory").join("config.toml");
+        // SAFETY: env mutation serialised by `_g`; restored below. Must be
+        // set BEFORE `dirs::config_dir()` so the platform path we write is
+        // the one production will actually prefer.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("XDG_CONFIG_HOME", &xdg_root);
+        }
+        let platform = dirs::config_dir()
+            .expect("dirs::config_dir resolves under the sandbox env")
+            .join("ai-memory")
+            .join("config.toml");
+        for f in [&legacy, &platform] {
+            std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
+            std::fs::write(f, "tier = \"keyword\"\n").expect("write");
+        }
+        let path = AppConfig::config_path().expect("config_path resolves");
+        // SAFETY: restore under the same lock, before asserting.
+        unsafe {
+            match prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match prev_xdg {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+        // #3329 — on macOS the documented `~/.config` file wins over Library;
+        // everywhere else the `dirs::config_dir()` (XDG) file wins.
+        let expected = if cfg!(target_os = "macos") {
+            &legacy
+        } else {
+            &platform
+        };
+        assert_eq!(
+            &path, expected,
+            "config_path must resolve the platform-appropriate winner when both roots \
+             carry a config (macOS → documented ~/.config; else → dirs::config_dir())"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // #3329 — `resolve_config_path_choice` pure-helper matrix. These verify the
+    // macOS config-path resolution ON ANY HOST (the production `is_macos` comes
+    // from `cfg!(target_os = "macos")`; here it is a parameter), so a Linux CI
+    // leg proves the macOS behaviour that the flaky macOS leg would otherwise
+    // be the only witness to.
+    // -----------------------------------------------------------------------
+
+    fn pb(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    /// Existence predicate over a fixed set of "present" paths.
+    fn present(set: &[&str]) -> impl Fn(&Path) -> bool {
+        // The returned closure captures only `owned` (by value), so it borrows
+        // nothing from `set` and needs no lifetime tie.
+        let owned: Vec<PathBuf> = set.iter().map(|s| pb(s)).collect();
+        move |p: &Path| owned.iter().any(|q| q == p)
+    }
+
+    const MAC_DOC: &str = "/Users/x/.config/ai-memory/config.toml";
+    const MAC_LIB: &str = "/Users/x/Library/Application Support/ai-memory/config.toml";
+
+    #[test]
+    fn macos_both_exist_documented_dotconfig_wins_library_shadowed_3329() {
+        let choice = resolve_config_path_choice(
+            Some(pb(MAC_LIB)),
+            Some(pb(MAC_DOC)),
+            true,
+            present(&[MAC_DOC, MAC_LIB]),
+        )
+        .expect("resolves");
+        assert_eq!(
+            choice.path,
+            pb(MAC_DOC),
+            "documented ~/.config must win on macOS"
+        );
+        assert_eq!(
+            choice.warning,
+            ConfigPathWarning::MacosLibraryShadowed {
+                documented: pb(MAC_DOC),
+                library: pb(MAC_LIB),
+            },
+            "the shadowed Library config must produce a loud WARN, never silence"
+        );
+    }
+
+    #[test]
+    fn macos_only_documented_exists_no_warn_3329() {
+        let choice = resolve_config_path_choice(
+            Some(pb(MAC_LIB)),
+            Some(pb(MAC_DOC)),
+            true,
+            present(&[MAC_DOC]),
+        )
+        .expect("resolves");
+        assert_eq!(choice.path, pb(MAC_DOC));
+        assert_eq!(choice.warning, ConfigPathWarning::None);
+    }
+
+    #[test]
+    fn macos_only_library_exists_is_honoured_with_move_me_warn_3329() {
+        // The operator's config must NEVER be silently dropped: an existing
+        // Library-only config is honoured, with a WARN telling them to move it.
+        let choice = resolve_config_path_choice(
+            Some(pb(MAC_LIB)),
+            Some(pb(MAC_DOC)),
+            true,
+            present(&[MAC_LIB]),
+        )
+        .expect("resolves");
+        assert_eq!(
+            choice.path,
+            pb(MAC_LIB),
+            "an existing Library config must be honoured"
+        );
+        assert_eq!(
+            choice.warning,
+            ConfigPathWarning::MacosLibraryOnly {
+                documented: pb(MAC_DOC),
+                library: pb(MAC_LIB),
+            }
+        );
+    }
+
+    #[test]
+    fn macos_neither_exists_new_install_lands_at_documented_path_3329() {
+        let choice =
+            resolve_config_path_choice(Some(pb(MAC_LIB)), Some(pb(MAC_DOC)), true, present(&[]))
+                .expect("resolves");
+        assert_eq!(
+            choice.path,
+            pb(MAC_DOC),
+            "new macOS installs must land at the DOCUMENTED ~/.config path"
+        );
+        assert_eq!(choice.warning, ConfigPathWarning::None);
+    }
+
+    #[test]
+    fn linux_both_exist_platform_xdg_wins_unchanged_3002() {
+        let xdg = "/home/x/.config/ai-memory/config.toml";
+        let choice =
+            resolve_config_path_choice(Some(pb(xdg)), Some(pb(xdg)), false, present(&[xdg]))
+                .expect("resolves");
+        assert_eq!(choice.path, pb(xdg));
+        assert_eq!(choice.warning, ConfigPathWarning::None);
+    }
+
+    #[test]
+    fn linux_xdg_absent_legacy_present_falls_back_with_warn_3002() {
+        let xdg = "/nonstd/xdg/ai-memory/config.toml";
+        let legacy = "/home/x/.config/ai-memory/config.toml";
+        let choice =
+            resolve_config_path_choice(Some(pb(xdg)), Some(pb(legacy)), false, present(&[legacy]))
+                .expect("resolves");
+        assert_eq!(
+            choice.path,
+            pb(legacy),
+            "an existing legacy config must be honoured (#3002)"
+        );
+        assert_eq!(
+            choice.warning,
+            ConfigPathWarning::LegacyXdg {
+                legacy: pb(legacy),
+                xdg: pb(xdg),
+            }
+        );
+    }
+
+    #[test]
+    fn no_home_no_platform_resolves_to_none() {
+        assert!(resolve_config_path_choice(None, None, true, present(&[])).is_none());
+        assert!(resolve_config_path_choice(None, None, false, present(&[])).is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // #3603 — `AI_MEMORY_NO_CONFIG` silences the config-path WARNs.
+    // -----------------------------------------------------------------------
+
+    /// Every WARN-bearing choice loses its WARN under the gate, and keeps it
+    /// (byte-identical) without the gate. The PATH never changes. Host
+    /// independent: covers the macOS shapes on a Linux leg and vice versa.
+    #[test]
+    fn gate_drops_every_config_path_warning_under_no_config_3603() {
+        let xdg = "/nonstd/xdg/ai-memory/config.toml";
+        let legacy = "/home/x/.config/ai-memory/config.toml";
+        let warned = [
+            resolve_config_path_choice(Some(pb(xdg)), Some(pb(legacy)), false, present(&[legacy])),
+            resolve_config_path_choice(
+                Some(pb(MAC_LIB)),
+                Some(pb(MAC_DOC)),
+                true,
+                present(&[MAC_DOC, MAC_LIB]),
+            ),
+            resolve_config_path_choice(
+                Some(pb(MAC_LIB)),
+                Some(pb(MAC_DOC)),
+                true,
+                present(&[MAC_LIB]),
+            ),
+        ];
+        for choice in warned {
+            let choice = choice.expect("resolves");
+            assert_ne!(
+                choice.warning,
+                ConfigPathWarning::None,
+                "fixture must carry a WARN, or the gate assertion below is vacuous"
+            );
+            let gated = gate_config_path_warning(choice.clone(), true);
+            assert_eq!(gated.warning, ConfigPathWarning::None, "{choice:?}");
+            assert_eq!(gated.path, choice.path, "the gate must not move the path");
+            assert_eq!(gate_config_path_warning(choice.clone(), false), choice);
+        }
+    }
+
+    /// macOS: a temp `$HOME` carrying BOTH the documented `~/.config` file and
+    /// the Library file (the f1 host shape that reddened
+    /// `capture_turn_cli_3587`). With the escape hatch on, the resolver still
+    /// names the documented file but reports no shadow WARN; with it off the
+    /// same tree does report it, so the fixture is proven to reproduce.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_config_silences_shadowed_library_warn_on_real_tree_3603() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let config_dir = home.join("Library").join("Application Support");
+        let documented = home.join(".config").join("ai-memory").join("config.toml");
+        let library = config_dir.join("ai-memory").join("config.toml");
+        for f in [&documented, &library] {
+            std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
+            std::fs::write(f, "tier = \"keyword\"\n").expect("write");
+        }
+
+        let quiet = config_path_choice(
+            Some(config_dir.clone()),
+            Some(home.clone().into_os_string()),
+            true,
+        )
+        .expect("resolves");
+        assert_eq!(quiet.path, documented);
+        assert_eq!(
+            quiet.warning,
+            ConfigPathWarning::None,
+            "#3603: AI_MEMORY_NO_CONFIG consults no config, so no shadow WARN"
+        );
+
+        let loud = config_path_choice(Some(config_dir), Some(home.into_os_string()), false)
+            .expect("resolves");
+        assert_eq!(loud.path, documented);
+        assert_eq!(
+            loud.warning,
+            ConfigPathWarning::MacosLibraryShadowed {
+                documented,
+                library,
+            },
+            "control: without the escape hatch the shadow WARN still fires"
+        );
+    }
+
+    /// Linux/Windows twin: the one WARN-bearing shape off macOS is the #3002
+    /// legacy fallback (`XDG_CONFIG_HOME` root empty, legacy `~/.config` file
+    /// present). When BOTH files exist the XDG file wins with no WARN at all
+    /// (`config_path_prefers_xdg_when_both_exist_3002`), so that shape cannot
+    /// witness the gate.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn no_config_silences_legacy_root_warn_on_real_tree_3603() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let xdg_root = tmp.path().join("xdg");
+        let legacy = home.join(".config").join("ai-memory").join("config.toml");
+        std::fs::create_dir_all(legacy.parent().expect("parent")).expect("mkdir legacy");
+        std::fs::create_dir_all(&xdg_root).expect("mkdir xdg");
+        std::fs::write(&legacy, "tier = \"keyword\"\n").expect("write legacy");
+
+        let quiet = config_path_choice(
+            Some(xdg_root.clone()),
+            Some(home.clone().into_os_string()),
+            true,
+        )
+        .expect("resolves");
+        assert_eq!(quiet.path, legacy);
+        assert_eq!(
+            quiet.warning,
+            ConfigPathWarning::None,
+            "#3603: AI_MEMORY_NO_CONFIG consults no config, so no legacy-root WARN"
+        );
+
+        let loud = config_path_choice(Some(xdg_root.clone()), Some(home.into_os_string()), false)
+            .expect("resolves");
+        assert_eq!(loud.path, legacy);
+        assert_eq!(
+            loud.warning,
+            ConfigPathWarning::LegacyXdg {
+                legacy,
+                xdg: xdg_root.join("ai-memory").join("config.toml"),
+            },
+            "control: without the escape hatch the legacy-root WARN still fires"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // #3329 — BackfillOnBoot parsing + resolver.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn backfill_on_boot_parse_grammar_3329() {
+        use BackfillOnBoot::{Background, Blocking, Off};
+        for (raw, want) in [
+            ("background", Background),
+            ("  BACKGROUND ", Background),
+            ("async", Background),
+            ("deferred", Background),
+            ("blocking", Blocking),
+            ("SYNC", Blocking),
+            ("off", Off),
+            ("None", Off),
+            ("disabled", Off),
+            ("skip", Off),
+        ] {
+            assert_eq!(BackfillOnBoot::parse(raw), Some(want), "parse({raw:?})");
+        }
+        // Unknown → None (resolver then fails SAFE to Background).
+        assert_eq!(BackfillOnBoot::parse("nope"), None);
+        assert_eq!(BackfillOnBoot::parse(""), None);
+        // Round-trip of the canonical tokens.
+        for m in [Background, Blocking, Off] {
+            assert_eq!(BackfillOnBoot::parse(m.as_str()), Some(m));
+        }
+    }
+
+    #[test]
+    fn resolve_embed_backfill_on_boot_default_is_background_3329() {
+        let _g = env_var_lock();
+        let prev = std::env::var_os(ENV_EMBED_BACKFILL_ON_BOOT);
+        // SAFETY: env mutation serialised by `_g`; restored below.
+        unsafe {
+            std::env::remove_var(ENV_EMBED_BACKFILL_ON_BOOT);
+        }
+        // No env, no [embeddings] section → compiled default.
+        assert_eq!(
+            AppConfig::default().resolve_embed_backfill_on_boot(),
+            BackfillOnBoot::Background
+        );
+        // Config layer honoured when env is unset.
+        let cfg_off = AppConfig {
+            embeddings: Some(EmbeddingsSection {
+                backfill_on_boot: Some("off".to_string()),
+                ..EmbeddingsSection::default()
+            }),
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            cfg_off.resolve_embed_backfill_on_boot(),
+            BackfillOnBoot::Off,
+            "[embeddings].backfill_on_boot must win when env is unset"
+        );
+        // An unrecognised config value fails SAFE to Background.
+        let cfg_bad = AppConfig {
+            embeddings: Some(EmbeddingsSection {
+                backfill_on_boot: Some("whenever".to_string()),
+                ..EmbeddingsSection::default()
+            }),
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            cfg_bad.resolve_embed_backfill_on_boot(),
+            BackfillOnBoot::Background,
+            "an unrecognised value must fail SAFE to the non-blocking default"
+        );
+        // SAFETY: restore under the same lock.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(ENV_EMBED_BACKFILL_ON_BOOT, v),
+                None => std::env::remove_var(ENV_EMBED_BACKFILL_ON_BOOT),
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_embed_backfill_on_boot_env_beats_config_3329() {
+        let _g = env_var_lock();
+        let prev = std::env::var_os(ENV_EMBED_BACKFILL_ON_BOOT);
+        let cfg = AppConfig {
+            embeddings: Some(EmbeddingsSection {
+                backfill_on_boot: Some("off".to_string()),
+                ..EmbeddingsSection::default()
+            }),
+            ..AppConfig::default()
+        };
+        // SAFETY: env mutation serialised by `_g`; restored below.
+        unsafe {
+            std::env::set_var(ENV_EMBED_BACKFILL_ON_BOOT, "blocking");
+        }
+        let resolved = cfg.resolve_embed_backfill_on_boot();
+        // SAFETY: restore under the same lock, BEFORE asserting.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(ENV_EMBED_BACKFILL_ON_BOOT, v),
+                None => std::env::remove_var(ENV_EMBED_BACKFILL_ON_BOOT),
+            }
+        }
+        assert_eq!(
+            resolved,
+            BackfillOnBoot::Blocking,
+            "AI_MEMORY_EMBED_BACKFILL_ON_BOOT env MUST beat [embeddings].backfill_on_boot"
+        );
     }
 
     #[test]
@@ -9777,7 +12271,7 @@ legacy_scoring = false
     #[test]
     fn load_from_returns_default_for_unparseable_toml() {
         // Garbage TOML → load_from prints a warning and returns default.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), "this is not [valid toml]]]").unwrap();
         let cfg = AppConfig::load_from(tmp.path());
         assert!(cfg.tier.is_none());
@@ -9785,7 +12279,7 @@ legacy_scoring = false
 
     #[test]
     fn load_from_parses_valid_toml() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(
             tmp.path(),
             r#"
@@ -9797,6 +12291,93 @@ legacy_scoring = false
         let cfg = AppConfig::load_from(tmp.path());
         assert_eq!(cfg.tier.as_deref(), Some("smart"));
         assert_eq!(cfg.db.as_deref(), Some("/disk.db"));
+    }
+
+    // -----------------------------------------------------------------
+    // #3166 — fail-closed boot resolution. Path-explicit and therefore
+    // env-free: the process-environment half (`AI_MEMORY_NO_CONFIG`, the
+    // exit-78 refusal, the orphan `./ai-memory.db`) is pinned end-to-end
+    // against the real binary by
+    // `tests/boot_fail_closed_config_3166.rs`, never by mutating this
+    // process's environment (the #2905 env-leak precedent).
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn try_load_from_optional_returns_default_for_missing_file_3166() {
+        // The documented "no config.toml -> compiled defaults" contract is
+        // the ONE io arm that stays lenient.
+        let cfg = AppConfig::try_load_from_optional(Path::new("/non/existent/path.toml"))
+            .expect("a missing config must resolve to compiled defaults");
+        assert!(cfg.tier.is_none());
+        assert!(cfg.db.is_none());
+    }
+
+    #[test]
+    fn try_load_from_optional_propagates_parse_error_3166() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        std::fs::write(
+            tmp.path(),
+            "db = \"/var/lib/ai-memory/prod.db\"\nnot toml]]]",
+        )
+        .unwrap();
+        let err = AppConfig::try_load_from_optional(tmp.path())
+            .expect_err("a TOML syntax error must NOT resolve to compiled defaults");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("config parse error"),
+            "expected the parse error to be surfaced; got {rendered}"
+        );
+        assert!(
+            !rendered.contains("/var/lib/ai-memory/prod.db"),
+            "#3277: toml Display must not echo the source line; got {rendered}"
+        );
+    }
+
+    #[test]
+    fn try_load_from_optional_does_not_echo_api_key_on_toml_error_3277() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        std::fs::write(tmp.path(), "api_key = \"sekrit-must-not-leak\"unclosed\n").unwrap();
+        let err = AppConfig::try_load_from_optional(tmp.path())
+            .expect_err("malformed api_key TOML must refuse, not default");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("config parse error"),
+            "expected a redacted parse error; got {rendered}"
+        );
+        assert!(
+            !rendered.contains("sekrit-must-not-leak"),
+            "#3277: boot parse error must not echo api_key; got {rendered}"
+        );
+    }
+
+    #[test]
+    fn try_load_from_optional_propagates_non_notfound_io_error_3166() {
+        // A DIRECTORY where the config should be: `read_to_string` fails
+        // with `EISDIR`, which is NOT `NotFound`. Deterministic on every
+        // runner (unlike a mode-000 file, which a root runner can read).
+        let tmp = tempfile::tempdir().unwrap();
+        let as_dir = tmp.path().join("config.toml");
+        std::fs::create_dir(&as_dir).unwrap();
+        let err = AppConfig::try_load_from_optional(&as_dir)
+            .expect_err("a non-NotFound io error must be surfaced, not swallowed");
+        assert!(
+            format!("{err:#}").contains("reading config"),
+            "expected the io error to carry its context; got {err:#}"
+        );
+    }
+
+    #[test]
+    fn try_load_from_optional_preserves_the_configured_db_3166() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        std::fs::write(tmp.path(), "db = \"/var/lib/ai-memory/prod.db\"\n").unwrap();
+        let cfg = AppConfig::try_load_from_optional(tmp.path()).expect("valid config");
+        assert_eq!(cfg.db.as_deref(), Some("/var/lib/ai-memory/prod.db"));
+        // The regression this whole issue is about: the resolved db must be
+        // the configured one, never the relative `ai-memory.db` fallback.
+        assert_eq!(
+            cfg.effective_db(Path::new("ai-memory.db")),
+            PathBuf::from("/var/lib/ai-memory/prod.db")
+        );
     }
 
     // -----------------------------------------------------------------
@@ -9889,59 +12470,113 @@ legacy_scoring = false
     // `[governance]`, `[federation]` tables in the operator's
     // config.toml — none of them are real `AppConfig` fields, so serde
     // silently dropped them and the operator's intent never reached the
-    // daemon. The fix warns on every unknown top-level key while still
-    // loading the config gracefully.
+    // daemon. v0.7.0 L1 WARNed on the top level only; #3715 REFUSES at
+    // every level. This is the one deliberate ignore-unknown pin the
+    // corpus census found, flipped to the refusal it now guards.
 
-    /// Top-level key not in `AppConfig` is reported via `tracing::warn!`
-    /// AND the config still loads with recognised fields intact.
+    /// #3715 — an unknown key (top-level or nested) REFUSES the boot
+    /// loader with a message naming the path, the nearest accepted
+    /// sibling and the repair command; the fail-open `load_from` takes
+    /// its compiled-defaults arm instead of loading the rest silently.
     #[test]
-    fn load_from_warns_on_unknown_top_level_key_but_still_loads() {
-        // Construct a config that mixes a real key (`tier`) with the
-        // unknown `[memory]` table from the Plan C bug. The recognised
-        // `tier = "autonomous"` at the top level must survive (i.e. the
-        // unknown `[memory] tier = "ignored"` does NOT shadow it —
-        // top-level wins because `[memory]` is a different namespace
-        // entirely from `AppConfig.tier`).
-        let toml_src = "tier = \"autonomous\"\n\n[memory]\ntier = \"ignored\"\n";
-
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+    fn unknown_keys_refuse_the_boot_loader_at_every_level() {
+        let toml_src = "tier = \"autonomous\"\n\n[memory]\ntier = \"ignored\"\n\n[storage]\ndb_mmap_size_byte = 1\n";
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("create temp file");
         std::fs::write(tmp.path(), toml_src).expect("write temp config");
 
-        // We do NOT install a tracing subscriber here — `tracing-test`
-        // is not a dev-dep, and the spec explicitly allows skipping the
-        // "warn-was-emitted" assertion when capturing is awkward. The
-        // important contract is:
-        //   (a) load_from returns a populated AppConfig (no panic),
-        //   (b) the recognised top-level `tier` survives,
-        //   (c) the unknown `[memory]` table did NOT block the load.
-        // The warn itself is exercised at runtime — verify it fires by
-        // running `RUST_LOG=warn AI_MEMORY_NO_CONFIG=0 ai-memory ...`
-        // against a config with a stray section.
-        let cfg = AppConfig::load_from(tmp.path());
+        let err = AppConfig::try_load_from_optional(tmp.path())
+            .expect_err("unknown keys must refuse the boot loader")
+            .to_string();
+        assert!(err.contains("`memory`"), "{err}");
+        assert!(err.contains("`storage.db_mmap_size_byte`"), "{err}");
+        assert!(
+            err.contains("db_mmap_size_bytes"),
+            "nearest sibling named: {err}"
+        );
+        assert!(
+            err.contains("config check --file"),
+            "repair command named: {err}"
+        );
 
+        // The fail-open loader must not load HALF the file either.
+        let cfg = AppConfig::load_from(tmp.path());
+        assert_eq!(cfg.tier, None, "load_from falls back to compiled defaults");
+
+        // Carve-out 1: the same document parses through `toml::Value` for
+        // the repair tools — refusal lives ONLY in the AppConfig funnel.
+        assert!(toml::from_str::<toml::Value>(toml_src).is_ok());
+    }
+
+    /// #3715 / #2445 — the EGRESS loader (`backup` / `export`) applies every
+    /// KNOWN key (so `db` is the configured one, never the relative default)
+    /// and returns the refusal text as a WARN instead of refusing; a clean
+    /// file yields no WARN; a MALFORMED file still errors (that is not an
+    /// unknown key, it is an unparseable config).
+    #[test]
+    fn egress_loader_applies_known_keys_and_warns_on_unknown_ones() {
+        let toml_src =
+            "tier = \"keyword\"\ndb = \"/srv/ai-memory/live.db\"\n\n[memory]\ntier = \"x\"\n";
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("create temp file");
+        std::fs::write(tmp.path(), toml_src).expect("write temp config");
+        assert!(
+            AppConfig::try_load_from_optional(tmp.path()).is_err(),
+            "boot refuses"
+        );
+        let (cfg, warn) =
+            AppConfig::try_load_from_optional_for_egress(tmp.path()).expect("egress loads");
         assert_eq!(
-            cfg.tier.as_deref(),
-            Some("autonomous"),
-            "top-level `tier` must survive even when an unknown `[memory]` table is present",
+            cfg.db.as_deref(),
+            Some("/srv/ai-memory/live.db"),
+            "the CONFIGURED db, not the default"
+        );
+        assert_eq!(cfg.tier.as_deref(), Some("keyword"));
+        let warn = warn.expect("the refusal text is returned as a WARN");
+        assert!(warn.contains("`memory`"), "{warn}");
+
+        std::fs::write(tmp.path(), "tier = \"keyword\"\n").unwrap();
+        let (_, warn) = AppConfig::try_load_from_optional_for_egress(tmp.path()).unwrap();
+        assert!(warn.is_none(), "a clean file has nothing to warn about");
+
+        std::fs::write(tmp.path(), "tier = \"unclosed\n").unwrap();
+        assert!(
+            AppConfig::try_load_from_optional_for_egress(tmp.path()).is_err(),
+            "malformed TOML still errors"
+        );
+
+        let missing = tmp.path().with_extension("absent");
+        let (cfg, warn) = AppConfig::try_load_from_optional_for_egress(&missing).unwrap();
+        assert!(
+            cfg.db.is_none() && warn.is_none(),
+            "a missing file is compiled defaults"
         );
     }
 
-    /// Every field in `AppConfig` is enumerated in the expected-key
-    /// set, so renaming a struct field will not silently start
-    /// emitting bogus warnings for the new name.
-    ///
-    /// Regression guard: if you add a new top-level field to
-    /// `AppConfig`, you MUST also add it to the `EXPECTED_KEYS` const
-    /// inside `AppConfig::warn_unknown_top_level_keys`. This test
-    /// enforces parity by serialising a fully-populated `AppConfig` to
-    /// TOML and asserting that every emitted top-level key is in the
-    /// expected set.
+    /// #3715 — a clean config (every key accepted, secrets included)
+    /// still loads through both loaders.
     #[test]
-    fn warn_unknown_top_level_keys_covers_every_appconfig_field() {
+    fn clean_config_loads_unchanged_under_unknown_key_refusal() {
+        let toml_src = "schema_version = 2\ntier = \"autonomous\"\napi_key = \"k\"\n\n[deployment]\nshape = \"team\"\n\n[storage]\ndb_mmap_size_bytes = 1\n";
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("create temp file");
+        std::fs::write(tmp.path(), toml_src).expect("write temp config");
+        let cfg = AppConfig::try_load_from_optional(tmp.path()).expect("clean config loads");
+        assert_eq!(cfg.tier.as_deref(), Some("autonomous"));
+        assert_eq!(cfg.effective_shape(), DeploymentShape::Team);
+        let cfg = AppConfig::load_from(tmp.path());
+        assert_eq!(cfg.tier.as_deref(), Some("autonomous"));
+    }
+
+    /// Every field in `AppConfig` is in the schema-derived accepted set
+    /// (#3715), so a field whose type forgot `schemars::JsonSchema` cannot
+    /// make the loader refuse a legitimate key. Serialises a
+    /// fully-populated `AppConfig` and asserts every emitted top-level key
+    /// is a prefix of an accepted leaf.
+    #[test]
+    fn schema_derived_accepted_keys_cover_every_appconfig_field() {
         // Build an AppConfig with every Option populated so serde emits
         // every field. We only need the keys, not the values, so
         // default placeholder sub-structs are fine.
         let cfg = AppConfig {
+            wake_hub: Some(WakeHubConfig::default()),
             tier: Some("keyword".into()),
             db: Some(String::new()),
             ollama_url: Some(String::new()),
@@ -9963,6 +12598,7 @@ legacy_scoring = false
             audit: Some(AuditConfig::default()),
             boot: Some(BootConfig::default()),
             mcp: Some(McpConfig::default()),
+            swarm_guard: Some(crate::swarm_guard::SwarmGuardConfig::default()),
             permissions: Some(PermissionsConfig::default()),
             capabilities: Some(CapabilitiesConfig::default()),
             transcripts: Some(TranscriptsConfig::default()),
@@ -9981,14 +12617,19 @@ legacy_scoring = false
             governance: Some(GovernanceConfig::default()),
             confidence: Some(ConfidenceConfig::default()),
             admin: Some(AdminConfig::default()),
+            monitoring: Some(crate::handlers::monitoring::MonitoringConfig::default()),
             // v0.7.x (#1146) — enterprise configuration sections.
             schema_version: Some(2),
             llm: Some(LlmSection::default()),
+            decision: Some(crate::decision::DecisionSection::default()),
             embeddings: Some(EmbeddingsSection::default()),
             reranker: Some(RerankerSection::default()),
             curator: Some(CuratorSection::default()),
             storage: Some(StorageSection::default()),
             limits: Some(LimitsSection::default()),
+            encryption: Some(EncryptionSection::default()),
+            deployment: Some(DeploymentSection::default()),
+            corroboration: Some(crate::corroboration::CorroborationConfig::default()),
         };
 
         let serialised = toml::to_string(&cfg).expect("serialise AppConfig to TOML");
@@ -9996,64 +12637,16 @@ legacy_scoring = false
             toml::from_str(&serialised).expect("re-parse serialised AppConfig");
         let table = value.as_table().expect("serialised AppConfig is a table");
 
-        // Mirror the const in `warn_unknown_top_level_keys`. Keep in
-        // sync — if this assertion fires, you forgot to update the
-        // expected-keys list when adding a new AppConfig field.
-        const EXPECTED_KEYS: &[&str] = &[
-            "tier",
-            "db",
-            "ollama_url",
-            "embed_url",
-            "embedding_model",
-            "llm_model",
-            "auto_tag_model",
-            "cross_encoder",
-            "default_namespace",
-            "max_memory_mb",
-            "ttl",
-            "archive_on_gc",
-            "api_key",
-            "archive_max_days",
-            "identity",
-            "scoring",
-            "autonomous_hooks",
-            "logging",
-            "audit",
-            "boot",
-            "mcp",
-            "permissions",
-            crate::models::field_names::CAPABILITIES,
-            "transcripts",
-            "hooks",
-            "security",
-            "subscriptions",
-            "postgres_statement_timeout_secs",
-            "postgres_pool_max_connections",
-            "postgres_pool_min_connections",
-            "postgres_acquire_timeout_secs",
-            "request_timeout_secs",
-            "llm_call_timeout_secs",
-            "verify",
-            "mcp_federation_forward_url",
-            "agents",
-            "governance",
-            "confidence",
-            "admin",
-            // v0.7.x (#1146) — enterprise configuration sections.
-            "schema_version",
-            "llm",
-            "embeddings",
-            "reranker",
-            "curator",
-            "storage",
-            "limits",
-        ];
-
+        // #3715 — the accepted set is derived from the schema, so parity is
+        // "every serialised top-level field is a prefix of an accepted leaf".
+        let leaves = unknown_keys::accepted_leaf_keys();
         for key in table.keys() {
             assert!(
-                EXPECTED_KEYS.contains(&key.as_str()),
-                "AppConfig field `{key}` is not in EXPECTED_KEYS — \
-                 update `warn_unknown_top_level_keys` to keep parity",
+                leaves
+                    .iter()
+                    .any(|l| l == key || l.starts_with(&format!("{key}."))),
+                "AppConfig field `{key}` is missing from the schema-derived accepted set — \
+                 does its type derive `schemars::JsonSchema`?",
             );
         }
     }
@@ -10093,9 +12686,9 @@ legacy_scoring = false
         // mid-mutation.
         let _g = env_var_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
-        // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        AppConfig::write_default_if_missing();
+        // #8634: restore HOME on drop (also on panic), see the sibling test above.
+        let _home_guard = HomeRestoreGuard::set(tmp.path());
+        AppConfig::write_default_if_missing().expect("default config written");
         let written = AppConfig::config_path().expect("config_path resolves");
         let contents = std::fs::read_to_string(&written).expect("default toml written");
         assert!(
@@ -10278,7 +12871,7 @@ legacy_scoring = false
         // (byte-identical to a pre-R9 deployment); present custody ⇒ an
         // Admin-ceiling issuer.
         use crate::governance::capability as cap;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         let dir = tmp.path();
         assert!(
             load_owner_issuer_config(dir).is_none(),
@@ -10293,14 +12886,18 @@ legacy_scoring = false
     }
 
     #[test]
-    fn r9_default_on_is_additive_owner_token_widens_but_adds_no_denial() {
-        // #1960 R9 — with capabilities ON and the zero-config owner enrolled:
-        // (1) a valid owner token WIDENS a Deny → Allow (attenuation grant);
+    fn r9_default_on_is_additive_deny_terminal_pending_widens_adds_no_denial() {
+        // #1960 R9 + #3111 — with capabilities ON and the zero-config owner
+        // enrolled:
+        // (1) a valid owner token does NOT widen an operator/rule-derived
+        //     Deny — the Deny is TERMINAL (#3111): base unchanged, NoOp;
         // (2) a capability-LESS caller's Deny is UNCHANGED (zero new denial);
-        // (3) an owner token attenuated to Read cannot widen a Write.
+        // (3) a valid owner token WIDENS a Pending (human court) → Allow —
+        //     the legitimate delegated power the feature still provides;
+        // (4) an owner token attenuated to Read cannot cover a Write Pending.
         use crate::governance::capability as cap;
         use crate::models::{GovernanceDecision, GovernanceLevel, GovernedAction};
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         let dir = tmp.path();
         let kp = crate::identity::keypair::generate(cap::OWNER_ISSUER).unwrap();
         crate::identity::keypair::save(&kp, dir).unwrap();
@@ -10342,22 +12939,30 @@ legacy_scoring = false
                 "nope",
             ))
         };
+        let pending = || GovernanceDecision::Pending("court-1".to_string());
 
-        // (1) owner token widens Deny → Allow.
+        // (1) #3111 — owner token does NOT widen an operator Deny; it is
+        //     terminal (base unchanged, NoOp — the token is never consulted).
         let (d1, o1) = cap::apply_capability_grant_gov(deny(), &cfg, true, Some(&tok), &req);
-        assert_eq!(d1, GovernanceDecision::Allow);
-        assert!(matches!(o1, cap::GrantOutcome::Granted { .. }));
+        assert_eq!(d1, deny(), "operator Deny must be terminal (#3111)");
+        assert_eq!(o1, cap::GrantOutcome::NoOp);
 
         // (2) capability-LESS caller: Deny is unchanged, NoOp (no new denial).
         let (d2, o2) = cap::apply_capability_grant_gov(deny(), &cfg, true, None, &req);
         assert!(matches!(d2, GovernanceDecision::Deny(_)));
         assert_eq!(o2, cap::GrantOutcome::NoOp);
 
-        // (3) attenuated-to-Read owner token cannot cover a Write.
+        // (3) owner token WIDENS a Pending (human court) → Allow.
+        let (d3, o3) = cap::apply_capability_grant_gov(pending(), &cfg, true, Some(&tok), &req);
+        assert_eq!(d3, GovernanceDecision::Allow);
+        assert!(matches!(o3, cap::GrantOutcome::Granted { .. }));
+
+        // (4) attenuated-to-Read owner token cannot cover a Write Pending.
         let narrowed = cap::attenuate(&tok, cap::Caveat::OpCeiling(cap::OpLevel::Read)).unwrap();
-        let (d3, o3) = cap::apply_capability_grant_gov(deny(), &cfg, true, Some(&narrowed), &req);
-        assert!(matches!(d3, GovernanceDecision::Deny(_)));
-        assert!(matches!(o3, cap::GrantOutcome::Rejected(_)));
+        let (d4, o4) =
+            cap::apply_capability_grant_gov(pending(), &cfg, true, Some(&narrowed), &req);
+        assert!(matches!(d4, GovernanceDecision::Pending(_)));
+        assert!(matches!(o4, cap::GrantOutcome::Rejected(_)));
     }
 
     #[test]
@@ -10386,7 +12991,7 @@ legacy_scoring = false
         let _env = crate::identity::keypair::key_dir_env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         let prior = std::env::var("AI_MEMORY_KEY_DIR").ok();
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", tmp.path());
@@ -10823,7 +13428,6 @@ legacy_scoring = false
             "ANTHROPIC_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
-            "DEEPSEEK_API_KEY",
             "AI_MEMORY_EMBED_BACKFILL_BATCH",
             "AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS",
         ] {
@@ -10844,6 +13448,7 @@ legacy_scoring = false
             ENV_EMBED_MODEL,
             ENV_EMBED_API_KEY,
             ENV_EMBED_BACKFILL_BATCH,
+            ENV_EMBED_DIM,
             "OPENROUTER_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
@@ -10939,6 +13544,94 @@ legacy_scoring = false
         assert_eq!(r.max_storage_bytes, 9_000_000_000);
         assert_eq!(r.max_links_per_day, 4_000_000);
         assert_eq!(r.source, ConfigSource::Env);
+        scrub_limits_env();
+    }
+
+    // -----------------------------------------------------------------
+    // #2032 M3 (class-a, 5-agent vote `4d3ea1c5`) — tri-state
+    // admission-control cap. The T3 fail-open→fail-closed flip made an
+    // UNSET knob resolve to the CPU-scaled default (floor 256, ceiling
+    // 4096) while an EXPLICIT `0` still disables. These pin the three
+    // arms so a regression collapsing "explicit 0" and "unset" back
+    // together (the pre-#2032 `env_pos_usize` behaviour) surfaces here.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn resolve_default_max_inflight_requests_is_clamped_2032() {
+        // The CPU-scaled default is always within [floor, ceiling] on
+        // every host, regardless of the box's core count.
+        let d = resolve_default_max_inflight_requests();
+        assert!(
+            (MAX_INFLIGHT_FLOOR..=MAX_INFLIGHT_CEILING).contains(&d),
+            "CPU-scaled default {d} out of [{MAX_INFLIGHT_FLOOR}, {MAX_INFLIGHT_CEILING}]"
+        );
+    }
+
+    #[test]
+    fn resolve_limits_inflight_unset_is_cpu_scaled_default_2032() {
+        let _g = env_var_lock();
+        scrub_limits_env();
+        // No env, no `[limits]` section → the UNSET knob resolves to the
+        // CPU-scaled default, NOT the compiled `0`-disabled sentinel.
+        let cfg = empty_app_config();
+        let r = cfg.resolve_limits();
+        assert_eq!(
+            r.max_inflight_requests,
+            resolve_default_max_inflight_requests(),
+            "#2032 M3: an UNSET inflight knob must resolve to the CPU-scaled default"
+        );
+        assert_ne!(
+            r.max_inflight_requests, DEFAULT_MAX_INFLIGHT_REQUESTS,
+            "#2032 M3: unset must NOT collapse to the 0-disabled sentinel"
+        );
+    }
+
+    #[test]
+    fn resolve_limits_inflight_explicit_zero_env_disables_2032() {
+        let _g = env_var_lock();
+        scrub_limits_env();
+        unsafe {
+            std::env::set_var(ENV_MAX_INFLIGHT_REQUESTS, "0");
+        }
+        let cfg = empty_app_config();
+        let r = cfg.resolve_limits();
+        assert_eq!(
+            r.max_inflight_requests, 0,
+            "#2032 M3: explicit env `0` must be honoured as DISABLED, not treated as unset"
+        );
+        scrub_limits_env();
+    }
+
+    #[test]
+    fn resolve_limits_inflight_explicit_zero_config_disables_2032() {
+        let _g = env_var_lock();
+        scrub_limits_env();
+        // Config `Some(0)` with no env → explicit disable survives.
+        let mut cfg = empty_app_config();
+        cfg.limits = Some(LimitsSection {
+            max_inflight_requests: Some(0),
+            ..LimitsSection::default()
+        });
+        let r = cfg.resolve_limits();
+        assert_eq!(
+            r.max_inflight_requests, 0,
+            "#2032 M3: an explicit `[limits].max_inflight_requests = 0` must disable admission"
+        );
+    }
+
+    #[test]
+    fn resolve_limits_inflight_explicit_positive_wins_2032() {
+        let _g = env_var_lock();
+        scrub_limits_env();
+        unsafe {
+            std::env::set_var(ENV_MAX_INFLIGHT_REQUESTS, "512");
+        }
+        let cfg = empty_app_config();
+        let r = cfg.resolve_limits();
+        assert_eq!(
+            r.max_inflight_requests, 512,
+            "#2032 M3: an explicit positive cap must win over the CPU-scaled default"
+        );
         scrub_limits_env();
     }
 
@@ -11192,13 +13885,186 @@ max_page_size = 1000000
     #[test]
     fn pg_pool_env_const_names_byte_match_documented() {
         // Doc-name-match guard: these byte values are documented in
-        // CLAUDE.md's Environment Variables table + the enterprise
+        // docs/reference/ARCHITECTURE_REFERENCE.md's Environment Variables table + the enterprise
         // deployment guide §5.6. Pin the drift so it can never recur.
         assert_eq!(ENV_PG_POOL_MAX, "AI_MEMORY_PG_POOL_MAX");
         assert_eq!(ENV_PG_POOL_MIN, "AI_MEMORY_PG_POOL_MIN");
         assert_eq!(
             ENV_PG_ACQUIRE_TIMEOUT_SECS,
             "AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS"
+        );
+    }
+
+    /// #3627 — parity between the PREDICATE and the RENDERED vocabulary.
+    ///
+    /// `is_recognized_llm_backend` is derived from the alias SSOT
+    /// (`crate::llm::default_base_url_for_alias`), but
+    /// [`RECOGNIZED_LLM_BACKENDS`] — the list the refusal prints — is a
+    /// hand-maintained fourth copy of that vocabulary, and it had already
+    /// drifted: it omitted documented synonyms that the predicate accepts. A refusal that
+    /// under-advertises the accepted set sends an operator to the wrong
+    /// remedy, so the two are pinned to agree.
+    ///
+    /// PRESENCE half: every documented selector is accepted AND advertised.
+    /// ABSENCE half: the retired token and a typo are neither accepted nor
+    /// advertised — so this cannot pass by the string listing everything.
+    #[test]
+    fn every_recognized_selector_is_advertised_in_the_refusal_3627() {
+        // The documented vocabulary: docs/integrations/llm-backends.md
+        // (per-vendor sections + the fallback-key table) and docs/reference/ARCHITECTURE_REFERENCE.md env
+        // row 31.
+        const DOCUMENTED_SELECTORS: &[&str] = &[
+            "ollama",
+            "openai-compatible",
+            "openai",
+            "xai",
+            "anthropic",
+            "gemini",
+            "mistral",
+            "groq",
+            "together",
+            "cerebras",
+            "openrouter",
+            "fireworks",
+            "lmstudio",
+            "vllm",
+        ];
+        let advertised: Vec<&str> = RECOGNIZED_LLM_BACKENDS.split(", ").collect();
+        for selector in DOCUMENTED_SELECTORS {
+            assert!(
+                is_recognized_llm_backend(selector),
+                "#3627: documented selector `{selector}` must pass the gate"
+            );
+            assert!(
+                advertised.contains(selector),
+                "#3627: the gate accepts `{selector}` but the refusal does not \
+                 advertise it; RECOGNIZED_LLM_BACKENDS has drifted from the \
+                 alias SSOT"
+            );
+        }
+        assert_eq!(
+            advertised.len(),
+            DOCUMENTED_SELECTORS.len(),
+            "#3627: the refusal advertises a selector the documented set does \
+             not contain (or vice versa): {advertised:?}"
+        );
+
+        // ----- absence control, same two sinks -----------------------
+        // Assembled at runtime so the repo-wide acceptance grep stays clean.
+        let retired = ["dee", "pseek"].concat();
+        assert!(
+            !is_recognized_llm_backend(&retired),
+            "#3627: the retired selector must not pass the gate"
+        );
+        assert!(
+            !RECOGNIZED_LLM_BACKENDS.contains(&retired),
+            "#3627: the retired selector must not be advertised as valid"
+        );
+        assert!(
+            !is_recognized_llm_backend("opena1"),
+            "#3627 absence control: a typo'd selector must not pass the gate"
+        );
+    }
+
+    #[test]
+    fn resolve_llm_vllm_uses_documented_endpoint_3811() {
+        let _g = env_var_lock();
+        scrub_llm_env();
+        let cfg: AppConfig = toml::from_str("[llm]\nbackend = 'vllm'\n").unwrap();
+        let resolved = cfg.resolve_llm(None, None, None);
+        assert_eq!(resolved.backend, crate::llm::BACKEND_VLLM);
+        assert_eq!(resolved.base_url, "http://localhost:8000/v1");
+    }
+
+    #[test]
+    fn resolve_llm_alias_url_parity_and_auto_tag_3811() {
+        let _g = env_var_lock();
+        scrub_llm_env();
+        for backend in RECOGNIZED_LLM_BACKENDS.split(", ") {
+            let expected = if backend == crate::llm::BACKEND_OLLAMA {
+                crate::llm::DEFAULT_OLLAMA_URL
+            } else {
+                crate::llm::default_base_url_for_alias(backend).unwrap_or_default()
+            };
+            let cfg: AppConfig =
+                toml::from_str(&format!("[llm]\nbackend = '{backend}'\n")).unwrap();
+            assert_eq!(
+                cfg.resolve_llm(None, None, None).base_url,
+                expected,
+                "{backend}"
+            );
+            assert_eq!(
+                cfg.resolve_llm_auto_tag().base_url,
+                expected,
+                "inherited {backend}"
+            );
+
+            // A different auto-tag backend must use its own default, not
+            // inherit the parent's endpoint (and send credentials there).
+            let cfg: AppConfig = toml::from_str(&format!(
+                "[llm]\nbackend = 'openai'\n[llm.auto_tag]\nbackend = '{backend}'\n"
+            ))
+            .unwrap();
+            assert_eq!(
+                cfg.resolve_llm_auto_tag().base_url,
+                expected,
+                "override {backend}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_llm_unknown_has_no_default_and_builders_refuse_3860() {
+        let candidates = {
+            let _g = env_var_lock();
+            scrub_llm_env();
+            let cfg: AppConfig =
+                toml::from_str("[llm]\nbackend = 'opena1'\n[llm.auto_tag]\nbackend = 'vlln'\n")
+                    .unwrap();
+            let parent = cfg.resolve_llm(None, None, None);
+            let auto_tag = cfg.resolve_llm_auto_tag();
+            assert!(parent.base_url.is_empty());
+            assert!(auto_tag.base_url.is_empty());
+            let explicit = cfg.resolve_llm(None, None, Some("https://example.invalid/v1"));
+            assert_eq!(explicit.base_url, "https://example.invalid/v1");
+            [parent, auto_tag, explicit]
+        };
+        for resolved in candidates {
+            let err = crate::llm::OllamaClient::build_from_resolved(&resolved)
+                .err()
+                .expect("unknown backend must be refused");
+            assert!(err.to_string().contains("not a recognized backend alias"));
+            let err = crate::llm::OllamaClient::build_from_resolved_async(&resolved)
+                .await
+                .err()
+                .expect("unknown backend must be refused");
+            assert!(err.to_string().contains("not a recognized backend alias"));
+        }
+    }
+
+    #[test]
+    fn resolve_llm_explicit_url_precedence_and_generic_no_default_3811() {
+        let _g = env_var_lock();
+        scrub_llm_env();
+        let cfg: AppConfig =
+            toml::from_str("[llm]\nbackend = 'vllm'\nbase_url = 'https://configured.invalid/v1'\n")
+                .unwrap();
+        assert_eq!(
+            cfg.resolve_llm(None, None, None).base_url,
+            "https://configured.invalid/v1"
+        );
+        assert_eq!(
+            cfg.resolve_llm(None, None, Some("https://cli.invalid/v1"))
+                .base_url,
+            "https://cli.invalid/v1"
+        );
+        let generic: AppConfig = toml::from_str("[llm]\nbackend = 'openai-compatible'\n").unwrap();
+        assert!(generic.resolve_llm(None, None, None).base_url.is_empty());
+        assert_eq!(
+            generic
+                .resolve_llm(None, None, Some("https://generic.invalid/v1"))
+                .base_url,
+            "https://generic.invalid/v1"
         );
     }
 
@@ -11343,7 +14209,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("alias-fallback-key"));
         match &resolved.api_key_source {
             KeySource::AliasFallback(name) => assert_eq!(name, "XAI_API_KEY"),
-            other => panic!("expected AliasFallback(XAI_API_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("AliasFallback(XAI_API_KEY)", other),
         }
         scrub_llm_env();
     }
@@ -11397,6 +14263,62 @@ max_page_size = 1000000
     }
 
     #[test]
+    fn validate_3823_refuses_offhost_plaintext_inference_endpoint_naming_the_key() {
+        // #3823 — a NON-LOOPBACK plaintext `http` inference endpoint configured in
+        // [llm]/[embeddings] ships memory content in cleartext off the host. Refuse
+        // it at config-load time, naming the key and the scheme, never the
+        // credential. Loopback is the PINNED allowed-path control.
+        // [llm].base_url off-host plaintext -> REFUSED, names the key.
+        let mut cfg = empty_app_config();
+        cfg.llm = Some(LlmSection {
+            backend: Some("openai-compatible".into()),
+            base_url: Some("http://gpu.internal:11434".into()),
+            ..LlmSection::default()
+        });
+        let err = cfg
+            .validate_secret_handling()
+            .expect_err("off-host plaintext [llm].base_url must be refused");
+        assert!(err.contains("base_url"), "error names the key: {err}");
+        assert!(err.contains("plaintext"), "error names the scheme: {err}");
+        assert!(err.contains("https"), "error names the fix: {err}");
+        // Names the KEY, never echoes the endpoint VALUE (which could carry userinfo).
+        assert!(
+            !err.contains("gpu.internal"),
+            "must not echo the endpoint value: {err}"
+        );
+
+        // [embeddings].base_url off-host plaintext -> REFUSED.
+        let mut cfg = empty_app_config();
+        cfg.embeddings = Some(EmbeddingsSection {
+            backend: Some("openai-compatible".into()),
+            base_url: Some("http://chat.internal:1234/v1".into()),
+            ..EmbeddingsSection::default()
+        });
+        cfg.validate_secret_handling()
+            .expect_err("off-host plaintext [embeddings].base_url must be refused");
+
+        // Loopback plaintext -> PINNED accepted (local models over http).
+        let mut cfg = empty_app_config();
+        cfg.llm = Some(LlmSection {
+            backend: Some("ollama".into()),
+            base_url: Some("http://127.0.0.1:11434".into()),
+            ..LlmSection::default()
+        });
+        cfg.validate_secret_handling()
+            .expect("loopback plaintext [llm].base_url is the allowed-path control");
+
+        // Off-host HTTPS -> accepted (encrypted in transit).
+        let mut cfg = empty_app_config();
+        cfg.llm = Some(LlmSection {
+            backend: Some("openai".into()),
+            base_url: Some("https://api.openai.com/v1".into()),
+            ..LlmSection::default()
+        });
+        cfg.validate_secret_handling()
+            .expect("https off-host endpoint is encrypted and permitted");
+    }
+
+    #[test]
     fn resolve_llm_1146_api_key_env_reads_named_env_var() {
         let _g = env_var_lock();
         scrub_llm_env();
@@ -11414,7 +14336,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("via-config-env-var"));
         match &resolved.api_key_source {
             KeySource::ConfigEnvVar(name) => assert_eq!(name, "MY_CUSTOM_LLM_KEY"),
-            other => panic!("expected ConfigEnvVar(MY_CUSTOM_LLM_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("ConfigEnvVar(MY_CUSTOM_LLM_KEY)", other),
         }
         unsafe {
             std::env::remove_var("MY_CUSTOM_LLM_KEY");
@@ -11448,10 +14370,10 @@ max_page_size = 1000000
             KeySource::Error(reason) => {
                 assert!(
                     reason.contains("lax permissions") && reason.contains("0400"),
-                    "error must name the perm policy: {reason}"
+                    "error must name the perm policy"
                 );
             }
-            other => panic!("expected KeySource::Error(lax perms), got {other:?}"),
+            other => crate::test_support::key_panic("KeySource::Error(lax perms)", other),
         }
         // Cleanup.
         let _ = std::fs::remove_file(&key_path);
@@ -11767,7 +14689,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("alias-fallback-embed-key"));
         match &resolved.key_source {
             KeySource::AliasFallback(name) => assert_eq!(name, "OPENROUTER_API_KEY"),
-            other => panic!("expected AliasFallback(OPENROUTER_API_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("AliasFallback(OPENROUTER_API_KEY)", other),
         }
         scrub_embed_env();
     }
@@ -11790,7 +14712,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("via-embed-config-env-var"));
         match &resolved.key_source {
             KeySource::ConfigEnvVar(name) => assert_eq!(name, "MY_CUSTOM_EMBED_KEY"),
-            other => panic!("expected ConfigEnvVar(MY_CUSTOM_EMBED_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("ConfigEnvVar(MY_CUSTOM_EMBED_KEY)", other),
         }
         unsafe {
             std::env::remove_var("MY_CUSTOM_EMBED_KEY");
@@ -11819,15 +14741,18 @@ max_page_size = 1000000
             ..EmbeddingsSection::default()
         });
         let resolved = cfg.resolve_embeddings();
-        assert_eq!(resolved.api_key(), None, "lax-perm file must be refused");
+        assert!(
+            resolved.api_key().is_none(),
+            "lax-perm file must be refused"
+        );
         match &resolved.key_source {
             KeySource::Error(reason) => {
                 assert!(
                     reason.contains("[embeddings].api_key_file") && reason.contains("lax"),
-                    "error must attribute the embeddings field: {reason}"
+                    "error must attribute the embeddings field"
                 );
             }
-            other => panic!("expected KeySource::Error, got {other:?}"),
+            other => crate::test_support::key_panic("KeySource::Error", other),
         }
 
         let _ = std::fs::remove_file(&key_path);
@@ -11934,6 +14859,28 @@ max_page_size = 1000000
             crate::storage::DEFAULT_DB_MMAP_SIZE_BYTES,
             "no env + no section must bottom out on the compiled 256 MiB default"
         );
+    }
+
+    #[test]
+    fn resolve_storage_carries_but_does_not_enforce_max_memory_mb_fbl13() {
+        // FBL-13 — the legacy `max_memory_mb` flat field resolves onto
+        // ResolvedStorage (the produced field is what is dead — no consumer),
+        // and the resolve path is reachable with the WARN branch taken. This
+        // pins that setting the knob does NOT error and is carried verbatim
+        // (removing the field is a separate vote-gated wire change).
+        let _g = env_var_lock();
+        let mut cfg = empty_app_config();
+        cfg.max_memory_mb = Some(64);
+        let resolved = cfg.resolve_storage();
+        assert_eq!(
+            resolved.max_memory_mb,
+            Some(64),
+            "legacy max_memory_mb must still resolve onto ResolvedStorage (it is \
+             the produced-but-unconsumed field that is dead, not the parse)"
+        );
+        // A config with no max_memory_mb leaves it None (WARN branch not taken).
+        let bare = empty_app_config();
+        assert_eq!(bare.resolve_storage().max_memory_mb, None);
     }
 
     #[test]

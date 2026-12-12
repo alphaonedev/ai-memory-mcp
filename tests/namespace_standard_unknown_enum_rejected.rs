@@ -39,6 +39,8 @@ fn insert_standard(conn: &Connection, namespace: &str) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.clone(),
         tier: Tier::Long,
         namespace: namespace.to_string(),
@@ -86,6 +88,7 @@ fn set_standard_rejects_unknown_governance_level_variant() {
     let params = json!({
         "namespace": namespace,
         "id": standard_id,
+        "agent_id": "ai:i1384-test",
         "governance": {
             "write": "approval",
             "delete": "owner",
@@ -118,6 +121,7 @@ fn set_standard_rejects_unknown_approver_type_variant() {
     let params = json!({
         "namespace": namespace,
         "id": standard_id,
+        "agent_id": "ai:i1384-test",
         "governance": {
             "write": "approve",
             "delete": "owner",
@@ -145,6 +149,7 @@ fn set_standard_accepts_known_variants_round_trips_typed_policy() {
     let params = json!({
         "namespace": namespace,
         "id": standard_id,
+        "agent_id": "ai:i1384-test",
         "governance": {
             "write": "approve",
             "delete": "owner",
@@ -157,9 +162,12 @@ fn set_standard_accepts_known_variants_round_trips_typed_policy() {
         .expect("set_standard MUST accept the known-variants happy path");
     assert_eq!(resp["set"], json!(true));
 
-    let get_resp =
-        handle_namespace_get_standard(&conn, &json!({"namespace": namespace, "inherit": false}))
-            .expect("get_standard");
+    let get_resp = handle_namespace_get_standard(
+        &conn,
+        &json!({"namespace": namespace, "inherit": false}),
+        None,
+    )
+    .expect("get_standard");
     let policy = get_resp
         .get("governance")
         .and_then(Value::as_object)
@@ -187,6 +195,7 @@ fn set_standard_tolerates_unknown_off_struct_fields_for_forward_compat() {
     let params = json!({
         "namespace": namespace,
         "id": standard_id,
+        "agent_id": "ai:i1384-test",
         "governance": {
             "write": "approve",
             "delete": "owner",
@@ -203,9 +212,12 @@ fn set_standard_tolerates_unknown_off_struct_fields_for_forward_compat() {
     handle_namespace_set_standard(&conn, &params)
         .expect("set_standard MUST tolerate off-struct extension keys (#1326 forward-compat)");
 
-    let get_resp =
-        handle_namespace_get_standard(&conn, &json!({"namespace": namespace, "inherit": false}))
-            .expect("get_standard");
+    let get_resp = handle_namespace_get_standard(
+        &conn,
+        &json!({"namespace": namespace, "inherit": false}),
+        None,
+    )
+    .expect("get_standard");
     let policy = get_resp
         .get("governance")
         .and_then(Value::as_object)

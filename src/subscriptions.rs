@@ -8,32 +8,141 @@
 //! fire-and-forget thread POSTs an HMAC-SHA256-signed JSON payload.
 //!
 //! SSRF hardening:
-//! - `http://` only to `127.0.0.0/8` or `localhost` hosts;
-//!   everywhere else requires `https://`
-//! - RFC1918 / RFC4193 / link-local hosts are rejected unless
-//!   `allow_private_networks = true` in the daemon config
+//! - `https://` only: plaintext `http://` is refused for every host,
+//!   loopback included (#3705, `validate_url_with`)
+//! - RFC1918 / RFC4193 / link-local targets are refused
+//!   unconditionally, both as literal IPs at registration and as
+//!   resolved addresses at dispatch; there is no private-network
+//!   override
+//! - loopback targets are refused unless the operator opts in with
+//!   `[subscriptions] allow_loopback_webhooks = true` (or
+//!   `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS`)
 //!
 //! Signature:
-//! - Header `X-Ai-Memory-Signature: sha256=<hex>` over the raw
-//!   JSON body
-//! - The secret stored in the DB is a SHA-256 of the plaintext
-//!   shared secret; the plaintext is returned **once** at
-//!   subscription time and never leaves the DB after.
+//! - Header `X-Ai-Memory-Signature: sha256=<hex>` where
+//!   `<hex>` = `HMAC-SHA256(key, "<timestamp>.<body>")`, `<timestamp>`
+//!   is the value sent in `X-Ai-Memory-Timestamp`, and `<body>` is the
+//!   raw JSON body
+//! - `key` is `SHA256(plaintext shared secret)`: the DB stores that
+//!   hash, and the plaintext is returned **once** at subscription time
+//!   and never leaves the DB after. With no per-subscription secret the
+//!   key is `SHA256` of the server-wide `[hooks.subscription]
+//!   hmac_secret`
 
 use crate::models::field_names;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+
+// #3659 — delivery-audit bookkeeping evidence (counters, /metrics, /health).
+pub mod audit_status;
+pub mod scan_failure; // #7366 failed-lookup retry + DLQ record
+// #3979 — admitted-but-not-started deliveries, DLQ-recorded at the drain deadline.
+mod unstarted;
+#[cfg(not(test))]
+use std::net::ToSocketAddrs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+pub use unstarted::{DispatchDrainReport, UnstartedSweep, drain_dispatches_with_report};
 
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 /// Tracing target for the subscription fan-out / DLQ surface
 /// (#1558 tracing-target SSOT).
 const SUBSCRIPTIONS_TRACE_TARGET: &str = "ai_memory::subscriptions";
+
+static DISPATCH_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Woken when the last admitted webhook worker drops. Subscribe-first
+/// (see [`wait_dispatch_idle`]) so a drop between the in-flight load and
+/// the wait cannot lose the wake. `notify_waiters` with no subscribers
+/// is a no-op — production fire-and-forget is unchanged.
+static DISPATCH_IDLE: Notify = Notify::const_new();
+
+struct DispatchInFlightGuard;
+
+impl DispatchInFlightGuard {
+    fn new() -> Self {
+        DISPATCH_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for DispatchInFlightGuard {
+    fn drop(&mut self) {
+        // `fetch_sub` returns the previous count. prev == 1 means we
+        // were the last admitted worker (CONCURRENCY-08: SeqCst pairs
+        // with the load in `wait_dispatch_idle`).
+        let prev = DISPATCH_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            DISPATCH_IDLE.notify_waiters();
+        }
+    }
+}
+
+/// Number of webhook deliveries whose async/blocking worker has not yet
+/// completed. The daemon waits for zero before final audit certification.
+#[must_use]
+pub(crate) fn dispatch_in_flight() -> usize {
+    DISPATCH_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// Await every ADMITTED webhook delivery finishing.
+///
+/// Subscribe-first [`Notify`] so a worker that drops between the
+/// in-flight load and the wait cannot lose the wake (CONCURRENCY-17).
+/// A dispatch that never admitted a worker is already idle and
+/// returns immediately — the caller then fail-closes on the sink
+/// assertion, not on a wall-clock receipt window (#3589).
+///
+/// Production shutdown wraps this in [`drain_dispatches`]'s timeout;
+/// tests await it directly so a loaded host is not a 30 s flake.
+#[doc(hidden)]
+pub async fn wait_dispatch_idle() {
+    loop {
+        let notified = DISPATCH_IDLE.notified();
+        if dispatch_in_flight() == 0 {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// Wait for every ADMITTED webhook delivery to finish, up to `timeout`.
+///
+/// Returns `true` when the fan-out drained and `false` when the deadline
+/// was hit with deliveries still in flight. On `false` every delivery whose
+/// worker had not started (queued for a permit or a blocking-pool slot) has
+/// already been recorded to `subscription_dlq`, or logged at ERROR if that
+/// write failed (#3979); [`drain_dispatches_with_report`] has the counts.
+/// Callers decide the severity: the long-lived HTTP daemon treats a miss as
+/// a fatal shutdown (a late worker could write after the final audit
+/// checkpoint), while a one-shot CLI treats it as a loud WARN — its write
+/// is already durable.
+/// A crash never reaches this drain: deliveries not yet started are lost
+/// on a crash (#3979).
+///
+/// v1.0.0 #3403 — extracted so the daemon-shutdown drain and the
+/// one-shot-CLI drain are the SAME wait, not two similar loops. Delivery
+/// is fire-and-forget by design, so a surface that dispatches and then
+/// exits without draining would emit events that reliably die with the
+/// process.
+///
+/// #3589 — the wait itself is the dispatcher idle [`Notify`], not a
+/// poll of the clock. `timeout` is only a hang detector.
+pub async fn drain_dispatches(timeout: std::time::Duration) -> bool {
+    drain_dispatches_with_report(timeout).await.drained
+}
+
+/// The graceful-shutdown budget [`drain_dispatches`] callers use. See
+/// `SHUTDOWN_DRAIN_TIMEOUT`.
+#[must_use]
+pub fn shutdown_drain_timeout() -> std::time::Duration {
+    SHUTDOWN_DRAIN_TIMEOUT
+}
 
 /// Public-facing subscription record (no secret plaintext).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +216,7 @@ pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
     webhook_events::MEMORY_LINK_INVALIDATED,
     webhook_events::MEMORY_CONSOLIDATED,
     webhook_events::APPROVAL_REQUESTED,
+    webhook_events::AGENT_NOTIFIED,
 ];
 
 /// v0.7.0 multi-agent literal-sweep (scanner B finding F-B10.x) —
@@ -139,6 +249,20 @@ pub mod webhook_events {
     /// decision queues a pending action. Consumed directly by the
     /// K10 Approval HTTP+SSE handler.
     pub const APPROVAL_REQUESTED: &str = "approval_requested";
+
+    /// v1.0.0 #3465 — fired after a `memory_notify` inbox row commits,
+    /// on every notify funnel (MCP `handle_notify`, the CLI + HTTP
+    /// surfaces that route through it, and both SAL adapters). Emitted
+    /// by [`crate::write_events::agent_notified`], which fans the SAME
+    /// write to two independent lanes: this webhook lane (operator
+    /// egress) and the in-process wake bus
+    /// ([`crate::inbox_wake`]) that backs `GET /api/v1/inbox/stream`.
+    ///
+    /// The details block carries the recipient, a correlation id and a
+    /// `sha256:` digest of the body — NEVER the body itself. A webhook
+    /// subscriber that needs the text reads the row back by id through
+    /// the ordinary owner-gated read path.
+    pub const AGENT_NOTIFIED: &str = "agent_notified";
 }
 
 /// Insert a subscription, hashing any secret before persisting.
@@ -204,6 +328,24 @@ pub fn delete(conn: &Connection, id: &str, caller_agent_id: Option<&str>) -> Res
         conn.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?
     };
     Ok(n > 0)
+}
+
+/// #3407 — the recorded creator of subscription `id` (`created_by`), or
+/// `None` when no such row exists. Deliberately UNSCOPED: the HTTP
+/// `unsubscribe` handler uses it to tell "another agent's row" (a 403
+/// `NOT_OWNER` refusal that names nobody) from "no such row" (the
+/// idempotent `removed: false`). Never rendered to a caller.
+///
+/// # Errors
+/// Any SQLite error.
+pub fn owner_of(conn: &Connection, id: &str) -> Result<Option<Option<String>>> {
+    Ok(conn
+        .query_row(
+            "SELECT created_by FROM subscriptions WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?)
 }
 
 /// List active subscriptions, optionally scoped to a single owner.
@@ -435,6 +577,53 @@ pub const RETRY_BACKOFFS: &[std::time::Duration] = &[
 /// expectations.
 pub const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Graceful-shutdown budget for already-admitted webhook deliveries. One
+/// delivery may consume four ACK windows plus the retry backoffs (~26.2s), so
+/// this must remain larger than that healthy worst case and below the shipped
+/// systemd stop budget after the other drain phases are included.
+pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// #2032 LM2 — hard ceiling on the webhook ACK response body the daemon
+/// will buffer. The K6 ACK contract is a tiny JSON envelope
+/// (`{"status":"ack","correlation_id":"..."}`), so 64 KiB is generous.
+/// Without this cap a caller-controlled endpoint could stream an
+/// unbounded body into `resp.text()` (up to `ACK_TIMEOUT` worth of
+/// bytes) across up to [`DEFAULT_WEBHOOK_DISPATCH_CONCURRENCY`]
+/// concurrent dispatches — a memory-exhaustion amplification off a
+/// caller-controlled outbound. Mirrors the `read_capped_*` discipline
+/// the LLM client already uses (`src/llm.rs`).
+pub const WEBHOOK_ACK_MAX_BYTES: usize = 64 * 1024;
+
+/// #3724 — the CLOSED vocabulary a delivery attempt fails with. This string
+/// is persisted into `subscription_dlq.last_error` and read back by the
+/// subscriber through `memory_subscription_dlq_list`, so it carries NOTHING
+/// the receiver chose: not the reqwest error (its Display names the full
+/// URL, #3710), not the ack body's `status`, not its `correlation_id`. The
+/// receiver's raw text goes to the operator log only (TIER 2).
+pub mod dlq_reason {
+    /// The HTTP client could not be built.
+    pub const CLIENT_BUILD: &str = "client_build";
+    /// The receiver's ack body could not be read.
+    pub const ACK_READ: &str = "ack_read";
+    /// The receiver's ack body was not JSON.
+    pub const ACK_DECODE: &str = "ack_decode";
+    /// The receiver's ack `status` was not `"ack"`.
+    pub const ACK_STATUS_NOT_ACK: &str = "ack_status_not_ack";
+    /// The receiver's ack `correlation_id` did not match the delivery's.
+    pub const ACK_CORR_MISMATCH: &str = "ack_corr_mismatch";
+    /// The receiver's ack body exceeded [`super::WEBHOOK_ACK_MAX_BYTES`].
+    pub const ACK_TOO_LARGE: &str = "ack_too_large";
+    /// Prefix of the `http-<status>` reason (a non-2xx receiver answer).
+    pub const HTTP_PREFIX: &str = "http-";
+    /// The subscription URL failed the SSRF guard.
+    pub const SSRF_REJECTED: &str = "ssrf_rejected";
+    /// The subscription URL failed the DNS-resolved SSRF guard.
+    pub const DNS_SSRF_REJECTED: &str = "dns_ssrf_rejected";
+    /// #3979 — admitted, but its worker had not started at the shutdown
+    /// drain deadline; recorded instead of dropped. Nothing was sent.
+    pub const SHUTDOWN_UNSTARTED: &str = "shutdown_unstarted";
+}
+
 /// PERF-3 (fix campaign 2026-05-26, FX-10) — default upper bound on the
 /// number of webhook deliveries that may be in flight concurrently.
 ///
@@ -547,6 +736,19 @@ pub struct SubscriptionEvent {
     pub event_type: String,
     pub payload: String,
     pub delivered_at: String,
+    /// `pending` | `ack` | `failed`. `ack` and `failed` are TERMINAL and
+    /// were written after the retry ladder settled. `pending` means NO
+    /// terminal status was recorded for this delivery — which includes
+    /// the case where the delivery DID settle but the terminal status
+    /// write failed (open error, UPDATE error, or the row was missing at
+    /// settle time; counted at its stage on `/metrics`
+    /// `ai_memory_webhook_audit_update_failed_total{stage}` and surfaced on
+    /// `/health` `webhook_audit_delivery`, #3659). A consumer reading
+    /// `pending` off `memory_subscription_replay` therefore cannot tell
+    /// "in flight" from "the outcome was lost" by this field alone; a row
+    /// still `pending` past the 60 s settle window is the lost case, which
+    /// `doctor` warns on. Making the terminal write reliable is #3735
+    /// (v1.0.1).
     pub delivery_status: String,
 }
 
@@ -606,6 +808,31 @@ pub struct PromoteEventDetails {
 pub struct DeleteEventDetails {
     pub title: String,
     pub tier: String,
+}
+
+/// v1.0.0 #3465 — `agent_notified` event details.
+///
+/// The outer envelope already carries `memory_id` (the durable inbox
+/// row), `namespace` (`_messages/<recipient>` on the MCP lane,
+/// `_inbox/<recipient>` on the SAL lane) and `agent_id` (the
+/// authenticated SENDER, matching `owner_of` on every other write
+/// event). This block adds what the envelope cannot express.
+///
+/// `content_digest` is `sha256:<hex>` over the notification BODY. The
+/// body is NEVER placed on this wire: a webhook endpoint is operator
+/// egress, and a notify payload is verbatim tenant content. A
+/// subscriber that needs the text reads the row back by id through the
+/// owner-gated read path; the digest lets it verify it read the same
+/// bytes the event described.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentNotifiedEventDetails {
+    /// Inbox owner the notification was delivered to.
+    pub recipient_agent_id: String,
+    /// Correlates this webhook delivery with the in-process wake frame
+    /// published for the same notify (see [`crate::inbox_wake`]).
+    pub correlation_id: String,
+    /// `sha256:<hex>` over the notification body — never the body.
+    pub content_digest: String,
 }
 
 /// `memory_link_created` event — fires after `db::create_link`
@@ -735,6 +962,23 @@ pub fn dispatch_event_with_details(
     db_path: &std::path::Path,
     details: Option<serde_json::Value>,
 ) {
+    dispatch_inner(
+        conn, event, memory_id, namespace, agent_id, db_path, details, false,
+    );
+}
+
+/// Body of the dispatcher; `retried` marks the off-lock retry worker (#7410).
+#[allow(clippy::too_many_arguments)]
+fn dispatch_inner(
+    conn: &Connection,
+    event: &str,
+    memory_id: &str,
+    namespace: &str,
+    agent_id: Option<&str>,
+    db_path: &std::path::Path,
+    details: Option<serde_json::Value>,
+    retried: bool,
+) {
     // Dispatch path needs the global view (every tenant's subscriptions
     // for this event), so `None` here is correct — ownership scoping
     // would silently drop matching subscribers belonging to OTHER
@@ -752,7 +996,15 @@ pub fn dispatch_event_with_details(
     let subs = match list_by_event(conn, event) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!("subscription list failed during dispatch: {e}");
+            // #7366/#7410: never drop the event; retries run off-lock.
+            let failure = scan_failure::ScanFailure {
+                event,
+                memory_id,
+                namespace,
+                agent_id,
+                details: details.as_ref(),
+            };
+            scan_failure::on_sqlite_lookup_failure(&e, retried, db_path, &failure);
             return;
         }
     };
@@ -849,6 +1101,16 @@ pub fn dispatch_event_to_subs(
     // ALL run under `#[tokio::main]`, so this fallback is the cold
     // path.
     let handle = tokio::runtime::Handle::try_current().ok();
+    // #3941 — snapshot the process-wide server-wide HMAC secret ONCE, at
+    // dispatch time, on the CALLER thread before any `rt.spawn`, so every
+    // worker this call spawns signs against the secret in effect when the
+    // dispatch was DECIDED. The worker would otherwise read it lazily (the
+    // `None` arm of the signature match below), and a sibling that flips
+    // `set_active_hooks_hmac_secret` between this call and a still-queued
+    // worker's run would make that worker sign-or-refuse against the WRONG
+    // secret. In production the setter runs once at boot, so this only
+    // removes a test-visible race; the value is behaviour-identical.
+    let server_wide_secret = crate::config::active_hooks_hmac_secret();
     for (sub, sub_secret_hash) in matching {
         // v0.7.0 K6 — UUIDv7 correlation id is generated per
         // (subscription, event) pair so receivers can correlate ACKs
@@ -879,6 +1141,17 @@ pub fn dispatch_event_to_subs(
         let ts = timestamp.clone();
         let db_path = db_path.to_path_buf();
         let secret_hash_owned = sub_secret_hash.clone();
+        let server_wide_secret_owned = server_wide_secret.clone();
+        // #3979 — registered BEFORE the worker is spawned; the worker's
+        // first act is to claim it. Until then the shutdown drain can
+        // record it to the DLQ instead of dropping it with the runtime.
+        let ticket = unstarted::register(unstarted::UnstartedDelivery {
+            db_path: db_path.clone(),
+            sub_id: sub_id.clone(),
+            correlation_id: correlation_id.clone(),
+            event: event_owned.clone(),
+            body: body.clone(),
+        });
 
         // PERF-3 (FX-10) — the entire per-subscriber delivery body
         // is captured by a `FnOnce()` closure so it can run either
@@ -886,6 +1159,11 @@ pub fn dispatch_event_to_subs(
         // freshly-spawned `std::thread` (no-runtime fallback). The
         // body is otherwise unchanged from the pre-fix code.
         let work = move || {
+            // #3979 — the shutdown sweep already recorded this delivery
+            // to the DLQ; sending it now would deliver it twice.
+            if !unstarted::claim(ticket) {
+                return;
+            }
             // v0.7.0 #1072 — open ONE sqlite connection for the
             // whole delivery instead of 4-5 across the
             // event-audit / status-update / dispatch-counter / DLQ
@@ -896,7 +1174,9 @@ pub fn dispatch_event_to_subs(
             // thread exit. Same audit posture as the pre-#1072
             // path — every write site is best-effort and logs on
             // failure.
-            let worker_conn = match Connection::open(&db_path) {
+            // #2445 — raw open, ORDERING-covered only; see the disposition +
+            // pinned count in tests/db_open_funnel_ceiling_2445.rs.
+            let worker_conn = match crate::storage::open_armed(&db_path) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     tracing::warn!(
@@ -908,7 +1188,9 @@ pub fn dispatch_event_to_subs(
             };
             // Persist the per-delivery audit row BEFORE the network
             // send so replay-from-cursor (K7) sees a stable record
-            // even if the dispatcher process crashes mid-retry.
+            // even if the dispatcher process crashes mid-retry. Only
+            // from HERE on: before this INSERT the delivery exists only
+            // in memory (#3979 — lost on a crash, DLQ'd at a drain miss).
             let event_audit_result = if let Some(c) = worker_conn.as_ref() {
                 record_subscription_event_with_conn(
                     c,
@@ -921,9 +1203,54 @@ pub fn dispatch_event_to_subs(
                 record_subscription_event(&db_path, &sub_id, &correlation_id, &event_owned, &body)
             };
             if let Err(e) = event_audit_result {
-                tracing::warn!("subscription event audit write failed: {e}");
+                // #3191 F-5 (fail-closed) — the per-delivery `subscription_events`
+                // row is the DURABLE record that this webhook fired. Pre-fix a
+                // failed audit write only logged a WARN and then dispatched the
+                // payload ANYWAY, so a webhook could reach the subscriber with NO
+                // audit row — an unattributable, unreplayable side effect. Refuse
+                // to dispatch: route the delivery to the DLQ (durable + replayable
+                // via `memory_subscription_replay`) and return, so the event is
+                // never lost — only deferred. An event that cannot be audited is
+                // not sent.
+                tracing::warn!(
+                    "subscription {sub_id} dispatch refused: event audit write failed: {e}; \
+                     routing to DLQ instead of dispatching unaudited (#3191 F-5)"
+                );
+                let failed_at = chrono::Utc::now().to_rfc3339();
+                let last_error =
+                    format!("event audit write failed; dispatch refused fail-closed: {e}");
+                let dlq_result = if let Some(c) = worker_conn.as_ref() {
+                    record_dlq_with_conn(
+                        c,
+                        &sub_id,
+                        &correlation_id,
+                        &event_owned,
+                        &body,
+                        0,
+                        &last_error,
+                        &failed_at,
+                        &failed_at,
+                    )
+                } else {
+                    record_dlq(
+                        &db_path,
+                        &sub_id,
+                        &correlation_id,
+                        &event_owned,
+                        &body,
+                        0,
+                        &last_error,
+                        &failed_at,
+                        &failed_at,
+                    )
+                };
+                if let Err(de) = dlq_result {
+                    tracing::warn!("subscription DLQ write failed after audit failure: {de}");
+                }
+                return;
             }
             let secret_hash = secret_hash_owned;
+            let server_wide_secret = server_wide_secret_owned;
             // Canonical string: "<timestamp>.<body>". Keyed HMAC over
             // the DB-stored secret hash. Receivers verify by computing
             // SHA256(plaintext_secret) and then
@@ -941,8 +1268,8 @@ pub fn dispatch_event_to_subs(
             let canonical = format!("{ts}.{body}");
             let signature = match secret_hash.as_deref() {
                 Some(h) => Some(hmac_sha256_hex(h, &canonical)),
-                None => crate::config::active_hooks_hmac_secret().map(|plain| {
-                    let key_hash = sha256_hex(&plain);
+                None => server_wide_secret.as_deref().map(|plain| {
+                    let key_hash = sha256_hex(plain);
                     hmac_sha256_hex(&key_hash, &canonical)
                 }),
             };
@@ -967,11 +1294,11 @@ pub fn dispatch_event_to_subs(
                 // v0.7.0 #1072 — reuse `worker_conn` for every sqlite
                 // write below.
                 if let Some(c) = worker_conn.as_ref() {
-                    record_dispatch_with_conn(c, &sub_id, ok);
-                    update_event_status_with_conn(c, &correlation_id, ok);
+                    record_dispatch_with_conn(c, &sub_id, &correlation_id, ok);
+                    update_event_status_with_conn(c, &sub_id, &correlation_id, ok);
                 } else {
-                    record_dispatch(&db_path, &sub_id, ok);
-                    update_event_status(&db_path, &correlation_id, ok);
+                    record_dispatch(&db_path, &sub_id, &correlation_id, ok);
+                    update_event_status(&db_path, &sub_id, &correlation_id, ok);
                 }
                 let dlq_result = if let Some(c) = worker_conn.as_ref() {
                     record_dlq_with_conn(
@@ -1009,11 +1336,11 @@ pub fn dispatch_event_to_subs(
             // v0.7.0 #1072 — reuse `worker_conn` for every sqlite write
             // below.
             if let Some(c) = worker_conn.as_ref() {
-                record_dispatch_with_conn(c, &sub_id, ok);
-                update_event_status_with_conn(c, &correlation_id, ok);
+                record_dispatch_with_conn(c, &sub_id, &correlation_id, ok);
+                update_event_status_with_conn(c, &sub_id, &correlation_id, ok);
             } else {
-                record_dispatch(&db_path, &sub_id, ok);
-                update_event_status(&db_path, &correlation_id, ok);
+                record_dispatch(&db_path, &sub_id, &correlation_id, ok);
+                update_event_status(&db_path, &sub_id, &correlation_id, ok);
             }
             if !ok {
                 let dlq_result = if let Some(c) = worker_conn.as_ref() {
@@ -1056,7 +1383,9 @@ pub fn dispatch_event_to_subs(
         // `#[tokio::test]` attaches a runtime to the calling thread.
         if let Some(rt) = handle.as_ref() {
             let permit_sem = dispatch_semaphore();
+            let in_flight = DispatchInFlightGuard::new();
             rt.spawn(async move {
+                let _in_flight = in_flight;
                 // Acquire-then-blocking-step. `acquire_owned` returns
                 // an `OwnedSemaphorePermit` that gets moved into the
                 // blocking task and is dropped when the worker
@@ -1089,7 +1418,11 @@ pub fn dispatch_event_to_subs(
             // only by legacy unit tests that call `dispatch_event`
             // outside `#[tokio::test]`; production daemons always
             // run under `#[tokio::main]`.
-            std::thread::spawn(work);
+            let in_flight = DispatchInFlightGuard::new();
+            std::thread::spawn(move || {
+                let _in_flight = in_flight;
+                work();
+            });
         }
     }
 }
@@ -1244,6 +1577,7 @@ pub fn prewarm_dispatch_tls() {
         let _ = std::thread::spawn(|| {
             if let Err(e) = reqwest::blocking::Client::builder()
                 .timeout(ACK_TIMEOUT)
+                .no_proxy()
                 .build()
             {
                 tracing::warn!("webhook dispatch TLS warm-up failed: {e}");
@@ -1286,7 +1620,15 @@ fn deliver_with_retry(
                     first_failed_at = now.clone();
                 }
                 last_failed_at = now;
+                let terminal = refusal_is_terminal(&e);
                 last_error = e;
+                // #3790 — a refusal that is a pure function of the STORED URL
+                // cannot change between attempts: dead-letter it on the first
+                // one instead of sleeping the whole ladder on a bounded
+                // dispatch worker for the same verdict three more times.
+                if terminal {
+                    break;
+                }
             }
         }
     }
@@ -1297,6 +1639,22 @@ fn deliver_with_retry(
         first_failed_at,
         last_failed_at,
     }
+}
+
+/// #3790 — is this `send` refusal TERMINAL for the retry ladder, i.e. a
+/// pure function of the stored subscription URL and the process posture
+/// that no later attempt can change?
+///
+/// Only [`dlq_reason::SSRF_REJECTED`] qualifies today: the syntactic guard
+/// (`validate_url`) reads the URL bytes and the loopback knob, nothing
+/// else. [`dlq_reason::DNS_SSRF_REJECTED`] is NOT terminal — it carries
+/// both the address-class violation (deterministic) and a resolver
+/// FAILURE under the fail-closed posture (transient), and the two share
+/// one reason token; splitting them is a guard change, not a ladder
+/// change. Every ACK / HTTP / client-build reason stays retryable.
+#[must_use]
+fn refusal_is_terminal(reason: &str) -> bool {
+    reason == dlq_reason::SSRF_REJECTED
 }
 
 /// Perform one HTTP POST with SSRF-hardened URL check + signature
@@ -1315,9 +1673,13 @@ fn send(
     signature: Option<&str>,
     correlation_id: &str,
 ) -> Result<(), String> {
+    // #3684 — a webhook URL is tenant-supplied and commonly carries its
+    // credential in the PATH (Slack / Discord) or the query string; every
+    // log line renders it as `scheme://host[:port]` only.
+    let target = crate::url_display::url_origin(url);
     if let Err(e) = validate_url(url) {
-        tracing::warn!("SSRF guard rejected webhook URL {url}: {e}");
-        return Err(format!("ssrf-rejected: {e}"));
+        tracing::warn!("SSRF guard rejected webhook URL {target}: {e}");
+        return Err(dlq_reason::SSRF_REJECTED.to_string());
     }
     // v0.7.0 #1082 (SR-1 #2, HIGH) — DNS-rebind TOCTOU fix. Resolve
     // the host once via the SSRF guard AND capture the validated
@@ -1335,10 +1697,13 @@ fn send(
         match validate_url_dns_resolved(url, crate::config::allow_loopback_webhooks()) {
             Ok(t) => t,
             Err(e) => {
-                tracing::warn!("DNS SSRF guard rejected webhook URL {url}: {e}");
-                return Err(format!("dns-ssrf-rejected: {e}"));
+                tracing::warn!("DNS SSRF guard rejected webhook URL {target}: {e}");
+                return Err(dlq_reason::DNS_SSRF_REJECTED.to_string());
             }
         };
+    #[cfg(test)]
+    let validated_addrs =
+        webhook_tls_8203_tests::receiver::map_receiver(&resolved_host, validated_addrs)?;
     // v0.7.0 SR-W3 (HIGH) — redirect SSRF-pin bypass. The
     // `builder.resolve(host, addr)` pins below shadow reqwest's DNS
     // for the *validated* host only. reqwest's default redirect
@@ -1352,7 +1717,15 @@ fn send(
     // like any other non-2xx.
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(ACK_TIMEOUT)
+        // #6372: a proxy would resolve the host again, bypassing the DNS pin.
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
+    // v1.0.0 #3705 — a receiver behind a private PKI: the operator-installed
+    // root (`[subscriptions] ca_cert`) is trusted in addition to the public
+    // roots. Never a peer's certificate by inference; always an explicit act.
+    if let Some(ca) = dispatch_root_certificate() {
+        builder = builder.add_root_certificate(ca);
+    }
     for addr in &validated_addrs {
         // Pin reqwest's per-host override. The override SHADOWS
         // reqwest's own DNS query for this host on this client,
@@ -1377,8 +1750,9 @@ fn send(
     let client = match builder.build() {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!("webhook client build failed: {e}");
-            return Err(format!("client-build: {e}"));
+            // #3724 — the reqwest builder error is operator-log only.
+            tracing::warn!(target: SUBSCRIPTIONS_TRACE_TARGET, "webhook client build failed for {target}: {}", crate::url_display::TransportFailure::classify(&e));
+            return Err(dlq_reason::CLIENT_BUILD.to_string());
         }
     };
     let mut req = client
@@ -1396,35 +1770,86 @@ fn send(
     let resp = match req.body(body.to_string()).send() {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("webhook POST to {url} failed: {e}");
-            return Err(crate::errors::msg::network(e));
+            // #3684 / #3710 — origin-only target, class-only error: the
+            // reqwest Display would name the full URL twice per failure,
+            // once in the log and once in the stored DLQ row.
+            let reason = crate::url_display::network_failure(&e);
+            tracing::warn!("webhook POST to {target} failed: {reason}");
+            return Err(reason);
         }
     };
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
-        return Err(format!("http-{status}"));
+        return Err(format!("{}{status}", dlq_reason::HTTP_PREFIX));
     }
     // K6 ACK contract: receivers MUST return
     // {"status":"ack","correlation_id":"..."}. A 2xx with a missing /
     // mismatched body is treated as failure so retries kick in.
-    let ack_body = match resp.text() {
-        Ok(s) => s,
-        Err(e) => return Err(format!("ack-read: {e}")),
+    // #2032 LM2 — bound the buffered ACK body at
+    // `WEBHOOK_ACK_MAX_BYTES`. A `Content-Length` over the cap is
+    // rejected up front; a chunked/streamed body is read through a
+    // `Take` limiter so an over-cap stream cannot exhaust memory.
+    if let Some(len) = resp.content_length() {
+        if len > WEBHOOK_ACK_MAX_BYTES as u64 {
+            tracing::warn!(
+                target: SUBSCRIPTIONS_TRACE_TARGET,
+                "webhook ack from {target}: content-length {len} exceeds {WEBHOOK_ACK_MAX_BYTES}"
+            );
+            return Err(dlq_reason::ACK_TOO_LARGE.to_string());
+        }
+    }
+    let ack_body = {
+        use std::io::Read as _;
+        let mut body = String::new();
+        // Read one byte past the cap so an exactly-at-cap body still
+        // reads fully while an over-cap body is detected and rejected.
+        match resp
+            .take(WEBHOOK_ACK_MAX_BYTES as u64 + 1)
+            .read_to_string(&mut body)
+        {
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(target: SUBSCRIPTIONS_TRACE_TARGET, "webhook ack from {target}: read failed: {e}");
+                return Err(dlq_reason::ACK_READ.to_string());
+            }
+        }
+        if body.len() > WEBHOOK_ACK_MAX_BYTES {
+            tracing::warn!(
+                target: SUBSCRIPTIONS_TRACE_TARGET,
+                "webhook ack from {target}: streamed body exceeds {WEBHOOK_ACK_MAX_BYTES}"
+            );
+            return Err(dlq_reason::ACK_TOO_LARGE.to_string());
+        }
+        body
     };
+    // #3724 — from here on every failure names the receiver's CHOSEN text
+    // (its JSON, its `status`, its `correlation_id`) in the operator log
+    // ONLY; the stored, caller-readable reason is the closed vocabulary.
     let ack: serde_json::Value = match serde_json::from_str(&ack_body) {
         Ok(v) => v,
-        Err(e) => return Err(format!("ack-decode: {e}")),
+        Err(e) => {
+            tracing::warn!(target: SUBSCRIPTIONS_TRACE_TARGET, "webhook ack from {target}: not JSON: {e}");
+            return Err(dlq_reason::ACK_DECODE.to_string());
+        }
     };
     let status_field = ack.get("status").and_then(|v| v.as_str()).unwrap_or("");
     if status_field != "ack" {
-        return Err(format!("ack-status: {status_field}"));
+        tracing::warn!(
+            target: SUBSCRIPTIONS_TRACE_TARGET,
+            "webhook ack from {target}: status {status_field:?} is not \"ack\""
+        );
+        return Err(dlq_reason::ACK_STATUS_NOT_ACK.to_string());
     }
     let ack_corr = ack
         .get("correlation_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     if ack_corr != correlation_id {
-        return Err(format!("ack-corr-mismatch: {ack_corr}"));
+        tracing::warn!(
+            target: SUBSCRIPTIONS_TRACE_TARGET,
+            "webhook ack from {target}: correlation_id {ack_corr:?} != {correlation_id:?}"
+        );
+        return Err(dlq_reason::ACK_CORR_MISMATCH.to_string());
     }
     Ok(())
 }
@@ -1547,21 +1972,114 @@ pub fn validate_url_dns(url: &str) -> Result<()> {
     validate_url_dns_with(url, crate::config::allow_loopback_webhooks()).map(|_| ())
 }
 
-/// v0.7.0 #1082 (SR-1 #2, HIGH) — DNS-rebind TOCTOU fix. Returns
-/// the validated host + the pre-resolved `Vec<SocketAddr>` so the
-/// caller can pin reqwest's resolver to the SAME addresses the
-/// SSRF guard cleared. Pre-#1082 the guard resolved once,
-/// validated, and discarded the addresses — reqwest then did its
-/// OWN independent resolve at send time, opening a DNS-rebind
-/// window where the second resolve could return a private IP that
-/// the daemon never saw.
-///
-/// # Errors
-/// - URL has no scheme.
-/// - DNS resolution failed AND `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL`
-///   is not set (post-#1053 fail-CLOSED).
-/// - Any resolved address is private / link-local (or loopback when
-///   `allow_loopback` is false).
+/// #8655: caller-owned display, with the parser cause retained (ERRORS-11/15).
+#[derive(Debug)]
+struct WebhookUrlParseError {
+    source: Box<dyn std::error::Error + Send + Sync>,
+    origin: String,
+}
+
+impl std::fmt::Display for WebhookUrlParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid webhook URL: {}", self.origin)
+    }
+}
+
+impl std::error::Error for WebhookUrlParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+/// #8655: one client-parser authority for registration and resolver pinning.
+/// ERRORS-09 / PERF-15: construction requires an HTTP(S) host and nonzero port.
+#[derive(Debug)]
+struct WebhookAuthority {
+    host: String,
+    port: std::num::NonZeroU16,
+    plaintext: bool,
+}
+
+// ERRORS-11/15: typed caller-owned Display preserves the original parser cause.
+fn parse_webhook_url(url: &str) -> std::result::Result<reqwest::Url, WebhookUrlParseError> {
+    reqwest::Url::parse(url).map_err(|source| WebhookUrlParseError {
+        source: Box::new(source),
+        origin: crate::url_display::url_origin(url),
+    })
+}
+
+/// #8649 on the client-parser authority (#8655): the explicit port text, when
+/// any, is checked before the URL parse so every invalid form (zero, empty,
+/// overflow, signed) reads one reason. Refuse-only: the host and effective
+/// port still come from the parsed URL, never from this raw slice.
+fn check_raw_explicit_port(url: &str) -> Result<()> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Ok(());
+    };
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    normalize_webhook_host_port(host_port, &scheme.to_ascii_lowercase()).map(|_| ())
+}
+
+impl WebhookAuthority {
+    fn parse(url: &str) -> Result<Self> {
+        check_raw_explicit_port(url)?;
+        let parsed = parse_webhook_url(url)?;
+        let shown = crate::url_display::url_origin(url);
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(anyhow!("webhook URL scheme must be https: {shown}"));
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| anyhow!("webhook URL has no host: {shown}"))?;
+        let port = parsed
+            .port_or_known_default()
+            .and_then(std::num::NonZeroU16::new)
+            .ok_or_else(|| anyhow!("webhook URL requires a nonzero port: {shown}"))?;
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+            plaintext: parsed.scheme() == "http",
+        })
+    }
+}
+
+/// #3822 — append the default HTTP port (`:80`) to a bracket/colon-normalized
+/// `host_port` that omits one, so `ToSocketAddrs` resolves it. Inference egress
+/// instead derives its canonical host and port from `reqwest::Url` (#8650).
+pub(crate) fn host_port_with_default_http_port(host_port: &str) -> String {
+    format!("{host_port}:80")
+}
+
+/// #6401 / #4075: webhook pins use the scheme default when no port is explicit.
+/// The inference HTTP-only helper above retains its existing contract.
+fn webhook_host_port_for_scheme(host_port: &str, scheme: &str) -> String {
+    const HTTPS_DEFAULT_PORT: u16 = 443;
+    if scheme == "https" {
+        format!("{host_port}:{HTTPS_DEFAULT_PORT}")
+    } else {
+        host_port_with_default_http_port(host_port)
+    }
+}
+
+/// Normalize only the webhook resolver authority, retaining its original host spelling.
+fn normalize_webhook_host_port(host_port: &str, scheme: &str) -> Result<String> {
+    // #8649: reject invalid explicit ports before DNS and its fail-open override.
+    let explicit_port =
+        if let Some(close_idx) = host_port.strip_prefix('[').and(host_port.find(']')) {
+            host_port[close_idx + 1..].strip_prefix(':')
+        } else {
+            host_port.rsplit_once(':').map(|(_, port)| port)
+        };
+    if let Some(port) = explicit_port {
+        port.parse::<std::num::NonZeroU16>()
+            .context("webhook URL has an invalid explicit port")?;
+        return Ok(host_port.to_string());
+    }
+    Ok(webhook_host_port_for_scheme(host_port, scheme))
+}
+
 pub(crate) fn validate_url_dns_resolved(
     url: &str,
     allow_loopback: bool,
@@ -1575,7 +2093,7 @@ pub(crate) fn validate_url_dns_resolved(
 /// hostname-shape branch so the two read the override identically.
 fn ssrf_dns_fail_open() -> bool {
     std::env::var("AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .map(|v| crate::security_profile::is_truthy(&v))
         .unwrap_or(false)
 }
 
@@ -1614,53 +2132,15 @@ fn validate_url_dns_with(
     url: &str,
     allow_loopback: bool,
 ) -> Result<(String, Vec<std::net::SocketAddr>)> {
-    let lower = url.to_ascii_lowercase();
-    let (_scheme, rest) = lower
-        .split_once("://")
-        .ok_or_else(|| anyhow!("webhook URL missing scheme: {url}"))?;
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host_port = &rest[..host_end];
-    // v0.7.0 #1082 — extract the host (sans port + brackets) for the
-    // reqwest `Client::builder().resolve(host, addr)` override the
-    // caller installs. The override matches by host string the
-    // reqwest URL parser produces, so we strip the brackets / port
-    // here to match.
-    let resolved_host = {
-        let s = host_port;
-        if let Some(close_idx) = s.strip_prefix('[').and(s.find(']')) {
-            // [ipv6]:port or [ipv6] — return the inner ipv6 text.
-            s[1..close_idx].to_string()
-        } else if let Some(idx) = s.rfind(':') {
-            // Hostname:port — strip the port. (IPv4-with-port. Bare
-            // ipv4 has no `:` so falls through to the else branch.)
-            s[..idx].to_string()
-        } else {
-            s.to_string()
-        }
-    };
-    // Supply a default port so ToSocketAddrs resolves correctly.
-    // SSRF fix (W11): bracketed IPv6 without an explicit port ("[fe80::1]"
-    // with no trailing ":N") was previously passed to ToSocketAddrs as-is,
-    // which errors with "invalid port value" — and the catch-all `Err(_) =>
-    // return Ok(())` below treated that as a DNS hiccup, silently bypassing
-    // the SSRF guard. Detect the no-trailing-port form and append `:80` so
-    // resolution succeeds and the IP is checked.
-    let resolv_target =
-        if let Some(close_idx) = host_port.strip_prefix('[').and(host_port.find(']')) {
-            let after_bracket = &host_port[close_idx + 1..];
-            if after_bracket.starts_with(':') {
-                // [ipv6]:port — already has a port
-                host_port.to_string()
-            } else {
-                // [ipv6] without port — append default
-                format!("{host_port}:80")
-            }
-        } else if host_port.contains(':') {
-            // IPv4:port or hostname:port — use as-is
-            host_port.to_string()
-        } else {
-            format!("{host_port}:80")
-        };
+    // #3684 — every message below renders the target as its origin only;
+    // a chat-webhook URL carries its credential in the path.
+    let shown = crate::url_display::url_origin(url);
+    let url_display = shown.as_str();
+    let authority = WebhookAuthority::parse(url)?;
+    // Preserve host_str exactly: the reqwest override key must match its URL host.
+    // IPv6 brackets also make this a valid socket authority for ToSocketAddrs.
+    let resolved_host = authority.host;
+    let resolv_target = format!("{resolved_host}:{}", authority.port.get());
     // v0.7.0 #1053 (Agent-2 #3) — fail-CLOSED on DNS resolution
     // failure. Pre-#1053 a SERVFAIL / timeout / hang at the daemon's
     // resolver returned Ok(()) here, but the subsequent
@@ -1693,25 +2173,29 @@ fn validate_url_dns_with(
             tracing::warn!(
                 target: SUBSCRIPTIONS_TRACE_TARGET,
                 "SSRF guard: hostname {resolved_host} violates RFC 1035 label/length \
-                 limits for {url}; AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL=1 — degrading to \
+                 limits for {url_display}; AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL=1 — degrading to \
                  ALLOW (UNSAFE, legacy posture)"
             );
             return Ok((resolved_host, Vec::new()));
         }
         return Err(anyhow!(
-            "SSRF guard: DNS resolution failed for {url}: hostname violates RFC 1035 \
+            "SSRF guard: DNS resolution failed for {url_display}: hostname violates RFC 1035 \
              label/length limits; failing CLOSED (post-#1053 secure default — set \
              AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL=1 to revert)"
         ));
     }
-    let addrs: Vec<std::net::SocketAddr> = match resolv_target.to_socket_addrs() {
-        Ok(iter) => iter.collect(),
+    #[cfg(test)]
+    let resolution = webhook_ssrf_8203_tests::resolve(&resolv_target);
+    #[cfg(not(test))]
+    let resolution = resolv_target.to_socket_addrs().map(Iterator::collect);
+    let addrs: Vec<std::net::SocketAddr> = match resolution {
+        Ok(addrs) => addrs,
         Err(e) => {
             let fail_open = ssrf_dns_fail_open();
             if fail_open {
                 tracing::warn!(
                     target: SUBSCRIPTIONS_TRACE_TARGET,
-                    "SSRF guard: DNS resolution failed for {url}: {e}; \
+                    "SSRF guard: DNS resolution failed for {url_display}: {e}; \
                      AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL=1 — degrading to ALLOW \
                      (UNSAFE, legacy posture) — reqwest's resolver may bind to \
                      private/loopback IPs the daemon could not pre-check"
@@ -1722,7 +2206,7 @@ fn validate_url_dns_with(
                 return Ok((resolved_host, Vec::new()));
             }
             return Err(anyhow!(
-                "SSRF guard: DNS resolution failed for {url}: {e}; failing CLOSED \
+                "SSRF guard: DNS resolution failed for {url_display}: {e}; failing CLOSED \
                  (post-#1053 secure default — set AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL=1 to revert)"
             ));
         }
@@ -1731,7 +2215,7 @@ fn validate_url_dns_with(
         let ip = addr.ip();
         if is_private(ip) && !is_loopback_normalized(ip) {
             return Err(anyhow!(
-                "host resolves to private/link-local IP {ip}: {url}"
+                "host resolves to private/link-local IP {ip}: {url_display}"
             ));
         }
         // H11 (#628 blocker) — DNS-rebind protection for loopback.
@@ -1740,7 +2224,7 @@ fn validate_url_dns_with(
         // hostnames.
         if is_loopback_normalized(ip) && !allow_loopback {
             return Err(anyhow!(
-                "host resolves to loopback IP {ip}: {url} — rejected by default \
+                "host resolves to loopback IP {ip}: {url_display} — rejected by default \
                  (SSRF guard); set `[subscriptions] allow_loopback_webhooks = true` \
                  to opt in"
             ));
@@ -1754,6 +2238,30 @@ fn validate_url_dns_with(
 /// SSRF guard. Rejects URLs that would cause the daemon to connect
 /// to private-range addresses, link-local, loopback (except
 /// explicitly), or non-HTTPS remote hosts.
+/// v1.0.0 #3705 — the operator-installed root certificate the webhook
+/// dispatcher trusts in addition to the public roots (`[subscriptions]
+/// ca_cert`). Installed once per process at boot; first writer wins.
+static DISPATCH_ROOT_CA: std::sync::OnceLock<reqwest::Certificate> = std::sync::OnceLock::new();
+
+/// Install the dispatcher's extra root certificate from PEM bytes. Explicit
+/// trust only: this is how a receiver behind a private PKI is reached over
+/// https:// (plaintext webhook targets are refused everywhere, #3705).
+///
+/// # Errors
+/// The bytes are not a parseable PEM certificate.
+pub fn install_dispatch_root_certificate(pem: &[u8]) -> Result<()> {
+    let cert = reqwest::Certificate::from_pem(pem)
+        .map_err(|e| anyhow!("[subscriptions] ca_cert is not a PEM certificate: {e} (#3705)"))?;
+    let _ = DISPATCH_ROOT_CA.set(cert);
+    Ok(())
+}
+
+/// The installed extra root, if any (cloned per client build).
+#[must_use]
+pub fn dispatch_root_certificate() -> Option<reqwest::Certificate> {
+    DISPATCH_ROOT_CA.get().cloned()
+}
+
 pub fn validate_url(url: &str) -> Result<()> {
     validate_url_with(url, crate::config::allow_loopback_webhooks())
 }
@@ -1763,32 +2271,23 @@ pub fn validate_url(url: &str) -> Result<()> {
 /// (which would race with parallel tests). Production callers go
 /// through `validate_url`.
 fn validate_url_with(url: &str, allow_loopback: bool) -> Result<()> {
-    // Cheap scheme check without pulling the `url` crate.
-    let lower = url.to_ascii_lowercase();
-    let (scheme, rest) = lower
-        .split_once("://")
-        .ok_or_else(|| anyhow!("webhook URL missing scheme: {url}"))?;
-    if scheme != "https" && scheme != "http" {
-        return Err(anyhow!("webhook URL scheme must be http(s): {url}"));
+    // #3684 — refusals name the target as its origin only (see
+    // `validate_url_dns_with`); the subscriber who supplied the URL knows
+    // the rest, and the operator log must not.
+    let shown = crate::url_display::url_origin(url);
+    let url_display = shown.as_str();
+    let authority = WebhookAuthority::parse(url)?;
+    // v1.0.0 #3705 — "only encrypted data in transit": plaintext http:// is
+    // refused to EVERY host, loopback included (the pre-#3705 loopback
+    // exemption is gone — loopback is shared by every local process).
+    if authority.plaintext {
+        return Err(anyhow!(
+            "{}",
+            crate::transit_encryption::plaintext_url_refusal("webhook target", url)
+        ));
     }
-    // Extract host (portion before '/' or ':' or '?'). IPv6 URLs use
-    // `[ipv6]:port` syntax — the brackets must be stripped and the
-    // colon-split must skip the colons inside the v6 literal.
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host_port = &rest[..host_end];
-    let host: String = if let Some(stripped) = host_port.strip_prefix('[') {
-        // IPv6: host is everything before the closing bracket.
-        match stripped.find(']') {
-            Some(i) => stripped[..i].to_string(),
-            None => return Err(anyhow!("malformed IPv6 URL host: {url}")),
-        }
-    } else {
-        // IPv4 / hostname.
-        host_port
-            .rsplit_once(':')
-            .map_or(host_port.to_string(), |(h, _)| h.to_string())
-    };
-    let host = host.as_str();
+    // Host brackets are URL syntax, not part of an IPv6 address passed to IpAddr.
+    let host = authority.host.trim_start_matches('[').trim_end_matches(']');
     // H11 (#628 blocker): loopback hostnames + IPs are rejected by
     // default. Operators who need to point a webhook at a local
     // listener (CI, dev) opt in via `[subscriptions]
@@ -1801,25 +2300,10 @@ fn validate_url_with(url: &str, allow_loopback: bool) -> Result<()> {
     let is_loopback = is_loopback_hostname || is_loopback_ip;
     if is_loopback && !allow_loopback {
         return Err(anyhow!(
-            "webhook URL targets loopback address {url} — rejected by default \
+            "webhook URL targets loopback address {url_display} — rejected by default \
              (SSRF guard); set `[subscriptions] allow_loopback_webhooks = true` \
              to opt in (testing / dev only)"
         ));
-    }
-    if scheme == "http" && !is_loopback {
-        // Accept http only to parsed-loopback IPs; everything else
-        // requires https.
-        if let Some(ip) = parsed_ip {
-            if !is_loopback_normalized(ip) {
-                return Err(anyhow!(
-                    "webhook URL must be https for non-loopback host: {url}"
-                ));
-            }
-        } else {
-            return Err(anyhow!(
-                "webhook URL must be https for non-loopback host: {url}"
-            ));
-        }
     }
     // Reject private-range IPs regardless of scheme (RFC1918 / RFC4193 /
     // link-local). Hostnames that resolve to private ranges are not
@@ -1831,7 +2315,7 @@ fn validate_url_with(url: &str, allow_loopback: bool) -> Result<()> {
         && !is_loopback_normalized(ip)
     {
         return Err(anyhow!(
-            "webhook URL targets private / link-local address: {url}"
+            "webhook URL targets private / link-local address: {url_display}"
         ));
     }
     Ok(())
@@ -1843,12 +2327,16 @@ fn validate_url_with(url: &str, allow_loopback: bool) -> Result<()> {
 // IPv4 form before applying SSRF checks. Without this, `Ipv6Addr::is_loopback()`
 // and the v6 branch of `is_private` silently miss `::ffff:127.0.0.1`,
 // `::ffff:10.0.0.1`, `::ffff:169.254.1.1`, and similar bypasses.
-fn normalize_ip(ip: IpAddr) -> IpAddr {
+pub(crate) fn normalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => {
-            let canonical = v6.to_canonical();
-            if matches!(canonical, IpAddr::V4(_)) {
-                return canonical;
+            // #6687: preserve the IPv6 meanings of :: and ::1, but classify
+            // IPv4-compatible and mapped addresses by the embedded IPv4 value.
+            if !v6.is_unspecified()
+                && !v6.is_loopback()
+                && let Some(v4) = v6.to_ipv4()
+            {
+                return IpAddr::V4(v4);
             }
             let segs = v6.segments();
             if segs[0] == 0x0064
@@ -1867,42 +2355,78 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-fn is_loopback_normalized(ip: IpAddr) -> bool {
+pub(crate) fn is_loopback_normalized(ip: IpAddr) -> bool {
     normalize_ip(ip).is_loopback()
 }
 
-fn is_private(ip: IpAddr) -> bool {
-    match normalize_ip(ip) {
+// #3822 (A4, 5-agent vote 4d3ea1c5) — `is_private` split into named
+// pub(crate) sub-predicates so the internal-only inference-egress classifier
+// (`src/egress.rs`) can reuse the EXACT same specificity leg. Each predicate
+// takes an ALREADY-`normalize_ip`'d address (the caller normalizes once);
+// `is_private` recomposes them BYTE-IDENTICALLY (the OR of the same set it
+// always had). The SSRF pins are the specificity leg and stay green.
+
+/// RFC1918 IPv4 private space (10/8, 172.16/12, 192.168/16) OR RFC4193 IPv6
+/// ULA (fc00::/7). Input is `normalize_ip`'d.
+pub(crate) fn is_rfc1918_or_ula(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00, // ULA fc00::/7
+    }
+}
+
+/// RFC6598 CGNAT / carrier-grade-NAT space (100.64.0.0/10). IPv4-only; input
+/// is `normalize_ip`'d. #1847.
+pub(crate) fn is_cgnat(ip: IpAddr) -> bool {
+    match ip {
         IpAddr::V4(v4) => {
-            // SSRF fix (W11): include `is_unspecified` (0.0.0.0). On most
-            // OSes the kernel routes 0.0.0.0 to a local listener, so an
-            // attacker-controlled hostname resolving to 0.0.0.0 hits the
-            // local box.
-            // #1847 (security review S4, CWE-918) — RFC 6598 CGNAT
-            // (100.64.0.0/10) is not covered by `is_private()` but is a
-            // routable-to-internal range on AWS EKS secondary-CIDR / GKE /
-            // carrier-grade-NAT topologies, so SSRF-reject it too.
             let o = v4.octets();
-            let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 0x40;
-            v4.is_private()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || is_cgnat
+            o[0] == 100 && (o[1] & 0xc0) == 0x40
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+/// Link-local / multicast / broadcast / unspecified — addresses that are
+/// never a legitimate off-host internal endpoint (the kernel routes
+/// `0.0.0.0` / `[::]` to a local listener; link-local is unrouted). Input is
+/// `normalize_ip`'d.
+pub(crate) fn is_link_local_or_special(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_link_local() || v4.is_multicast() || v4.is_broadcast() || v4.is_unspecified()
         }
         IpAddr::V6(v6) => {
-            // Conservative: reject unique-local (fc00::/7), link-local
-            // (fe80::/10), multicast, and the unspecified address `::`.
-            // SSRF fix (W11): `is_unspecified` covers `[::]`, which most
-            // kernels route to local services.
-            let segs = v6.segments();
-            v6.is_multicast()
-                || v6.is_unspecified()
-                || (segs[0] & 0xfe00) == 0xfc00 // ULA
-                || (segs[0] & 0xffc0) == 0xfe80 // link-local
+            v6.is_multicast() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+            // link-local fe80::/10
         }
     }
+}
+
+/// #3822 — a KNOWN cloud-metadata-service literal. NOT part of `is_private`
+/// (169.254.169.254 is already link-local, fd00:ec2::254 already ULA); this
+/// is a NEW predicate the internal-only egress classifier consults so a
+/// metadata literal is refused even when it falls inside an otherwise-allowed
+/// range — notably `100.100.100.200` (cloud provider metadata) is inside the CGNAT
+/// /10, so "metadata beats CGNAT". Input is `normalize_ip`'d.
+pub(crate) fn is_metadata_literal(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o == [169, 254, 169, 254] || o == [100, 100, 100, 200]
+        }
+        // fd00:ec2::254 (AWS IMDS over IPv6).
+        IpAddr::V6(v6) => v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254],
+    }
+}
+
+fn is_private(ip: IpAddr) -> bool {
+    // Recompose BYTE-IDENTICALLY: the OR of exactly the same set as before,
+    // over the normalized address. (`is_metadata_literal` is deliberately NOT
+    // ORed in here — it is an egress-classifier concern, and every metadata
+    // literal is already covered by link-local / ULA above.)
+    let ip = normalize_ip(ip);
+    is_rfc1918_or_ula(ip) || is_cgnat(ip) || is_link_local_or_special(ip)
 }
 
 /// v0.7.0 #1072 — kept for the existing test harness and the
@@ -1910,7 +2434,7 @@ fn is_private(ip: IpAddr) -> bool {
 /// [`load_secret_hash_with_conn`] to reuse the caller's connection.
 #[allow(dead_code)]
 fn load_secret_hash(db_path: &std::path::Path, sub_id: &str) -> Result<Option<String>> {
-    let conn = Connection::open(db_path).context("load_secret_hash open")?;
+    let conn = crate::storage::open_armed(db_path).context("load_secret_hash open")?;
     load_secret_hash_with_conn(&conn, sub_id)
 }
 
@@ -1942,7 +2466,7 @@ pub fn record_subscription_event(
     event_type: &str,
     payload: &str,
 ) -> Result<()> {
-    let conn = Connection::open(db_path).context("subscription_events open")?;
+    let conn = crate::storage::open_armed(db_path).context("subscription_events open")?;
     record_subscription_event_with_conn(&conn, sub_id, correlation_id, event_type, payload)
 }
 
@@ -1968,24 +2492,30 @@ pub fn record_subscription_event_with_conn(
 }
 
 /// v0.7.0 K6 — transition the audit row's `delivery_status` after the
-/// retry ladder settles. Best-effort: a failure here is logged and
-/// otherwise ignored so the dispatcher loop never blocks on the
-/// audit table.
-fn update_event_status(db_path: &std::path::Path, correlation_id: &str, ok: bool) {
-    let Ok(conn) = Connection::open(db_path) else {
-        return;
-    };
-    update_event_status_with_conn(&conn, correlation_id, ok);
+/// retry ladder settles. Best-effort: the dispatcher loop never blocks on
+/// the audit table. #3659 — but never SILENT: an open failure is logged
+/// with the subscription + correlation identity and counted at stage
+/// `open` (`audit_status`), so the persisted history can no longer
+/// disagree with the wire without anyone knowing.
+fn update_event_status(db_path: &std::path::Path, sub_id: &str, correlation_id: &str, ok: bool) {
+    match crate::storage::open_armed(db_path) {
+        Ok(conn) => {
+            update_event_status_with_conn(&conn, sub_id, correlation_id, ok);
+        }
+        Err(e) => audit_status::note_failure(
+            audit_status::AuditStage::Open,
+            sub_id,
+            correlation_id,
+            &e.to_string(),
+        ),
+    }
 }
 
 /// v0.7.0 #1072 — `Connection`-reuse variant of
-/// [`update_event_status`].
-fn update_event_status_with_conn(conn: &Connection, correlation_id: &str, ok: bool) {
-    let status = if ok { "ack" } else { "failed" };
-    let _ = conn.execute(
-        "UPDATE subscription_events SET delivery_status = ?1 WHERE correlation_id = ?2",
-        params![status, correlation_id],
-    );
+/// [`update_event_status`]. #3659 — the UPDATE's result is observed
+/// (SQL error and zero-rows-matched are distinct counted stages).
+fn update_event_status_with_conn(conn: &Connection, sub_id: &str, correlation_id: &str, ok: bool) {
+    audit_status::persist_event_status(conn, sub_id, correlation_id, ok);
 }
 
 /// v0.7.0 K6 — append a `subscription_dlq` row for a delivery that
@@ -2003,7 +2533,7 @@ pub fn record_dlq(
     first_failed_at: &str,
     last_failed_at: &str,
 ) -> Result<()> {
-    let conn = Connection::open(db_path).context("subscription_dlq open")?;
+    let conn = crate::storage::open_armed(db_path).context("subscription_dlq open")?;
     record_dlq_with_conn(
         &conn,
         sub_id,
@@ -2047,25 +2577,45 @@ pub fn record_dlq_with_conn(
     first_failed_at: &str,
     last_failed_at: &str,
 ) -> Result<()> {
-    // #1253 — refuse the insert if the per-subscription DLQ is full.
-    // Counting before the INSERT keeps the cap honest under
-    // concurrent dispatch threads (the SQLite single-writer lock
-    // serialises this read+write pair against any sibling DLQ
-    // insert against the same subscription).
-    let depth: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM subscription_dlq WHERE subscription_id = ?1",
-            params![sub_id],
-            |row| row.get(0),
+    // #3191 F-4 / #1253 — enforce the per-subscription DLQ cap ATOMICALLY. The
+    // pre-fix code ran a `SELECT COUNT(*)` probe and then a SEPARATE `INSERT` as
+    // two autocommit statements; its claim that "the SQLite single-writer lock
+    // serialises this read+write pair" was FALSE — the shared lock is not held
+    // across the two statements, and [`record_dlq`] opens a FRESH connection per
+    // call, so two concurrent dispatch workers could both observe depth ==
+    // cap-1, both pass the guard, and both INSERT — OVERSHOOTING the cap (the
+    // #1253 disk-fill DoS the cap exists to stop). The compare now lives INSIDE
+    // the insert: `INSERT ... SELECT ... WHERE (SELECT COUNT(*) ...) < cap` is a
+    // single statement, so the count and the insert can never be split and the
+    // cap holds exactly under any concurrency.
+    let inserted = conn
+        .execute(
+            "INSERT INTO subscription_dlq \
+             (subscription_id, correlation_id, event_type, payload, retry_count, last_error, first_failed_at, last_failed_at) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
+             WHERE (SELECT COUNT(*) FROM subscription_dlq WHERE subscription_id = ?1) < ?9",
+            params![
+                sub_id,
+                correlation_id,
+                event_type,
+                payload,
+                retry_count,
+                last_error,
+                first_failed_at,
+                last_failed_at,
+                MAX_SUBSCRIPTION_DLQ_ROWS,
+            ],
         )
-        .context("subscription_dlq depth probe")?;
-    if depth >= MAX_SUBSCRIPTION_DLQ_ROWS {
+        .context("subscription_dlq insert")?;
+    if inserted == 0 {
+        // The atomic `< cap` guard refused the row: the per-subscription DLQ is
+        // at cap. Emit the typed overflow signal (metric + WARN + typed error)
+        // so an operator drains it before further inserts.
         crate::metrics::record_subscription_dlq_overflow();
         tracing::warn!(
             subscription_id = %sub_id,
             correlation_id = %correlation_id,
             event_type = %event_type,
-            depth = depth,
             cap = MAX_SUBSCRIPTION_DLQ_ROWS,
             "dlq_overflow: refusing subscription_dlq insert — per-subscription cap reached",
         );
@@ -2073,23 +2623,90 @@ pub fn record_dlq_with_conn(
             "dlq_overflow: subscription {sub_id} dlq at cap ({MAX_SUBSCRIPTION_DLQ_ROWS}); drain before further inserts"
         ));
     }
-    conn.execute(
-        "INSERT INTO subscription_dlq \
-         (subscription_id, correlation_id, event_type, payload, retry_count, last_error, first_failed_at, last_failed_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            sub_id,
-            correlation_id,
-            event_type,
-            payload,
-            retry_count,
-            last_error,
-            first_failed_at,
-            last_failed_at,
-        ],
-    )
-    .context("subscription_dlq insert")?;
     Ok(())
+}
+
+/// v1.0.0 #2592 — reserved `subscription_dlq.subscription_id` under which a
+/// TRUNCATED subscriber scan is recorded.
+///
+/// It is deliberately not a real subscription id: when the scan is cut at
+/// `SUBSCRIPTION_DISPATCH_LIMIT` the dispatcher does not
+/// know WHICH subscribers it failed to see, so the loss cannot be attributed
+/// to one of them. Filing it under a reserved id keeps the fact that an event
+/// went undelivered DURABLE and inspectable through the existing
+/// `memory_subscription_dlq_list` surface instead of living only in a log
+/// line. The leading `_` matches the `_subscriptions/` reserved-namespace
+/// convention and cannot collide with a UUID subscription id.
+///
+/// The #1253 per-subscription depth cap applies to this id like any other, so
+/// a deployment that truncates on every write cannot fill the operator's disk:
+/// past the cap the inserts are refused with the typed `dlq_overflow` error
+/// and its own counter/WARN.
+pub const DISPATCH_SCAN_TRUNCATED_SUB_ID: &str = "_dispatch_scan_truncated";
+
+/// v1.0.0 #2592 — record one truncated subscriber scan: WARN + metric + a
+/// durable `subscription_dlq` row.
+///
+/// The postgres dispatch path pulls subscription mirror rows with a hard
+/// `LIMIT` and an `ORDER BY namespace`. Past that ceiling, subscribers
+/// sorting after the first `scanned` rows received NO event, with no error,
+/// no metric and no DLQ entry — and because the scan is ordered and
+/// cursor-less, the SAME tail is cut on every subsequent write, so the loss
+/// is permanent rather than transient. This makes it loud on all three
+/// surfaces an operator actually watches.
+///
+/// Best-effort and never panics: a DLQ write failure is itself logged. The
+/// WARN and the counter fire regardless, so the signal survives a DLQ that
+/// is full or unwritable.
+pub fn record_dispatch_scan_truncation(
+    db_path: &std::path::Path,
+    event_type: &str,
+    memory_id: &str,
+    namespace: &str,
+    scanned: usize,
+    limit: usize,
+) {
+    crate::metrics::record_subscription_dispatch_truncated();
+    tracing::warn!(
+        event_type = %event_type,
+        memory_id = %memory_id,
+        namespace = %namespace,
+        scanned = scanned,
+        limit = limit,
+        "subscription dispatch scan TRUNCATED at the {limit}-row ceiling — subscribers \
+         sorting after it received NO event for this write and will not receive one for \
+         any future write either (the scan is ordered and cursor-less). Reduce the \
+         subscription population or split the deployment (#2592)"
+    );
+    let now = chrono::Utc::now().to_rfc3339();
+    let correlation_id = uuid::Uuid::new_v4().to_string();
+    let payload = serde_json::json!({
+        "memory_id": memory_id,
+        "namespace": namespace,
+        "scanned": scanned,
+        "limit": limit,
+    })
+    .to_string();
+    if let Err(e) = record_dlq(
+        db_path,
+        DISPATCH_SCAN_TRUNCATED_SUB_ID,
+        &correlation_id,
+        event_type,
+        &payload,
+        0,
+        &format!(
+            "subscriber scan truncated at {limit} rows; subscribers past the ceiling were \
+             never consulted (#2592)"
+        ),
+        &now,
+        &now,
+    ) {
+        tracing::warn!(
+            correlation_id = %correlation_id,
+            error = %e,
+            "could not record the truncated-dispatch DLQ row (the WARN + metric still stand)"
+        );
+    }
 }
 
 /// v0.7.0 K6 — list `subscription_dlq` rows. Used by the K7
@@ -2151,13 +2768,17 @@ pub fn replay_subscription_events(
     subscription_id: &str,
     since_rfc3339: &str,
 ) -> Result<Vec<SubscriptionEvent>> {
+    // v1.0.0 #3366 — `delivered_at >= ?2` is TEXT; bind the fixed-width
+    // UTC form so an RFC3339 offset is compared as an instant.
+    crate::validate::validate_rfc3339_timestamp("since", since_rfc3339)?;
+    let since = crate::validate::canonical_rfc3339(since_rfc3339);
     let mut stmt = conn.prepare(
         "SELECT id, subscription_id, correlation_id, event_type, payload, delivered_at, delivery_status \
          FROM subscription_events \
          WHERE subscription_id = ?1 AND delivered_at >= ?2 \
          ORDER BY delivered_at ASC, id ASC",
     )?;
-    let rows = stmt.query_map(params![subscription_id, since_rfc3339], |row| {
+    let rows = stmt.query_map(params![subscription_id, since], |row| {
         Ok(SubscriptionEvent {
             id: row.get(0)?,
             subscription_id: row.get(1)?,
@@ -2183,37 +2804,52 @@ pub fn replay_subscription_events(
 /// to MCP dispatch table" warning in the prior docstring was stale
 /// per the v0.7.0 multi-agent literal-sweep (scanner B finding
 /// F-B6.x); registration has been in tree since K7.
+///
+/// v1.0.0 #3366 — the envelope's `since` field echoes the CANONICAL bound
+/// that was applied (micros + `Z`), not the caller's spelling of it, so a
+/// cutoff written `+05:00` and the same instant written `Z` report the same
+/// value. Pinned by `tests/k7_replay_tool.rs` (#3508).
 pub fn memory_subscription_replay(
     conn: &Connection,
     subscription_id: &str,
     since_rfc3339: &str,
 ) -> Result<serde_json::Value> {
-    let events = replay_subscription_events(conn, subscription_id, since_rfc3339)?;
+    crate::validate::validate_rfc3339_timestamp("since", since_rfc3339)?;
+    let since = crate::validate::canonical_rfc3339(since_rfc3339);
+    let events = replay_subscription_events(conn, subscription_id, &since)?;
     Ok(serde_json::json!({
         (field_names::SUBSCRIPTION_ID): subscription_id,
-        "since": since_rfc3339,
+        "since": since,
         "count": events.len(),
         "events": events,
     }))
 }
 
-fn record_dispatch(db_path: &std::path::Path, sub_id: &str, ok: bool) {
-    let Ok(conn) = Connection::open(db_path) else {
-        return;
-    };
-    record_dispatch_with_conn(&conn, sub_id, ok);
+fn record_dispatch(db_path: &std::path::Path, sub_id: &str, correlation_id: &str, ok: bool) {
+    match crate::storage::open_armed(db_path) {
+        Ok(conn) => record_dispatch_with_conn(&conn, sub_id, correlation_id, ok),
+        Err(e) => audit_status::note_failure(
+            audit_status::AuditStage::Open,
+            sub_id,
+            correlation_id,
+            &e.to_string(),
+        ),
+    }
 }
 
 /// v0.7.0 #1072 — `Connection`-reuse variant of [`record_dispatch`].
-fn record_dispatch_with_conn(conn: &Connection, sub_id: &str, ok: bool) {
-    let now = chrono::Utc::now().to_rfc3339();
-    let sql = if ok {
-        "UPDATE subscriptions SET dispatch_count = dispatch_count + 1, last_dispatched_at = ?1 WHERE id = ?2"
-    } else {
-        "UPDATE subscriptions SET dispatch_count = dispatch_count + 1, failure_count = failure_count + 1, last_dispatched_at = ?1 WHERE id = ?2"
-    };
-    let _ = conn.execute(sql, params![now, sub_id]);
+/// #3659 — the counter UPDATE's result is observed (stage
+/// `dispatch_counter`) instead of discarded.
+fn record_dispatch_with_conn(conn: &Connection, sub_id: &str, correlation_id: &str, ok: bool) {
+    audit_status::persist_dispatch_counter(conn, sub_id, correlation_id, ok);
 }
+
+#[cfg(test)]
+mod webhook_authority_8655_tests;
+#[cfg(test)]
+mod webhook_ssrf_8203_tests;
+#[cfg(test)]
+mod webhook_tls_8203_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2228,6 +2864,14 @@ mod tests {
     /// `into_inner` so one panicking test doesn't cascade-fail the
     /// other.
     static SSRF_ENV_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn shutdown_budget_covers_one_full_webhook_retry_ladder() {
+        let attempts = u32::try_from(RETRY_BACKOFFS.len() + 1).unwrap();
+        let retry_ladder =
+            ACK_TIMEOUT * attempts + RETRY_BACKOFFS.iter().copied().sum::<std::time::Duration>();
+        assert!(SHUTDOWN_DRAIN_TIMEOUT > retry_ladder);
+    }
 
     #[test]
     fn https_allowed() {
@@ -2252,17 +2896,28 @@ mod tests {
         assert!(ua.len() > "ai-memory/".len());
     }
 
+    /// #3705 — plaintext http:// is refused to EVERY host, loopback included,
+    /// even with the loopback SSRF opt-in; the refusal names the mandate.
     #[test]
-    fn http_only_to_loopback() {
-        // H11 inner helper — assert with allow_loopback=true so the
-        // test does not depend on the test-build default and does not
-        // race with parallel tests poking the global atomic.
-        assert!(validate_url_with("http://localhost/hook", true).is_ok());
-        assert!(validate_url_with("http://127.0.0.1:8080/hook", true).is_ok());
-        // IPv6 in URLs must be bracketed per RFC 3986 §3.2.2.
-        assert!(validate_url_with("http://[::1]/hook", true).is_ok());
-        assert!(validate_url_with("http://example.com/hook", true).is_err());
-        assert!(validate_url_with("http://8.8.8.8/hook", true).is_err());
+    fn http_refused_everywhere_loopback_included_3705() {
+        for url in [
+            "http://localhost/hook",
+            "http://127.0.0.1:8080/hook",
+            "http://[::1]/hook",
+            "http://example.com/hook",
+            "http://8.8.8.8/hook",
+        ] {
+            let err = validate_url_with(url, true)
+                .expect_err("#3705: every http:// webhook target must be refused")
+                .to_string();
+            assert!(
+                err.contains(crate::transit_encryption::ISSUE_TAG) && err.contains("https://"),
+                "{url}: {err}"
+            );
+        }
+        assert!(validate_url_with("https://localhost/hook", true).is_ok());
+        assert!(validate_url_with("https://127.0.0.1:8080/hook", true).is_ok());
+        assert!(validate_url_with("https://[::1]/hook", true).is_ok());
     }
 
     #[test]
@@ -2298,9 +2953,9 @@ mod tests {
         // H11 — operators who need loopback for CI/testing opt in via
         // `[subscriptions] allow_loopback_webhooks = true`. Inner
         // helper isolates this test from the global atomic.
-        assert!(validate_url_with("http://127.0.0.1:9999/hook", true).is_ok());
-        assert!(validate_url_with("http://localhost/hook", true).is_ok());
-        assert!(validate_url_with("http://[::1]/hook", true).is_ok());
+        assert!(validate_url_with("https://127.0.0.1:9999/hook", true).is_ok());
+        assert!(validate_url_with("https://localhost/hook", true).is_ok());
+        assert!(validate_url_with("https://[::1]/hook", true).is_ok());
     }
 
     #[test]
@@ -2311,6 +2966,73 @@ mod tests {
         assert!(validate_url("https://169.254.1.1/hook").is_err());
         assert!(validate_url("https://[fc00::1]/hook").is_err());
         assert!(validate_url("https://[fe80::1]/hook").is_err());
+    }
+
+    /// #3744 — userinfo must not hide the target from the SYNTACTIC guard.
+    /// Before the fix the host was taken as the text before the last `:`
+    /// of the raw authority, so each of these read its "host" as the
+    /// username and PASSED. Each is refused at registration (this is the
+    /// guard `insert` runs) and the refusal names the REAL host.
+    #[test]
+    fn userinfo_does_not_hide_a_private_loopback_or_metadata_host_3744() {
+        for (url, host) in [
+            ("https://a:b@10.0.0.1/x", "10.0.0.1"),
+            (
+                "https://a:b@169.254.169.254/latest/meta-data",
+                "169.254.169.254",
+            ),
+            ("https://a:b@[fd00::1]/hook", "fd00::1"),
+            ("https://a@10.0.0.1/x", "10.0.0.1"),
+            ("https://a:b@10.0.0.1:443/x", "10.0.0.1"),
+            ("https://user:p%40ss@[fe80::1]:8443/hook", "fe80::1"),
+        ] {
+            let err = validate_url_with(url, false)
+                .expect_err(&format!("#3744: {url} must be refused at registration"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(host),
+                "#3744: the refusal names the real host {host} for {url}: {msg}"
+            );
+            assert!(
+                !msg.contains("a:b") && !msg.contains("p%40ss"),
+                "#3744: the refusal never echoes the userinfo for {url}: {msg}"
+            );
+        }
+        // Loopback behind userinfo is the same shape, gated by the same opt-in.
+        assert!(validate_url_with("https://a:b@127.0.0.1/x", false).is_err());
+        assert!(validate_url_with("https://a:b@[::1]/x", false).is_err());
+        assert!(validate_url_with("https://a:b@127.0.0.1/x", true).is_ok());
+    }
+
+    /// #3744 — the second line of defence, made explicit: the DNS-resolved
+    /// guard reads the SAME userinfo-stripped host, so a userinfo URL to a
+    /// private / loopback / metadata address is refused there BECAUSE THE
+    /// ADDRESS IS PRIVATE, not because the username fails to resolve. Until
+    /// 2026-09-15 this guard was the only thing refusing these at dispatch,
+    /// and it did so by accident (`user:pw@host` is not a resolvable name);
+    /// this cell records that it is load-bearing and what it must see.
+    #[test]
+    fn dns_guard_reads_the_userinfo_stripped_host_3744() {
+        for (url, host) in [
+            ("https://a:b@10.0.0.1/x", "10.0.0.1"),
+            ("https://a:b@169.254.169.254/latest", "169.254.169.254"),
+            ("https://a:b@[fd00::1]/hook", "fd00::1"),
+            ("https://a:b@127.0.0.1/x", "127.0.0.1"),
+        ] {
+            let err = validate_url_dns_with(url, false)
+                .expect_err(&format!("#3744: the DNS guard refuses {url}"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(host),
+                "#3744: the DNS guard's refusal names the real host {host} for {url}: {msg}"
+            );
+            assert!(
+                !msg.contains("invalid port value") && !msg.contains("resolution failed"),
+                "#3744: refused as an address-class violation, not a resolver hiccup: {msg}"
+            );
+        }
+        // And it still opens for the opted-in loopback shape, userinfo or not.
+        assert!(validate_url_dns_with("https://a:b@127.0.0.1/x", true).is_ok());
     }
 
     #[test]
@@ -2381,7 +3103,12 @@ mod tests {
         // Symmetric with the existing loopback opt-in: when allow_loopback
         // is true, `::ffff:127.0.0.1` should be accepted (same as plain
         // `127.0.0.1`).
-        assert!(validate_url_with("http://[::ffff:127.0.0.1]/hook", true).is_ok());
+        assert!(validate_url_with("https://[::ffff:127.0.0.1]/hook", true).is_ok());
+        // #3705 — the plaintext form is refused regardless of the opt-in.
+        let err = validate_url_with("http://[::ffff:127.0.0.1]/hook", true)
+            .expect_err("plaintext to a v4-mapped loopback must be refused (#3705)")
+            .to_string();
+        assert!(err.contains(crate::transit_encryption::ISSUE_TAG), "{err}");
     }
 
     #[test]
@@ -2553,15 +3280,15 @@ mod tests {
         // atomic. Dev/CI workflows opt in via config to get this
         // behaviour at runtime.
         assert!(
-            validate_url_dns_with("http://127.0.0.1/foo", true).is_ok(),
+            validate_url_dns_with("https://127.0.0.1/foo", true).is_ok(),
             "127.0.0.1 should be accepted by validate_url_dns when opted in"
         );
         assert!(
-            validate_url_dns_with("http://127.0.0.1:8080/", true).is_ok(),
+            validate_url_dns_with("https://127.0.0.1:8080/", true).is_ok(),
             "127.0.0.1:8080 should be accepted by validate_url_dns when opted in"
         );
         assert!(
-            validate_url_dns_with("http://localhost/", true).is_ok(),
+            validate_url_dns_with("https://localhost/", true).is_ok(),
             "localhost should be accepted by validate_url_dns when opted in"
         );
     }
@@ -2570,11 +3297,11 @@ mod tests {
     fn test_validate_url_dns_accepts_loopback_v6() {
         // Same as v4 — loopback opt-in via inner helper.
         assert!(
-            validate_url_dns_with("http://[::1]/", true).is_ok(),
+            validate_url_dns_with("https://[::1]/", true).is_ok(),
             "[::1] should be accepted by validate_url_dns when opted in"
         );
         assert!(
-            validate_url_dns_with("http://[0:0:0:0:0:0:0:1]/", true).is_ok(),
+            validate_url_dns_with("https://[0:0:0:0:0:0:0:1]/", true).is_ok(),
             "[::1] expanded form should be accepted when opted in"
         );
     }
@@ -2585,11 +3312,11 @@ mod tests {
         // close DNS-rebind SSRF against local services. Inner helper
         // pins allow_loopback=false without touching the global.
         assert!(
-            validate_url_dns_with("http://127.0.0.1/foo", false).is_err(),
+            validate_url_dns_with("https://127.0.0.1/foo", false).is_err(),
             "127.0.0.1 must be rejected by validate_url_dns when allow_loopback=false (H11)"
         );
         assert!(
-            validate_url_dns_with("http://[::1]/", false).is_err(),
+            validate_url_dns_with("https://[::1]/", false).is_err(),
             "[::1] must be rejected by validate_url_dns when allow_loopback=false (H11)"
         );
     }
@@ -2780,52 +3507,188 @@ mod tests {
     // The pre-W12 tests covered URL validation thoroughly but left the
     // DB-touching paths (`insert`, `delete`, `list`, `dispatch_event`,
     // `record_dispatch`, `load_secret_hash`) and the HTTP send path
-    // (`send`) at 0 % coverage.  These tests use a `tempfile::NamedTempFile`
+    // (`send`) at 0 % coverage.  These tests use a `crate::test_tmp_retain::SidecarTempFile`
     // to back a real on-disk SQLite (so dispatch threads can re-open the
-    // connection via `Connection::open(db_path)`) and `wiremock` for HTTP
-    // (already a dev-dep from W3 / W10).
+    // connection via `Connection::open(db_path)`) and an in-process TLS
+    // receiver for HTTP (#3705 — plaintext targets are refused, so the
+    // plaintext-only `wiremock` cannot stand in; see `spawn_tls_receiver`).
     //
     // Style:
     //   - DB-only tests are `#[test]` (sync) and use a tempfile path.
-    //   - Tests that drive `wiremock` are `#[tokio::test(flavor =
+    //   - Tests that drive the TLS receiver are `#[tokio::test(flavor =
     //     "multi_thread")]` and run the blocking `send` via
     //     `tokio::task::spawn_blocking`, mirroring the pattern already in
     //     `llm.rs::wiremock_tests`.
     // ----------------------------------------------------------------
 
-    use tempfile::NamedTempFile;
+    use crate::test_tmp_retain::SidecarTempFile;
+
+    /// #8119 — wall-clock deadline for a detached dispatcher thread to reach
+    /// its observable effect (ack row, receiver POST, DLQ row). The bound is
+    /// the dispatcher never acting, not a tight timing guess: a load-starved
+    /// runner can take many seconds for the thread, TLS round trip and
+    /// sqlite write.
+    const K6_ACK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// #8119 — interval between polls of the dispatcher's observable effect.
+    const DISPATCH_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// #8133, #8134 — observe-then-check-deadline poll shared by every
+    /// dispatcher test. Order per round: observe, return on success, break
+    /// once `deadline` has elapsed, then sleep. The final observation is
+    /// therefore never skipped by the deadline check. `Err` carries the
+    /// elapsed time; the caller's `observe` closure owns the last observed
+    /// state and reports it in the failure message.
+    ///
+    /// Blocks the calling thread: call it from `spawn_blocking` or wrap it
+    /// in `tokio::task::block_in_place` on a multi-thread runtime.
+    fn poll_until<T>(
+        deadline: std::time::Duration,
+        poll: std::time::Duration,
+        mut observe: impl FnMut() -> Option<T>,
+    ) -> Result<T, std::time::Duration> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(found) = observe() {
+                return Ok(found);
+            }
+            if started.elapsed() >= deadline {
+                return Err(started.elapsed());
+            }
+            std::thread::sleep(poll);
+        }
+    }
 
     /// Stand up a fresh on-disk SQLite at a tempfile path with the
     /// production schema applied. Returns the path and keeps the file
-    /// alive via the returned `NamedTempFile` (drop deletes it).
-    fn fresh_db() -> (NamedTempFile, std::path::PathBuf) {
-        let f = NamedTempFile::new().expect("tempfile");
+    /// alive via the returned `SidecarTempFile` (drop deletes it).
+    fn fresh_db() -> (SidecarTempFile, std::path::PathBuf) {
+        let f = SidecarTempFile::new().expect("tempfile");
         let p = f.path().to_path_buf();
         // Apply schema via the production opener so migrations run.
         let _ = crate::db::open(&p).expect("db::open");
         (f, p)
     }
 
-    /// v0.7.0 K6 test helper — wiremock responder that builds a 2xx
-    /// JSON ACK body whose `correlation_id` field echoes the
-    /// dispatched id from the `x-ai-memory-correlation-id` request
-    /// header. Lets the legacy dispatch tests (which previously only
-    /// asserted "2xx → success") satisfy K6's strict ACK contract
-    /// without coupling each test to the exact UUID value.
-    struct AckEcho;
-    impl wiremock::Respond for AckEcho {
-        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
-            let corr = request
-                .headers
-                .get("x-ai-memory-correlation-id")
-                .map(|v| v.to_str().unwrap_or("").to_string())
-                .unwrap_or_default();
-            let body = serde_json::json!({
-                "status": "ack",
-                "correlation_id": corr,
-            });
-            wiremock::ResponseTemplate::new(200).set_body_json(body)
+    /// #3705 — how the in-process TLS receiver answers a delivery.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        /// v0.7.0 K6 — a 2xx JSON ACK body whose `correlation_id` echoes
+        /// the dispatched id from the `x-ai-memory-correlation-id` request
+        /// header, so the legacy "2xx → success" tests satisfy K6's strict
+        /// ACK contract without coupling to the exact UUID value.
+        AckEcho,
+        /// A bare status (4xx / 5xx ladders).
+        Status(u16),
+        /// `302` to `location` — the SSRF-pin-bypass shape.
+        Redirect(&'static str),
+    }
+
+    /// One request the TLS receiver recorded.
+    #[derive(Clone, Debug)]
+    struct Received {
+        path: String,
+        headers: axum::http::HeaderMap,
+        body: Vec<u8>,
+    }
+
+    #[derive(Clone)]
+    struct ReceiverState {
+        reply: Reply,
+        received: std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
+    }
+
+    /// #3705 — "only encrypted data in transit": an in-process TLS webhook
+    /// receiver. Serves the per-process test PKI leaf
+    /// (`crate::test_support::tls_test_pki`, SANs `127.0.0.1`/`localhost`)
+    /// through the SAME `crate::tls::serve_rustls_acceptor` the daemon
+    /// uses, and records every request so each assertion keeps its
+    /// subject (2xx → ok, 5xx → failure ladder, signature header present /
+    /// absent, correlation id, redirect NOT followed). `wiremock` is
+    /// plaintext-only and can no longer stand in: `validate_url` refuses
+    /// an `http://` target.
+    struct TlsReceiver {
+        base: String,
+        received: std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
+    }
+
+    impl TlsReceiver {
+        fn hook_url(&self) -> String {
+            format!("{}/hook", self.base)
         }
+
+        fn received(&self) -> Vec<Received> {
+            self.received
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+    }
+
+    async fn receiver_handler(
+        axum::extract::State(state): axum::extract::State<ReceiverState>,
+        request: axum::extract::Request,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        let (parts, body) = request.into_parts();
+        let bytes = axum::body::to_bytes(body, 1 << 20)
+            .await
+            .unwrap_or_default();
+        state
+            .received
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Received {
+                path: parts.uri.path().to_string(),
+                headers: parts.headers.clone(),
+                body: bytes.to_vec(),
+            });
+        match state.reply {
+            Reply::AckEcho => {
+                let corr = parts
+                    .headers
+                    .get("x-ai-memory-correlation-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                (
+                    axum::http::StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "status": "ack",
+                        "correlation_id": corr,
+                    })),
+                )
+                    .into_response()
+            }
+            Reply::Status(code) => axum::http::StatusCode::from_u16(code)
+                .expect("a valid status code")
+                .into_response(),
+            Reply::Redirect(location) => (
+                axum::http::StatusCode::FOUND,
+                [(axum::http::header::LOCATION, location)],
+            )
+                .into_response(),
+        }
+    }
+
+    /// Stand up a TLS receiver answering `reply`, and install the test CA
+    /// as the dispatcher's extra root (`install_dispatch_root_certificate`:
+    /// first install wins, process-wide — every receiver in this binary
+    /// serves the ONE test PKI, so the first install is the right one).
+    async fn spawn_tls_receiver(reply: Reply) -> TlsReceiver {
+        let pki = crate::test_support::tls_test_pki();
+        let ca_pem = std::fs::read(&pki.ca_pem).expect("read the test CA");
+        install_dispatch_root_certificate(&ca_pem)
+            .expect("install the test CA as the dispatcher root (#3705)");
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .fallback(receiver_handler)
+            .with_state(ReceiverState {
+                reply,
+                received: received.clone(),
+            });
+        let base = crate::test_support::spawn_tls_mock(app).await;
+        TlsReceiver { base, received }
     }
 
     // ---------------- insert / delete / list ----------------
@@ -3008,6 +3871,36 @@ mod tests {
 
     // ---------------- HMAC / sha256 helpers ----------------
 
+    /// #2455 — PIN `sdk/fixtures/webhook_hmac_vector.json`, the ONLY thing
+    /// binding the Python + TypeScript verifiers to this signer. Asserts
+    /// against the fixture FILE, never inlined copies of its values: a test
+    /// pinning the signer to literals still passes after someone regenerates
+    /// the JSON, so the SDKs would read bytes nothing compares to this code —
+    /// the #2453 defect one layer up. On failure REGENERATE the fixture and
+    /// re-run both SDK suites; never edit the expectation to match it.
+    #[test]
+    fn webhook_hmac_fixture_matches_the_shipped_signer_2455() {
+        let fx: serde_json::Value =
+            serde_json::from_str(include_str!("../sdk/fixtures/webhook_hmac_vector.json"))
+                .expect("webhook fixture is valid JSON");
+        let f = |k: &str| fx[k].as_str().expect("fixture field is a string");
+        // key = SHA256(plaintext secret), message "{ts}.{body}". `timestamp`
+        // is a JSON STRING — as_str, not Value::to_string (which re-quotes).
+        let secret_hash = sha256_hex(f("secret"));
+        assert_eq!(
+            secret_hash,
+            f("secret_sha256_hex"),
+            "fixture secret_sha256_hex disagrees with the shipped signer"
+        );
+        let sig = hmac_sha256_hex(&secret_hash, &format!("{}.{}", f("timestamp"), f("body")));
+        assert_eq!(
+            format!("sha256={sig}"),
+            f("signature_header"),
+            "fixture signature_header disagrees with the shipped signer — REGENERATE the \
+             fixture and re-run both SDK suites; do NOT edit the expectation to match"
+        );
+    }
+
     #[test]
     fn sha256_hex_known_vector() {
         // SHA256("") = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
@@ -3181,8 +4074,8 @@ mod tests {
             )
             .unwrap()
         };
-        record_dispatch(&path, &id, true);
-        record_dispatch(&path, &id, true);
+        record_dispatch(&path, &id, "cid-3659", true);
+        record_dispatch(&path, &id, "cid-3659", true);
         let conn = Connection::open(&path).unwrap();
         let (dc, fc): (i64, i64) = conn
             .query_row(
@@ -3214,7 +4107,7 @@ mod tests {
             )
             .unwrap()
         };
-        record_dispatch(&path, &id, false);
+        record_dispatch(&path, &id, "cid-3659", false);
         let conn = Connection::open(&path).unwrap();
         let (dc, fc): (i64, i64) = conn
             .query_row(
@@ -3232,8 +4125,8 @@ mod tests {
         let (_keep, path) = fresh_db();
         // No subscription with this id; the UPDATE simply matches zero
         // rows. Function must not panic and must not poison the DB.
-        record_dispatch(&path, "no-such-id", true);
-        record_dispatch(&path, "no-such-id", false);
+        record_dispatch(&path, "no-such-id", "cid-3659", true);
+        record_dispatch(&path, "no-such-id", "cid-3659", false);
         // Sanity: subscriptions table still queryable.
         let conn = Connection::open(&path).unwrap();
         let n: i64 = conn
@@ -3248,7 +4141,13 @@ mod tests {
         // `Connection::open` early-return branch (let-Err shortcut).
         // Must not panic.
         let bad = std::path::PathBuf::from("/nonexistent-dir-w12c/does-not-exist.db");
-        record_dispatch(&bad, "x", true);
+        // #3659 — the open failure is no longer silent: both bookkeeping
+        // writers count it at stage `open` (a global counter; other tests
+        // may add to it, so the bound is at-least, not exact).
+        let before = audit_status::failures(audit_status::AuditStage::Open);
+        record_dispatch(&bad, "x", "cid-3659", true);
+        update_event_status(&bad, "x", "cid-3659", true);
+        assert!(audit_status::failures(audit_status::AuditStage::Open) >= before + 2);
     }
 
     #[test]
@@ -3360,23 +4259,15 @@ mod tests {
         assert_eq!(fc, 0);
     }
 
-    // ---------------- send() — wiremock-driven HTTP tests ----------------
+    // ---------------- send() — TLS-receiver-driven HTTP tests (#3705) ----------------
 
     #[tokio::test(flavor = "multi_thread")]
     async fn send_returns_true_on_2xx() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer};
-        let server = MockServer::start().await;
-        // K6: receivers MUST return a JSON ack body — the AckEcho
-        // helper echoes the request's correlation_id header so the
-        // ack-correlation-id check in `send` passes.
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(AckEcho)
-            .expect(1)
-            .mount(&server)
-            .await;
-        let url = format!("{}/hook", server.uri());
+        // K6: receivers MUST return a JSON ack body — the AckEcho reply
+        // echoes the request's correlation_id header so the
+        // ack-correlation-id check in `send` passes. #3705: TLS receiver.
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
+        let url = receiver.hook_url();
         let corr = uuid::Uuid::now_v7().to_string();
         let res = tokio::task::spawn_blocking(move || {
             send(
@@ -3390,19 +4281,17 @@ mod tests {
         .await
         .unwrap();
         assert!(res.is_ok(), "2xx + matching ack must succeed: {res:?}");
+        assert_eq!(
+            receiver.received().len(),
+            1,
+            "exactly one POST reached the hook"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn send_returns_false_on_5xx() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&server)
-            .await;
-        let url = format!("{}/hook", server.uri());
+        let receiver = spawn_tls_receiver(Reply::Status(500)).await;
+        let url = receiver.hook_url();
         let corr = uuid::Uuid::now_v7().to_string();
         let res = tokio::task::spawn_blocking(move || {
             send(&url, "{\"event\":\"x\"}", "1700000000", None, &corr)
@@ -3410,24 +4299,27 @@ mod tests {
         .await
         .unwrap();
         assert!(res.is_err(), "5xx must return Err (no retry inside send)");
+        assert_eq!(
+            receiver.received().len(),
+            1,
+            "the 5xx must come from the receiver, not from a refused URL (#3705)"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn send_returns_false_on_4xx() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        let url = format!("{}/hook", server.uri());
+        let receiver = spawn_tls_receiver(Reply::Status(404)).await;
+        let url = receiver.hook_url();
         let corr = uuid::Uuid::now_v7().to_string();
         let res = tokio::task::spawn_blocking(move || send(&url, "{}", "1700000000", None, &corr))
             .await
             .unwrap();
         assert!(res.is_err(), "4xx must return Err");
+        assert_eq!(
+            receiver.received().len(),
+            1,
+            "the 4xx must come from the receiver, not from a refused URL (#3705)"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3441,27 +4333,12 @@ mod tests {
         // 3xx is surfaced as a non-success status and the dispatch fails
         // safely. We assert BOTH that send returns Err AND that the
         // redirect target was never requested.
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
         // The hook returns a redirect to a path that, if followed, the
-        // mock would happily answer 200 — proving the failure is the
-        // un-followed redirect, not a missing target.
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(
-                ResponseTemplate::new(302).insert_header("location", "/internal-rebind-target"),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let redirect_followed = Mock::given(path("/internal-rebind-target"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .named("redirect target must NOT be requested");
-        server.register(redirect_followed).await;
-
-        let url = format!("{}/hook", server.uri());
+        // receiver would happily answer (it records and answers EVERY
+        // path) — proving the failure is the un-followed redirect, not a
+        // missing target.
+        let receiver = spawn_tls_receiver(Reply::Redirect("/internal-rebind-target")).await;
+        let url = receiver.hook_url();
         let corr = uuid::Uuid::now_v7().to_string();
         let res = tokio::task::spawn_blocking(move || send(&url, "{}", "1700000000", None, &corr))
             .await
@@ -3470,37 +4347,26 @@ mod tests {
             res.is_err(),
             "redirect must not be followed; 3xx surfaces as a failed dispatch: {res:?}"
         );
-        // The `.expect(0)` on the redirect-target mock is verified on
-        // server drop; assert it explicitly here for a clear failure
-        // message if reqwest ever regains redirect-following behavior.
-        let hits = server
-            .received_requests()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.url.path() == "/internal-rebind-target")
+        // Exactly one request — the hook itself — and never the redirect
+        // target; a clear failure message if reqwest ever regains
+        // redirect-following behavior.
+        let received = receiver.received();
+        assert_eq!(received.len(), 1, "one request: the hook, nothing else");
+        assert_eq!(received[0].path, "/hook");
+        let hits = received
+            .iter()
+            .filter(|r| r.path == "/internal-rebind-target")
             .count();
         assert_eq!(hits, 0, "redirect target was requested — SSRF pin bypassed");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn send_signature_header_set_when_provided() {
-        use wiremock::matchers::{header, header_exists, method, path};
-        use wiremock::{Mock, MockServer};
-        let server = MockServer::start().await;
         // Assert the `x-ai-memory-signature` header is `sha256=<sig>`
-        // and the timestamp + correlation-id headers are set.
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .and(header("x-ai-memory-signature", "sha256=abc123"))
-            .and(header_exists("x-ai-memory-timestamp"))
-            .and(header_exists("x-ai-memory-correlation-id"))
-            .and(header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON))
-            .respond_with(AckEcho)
-            .expect(1)
-            .mount(&server)
-            .await;
-        let url = format!("{}/hook", server.uri());
+        // and the timestamp + correlation-id headers are set (on the
+        // recorded request, below).
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
+        let url = receiver.hook_url();
         let corr = uuid::Uuid::now_v7().to_string();
         let res = tokio::task::spawn_blocking(move || {
             send(&url, "{}", "1700000000", Some("abc123"), &corr)
@@ -3511,19 +4377,29 @@ mod tests {
             res.is_ok(),
             "2xx with matched signature header + ack must succeed: {res:?}"
         );
+        let received = receiver.received();
+        assert_eq!(received.len(), 1, "exactly one POST reached the hook");
+        let req = &received[0];
+        assert_eq!(
+            req.headers
+                .get("x-ai-memory-signature")
+                .and_then(|v| v.to_str().ok()),
+            Some("sha256=abc123")
+        );
+        assert!(req.headers.get("x-ai-memory-timestamp").is_some());
+        assert!(req.headers.get("x-ai-memory-correlation-id").is_some());
+        assert_eq!(
+            req.headers
+                .get(crate::HEADER_CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::MIME_JSON)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn send_no_signature_header_when_secret_absent() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, Request};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(AckEcho)
-            .mount(&server)
-            .await;
-        let url = format!("{}/hook", server.uri());
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
+        let url = receiver.hook_url();
         let corr = uuid::Uuid::now_v7().to_string();
         let res = tokio::task::spawn_blocking({
             let url = url.clone();
@@ -3533,11 +4409,10 @@ mod tests {
         .await
         .unwrap();
         assert!(res.is_ok(), "ack-echo must succeed: {res:?}");
-        // Inspect the captured request to confirm no signature header.
-        let received: Vec<Request> = server.received_requests().await.unwrap_or_default();
+        // Inspect the recorded request to confirm no signature header.
+        let received = receiver.received();
         assert_eq!(received.len(), 1);
         let req = &received[0];
-        // wiremock lower-cases header names.
         assert!(
             req.headers.get("x-ai-memory-signature").is_none(),
             "no signature should be sent when secret absent"
@@ -3577,20 +4452,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn dispatch_event_e2e_increments_dispatch_count_on_2xx() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(AckEcho)
-            .mount(&server)
-            .await;
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
 
         let (_keep, db_path) = fresh_db();
         // Insert a wildcard subscription pointing at the mock.
         let id = {
             let conn = Connection::open(&db_path).unwrap();
-            let url = format!("{}/hook", server.uri());
+            let url = receiver.hook_url();
             insert(
                 &conn,
                 &NewSubscription {
@@ -3606,53 +4474,36 @@ mod tests {
             .unwrap()
         };
 
-        // Run dispatch and wait for the spawned thread to record the
-        // counter bump. dispatch_event spawns a detached std::thread so
-        // we poll for up to ~5 s.
+        // Run dispatch, then wait on the dispatcher's completion signal
+        // (#3759 — same shape as the 5xx sibling: `wait_dispatch_idle`
+        // returns after the worker's guard drops, i.e. after the counter
+        // write, so no wall-clock poll bound is needed here either).
         {
             let conn = Connection::open(&db_path).unwrap();
             dispatch_event(&conn, "memory_store", "m1", "ns", None, &db_path);
         }
 
-        let path_for_poll = db_path.clone();
-        let id_for_poll = id.clone();
-        let dc = tokio::task::spawn_blocking(move || {
-            for _ in 0..50 {
-                let conn = Connection::open(&path_for_poll).unwrap();
-                let dc: i64 = conn
-                    .query_row(
-                        "SELECT dispatch_count FROM subscriptions WHERE id = ?1",
-                        params![id_for_poll],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                if dc > 0 {
-                    return dc;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            0
-        })
-        .await
-        .unwrap();
+        wait_dispatch_idle().await;
+        let dc: i64 = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.query_row(
+                "SELECT dispatch_count FROM subscriptions WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
         assert_eq!(dc, 1, "successful dispatch must increment dispatch_count");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn dispatch_event_e2e_increments_failure_count_on_5xx() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&server)
-            .await;
+        let receiver = spawn_tls_receiver(Reply::Status(500)).await;
 
         let (_keep, db_path) = fresh_db();
         let id = {
             let conn = Connection::open(&db_path).unwrap();
-            let url = format!("{}/hook", server.uri());
+            let url = receiver.hook_url();
             insert(
                 &conn,
                 &NewSubscription {
@@ -3673,52 +4524,42 @@ mod tests {
             dispatch_event(&conn, "memory_store", "m2", "ns", None, &db_path);
         }
 
-        // K6 retry ladder (200ms + 1s + 5s) means a final-failure
-        // counter bump can take ≈ 6.5s of wall-clock + per-attempt
-        // overhead. Poll for up to 12s to cover the worst case.
-        let path_for_poll = db_path.clone();
-        let id_for_poll = id.clone();
-        let (dc, fc) = tokio::task::spawn_blocking(move || {
-            for _ in 0..120 {
-                let conn = Connection::open(&path_for_poll).unwrap();
-                let row: (i64, i64) = conn
-                    .query_row(
-                        "SELECT dispatch_count, failure_count FROM subscriptions WHERE id = ?1",
-                        params![id_for_poll],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .unwrap();
-                if row.0 > 0 {
-                    return row;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            (0, 0)
-        })
-        .await
-        .unwrap();
+        // #3759 — observe the dispatcher's completion signal, not a wall-clock
+        // poll. `dispatch_event` increments `DISPATCH_IN_FLIGHT` SYNCHRONOUSLY
+        // (the `DispatchInFlightGuard` is created before the worker is spawned),
+        // and the guard drops only AFTER `work()` -> `record_dispatch` writes the
+        // terminal counter, so `wait_dispatch_idle` returns exactly when the bump
+        // is durable — regardless of how long the worker takes to be SCHEDULED.
+        // That scheduling latency, NOT the K6 retry ladder, is the real 1-in-5
+        // cause: this cell has `secret: None` and no server-wide hmac, so the
+        // delivery is unsigned-refused (`DeliveryOutcome::unsigned_refused`,
+        // attempts: 0) — it never sends and never enters the ladder; the bump is a
+        // ~28 ms local decision on an idle host (measured, #3759). The old 12 s
+        // poll red 1-in-5 only when a saturated blocking pool delayed the worker's
+        // start past the window. No magic number now — the wait ends on the actual
+        // worker completion (CONCURRENCY-08 SeqCst pairs with the in-flight load).
+        wait_dispatch_idle().await;
+        let (dc, fc): (i64, i64) = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.query_row(
+                "SELECT dispatch_count, failure_count FROM subscriptions WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
         assert_eq!(dc, 1, "5xx still increments dispatch_count");
         assert_eq!(fc, 1, "5xx must increment failure_count");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn dispatch_event_e2e_signature_present_when_secret_set() {
-        use wiremock::matchers::{header_exists, method, path};
-        use wiremock::{Mock, MockServer};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .and(header_exists("x-ai-memory-signature"))
-            .and(header_exists("x-ai-memory-timestamp"))
-            .respond_with(AckEcho)
-            .expect(1)
-            .mount(&server)
-            .await;
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
 
         let (_keep, db_path) = fresh_db();
         let _id = {
             let conn = Connection::open(&db_path).unwrap();
-            let url = format!("{}/hook", server.uri());
+            let url = receiver.hook_url();
             insert(
                 &conn,
                 &NewSubscription {
@@ -3739,23 +4580,26 @@ mod tests {
             dispatch_event(&conn, "memory_store", "m3", "ns", None, &db_path);
         }
 
-        // Wait for the dispatch thread to fire & wiremock to record.
-        // We poll the mock's hit count instead of the DB so the
-        // assertion stays specific to "signature header present".
-        let server_ref = &server;
-        for _ in 0..50 {
-            let received = server_ref.received_requests().await.unwrap_or_default();
-            if !received.is_empty() {
-                let req = &received[0];
-                assert!(
-                    req.headers.get("x-ai-memory-signature").is_some(),
-                    "signature header must be present when secret set"
-                );
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        panic!("dispatch thread never reached the mock server");
+        // Wait for the dispatch thread to fire & the receiver to record.
+        // We poll the receiver instead of the DB so the assertion stays
+        // specific to "signature header present".
+        let received = tokio::task::block_in_place(|| {
+            poll_until(K6_ACK_DEADLINE, DISPATCH_POLL_INTERVAL, || {
+                Some(receiver.received()).filter(|r| !r.is_empty())
+            })
+        })
+        .unwrap_or_else(|elapsed| {
+            panic!("dispatch thread never reached the TLS receiver after {elapsed:?}")
+        });
+        let req = &received[0];
+        assert!(
+            req.headers.get("x-ai-memory-signature").is_some(),
+            "signature header must be present when secret set"
+        );
+        assert!(
+            req.headers.get("x-ai-memory-timestamp").is_some(),
+            "timestamp header must be present"
+        );
     }
 
     // ----------------------------------------------------------------
@@ -3781,23 +4625,81 @@ mod tests {
         );
     }
 
+    /// v1.0.0 #3465 — the enforcement the `webhook_events` module doc
+    /// has always CLAIMED ("statically-asserted to contain every const
+    /// here via the unit test `webhook_event_consts_appear_in_array`")
+    /// but which did not exist anywhere in the tree: a const added to
+    /// `mod webhook_events` and forgotten in [`WEBHOOK_EVENT_TYPES`] is
+    /// silently unsubscribable — `insert` refuses it with "unknown
+    /// webhook event type" while the emitter fires it into the void,
+    /// and no test says a word.
+    ///
+    /// Rather than restate the list (which would drift the same way),
+    /// this parses `mod webhook_events` out of THIS file and asserts
+    /// every `pub const` string literal in it appears in the array.
+    /// Unit tests run with the crate root as CWD.
+    #[test]
+    fn webhook_event_consts_appear_in_array() {
+        let src = std::fs::read_to_string("src/subscriptions.rs")
+            .expect("read src/subscriptions.rs")
+            .replace("\r\n", "\n");
+        let start = src
+            .find("\npub mod webhook_events {")
+            .expect("locate `pub mod webhook_events`");
+        let body = &src[start..];
+        let end = body
+            .find("\n}\n")
+            .expect("locate end of webhook_events mod");
+        let body = &body[..end];
+
+        let mut found = Vec::new();
+        for line in body.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((_, literal)) = rest.split_once("= \"") else {
+                continue;
+            };
+            let Some((value, _)) = literal.split_once('"') else {
+                continue;
+            };
+            found.push(value.to_string());
+        }
+        assert!(
+            found.len() >= 5,
+            "parser found only {found:?} — the extraction broke, not the invariant"
+        );
+        for value in &found {
+            assert!(
+                WEBHOOK_EVENT_TYPES.contains(&value.as_str()),
+                "webhook_events::* const {value:?} is missing from WEBHOOK_EVENT_TYPES; \
+                 subscribers cannot opt in to an event the canonical list omits"
+            );
+        }
+        // And the array must not name an event no const backs (the
+        // MCP tool-name entries are the deliberate exception).
+        for event in WEBHOOK_EVENT_TYPES {
+            let backed = found.iter().any(|f| f == event)
+                || crate::mcp::registry::tool_names::ALL.contains(event);
+            assert!(
+                backed,
+                "WEBHOOK_EVENT_TYPES entry {event:?} is backed by neither a \
+                 webhook_events const nor an MCP tool name"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn approval_requested_dispatches_to_opt_in_subscriber() {
         // K4: end-to-end. Insert a subscription opt-ed in to
         // `approval_requested` only; queue a pending action via the
-        // db layer; call the dispatch helper; assert the wiremock
+        // db layer; call the dispatch helper; assert the TLS receiver
         // saw the POST and the body shape carries the K4 details.
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(AckEcho)
-            .mount(&server)
-            .await;
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
 
         let (_keep, db_path) = fresh_db();
-        let url = format!("{}/hook", server.uri());
+        let url = receiver.hook_url();
         let opt_in: Vec<String> = vec!["approval_requested".to_string()];
         let sub_id = {
             let conn = Connection::open(&db_path).unwrap();
@@ -3839,17 +4741,21 @@ mod tests {
             dispatch_approval_requested(&conn, &pending_id, &db_path);
         }
 
-        // Poll the mock for the dispatch — std::thread::spawn is
-        // detached so we cannot join. ~5s budget mirrors the existing
-        // dispatch_event_e2e_* tests.
-        let mut received = Vec::new();
-        for _ in 0..50 {
-            received = server.received_requests().await.unwrap_or_default();
-            if !received.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        // Poll the receiver for the dispatch — std::thread::spawn is
+        // detached so we cannot join. Polls to K6_ACK_DEADLINE (#8128).
+        let mut last_count = 0_usize;
+        let polled = tokio::task::block_in_place(|| {
+            poll_until(K6_ACK_DEADLINE, DISPATCH_POLL_INTERVAL, || {
+                let seen = receiver.received();
+                last_count = seen.len();
+                Some(seen).filter(|r| !r.is_empty())
+            })
+        });
+        let received = polled.unwrap_or_else(|elapsed| {
+            panic!(
+                "K4: no approval_requested POST after {elapsed:?}; last received count = {last_count}"
+            )
+        });
         assert_eq!(
             received.len(),
             1,
@@ -3872,7 +4778,7 @@ mod tests {
         // Sanity: the dispatch_count was bumped on the subscription
         // row (proves we went through record_dispatch on success).
         // Poll up to 2s — dispatch_count is written back AFTER the HTTP
-        // POST is acked, so seeing the wiremock request above does not
+        // POST is acked, so seeing the receiver request above does not
         // imply the row update has landed yet (race observed on Linux
         // and Windows runners under load).
         let conn = Connection::open(&db_path).unwrap();
@@ -4003,17 +4909,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn k6_dispatch_persists_uuidv7_correlation_id() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(AckEcho)
-            .mount(&server)
-            .await;
+        let receiver = spawn_tls_receiver(Reply::AckEcho).await;
 
         let (_keep, db_path) = fresh_db();
-        let url = format!("{}/hook", server.uri());
+        let url = receiver.hook_url();
         let sub_id = {
             let conn = Connection::open(&db_path).unwrap();
             insert(
@@ -4041,7 +4940,8 @@ mod tests {
         let path_for_poll = db_path.clone();
         let sub_for_poll = sub_id.clone();
         let row = tokio::task::spawn_blocking(move || {
-            for _ in 0..50 {
+            let mut last_status = String::from("<no row>");
+            poll_until(K6_ACK_DEADLINE, DISPATCH_POLL_INTERVAL, || {
                 let conn = Connection::open(&path_for_poll).unwrap();
                 let r: Option<(String, String, String)> = conn
                     .query_row(
@@ -4051,18 +4951,21 @@ mod tests {
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .ok();
-                if let Some(r) = r
-                    && r.2 == "ack"
-                {
+                let r = r?;
+                if r.2 == "ack" {
                     return Some(r);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            None
+                last_status = r.2;
+                None
+            })
+            .map_err(|elapsed| {
+                format!("no ack after {elapsed:?}; last delivery_status = {last_status}")
+            })
         })
         .await
         .unwrap();
-        let (corr, body, status) = row.expect("audit row must reach ack status");
+        let (corr, body, status) =
+            row.unwrap_or_else(|e| panic!("audit row must reach ack status: {e}"));
         assert_eq!(status, "ack");
         // UUIDv7 — parses + version 7.
         let parsed = uuid::Uuid::parse_str(&corr).expect("UUIDv7 string");
@@ -4076,21 +4979,35 @@ mod tests {
         );
     }
 
+    const K6_DLQ_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+    const K6_DLQ_SCHEDULING_MARGIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn k6_dlq_poll_budget() -> std::time::Duration {
+        let attempts = u32::try_from(RETRY_BACKOFFS.len() + 1).unwrap();
+        ACK_TIMEOUT * attempts
+            + RETRY_BACKOFFS.iter().copied().sum::<std::time::Duration>()
+            + K6_DLQ_SCHEDULING_MARGIN
+    }
+
+    #[test]
+    fn k6_500_poll_budget_covers_retry_ladder_8288() {
+        let attempts = u32::try_from(RETRY_BACKOFFS.len() + 1).unwrap();
+        let retry_ladder =
+            ACK_TIMEOUT * attempts + RETRY_BACKOFFS.iter().copied().sum::<std::time::Duration>();
+        assert!(
+            k6_dlq_poll_budget() >= retry_ladder,
+            "DLQ poll budget must cover every ACK window and retry backoff"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn k6_500_after_retries_lands_in_dlq() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        // Mock returns 500 for every attempt — exhausts the retry
+        // The receiver returns 500 for every attempt — exhausts the retry
         // ladder and forces the DLQ branch.
-        Mock::given(method("POST"))
-            .and(path("/hook"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&server)
-            .await;
+        let receiver = spawn_tls_receiver(Reply::Status(500)).await;
 
         let (_keep, db_path) = fresh_db();
-        let url = format!("{}/hook", server.uri());
+        let url = receiver.hook_url();
         let sub_id = {
             let conn = Connection::open(&db_path).unwrap();
             insert(
@@ -4114,24 +5031,45 @@ mod tests {
             dispatch_event(&conn, "memory_store", "k6-fail", "k6-ns", None, &db_path);
         }
 
-        // Backoff ladder is 200ms + 1s + 5s ≈ 6.2s of sleeps + per-
-        // attempt network time. Poll for up to 12s for the DLQ row.
+        // #8288 + #8130: allow every ACK window and retry backoff (~26.2s),
+        // plus scheduling headroom for TLS setup and SQLite opens under CI
+        // load, polling through `poll_until` to at least `K6_ACK_DEADLINE`.
         let path_for_poll = db_path.clone();
         let sub_for_poll = sub_id.clone();
         let dlq_row = tokio::task::spawn_blocking(move || {
-            for _ in 0..120 {
+            let budget = k6_dlq_poll_budget().max(K6_ACK_DEADLINE);
+            poll_until(budget, K6_DLQ_POLL_INTERVAL, || {
                 let conn = Connection::open(&path_for_poll).unwrap();
                 let entries = list_dlq(&conn, Some(&sub_for_poll)).unwrap();
                 if !entries.is_empty() {
                     return Some(entries);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            None
+                None
+            })
+            .unwrap_or_else(|elapsed| {
+                let conn = Connection::open(&path_for_poll).unwrap();
+                let delivery_status = conn
+                    .prepare(
+                        "SELECT subscription_id, correlation_id, delivery_status FROM subscription_events",
+                    )
+                    .and_then(|mut stmt| {
+                        stmt.query_map([], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                    });
+                panic!(
+                    "DLQ row did not appear within {elapsed:?} (budget {budget:?}); subscription_dlq={:?}; delivery_status={delivery_status:?}",
+                    list_dlq(&conn, None),
+                );
+            })
         })
         .await
-        .unwrap()
-        .expect("DLQ row must appear after retry ladder exhaustion");
+        .unwrap();
 
         assert_eq!(dlq_row.len(), 1, "exactly one DLQ row per failed delivery");
         let row = &dlq_row[0];

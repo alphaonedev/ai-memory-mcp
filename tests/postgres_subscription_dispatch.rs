@@ -30,50 +30,19 @@
 
 #![cfg(feature = "sal")]
 
+use common::tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_memory::handlers::{AppState, StorageBackend, dispatch_event_postgres};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::store::{CallerContext, MemoryStore, sqlite::SqliteStore};
+use ai_memory::subscriptions::wait_dispatch_idle;
 use chrono::Utc;
 use tokio::sync::{Mutex, RwLock};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// #1477 — upper bound on how long the positive-path test waits for the
-/// dispatched POST to land at the wiremock sink. Generous so a slow host
-/// under full-suite `--features sal` HTTP contention — where the dispatch
-/// fan-out (`Handle::spawn` → `spawn_blocking(reqwest::blocking::send)`
-/// plus the first-call `prewarm_dispatch_tls` cold root-cert init) can
-/// take several seconds — still observes the POST within it. A genuine
-/// dispatch-drop never reaches the sink and still trips this deadline, so
-/// detection power is preserved. Mirrors the #1475 `DRAIN_DEADLINE`
-/// convention (the prior inline 5s / 50×100ms budget was too tight and
-/// flaked under full-suite saturation).
-const SINK_POLL_DEADLINE: Duration = Duration::from_secs(30);
-
-/// #1477 — poll cadence while waiting for the dispatched POST to arrive.
-const SINK_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-/// #1201 — bind a fresh `127.0.0.1:0` `TcpListener` for use with
-/// `MockServer::builder().listener(...)`. Bypasses wiremock's internal
-/// `MOCK_SERVER_POOL` so the ephemeral port the kernel hands us
-/// cannot be reassigned for the duration of the test. Retries on
-/// transient EADDRINUSE.
-fn fresh_mock_listener_1201() -> std::net::TcpListener {
-    let mut last_err = None;
-    for _ in 0..5 {
-        match std::net::TcpListener::bind("127.0.0.1:0") {
-            Ok(l) => return l,
-            Err(e) => {
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-    panic!("#1201: failed to bind ephemeral port for mock after 5 attempts: {last_err:?}");
-}
+mod common;
+use common::tls_receiver::{Respond, TlsReceiver, ack_echo};
 
 /// Local SHA-256 helper — the `ai_memory::subscriptions::sha256_hex`
 /// helper is `pub(crate)` so it isn't reachable from the integration
@@ -181,47 +150,34 @@ fn make_test_state() -> (AppState, std::path::PathBuf) {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(ai_memory::config::DEFAULT_LLM_CALL_TIMEOUT_SECS),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::new()),
         verify_require_nonce: false,
         federation_nonce_cache: Arc::new(ai_memory::identity::replay::FederationNonceCache::new()),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
 
     // Leak the tempdir so the scratch files outlive the test (otherwise
     // the destructor would race the worker thread's audit writes).
-    std::mem::forget(scratch_dir);
+    tmp_retain::retain(scratch_dir);
     (state, sqlite_path)
-}
-
-/// K6 ACK echo helper — mirrors the helper in
-/// `src/subscriptions.rs::tests::AckEcho`. Receivers MUST return a
-/// JSON `{"status":"ack","correlation_id":"<id>"}` body whose
-/// correlation id matches the request header. Otherwise the
-/// dispatcher's `deliver_with_retry` records failure and the test
-/// would observe the POST in `received_requests()` but no
-/// `dispatch_count` bump — making the success/failure distinction
-/// noisy.
-struct AckEcho;
-impl wiremock::Respond for AckEcho {
-    fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
-        let corr = request
-            .headers
-            .get("x-ai-memory-correlation-id")
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .unwrap_or_default();
-        let body = serde_json::json!({"status": "ack", "correlation_id": corr});
-        ResponseTemplate::new(200).set_body_json(body)
-    }
 }
 
 /// #932 — happy path: a postgres subscription in `_subscriptions/probe`
@@ -240,15 +196,12 @@ async fn dispatch_event_postgres_fires_hmac_signed_post() {
     // #1201 — dedicated listener + UUID path keeps this mock out of
     // wiremock's pool and shields it from straggler POSTs from
     // sibling tests in the same binary.
-    let listener = fresh_mock_listener_1201();
-    let server = MockServer::builder().listener(listener).start().await;
+    // #3705 — the sink serves TLS (every `http://` target is refused,
+    // loopback included); the dispatcher trusts the per-binary leaf.
+    let tls = common::tls_receiver::dispatch_tls(&std::env::temp_dir());
+    let server = TlsReceiver::start_with(tls, ack_echo()).await;
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let path_str = format!("/sink/{unique}");
-    Mock::given(method("POST"))
-        .and(path(path_str.clone()))
-        .respond_with(AckEcho)
-        .mount(&server)
-        .await;
 
     let (state, _audit_path) = make_test_state();
 
@@ -284,28 +237,25 @@ async fn dispatch_event_postgres_fires_hmac_signed_post() {
     )
     .await;
 
-    // Poll until the wiremock observes the dispatched POST on OUR
-    // per-test path (#1201), bounded by SINK_POLL_DEADLINE (#1477).
-    let deadline = std::time::Instant::now() + SINK_POLL_DEADLINE;
-    while std::time::Instant::now() < deadline {
-        let received = server.received_requests().await.unwrap_or_default();
-        if let Some(req) = received.iter().find(|r| r.url.path() == path_str) {
-            let sig = req
-                .headers
-                .get("x-ai-memory-signature")
-                .expect("HMAC signature header MUST be present on postgres dispatch");
-            let sig_str = sig.to_str().expect("signature header is ASCII");
-            assert!(
-                sig_str.starts_with("sha256="),
-                "signature header MUST carry sha256= prefix; got {sig_str:?}"
-            );
-            return;
-        }
-        tokio::time::sleep(SINK_POLL_INTERVAL).await;
-    }
-    panic!(
-        "post-#932 dispatch path never reached the sink within {SINK_POLL_DEADLINE:?} — \
-         regression: dispatch_event_postgres dropped the event"
+    // Deterministic: `DispatchInFlightGuard` notifies when the admitted
+    // worker drops (#3589). A dropped dispatch never increments
+    // in-flight, so this returns immediately and the HMAC assertion
+    // below fails closed — not a wall-clock receipt window.
+    wait_dispatch_idle().await;
+
+    let received = server.received_requests().await.unwrap_or_default();
+    let req = received.iter().find(|r| r.url.path() == path_str).expect(
+        "post-#932 dispatch path never reached the sink after the dispatcher \
+         went idle — regression: dispatch_event_postgres dropped the event",
+    );
+    let sig = req
+        .headers
+        .get("x-ai-memory-signature")
+        .expect("HMAC signature header MUST be present on postgres dispatch");
+    let sig_str = sig.to_str().expect("signature header is ASCII");
+    assert!(
+        sig_str.starts_with("sha256="),
+        "signature header MUST carry sha256= prefix; got {sig_str:?}"
     );
 }
 
@@ -316,16 +266,12 @@ async fn dispatch_event_postgres_fires_hmac_signed_post() {
 #[tokio::test(flavor = "multi_thread")]
 async fn dispatch_event_postgres_respects_namespace_filter() {
     // #1201 — dedicated listener + UUID path.
-    let listener = fresh_mock_listener_1201();
-    let server = MockServer::builder().listener(listener).start().await;
+    // `.expect(0)` on the old mock is now the explicit `received.is_empty()`
+    // assertion below.
+    let tls = common::tls_receiver::dispatch_tls(&std::env::temp_dir());
+    let server = TlsReceiver::start(tls, Respond::ok()).await;
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let path_str = format!("/sink/{unique}");
-    Mock::given(method("POST"))
-        .and(path(path_str.clone()))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&server)
-        .await;
 
     let (state, _audit_path) = make_test_state();
 
@@ -352,8 +298,10 @@ async fn dispatch_event_postgres_respects_namespace_filter() {
     )
     .await;
 
-    // Wait briefly to confirm no dispatch fires.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Filter miss admits no worker (idle immediately). A broken filter
+    // admits a worker; waiting for idle then asserting empty fails
+    // closed instead of racing a 300 ms sleep (#3589).
+    wait_dispatch_idle().await;
     // #1201 — filter to OUR per-test path to be straggler-resilient.
     let received: Vec<_> = server
         .received_requests()

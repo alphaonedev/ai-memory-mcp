@@ -7,6 +7,7 @@ pub mod action;
 pub mod audit;
 pub mod capture_turn;
 pub mod checkpoint;
+pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
 pub mod field_names;
@@ -15,10 +16,12 @@ pub mod memory;
 pub mod namespace;
 pub mod recall_request;
 pub mod reflection;
+pub mod replicated_version;
 pub mod routine;
 pub mod signal;
 pub mod skill;
 pub mod tag;
+pub mod write_clock;
 
 #[allow(unused_imports)]
 pub use action::*;
@@ -28,7 +31,9 @@ pub use capture_turn::*;
 #[allow(unused_imports)]
 pub use checkpoint::*;
 pub use crdt_merge::{
-    clamp_inbound_updated_at, merge_memory, sanitize_inbound_attestation, stamp_version_vector,
+    LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS, clamp_inbound_updated_at, is_verified_signed_unit,
+    merge_memory, persisted_is_verified_unit, reassert_verified_attestation,
+    sanitize_inbound_attestation, stamp_local_version_vector, stamp_version_vector,
 };
 #[allow(unused_imports)]
 pub use crdt_primitives::{OrSet, PnCounter};
@@ -49,9 +54,53 @@ pub use tag::*;
 pub const MAX_CONTENT_SIZE: usize = 65_536;
 
 pub const PROMOTION_THRESHOLD: i64 = 5;
+
+/// v1.0.0 Boids item 1 (5-agent vote 4d3ea1c5) — ceiling for the recall
+/// POPULARITY term. Every recall score site adds `MIN(access_count, CAP) *
+/// 0.1`; at the former literal 50 a hot row bought +5.0, dwarfing the
+/// content signal (fts rank, +2.0 confidence, +3.0 long-tier) and letting
+/// pure popularity dominate textual relevance. Capped at 10 the popularity
+/// gain is at most +1.0 — a tiebreak, not a driver. Referenced by name at
+/// EVERY score site on BOTH backends (src/storage/mod.rs search /
+/// search_with_source_uri / recall_hybrid; src/store/postgres.rs search /
+/// recall_hybrid); the separate `skill_compositional_context` scorer and
+/// the `legacy_scoring` A/B hatch keep their own formula by design.
+pub const ACCESS_SCORE_CAP: i64 = 10;
+
+/// v1.0.0 #2339 (FBL-34) — ceiling for ACCESS-DRIVEN priority bumps (the
+/// touch/fold decade ladders + the curator feedback up-arm). Priority was
+/// a monotonic ratchet: ~70 recalls drove ANY row to 10, destroying the
+/// operator semantic "priority 9-10 = critical decisions" (a routine note
+/// scored the identical +5.0 recall term as an operator's priority-10
+/// correction). Access-driven bumps now stop at 7, reserving 8-10 for
+/// explicit caller/operator intent; rows ALREADY above the ceiling are
+/// never lowered by the ladders (the CASE keeps them byte-identical).
+/// Mirrored on the postgres touch/fold twins (backend parity).
+pub const ACCESS_PRIORITY_CEILING: i64 = 7;
+
+/// v1.0.0 #2339 (FBL-34) — staleness window (days) for the curator
+/// priority-DECAY arm. The previous decay condition (`access_count == 0`)
+/// was structurally unreachable for any row ever recalled (access_count
+/// is monotone), so nothing ever lowered a ratcheted priority. A row now
+/// decays -1 per curator cycle (floor 1) when it has NOT been accessed
+/// for this many days (or was never accessed and is at least this old),
+/// SCOPED to the access band (`priority <= ACCESS_PRIORITY_CEILING`) so
+/// operator-set 8-10 intent — indistinguishable from legacy ratcheted
+/// rows — is NEVER silently eroded (fail-safe: never destroy operator
+/// signal).
+pub const PRIORITY_DECAY_STALE_DAYS: i64 = 30;
+
 /// How much to extend TTL on access (1 hour for short, 1 day for mid)
 pub const SHORT_TTL_EXTEND_SECS: i64 = crate::SECS_PER_HOUR;
 pub const MID_TTL_EXTEND_SECS: i64 = crate::SECS_PER_DAY;
+
+/// #10646 G-06 (#3930) — hard maximum total TTL lifetime from `created_at`
+/// reachable via recall-fold TTL extension (24 hours for `short`, 14 days for
+/// `mid`) when corroborated by `>= 2` distinct attributed readers. A single
+/// reader cannot extend past the initial single-window ceiling (`short_extend`
+/// / `mid_extend`), eliminating single-agent TTL immortality.
+pub const SHORT_TTL_MAX_LIFETIME_SECS: i64 = 24 * crate::SECS_PER_HOUR;
+pub const MID_TTL_MAX_LIFETIME_SECS: i64 = 14 * crate::SECS_PER_DAY;
 
 pub fn default_metadata() -> Value {
     Value::Object(serde_json::Map::new())
@@ -589,6 +638,8 @@ mod tests {
     fn memory_serde_roundtrip_minimal() {
         let m = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "abc".into(),
             tier: Tier::Mid,
             namespace: "global".into(),

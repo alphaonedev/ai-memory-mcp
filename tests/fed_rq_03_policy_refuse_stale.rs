@@ -23,6 +23,8 @@
 //! the pg parity test proves the refusal fires without ever touching the
 //! `PostgresStore` — the "no pg verbatim-apply" property.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -48,9 +50,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     )));
     #[cfg(feature = "sal")]
     let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         std::sync::Arc::new(ai_memory::store::sqlite::SqliteStore::open(&p).expect("open store"))
     };
     let app_state = ai_memory::handlers::AppState {
@@ -67,7 +69,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -76,17 +78,30 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, db)
@@ -100,10 +115,12 @@ async fn advance_policy(db: &ai_memory::handlers::Db, n: usize) {
     let signing = kp.private.as_ref().expect("operator private key");
     let lock = db.lock().await;
     for _ in 0..n {
+        // Autocommit connection: the append is committed on return (#7241).
         ai_memory::governance::policy_version::append_policy_advance_no_tx(
             &lock.0, signing, "operator",
         )
-        .expect("append policy advance");
+        .expect("append policy advance")
+        .emit_after_commit();
     }
     let pv =
         ai_memory::governance::policy_version::current_policy_version(&lock.0).expect("read pv");
@@ -162,6 +179,12 @@ async fn count_ns(db: &ai_memory::handlers::Db, ns: &str) -> i64 {
 /// must pass (x-peer-id == `sender_agent_id`). Held inside `ENV_LOCK`.
 fn reset_env() {
     unsafe {
+        // #3582: explicit Standard namespace opt-out lets this downstream
+        // control run; the required-scope refusal is pinned in its own suite.
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            "0",
+        );
         std::env::set_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0");
         std::env::remove_var("AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS");
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
@@ -189,7 +212,7 @@ async fn post_push(router: &axum::Router, body: &Value) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn stale_policy_version_is_refused_before_apply() {
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     advance_policy(&db, 5).await; // local committed policy seq = 5
@@ -200,7 +223,6 @@ async fn stale_policy_version_is_refused_before_apply() {
         &push_body("11111111-1111-4111-8111-111111111111", Some(3)),
     )
     .await;
-    drop(guard);
 
     assert_eq!(
         status,
@@ -221,9 +243,137 @@ async fn stale_policy_version_is_refused_before_apply() {
     );
 }
 
+/// Break the local governance policy read so `current_policy_version`
+/// returns `Err` on every attempt.
+///
+/// `policy_advance_count` short-circuits to `Ok(0)` when `signed_events` is
+/// ABSENT, so dropping the table would exercise the (legitimate) `seq=0`
+/// sentinel, not the fault path. Renaming the column the count query filters
+/// on keeps the table present and makes the SELECT itself fail — the shape a
+/// transient `SQLITE_BUSY` / corrupted-read fault takes at this call site.
+async fn break_policy_read(db: &ai_memory::handlers::Db) {
+    let lock = db.lock().await;
+    // #3877 — the fail-CLOSED record-stop gate ALSO reads `signed_events`
+    // (`read_state_sqlite`). Seed it from the HEALTHY chain BEFORE the policy-read
+    // fault so it uses its cached clean state — exactly as production caches at the
+    // first gated write / open-seed — and this test isolates the POLICY read fault,
+    // not the orthogonal record-stop plane. This never weakens the gate: a genuine
+    // first-touch unreadable chain still refuses.
+    ai_memory::storage::record_stop::seed_from_conn(&lock.0)
+        .expect("seed record-stop from the healthy chain before the policy fault");
+    lock.0
+        .execute_batch("ALTER TABLE signed_events RENAME COLUMN event_type TO event_type_broken;")
+        .expect("break the policy-version read");
+    assert!(
+        ai_memory::governance::policy_version::current_policy_version(&lock.0).is_err(),
+        "the fault must actually make the policy read fail — otherwise this test is vacuous"
+    );
+}
+
+/// REGRESSION (fail-open fix) — a local governance policy-read fault must
+/// REFUSE the push, not accept it.
+///
+/// Pre-fix `refuse_if_stale_policy` swallowed the `Err` and returned `None`
+/// (accept), so a peer could ride out FED-RQ-03 by inducing a transient
+/// governance-read fault it can generate itself with parallel pushes, and
+/// apply under a stale policy. `503` (not `409`) because the condition is
+/// transient and the peer SHOULD retry.
+#[tokio::test]
+async fn policy_read_fault_refuses_503_and_does_not_apply() {
+    let _guard = ENV_LOCK.lock().await;
+    reset_env();
+    let (router, db) = build_router_with_db();
+    advance_policy(&db, 5).await;
+    break_policy_read(&db).await;
+
+    // A push that would otherwise be ACCEPTED (fresh seq) — proving the
+    // refusal comes from the read fault, not from staleness.
+    let (status, body) = post_push(
+        &router,
+        &push_body("44444444-4444-4444-8444-444444444444", Some(5)),
+    )
+    .await;
+
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a policy-read fault must FAIL CLOSED with a retryable 503; body={body}"
+    );
+    assert_eq!(
+        body["error"], "policy_read_unavailable",
+        "typed policy-read-fault tag (distinct from the stale tag); body={body}"
+    );
+    assert!(
+        body.get("detail").is_none(),
+        "Fable HIGH (#3133): raw rusqlite/IO error must not ride the peer wire; body={body}"
+    );
+    let note = body["note"].as_str().unwrap_or("");
+    assert!(
+        note.contains("retryable"),
+        "note must say it is retryable: {note}"
+    );
+    // #3204 item 6 — the opt-out knob is operator remediation and rides the
+    // refusal-site WARN (`remediation` field), never the peer-facing body.
+    assert!(
+        !note.contains(ai_memory::handlers::federation_wire_notes::ENV_PREFIX),
+        "wire note must not name the opt-out knob (#3204): {note}"
+    );
+    assert_eq!(
+        note,
+        ai_memory::handlers::federation_wire_notes::wire::POLICY_READ_UNAVAILABLE
+    );
+    assert_eq!(
+        count_ns(&db, NS).await,
+        0,
+        "no memory may land when staleness is undeterminable (reject-before-apply)"
+    );
+}
+
+/// The documented rollout opt-out is UNCHANGED by the fail-closed fix: with
+/// the gate disabled, a policy-read fault still ACCEPTS exactly as before.
+#[tokio::test]
+async fn policy_read_fault_still_accepts_when_gate_disabled() {
+    let _guard = ENV_LOCK.lock().await;
+    reset_env();
+    unsafe {
+        std::env::set_var(
+            ai_memory::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
+            "0",
+        );
+    }
+    let (router, db) = build_router_with_db();
+    advance_policy(&db, 5).await;
+    break_policy_read(&db).await;
+
+    let (status, body) = post_push(
+        &router,
+        &push_body("55555555-5555-4555-8555-555555555555", Some(3)),
+    )
+    .await;
+    unsafe {
+        std::env::remove_var(ai_memory::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV);
+    }
+
+    assert_ne!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "AI_MEMORY_FED_REQUIRE_POLICY_CURRENT=0 keeps the legacy accept-on-fault; body={body}"
+    );
+    assert_ne!(
+        status,
+        StatusCode::CONFLICT,
+        "the gate is disabled, so nothing may be refused as stale either; body={body}"
+    );
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "non-vacuous: the push must actually be ACCEPTED under the opt-out; body={body}"
+    );
+}
+
 #[tokio::test]
 async fn fresh_policy_version_is_accepted() {
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     advance_policy(&db, 5).await;
@@ -240,7 +390,6 @@ async fn fresh_policy_version_is_accepted() {
         &push_body("33333333-3333-4333-8333-333333333333", Some(9)),
     )
     .await;
-    drop(guard);
 
     assert_eq!(
         status,
@@ -257,7 +406,7 @@ async fn fresh_policy_version_is_accepted() {
 
 #[tokio::test]
 async fn absent_policy_version_is_accepted_failopen() {
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     advance_policy(&db, 5).await;
@@ -268,7 +417,6 @@ async fn absent_policy_version_is_accepted_failopen() {
         &push_body("44444444-4444-4444-8444-444444444444", None),
     )
     .await;
-    drop(guard);
 
     assert_eq!(
         status,
@@ -280,7 +428,7 @@ async fn absent_policy_version_is_accepted_failopen() {
 
 #[tokio::test]
 async fn opt_out_accepts_even_stale() {
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
     // Operator opt-out for a deliberate heterogeneous-policy rollout window.
     unsafe {
@@ -300,7 +448,6 @@ async fn opt_out_accepts_even_stale() {
     unsafe {
         std::env::remove_var(ai_memory::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV);
     }
-    drop(guard);
 
     assert_eq!(
         status,
@@ -329,7 +476,7 @@ async fn stale_policy_version_refused_on_postgres_backend() {
         return;
     };
 
-    let guard = ENV_LOCK.lock().await;
+    let _guard = ENV_LOCK.lock().await;
     reset_env();
 
     // Scratch sqlite carries the governance policy surface even on a pg node
@@ -361,7 +508,7 @@ async fn stale_policy_version_refused_on_postgres_backend() {
         family_embeddings: std::sync::Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: ai_memory::handlers::StorageBackend::Postgres,
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -370,18 +517,31 @@ async fn stale_policy_version_refused_on_postgres_backend() {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let router = ai_memory::build_router(
         ai_memory::handlers::ApiKeyState {
             key: None,
             mtls_enforced: false,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
         },
         app_state,
     );
@@ -398,7 +558,6 @@ async fn stale_policy_version_refused_on_postgres_backend() {
         &push_body(&uuid::Uuid::new_v4().to_string(), Some(4)),
     )
     .await;
-    drop(guard);
 
     assert_eq!(
         stale_status,

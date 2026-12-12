@@ -22,7 +22,6 @@
 //! |---|---|---|
 //! | Linux | `${XDG_STATE_HOME:-$HOME/.local/state}/ai-memory/logs/` | `…/audit/` |
 //! | macOS | `~/Library/Logs/ai-memory/` | `~/Library/Logs/ai-memory/audit/` |
-//! | Windows | `%LOCALAPPDATA%\ai-memory\logs\` | `…\audit\` |
 //! | systemd-managed daemon | `/var/log/ai-memory/` (if writable) | `…/audit/` |
 //!
 //! ## systemd detection
@@ -37,8 +36,7 @@
 //! The resolved directory must not be world-writable. If a 0777 path is
 //! configured (or selected by default on a malformed system), the
 //! resolver returns an error pointing at the resolution chain that
-//! landed there. Created parent directories use mode `0700` on Unix; on
-//! Windows the default ACL is sufficient.
+//! landed there. Created parent directories use mode `0700` on Unix.
 //!
 //! See `docs/security/audit-trail.md` §"Log directory resolution" for
 //! the operator guide.
@@ -49,8 +47,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 
 /// Environment variable consulted for the operational log directory
-/// override. Read with `std::env::var_os` so non-UTF-8 paths on Windows
-/// pass through unchanged.
+/// override. Read with `std::env::var_os` so non-UTF-8 paths pass
+/// through unchanged.
 pub const LOG_DIR_ENV: &str = "AI_MEMORY_LOG_DIR";
 
 /// Environment variable consulted for the audit log directory override.
@@ -204,15 +202,10 @@ pub fn platform_default(kind: DirKind) -> ResolvedDir {
         }
     }
 
-    // COVERAGE: target_os="windows" branch unreachable on macOS dev
-    //           host; exercised by GitHub Actions matrix CI.
-    // COVERAGE: target_os="linux" (non-macOS, non-windows) branch
-    //           unreachable on macOS dev host; exercised by GitHub
-    //           Actions matrix CI.
+    // COVERAGE: target_os="linux" (non-macOS) branch unreachable on
+    //           macOS dev host; exercised by GitHub Actions matrix CI.
     let p = if cfg!(target_os = "macos") {
         macos_default(kind)
-    } else if cfg!(target_os = "windows") {
-        windows_default(kind)
     } else {
         // Linux + every other Unix (BSD, illumos, etc.) — XDG.
         linux_xdg_default(kind)
@@ -245,22 +238,6 @@ fn macos_default(kind: DirKind) -> PathBuf {
     }
 }
 
-fn windows_default(kind: DirKind) -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || {
-                // Fallback if LOCALAPPDATA is unset (mostly tests / WSL).
-                home_dir_or_dot()
-                    .join("AppData")
-                    .join("Local")
-                    .join("ai-memory")
-            },
-            |s| PathBuf::from(s).join("ai-memory"),
-        );
-    base.join(kind.suffix())
-}
-
 fn home_dir_or_dot() -> PathBuf {
     if let Some(h) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
         return PathBuf::from(h);
@@ -275,17 +252,76 @@ fn is_writable_dir(p: &Path) -> bool {
     if !p.exists() || !p.is_dir() {
         return false;
     }
-    // Probe: try to create a unique temp file in the directory; if it
-    // fails, treat the dir as not-writable. We keep this best-effort —
-    // the kernel is the source of truth and this is a hint for the
-    // resolution decision.
-    let probe = p.join(format!(".ai-memory-write-probe-{}", std::process::id()));
-    match std::fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
+    probe_dir_writable(p).is_ok()
+}
+
+/// Prove a directory accepts new files: create a unique probe file in it and
+/// remove it again (exclusively, never through a link: #4322). The kernel is the source of truth (a 0555 directory, a
+/// read-only mount, a full quota), so this asks it rather than reading mode
+/// bits. The error is the kernel's. Shared with the forensic sink's start-up
+/// check (#4302), which must not boot a sink that cannot write.
+///
+/// # Errors
+/// The directory refuses the probe file (the OS error).
+pub(crate) fn probe_dir_writable(p: &Path) -> std::io::Result<()> {
+    // #4322 — the name is unpredictable (a v4 uuid, not the pid), so nobody
+    // can plant something at it ahead of time.
+    let name = format!(
+        ".ai-memory-write-probe-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    probe_dir_writable_at(&p.join(name))
+}
+
+/// [`probe_dir_writable`] at a given probe path. #4322 — the probe is created
+/// EXCLUSIVELY (`create_new` = O_CREAT|O_EXCL, which fails on ANY existing
+/// path, a symlink included) and never through a link (O_NOFOLLOW). The old
+/// `File::create` was O_CREAT|O_TRUNC and followed a planted symlink, so a
+/// link at the predictable name truncated whatever it pointed at (the
+/// database, a key). Only the file this call created is removed: its
+/// identity (device + inode, from the open handle) must still be what the
+/// name points at, so a name swapped in between is left alone.
+fn probe_dir_writable_at(probe: &Path) -> std::io::Result<()> {
+    probe_dir_writable_at_with(probe, |_| {})
+}
+
+/// [`probe_dir_writable_at`] with a hook run between the create and the
+/// removal (a test seam for the swapped-name case; production passes a no-op).
+fn probe_dir_writable_at_with(probe: &Path, between: impl FnOnce(&Path)) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let created = options.open(probe)?;
+    let ours = created.metadata()?;
+    between(probe);
+    // `symlink_metadata` never follows a link; `remove_file` unlinks the NAME.
+    // `created` stays OPEN until after both: an open descriptor pins our inode,
+    // so its number cannot be handed to a file swapped in at the name. Closed
+    // first, ext4 reuses the freed number at once, the identity check matches
+    // the newcomer, and it would be deleted (r1 on de4a3bd82, OWNERSHIP-24).
+    if std::fs::symlink_metadata(probe).is_ok_and(|now| same_file(&ours, &now)) {
+        let _ = std::fs::remove_file(probe);
+    }
+    drop(created);
+    Ok(())
+}
+
+/// The same file: device and inode on unix. Elsewhere there is no inode to
+/// compare, so a regular file of the same length is taken as ours.
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        b.is_file() && a.len() == b.len()
     }
 }
 
@@ -328,16 +364,15 @@ pub fn enforce_not_world_writable(rd: &ResolvedDir) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        // Windows: default ACL on `LOCALAPPDATA` and user-created dirs
-        // is "Authenticated Users" only — no world-writable concept
-        // mapping, so this is a no-op.
+        // Non-unix platforms have no POSIX world-writable mode bit to
+        // enforce, so this is a no-op.
         let _ = rd;
     }
     Ok(())
 }
 
 /// Create `dir` (and missing parents) with mode `0700` on Unix. On
-/// Windows defers to `std::fs::create_dir_all` and the default ACL.
+/// non-unix platforms defers to `std::fs::create_dir_all`.
 ///
 /// # Errors
 /// - The directory cannot be created.
@@ -381,56 +416,80 @@ pub fn expand_tilde(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// #4322 — the write probe never follows a link planted at its name: the
+    /// exclusive create refuses an existing path, and the target is untouched.
+    #[cfg(unix)]
+    #[test]
+    fn the_write_probe_never_follows_a_planted_symlink_4322() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let victim = tmp.path().join("victim.db");
+        std::fs::write(&victim, b"precious bytes").unwrap();
+        let dir = tmp.path().join("logs");
+        std::fs::create_dir(&dir).unwrap();
+        let planted = dir.join("probe-name");
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        assert!(
+            probe_dir_writable_at(&planted).is_err(),
+            "an existing path at the probe name is refused, never opened"
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious bytes");
+        assert!(
+            std::fs::symlink_metadata(&planted).is_ok(),
+            "a probe this call did not create is never removed"
+        );
+    }
+
+    /// #4322 — the log-dir caller: links planted at the OLD predictable name
+    /// (`.ai-memory-write-probe-<pid>`) are never followed. Red on 4434125ca,
+    /// whose probe name was exactly that: the victim was truncated to 0.
+    #[cfg(unix)]
+    #[test]
+    fn is_writable_dir_does_not_truncate_through_a_pid_named_link_4322() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let victim = tmp.path().join("victim.db");
+        std::fs::write(&victim, b"precious bytes").unwrap();
+        let dir = tmp.path().join("logs");
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(
+            &victim,
+            dir.join(format!(".ai-memory-write-probe-{}", std::process::id())),
+        )
+        .unwrap();
+        assert!(is_writable_dir(&dir));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious bytes");
+    }
+
+    /// #4322 — a name swapped between the probe's create and its removal (a
+    /// file someone else now owns) is NOT removed: only our own inode is.
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_never_removes_a_file_it_did_not_create_4322() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let probe = tmp.path().join("probe-name");
+        probe_dir_writable_at_with(&probe, |p| {
+            std::fs::remove_file(p).unwrap();
+            std::fs::write(p, b"someone else's file").unwrap();
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&probe).unwrap(), b"someone else's file");
+    }
+
+    /// #4322 — two probes never share a name (the suffix is random).
+    #[test]
+    fn the_probe_leaves_nothing_behind_and_succeeds_twice_4322() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        probe_dir_writable(tmp.path()).unwrap();
+        probe_dir_writable(tmp.path()).unwrap();
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
     use super::*;
 
-    /// Process-wide lock so tests that mutate env vars (LOG_DIR_ENV /
-    /// AUDIT_DIR_ENV / INVOCATION_ID / HOME / etc.) don't race.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Snapshot+restore an env var across a test body so we don't leak
-    /// state into sibling tests.
-    struct EnvGuard {
-        key: &'static str,
-        prev: Option<OsString>,
-    }
-    impl EnvGuard {
-        fn capture(key: &'static str) -> Self {
-            Self {
-                key,
-                prev: std::env::var_os(key),
-            }
-        }
-        fn set(&self, v: &str) {
-            // SAFETY: serialised via env_lock() at the test entry; no
-            // other thread is reading the env concurrently.
-            unsafe {
-                std::env::set_var(self.key, v);
-            }
-        }
-        fn unset(&self) {
-            // SAFETY: same as `set`.
-            unsafe {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: same as `set`.
-            unsafe {
-                if let Some(v) = &self.prev {
-                    std::env::set_var(self.key, v);
-                } else {
-                    std::env::remove_var(self.key);
-                }
-            }
-        }
-    }
+    // Process-wide env lock + snapshot/restore `EnvGuard` are shared across all
+    // in-process env-mutating unit-test modules (one guard, one lock) so
+    // `set_var`'s single-threaded contract holds and no test observes another's
+    // transient env state (#3301, #2905 class). See `crate::test_support`.
+    use crate::test_support::{EnvGuard, env_lock};
 
     #[test]
     fn log_dir_cli_flag_overrides_env_var() {
@@ -479,11 +538,6 @@ mod tests {
             assert!(
                 s.contains("Library/Logs/ai-memory"),
                 "macOS default should be under Library/Logs/ai-memory, got {s}"
-            );
-        } else if cfg!(target_os = "windows") {
-            assert!(
-                s.to_lowercase().contains("ai-memory"),
-                "Windows default should contain ai-memory, got {s}"
             );
         } else {
             // Linux + BSD + others fall through to XDG.
@@ -808,13 +862,11 @@ mod tests {
 
     // -----------------------------------------------------------------
     // L0.7-2 Tier A — strategic gap closures on the always-compiled paths.
-    // Note: lines 217-228 (linux_xdg_default), 239-262 (windows_default),
-    // 259-262 (Windows HOME fallback), and 463-471 (test cfg arms for
-    // linux/windows assertions) are platform-cfg branches that the
-    // host OS (macOS in this session) does not execute. They are
-    // reachable on Linux/Windows CI but not on darwin runners.
+    // Note: linux_xdg_default and the macOS test cfg arm are platform-cfg
+    // branches that the host OS (macOS in this session) may not execute.
+    // They are reachable on Linux/macOS CI but not on every host.
     // COVERAGE: platform-specific via cfg!() runtime branch — covered
-    //           on Linux/Windows CI but unreachable on macOS.
+    //           on Linux/macOS CI but unreachable on the other host.
     // -----------------------------------------------------------------
 
     #[cfg(unix)]
@@ -925,51 +977,6 @@ mod tests {
         assert_eq!(
             p,
             PathBuf::from("/test-home-empty-xdg/.local/state/ai-memory/logs")
-        );
-    }
-
-    #[test]
-    fn windows_default_uses_localappdata_when_set() {
-        // Lines 239-253: windows_default body. Always compiled, so we
-        // unit-test the function directly on any host. The
-        // LOCALAPPDATA value, when present, is joined with `ai-memory`
-        // and then `kind.suffix()`.
-        let _g = env_lock();
-        let app = EnvGuard::capture("LOCALAPPDATA");
-        app.set("/winapp");
-        let p = super::windows_default(DirKind::Log);
-        assert_eq!(p, PathBuf::from("/winapp/ai-memory/logs"));
-        let pa = super::windows_default(DirKind::Audit);
-        assert_eq!(pa, PathBuf::from("/winapp/ai-memory/audit"));
-    }
-
-    #[test]
-    fn windows_default_falls_back_to_home_appdata_when_localappdata_unset() {
-        let _g = env_lock();
-        let app = EnvGuard::capture("LOCALAPPDATA");
-        app.unset();
-        let home = EnvGuard::capture("HOME");
-        home.set("/test-win-home");
-        let user = EnvGuard::capture("USERPROFILE");
-        user.unset();
-        let p = super::windows_default(DirKind::Log);
-        assert_eq!(
-            p,
-            PathBuf::from("/test-win-home/AppData/Local/ai-memory/logs")
-        );
-    }
-
-    #[test]
-    fn windows_default_empty_localappdata_falls_back_to_home_appdata() {
-        let _g = env_lock();
-        let app = EnvGuard::capture("LOCALAPPDATA");
-        app.set("");
-        let home = EnvGuard::capture("HOME");
-        home.set("/test-win-home-empty");
-        let p = super::windows_default(DirKind::Log);
-        assert_eq!(
-            p,
-            PathBuf::from("/test-win-home-empty/AppData/Local/ai-memory/logs")
         );
     }
 }

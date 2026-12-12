@@ -366,6 +366,42 @@ pub struct Atomiser {
     curator_model: String,
 }
 
+/// #8753 — map [`crate::visibility::admit_derived_source`] onto the
+/// atomise error contract and audit the refusal of an EXISTING row (the
+/// caller is `Some` whenever a refusal is possible). The wire answer for a
+/// hidden row is the absent-id answer.
+fn admit_atomise_source(source: &Memory, read_caller: Option<&str>) -> Result<(), AtomiseError> {
+    use crate::visibility::{DerivedSourceDenial, DerivedSourceUse, admit_derived_source};
+    let site = crate::identity::owner_stamp::MutationSite::sqlite(
+        crate::identity::owner_stamp::funnel::ATOMISE,
+    );
+    let Err(denial) = admit_derived_source(source, read_caller, DerivedSourceUse::Mutate(site))
+    else {
+        return Ok(());
+    };
+    let reason = match denial {
+        DerivedSourceDenial::Hidden => "source memory is not readable by this caller",
+        DerivedSourceDenial::NotOwned => crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY,
+    };
+    if let Some(c) = read_caller {
+        crate::governance::audit::record_decision(
+            c,
+            "refuse",
+            crate::mcp::registry::tool_names::MEMORY_ATOMISE,
+            "",
+            crate::governance::audit::ForensicPayload::new()
+                .ident(crate::mcp::param_names::MEMORY_ID, &source.id)
+                .label("reason", reason),
+        );
+    }
+    Err(match denial {
+        DerivedSourceDenial::Hidden => AtomiseError::NotFound,
+        DerivedSourceDenial::NotOwned => AtomiseError::GovernanceRefused(
+            crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.to_owned(),
+        ),
+    })
+}
+
 impl Atomiser {
     /// Construct an atomiser. `curator` is the LLM-facing surface
     /// (production: [`curator::LlmCurator`]; tests: a mock). `keypair`
@@ -505,6 +541,65 @@ impl Atomiser {
         calling_agent_id: &str,
         max_retries: u32,
     ) -> Result<AtomiseResult, AtomiseError> {
+        // Trusted entry (CLI operator, `pre_store` auto-atomise hook): no
+        // per-caller source gate, the `None` trust-all posture.
+        self.atomise_core(
+            conn,
+            source_id,
+            max_atom_tokens,
+            force,
+            calling_agent_id,
+            max_retries,
+            None,
+        )
+    }
+
+    /// #8753 — the CALLER-BOUND entry for a request surface (MCP
+    /// `memory_atomise`). Identical to [`Self::atomise_sync`] except the
+    /// loaded source must pass
+    /// [`crate::visibility::admit_derived_source`] with a mutating use for
+    /// `read_caller` BEFORE the idempotency read, the curator round-trip or
+    /// the archive: a row `memory_get` hides answers exactly like an absent
+    /// id ([`AtomiseError::NotFound`]); a readable row the caller does not
+    /// own answers [`AtomiseError::GovernanceRefused`] with
+    /// [`crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY`]. Both leave the
+    /// source untouched and send nothing to the curator. `None` keeps the
+    /// documented single-tenant trust-all posture.
+    ///
+    /// # Errors
+    ///
+    /// See [`AtomiseError`] for the closed enum.
+    pub fn atomise_sync_as_caller(
+        &self,
+        conn: &Connection,
+        source_id: &str,
+        max_atom_tokens: u32,
+        force: bool,
+        calling_agent_id: &str,
+        read_caller: Option<&str>,
+    ) -> Result<AtomiseResult, AtomiseError> {
+        self.atomise_core(
+            conn,
+            source_id,
+            max_atom_tokens,
+            force,
+            calling_agent_id,
+            self.config.curator_max_retries,
+            read_caller,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn atomise_core(
+        &self,
+        conn: &Connection,
+        source_id: &str,
+        max_atom_tokens: u32,
+        force: bool,
+        calling_agent_id: &str,
+        max_retries: u32,
+        read_caller: Option<&str>,
+    ) -> Result<AtomiseResult, AtomiseError> {
         // ARCH-5 (FX-6) — atomisation-pass cycle-depth guard. Acquire
         // the per-thread depth guard BEFORE any substrate work so a
         // nested atomise triggered by a `pre_store` / `post_store` hook
@@ -546,6 +641,10 @@ impl Atomiser {
         let source = db::get(conn, source_id)
             .map_err(|e| AtomiseError::DbError(e.to_string()))?
             .ok_or(AtomiseError::NotFound)?;
+        // #8753 — gate the SAME loaded row (no second read, no TOCTOU) before
+        // anything observes or changes it; the idempotency answer below would
+        // otherwise leak a hidden row's atom ids.
+        admit_atomise_source(&source, read_caller)?;
 
         // Step 2 — idempotency check.
         if !force {
@@ -575,9 +674,55 @@ impl Atomiser {
         // passes `config.curator_max_retries` (3 by default), the
         // Synchronous `pre_store` path passes
         // `config.sync_curator_max_retries` (1 by default).
+        // #8443 (arXiv 2610.38209) - the owner named to the curator is the
+        // stored row's agent_id (store-resolved, never read from content).
+        //
+        // A source the calling agent did not write is foreign content: the
+        // curator gets no owner, the text is labelled with its principal,
+        // and each atom inherits that principal (the atom's own agent_id is
+        // the caller, so without the stamp the split would launder it).
+        // A substrate caller (a reserved writer id) is not the owner: the
+        // owner is then the namespace owner or the bound principal, never
+        // guessed from the source's author (#8443 C-L1, invariant 1).
+        let (store_owner, principals) = if crate::validate::RESERVED_AGENT_IDS
+            .contains(&calling_agent_id)
+        {
+            let ns_owner =
+                crate::storage::namespace_owner(conn, &source.namespace).unwrap_or_else(|e| {
+                    crate::role_grounding::warn_owner_lookup_failed(&source.namespace, &e);
+                    None
+                });
+            let hint = crate::role_grounding::substrate_owner_hint(ns_owner, &source.namespace);
+            crate::role_grounding::effective_principals_with(
+                &[&source.metadata],
+                hint.as_deref(),
+                Some(calling_agent_id),
+            )
+        } else {
+            crate::role_grounding::effective_principals(&[&source.metadata], Some(calling_agent_id))
+        };
+        let source_principal = principals.into_iter().next().flatten();
+        let (grounded_owner, curator_text) = match source_principal.as_ref() {
+            None => (store_owner.as_deref(), source.content.clone()),
+            Some(p) => {
+                // The label line carries a per-prompt random boundary the
+                // content cannot know (#8443); a collision refuses.
+                let boundary = crate::role_grounding::pick_boundary(
+                    &[source.title.as_str(), source.content.as_str()],
+                    &mut crate::role_grounding::FrameBoundary::generate,
+                )
+                .map_err(|e| AtomiseError::CuratorFailed(e.to_string()))?;
+                let labelled =
+                    crate::role_grounding::label_source(&source.title, &source.content, Some(p)).1;
+                (
+                    None,
+                    crate::role_grounding::bind_frame_label(&labelled, &boundary),
+                )
+            }
+        };
         let atoms = self
             .curator
-            .decompose(&source.content, budget, max_retries)
+            .decompose_grounded(grounded_owner, &curator_text, budget, max_retries)
             .map_err(|e| match e {
                 curator::CuratorError::LlmUnavailable(d)
                 | curator::CuratorError::MalformedResponse(d) => AtomiseError::CuratorFailed(d),
@@ -623,6 +768,7 @@ impl Atomiser {
                 atom,
                 span,
                 calling_agent_id,
+                source_principal.as_ref(),
                 self.keypair.as_deref(),
             )
             .map_err(|e| {
@@ -723,6 +869,7 @@ fn write_atom(
     atom: &curator::Atom,
     span: Option<SourceSpan>,
     calling_agent_id: &str,
+    source_principal: Option<&crate::role_grounding::ContentPrincipal>,
     keypair: Option<&AgentKeypair>,
 ) -> anyhow::Result<String> {
     let now = Utc::now().to_rfc3339();
@@ -749,20 +896,47 @@ fn write_atom(
     // metadata.atom_index records the curator's 0-based ordering so
     // downstream consumers reproduce the parent's narrative flow.
     let mut metadata = match source.metadata.clone() {
-        serde_json::Value::Object(map) => map,
-        _ => serde_json::Map::new(),
+        object @ serde_json::Value::Object(_) => object,
+        _ => serde_json::Value::Object(serde_json::Map::new()),
     };
-    metadata.insert(
-        "agent_id".to_string(),
-        serde_json::Value::String(calling_agent_id.to_string()),
+    // #8513 — an atom is a re-owned row: drop the source attestation, name
+    // the source id and owner, set the calling agent as owner.
+    crate::identity::attest::reset_for_reowned_row(
+        &mut metadata,
+        Some(calling_agent_id),
+        &crate::identity::attest::ReownProvenance {
+            kind: crate::identity::attest::ReownKind::Atomise,
+            source_id: &source.id,
+            source_owner: source
+                .metadata
+                .get(crate::mcp::param_names::AGENT_ID)
+                .and_then(serde_json::Value::as_str),
+        },
     );
-    metadata.insert(
-        "atom_source_id".to_string(),
-        serde_json::Value::String(source.id.clone()),
-    );
+    if let Some(obj) = metadata.as_object_mut() {
+        obj.insert(
+            "atom_source_id".to_string(),
+            serde_json::Value::String(source.id.clone()),
+        );
+        // #8443: an atom of foreign content stays foreign; an atom of the
+        // caller's own content carries no key.
+        match source_principal {
+            Some(p) => {
+                obj.insert(
+                    crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                    serde_json::Value::String(p.as_str().to_string()),
+                );
+            }
+            None => {
+                obj.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
+            }
+        }
+    }
 
-    let mem = Memory {
+    let mut mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+        valid_from: None,
+        valid_until: None,
         id: atom_id.clone(),
         tier: source.tier.clone(),
         namespace: source.namespace.clone(),
@@ -779,7 +953,7 @@ fn write_atom(
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: serde_json::Value::Object(metadata),
+        metadata,
         reflection_depth: source.reflection_depth,
         // Atoms inherit the parent's typed kind: Observation source →
         // Observation atoms (the WT-1-B brief case). Reflection sources
@@ -820,6 +994,11 @@ fn write_atom(
         lifecycle_state: crate::models::LifecycleState::Open,
     };
 
+    // #2110 — atoms are substrate-authored (the atomiser decided to split the
+    // source), reached via a direct `db::insert` that bypasses the SAL
+    // authenticated-origin exemption; record the substrate why_trace so the
+    // atom write satisfies AI_MEMORY_REQUIRE_WHY_TRACE (stamp-if-absent).
+    crate::storage::stamp_substrate_why_trace(&mut mem.metadata);
     let actual_id = db::insert(conn, &mem)?;
 
     // Stamp `atom_of` on the freshly inserted row. db::insert does NOT
@@ -875,13 +1054,13 @@ fn archive_source(
     atom_count: i64,
     archived_at: &str,
 ) -> anyhow::Result<()> {
-    conn.execute_batch(crate::storage::connection::SQL_BEGIN_IMMEDIATE)?;
+    let write_txn = crate::storage::connection::WriteTxn::begin(conn)?;
     let result = (|| -> anyhow::Result<()> {
         // Merge the existing metadata with the new
         // `atomisation_archived_at` key — never clobber other keys.
         let existing_metadata_str: String = conn
             .query_row(
-                "SELECT metadata FROM memories WHERE id = ?1",
+                crate::storage::MEMORY_METADATA_BY_ID_SQL,
                 params![source_id],
                 |r| {
                     r.get::<_, Option<String>>(0)
@@ -905,11 +1084,11 @@ fn archive_source(
     })();
     match result {
         Ok(()) => {
-            conn.execute_batch(crate::storage::connection::SQL_COMMIT)?;
+            write_txn.commit()?;
             Ok(())
         }
         Err(e) => {
-            let _ = conn.execute_batch(crate::storage::connection::SQL_ROLLBACK);
+            write_txn.rollback();
             Err(e)
         }
     }
@@ -1045,6 +1224,101 @@ fn floor_char_boundary(s: &str, index: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+// ---------------------------------------------------------------------------
+// v1.0.0 #2983/#2984 — shared atomiser construction.
+//
+// Two production surfaces build an atomiser from the SAME resolved
+// `[llm]` client, and both must stamp the LIVE `curator_model` so the
+// signed `atomisation_complete` payload attests the model that actually
+// ran (#1244 / #2172). Keeping ONE builder here means the HTTP worker
+// cannot drift from the MCP handler.
+// ---------------------------------------------------------------------------
+
+/// Adapter letting the HTTP daemon's swappable-LLM snapshot
+/// (`Arc<Option<OllamaClient>>`, the #2166 shape) drive the curator
+/// WITHOUT cloning the client. The snapshot is captured at DRAIN time,
+/// so the atomiser this yields can never outlive the operator's
+/// currently-resolved vendor by more than one job.
+struct SwappedLlmCurator(Arc<Option<crate::llm::OllamaClient>>);
+
+impl curator::LlmGenerate for SwappedLlmCurator {
+    fn generate(
+        &self,
+        prompt: &str,
+        system: Option<&str>,
+    ) -> Result<String, curator::CuratorError> {
+        let Some(c) = self.0.as_ref().as_ref() else {
+            return Err(curator::CuratorError::LlmUnavailable(
+                "LLM client was swapped away between enqueue and drain".to_string(),
+            ));
+        };
+        crate::llm::OllamaClient::generate(c, prompt, system)
+            .map_err(|e| curator::CuratorError::LlmUnavailable(e.to_string()))
+    }
+
+    fn generate_with_tools(
+        &self,
+        prompt: &str,
+        system: Option<&str>,
+        tools: &[crate::llm::ToolDef],
+    ) -> Result<crate::llm::ChatOutcome, curator::CuratorError> {
+        let Some(c) = self.0.as_ref().as_ref() else {
+            return Err(curator::CuratorError::LlmUnavailable(
+                "LLM client was swapped away between enqueue and drain".to_string(),
+            ));
+        };
+        crate::llm::OllamaClient::generate_with_tools(c, prompt, system, tools)
+            .map_err(|e| curator::CuratorError::LlmUnavailable(e.to_string()))
+    }
+}
+
+/// Build an [`Atomiser`] over any [`curator::LlmGenerate`] surface,
+/// stamping `curator_model` so the signed `atomisation_complete` payload
+/// names the model that actually ran.
+#[must_use]
+pub fn build_atomiser<L: curator::LlmGenerate + Send + Sync + 'static>(
+    llm: L,
+    curator_model: &str,
+    tier: crate::config::FeatureTier,
+    keypair: Option<&AgentKeypair>,
+) -> Arc<Atomiser> {
+    let curator: Box<dyn Curator> = Box::new(curator::LlmCurator::new(llm));
+    Arc::new(
+        Atomiser::new(
+            curator,
+            keypair.map(|kp| Arc::new(kp.clone())),
+            AtomiserConfig::default(),
+            tier,
+        )
+        .with_curator_model(curator_model.to_string()),
+    )
+}
+
+/// v1.0.0 #2984/#2986 — resolve the CURRENT atomiser from the HTTP
+/// daemon's swappable `[llm]` handle.
+///
+/// Returns `None` when no LLM is wired (keyword/semantic tier,
+/// inference egress refused, or a disabling `[llm]` reload landed) —
+/// which the background worker reports as
+/// `skipped_no_curator`, never as a silent success. Called at DRAIN
+/// time, never at boot: that is what makes a stale, revoked-vendor
+/// atomiser structurally impossible (the #2172 lesson).
+#[must_use]
+pub fn build_atomiser_from_swappable(
+    llm: &crate::reload::SwappableLlm,
+    tier: crate::config::FeatureTier,
+    keypair: Option<&AgentKeypair>,
+) -> Option<Arc<Atomiser>> {
+    let snapshot = llm.current();
+    let model = snapshot.as_ref().as_ref()?.model_name().to_string();
+    Some(build_atomiser(
+        SwappedLlmCurator(snapshot),
+        &model,
+        tier,
+        keypair,
+    ))
 }
 
 // ---------------------------------------------------------------------------

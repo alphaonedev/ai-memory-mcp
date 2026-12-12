@@ -54,6 +54,11 @@
 //! tracks moving idempotency into the walker itself if the
 //! cross-peer federation case demands it.
 
+/// The `tracing` target for reflection-invalidation fan-out and the #3324
+/// contaminated auto-stamp (sqlite MCP link tool and the Postgres
+/// `link_signed` twin) — ONE spelling for every emitter.
+pub(crate) const TRACE_TARGET: &str = "notification.invalidation";
+
 use crate::models::ConfidenceSource;
 use crate::models::{Memory, MemoryKind, Tier};
 use anyhow::Result;
@@ -163,12 +168,14 @@ fn list_dependents_of_invalidated_internal(
     conn: &Connection,
     invalidated_id: &str,
 ) -> Result<Vec<(String, String)>> {
-    let mut stmt = conn.prepare(
+    let sql = format!(
         "SELECT m.id, m.namespace
            FROM memory_links l
            JOIN memories m ON m.id = l.source_id
-          WHERE l.target_id = ?1 AND l.relation = 'reflects_on'",
-    )?;
+          WHERE l.target_id = ?1 AND l.relation = 'reflects_on' {}",
+        crate::models::quarantine_hidden_clause("m"),
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![invalidated_id], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -212,7 +219,7 @@ fn write_notification(
         pending.invalidated_id, pending.dependent_id
     );
 
-    let metadata = json!({
+    let mut metadata = json!({
         "agent_id": signing_agent_id,
         "notification_kind": "reflection_invalidation",
         "dependent_id": pending.dependent_id,
@@ -220,9 +227,18 @@ fn write_notification(
         "invalidating_id": pending.invalidating_id,
         "timestamp": pending.timestamp,
     });
+    // #2122 — TRACT covenant clause 1: the invalidation cascade is a GENUINE
+    // internal writer (title + content are substrate-composed from row ids —
+    // no verbatim caller content), unreachable as a direct tenant funnel.
+    // Without the substrate rationale, `storage::insert`'s why_trace gate
+    // refused every cascade notification under AI_MEMORY_REQUIRE_WHY_TRACE=1,
+    // silently breaking reflection-invalidation propagation.
+    crate::storage::stamp_substrate_why_trace(&mut metadata);
 
     let mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Mid,
         namespace: target_namespace,
@@ -314,6 +330,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: namespace.to_string(),
@@ -362,6 +380,7 @@ mod tests {
 
     #[test]
     fn list_dependents_returns_inbound_reflects_on_only() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let conn = fresh_conn();
         // R1 (reflection) is the target of two reflects_on edges and one
         // related_to edge. Only the reflects_on rows should surface.
@@ -386,7 +405,127 @@ mod tests {
     }
 
     #[test]
+    fn list_dependents_hides_quarantined_keeps_contaminated_3614() -> Result<()> {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
+        let conn = fresh_conn();
+        let root = db::insert(
+            &conn,
+            &make_mem("root-3614", "ns-root", MemoryKind::Reflection),
+        )?;
+        let mut expected = Vec::new();
+        for state in ["open", "contaminated", "quarantined"] {
+            let namespace = format!("ns-{state}-3614");
+            let id = db::insert(&conn, &make_mem(state, &namespace, MemoryKind::Observation))?;
+            db::create_link(&conn, &id, &root, "reflects_on")?;
+            conn.execute(
+                "UPDATE memories SET lifecycle_state = ?1 WHERE id = ?2",
+                params![state, id],
+            )?;
+            if state != "quarantined" {
+                expected.push((id, namespace));
+            }
+        }
+        let mut actual: Vec<_> = list_dependents_of_invalidated(&conn, &root)?
+            .into_iter()
+            .map(|d| (d.id, d.namespace))
+            .collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(
+            actual, expected,
+            "#3614 quarantine must hide both id and namespace while retaining the review queue"
+        );
+        Ok(())
+    }
+
+    /// #3614 (transitive arm) — the same quarantine rule on the `transitive`
+    /// walk (`db::transitive_suspects` = the lineage-descendants CTE, the
+    /// walk `memory_lineage` also renders): a quarantined descendant never
+    /// renders (id, cid, relation, depth), the walk still passes THROUGH it
+    /// (a row derived from the quarantined one keeps its depth-2 listing),
+    /// and open / contaminated / tombstoned descendants are listed — the
+    /// allowed-path control. The MCP tool's `transitive: true` render is
+    /// asserted on the same fixture.
+    #[test]
+    fn transitive_suspects_hide_quarantined_pass_through_keep_the_rest_3614() -> Result<()> {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
+        let conn = fresh_conn();
+        let root = db::insert(
+            &conn,
+            &make_mem("root-t-3614", "ns-root", MemoryKind::Reflection),
+        )?;
+        let mut by_state = std::collections::BTreeMap::new();
+        for state in ["open", "contaminated", "quarantined", "tombstoned"] {
+            let id = db::insert(
+                &conn,
+                &make_mem(
+                    state,
+                    &format!("ns-{state}-t-3614"),
+                    MemoryKind::Observation,
+                ),
+            )?;
+            db::create_link(&conn, &id, &root, "reflects_on")?;
+            conn.execute(
+                "UPDATE memories SET lifecycle_state = ?1 WHERE id = ?2",
+                params![state, id],
+            )?;
+            by_state.insert(state, id);
+        }
+        // Depth 2, hanging off the QUARANTINED node: the walk passes through.
+        let grandchild = db::insert(
+            &conn,
+            &make_mem(
+                "grandchild",
+                "ns-grandchild-t-3614",
+                MemoryKind::Observation,
+            ),
+        )?;
+        db::create_link(&conn, &grandchild, &by_state["quarantined"], "derived_from")?;
+
+        let suspects = db::transitive_suspects(&conn, &root, db::LINEAGE_MAX_DEPTH)?;
+        let listed: Vec<(&str, usize)> =
+            suspects.iter().map(|n| (n.id.as_str(), n.depth)).collect();
+        assert!(
+            !listed.iter().any(|(id, _)| *id == by_state["quarantined"]),
+            "#3614: a quarantined descendant must never render: {listed:?}"
+        );
+        for state in ["open", "contaminated", "tombstoned"] {
+            assert!(
+                listed.contains(&(by_state[state].as_str(), 1)),
+                "#3614 allowed path: the {state} descendant is listed at depth 1: {listed:?}"
+            );
+        }
+        assert!(
+            listed.contains(&(grandchild.as_str(), 2)),
+            "#3614: the walk passes through the hidden node: {listed:?}"
+        );
+
+        // The MCP tool renders the same set under `transitive: true`.
+        let out = crate::mcp::handle_dependents_of_invalidated(
+            &conn,
+            &serde_json::json!({"memory_id": root, "transitive": true}),
+            None,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let rendered: Vec<&str> = out["transitive_suspects"]
+            .as_array()
+            .expect("transitive_suspects")
+            .iter()
+            .map(|n| n["id"].as_str().expect("id"))
+            .collect();
+        assert!(
+            !rendered.contains(&by_state["quarantined"].as_str()),
+            "{out}"
+        );
+        assert!(rendered.contains(&by_state["open"].as_str()), "{out}");
+        assert!(rendered.contains(&grandchild.as_str()), "{out}");
+        assert_eq!(out["transitive_count"], serde_json::json!(4), "{out}");
+        Ok(())
+    }
+
+    #[test]
     fn propagate_writes_one_notification_per_dependent() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let conn = fresh_conn();
         let r1 = make_mem("R1", "ns-a", MemoryKind::Reflection);
         let r2 = make_mem("R2", "ns-a", MemoryKind::Reflection);
@@ -426,6 +565,7 @@ mod tests {
 
     #[test]
     fn propagate_records_signed_events_row_per_notification() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let conn = fresh_conn();
         let r1 = make_mem("R1", "ns-a", MemoryKind::Reflection);
         let r2 = make_mem("R2", "ns-a", MemoryKind::Reflection);
@@ -470,6 +610,7 @@ mod tests {
 
     #[test]
     fn metadata_carries_all_four_required_fields() {
+        let _lineage = crate::test_support::no_lineage_dag_guard();
         let conn = fresh_conn();
         let r1 = make_mem("R1", "ns-a", MemoryKind::Reflection);
         let r2 = make_mem("R2", "ns-a", MemoryKind::Reflection);

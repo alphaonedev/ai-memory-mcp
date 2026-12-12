@@ -60,10 +60,14 @@ fn v74_columns_and_version_both_backends() {
         db::migrations::current_schema_version_for_tests(),
         "fresh open reaches the current schema tip"
     );
-    // Tip pin: the ladder head advanced to v81 (#1831 threshold-key-recovery
-    // guardian_set_id + recovery_threshold; was v80 = #1949 custody-class) —
-    // the v74 cid columns asserted below still exist, only the tip moved.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 81);
+    // Tip pin: the ladder head advanced to v102 (#8341 FTS projection guard;
+    // previously v101, #8444 A2A task store).
+    // The v74 cid columns asserted below still exist; only the tip moved
+    // (was v97 = #3464 append-only agent key ledger).
+    // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
+    // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
+    // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 109);
     // The additive columns exist and are queryable.
     assert!(
         conn.prepare("SELECT cid, cid_genesis FROM memories LIMIT 0")
@@ -76,8 +80,8 @@ fn v74_columns_and_version_both_backends() {
     let conn2 = db::open(&path).unwrap();
     assert_eq!(
         schema_version(&conn2),
-        81,
-        "re-open stays at the v81 tip idempotently"
+        db::migrations::current_schema_version_for_tests(),
+        "re-open stays at the current tip idempotently"
     );
     assert!(
         conn2
@@ -285,10 +289,6 @@ fn sqlite_genesis_stamp_is_deterministic() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn sqlite_and_postgres_same_genesis_same_cid() {
-    let Ok(_url) = std::env::var("AI_MEMORY_TEST_PG_URL") else {
-        eprintln!("skipping: AI_MEMORY_TEST_PG_URL unset");
-        return;
-    };
     // The cid is backend-independent: both adapters stamp via the SAME
     // `identity::cid::stamp_memory_cid`, so a genesis row minted on either
     // backend carries the identical `b3:` address. The determinism anchor

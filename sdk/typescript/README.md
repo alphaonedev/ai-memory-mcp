@@ -4,9 +4,13 @@ TypeScript SDK for the [ai-memory](../../) HTTP API — persistent, tier-aware
 memory for AI agents, built on top of the same daemon that powers the MCP
 server.
 
-> Status: `0.6.0-alpha.0`. Target server is ai-memory v0.6.0 HTTP API at
-> `/api/v1/`. Some endpoints (subscriptions, notify/inbox, cluster, metrics,
-> grant/revoke) target v0.6.0.0 shape and may not be merged server-side yet.
+> Status: `1.0.0` (see `package.json` — the single source of truth).
+> Target server is the ai-memory v1.0.0 HTTP API at `/api/v1/`.
+
+> **Storing requires a signature.** `POST /api/v1/memories` is the network
+> write surface (`WriteSurface::HttpDirect`) and **fails closed by default**:
+> an unsigned store is answered with `403 ATTESTATION_FAILED`. Pass
+> `signingKey` to `.store()` — see [Write attestation](#write-attestation).
 
 - Runtime: Node 20+ (uses `undici.fetch` — Node 20 ships undici as its
   platform `fetch`). Modern browsers work too; see [Browser usage](#browser-usage).
@@ -26,28 +30,100 @@ yarn add @alphaone/ai-memory
 > This SDK is not yet published to npm. During the alpha, consume it via
 > the workspace directly or a tarball (`npm pack`). See the root ROADMAP.
 
+## Trust the daemon's CA
+
+Every daemon listener serves **TLS** — since #3705/#3709 `tls_bind_guard`
+refuses to bind a plaintext listener, loopback included, so there is no
+`http://` endpoint to talk to. Base URLs are `https://` even for
+`localhost`.
+
+On first boot a zero-config daemon generates its own local CA and issues
+itself a server certificate from it. No public root signs that certificate,
+so a client must be handed the CA explicitly:
+
+| What | Where |
+|---|---|
+| CA certificate | `<key_dir>/tls/local-ca.pem` |
+| `<key_dir>` (Linux) | `$AI_MEMORY_KEY_DIR`, else `~/.config/ai-memory/keys` |
+| `<key_dir>` (macOS) | `$AI_MEMORY_KEY_DIR`, else `~/Library/Application Support/ai-memory/keys` |
+
+So on Linux, with no `AI_MEMORY_KEY_DIR` override, the file is
+`~/.config/ai-memory/keys/tls/local-ca.pem`.
+
+Pin it with the client's `caCert` option, which takes the PEM **contents**
+(the SDK never reads the filesystem, so the browser build stays
+dependency-free):
+
+```ts
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { AiMemoryClient } from "@alphaone/ai-memory";
+
+const keyDir =
+  process.env.AI_MEMORY_KEY_DIR ?? join(homedir(), ".config", "ai-memory", "keys");
+
+const memory = new AiMemoryClient({
+  baseUrl: "https://localhost:9077",
+  caCert: readFileSync(join(keyDir, "tls", "local-ca.pem"), "utf8"),
+});
+```
+
+`caCert` reaches Node's TLS `ca` option, which **replaces** the bundled public
+roots rather than adding to them (Node's documented behaviour). A client that
+also calls out to the internet should pass
+`[...require("node:tls").rootCertificates, pem]`. Verification stays full
+either way — chain + hostname, and the daemon's leaf carries `localhost`,
+`127.0.0.1`, `::1` and the machine hostname as SANs. There is deliberately no
+"accept any certificate" option. Two ways to avoid passing `caCert` per
+client:
+
+- install `local-ca.pem` into the OS trust store (`update-ca-certificates`,
+  `security add-trusted-cert`), or point `NODE_EXTRA_CA_CERTS` at it;
+- run the daemon with an operator-supplied `--tls-cert`/`--tls-key` pair from
+  a CA your hosts already trust, in which case no pinning is needed at all.
+
+If the CA file is absent, the daemon has not booted yet — it is written
+before the listener binds.
+
 ## Quickstart
 
 ```ts
-import { AiMemoryClient } from "@alphaone/ai-memory";
+import { readFileSync } from "node:fs";
+
+import { AiMemoryClient, AgentSigningKey } from "@alphaone/ai-memory";
+
+// ~/.config/ai-memory/keys/tls/local-ca.pem on Linux — see below.
+const caPath = `${process.env.HOME}/.config/ai-memory/keys/tls/local-ca.pem`;
 
 const memory = new AiMemoryClient({
-  baseUrl: "http://localhost:9077",
+  baseUrl: "https://localhost:9077",         // https: the daemon serves no plaintext
+  caCert: readFileSync(caPath, "utf8"),      // see "Trust the daemon's CA" above
   apiKey: process.env.AI_MEMORY_API_KEY,     // optional
   agentId: "ai:claude-opus-4.7@laptop:pid-1234", // optional default header
 });
 
-// Store
-const m = await memory.store({
-  title: "DNS zone refresh procedure",
-  content: "Run `rndc reload` then check SERIAL bump in named.log …",
-  tier: "long",
-  namespace: "ops/dns",
-  tags: ["bind9", "runbook"],
-  priority: 8,
-});
+// Store — signed, because the HTTP write surface fails closed by default.
+const key = AgentSigningKey.generate();          // or .fromSeed(readFileSync("svc.priv"))
+await memory.bindAgentPubkey("svc", key); // PoP bootstrap, once and admin-gated
 
-// Recall — fuzzy, scored, mutates access_count + TTL
+const m = await memory.store(
+  {
+    title: "DNS zone refresh procedure",
+    content: "Run `rndc reload` then check SERIAL bump in named.log …",
+    tier: "long",
+    namespace: "ops/dns",
+    tags: ["bind9", "runbook"],
+    priority: 8,
+    agent_id: "svc",   // required when signing — it is inside the envelope
+  },
+  { signingKey: key },
+);
+
+// Recall — fuzzy, scored, and PURE: it writes nothing to `memories` (#1953).
+// The access ladders (access_count, TTL extension, tier promotion) are applied
+// out of band by the daemon's fold job from the append-only recall ledger.
 const hits = await memory.recall({
   context: "how do I refresh a dns zone",
   namespace: "ops/dns",
@@ -66,7 +142,8 @@ you override `agentId`, pass an `AbortSignal`, or add custom headers.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `store(body, opts?)` | `POST /api/v1/memories` | Create a new memory. |
+| `store(body, opts?)` | `POST /api/v1/memories` | Create a new memory. Pass `opts.signingKey` — unsigned stores are 403. |
+| `bindAgentPubkey(id, signingKey)` | `PUT /api/v1/agents/{id}/pubkey` | Bootstrap/reassert an attestation key (admin-gated). Takes the private signing key and answers the server's single-use proof-of-possession challenge; candidate proof cannot replace a different anchored key. Use predecessor-signed lineage for rotation. |
 | `storeBulk(memories, opts?)` | `POST /api/v1/memories/bulk` | Batch insert up to 1000. |
 | `get(id, opts?)` | `GET /api/v1/memories/:id` | Fetch by id. |
 | `update(id, body, opts?)` | `PUT /api/v1/memories/:id` | Patch fields. |
@@ -85,29 +162,99 @@ you override `agentId`, pass an `AbortSignal`, or add custom headers.
 | `registerAgent(body, opts?)` | `POST /api/v1/agents` | Register an NHI. |
 | `metrics(opts?)` | `GET /api/v1/metrics` | Prometheus text-format. |
 | `subscribe(body, opts?)` | `POST /api/v1/subscriptions` | Register a webhook. |
-| `unsubscribe(id, opts?)` | `DELETE /api/v1/subscriptions/:id` | Remove a webhook. |
+| `unsubscribe(id, opts?)` | `DELETE /api/v1/subscriptions?id=<id>` | Remove a webhook. The id rides the QUERY STRING — the daemon registers `delete` on the collection path only. |
 | `listSubscriptions(opts?)` | `GET /api/v1/subscriptions` | List current webhooks. |
-| `grant(memoryId, body, opts?)` | `POST /api/v1/memories/:id/grant` | Grant access. |
-| `revoke(memoryId, body, opts?)` | `POST /api/v1/memories/:id/revoke` | Revoke access. |
 | `notify(body, opts?)` | `POST /api/v1/notify` | Send inbox message. |
 | `inbox(query?, opts?)` | `GET /api/v1/inbox` | Read inbox. |
-| `cluster(body, opts?)` | `POST /api/v1/cluster` | Peer management. |
+
+### Removed at v1.0.0 — BREAKING
+
+`grant()`, `revoke()` and `cluster()` are gone. They posted to
+`/api/v1/memories/:id/grant`, `/api/v1/memories/:id/revoke` and
+`/api/v1/cluster`, none of which the daemon registers — every call 404'd, in
+every release that shipped them. Their request/response types (`GrantRequest`,
+`RevokeRequest`, `ClusterPeer`, `ClusterRequest`, `ClusterResponse`) are marked
+`@deprecated` and stay exported for one release; they will then be removed.
+Replacements:
+
+- **Per-memory access control** — set `metadata.scope` (`"private"` |
+  `"collective"`) on the write, and attach a namespace governance standard for
+  policy. See `docs/governance.md`.
+- **Peer management** — federation peers are configured out of band
+  (`--quorum-peers`, the peer-attestation allowlist,
+  `AI_MEMORY_FED_INVENTORY_PATH`). The HTTP federation surface is
+  `POST /api/v1/sync/push` and `GET /api/v1/sync/since`. See
+  `docs/federation.md`.
+
+`unsubscribe(id)` now issues `DELETE /api/v1/subscriptions?id=<id>` instead of
+`DELETE /api/v1/subscriptions/:id`. The old form matched no route, so webhook
+teardown appeared to fail safe while leaving the decommissioned endpoint
+receiving signed deliveries indefinitely. The method signature is unchanged.
 
 ### Examples
 
 #### `.store()`
 
 ```ts
-await memory.store({
-  title: "Rust trait bounds refresher",
-  content: "Trait bounds `where T: Send + Sync` …",
-  tier: "mid",
-  namespace: "rust",
-  tags: ["rust", "traits"],
-  priority: 6,
-  confidence: 0.9,
-  metadata: { source_commit: "abc123" },
-});
+await memory.store(
+  {
+    title: "Rust trait bounds refresher",
+    content: "Trait bounds `where T: Send + Sync` …",
+    tier: "mid",
+    namespace: "rust",
+    tags: ["rust", "traits"],
+    priority: 6,
+    confidence: 0.9,
+    metadata: { source_commit: "abc123" },
+    agent_id: "svc",
+  },
+  { signingKey: key },
+);
+```
+
+#### Write attestation
+
+`POST /api/v1/memories` is `WriteSurface::HttpDirect`, which fails **closed**
+by default ([`resolve_require_agent_attestation`](../../src/identity/attest.rs)). A store without a valid
+Ed25519 attestation is `403 ATTESTATION_FAILED`.
+
+```ts
+import { AgentSigningKey } from "@alphaone/ai-memory";
+import { readFileSync } from "node:fs";
+
+// The daemon's own key format: 32 raw bytes at <key_dir>/<agent_id>.priv
+const key = AgentSigningKey.fromSeed(readFileSync("/etc/ai-memory/keys/svc.priv"));
+
+// One-time, admin-gated bootstrap: prove possession of the private half.
+// A later distinct key requires predecessor-signed lineage rotation.
+await memory.bindAgentPubkey("svc", key);
+
+await memory.store({ title: "t", content: "c", agent_id: "svc" }, { signingKey: key });
+```
+
+The signature commits to `agent_id`, `namespace`, `title`, `kind`,
+`created_at`, and `sha256(content)` — nothing else. Consequences:
+
+- `agent_id` is **required** when signing; the client cannot sign a write
+  whose identity the server would resolve from a header or anonymous fallback.
+- If your daemon sets `[storage].default_namespace`, pass `namespace`
+  explicitly — the client cannot know a server-side default.
+- `created_at` must be inside the daemon's ±300s freshness window; the client
+  stamps it at call time.
+- Reads need no signature.
+
+Omitting `signingKey` works only where the operator has explicitly set
+`AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0`, i.e. a deliberately weakened daemon.
+
+#### Optimistic concurrency on `.update()`
+
+The daemon's version gate for `PUT /api/v1/memories/:id` is the `If-Match`
+header — there is no `version` body field, so one placed in the body would be
+silently ignored. Use `expectedVersion`:
+
+```ts
+await memory.update(id, { content: "new" }, { expectedVersion: m.version });
+// -> ConflictError (409) if the stored row has drifted
 ```
 
 #### `.recall()`
@@ -144,7 +291,7 @@ const { memories } = await memory.list({
 #### `.get()` / `.delete()`
 
 ```ts
-const m = await memory.get("b4e3…");
+const { memory: m, links } = await memory.get("b4e3…");
 await memory.delete("b4e3…");
 ```
 
@@ -166,7 +313,16 @@ app.post(
   express.raw({ type: "application/json" }),
   (req, res) => {
     const sig = String(req.header("X-AI-Memory-Signature") ?? "");
-    if (!verifyWebhookSignature(req.body, sig, process.env.WEBHOOK_SECRET!)) {
+    const ts = String(req.header("X-AI-Memory-Timestamp") ?? "");
+    // The daemon signs HMAC-SHA256(SHA256(secret), `${ts}.${body}`), so the
+    // timestamp is REQUIRED — omitting it throws rather than silently
+    // verifying the wrong construction. Deliveries older than 300s (or >60s
+    // in the future) are rejected as replays even with a valid MAC.
+    if (
+      !verifyWebhookSignature(req.body, sig, process.env.WEBHOOK_SECRET!, {
+        timestamp: ts,
+      })
+    ) {
       return res.status(401).send("bad signature");
     }
     const event = JSON.parse(req.body.toString("utf8"));
@@ -178,34 +334,25 @@ app.post(
 
 #### `.unsubscribe()`
 
+Issues `DELETE /api/v1/subscriptions?id=<id>`. Check the returned flag —
+teardown is not silent-safe, so treat a falsy `deleted` as "the endpoint is
+still receiving signed deliveries".
+
 ```ts
-await memory.unsubscribe(sub.id);
+const { deleted } = await memory.unsubscribe(sub.id);
+if (!deleted) throw new Error(`subscription ${sub.id} was not removed`);
 ```
 
 #### `.notify()` / `.inbox()`
 
 ```ts
 await memory.notify({
-  to: "ai:codex-5.4@ci:pid-42",
-  subject: "review needed",
-  body: "please approve pending action pa_123",
-  memory_id: "b4e3…",
+  target_agent_id: "ai:codex-5.4@ci:pid-42",
+  title: "review needed",
+  payload: "please approve pending action pa_123",
 });
 
-const { messages, unread } = await memory.inbox({ unread: true, limit: 20 });
-```
-
-#### `.grant()` / `.revoke()`
-
-```ts
-await memory.grant("b4e3…", { agent_id: "alice", permission: "read" });
-await memory.revoke("b4e3…", { agent_id: "alice" });
-```
-
-#### `.cluster()`
-
-```ts
-const { peers } = await memory.cluster({ action: "list" });
+const { messages, unread_count } = await memory.inbox({ unread_only: true, limit: 20 });
 ```
 
 #### `.agents()` / `.registerAgent()`
@@ -228,7 +375,7 @@ if (h.status !== "ok") throw new Error("memory daemon unhealthy");
 
 ## Agent identity (NHI)
 
-`agent_id` precedence (from `docs/CLAUDE.md` §Agent Identity):
+`agent_id` precedence (from `docs/reference/ARCHITECTURE_REFERENCE.md` §Agent Identity):
 
 1. Explicit body-level `agent_id` on `.store()` / `.registerAgent()` etc.
 2. `X-Agent-Id` HTTP header — set via `new AiMemoryClient({ agentId })` or
@@ -255,9 +402,11 @@ const memory = new AiMemoryClient({
 
 ### mTLS
 
-ai-memory itself is HTTP-only by design. Terminate TLS and client-certificate
-auth at a reverse proxy (nginx, Caddy, Envoy) in front of the daemon, then
-forward the verified identity via a header to the backend.
+Client-certificate auth is terminated at a reverse proxy (nginx, Caddy, Envoy)
+in front of the daemon, which forwards the verified identity via a header. The
+**backend hop is HTTPS too** — since #3705/#3709 the daemon has no plaintext
+listener to proxy to, so the proxy must trust the daemon's CA on that hop
+exactly as a direct client does.
 
 Example nginx snippet:
 
@@ -271,10 +420,82 @@ server {
 
   location / {
     proxy_set_header X-Agent-Id $ssl_client_s_dn_cn;
-    proxy_pass http://127.0.0.1:9077;
+    proxy_pass https://127.0.0.1:9077;
+    # The daemon serves its own CA-issued certificate; verify it (never
+    # `proxy_ssl_verify off`).
+    proxy_ssl_trusted_certificate /home/<daemon-user>/.config/ai-memory/keys/tls/local-ca.pem;
+    proxy_ssl_verify       on;
+    proxy_ssl_verify_depth 2;
+    proxy_ssl_name         127.0.0.1;
   }
 }
 ```
+
+## Waking instead of polling (#3470)
+
+`@alphaone/ai-memory/wake` is a minimal client for the same-host
+`ai-memory wake-hub` wake plane. Instead of polling `GET /api/v1/inbox` on a
+timer, keep one authenticated session on the hub's Unix domain socket and read
+the inbox when there is something to read:
+
+```ts
+import { AiMemoryClient } from "@alphaone/ai-memory";
+import { DelegationBundle, WakeListener } from "@alphaone/ai-memory/wake";
+
+const bundle = DelegationBundle.load(
+  "/home/alice/.config/ai-memory/keys/ai:alice.a2a-hub.json",
+  { hubId: "ai-memory-wake-hub" },
+);
+// `caCert` omitted for brevity — see "Trust the daemon's CA".
+const client = new AiMemoryClient({ baseUrl: "https://localhost:9077", caCert });
+
+const listener = new WakeListener(
+  "/run/user/1000/ai-memory/wake-hub.sock",
+  bundle,
+  async () => {
+    // EXACTLY ONE inbox read per signal — never one per queued hint.
+    const { messages } = await client.inbox({ agent_id: bundle.agentId, unread_only: true });
+    for (const message of messages) handle(message);
+  },
+);
+await listener.run();
+```
+
+**The hint is not the message.** A wake carries
+`{inbox_row_id, namespace, sender, digest, seq_high_watermark}` and never a
+body — the v1 protocol has no kind that admits one. The durable ai-memory
+inbox row is the record, and `digestHex` is the SHA-256 you can verify what
+you read against without the hub ever having seen it.
+
+**One identity root.** The client embeds no identity. It loads the scoped
+`a2a-hub/join/v1` delegation bundle that
+`ai-memory identity delegate --scope a2a-hub` wrote into the key directory —
+a DELEGATED key, never the agent's enrolled one. Every check is a refusal
+with no flag that skips it: mode 0600, caller-owned, not a symlink, a version
+this build understands, scope `a2a-hub`, this hub's id, a private key that is
+the one the certificate authorises, and a window that contains now. The
+certificate's issuer signature is verified authoritatively by the HUB; this
+SDK does not reproduce that pre-image, which is a degrade (it may present a
+bundle the hub refuses) and never a widening.
+
+**A subscription is live when the hub says so, not when you asked.** Pass
+`{ topics: ["#acme/eng"] }` to subscribe to a namespace topic your agent
+provably reads. The listener sends the `subscribe` after the welcome and
+reports the subscription live only when the hub ACKNOWLEDGES it — a
+`"subscribed"` signal, after which `machine.subscribedTopics` names the
+acknowledged topics. The hub registers the topics before minting that ack, so
+once you have seen it any topic wake a peer addresses reaches you. Treating the
+write as liveness would lose a peer's hint sent in the gap. `"subscribed"` is a
+liveness fact, not mail: `isHubDriven("subscribed")` is `false`.
+
+**The backstop is always armed.** A bounded poll — at most 60 s
+(`wake_sink::BACKSTOP_POLL_MAX`) — runs whether or not the hub is reachable,
+so a hub that is down, refusing, or was never deployed costs LATENCY and
+nothing else. A `pollIntervalMs` above that bound is REFUSED rather than
+clamped. Reconnects use jittered exponential backoff capped at the same bound.
+
+Node only: the module needs `node:net` and `node:fs`, which is why it lives in
+its own `./wake` subpath rather than the browser-safe root export.
 
 ## Error handling
 
@@ -331,7 +552,8 @@ CI hook:
 
 ```ts
 import { AiMemoryClient } from "@alphaone/ai-memory";
-const mem = new AiMemoryClient({ baseUrl: "http://localhost:9077" });
+// `caCert` is the daemon CA PEM — see "Trust the daemon's CA".
+const mem = new AiMemoryClient({ baseUrl: "https://localhost:9077", caCert });
 await mem.storeBulk(newFacts.map(f => ({ title: f.title, content: f.body, tier: "long" })));
 ```
 
@@ -372,6 +594,6 @@ AI_MEMORY_TEST_DAEMON=1 npm test   # integration tests against a live daemon
 ## Links
 
 - Main repo: <https://github.com/alphaone/ai-memory>
-- Architecture notes: [`docs/CLAUDE.md`](../../CLAUDE.md)
+- Architecture notes: [`docs/reference/ARCHITECTURE_REFERENCE.md`](../../docs/reference/ARCHITECTURE_REFERENCE.md)
 - HTTP API handlers: [`src/handlers.rs`](../../src/handlers.rs)
 - Validation rules: [`src/validate.rs`](../../src/validate.rs)

@@ -103,6 +103,38 @@ pub fn tool_sizes_under_ci_gate() -> usize {
         .unwrap_or(0)
 }
 
+/// Verbose (`memory_capabilities { verbose: true }` / full-profile source)
+/// token-budget ceiling in cl100k tokens. SSOT for every pin:
+/// `tests/token_budget_guard.rs`, `tests/mcp_tools_list_schema_discovery.rs`,
+/// `tests/recall_decoration.rs`, `src/cli/doctor.rs` tokens JSON test, and
+/// the `full_profile_total_in_honest_measured_range` pin in this module.
+///
+/// Historical: 10K (#829) → 17K (D1.6 #987) → 18K/20K/22K (v0.8.0 #1709
+/// Pillar-1) → 25K (v1.0.0 #2024 skill retire/delete, 103-tool catalog
+/// ~22.6K).
+///
+/// 2026-08-22 #3171 — 25_000 → 28_000. The MCP tool-contract audit
+/// declared 26 previously-honoured-but-undeclared properties and rewrote
+/// 17 `docs` strings from overclaim to honest contract (the verbose path
+/// includes `docs`; the trimmed `tools/list` wire is unchanged and still
+/// under 11_000). Measured 26_691; ceiling restores ~1.3K headroom,
+/// matching the historical bump cadence. rust-1.98: named const, not a
+/// duplicated magic number across five pins.
+/// 2026-09-15 (#3372-v3): declaring the honoured `update` key on
+/// `memory_agent_register` (the #3171 gate) adds its schema description to
+/// the verbose path. MEASURED 28_029 on this branch's base (27_984 before —
+/// 16 tokens of headroom, so any declared field crosses it). Ceiling 28_000
+/// -> 28_100 (+71 headroom, lockstep on this base, never lower); the merger
+/// re-takes the number on the resolved tree, where other branches' docs
+/// stack (the #3730 inbox docs alone are +81).
+/// 2026-12-04 (v1.0.0 GA CI Wave 1E): post-GA schema additions pushed the
+/// measured verbose full-profile total to 28_411 cl100k_base tokens (111
+/// tokens above 28_300; trimmed bare `tools/list` wire payload remains
+/// under the 8_310 C5 ceiling). 2026-12-07 (#10646): `memory_cost` +
+/// `memory_corroborate` pushed measured verbose full-profile total to 29_303;
+/// ceiling 29_000 -> 30_000 (+697 headroom, SSOT across all five pins).
+pub const VERBOSE_FULL_PROFILE_CEILING_TOKENS: usize = 30_000;
+
 /// Sum of every tool's `total_tokens` (verbose schema) — the
 /// worst-case prefix cost on a `verbose=true` opt-in harness with
 /// `--profile full`. The actually-paid cost on the default code path
@@ -265,14 +297,15 @@ mod tests {
         // the next field-addition without re-bumping. Floor stays at 5K
         // to catch a wiring break that drops the catalog entirely.
         assert!(
-            (5_000..=22_000).contains(&total),
+            (5_000..=super::VERBOSE_FULL_PROFILE_CEILING_TOKENS).contains(&total),
             "full-profile total {total} tokens is outside the measured \
-             cl100k_base range (5K-22K, post-#987 D1.6; upper bound raised \
-             17K->18K->20K->22K across the v0.8.0 #1709 Pillar-1 memory_action_* + \
-             memory_lease_* + memory_routine_* tool additions, measured ~20.6K at \
-             98 tools). If the schema grew intentionally, update \
-             `tests/token_budget_guard.rs::VERBOSE_FULL_PROFILE_CEILING_TOKENS` \
-             AND this bound together."
+             cl100k_base range (5K-{}K, post-#987 D1.6; upper bound raised \
+             17K->18K->20K->22K->25K->28K across the v0.8.0 #1709 Pillar-1 memory_action_* / \
+             memory_lease_* / memory_routine_* , the v1.0.0 #2024 skill \
+             retire/delete tool additions, and the 2026-08-22 #3171 honest-docs \
+             + 26 declared properties, measured 26_691). If the schema grew intentionally, update \
+             `crate::sizes::VERBOSE_FULL_PROFILE_CEILING_TOKENS` (the SSOT).",
+            super::VERBOSE_FULL_PROFILE_CEILING_TOKENS / 1_000
         );
     }
 

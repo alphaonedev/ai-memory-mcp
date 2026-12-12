@@ -52,7 +52,9 @@ use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
+use ai_memory::embeddings::Embedder;
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
+use ai_memory::llm::OllamaClient;
 use ai_memory::store::MemoryStore;
 use ai_memory::store::postgres::PostgresStore;
 
@@ -64,6 +66,50 @@ use ai_memory::store::postgres::PostgresStore;
 /// signature / attestation gate flips, yielding spurious 401/403s. Same
 /// serial-guard pattern as `tests/cov3_handlers_postgres`.
 static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
+
+/// #3582: authorize only this fixture's peer and namespace. The caller holds
+/// FED_ENV_LOCK until after this guard drops, including during panic unwinding.
+struct NamespaceScopeGuard([(&'static str, Option<std::ffi::OsString>); 2]);
+
+impl NamespaceScopeGuard {
+    fn new(peer: &str, namespace: &str) -> Self {
+        use ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV;
+        use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+        let guard = Self([
+            (PEER_ATTESTATION_ENV, std::env::var_os(PEER_ATTESTATION_ENV)),
+            (
+                REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                std::env::var_os(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV),
+            ),
+        ]);
+        let allowlist = json!({peer: {
+            "allowed_sender_agent_ids": [peer],
+            "allowed_namespaces": [namespace],
+        }});
+        // SAFETY: every caller holds FED_ENV_LOCK; Drop restores both variables
+        // before that async mutex guard is released.
+        unsafe {
+            std::env::set_var(PEER_ATTESTATION_ENV, allowlist.to_string());
+            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
+        }
+        guard
+    }
+}
+
+impl Drop for NamespaceScopeGuard {
+    fn drop(&mut self) {
+        // SAFETY: the enclosing test still holds FED_ENV_LOCK.
+        for (key, previous) in &self.0 {
+            unsafe {
+                if let Some(value) = previous {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
+}
 
 const SIG_HEADER: &str = "x-memory-sig";
 const NONCE_HEADER: &str = "x-memory-nonce";
@@ -79,6 +125,51 @@ fn pg_url() -> Option<String> {
 /// DB never collide on namespace / id / peer-id.
 fn uniq(prefix: &str) -> String {
     format!("{prefix}-{}", &uuid::Uuid::new_v4().to_string()[..8])
+}
+
+/// #2531 — poll for the stamped `embedding_space` column instead of a single
+/// synchronous read immediately after the HTTP response returns.
+///
+/// `sync_push_via_store`'s shipped-vector arm (`federation_signing_check.rs`)
+/// has TWO legitimate completion paths, by design (Degrade, never corrupt):
+/// the common-case DIRECT stamp, awaited synchronously inside the request
+/// handler (`update_embedding` on the same connection before the response is
+/// built), and a DEFERRED fallback — `spawn_deferred_embedding_refresh_via_store`
+/// fires a detached `tokio::spawn` task whenever the direct write can't run
+/// (a transient `update_embedding` error, or a same-instant race on the
+/// SHARED, globally-typed `memories.embedding` column against whatever else
+/// is concurrently exercising the same `AI_MEMORY_TEST_POSTGRES_URL`
+/// database this suite explicitly has "no per-test schema isolation" against
+/// — see CLAUDE.md "Local coverage" and the sibling sqlite precedent
+/// `tests/federation_1566_embed_ship.rs::wait_for_embedding` /
+/// `tests/federation_2168_embed_fingerprint.rs::wait_for_embedding`, which
+/// poll the analogous sqlite deferred-embed column for the same reason). In
+/// THIS test the shipped model equals the receiver's own configured model,
+/// so both arms converge on the identical claimed/active fingerprint — a
+/// single unconditional synchronous read (the pre-#2531 shape) had zero
+/// tolerance for the deferred arm and could observe a transient `NULL`
+/// between the response returning and the background task landing. Bounded
+/// to 3s (comfortably above the sub-second background-task turnaround
+/// measured locally); a genuine regression in EITHER arm still fails loud
+/// once the budget elapses.
+async fn wait_for_pg_embedding_space(
+    inspect: &PostgresStore,
+    id: &str,
+    budget: Duration,
+) -> Option<String> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let got: Option<String> =
+            sqlx::query_scalar("SELECT embedding_space FROM memories WHERE id = $1")
+                .bind(id)
+                .fetch_one(inspect.pool())
+                .await
+                .expect("read stamped embedding_space");
+        if got.is_some() || std::time::Instant::now() >= deadline {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Build a production router backed by a live `PostgresStore`. The embedder
@@ -110,7 +201,7 @@ async fn pg_router(url: &str) -> axum::Router {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -119,19 +210,119 @@ async fn pg_router(url: &str) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec!["ai:cov-ga2-pg".to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
+}
+
+/// v1.0.0 #2167/#2168 — a production router backed by a live `PostgresStore`
+/// WITH a configured (remote) embedder whose `space_fingerprint()` we control.
+/// This is the load-bearing condition for the SHIPPED-vector accept arm of
+/// `sync_push_via_store`: `receiver_dim`/`receiver_fp` resolve from THIS
+/// embedder, so a shipped vector whose dim AND model-fingerprint match is
+/// stored directly and STAMPED with the sender's claimed space (#2167 §2-EXC,
+/// federation_signing_check.rs). The `OllamaClient` is built no-health-check so
+/// construction never touches the network; `space_fingerprint()` /`dim()` are
+/// pure. Returns `(router, active_fingerprint, dim)`.
+async fn pg_router_with_embedder(url: &str, model: &str) -> (axum::Router, String, usize) {
+    let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
+    let db: Db = Arc::new(Mutex::new((
+        conn,
+        std::path::PathBuf::from(":memory:"),
+        ResolvedTtl::default(),
+        true,
+    )));
+    let pg = PostgresStore::connect(url).await.expect("connect postgres");
+    // Match the embedder dim to the live pgvector column dim so the stamped
+    // `update_embedding` bind succeeds (the shared scratch DB's column dim is
+    // whatever a prior test left it at; read it live rather than assume).
+    let dim = pg
+        .current_embedding_dim()
+        .await
+        .ok()
+        .flatten()
+        .and_then(|d| usize::try_from(d).ok())
+        .unwrap_or(768);
+    let store: Arc<dyn MemoryStore> = Arc::new(pg);
+    let client = OllamaClient::new_with_url_no_health_check("http://127.0.0.1:1", model)
+        .expect("build no-health-check embed client");
+    let embedder = Embedder::new_remote(Arc::new(client), model.to_string(), dim);
+    let active_fp = embedder.space_fingerprint();
+    let app_state = AppState {
+        db,
+        embedder: Arc::new(Some(embedder)),
+        vector_index: Arc::new(Mutex::new(None)),
+        federation: Arc::new(None),
+        tier_config: Arc::new(FeatureTier::Keyword.config()),
+        scoring: Arc::new(ResolvedScoring::default()),
+        profile: Arc::new(ai_memory::profile::Profile::core()),
+        mcp_config: Arc::new(None),
+        active_keypair: Arc::new(None),
+        family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
+        storage_backend: StorageBackend::Postgres,
+        store,
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
+        auto_tag_model: Arc::new(None),
+        llm_call_timeout: Duration::from_secs(30),
+        replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
+        verify_require_nonce: false,
+        federation_nonce_cache: Arc::new(
+            ai_memory::identity::replay::FederationNonceCache::default(),
+        ),
+        autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
+        recall_scope: Arc::new(None),
+        deferred_audit_queue: Arc::new(None),
+        admin_agent_ids: Arc::new(vec!["ai:cov-ga2-pg".to_string()]),
+        rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
+        runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
+        max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
+    };
+    let api_key_state = ApiKeyState {
+        key: None,
+        mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
+    };
+    (
+        ai_memory::build_router(api_key_state, app_state),
+        active_fp,
+        dim,
+    )
 }
 
 async fn decode(router: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -162,7 +353,7 @@ fn push_req(body: &[u8], headers: &[(&str, &str)]) -> Request<Body> {
 /// signing key so the test can sign bodies that `resolve_peer_verifying_key`
 /// then verifies against the enrolled key. Caller MUST hold `FED_ENV_LOCK`.
 fn enroll_peer(peer_id: &str) -> (tempfile::TempDir, SigningKey) {
-    let dir = tempfile::tempdir().expect("keydir");
+    let dir = private_tempdir();
     let kp = ai_memory::identity::keypair::generate(peer_id).expect("gen keypair");
     ai_memory::identity::keypair::save(&kp, dir.path()).expect("save keypair");
     // SAFETY: caller holds FED_ENV_LOCK for the duration.
@@ -237,6 +428,7 @@ async fn pg_sync_push_via_store_applies_nonempty_memory_batch() {
     let r = pg_router(&url).await;
     let peer = uniq("ai:cov-ga2-pg-peer");
     let ns = uniq("cov-ga2-pg");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
     let body = serde_json::to_vec(&json!({
         "sender_agent_id": peer,
         "sender_clock": {"entries": {}},
@@ -247,7 +439,7 @@ async fn pg_sync_push_via_store_applies_nonempty_memory_batch() {
         ]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())])).await;
     clear_fed_env();
     assert!(
         status.is_success(),
@@ -298,6 +490,7 @@ async fn pg_sync_push_via_store_applies_signal() {
     let r = pg_router(&url).await;
     let peer = uniq("ai:cov-ga2-pg-sigpeer");
     let ns = uniq("cov-ga2-pg-sig");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
     let kp = ai_memory::identity::keypair::generate(&peer).expect("keypair");
 
     let mk = |id: String| ai_memory::models::Signal {
@@ -341,7 +534,7 @@ async fn pg_sync_push_via_store_applies_signal() {
         ]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())])).await;
     clear_fed_env();
     assert!(
         status.is_success(),
@@ -373,7 +566,7 @@ async fn pg_sync_push_via_store_applies_action_transition() {
         return;
     };
     clear_fed_env();
-    let keydir = tempfile::tempdir().expect("keydir");
+    let keydir = private_tempdir();
     let actor = uniq("ai:cov-ga2-pg-txactor");
     let kp = ai_memory::identity::keypair::generate(&actor).expect("kp");
     ai_memory::identity::keypair::save(&kp, keydir.path()).expect("save");
@@ -387,6 +580,7 @@ async fn pg_sync_push_via_store_applies_action_transition() {
         std::env::set_var(ai_memory::identity::keypair::KEY_DIR_ENV, keydir.path());
     }
     let ns = uniq("covga2pgtx");
+    let _scope = NamespaceScopeGuard::new(&actor, &ns);
     let aid_signed = uniq("ga2pg-act-signed");
     let aid_unsigned = uniq("ga2pg-act-unsigned");
     // Seed two Pending actions on the same postgres DB the router uses.
@@ -417,7 +611,7 @@ async fn pg_sync_push_via_store_applies_action_transition() {
         .expect("seed unsigned action");
 
     let r = pg_router(&url).await;
-    let nonce = b"cov-ga2-pg-tx-nonce".to_vec();
+    let nonce = b"cov-ga2-pg-nonce".to_vec();
     let signable = ai_memory::identity::sign::SignableTransition {
         action_id: &aid_signed,
         namespace: &ns,
@@ -461,7 +655,7 @@ async fn pg_sync_push_via_store_applies_action_transition() {
         ]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, actor.as_str())])).await;
     clear_fed_env();
     assert!(
         status.is_success(),
@@ -512,6 +706,7 @@ async fn pg_sync_push_via_store_shipped_embedding_defers_no_embedder() {
     let r = pg_router(&url).await;
     let peer = uniq("ai:cov-ga2-pg-emb");
     let ns = uniq("cov-ga2-pg-emb");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
     let mid = uniq("ga2pg-emb-m");
     let body = serde_json::to_vec(&json!({
         "sender_agent_id": peer,
@@ -525,7 +720,7 @@ async fn pg_sync_push_via_store_shipped_embedding_defers_no_embedder() {
         }]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())])).await;
     clear_fed_env();
     assert!(
         status.is_success(),
@@ -536,6 +731,92 @@ async fn pg_sync_push_via_store_shipped_embedding_defers_no_embedder() {
         1,
         "row applied; body={b}"
     );
+}
+
+/// v1.0.0 #2167 §2-EXC / #2168 — the SHIPPED-vector ACCEPT-AND-STAMP arm of
+/// `sync_push_via_store` (`clean_shipped = Some((vector, model))`,
+/// federation_signing_check.rs:413-421). With a receiver embedder configured,
+/// a shipped vector whose dim AND model-fingerprint match the receiver's active
+/// space is stored DIRECTLY (one `update_embedding`) and STAMPED with the
+/// sender's CLAIMED space fingerprint (`embedding_space_fingerprint(model)`), so
+/// the S4 recall predicate `AND embedding_space = $fp` can gate it. The
+/// no-embedder companion (`..._defers_no_embedder`) exercises the OPPOSITE
+/// (deferred) arm; this test drives the accept-and-stamp line the coverage job
+/// otherwise never reaches (its receiver had no embedder).
+#[tokio::test]
+async fn pg_sync_push_via_store_shipped_embedding_stamps_space_2167() {
+    let _g = FED_ENV_LOCK.lock().await;
+    let Some(url) = pg_url() else {
+        eprintln!("SKIP pg_sync_push_via_store_shipped_embedding_stamps_space_2167: env unset");
+        return;
+    };
+    clear_fed_env();
+    // SAFETY: this test holds FED_ENV_LOCK for the duration.
+    unsafe {
+        std::env::set_var(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0");
+        std::env::set_var(
+            ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
+            "1",
+        );
+    }
+    // An unknown model id → fingerprint `"<lowercased>#none"`, and the receiver
+    // embedder mints the SAME fingerprint from its `model_description()` (the
+    // ` (…dim, remote)` prose suffix is stripped by `embedding_space_fingerprint`),
+    // so the #2168 space gate passes and the vector is accepted+stamped.
+    let model = "test-embed-space-2167";
+    let (r, active_fp, dim) = pg_router_with_embedder(&url, model).await;
+    let peer = uniq("ai:cov-ga2-pg-stamp");
+    let ns = uniq("cov-ga2-pg-stamp");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
+    let mid = uniq("ga2pg-stamp-m");
+    // Unit vector (L2-norm 1) so `sanitize_shipped_vector` accepts it.
+    let mut vector = vec![0.0_f32; dim];
+    vector[0] = 1.0;
+    let body = serde_json::to_vec(&json!({
+        "sender_agent_id": peer,
+        "sender_clock": {"entries": {}},
+        "memories": [memory_json(&mid, &ns, &peer)],
+        "embeddings": [{
+            "memory_id": mid,
+            "model": model,
+            "dim": dim,
+            "vector": vector
+        }]
+    }))
+    .unwrap();
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())])).await;
+    clear_fed_env();
+    assert!(
+        status.is_success(),
+        "shipped-embedding stamp pg push acks; status={status} body={b}"
+    );
+    assert_eq!(
+        b["applied"].as_i64().unwrap_or(0),
+        1,
+        "row applied; body={b}"
+    );
+
+    // Verify the pgvector row was stamped with the sender's claimed space.
+    // #2531 — poll (bounded 3s) rather than a single synchronous read: the
+    // shipped model equals the receiver's own configured model, so BOTH the
+    // direct accept-and-stamp arm and the deferred fallback converge on the
+    // identical `active_fp`; polling tolerates the by-design deferred path
+    // without masking a genuine stamping regression (see
+    // `wait_for_pg_embedding_space` doc comment for the full rationale).
+    let inspect = PostgresStore::connect(&url)
+        .await
+        .expect("connect inspect store");
+    let got = wait_for_pg_embedding_space(&inspect, &mid, Duration::from_secs(3)).await;
+    assert_eq!(
+        got.as_deref(),
+        Some(active_fp.as_str()),
+        "shipped matching-space vector must be stamped with the claimed space \
+         (#2167 §2-EXC, direct-stamp OR its by-design deferred fallback); got {got:?}"
+    );
+
+    // Cleanup.
+    let ctx = ai_memory::store::CallerContext::for_agent(&peer);
+    let _ = inspect.forget(&ctx, Some(&ns), None, None, true).await;
 }
 
 #[tokio::test]
@@ -606,6 +887,7 @@ async fn pg_sync_push_via_store_invalid_memory_is_skipped() {
     let r = pg_router(&url).await;
     let peer = uniq("ai:cov-ga2-pg-skip");
     let ns = uniq("cov-ga2-pg-skip");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
     let mut bad = memory_json(&uniq("ga2pg-bad-m"), &ns, &peer);
     bad["title"] = json!("");
     bad["content"] = json!("");
@@ -615,7 +897,7 @@ async fn pg_sync_push_via_store_invalid_memory_is_skipped() {
         "memories": [bad, memory_json(&uniq("ga2pg-ok-m"), &ns, &peer)]
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())])).await;
     clear_fed_env();
     assert!(
         status.is_success(),
@@ -660,6 +942,7 @@ async fn pg_sync_push_via_store_deletions_and_links() {
     let r = pg_router(&url).await;
     let peer = uniq("ai:cov-ga2-pg-link");
     let ns = uniq("cov-ga2-pg-link");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
     let src = uniq("ga2pg-src");
     let tgt = uniq("ga2pg-tgt");
     let seed = serde_json::to_vec(&json!({
@@ -668,7 +951,7 @@ async fn pg_sync_push_via_store_deletions_and_links() {
         "memories": [memory_json(&src, &ns, &peer), memory_json(&tgt, &ns, &peer)]
     }))
     .unwrap();
-    let (s_seed, b_seed) = decode(&r, push_req(&seed, &[])).await;
+    let (s_seed, b_seed) = decode(&r, push_req(&seed, &[(PEER_HEADER, peer.as_str())])).await;
     assert!(
         s_seed.is_success(),
         "seed acks; status={s_seed} body={b_seed}"
@@ -698,7 +981,7 @@ async fn pg_sync_push_via_store_deletions_and_links() {
         "memories": []
     }))
     .unwrap();
-    let (status, b) = decode(&r, push_req(&body, &[])).await;
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())])).await;
     clear_fed_env();
     assert!(
         status.is_success(),
@@ -744,6 +1027,7 @@ async fn pg_sync_push_via_store_tampered_link_signature_skipped() {
         dst_id: "wrong-tgt",
         relation: "related_to",
         observed_by: Some(observer.as_str()),
+        created_at: None,
         valid_from: None,
         valid_until: None,
     };
@@ -794,19 +1078,28 @@ async fn pg_sync_push_via_store_tampered_link_signature_skipped() {
 }
 
 // ---------------------------------------------------------------------------
-// sync_push_via_store — archives/restores -> unsupported_on_postgres tally.
+// sync_push_via_store — archives/restores missing-row NO-OP tally (#3075).
 // ---------------------------------------------------------------------------
 
+/// #3075 — these two lanes USED to land in `unsupported_on_postgres`; they now
+/// APPLY through the SAL trait. This cell pins the MISSING-ROW disposition,
+/// which is the one an operator most needs to be stable: an id with no live
+/// row (archive) or no archived row (restore) is the lane's documented `noop`,
+/// NOT a `skipped` and NOT an inflated non-ack. A peer that already archived a
+/// row, or that never sent the original write, must not make a heterogeneous
+/// federation look like it is refusing traffic.
 #[tokio::test]
-async fn pg_sync_push_via_store_archives_restores_unsupported_tally() {
+async fn pg_sync_push_via_store_archives_restores_missing_rows_noop_3075() {
     let _g = FED_ENV_LOCK.lock().await;
     let Some(url) = pg_url() else {
-        eprintln!("SKIP pg_sync_push_via_store_archives_restores_unsupported_tally: env unset");
+        eprintln!(
+            "SKIP pg_sync_push_via_store_archives_restores_missing_rows_noop_3075: env unset"
+        );
         return;
     };
     clear_fed_env();
-    // archives + restores are sqlite-only collections on the postgres path;
-    // they land in the `unsupported_on_postgres` counter, not applied.
+    // Zero-config posture: no peer allowlist, so the #2447 by-id scope gate
+    // short-circuits and the ids simply resolve to no local row.
     // SAFETY: this test holds FED_ENV_LOCK for the duration.
     unsafe {
         std::env::set_var(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0");
@@ -833,8 +1126,21 @@ async fn pg_sync_push_via_store_archives_restores_unsupported_tally() {
     );
     assert_eq!(
         b["unsupported_on_postgres"].as_i64().unwrap_or(0),
+        0,
+        "#3075: archives/restores no longer bucket as unsupported; body={b}"
+    );
+    assert_eq!(
+        b["noop"].as_i64().unwrap_or(-1),
         3,
-        "2 archives + 1 restore tallied unsupported; body={b}"
+        "2 absent archives + 1 absent restore are the lane's no-op; body={b}"
+    );
+    assert_eq!(b["archived"].as_i64().unwrap_or(-1), 0, "body={b}");
+    assert_eq!(b["restored"].as_i64().unwrap_or(-1), 0, "body={b}");
+    // The crate const is `pub(crate)`, so the wire name is spelled once here.
+    assert_eq!(
+        b["skipped"].as_i64().unwrap_or(-1),
+        0,
+        "a missing row is a no-op, never a skip; body={b}"
     );
 }
 
@@ -859,6 +1165,7 @@ async fn pg_sync_push_enrolled_signed_nonce_drives_deep_body() {
     let peer = uniq("ai:cov-ga2-pg-signed");
     let (_dir, signing) = enroll_peer(&peer);
     let ns = uniq("cov-ga2-pg-signed");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
     let body = serde_json::to_vec(&json!({
         "sender_agent_id": peer,
         "sender_clock": {"entries": {}},
@@ -891,4 +1198,18 @@ async fn pg_sync_push_enrolled_signed_nonce_drives_deep_body() {
         1,
         "signed row applied; body={b}"
     );
+}
+
+/// #7178 - a key directory must satisfy the #3198 gate whatever the process
+/// umask, so the mode is set on the builder and the directory never exists in a
+/// umask-derived (group-writable) mode.
+fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("keydir-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().expect("private tempdir")
 }

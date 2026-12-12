@@ -33,6 +33,7 @@
 //!    (one per source). The `verify()` walk completes cleanly. Plus a
 //!    dry-run proposal test.
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::autonomy::AutonomyLlm;
 use ai_memory::curator::reflection_pass::{self, ReflectionPassConfig, run_reflection_pass};
 use ai_memory::db;
@@ -43,7 +44,6 @@ use anyhow::Result;
 use chrono::Utc;
 use std::path::Path;
 use std::sync::Mutex;
-use tempfile::NamedTempFile;
 
 /// Issue #1548 — `run_reflection_pass` now operates over the SAL
 /// `MemoryStore` trait. These acceptance tests open a `SqliteStore` at
@@ -121,7 +121,9 @@ fn make_observation(ns: &str, topic: &str, idx: usize) -> Memory {
         updated_at: now,
         last_accessed_at: None,
         expires_at: None,
-        metadata: serde_json::json!({"agent_id": "test-agent"}),
+        // #8850: the pass reads as the curator identity; collective rows
+        // are readable by it.
+        metadata: serde_json::json!({"agent_id": "test-agent", "scope": "collective"}),
         reflection_depth: 0,
         memory_kind: MemoryKind::Observation,
         entity_id: None,
@@ -141,8 +143,8 @@ fn make_observation(ns: &str, topic: &str, idx: usize) -> Memory {
 /// each (30 total), all in `namespace`. Each group's contents share
 /// strong Jaccard overlap; cross-group overlap is below the threshold.
 /// Returns the open DB path.
-fn seed_30_observations() -> NamedTempFile {
-    let tmp = NamedTempFile::new().expect("tempfile");
+fn seed_30_observations() -> SidecarTempFile {
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
 
     let topics = [
@@ -240,6 +242,7 @@ async fn ac1_thirty_observations_yield_three_reflections_at_depth_one() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .expect("db::list");
     let reflections: Vec<&Memory> = all_in_ns
@@ -325,6 +328,7 @@ async fn ac2_refuses_when_proposed_depth_exceeds_max_depth() {
             None,
             None,
             None,
+            None, // #1834 valid_at (no as-of)
         )
         .unwrap();
         for r in reflections
@@ -485,6 +489,7 @@ async fn ac3_chain_pass_yields_depth_2_when_substrate_allows() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     let depth1: &Memory = all
@@ -567,6 +572,7 @@ async fn ac4_reflects_on_edges_are_verifiable() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
 
@@ -657,6 +663,7 @@ async fn dry_run_produces_proposals_without_persisting() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .unwrap();
     let r_count = all
@@ -726,7 +733,7 @@ async fn run_pass_respects_enabled_gate_predicate() {
 /// pins the "≥3 members" criterion from the spec.
 #[tokio::test]
 async fn cluster_of_two_is_not_eligible_for_reflection() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = SidecarTempFile::new().unwrap();
     let conn = db::open(tmp.path()).unwrap();
     // Two observations only — same namespace, same topic.
     for i in 0..2 {

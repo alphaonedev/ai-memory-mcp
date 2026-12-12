@@ -231,6 +231,8 @@ async fn g4_unsigned_link_trait_projects_into_age() {
         observed_by: None,
         signature: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     };
     // **Unsigned** trait method — exercise the path the user's
     // hypothesis flagged ("the HTTP path may call link() rather than
@@ -309,7 +311,7 @@ async fn g4_unsigned_http_link_projects_into_age() {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -319,13 +321,21 @@ async fn g4_unsigned_http_link_projects_into_age() {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
 
     let port = free_port();
@@ -333,6 +343,11 @@ async fn g4_unsigned_http_link_projects_into_age() {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let shutdown = Arc::new(Notify::new());
     let shutdown_for_daemon = shutdown.clone();
@@ -353,7 +368,12 @@ async fn g4_unsigned_http_link_projects_into_age() {
         .await
         .expect("in-process HTTP daemon never bound");
 
-    let client = reqwest::Client::new();
+    // #3194 — store and link as the same principal. A headerless client
+    // used to 201 because PostgresStore::link discarded ctx; it now
+    // 403s when the HTTP store stamps a different owner than
+    // `http_caller_ctx` (no X-Agent-Id). Sibling G2/G4/G5 tests already
+    // pin X-Agent-Id on both verbs.
+    let client = common::pg_test_client("ai:g4-unsigned");
     let base = format!("http://{addr}");
     let suffix = uuid::Uuid::new_v4();
     let ns = format!("g4-unsigned-http-{suffix}");

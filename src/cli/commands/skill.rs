@@ -69,6 +69,12 @@ pub enum SkillAction {
     /// Load a skill body together with the reflections declared in its
     /// `composes_with_reflections` frontmatter list.
     Compose(ComposeArgs),
+    /// #2024 — retire (hide + block re-register) or unretire a skill
+    /// lineage / single version.
+    Retire(RetireArgs),
+    /// #2024 — hard-purge an ENTIRE skill lineage (irreversible). Requires
+    /// the lineage to be retired first, or `--confirm` to force.
+    Delete(DeleteArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +122,10 @@ pub struct ListArgs {
     /// Optional substring filter applied to name and description.
     #[arg(long, value_name = "TEXT")]
     pub filter: Option<String>,
+
+    /// #2024 — include RETIRED skills in the listing (default hides them).
+    #[arg(long, default_value_t = false)]
+    pub include_retired: bool,
 
     /// Emit a structured JSON envelope instead of a human table.
     #[arg(long, default_value_t = false)]
@@ -213,9 +223,84 @@ pub struct ComposeArgs {
     pub json: bool,
 }
 
+/// `ai-memory skill retire`
+#[derive(Args, Debug, Clone)]
+pub struct RetireArgs {
+    /// Target a SINGLE version by its skill UUID. Mutually exclusive with
+    /// `--name` at the substrate level (skill_id wins). Mirrors MCP
+    /// `skill_id`.
+    #[arg(long, value_name = "ID")]
+    pub id: Option<String>,
+
+    /// Target the whole `(namespace, name)` lineage by name. Mirrors MCP
+    /// `name`; pair with `--namespace`.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Namespace of the lineage named by `--name`. Mirrors MCP `namespace`.
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+
+    /// UNRETIRE (reverse a prior retire) instead of retiring.
+    #[arg(long, default_value_t = false)]
+    pub unretire: bool,
+
+    /// Optional free-form reason recorded on the retired rows + audit.
+    #[arg(long, value_name = "TEXT")]
+    pub reason: Option<String>,
+
+    /// Emit a structured JSON envelope instead of a human summary line.
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+}
+
+/// `ai-memory skill delete` — irreversible hard purge of a lineage.
+#[derive(Args, Debug, Clone)]
+pub struct DeleteArgs {
+    /// A skill UUID whose WHOLE lineage is purged. Mirrors MCP `skill_id`.
+    #[arg(long, value_name = "ID")]
+    pub id: Option<String>,
+
+    /// Purge the `(namespace, name)` lineage by name. Mirrors MCP `name`;
+    /// pair with `--namespace`.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Namespace of the lineage named by `--name`. Mirrors MCP `namespace`.
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+
+    /// Bypass the retire-first safety gate and purge an active lineage
+    /// (maps to MCP `force = true`). Without it, the lineage must already
+    /// be retired.
+    #[arg(long, default_value_t = false)]
+    pub confirm: bool,
+
+    /// Emit a structured JSON envelope instead of a human summary line.
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
+
+/// Verb label for read verbs that enforce [`cli_read_caller`] (#8832, #10122).
+/// Exhaustive match so any new `SkillAction` variant forces an explicit choice
+/// (CBC-04).
+const fn read_verb_name(action: &SkillAction) -> Option<&'static str> {
+    match action {
+        SkillAction::List(_) => Some("list"),
+        SkillAction::Get(_) => Some("get"),
+        SkillAction::Resource(_) => Some("resource"),
+        SkillAction::Export(_) => Some("export"),
+        SkillAction::Compose(_) => Some("compose"),
+        SkillAction::Register(_)
+        | SkillAction::Promote(_)
+        | SkillAction::Retire(_)
+        | SkillAction::Delete(_) => None,
+    }
+}
 
 /// Dispatch entry-point called from `daemon_runtime::run`.
 ///
@@ -224,30 +309,109 @@ pub struct ComposeArgs {
 ///
 /// # Errors
 ///
-/// Surfaces DB-open errors verbatim. Substrate-handler failures bubble
-/// up as exit codes (non-zero) with the substrate's error string
-/// printed to stderr.
+/// Read verbs (`list`, `get`, `resource`, `export`, `compose`) refuse an empty,
+/// non-Unicode, or shape-invalid `AI_MEMORY_AGENT_ID` with exit code 2 before
+/// the database is opened (#10122). Surfaces DB-open errors verbatim.
+/// Substrate-handler failures bubble up as exit codes (non-zero) with the
+/// substrate's error string printed to stderr.
 pub fn run(
     db_path: &Path,
     args: &SkillArgs,
     active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
+    // #10122 / #8832: validate the read-visibility caller BEFORE opening the
+    // database (`db::open` runs migrations and `scan_head_anchor_log`) so a
+    // shape-invalid `AI_MEMORY_AGENT_ID` fails closed immediately with exit 2
+    // and zero DB or custody-log I/O (CBC-06: parse once at the boundary).
+    let vis_caller = if let Some(verb) = read_verb_name(&args.action) {
+        match cli_read_caller(out, verb)? {
+            Ok(caller) => caller,
+            Err(code) => return Ok(code),
+        }
+    } else {
+        None
+    };
     let conn = db::open(db_path)?;
     match &args.action {
         SkillAction::Register(a) => run_register(&conn, a, active_keypair, out),
-        SkillAction::List(a) => run_list(&conn, a, out),
-        SkillAction::Get(a) => run_get(&conn, a, out),
-        SkillAction::Resource(a) => run_resource(&conn, a, out),
-        SkillAction::Export(a) => run_export(&conn, a, active_keypair, out),
+        SkillAction::List(a) => run_list(&conn, a, vis_caller.as_deref(), out),
+        SkillAction::Get(a) => run_get(&conn, a, vis_caller.as_deref(), out),
+        SkillAction::Resource(a) => run_resource(&conn, a, vis_caller.as_deref(), out),
+        SkillAction::Export(a) => run_export(
+            &conn,
+            db_path,
+            a,
+            active_keypair,
+            vis_caller.as_deref(),
+            out,
+        ),
         SkillAction::Promote(a) => run_promote(&conn, a, active_keypair, out),
-        SkillAction::Compose(a) => run_compose(&conn, a, out),
+        SkillAction::Compose(a) => run_compose(&conn, a, vis_caller.as_deref(), out),
+        SkillAction::Retire(a) => run_retire(&conn, a, active_keypair, out),
+        SkillAction::Delete(a) => run_delete(&conn, a, active_keypair, out),
     }
 }
 
+/// #3414 — CLI-boundary mapping of MCP tool/param names onto clap flags.
+/// `retire`/`delete` share selector grammar (`--id` OR `--name`+`--namespace`);
+/// `get`/`resource`/… require `--id`. Distinct via the `verb` prefix the
+/// caller prints (`ai-memory skill retire:` vs `ai-memory skill delete:`).
+const SKILL_SELECTOR_REQUIRED: &str = "requires --id or both --namespace and --name";
+const SKILL_ID_FLAG_REQUIRED: &str = "requires --id";
+
+fn map_skill_mcp_err(verb: &str, e: &str) -> String {
+    if matches!(verb, "retire" | "delete")
+        && (e.contains("requires either") || e.contains("requires skill_id"))
+    {
+        return SKILL_SELECTOR_REQUIRED.to_string();
+    }
+    if e.contains("requires 'skill_id'") || e.contains("requires skill_id") {
+        return SKILL_ID_FLAG_REQUIRED.to_string();
+    }
+    let stripped = match verb {
+        "retire" => e.strip_prefix("memory_skill_retire "),
+        "delete" => e.strip_prefix("memory_skill_delete "),
+        "resource" => e.strip_prefix("memory_skill_resource "),
+        "get" => e.strip_prefix("memory_skill_get "),
+        "export" => e.strip_prefix("memory_skill_export "),
+        "list" => e.strip_prefix("memory_skill_list "),
+        "register" => e.strip_prefix("memory_skill_register "),
+        "promote" => e.strip_prefix("memory_skill_promote_from_reflection "),
+        "compose" => e.strip_prefix("memory_skill_compositional_context "),
+        _ => None,
+    };
+    stripped
+        .unwrap_or(e)
+        .replace("'skill_id'", "--id")
+        .replace("skill_id", "--id")
+}
+
 fn handler_err_exit(out: &mut CliOutput<'_>, verb: &str, e: &str) -> Result<i32> {
-    writeln!(out.stderr, "ai-memory skill {verb}: {e}")?;
+    writeln!(
+        out.stderr,
+        "ai-memory skill {verb}: {}",
+        map_skill_mcp_err(verb, e)
+    )?;
     Ok(2)
+}
+
+/// #8832 (security L3) — the skill read verbs' visibility caller. An unset
+/// `AI_MEMORY_AGENT_ID` is the explicit local-operator posture (`None`); an
+/// empty, non-Unicode or shape-invalid value is configuration that cannot be
+/// a principal, so the verb refuses (exit 2) instead of widening the read to
+/// trust-all. Same resolver as the MCP read path (#3356).
+fn cli_read_caller(
+    out: &mut CliOutput<'_>,
+    verb: &str,
+) -> Result<std::result::Result<Option<String>, i32>> {
+    match crate::identity::resolve_mcp_read_visibility_caller() {
+        Ok(caller) => Ok(Ok(caller)),
+        Err(e) => {
+            writeln!(out.stderr, "ai-memory skill {verb}: {e}")?;
+            Ok(Err(2))
+        }
+    }
 }
 
 fn emit_json(out: &mut CliOutput<'_>, v: &Value) -> Result<()> {
@@ -299,7 +463,12 @@ fn run_register(
         params[field_names::PARAMETERS_SCHEMA] = v;
     }
 
-    match crate::mcp::handle_skill_register(conn, &params, active_keypair) {
+    match crate::mcp::handle_skill_register(
+        conn,
+        &params,
+        active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    ) {
         Ok(v) => {
             if args.json {
                 emit_json(out, &v)?;
@@ -329,7 +498,12 @@ fn run_register(
 // list
 // ---------------------------------------------------------------------------
 
-fn run_list(conn: &rusqlite::Connection, args: &ListArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+fn run_list(
+    conn: &rusqlite::Connection,
+    args: &ListArgs,
+    vis_caller: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let mut params = json!({});
     if let Some(ref ns) = args.namespace {
         params["namespace"] = json!(ns);
@@ -337,7 +511,10 @@ fn run_list(conn: &rusqlite::Connection, args: &ListArgs, out: &mut CliOutput<'_
     if let Some(ref f) = args.filter {
         params["filter"] = json!(f);
     }
-    match crate::mcp::handle_skill_list(conn, &params) {
+    if args.include_retired {
+        params[field_names::INCLUDE_RETIRED] = json!(true);
+    }
+    match crate::mcp::handle_skill_list(conn, &params, vis_caller) {
         Ok(v) => {
             if args.json {
                 emit_json(out, &v)?;
@@ -363,9 +540,14 @@ fn run_list(conn: &rusqlite::Connection, args: &ListArgs, out: &mut CliOutput<'_
 // get
 // ---------------------------------------------------------------------------
 
-fn run_get(conn: &rusqlite::Connection, args: &GetArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+fn run_get(
+    conn: &rusqlite::Connection,
+    args: &GetArgs,
+    vis_caller: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let params = json!({ "skill_id": args.id });
-    match crate::mcp::handle_skill_get(conn, &params) {
+    match crate::mcp::handle_skill_get(conn, &params, vis_caller) {
         Ok(v) => {
             if args.json {
                 emit_json(out, &v)?;
@@ -388,13 +570,14 @@ fn run_get(conn: &rusqlite::Connection, args: &GetArgs, out: &mut CliOutput<'_>)
 fn run_resource(
     conn: &rusqlite::Connection,
     args: &ResourceArgs,
+    vis_caller: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     let params = json!({
         "skill_id": args.id,
         (field_names::RESOURCE_PATH): args.path,
     });
-    match crate::mcp::handle_skill_resource(conn, &params) {
+    match crate::mcp::handle_skill_resource(conn, &params, vis_caller) {
         Ok(v) => {
             if args.json {
                 emit_json(out, &v)?;
@@ -415,15 +598,20 @@ fn run_resource(
 
 fn run_export(
     conn: &rusqlite::Connection,
+    db_path: &Path,
     args: &ExportArgs,
     active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    vis_caller: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     let params = json!({
         "skill_id": args.id,
         (field_names::TARGET_FOLDER): args.output.to_string_lossy(),
     });
-    match crate::mcp::handle_skill_export(conn, &params, active_keypair) {
+    // #3357 — the store path anchors the default export jail root
+    // (`<db parent>/skills-export`); an operator exporting elsewhere sets
+    // AI_MEMORY_SKILLS_EXPORT_ROOT.
+    match crate::mcp::handle_skill_export(conn, db_path, &params, active_keypair, vis_caller) {
         Ok(v) => {
             if args.json {
                 emit_json(out, &v)?;
@@ -486,18 +674,112 @@ fn run_promote(
 fn run_compose(
     conn: &rusqlite::Connection,
     args: &ComposeArgs,
+    vis_caller: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     let mut params = json!({ "skill_id": args.id });
     if let Some(b) = args.budget_tokens {
         params[field_names::BUDGET_TOKENS] = json!(b);
     }
-    match crate::mcp::handle_skill_compositional_context(conn, &params) {
+    match crate::mcp::handle_skill_compositional_context(conn, &params, vis_caller) {
         Ok(v) => {
             emit_json(out, &v)?;
             Ok(0)
         }
         Err(e) => handler_err_exit(out, "compose", &e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// retire (#2024)
+// ---------------------------------------------------------------------------
+
+fn run_retire(
+    conn: &rusqlite::Connection,
+    args: &RetireArgs,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    let mut params = json!({ "unretire": args.unretire });
+    if let Some(ref id) = args.id {
+        params["skill_id"] = json!(id);
+    }
+    if let Some(ref nm) = args.name {
+        params["name"] = json!(nm);
+    }
+    if let Some(ref ns) = args.namespace {
+        params["namespace"] = json!(ns);
+    }
+    if let Some(ref r) = args.reason {
+        params["reason"] = json!(r);
+    }
+    match crate::mcp::handle_skill_retire(
+        conn,
+        &params,
+        active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    ) {
+        Ok(v) => {
+            if args.json {
+                emit_json(out, &v)?;
+            } else {
+                let verb = if args.unretire {
+                    "unretired"
+                } else {
+                    "retired"
+                };
+                let affected = v["affected"].as_u64().unwrap_or(0);
+                let ns = v["namespace"].as_str().unwrap_or("");
+                let nm = v["name"].as_str().unwrap_or("");
+                writeln!(out.stdout, "{verb} {ns}/{nm} ({affected} row(s) affected)")?;
+            }
+            Ok(0)
+        }
+        Err(e) => handler_err_exit(out, "retire", &e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// delete / purge (#2024)
+// ---------------------------------------------------------------------------
+
+fn run_delete(
+    conn: &rusqlite::Connection,
+    args: &DeleteArgs,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    let mut params = json!({ "force": args.confirm });
+    if let Some(ref id) = args.id {
+        params["skill_id"] = json!(id);
+    }
+    if let Some(ref nm) = args.name {
+        params["name"] = json!(nm);
+    }
+    if let Some(ref ns) = args.namespace {
+        params["namespace"] = json!(ns);
+    }
+    match crate::mcp::handle_skill_delete(
+        conn,
+        &params,
+        active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    ) {
+        Ok(v) => {
+            if args.json {
+                emit_json(out, &v)?;
+            } else {
+                let affected = v["affected"].as_u64().unwrap_or(0);
+                let ns = v["namespace"].as_str().unwrap_or("");
+                let nm = v["name"].as_str().unwrap_or("");
+                writeln!(
+                    out.stdout,
+                    "purged {ns}/{nm} ({affected} version(s) deleted)"
+                )?;
+            }
+            Ok(0)
+        }
+        Err(e) => handler_err_exit(out, "delete", &e),
     }
 }
 
@@ -554,6 +836,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-list")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         drop(conn);
@@ -565,6 +848,7 @@ mod tests {
             action: SkillAction::List(ListArgs {
                 namespace: Some("testns".to_string()),
                 filter: None,
+                include_retired: false,
                 json: true,
             }),
         };
@@ -583,6 +867,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-get")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = reg["id"].as_str().unwrap().to_string();
@@ -613,12 +898,20 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-export")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = reg["id"].as_str().unwrap().to_string();
         drop(conn);
 
-        let target = dir.path().join("export-out");
+        // #3357 — export INTO the default jail root (`<db parent>/skills-export`,
+        // created 0700 on first export). `fresh_db()` puts the store at
+        // `<dir>/ai-memory.db`, so the CLI now exercises the shipped default
+        // with nothing configured.
+        let target = dir
+            .path()
+            .join(crate::mcp::DEFAULT_EXPORT_DIR_NAME)
+            .join("export-out");
 
         let mut stdout: Vec<u8> = Vec::new();
         let mut stderr: Vec<u8> = Vec::new();
@@ -663,6 +956,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-compose")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = reg["id"].as_str().unwrap().to_string();
@@ -730,6 +1024,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-list-human")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         drop(conn);
@@ -741,6 +1036,7 @@ mod tests {
             action: SkillAction::List(ListArgs {
                 namespace: Some("testns".to_string()),
                 filter: Some("cli-list-human".to_string()),
+                include_retired: false,
                 json: false,
             }),
         };
@@ -764,6 +1060,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-get-human")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = reg["id"].as_str().unwrap().to_string();
@@ -792,12 +1089,17 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("cli-export-human")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = reg["id"].as_str().unwrap().to_string();
         drop(conn);
 
-        let target = dir.path().join("export-human-out");
+        // #3357 — see `cli_skill_export_smoke`: the default jail root.
+        let target = dir
+            .path()
+            .join(crate::mcp::DEFAULT_EXPORT_DIR_NAME)
+            .join("export-human-out");
         let mut stdout: Vec<u8> = Vec::new();
         let mut stderr: Vec<u8> = Vec::new();
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
@@ -937,5 +1239,272 @@ mod tests {
         drop(out);
         let text = String::from_utf8(stdout).unwrap();
         assert!(text.contains("cli-manifest-file"));
+    }
+
+    #[test]
+    fn map_skill_mcp_err_retire_selector_uses_cli_flags_3414() {
+        let mapped = map_skill_mcp_err(
+            "retire",
+            "memory_skill_retire requires either 'skill_id' or both 'namespace' and 'name'",
+        );
+        assert_eq!(mapped, SKILL_SELECTOR_REQUIRED);
+        assert!(!mapped.contains("memory_skill_retire"));
+        assert!(!mapped.contains("skill_id"));
+    }
+
+    #[test]
+    fn map_skill_mcp_err_delete_selector_uses_cli_flags_3414() {
+        let mapped = map_skill_mcp_err(
+            "delete",
+            "memory_skill_delete requires either 'skill_id' or both 'namespace' and 'name'",
+        );
+        assert_eq!(mapped, SKILL_SELECTOR_REQUIRED);
+        assert!(!mapped.contains("memory_skill_delete"));
+    }
+
+    #[test]
+    fn map_skill_mcp_err_resource_requires_id_flag_3414() {
+        let mapped = map_skill_mcp_err("resource", "memory_skill_resource requires 'skill_id'");
+        assert_eq!(mapped, SKILL_ID_FLAG_REQUIRED);
+        assert!(!mapped.contains("skill_id"));
+    }
+
+    #[test]
+    fn cli_skill_retire_missing_selector_maps_cli_flags_3414() {
+        let (_dir, db_path) = fresh_db();
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let args = SkillArgs {
+            action: SkillAction::Retire(RetireArgs {
+                id: None,
+                name: None,
+                namespace: None,
+                unretire: false,
+                reason: None,
+                json: false,
+            }),
+        };
+        let code = run(&db_path, &args, None, &mut out).unwrap();
+        assert_eq!(code, 2);
+        drop(out);
+        let err = String::from_utf8(stderr).unwrap();
+        assert!(err.contains("ai-memory skill retire:"), "got: {err}");
+        assert!(err.contains(SKILL_SELECTOR_REQUIRED), "got: {err}");
+        assert!(!err.contains("memory_skill_retire"), "MCP tool");
+        assert!(!err.contains("skill_id"), "MCP param");
+        assert!(stdout.is_empty());
+    }
+
+    #[test]
+    fn cli_skill_retire_by_id_allowed_3414() {
+        let (_dir, db_path) = fresh_db();
+        let conn = db::open(&db_path).unwrap();
+        let reg = crate::mcp::handle_skill_register(
+            &conn,
+            &json!({"inline_skill": minimal_skill_md("cli-retire")}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap();
+        let id = reg["id"].as_str().unwrap().to_string();
+        drop(conn);
+
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let args = SkillArgs {
+            action: SkillAction::Retire(RetireArgs {
+                id: Some(id),
+                name: None,
+                namespace: None,
+                unretire: false,
+                reason: None,
+                json: false,
+            }),
+        };
+        let code = run(&db_path, &args, None, &mut out).unwrap();
+        assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&stderr));
+        drop(out);
+        let text = String::from_utf8(stdout).unwrap();
+        assert!(text.contains("retired"), "got: {text}");
+        assert!(text.contains("cli-retire"), "got: {text}");
+    }
+
+    /// #8832 (security L3) — a configured but shape-invalid
+    /// `AI_MEMORY_AGENT_ID` is refused by every skill read verb (exit 2 with
+    /// the resolver's exact text), never widened to the trust-all posture.
+    ///
+    /// The body runs in a clean-environment child of this test binary that
+    /// receives `AI_MEMORY_AGENT_ID` on its `Command` (the #3152 / #3523
+    /// shape): writing this process's environment would race every
+    /// concurrently running lib test that reads it (test-env-lock arm (d)).
+    /// The child writes a done-marker only after the body returns, because a
+    /// filter that matched nothing exits 0 too. No re-exec helper exists off
+    /// unix, and no CI runner either.
+    #[cfg(unix)]
+    #[test]
+    fn skill_read_verbs_refuse_a_shape_invalid_agent_id_8832() {
+        use crate::recover::in_tx_fault::{
+            CHILD_MARKER_ENV, CHILD_ROLE_ENV, child_role_is, child_var,
+        };
+        const TEST: &str = "skill_read_verbs_refuse_a_shape_invalid_agent_id_8832";
+        const BAD: &str = "not a valid id";
+        if child_role_is(TEST) {
+            assert_read_verbs_refuse_bad_agent_id(BAD);
+            std::fs::write(child_var(CHILD_MARKER_ENV), TEST).expect("write the #8832 done marker");
+            return;
+        }
+        let sandbox = crate::test_support::TestSandbox::new();
+        let marker = sandbox.work().join("done-8832");
+        let out = crate::test_support::spawn_test_child(
+            &sandbox,
+            &format!("cli::commands::skill::tests::{TEST}"),
+            &[
+                ("AI_MEMORY_AGENT_ID", BAD),
+                (CHILD_ROLE_ENV, TEST),
+                (CHILD_MARKER_ENV, &marker.to_string_lossy()),
+            ],
+        );
+        let detail = format!(
+            "status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "the {TEST} child failed: {detail}");
+        assert_eq!(
+            std::fs::read_to_string(&marker).ok().as_deref(),
+            Some(TEST),
+            "the child must have run {TEST}: {detail}"
+        );
+    }
+
+    /// The #8832 child body: `AI_MEMORY_AGENT_ID` is `bad` in this process.
+    #[cfg(unix)]
+    fn assert_read_verbs_refuse_bad_agent_id(bad: &str) {
+        let (_dir, db_path) = fresh_db();
+        let want_reason = format!(
+            "AI_MEMORY_AGENT_ID is invalid: {}",
+            crate::validate::validate_agent_id_shape(bad).expect_err("BAD must be shape-invalid")
+        );
+        let verbs = [
+            (
+                "list",
+                SkillAction::List(ListArgs {
+                    namespace: None,
+                    filter: None,
+                    include_retired: false,
+                    json: true,
+                }),
+            ),
+            (
+                "get",
+                SkillAction::Get(GetArgs {
+                    id: "sk-any".to_string(),
+                    json: true,
+                }),
+            ),
+        ];
+        let mut results = Vec::new();
+        for (verb, action) in verbs {
+            let mut stdout: Vec<u8> = Vec::new();
+            let mut stderr: Vec<u8> = Vec::new();
+            let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+            let code = run(&db_path, &SkillArgs { action }, None, &mut out).unwrap();
+            drop(out);
+            results.push((verb, code, stdout, String::from_utf8(stderr).unwrap()));
+        }
+        for (verb, code, stdout, stderr) in results {
+            assert_eq!(code, 2, "verb={verb}");
+            assert!(stdout.is_empty(), "verb={verb} served output");
+            assert_eq!(
+                stderr,
+                format!("ai-memory skill {verb}: {want_reason}\n"),
+                "verb={verb}"
+            );
+        }
+    }
+
+    /// #10122 — all five skill read verbs (`list`, `get`, `resource`, `export`,
+    /// `compose`) MUST refuse a shape-invalid `AI_MEMORY_AGENT_ID` BEFORE
+    /// opening the database (`db::open` runs migrations and
+    /// `scan_head_anchor_log`). Using a path whose parent is a regular file
+    /// proves `db::open` is never reached on a refused agent id.
+    #[test]
+    fn skill_read_verbs_refuse_invalid_agent_id_before_db_open_10122() {
+        const BAD: &str = "not a valid id";
+        let _guard = crate::identity::test_agent_id::AgentIdOverride::set(BAD);
+        let dir = TempDir::new().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        let durability = crate::storage::snapshot_file::write_replacing(
+            &blocker,
+            "skill read blocker",
+            b"blocker",
+        )
+        .unwrap();
+        crate::storage::snapshot_file::require_durable(durability).unwrap();
+        let unopenable_db = blocker.join("ai-memory.db");
+        let want_reason = format!(
+            "AI_MEMORY_AGENT_ID is invalid: {}",
+            crate::validate::validate_agent_id_shape(BAD).expect_err("BAD must be shape-invalid")
+        );
+        let verbs = [
+            (
+                "list",
+                SkillAction::List(ListArgs {
+                    namespace: None,
+                    filter: None,
+                    include_retired: false,
+                    json: true,
+                }),
+            ),
+            (
+                "get",
+                SkillAction::Get(GetArgs {
+                    id: "sk-any".to_string(),
+                    json: true,
+                }),
+            ),
+            (
+                "resource",
+                SkillAction::Resource(ResourceArgs {
+                    id: "sk-any".to_string(),
+                    path: "scripts/run.py".to_string(),
+                    json: true,
+                }),
+            ),
+            (
+                "export",
+                SkillAction::Export(ExportArgs {
+                    id: "sk-any".to_string(),
+                    output: dir.path().join("export-out"),
+                    json: true,
+                }),
+            ),
+            (
+                "compose",
+                SkillAction::Compose(ComposeArgs {
+                    id: "sk-any".to_string(),
+                    budget_tokens: None,
+                    json: true,
+                }),
+            ),
+        ];
+        for (verb, action) in verbs {
+            let mut stdout: Vec<u8> = Vec::new();
+            let mut stderr: Vec<u8> = Vec::new();
+            let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+            let code = run(&unopenable_db, &SkillArgs { action }, None, &mut out)
+                .unwrap_or_else(|e| panic!("verb={verb} opened db before refusing bad id: {e:#}"));
+            drop(out);
+            assert_eq!(code, 2, "verb={verb}");
+            assert!(stdout.is_empty(), "verb={verb} must not write stdout");
+            assert_eq!(
+                String::from_utf8(stderr).unwrap(),
+                format!("ai-memory skill {verb}: {want_reason}\n"),
+                "verb={verb}"
+            );
+        }
     }
 }

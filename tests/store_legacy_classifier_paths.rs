@@ -380,7 +380,7 @@ fn autonomy_hook_auto_tag_error_arm_logs_warn_and_continues() {
             Mock::given(method("POST"))
                 .and(path("/api/chat"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(
-                    json!({"message": {"content": "{\"verdicts\": []}"}, "done": true}),
+                    json!({"message": {"content": "{\"verdicts\": []}"}, "done": true, "done_reason": "stop"}),
                 ))
                 .mount(&server)
                 .await;
@@ -433,8 +433,10 @@ fn forward_to_http_5xx_returns_structured_error() {
 
     let server = mock_runtime().block_on(async {
         let server = MockServer::start().await;
-        // The /api/v1/memories route returns 500 with a body that should
-        // be echoed back in the error string.
+        // The /api/v1/memories route returns 500 with a body. #3698: that
+        // body is FOREIGN TEXT and is never echoed to the MCP caller — the
+        // error carries the target and the status; the operator log gets
+        // the body's size and digest.
         Mock::given(method("POST"))
             .and(path("/api/v1/memories"))
             .respond_with(ResponseTemplate::new(500).set_body_string("upstream down"))
@@ -457,8 +459,12 @@ fn forward_to_http_5xx_returns_structured_error() {
     )
     .expect_err("5xx upstream must surface as Err");
     assert!(
-        err.contains("federation_forward") && err.contains("500") && err.contains("upstream down"),
-        "expected federation_forward 500 echo, got: {err}"
+        err.contains("federation_forward") && err.contains("500"),
+        "expected a federation_forward error naming the status, got: {err}"
+    );
+    assert!(
+        !err.contains("upstream down"),
+        "#3698: the peer's body must never reach the caller: {err}"
     );
 }
 
@@ -470,7 +476,7 @@ fn forward_to_http_connection_failure_surfaces_send_error() {
 
     // Localhost on a vanishingly unlikely-to-be-bound high port. The
     // test does NOT need to bind anything — we want the send() to fail.
-    let forward_url = "http://127.0.0.1:1";
+    let forward_url = "https://127.0.0.1:1";
 
     let err = run_store_with_forward(
         &conn,
@@ -519,8 +525,8 @@ fn forward_to_http_non_json_body_surfaces_parse_error() {
     )
     .expect_err("non-json body must surface as Err");
     assert!(
-        err.contains("parse body") && err.contains("not-json-at-all"),
-        "expected parse-body Err echo, got: {err}"
+        err.contains("parse body") && !err.contains("not-json-at-all"),
+        "expected a parse-body error that withholds the body (#3698), got: {err}"
     );
 }
 
@@ -602,7 +608,7 @@ fn autonomy_hook_auto_tags_only_no_legacy_classifier_persists_to_metadata() {
             Mock::given(method("POST"))
                 .and(path("/api/chat"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(
-                    json!({"message": {"content": "{\"verdicts\": []}"}, "done": true}),
+                    json!({"message": {"content": "{\"verdicts\": []}"}, "done": true, "done_reason": "stop"}),
                 ))
                 .mount(&server)
                 .await;
@@ -688,10 +694,9 @@ fn legacy_classifier_skips_self_id_in_candidate_loop() {
             .await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"message": {"content": "no"}, "done": true})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "no"}, "done": true, "done_reason": "stop"}),
+            ))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -819,7 +824,13 @@ fn seed_with_embedding(
     embedding: &[f32],
 ) -> String {
     let id = seed_existing(conn, title, content, namespace);
-    db::set_embedding(conn, &id, embedding).expect("set_embedding");
+    db::set_embedding(
+        conn,
+        &id,
+        embedding,
+        &ai_memory::embeddings::embedding_space_fingerprint("test-space"),
+    )
+    .expect("set_embedding");
     id
 }
 
@@ -1167,10 +1178,9 @@ fn autonomy_hook_confirmed_contradictions_only_no_auto_tags_persists_to_metadata
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .and(body_string_contains("Generate 3-5 short tags"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"message": {"content": ""}, "done": true})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": ""}, "done": true, "done_reason": "stop"}),
+            ))
             .mount(&server)
             .await;
         // contradiction prompt — return "yes" so detect_contradiction →
@@ -1180,20 +1190,18 @@ fn autonomy_hook_confirmed_contradictions_only_no_auto_tags_persists_to_metadata
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .and(body_string_contains("Do these two statements contradict"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"message": {"content": "yes"}, "done": true})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "yes"}, "done": true, "done_reason": "stop"}),
+            ))
             .mount(&server)
             .await;
         // synthesis fallback — return "yes" (kept as v0.6.x catch-all
         // for any chat path that doesn't match either matcher above).
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"message": {"content": "yes"}, "done": true})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "yes"}, "done": true, "done_reason": "stop"}),
+            ))
             .mount(&server)
             .await;
         server
@@ -1210,6 +1218,7 @@ fn autonomy_hook_confirmed_contradictions_only_no_auto_tags_persists_to_metadata
             "title": "contra-only canonical title",
             "content": BASE_CONTENT,
             "namespace": ns,
+            "agent_id": "ai:seed",
             "on_conflict": "version",
         }),
     )

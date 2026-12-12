@@ -29,6 +29,21 @@
 //! only used by a subset of suites); the module-level
 //! `#![allow(dead_code)]` below silences the per-binary
 //! `dead_code` warnings that would otherwise fire.
+//!
+//! ## Sibling leaf helper — `common/mcp_wait.rs` (#2525)
+//!
+//! The MCP-stdio subprocess suites share their per-response wait
+//! through `tests/common/mcp_wait.rs`, which is deliberately NOT
+//! declared here: this module pulls `reqwest` + `ed25519_dalek` +
+//! `rusqlite` into every binary that says `mod common;`, and those
+//! suites need none of it (see the #1381 `postgres_env` link-weight
+//! lesson below). They take it via the `#[path]` submodule idiom
+//! instead:
+//!
+//! ```ignore
+//! #[path = "common/mcp_wait.rs"]
+//! mod mcp_wait;
+//! ```
 
 #![allow(dead_code)]
 
@@ -54,6 +69,39 @@
 #[cfg(feature = "sal-postgres")]
 pub mod postgres_env;
 
+// #6383 — per-binary Postgres database isolation (`AI_MEMORY_TEST_PG_ISOLATE=1`,
+// default off). Gated like `postgres_env`: it pulls sqlx, which the default
+// feature set must not link into every test binary.
+#[cfg(feature = "sal-postgres")]
+pub mod pg_isolate;
+
+// #6569 — the ONE declaration of `pg_barrier.rs` for every crate that has
+// `mod common;`. `pg_isolate` reaches it as `super::pg_barrier`, and a test file
+// that also needs it writes `use common::pg_barrier;`. A second `#[path]` load
+// in the same crate trips `clippy::duplicate_mod` (`-D clippy::all`).
+#[cfg(feature = "sal-postgres")]
+pub mod pg_barrier;
+
+// #8734 — the ONE declaration of `child_stdin_report.rs` for every crate that has
+// `mod common;`. A test file there writes `use common::child_stdin_report;`; a
+// crate without `mod common;` loads it through `#[path]` (std-only leaf, same
+// idiom as `mcp_wait`); `mcp_stdio_child` reaches it as `super::child_stdin_report`.
+pub mod child_stdin_report;
+
+// #3777 — the ONE lane-database predicate every guarded postgres cell calls.
+pub mod lane_db;
+
+// #3705 — "only encrypted data in transit": the per-test TLS leaf every
+// daemon-spawning suite uses (the daemon refuses every plaintext bind).
+pub mod tls;
+pub mod tls_receiver;
+/// Shared TLS serve startup, readiness, and child ownership (#8293).
+pub mod tls_serve;
+
+// #6122 — sidecar-clean sqlite temp files; the root of a suite that also needs
+// them directly takes `use common::tmp_retain;` instead of a second copy.
+pub mod tmp_retain;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -62,7 +110,15 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use rand_core::OsRng;
 use rusqlite::Connection;
-use tempfile::NamedTempFile;
+pub use tmp_retain::SidecarTempFile;
+
+/// v1.0.0 #3140 — per-request ceiling for [`pg_test_client`].
+///
+/// Generous: these requests hit a Postgres-backed daemon on a shared CI
+/// runner and may legitimately take seconds. The point is that a bound
+/// EXISTS — an unbounded client turns a stalled daemon into a hung job.
+#[allow(dead_code)]
+pub const PG_TEST_CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Build a `reqwest::Client` that sends a stable `X-Agent-Id` header
 /// on every request to the test daemon.
@@ -70,7 +126,7 @@ use tempfile::NamedTempFile;
 /// The HTTP daemon (`POST /api/v1/*`) is multi-tenant and resolves the
 /// caller's identity via, in order: the request body's `agent_id`
 /// field, the `X-Agent-Id` header, or a per-request anonymous
-/// fallback `anonymous:req-<uuid8>` (see `CLAUDE.md` §"Agent Identity").
+/// fallback `anonymous:req-<uuid8>` (see `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity").
 ///
 /// The #910 SAL-level visibility filter (path-traversal flavour in
 /// `PostgresStore::find_paths`, and the parallel guards on `recall`,
@@ -91,6 +147,7 @@ use tempfile::NamedTempFile;
 #[allow(dead_code)]
 pub fn pg_test_client(agent_id: &str) -> reqwest::Client {
     use reqwest::header::{HeaderMap, HeaderValue};
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -100,6 +157,11 @@ pub fn pg_test_client(agent_id: &str) -> reqwest::Client {
     );
     reqwest::Client::builder()
         .default_headers(headers)
+        // v1.0.0 #3140 — a client with NO request timeout parks the calling
+        // test forever if the daemon accepts the connection and then stalls.
+        // Six postgres suites share this constructor, so one bound covers all
+        // of them.
+        .timeout(PG_TEST_CLIENT_TIMEOUT)
         .build()
         .expect("build reqwest client with default X-Agent-Id header")
 }
@@ -109,6 +171,91 @@ pub fn pg_test_client(agent_id: &str) -> reqwest::Client {
 /// lock for its lifetime so a panicking assertion still restores prior
 /// env state on unwind.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// #10421 — ensure the per-binary private `0o700` off-HOME witness sandbox is
+/// initialized and return the effective witness directory (honouring any
+/// explicit non-empty `AI_MEMORY_WITNESS_KEY_DIR` already set by the test).
+/// Performs zero `std::env::set_var` writes so it is race-free under parallel
+/// test threads and multi-threaded Tokio runtimes.
+#[allow(dead_code)]
+#[must_use]
+pub fn ensure_witness_key_dir_isolated() -> PathBuf {
+    ai_memory::identity::test_key_dir::install_witness_sandbox()
+}
+
+fn cmd_explicit_env_value(cmd: &std::process::Command, key: &str) -> Option<PathBuf> {
+    cmd.get_envs().find_map(|(k, v)| {
+        (k == key)
+            .then_some(v)
+            .flatten()
+            .filter(|val| !val.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+fn cmd_has_explicit_env(cmd: &std::process::Command, key: &str) -> bool {
+    cmd_explicit_env_value(cmd, key).is_some()
+}
+
+/// #4166: the environment every test that boots the real `ai-memory serve`
+/// must give the child, so the boot never waits on an embedder.
+///
+/// With a cleared environment and an empty `HOME` the semantic tier tries a
+/// model download (180 s timeout) before `/health` answers. On a loaded runner
+/// that outlasts any fixed boot deadline and the test fails although nothing
+/// is wrong (PR #8602 linux-fed, PR #8705 macos-fed). Offline the daemon
+/// serves keyword recall, which is the boot path these tests assert on.
+/// `tests/serve_spawn_boot_wait_4166.rs` scans the tree and fails for a serve
+/// spawn that neither calls this helper nor sets `AI_MEMORY_EMBED_OFFLINE`.
+///
+/// #10421: also binds `AI_MEMORY_WITNESS_KEY_DIR`, the sibling governance role
+/// key dir env vars (`RECORDER`, `JUDGE`, `STOPPER`), and
+/// `TEST_WITNESS_GUARD_ENV=1` on the child command (preserving any explicit
+/// non-empty pre-configured `cmd` or parent env override, after checking it is
+/// not the live host default custody dir) so a spawned `ai-memory` child never
+/// reads or writes the host's live custody dirs.
+#[allow(dead_code)] // Not every test binary that includes `common` boots serve.
+pub fn serve_test_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use ai_memory::governance::audit::{
+        JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+    };
+    use ai_memory::identity::test_key_dir::{
+        TEST_WITNESS_GUARD_ENV, assert_role_dir_not_host_default, role_sandbox_dir_for_child,
+    };
+    let witness_dir = ensure_witness_key_dir_isolated();
+    cmd.env("AI_MEMORY_EMBED_OFFLINE", "1")
+        .env("HF_HUB_OFFLINE", "1");
+    if !cmd_has_explicit_env(cmd, TEST_WITNESS_GUARD_ENV) {
+        cmd.env(TEST_WITNESS_GUARD_ENV, "1");
+    }
+    if let Some(pre) = cmd_explicit_env_value(cmd, WITNESS_KEY_DIR_ENV) {
+        assert_role_dir_not_host_default(&pre, "witness-keys");
+    } else {
+        cmd.env(WITNESS_KEY_DIR_ENV, witness_dir);
+    }
+    for (env_name, subdir) in [
+        (RECORDER_KEY_DIR_ENV, "recorder-keys"),
+        (JUDGE_KEY_DIR_ENV, "judge-keys"),
+        (STOPPER_KEY_DIR_ENV, "stopper-keys"),
+    ] {
+        if let Some(pre) = cmd_explicit_env_value(cmd, env_name) {
+            assert_role_dir_not_host_default(&pre, subdir);
+            continue;
+        }
+        let dir = std::env::var_os(env_name)
+            .filter(|v| !v.is_empty())
+            .map_or_else(
+                || role_sandbox_dir_for_child(subdir),
+                |explicit| {
+                    let p = PathBuf::from(explicit);
+                    assert_role_dir_not_host_default(&p, subdir);
+                    p
+                },
+            );
+        cmd.env(env_name, dir);
+    }
+    cmd
+}
 
 /// FX-C6 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test
 /// process before any in-process integration test transitively calls
@@ -149,6 +296,8 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// subprocesses don't share the parent's `#[tokio::test]` runtime.
 pub fn ensure_no_config_env() {
     static INIT: std::sync::Once = std::sync::Once::new();
+    let _ = ai_memory::identity::test_key_dir::install();
+    let _ = ensure_witness_key_dir_isolated();
     INIT.call_once(|| {
         // SAFETY: `std::env::set_var` is `unsafe` on the 2024 edition
         // because env mutation is process-global. We gate it through
@@ -359,7 +508,17 @@ pub fn sign_rule(mut rule: Rule, signing: &SigningKey) -> Rule {
 /// files with bit-identical bodies before this consolidation.
 #[must_use]
 pub fn postgres_url() -> Option<String> {
-    std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
+    let _ = ensure_witness_key_dir_isolated();
+    // #6383: with `AI_MEMORY_TEST_PG_ISOLATE=1` this binary's own cloned
+    // database; flag off it is exactly the raw env value.
+    #[cfg(feature = "sal-postgres")]
+    {
+        pg_isolate::isolated_url()
+    }
+    #[cfg(not(feature = "sal-postgres"))]
+    {
+        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
+    }
 }
 
 /// Read the `AI_MEMORY_TEST_AGE_URL` env var, returning `None` when
@@ -367,6 +526,10 @@ pub fn postgres_url() -> Option<String> {
 /// tests. Mirrored here for symmetry with `postgres_url`.
 #[must_use]
 pub fn age_url() -> Option<String> {
+    let _ = ensure_witness_key_dir_isolated();
+    // #6383: mint first so the AGE URL is rewritten to the same clone.
+    #[cfg(feature = "sal-postgres")]
+    let _ = pg_isolate::isolated_url();
     std::env::var("AI_MEMORY_TEST_AGE_URL").ok()
 }
 
@@ -382,6 +545,7 @@ pub fn free_port() -> u16 {
     // #1751 — daemon-spawning suites grab a port first; pin the
     // permissive attestation opt-out here so the spawned child (which
     // inherits this process env) accepts the suite's unsigned stores.
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral 127.0.0.1:0");
     listener.local_addr().expect("local_addr").port()
@@ -397,6 +561,7 @@ pub fn free_port() -> u16 {
 /// `db::open`'s migration ladder.
 #[must_use]
 pub fn fresh_conn() -> Connection {
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     ai_memory::db::open(std::path::Path::new(":memory:")).expect("open in-memory db")
 }
@@ -423,7 +588,7 @@ pub fn describe_counts(profile: &ai_memory::profile::Profile) -> (usize, usize) 
     (count_substantive(true), count_substantive(false))
 }
 
-/// `(NamedTempFile, PathBuf)` factory: create a tempfile, open the DB
+/// `(SidecarTempFile, PathBuf)` factory: create a tempfile, open the DB
 /// once so migrations land, drop the connection so the caller can
 /// re-open the path. The returned tempfile must be kept alive for the
 /// duration of the test so its destructor doesn't unlink the DB out
@@ -431,22 +596,24 @@ pub fn describe_counts(profile: &ai_memory::profile::Profile) -> (usize, usize) 
 /// which pass the path repeatedly to `Connection::open` and MCP tool
 /// handlers that take `&Path`.
 #[must_use]
-pub fn fresh_db_tempfile_path() -> (NamedTempFile, PathBuf) {
+pub fn fresh_db_tempfile_path() -> (SidecarTempFile, PathBuf) {
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let p = f.path().to_path_buf();
     let _ = ai_memory::db::open(&p).expect("db::open");
     (f, p)
 }
 
-/// `(NamedTempFile, Connection)` factory: create a tempfile and open
+/// `(SidecarTempFile, Connection)` factory: create a tempfile and open
 /// the DB through `db::open`, keeping the connection live. Used by the
 /// form-4/form-5/atomisation/wt1c suites that need both the live
 /// connection and the tempfile guard.
 #[must_use]
-pub fn fresh_db_tempfile_conn() -> (NamedTempFile, Connection) {
+pub fn fresh_db_tempfile_conn() -> (SidecarTempFile, Connection) {
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(tmp.path()).expect("db::open");
     (tmp, conn)
 }
@@ -669,6 +836,56 @@ pub const DAEMON_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_
 // fast enough to not meaningfully dent the CI job's time budget.
 pub const FANOUT_OBSERVED_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
+/// v1.0.0 #3140 — readiness budget for an IN-PROCESS daemon task.
+///
+/// [`DAEMON_READY_TIMEOUT`]'s 5 minutes is sized for a cold Postgres container;
+/// an in-process `serve_http_with_shutdown` task binds in milliseconds, so a
+/// failure there should surface in seconds, not minutes.
+pub const IN_PROCESS_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// v1.0.0 #3140 — how long to wait for an in-process daemon task to exit after
+/// `shutdown.notify_one()`.
+///
+/// A bare `let _ = handle.await;` is unbounded: a daemon that never observes
+/// the notify parks the test for the whole job cap. Mirrors the bounded join
+/// `tests/serve_postgres_smoke.rs` already uses.
+pub const DAEMON_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// v1.0.0 #3140 — a plain `reqwest::Client` WITH a request timeout.
+///
+/// `reqwest::Client::new()` has none, so a daemon that accepts the connection
+/// and then stalls parks the calling test forever.
+pub fn bounded_test_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(PG_TEST_CLIENT_TIMEOUT)
+        .build()
+        .expect("bounded test client builds")
+}
+
+/// v1.0.0 #3140 — per-probe ceiling inside [`wait_for_http_ready`].
+///
+/// The readiness loop checks `elapsed >= timeout` only at the TOP of each
+/// iteration, so a single probe that connects and then never answers defeats
+/// the whole [`DAEMON_READY_TIMEOUT`]: the loop never comes back around to
+/// notice it is out of time. Bounding the probe itself is what makes the
+/// loop's own budget real. A health check that takes longer than this is
+/// already a failed probe.
+const READY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// v1.0.0 #3140 — the bounded client used by [`wait_for_http_ready`].
+///
+/// Built once: a fresh `reqwest::Client` per probe would discard the
+/// connection pool and leak a resolver thread pool on every iteration.
+fn ready_probe_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(READY_PROBE_TIMEOUT)
+            .build()
+            .expect("readiness probe client builds")
+    })
+}
+
 /// Probe the in-process HTTP daemon's `/api/v1/health` endpoint until
 /// it returns 200 OK or the overall `timeout` elapses.
 ///
@@ -722,7 +939,7 @@ pub async fn wait_for_http_ready(
                     .unwrap_or_else(|| "no successful health probe before timeout".to_string()),
             });
         }
-        match reqwest::get(&url).await {
+        match ready_probe_client().get(&url).send().await {
             Ok(resp) if resp.status() == reqwest::StatusCode::OK => {
                 return Ok(elapsed);
             }

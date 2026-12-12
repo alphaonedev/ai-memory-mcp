@@ -31,8 +31,11 @@
 //! restarts**: they intentionally OMIT the live `pid` discriminator. This
 //! is the Op-0 posture — the substrate's default is **single-operator,
 //! trust-all** reads (`resolve_read_visibility_caller` returns `None` when
-//! `AI_MEMORY_AGENT_ID` is unset, so the read-path ownership filter is
-//! skipped entirely). Under that default the host-scoped owner id need not
+//! `AI_MEMORY_AGENT_ID` is unset, so general read-path ownership filters are
+//! skipped). `memory_inbox` is the security-sensitive exception as of #3356:
+//! unresolved callers are refused unless `[mcp] single_tenant_trust_all = true`
+//! explicitly restores that legacy posture. Under the general default the
+//! host-scoped owner id need not
 //! be unique-per-process; it needs to be *durable*, so that a memory written
 //! by one process (e.g. `host:laptop`) is still owned by that same id after
 //! a restart. A pid-suffixed stamp would change every boot, which — the
@@ -74,13 +77,17 @@ use crate::validate;
 // submodule so this file stays focused on `agent_id` resolution. H2+
 // will plumb the loaded `AgentKeypair` through `AppState` for outbound
 // link signing.
+pub mod entity_owner;
+pub mod key_inventory;
 pub mod keypair;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_key_dir;
 
 /// v0.9.0 §25.3 S1 (D3-012, #1870) — conservative model-family
 /// normalizer for the model-attestation substrate.
 pub mod model_family;
 // H2 — outbound link signing. Canonical CBOR + Ed25519 sign over the
-// six signable link fields. Consumed by `db::create_link_signed` to
+// seven signable link fields. Consumed by `db::create_link_signed` to
 // fill the previously-dead `signature` BLOB column on `memory_links`.
 pub mod sign;
 // H3 — inbound link verification. Mirror of `sign`: re-derives the
@@ -103,6 +110,12 @@ pub mod replay;
 // direct write is REJECTED unless AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0;
 // a presented-but-bad sig is always fail-closed regardless of the flag.
 pub mod attest;
+/// v1.0.0 #3549 — the ONE caller-authority resolver beneath every handler
+/// (MCP `tools/call` dispatch + HTTP `authority_layer`).
+pub mod authority;
+/// #9926 — the stdio MCP session signer: a process-global key, installed
+/// only by the `mcp` boot, that signs covered stdio writes server-side.
+pub mod session_signer;
 // v1.0.0 crypto-core stage 3 (#1942/#1941) — live v2 write-attestation
 // path: composes the stage-1 cbor_array encoder + stage-2 SubkeyCert chain
 // + suite binding into the store-path `write_v2` presentation gate. Additive
@@ -134,6 +147,14 @@ pub mod lineage;
 // and no schema migration this stage. The v1 map-based `sign` path is
 // untouched and never cross-verifies with v2 (distinct domain tag).
 pub mod cbor_array;
+pub mod hub_authority;
+pub mod hub_cache;
+/// v1.0.0 #3468 (EPIC #3466) — the scoped `a2a-hub/join/v1` delegation: a
+/// short-lived certificate, minted by an agent's ENROLLED key, authorising ONE
+/// delegated key to present a hello at ONE named wake-hub as that agent, and
+/// nothing else. A separate domain from the sub-key cert on purpose: that tag
+/// already confers `agent_attested` write authority and has no scope element.
+pub mod hub_delegation;
 // v1.0.0 crypto-core stage 2 (#1942/#1941, epic #1940) — the SubkeyCert
 // instance-certification layer (spec §2.3) and the algorithm-suite
 // binding + anti-downgrade verifier rule (spec §2.4). Pure functions +
@@ -154,10 +175,158 @@ pub mod re_anchor;
 // encoder. FORMAT + offline verifier ONLY — no federation/transport (#1936)
 // or eviction-runtime (FED-RQ-02/03) wiring, no schema migration this lane.
 pub mod equivocation;
+// v1.0.0 #3464 (security-high) — proof of possession for agent public-key
+// binding. Pre-#3464 `bind_agent_pubkey` took a SELF-ASSERTED key, so anyone
+// holding the admin role could bind a key they controlled to another agent's
+// id and mint `agent_attested` writes as that agent. This module carries the
+// domain-separated challenge transcript, the bounded partitioned challenge
+// store, and — the actual control — the `PossessionProof` witness type that
+// makes an unproven bind unrepresentable at the storage funnel.
+pub mod pubkey_bind;
+
+// v1.0.0 #3124 — the ONE cross-backend definition of an unstamped
+// (legacy-unowned) row and the `AI_MEMORY_UNSTAMPED_MUTATION` posture knob
+// governing caller-scoped mutations of such rows.
+pub mod owner_stamp;
+
+// #8771 / #8772 / #8774 / #8775 — the ONE owner gate for mutations of stored
+// non-memory objects (skill lineages, routines, agent roster entries).
+pub mod object_owner;
 
 /// Environment variable override for `agent_id` (used by CLI via clap's
 /// `env = "AI_MEMORY_AGENT_ID"`; read directly for MCP fallback).
-const ENV_AGENT_ID: &str = "AI_MEMORY_AGENT_ID";
+pub(crate) const ENV_AGENT_ID: &str = "AI_MEMORY_AGENT_ID";
+
+/// v1.0.0 #3523 — the ONE read of [`ENV_AGENT_ID`] on the caller-resolution
+/// path, and the only place the test-only injection seam is consulted.
+///
+/// Mirrors `std::env::var`'s signature exactly (including the
+/// `NotPresent` / `NotUnicode` split [`resolve_mcp_read_visibility_caller`]
+/// fails closed on) so the three resolvers below are byte-for-byte the
+/// functions they were, with one call swapped.
+///
+/// # Production builds
+///
+/// Under `cargo build --release` (default features) the `cfg` block below
+/// does not exist, so this function compiles to exactly
+/// `std::env::var(ENV_AGENT_ID)`. The seam is STRUCTURAL, not a runtime
+/// flag: there is no branch to mis-set, no environment variable that arms
+/// it, and no symbol to call.
+fn agent_id_env() -> Result<String, std::env::VarError> {
+    // The `#[cfg]` sits on a BLOCK statement rather than directly on the `if`:
+    // an attribute on a bare expression-statement is still unstable
+    // (`stmt_expr_attributes`), while a block statement takes one on stable.
+    // Under a release build the whole block is stripped before type-checking.
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        if let Some(override_value) = test_agent_id::current_override() {
+            return override_value.ok_or(std::env::VarError::NotPresent);
+        }
+    }
+    std::env::var(ENV_AGENT_ID)
+}
+
+/// v1.0.0 #3523 — TEST-ONLY injection seam for the caller principal.
+///
+/// # The problem this replaces
+///
+/// `src/**/*.rs` compiles into ONE `cargo test --lib` binary whose `#[test]`
+/// functions run in PARALLEL THREADS, and until #3523 the ONLY way a test
+/// could influence [`resolve_agent_id`] / [`resolve_read_visibility_caller`]
+/// was to write `AI_MEMORY_AGENT_ID` into the PROCESS environment. That
+/// write is (a) unsound under concurrency (rust-1.98 UNSAFE-01/03) and
+/// (b) globally VISIBLE — for as long as it is installed, every
+/// concurrently-running reader in the binary resolves the foreign principal.
+/// That is the #3475 / #3517 flake class, and serializing the mutators does
+/// not fix it because the victims are READERS that take no lock.
+///
+/// # Why a THREAD-LOCAL is the fix, not merely a nicer API
+///
+/// The override lives in a `thread_local!`, so an installed value is
+/// invisible to every other test thread BY CONSTRUCTION. There is no lock to
+/// take, no window to interleave with, and no way for one test to steer
+/// another — the property the process environment cannot provide at any
+/// price. A test that uses this seam needs no serialization at all.
+///
+/// # Bounds (documented, not worked around)
+///
+/// The override does NOT cross a thread boundary: a value installed on the
+/// test thread is not seen inside `std::thread::spawn`,
+/// `tokio::task::spawn_blocking`, or a multi-thread runtime's worker. That
+/// is the same property that makes it safe, so a test whose handler runs on
+/// another thread must pass an EXPLICIT caller (as
+/// `tests/detect_contradiction_3387.rs` does) rather than reach for this.
+///
+/// # Security
+///
+/// The whole module is `cfg(any(test, feature = "test-support"))`. It is
+/// absent from `cargo build --release` — the shipped binary contains neither
+/// the thread-local nor the setter, so there is nothing to reach. In a
+/// `cargo test` build (where `Cargo.toml`'s self dev-dependency unifies
+/// `test-support` into the whole graph, including the `ai-memory` BIN — the
+/// #3516 lesson) the module IS compiled, and its safety then rests on two
+/// properties: the override defaults to `None`, so an unarmed process
+/// behaves byte-identically to one without the seam; and it can only be
+/// armed by calling [`AgentIdOverride::set`] / [`AgentIdOverride::unset`],
+/// which NO production path does.
+/// `tests/agent_id_seam_structural_3523.rs` asserts both — the `cfg` gate
+/// and the absence of any production caller — by source walk, so neither
+/// can erode silently.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_agent_id {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// `None` = seam DISARMED (fall through to the real environment).
+        /// `Some(None)` = resolve as if `AI_MEMORY_AGENT_ID` were ABSENT.
+        /// `Some(Some(v))` = resolve as if it held `v`.
+        static OVERRIDE: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+    }
+
+    /// The current thread's override, if the seam is armed on this thread.
+    pub(super) fn current_override() -> Option<Option<String>> {
+        OVERRIDE.with(|cell| cell.borrow().clone())
+    }
+
+    /// RAII fixture: install a caller principal for the CURRENT THREAD only,
+    /// and restore the previous state on drop (including on unwind, so a
+    /// panicking test cannot leak it into a later test on the same thread).
+    ///
+    /// Nested guards restore correctly because each captures the state it
+    /// replaced.
+    #[must_use = "the override is restored the moment this guard is dropped"]
+    pub struct AgentIdOverride {
+        prev: Option<Option<String>>,
+    }
+
+    impl AgentIdOverride {
+        /// Resolve `value` as the caller principal on this thread.
+        pub fn set(value: &str) -> Self {
+            Self::install(Some(value.to_string()))
+        }
+
+        /// Resolve as if `AI_MEMORY_AGENT_ID` were ABSENT on this thread —
+        /// the single-tenant trust-all read posture — regardless of what the
+        /// real process environment holds.
+        pub fn unset() -> Self {
+            Self::install(None)
+        }
+
+        fn install(value: Option<String>) -> Self {
+            let prev = OVERRIDE.with(|cell| cell.replace(Some(value)));
+            Self { prev }
+        }
+    }
+
+    impl Drop for AgentIdOverride {
+        fn drop(&mut self) {
+            let prev = self.prev.take();
+            OVERRIDE.with(|cell| {
+                *cell.borrow_mut() = prev;
+            });
+        }
+    }
+}
 
 /// Environment variable opt-out for the hostname-revealing default (#198).
 /// When truthy (`1`, `true`, `yes`, `on`), the `host:<hostname>:pid-...`
@@ -192,8 +361,8 @@ pub fn process_discriminator() -> &'static str {
     static DISCRIMINATOR: OnceLock<String> = OnceLock::new();
     DISCRIMINATOR.get_or_init(|| {
         let pid = std::process::id();
-        let uuid_short = short_uuid();
-        format!("pid-{pid}-{uuid_short}")
+        let hex8 = random_hex8();
+        format!("pid-{pid}-{hex8}")
     })
 }
 
@@ -207,7 +376,7 @@ fn hostname_opt() -> Option<String> {
 }
 
 /// 8 lowercase hex characters derived from a fresh `UUIDv4`.
-fn short_uuid() -> String {
+fn random_hex8() -> String {
     let id = uuid::Uuid::new_v4();
     let simple = id.simple().to_string(); // 32 hex chars, no hyphens
     simple[..8].to_string()
@@ -263,7 +432,7 @@ pub fn resolve_agent_id(explicit: Option<&str>, mcp_client: Option<&str>) -> Res
     //    boundary — the env-var carve-out does not loosen the wire posture.
     //    Closes #1234 (RCA: this site was missed when #977 introduced
     //    RESERVED_AGENT_IDS + the shape/wire split).
-    if let Ok(v) = std::env::var(ENV_AGENT_ID)
+    if let Ok(v) = agent_id_env()
         && !v.is_empty()
     {
         validate::validate_agent_id_shape(&v)?;
@@ -331,7 +500,7 @@ pub fn resolve_agent_id(explicit: Option<&str>, mcp_client: Option<&str>) -> Res
 /// read posture: the handler skips the ownership post-filter entirely.
 #[must_use]
 pub fn resolve_read_visibility_caller() -> Option<String> {
-    let v = std::env::var(ENV_AGENT_ID).ok()?;
+    let v = agent_id_env().ok()?;
     if v.is_empty() {
         return None;
     }
@@ -342,6 +511,113 @@ pub fn resolve_read_visibility_caller() -> Option<String> {
     // against a value nothing is owned by.
     validate::validate_agent_id_shape(&v).ok()?;
     Some(v)
+}
+
+/// #3356 — resolve the MCP read caller without collapsing a configured but
+/// unusable process identity into the unset/single-tenant posture.
+///
+/// `AI_MEMORY_AGENT_ID` being absent is a legitimate `None`. An empty,
+/// non-Unicode, or shape-invalid value is operator configuration, not absence,
+/// and must fail closed before MCP serves requests.
+///
+/// # Errors
+/// Returns an error when `AI_MEMORY_AGENT_ID` is present but cannot be used as
+/// a stable agent identity.
+pub fn resolve_mcp_read_visibility_caller() -> Result<Option<String>> {
+    let value = match agent_id_env() {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("AI_MEMORY_AGENT_ID is not valid Unicode")
+        }
+    };
+    if value.is_empty() {
+        anyhow::bail!("AI_MEMORY_AGENT_ID must not be empty");
+    }
+    validate::validate_agent_id_shape(&value)
+        .map_err(|error| anyhow::anyhow!("AI_MEMORY_AGENT_ID is invalid: {error}"))?;
+    Ok(Some(value))
+}
+
+/// #3171 — resolve the SUBJECT of a governance / permission / quota /
+/// ownership decision from a SELF-ASSERTED wire `agent_id`, BOUND to the
+/// enforced-read caller whenever the multi-tenant posture is engaged.
+///
+/// [`resolve_agent_id`] gives the EXPLICIT argument precedence (step 1) over
+/// the `AI_MEMORY_AGENT_ID` env identity (step 2). That is correct for an
+/// operator-as-actor ATTRIBUTION field, and wrong for an authz SUBJECT: a
+/// handler that feeds a wire `params.agent_id` into
+/// `Permissions::evaluate` / `enforce_governance` / a capability-token
+/// binding / a quota key lets the caller CHOOSE the principal its own request
+/// is judged as. The #3171 audit found that shape on fourteen tools, where the
+/// ownership predicate is keyed on the ENV caller but the governance subject is
+/// keyed on the WIRE value — two controls that can never agree by construction:
+/// `memory_promote`, `memory_kg_invalidate`, `memory_archive_purge`,
+/// `memory_pending_approve`, `memory_pending_reject`, `memory_delete`,
+/// `memory_update`, `memory_store` (local and forward-to-HTTP),
+/// `memory_consolidate`, `memory_link`, `memory_atomise`, `memory_reflect`,
+/// `memory_offload` and `memory_deref`. The namespace-standard pair applies the
+/// same rule inline (`resolve_namespace_standard_caller`), because its
+/// single-operator fallback must degrade to a sentinel rather than error.
+///
+/// #3363 extended the SAME control to the eight tools the audit missed —
+/// `memory_agent_register` (`caller_agent_id`), `memory_skill_retire`,
+/// `memory_skill_delete`, `memory_skill_get`, `memory_skill_promote_from_reflection`,
+/// `memory_check_agent_action`, `memory_action_create` and `memory_routine_create`
+/// (the last three via [`crate::coordination_guard::resolve_actor`]). Those
+/// handlers stamped the wire value into the forensic audit chain / the
+/// `retired_by` + `purged_by` provenance columns / the `signed_events`
+/// `SKILL_INVOKED` actor / the coordination quota key, so `AI_MEMORY_AGENT_ID=`
+/// `ai:realcaller` plus `agent_id: "ai:forged"` on the wire wrote a FORGED
+/// principal into durable evidence. They now bind here and refuse, and the
+/// pre-#3363 `unwrap_or_else(|_| ANONYMOUS_INVALID)` swallow is gone: a
+/// resolution failure REFUSES the call instead of silently re-attributing it.
+///
+/// Semantics (the shipped `handle_inbox` #1557 / `handle_replay` #1571
+/// pattern, generalised):
+/// - **Multi-tenant posture** ([`resolve_read_visibility_caller`] is `Some`):
+///   the subject IS the caller. A wire `agent_id` that disagrees is REFUSED
+///   rather than honoured.
+/// - **Single-operator default** (env unset): unchanged — the legacy
+///   [`resolve_agent_id`] ladder runs, so zero-config deployments are
+///   byte-identical.
+///
+/// `op` names the operation in the refusal (e.g. `"promote"`).
+///
+/// #3363 — the wire value is ALWAYS run through the wire-strict
+/// [`validate::validate_agent_id`] first, whatever the posture. Pre-#3363 a
+/// present-but-malformed principal (`"../../etc"`, a `RESERVED_AGENT_IDS`
+/// sentinel that happened to equal the env caller) only met a validator on the
+/// single-operator fallback branch, so under the multi-tenant posture a
+/// shape-invalid value could reach the comparison unchecked. Validating at the
+/// top makes the "every WIRE entry point MUST call `validate_agent_id`"
+/// contract (see that function's docs) structural for every caller of this
+/// helper rather than a per-handler habit.
+///
+/// # Errors
+/// A wire-`agent_id` validation failure, a mismatch refusal, or the
+/// [`resolve_agent_id`] resolution error.
+pub fn resolve_governance_subject(
+    explicit: Option<&str>,
+    mcp_client: Option<&str>,
+    op: &str,
+) -> Result<String> {
+    let requested = explicit.filter(|s| !s.is_empty());
+    if let Some(requested) = requested {
+        validate::validate_agent_id(requested)?;
+    }
+    if let Some(caller) = resolve_read_visibility_caller() {
+        if let Some(requested) = requested
+            && requested != caller
+        {
+            anyhow::bail!(
+                "agent_id mismatch: caller '{caller}' may only {op} as itself \
+                 (requested '{requested}')"
+            );
+        }
+        return Ok(caller);
+    }
+    resolve_agent_id(explicit, mcp_client)
 }
 
 /// #1772 — crate-wide, test-only process serialization guard for any test
@@ -406,6 +682,76 @@ impl Drop for AgentIdEnvUnsetGuard {
             None => unsafe { std::env::remove_var(ENV_AGENT_ID) },
         }
     }
+}
+
+/// v1.0.0 #3383 — the operator-configured admin allowlist, seeded ONCE at
+/// process boot for the surfaces that have no `AppState` to read it from
+/// (MCP stdio, CLI).
+///
+/// The HTTP surface resolves the same allowlist into
+/// `AppState.admin_agent_ids` at daemon boot and gates on it via
+/// [`crate::handlers::admin_role::is_admin_caller`]. MCP stdio has no
+/// `AppState`, which is precisely why `memory_archive_purge`'s `as_admin`
+/// escalation was never checked against anything (#3383): the parameter was
+/// self-asserted, so a non-admin got `owner_scope: "admin"` and destroyed
+/// every tenant's archive.
+static ADMIN_AGENT_IDS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// v1.0.0 #3383 — seed the process-wide admin allowlist from the resolved
+/// operator configuration. Called once at MCP-server boot; later calls are
+/// no-ops (the allowlist is a boot decision, never a per-request flip, so a
+/// running process cannot have its admin set widened underneath it).
+pub fn set_admin_agent_ids(ids: Vec<String>) {
+    if ADMIN_AGENT_IDS.set(ids).is_err() {
+        tracing::debug!("admin allowlist already seeded; ignoring re-seed (#3383)");
+    }
+}
+
+/// v1.0.0 #3383 — the resolved admin allowlist for this process.
+///
+/// Returns the boot-seeded list when [`set_admin_agent_ids`] ran, else falls
+/// back to the env-only resolution (`AI_MEMORY_ADMIN_AGENT_IDS`) so a CLI or
+/// test process that never booted an MCP server still honours the operator's
+/// environment. Empty in both cases when nothing is configured — which is the
+/// SECURE default: no caller is an admin (the post-#946 posture).
+#[must_use]
+pub fn admin_agent_ids() -> Vec<String> {
+    match ADMIN_AGENT_IDS.get() {
+        Some(ids) => ids.clone(),
+        None => crate::daemon_runtime::resolve_admin_agent_ids(None),
+    }
+}
+
+/// v1.0.0 #3383 — the PURE admin predicate: `true` iff `caller` appears
+/// verbatim in `allowlist`.
+///
+/// Fail-closed by construction:
+/// * an EMPTY allowlist admits nobody (operators must opt callers in via
+///   `[admin] agent_ids = [...]` or `AI_MEMORY_ADMIN_AGENT_IDS`);
+/// * the privileged / anonymous sentinels
+///   ([`crate::validate::RESERVED_AGENT_IDS`], and any `anonymous:` id) can
+///   NEVER be admin, even if an allowlist entry names one — a caller that
+///   failed identity resolution must not be escalated by that failure;
+/// * there is no `*` wildcard (removed in #980; the resolver drops the entry).
+///
+/// Matching is verbatim, mirroring
+/// [`crate::handlers::admin_role::is_admin_caller`] — no glob, no prefix.
+#[must_use]
+pub fn is_admin_agent_in(caller: &str, allowlist: &[String]) -> bool {
+    if validate::validate_agent_id_shape(caller).is_err()
+        || caller.starts_with("anonymous:")
+        || validate::RESERVED_AGENT_IDS.contains(&caller)
+    {
+        return false;
+    }
+    allowlist.iter().any(|id| id == caller)
+}
+
+/// v1.0.0 #3383 — `true` iff `caller` is an operator-configured admin for this
+/// process. Thin binding of [`is_admin_agent_in`] to [`admin_agent_ids`].
+#[must_use]
+pub fn is_admin_agent(caller: &str) -> bool {
+    is_admin_agent_in(caller, &admin_agent_ids())
 }
 
 /// #1720 B3 — env flag that turns a detected boot-time owner-lockout into a
@@ -473,9 +819,9 @@ pub fn enforce_owner_lockout_guard(conn: &rusqlite::Connection) -> Result<()> {
          row(s) in this database are NOT owned by it ({owned_by}). With \
          read-path ownership filtering those rows are HIDDEN from `{caller}` \
          — the operator self-lockout trap (#1720). Re-own them first:\n    \
-         ai-memory reown --namespace <ns> --to {caller}\n  \
-         (add --claim-unowned to also take rows with no owner; --dry-run to \
-         preview)."
+         ai-memory reown --namespace <ns> --to {caller} --take-owned --yes\n  \
+         (the bare command adopts only rows with NO owner, #3694; --dry-run \
+         to preview what would move and from whom)."
     );
     if require_owned_rows_enabled() {
         anyhow::bail!(
@@ -533,7 +879,20 @@ pub fn enforce_owner_lockout_guard(conn: &rusqlite::Connection) -> Result<()> {
 /// drifted to a full 36-char uuid suffix while the documented contract
 /// and this module's resolver used uuid8).
 pub fn anonymous_request_id() -> String {
-    format!("{}{}", sentinels::ANONYMOUS_REQ_PREFIX, short_uuid())
+    format!("{}{}", sentinels::ANONYMOUS_REQ_PREFIX, random_hex8())
+}
+
+/// #3775 — the ONE predicate for "this HTTP principal was minted by
+/// [`anonymous_request_id`], not asserted by the caller". A per-request
+/// anonymous id is fresh on every request, so it can never be the durable
+/// OWNER of anything that a later request must be able to find again;
+/// every write that stores the caller as an owner (webhook subscriptions,
+/// #3775) refuses through this predicate, and every read of the same
+/// question (`identity::authority::Authority::is_anonymous`) delegates to
+/// it, so create and delete cannot disagree about what "anonymous" means.
+#[must_use]
+pub fn is_anonymous_request_id(id: &str) -> bool {
+    id.starts_with(sentinels::ANONYMOUS_REQ_PREFIX)
 }
 
 pub fn resolve_http_agent_id(body: Option<&str>, header: Option<&str>) -> Result<String> {
@@ -672,11 +1031,208 @@ pub fn preserve_provenance_keys(
             obj.insert(key.to_string(), existing_val);
         }
     }
+    // #8443 (arXiv 2610.38209): `content_principal` is server-stamped, never
+    // caller-owned. The existing row's value wins; a value only the incoming
+    // blob carries is dropped, so a merge, update or dedup re-store can
+    // neither launder a foreign row into owner content nor forge a label.
+    match existing.get(crate::role_grounding::META_CONTENT_PRINCIPAL) {
+        Some(existing_val) => {
+            obj.insert(
+                crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                existing_val.clone(),
+            );
+        }
+        None => {
+            obj.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
+        }
+    }
     merged
 }
 
+/// #3626 — [`preserve_provenance_keys`] for a MERGE ONTO AN EXISTING ROW
+/// (the `memory_store` dedup update and the Form-1 synthesis merge /
+/// supersede pool): the narrow 3-key immutable set (so a signed re-store may
+/// still upgrade `claimed` → `agent_attested`, unlike the UPDATE funnel's
+/// [`preserve_update_provenance_keys`]) PLUS the #3124 R3 missing-key rule —
+/// an existing row that carries NO `metadata.agent_id` is not claimed by the
+/// merging caller's id. Pre-#3626 only the UPDATE funnels applied that rule,
+/// so a dedup / synthesis merge was a silent first-writer claim of a
+/// legacy-unowned row (claiming stays `ai-memory reown`). The SQL upsert
+/// arms apply the same rule in-statement
+/// (`owner_stamp::sqlite_upsert_unstamped_owner_patch` /
+/// `pg_upsert_unstamped_owner_drop`).
+#[must_use]
+pub fn preserve_provenance_keys_for_merge(
+    existing: &serde_json::Value,
+    incoming: &serde_json::Value,
+) -> serde_json::Value {
+    let mut merged = preserve_provenance_keys(existing, incoming);
+    if owner_stamp::OwnerStamp::of(existing).is_unstamped()
+        && let Some(obj) = merged.as_object_mut()
+        && let Some(claimed) = obj.remove(crate::META_KEY_AGENT_ID)
+    {
+        tracing::warn!(
+            target: owner_stamp::TRACE_TARGET,
+            claimed = %claimed,
+            "merge tried to stamp an owner onto an UNSTAMPED row; the caller-supplied \
+             metadata.agent_id was dropped (claiming an unowned row is `ai-memory reown` only)"
+        );
+    }
+    merged
+}
+
+/// Substrate-stamped attestation / federation-state provenance keys preserved
+/// through an UPDATE-funnel metadata overwrite ON TOP OF
+/// [`IMMUTABLE_PROVENANCE_KEYS`] (#3015).
+///
+/// A `memory_update --metadata` / `PUT /memories/{id}` metadata patch is a
+/// whole-blob REPLACE; before #3015 it silently wiped an attested row's
+/// `attest_level` (attestation census loss), `write_signature` (the row
+/// became un-relayable as `agent_attested` under
+/// `AI_MEMORY_FED_REQUIRE_WRITE_SIG=1`), `kind_provenance`, and
+/// `version_vector` (federation LWW state) — with no refusal, no WARN.
+///
+/// Scoped to the UPDATE funnel ONLY. The store / dedup / synthesis paths
+/// ([`preserve_provenance_keys`]) must let a FRESH re-store's attestation win
+/// (a signed re-store upgrading `claimed`→`agent_attested`), so they keep the
+/// narrower 3-key immutable set.
+pub const UPDATE_PRESERVED_ATTESTATION_KEYS: [&str; 4] = [
+    crate::models::field_names::ATTEST_LEVEL,
+    crate::models::field_names::WRITE_SIGNATURE,
+    crate::models::memory::METADATA_KIND_PROVENANCE_KEY,
+    crate::models::field_names::VERSION_VECTOR,
+];
+
+/// [`preserve_provenance_keys`] extended for the UPDATE funnel: preserves the
+/// [`IMMUTABLE_PROVENANCE_KEYS`] AND the substrate-stamped
+/// [`UPDATE_PRESERVED_ATTESTATION_KEYS`] from `existing` through a metadata
+/// overwrite (existing-wins), so an attested row keeps its attestation across
+/// `memory_update` / `PUT /memories/{id}` (#3015).
+///
+/// v1.0.0 #3124 (R3) — an update can never WRITE an owner onto a row that has
+/// none. `agent_id` is provenance (immutable after first write), and the
+/// existing-wins copy above only protects a row that already carries the key:
+/// on a row with NO `agent_id` key the caller's `metadata.agent_id` used to
+/// win, so any caller that could mutate an unstamped row (the legacy
+/// carve-out) could silently CLAIM it. The incoming `agent_id` is now dropped
+/// (with a WARN) and the row stays unstamped; claiming is the operator-run
+/// `ai-memory reown` path only. This holds in both
+/// `AI_MEMORY_UNSTAMPED_MUTATION` postures — it closes the claim without
+/// refusing the legacy writer's update.
+#[must_use]
+pub fn preserve_update_provenance_keys(
+    existing: &serde_json::Value,
+    incoming: &serde_json::Value,
+) -> serde_json::Value {
+    let mut merged = preserve_provenance_keys(existing, incoming);
+    if let Some(obj) = merged.as_object_mut() {
+        for key in UPDATE_PRESERVED_ATTESTATION_KEYS {
+            if let Some(existing_val) = existing.get(key).cloned() {
+                obj.insert(key.to_string(), existing_val);
+            }
+        }
+        if existing.get(crate::META_KEY_AGENT_ID).is_none()
+            && let Some(claimed) = obj.remove(crate::META_KEY_AGENT_ID)
+        {
+            tracing::warn!(
+                target: owner_stamp::TRACE_TARGET,
+                claimed = %claimed,
+                "update tried to stamp an owner onto an UNSTAMPED row; the caller-supplied \
+                 metadata.agent_id was dropped (claiming an unowned row is `ai-memory reown` only)"
+            );
+        }
+    }
+    merged
+}
+
+// #3356's `AgentIdEnvSetGuard` / `agent_id_env_set_guard` are GONE (#3475).
+//
+// They were the crate's only sanctioned way for a LIB test to INSTALL a value
+// into the process-global `AI_MEMORY_AGENT_ID`, and the guard's crate-wide
+// lock made that look safe. It is not: the lock serializes the MUTATORS, while
+// the several hundred lib tests that merely RESOLVE identity never take it.
+// `visibility::is_visible_by_fields` treats a row with no `metadata.scope` as
+// `private` and therefore owner-keyed, so while such a guard was held EVERY
+// concurrent reader in the same process stopped seeing rows carrying no
+// `metadata.agent_id` — `mcp::tests::handle_get_*` failed nondeterministically
+// on `Check (macos-fed,sqlite)` (#3475, CI run 33662095277).
+//
+// A test that genuinely needs a configured identity belongs in its OWN test
+// binary (own process): `tests/mcp_agent_id_env_isolation_3475.rs`. Deleting
+// the fixture rather than documenting it away is deliberate — the absent
+// affordance is the control (ERRORS-09: make the illegal state
+// unrepresentable). `scripts/check-test-env-lock.sh` arm (d) covers the raw
+// `set_var("AI_MEMORY_AGENT_ID", ..)` spelling.
+//
+// [`agent_id_env_unset_guard`] STAYS: clearing the variable can never make a
+// concurrent reader resolve a foreign identity, so it is the sanctioned way
+// for an env-sensitive READER to pin the trust-all posture it asserts against.
+
 #[cfg(test)]
 mod tests {
+
+    /// #8443 (arXiv 2610.38209) - `preserve_update_provenance_keys` alone:
+    /// the existing row's `content_principal` wins, and a value only the
+    /// incoming blob carries is dropped (never adopted, never forged).
+    #[test]
+    fn preserve_update_provenance_keys_pins_content_principal_8443() {
+        let key = crate::role_grounding::META_CONTENT_PRINCIPAL;
+        // Row with NO principal: an incoming-only forged value is dropped.
+        let existing = serde_json::json!({"agent_id": "ai:owner"});
+        let incoming = serde_json::json!({"agent_id": "ai:owner", key: "ai:forged"});
+        let merged = super::preserve_update_provenance_keys(&existing, &incoming);
+        assert!(merged.get(key).is_none(), "incoming-only principal kept");
+        // Row WITH a principal: the stored value wins over a different claim.
+        let existing = serde_json::json!({"agent_id": "ai:owner", key: "ai:author"});
+        let incoming = serde_json::json!({"agent_id": "ai:owner", key: "ai:forged"});
+        let merged = super::preserve_update_provenance_keys(&existing, &incoming);
+        assert_eq!(merged.get(key).and_then(|v| v.as_str()), Some("ai:author"));
+        // Row WITH a principal, incoming silent: the stored value is restored.
+        let incoming = serde_json::json!({"agent_id": "ai:owner"});
+        let merged = super::preserve_update_provenance_keys(&existing, &incoming);
+        assert_eq!(merged.get(key).and_then(|v| v.as_str()), Some("ai:author"));
+    }
+
+    /// v1.0.0 #3383 — the admin predicate is PURE and fail-closed. These pin
+    /// the three refusal arms that make `as_admin` un-forgeable on a surface
+    /// with no `AppState`.
+    #[test]
+    fn is_admin_agent_in_is_fail_closed_3383() {
+        let allow = vec!["ai:root".to_string(), "ai:ops".to_string()];
+        // ALLOWED: verbatim membership.
+        assert!(super::is_admin_agent_in("ai:root", &allow));
+        assert!(super::is_admin_agent_in("ai:ops", &allow));
+        // DENIED: a non-member, however similar.
+        assert!(!super::is_admin_agent_in("ai:bob", &allow));
+        assert!(!super::is_admin_agent_in("ai:root2", &allow));
+        assert!(!super::is_admin_agent_in("ai:roo", &allow));
+        // DENIED: an EMPTY allowlist admits nobody — the default posture.
+        assert!(!super::is_admin_agent_in("ai:root", &[]));
+        // DENIED: an empty caller can never be admin.
+        assert!(!super::is_admin_agent_in("", &allow));
+        // DENIED: there is no `*` wildcard on this surface (#980).
+        assert!(!super::is_admin_agent_in("ai:bob", &["*".to_string()]));
+        assert!(!super::is_admin_agent_in("*", &["*".to_string()]));
+        // DENIED: a privileged / anonymous sentinel is never admin, even when
+        // an allowlist entry names it — a caller whose identity resolution
+        // FAILED must not be escalated by that failure.
+        let sentinel_allow = vec![
+            super::sentinels::DAEMON_PRINCIPAL.to_string(),
+            super::sentinels::ANONYMOUS_INVALID.to_string(),
+        ];
+        assert!(!super::is_admin_agent_in(
+            super::sentinels::DAEMON_PRINCIPAL,
+            &sentinel_allow
+        ));
+        assert!(!super::is_admin_agent_in(
+            super::sentinels::ANONYMOUS_INVALID,
+            &sentinel_allow
+        ));
+        assert!(!super::is_admin_agent_in(
+            "anonymous:req-deadbeef",
+            &["anonymous:req-deadbeef".to_string()]
+        ));
+    }
     use super::*;
 
     /// M9 — process-wide guard for every test below that mutates
@@ -684,12 +1240,61 @@ mod tests {
     /// parallel by default, so an unguarded `remove_var` race can
     /// surface as a flake when a sibling test reads the same var
     /// mid-mutation. Acquire this mutex before every env-mutating step.
+    ///
+    /// #3517 — this was a MODULE-LOCAL `OnceLock<Mutex<()>>`, a second,
+    /// independent mutex over the SAME process-global variable that the
+    /// crate-wide [`agent_id_env_test_lock`] guards. `src/**/*.rs` compiles
+    /// into ONE lib test binary, so `identity::tests` mutating `ENV_AGENT_ID`
+    /// under this mutex ran genuinely CONCURRENTLY with
+    /// `mcp::tools::pending` / `coordination_guard` / `storage` mutating the
+    /// same variable under the crate-wide one — the exact cross-module race
+    /// #1998 → #2115 → #2127 fixed for `$HOME` and #3517 reports for the
+    /// caller principal (`agent_id mismatch: caller 'ai:bob' …`).
+    ///
+    /// It is now a DELEGATE to the one canonical lock (the same shape
+    /// `config::tests::env_var_lock` uses for `config::test_env_lock`), so the
+    /// critical section is genuinely process-wide. Nothing below may ALSO
+    /// acquire [`agent_id_env_test_lock`] directly: `std::sync::Mutex` is not
+    /// reentrant, so a double acquisition would self-deadlock (CONCURRENCY-04).
     fn env_var_lock() -> std::sync::MutexGuard<'static, ()> {
-        use std::sync::{Mutex, OnceLock};
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        super::agent_id_env_test_lock()
+    }
+
+    /// #3517 AFTER-pin — `env_var_lock()` and the crate-wide
+    /// [`agent_id_env_test_lock`] are ONE mutex, verified by OBSERVED MUTUAL
+    /// EXCLUSION rather than by reading the delegate's source.
+    ///
+    /// While this thread holds the module wrapper, a second thread taking the
+    /// crate-wide helper must NOT get through. On the pre-#3517 tree — two
+    /// independent `OnceLock<Mutex<()>>` over the same
+    /// `AI_MEMORY_AGENT_ID` — it got through immediately, which is precisely
+    /// how `identity::tests` and `mcp::tools::pending::tests` came to install
+    /// different principals at the same instant.
+    ///
+    /// Not timing-flaky in the failing direction: the probe thread can only
+    /// complete early if the exclusion is genuinely absent.
+    #[test]
+    fn env_var_lock_is_the_one_crate_wide_lock_3517() {
+        let held = env_var_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _g = super::agent_id_env_test_lock();
+            let _ = tx.send(());
+        });
+        let overlapped = rx
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_ok();
+        // Release BEFORE asserting so a failure can never wedge the probe
+        // thread (or the crate-wide lock) for every sibling test.
+        drop(held);
+        probe.join().expect("probe thread must not panic");
+        assert!(
+            !overlapped,
+            "identity::tests::env_var_lock() must BE the crate-wide \
+             agent_id_env_test_lock(): a second thread acquired the crate-wide \
+             lock while this one was held, so AI_MEMORY_AGENT_ID is guarded by \
+             two independent mutexes again (#3517)"
+        );
     }
 
     #[test]
@@ -705,8 +1310,8 @@ mod tests {
     }
 
     #[test]
-    fn short_uuid_is_8_hex_chars() {
-        let s = short_uuid();
+    fn random_hex8_is_8_hex_chars() {
+        let s = random_hex8();
         assert_eq!(s.len(), 8);
         assert!(
             s.chars()
@@ -871,6 +1476,39 @@ mod tests {
             std::env::set_var(ENV_AGENT_ID, "has space");
         }
         assert_eq!(resolve_read_visibility_caller(), None);
+        unsafe {
+            std::env::remove_var(ENV_AGENT_ID);
+        }
+    }
+
+    #[test]
+    fn mcp_read_visibility_caller_refuses_empty_or_shape_invalid_3356() {
+        // #3517 — `env_var_lock()` IS the crate-wide `agent_id_env_test_lock()`
+        // now; acquiring both would self-deadlock on a non-reentrant mutex.
+        let _g = env_var_lock();
+        // SAFETY: env mutation serialised by `_g`.
+        unsafe {
+            std::env::set_var(ENV_AGENT_ID, "");
+        }
+        assert_eq!(
+            resolve_mcp_read_visibility_caller()
+                .unwrap_err()
+                .to_string(),
+            "AI_MEMORY_AGENT_ID must not be empty"
+        );
+
+        // SAFETY: env mutation serialised by `_g`.
+        unsafe {
+            std::env::set_var(ENV_AGENT_ID, "has space");
+        }
+        let error = resolve_mcp_read_visibility_caller()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("AI_MEMORY_AGENT_ID is invalid:"),
+            "unexpected error: {error}"
+        );
+        // SAFETY: env mutation serialised by `_g`.
         unsafe {
             std::env::remove_var(ENV_AGENT_ID);
         }
@@ -1067,6 +1705,77 @@ mod tests {
     }
 
     #[test]
+    fn preserve_update_provenance_keys_never_claims_an_unstamped_row_3124() {
+        // F3: pre-#3124 the caller's agent_id won on a row with no key.
+        let merged = preserve_update_provenance_keys(
+            &serde_json::json!({"note": "legacy"}),
+            &serde_json::json!({"agent_id": "ai:mallory", "note": "edited"}),
+        );
+        assert!(merged.get("agent_id").is_none(), "{merged}");
+        assert_eq!(merged["note"], "edited");
+        // A stamped row keeps its owner (existing-wins, unchanged).
+        let merged = preserve_update_provenance_keys(
+            &serde_json::json!({"agent_id": "ai:alice"}),
+            &serde_json::json!({"agent_id": "ai:mallory"}),
+        );
+        assert_eq!(merged["agent_id"], "ai:alice");
+        // An update that does not name an owner is untouched.
+        let merged =
+            preserve_update_provenance_keys(&serde_json::json!({}), &serde_json::json!({"x": 1}));
+        assert!(merged.get("agent_id").is_none());
+    }
+
+    #[test]
+    fn preserve_update_provenance_keys_keeps_attestation_3015() {
+        // #3015 — a `memory_update --metadata` / `PUT /memories/{id}` metadata
+        // patch is a whole-blob REPLACE. The update funnel must carry an
+        // attested row's substrate-stamped provenance (attest_level /
+        // write_signature / kind_provenance / version_vector) plus the #1784
+        // immutable keys through the overwrite, so the row stays relayable as
+        // `agent_attested` and the attestation census stays truthful.
+        let existing = serde_json::json!({
+            "agent_id": "author-a",
+            "attest_level": "agent_attested",
+            "write_signature": "ZmFrZS1zaWc",
+            "kind_provenance": "declared",
+            "version_vector": { "entries": { "node-a": "2026-08-16T00:00:00.000000Z" } },
+            "derived_from": ["s1"],
+            "consolidated_from_agents": ["author-a"],
+            "note": "old",
+        });
+        // A caller patch that supplies ONLY a note (the #3015 evidence shape).
+        let incoming = serde_json::json!({ "note": "hello" });
+        let merged = preserve_update_provenance_keys(&existing, &incoming);
+        // Attestation provenance survives (existing-wins).
+        assert_eq!(merged["attest_level"], "agent_attested");
+        assert_eq!(merged["write_signature"], "ZmFrZS1zaWc");
+        assert_eq!(merged["kind_provenance"], "declared");
+        assert_eq!(
+            merged["version_vector"]["entries"]["node-a"],
+            "2026-08-16T00:00:00.000000Z"
+        );
+        // #1784 immutable keys survive too.
+        assert_eq!(merged["agent_id"], "author-a");
+        assert_eq!(merged["derived_from"][0], "s1");
+        // The caller's non-provenance patch key still lands.
+        assert_eq!(merged["note"], "hello");
+    }
+
+    #[test]
+    fn preserve_provenance_keys_does_not_pin_attestation_3015() {
+        // The store / dedup / synthesis path keeps the NARROWER 3-key set so a
+        // FRESH re-store's attestation wins (a signed re-store upgrading
+        // claimed→agent_attested). Only the UPDATE funnel pins attestation.
+        let existing = serde_json::json!({ "agent_id": "a", "attest_level": "claimed" });
+        let incoming = serde_json::json!({ "attest_level": "agent_attested" });
+        let merged = preserve_provenance_keys(&existing, &incoming);
+        assert_eq!(
+            merged["attest_level"], "agent_attested",
+            "the 3-key store/dedup helper must let a fresh re-store's attestation win"
+        );
+    }
+
+    #[test]
     fn preserve_provenance_keys_keeps_all_three_1784() {
         // #1784 — agent_id + the consolidation provenance arrays
         // (derived_from / consolidated_from_agents) survive a metadata
@@ -1211,5 +1920,59 @@ mod tests {
         unsafe {
             std::env::remove_var(ENV_AGENT_ID);
         }
+    }
+
+    #[test]
+    fn governance_subject_always_validates_the_wire_principal_3363() {
+        // #3363 — pre-fix the wire value only met a validator on the
+        // single-operator FALLBACK branch (via `resolve_agent_id`), so under
+        // the multi-tenant posture a malformed / reserved principal reached the
+        // comparison unchecked and, on the sites that swallowed the error,
+        // degraded into a sentinel. Validation now runs FIRST, under every
+        // posture, per `validate_agent_id`'s "every WIRE entry point" contract.
+        //
+        // ONE lock: `env_var_lock()` delegates to the crate-wide
+        // `agent_id_env_test_lock()` (#3517), which every cross-module mutator
+        // takes, so neither a sibling here nor a sibling elsewhere can observe
+        // a half-applied env. Taking both would self-deadlock (CONCURRENCY-04).
+        let _g = env_var_lock();
+
+        // MULTI-TENANT posture.
+        // SAFETY: env mutation serialised by the guard held above.
+        unsafe { std::env::set_var(ENV_AGENT_ID, "ai:realcaller") };
+
+        // DENIED — malformed principal (path traversal), refused BEFORE the
+        // mismatch comparison so the failure names the validation, not the
+        // binding.
+        let err = resolve_governance_subject(Some("../../etc"), None, "probe")
+            .expect_err("a path-traversal principal must refuse");
+        assert!(err.to_string().contains(".."), "got: {err}");
+
+        // DENIED — a well-formed principal that is not the caller.
+        let err = resolve_governance_subject(Some("ai:forged-2"), None, "probe")
+            .expect_err("a differing principal must refuse");
+        assert!(err.to_string().contains("agent_id mismatch"), "got: {err}");
+
+        // ALLOWED — the caller as itself, and the absent case.
+        assert_eq!(
+            resolve_governance_subject(Some("ai:realcaller"), None, "probe").expect("self"),
+            "ai:realcaller"
+        );
+        assert_eq!(
+            resolve_governance_subject(None, None, "probe").expect("absent"),
+            "ai:realcaller"
+        );
+
+        // SINGLE-OPERATOR default — unchanged ladder, still validated.
+        // SAFETY: env mutation serialised by the guard held above.
+        unsafe { std::env::remove_var(ENV_AGENT_ID) };
+        assert!(
+            resolve_governance_subject(Some("../../etc"), None, "probe").is_err(),
+            "the wire validator applies on the fallback branch too"
+        );
+        assert_eq!(
+            resolve_governance_subject(Some("ai:alice"), None, "probe").expect("valid wire id"),
+            "ai:alice"
+        );
     }
 }

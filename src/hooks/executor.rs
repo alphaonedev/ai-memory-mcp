@@ -15,7 +15,7 @@
 //   payload is written to stdin; stdin is then closed; the child's
 //   stdout is read to EOF and parsed as a single JSON object.
 //   Cheapest model to reason about; ideal for cold or low-rate
-//   events (`pre_governance_decision`, `pre_archive`).
+//   events (`pre_governance_decision`, `pre_consolidate`).
 //
 // * [`DaemonExecutor`] — one long-lived child per `HookConfig`.
 //   Frames newline-delimited JSON over stdin/stdout (NDJSON, see
@@ -428,6 +428,31 @@ pub enum ExecutorError {
     GovernanceRefused { command: String, reason: String },
 }
 
+/// #3708 — the CLOSED VOCABULARY a CALLER may see when a hook fails.
+///
+/// A hook subprocess is FOREIGN TEXT BY DEFINITION. Its stdout is whatever the
+/// hook chose to print (`Decode.reason` embeds it verbatim via
+/// `DecisionParseError::UnknownAction`), its stderr rides on `ChildExit`, and
+/// the `command` on `Spawn` / `GovernanceRefused` is OPERATOR CONFIG — a
+/// filesystem path the caller is not entitled to. `ChainResult::Deny.reason`
+/// crosses to the JSON-RPC / HTTP caller, so none of that may travel on it.
+///
+/// This renders from the VARIANT ALONE. The detail is not masked or redacted —
+/// it never enters the string. It still reaches the operator through the
+/// `tracing` line at each call site, which is the deliberate split: the
+/// operator reading logs may see more than the caller receiving an error.
+pub(crate) fn caller_safe_kind(e: &ExecutorError) -> &'static str {
+    match e {
+        ExecutorError::Spawn { .. } => "the hook command could not be spawned",
+        ExecutorError::Io(_) => "an I/O error occurred talking to the hook",
+        ExecutorError::ChildExit { .. } => "the hook exited without a decision",
+        ExecutorError::Decode { .. } => "the hook returned an undecodable decision",
+        ExecutorError::Timeout { .. } => "the hook timed out",
+        ExecutorError::DaemonUnavailable { .. } => "the hook daemon was unreachable",
+        ExecutorError::GovernanceRefused { .. } => "the hook was refused by governance",
+    }
+}
+
 impl std::fmt::Display for ExecutorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -639,6 +664,10 @@ impl ExecExecutor {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "audited #1937 spawn of the operator's configured hook command, a program not built from this repo, so outside the #10176 isolation gate"
+    )]
     async fn fire_inner(&self, event: HookEvent, payload: Value) -> Result<HookDecision> {
         // v0.7.0 (issue #691 fold-1) — wire the ProcessSpawn governance
         // gate BEFORE the Command::new(...).spawn() call. The closure
@@ -668,7 +697,7 @@ impl ExecExecutor {
             binary,
             args: Vec::new(),
         };
-        if let Err(refusal) = crate::governance::wire_check::check(&spawn_action) {
+        if let Err(refusal) = crate::governance::wire_check::check_governed(&spawn_action) {
             return Err(ExecutorError::GovernanceRefused {
                 command: command_str,
                 reason: refusal.reason,
@@ -795,7 +824,13 @@ async fn drive_exec_child(
     if !output.stderr.is_empty() {
         let trimmed_len = output.stderr.len().min(STDERR_RING_CAPACITY);
         let start = output.stderr.len() - trimmed_len;
-        let stderr_tail = String::from_utf8_lossy(&output.stderr[start..]);
+        // #3708 — screen the tail through `redact_stderr_tail`, the same
+        // treatment the daemon path applies at `warn_stderr_tail`. The exec
+        // path had been logging it RAW, which also made the doc comment above
+        // ("in the operator log (redacted)") untrue for this branch. A hook
+        // that echoes its environment before its verdict must not plant a
+        // credential in the operator log verbatim.
+        let stderr_tail = redact_stderr_tail(&String::from_utf8_lossy(&output.stderr[start..]));
         tracing::debug!(
             command,
             stderr_bytes = output.stderr.len(),
@@ -1032,6 +1067,10 @@ impl DaemonExecutor {
         }))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "audited #1937 spawn of the operator's configured daemon hook command, a program not built from this repo, so outside the #10176 isolation gate"
+    )]
     async fn spawn_one(&self) -> Result<DaemonConnection> {
         // v0.7.0 (issue #691 fold-1) — same ProcessSpawn gate as the
         // exec-mode path above. Daemon-mode hooks spawn at most once
@@ -1043,7 +1082,7 @@ impl DaemonExecutor {
             binary: command_str.clone(),
             args: Vec::new(),
         };
-        if let Err(refusal) = crate::governance::wire_check::check(&spawn_action) {
+        if let Err(refusal) = crate::governance::wire_check::check_governed(&spawn_action) {
             return Err(ExecutorError::GovernanceRefused {
                 command: command_str,
                 reason: refusal.reason,
@@ -1676,6 +1715,10 @@ mod tests {
     /// `cfg(unix)` is off).
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread", start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs the system tool true, a binary not built from this repo, so outside the #10176 isolation gate"
+    )]
     async fn issue_1207_spawn_retry_first_attempt_succeeds() {
         // #1762 — measure on tokio's VIRTUAL clock (start_paused) so the
         // "no backoff" assertion is deterministic: only `tokio::time::sleep`
@@ -1712,6 +1755,10 @@ mod tests {
     /// immediately without retries.
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread", start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "names a path that does not exist, so no process starts; pins the non-transient spawn error"
+    )]
     async fn issue_1207_spawn_retry_non_transient_errno_surfaces_immediately() {
         // #1762 — virtual clock so the "no backoff" assertion is immune to
         // real spawn-syscall wall-clock on loaded CI runners (see
@@ -1748,6 +1795,10 @@ mod tests {
     /// against other tests in this module that might race.
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread", start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs the system tool true, a binary not built from this repo, so outside the #10176 isolation gate"
+    )]
     async fn issue_1207_spawn_retry_recovers_from_transient_eagain() {
         // This test exercises the retry loop by passing a closure
         // that returns a synthesized EAGAIN on its first two calls,

@@ -52,15 +52,17 @@
 //!    by the recipient even when the sender is a different agent
 //!    (mirrors the `is_visible_to_caller` semantic).
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -157,7 +159,7 @@ fn build_router_fixture_with_admin(
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -166,17 +168,30 @@ fn build_router_fixture_with_admin(
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(admin_ids),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -199,7 +214,7 @@ async fn purge_as(router: &axum::Router, caller: &str) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn bob_cannot_purge_alice_rows_936() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_archived(db_path, "alice", "shared-936/a", &json!({}));
     assert_eq!(
@@ -230,7 +245,7 @@ async fn bob_cannot_purge_alice_rows_936() {
 
 #[tokio::test]
 async fn owner_can_purge_own_archived_rows_936() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_archived(db_path, "alice", "shared-936/b", &json!({}));
     assert_eq!(
@@ -256,7 +271,7 @@ async fn owner_can_purge_own_archived_rows_936() {
 
 #[tokio::test]
 async fn non_admin_caller_does_not_get_admin_owner_scope_936() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     // Mixed deployment — alice's + carol's rows in the archive.
     seed_archived(db_path, "alice", "mixed-936/a", &json!({}));
@@ -287,7 +302,7 @@ async fn non_admin_caller_does_not_get_admin_owner_scope_936() {
 
 #[tokio::test]
 async fn admin_caller_can_purge_cross_tenant_936() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_archived(db_path, "alice", "mixed-936/a", &json!({}));
     seed_archived(db_path, "carol", "mixed-936/c", &json!({}));
@@ -315,7 +330,7 @@ async fn admin_caller_can_purge_cross_tenant_936() {
 
 #[tokio::test]
 async fn inbox_target_carve_out_purgeable_by_recipient_936() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     // Carol sent alice an inbox message; the row lives in alice's
     // `_inbox/alice` namespace with `metadata.agent_id = "carol"`

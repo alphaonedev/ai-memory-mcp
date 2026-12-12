@@ -38,10 +38,12 @@ fn resolve_namespace(params: &Value) -> String {
 
 /// `memory_offload(content, namespace?, ttl_seconds?)`.
 ///
-/// The handler is intentionally signer-free at v0.7.0 — the daemon
-/// composes the agent's [`crate::identity::keypair::AgentKeypair`]
-/// when v0.8.0 wires this through the MCP dispatcher. Substrate
-/// plumbing only.
+/// With a stdio session signer installed (#9926) the blob is signed by
+/// the session key when the session covers `agent_id`
+/// (`session_signer::side_row_signer`, #10012); under strict mode a blob
+/// the session cannot sign is refused with
+/// `session_signer::SIDE_ROW_STRICT_REFUSAL` and nothing is stored.
+/// Without a session the blob stays unsigned (the v0.7.0 behaviour).
 pub fn handle_offload(
     conn: &rusqlite::Connection,
     params: &Value,
@@ -52,7 +54,13 @@ pub fn handle_offload(
         .and_then(Value::as_str)
         .ok_or(crate::errors::msg::CONTENT_REQUIRED)?;
     let namespace = resolve_namespace(params);
-    let ttl_seconds = params.get(param_names::TTL_SECONDS).and_then(Value::as_u64);
+    // #3171 — `ttl_seconds` is declared `integer` (i64) but read via
+    // `as_u64`, so a schema-valid NEGATIVE read as `None` and the blob
+    // silently took the CONFIGURED DEFAULT retention instead of the caller's
+    // (much shorter, or explicitly-zero) intent — a retention-integrity gap
+    // that keeps caller data alive longer than asked. Refuse the negative.
+    let ttl_seconds =
+        crate::mcp::param_guard::optional_non_negative_u64(params, param_names::TTL_SECONDS)?;
 
     // #1690 — pure-MCP (`ai-memory mcp`) deployments never run the
     // serve-only background offload TTL sweep
@@ -83,10 +91,18 @@ pub fn handle_offload(
         }
     }
 
-    let off = ContextOffloader::new(conn, None, OffloadConfig::default());
+    // #10012 — with a session signer installed the blob is signed by the
+    // session key when the session covers its agent; under strict mode a blob
+    // the session cannot sign is refused before anything is stored.
+    let session_kp = match crate::identity::session_signer::side_row_signer(agent_id)? {
+        crate::identity::session_signer::SideRowSigner::Session(kp) => Some(kp),
+        crate::identity::session_signer::SideRowSigner::NoSession
+        | crate::identity::session_signer::SideRowSigner::NotCoveredPermissive => None,
+    };
+    let off = ContextOffloader::new(conn, session_kp.as_ref(), OffloadConfig::default());
     let result = off
         .offload(content, &namespace, ttl_seconds, agent_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("offload", e))?;
     Ok(json!({
         "ref_id": result.ref_id,
         (crate::models::field_names::CONTENT_SHA256): result.content_sha256,
@@ -115,7 +131,7 @@ pub fn handle_deref(
     let off = ContextOffloader::new(conn, None, OffloadConfig::default());
     let result = off
         .deref(ref_id, Some(agent_id))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("deref", e))?;
     Ok(json!({
         "ref_id": ref_id,
         "content": result.content,
@@ -144,6 +160,11 @@ pub struct OffloadRequest {
     /// Retention hint (seconds).
     #[serde(default)]
     pub ttl_seconds: Option<i64>,
+
+    /// #3171 — the id stamped as the blob's owner. Bound to the caller under
+    /// the multi-tenant posture (its read twin `memory_deref` gates on it).
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_offload`.
@@ -174,6 +195,12 @@ impl McpTool for OffloadTool {
 pub struct DerefRequest {
     /// Ref from memory_offload.
     pub ref_id: String,
+
+    /// #3171 — the principal the blob's ownership gate (SEC-4) compares
+    /// against. Under the multi-tenant posture it is BOUND to the caller, so
+    /// a self-asserted value can no longer read another agent's blob.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_deref`.
@@ -256,6 +283,43 @@ mod tests {
         let conn = fresh_conn();
         let err = handle_deref(&conn, &json!({}), "ai:alice").unwrap_err();
         assert!(err.contains("ref_id"));
+    }
+
+    #[test]
+    fn handle_deref_refuses_expired_blob_3392() {
+        // #3392 (RETENTION) — TTL must be enforced on READ, not only by the
+        // write-side reaper. An already-expired blob (stored_at far in the past +
+        // a tiny ttl) must be REFUSED to a caller (leak-resistant NotFound), never
+        // served verbatim. The ttl gate fires right after the row read, before
+        // decompression, so a placeholder content_zstd is fine — we assert the
+        // refusal, which precedes it.
+        let conn = fresh_conn();
+        conn.execute(
+            "INSERT INTO offloaded_blobs
+                (ref_id, namespace, content_zstd, content_sha256,
+                 stored_at, ttl_seconds, agent_id, signature_b64)
+             VALUES ('expired-ref', 'mcp/test', X'00', 'deadbeef', 1000, 60, 'ai:alice', '')",
+            [],
+        )
+        .expect("seed expired blob");
+        let err = handle_deref(&conn, &json!({"ref_id": "expired-ref"}), "ai:alice")
+            .expect_err("#3392: an expired blob must be refused on deref");
+        assert!(
+            err.contains("not found"),
+            "#3392: expired deref must be leak-resistant NotFound, got: {err}"
+        );
+        // CONTROL — a freshly offloaded (non-expired) blob is still served, so the
+        // ttl gate does not over-refuse. Use the real write path (valid zstd + sha).
+        let off = handle_offload(
+            &conn,
+            &json!({"content": "live", "namespace": "mcp/test", "ttl_seconds": 3600}),
+            "ai:alice",
+        )
+        .expect("offload live blob");
+        let live_ref = off["ref_id"].as_str().expect("ref_id").to_string();
+        let ok = handle_deref(&conn, &json!({"ref_id": live_ref}), "ai:alice")
+            .expect("#3392: a non-expired blob is still served");
+        assert_eq!(ok["content"].as_str(), Some("live"));
     }
 
     #[test]
@@ -370,5 +434,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ttl, Some(crate::SECS_PER_HOUR));
+    }
+
+    /// #3171 — `ttl_seconds` is declared `integer` (i64) but was read via
+    /// `as_u64`, so a schema-valid NEGATIVE read as ABSENT and the blob
+    /// silently took the CONFIGURED DEFAULT retention instead of the
+    /// caller's intent (retention-integrity gap: data kept alive longer
+    /// than asked, with a success response). Refuse the negative.
+    #[test]
+    fn offload_refuses_negative_ttl_seconds_3171() {
+        let conn = fresh_conn();
+        for bad in [
+            json!({"content": "c", "ttl_seconds": -1}),
+            json!({"content": "c", "ttl_seconds": "60"}),
+            json!({"content": "c", "ttl_seconds": 1.5}),
+        ] {
+            let e = handle_offload(&conn, &bad, "ai:alice").expect_err("refused");
+            assert_eq!(e, "ttl_seconds must be a non-negative integer", "{bad}");
+        }
+        // CONTROL: an absent ttl still takes the default, and 0 is honoured.
+        handle_offload(&conn, &json!({"content": "c1"}), "ai:alice").expect("absent ok");
+        handle_offload(
+            &conn,
+            &json!({"content": "c2", "ttl_seconds": 0}),
+            "ai:alice",
+        )
+        .expect("zero ok");
     }
 }

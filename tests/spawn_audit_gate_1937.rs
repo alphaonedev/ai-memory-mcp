@@ -19,7 +19,7 @@
 //! construction.
 //!
 //! [`every_known_production_site_routes_through_the_chokepoint`] complements
-//! the perma-ban with a POSITIVE enumeration: each of the five wired
+//! the perma-ban with a POSITIVE enumeration: each of the six wired
 //! production spawn sites references the audited helper + its caller const, so
 //! a refactor that silently drops the audit from a site is also caught.
 //!
@@ -37,12 +37,19 @@
 //! shape through `PostgresStore::emit_spawn_audit` and asserts the postgres
 //! `verify_audit_trail` twin walks + verifies it.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use ai_memory::signed_events::{event_types::PROCESS_SPAWN_AUDITED, verify_audit_trail};
 use ai_memory::spawn_audit::{
-    self, CALLER_CLI_DOCTOR_GPU, CALLER_CLI_NAMESPACE_GIT, CALLER_CLI_WRAP_AGENT,
-    CALLER_HOOK_DAEMON, CALLER_HOOK_EXEC,
+    self, CALLER_CLI_DOCTOR_GPU, CALLER_CLI_NAMESPACE_GIT, CALLER_CLI_WAKE_LISTEN_HOOK,
+    CALLER_CLI_WRAP_AGENT, CALLER_HOOK_DAEMON, CALLER_HOOK_EXEC,
 };
 use std::path::{Path, PathBuf};
+
+// #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
+#[path = "common/cfg_test_modules.rs"]
+mod cfg_test_modules;
 
 /// The single allowlisted production module that may construct a raw
 /// `Command::new` — it IS the audited chokepoint.
@@ -54,7 +61,10 @@ const CHOKEPOINT_REL_PATH: &str = "src/spawn_audit.rs";
 const SPAWN_CTOR_TOKEN: &str = "Command::new";
 
 fn repo_src_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    pathpin::pin_rs_root(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        pathpin::SRC_RS_MIN,
+    )
 }
 
 /// Recursively collect every `.rs` file under `dir`.
@@ -80,20 +90,27 @@ fn is_comment_line(trimmed: &str) -> bool {
         || trimmed.starts_with("*/")
 }
 
-/// Scan a file's PRODUCTION lines (everything before the first `mod tests`,
-/// comments stripped) and return the 1-based line numbers that contain a raw
-/// spawn constructor.
+/// Is `path` a test submodule file — one that lives under a `tests/` directory
+/// inside `src/` (the `src/<mod>/tests/<name>.rs` shape a `#[cfg(test)] mod`
+/// split uses)? Such a file is test code end to end and has no `mod tests`
+/// boundary for [`production_spawn_ctor_lines`] to stop at (#3612).
+fn is_test_submodule_file(src_dir: &Path, path: &Path) -> bool {
+    path.strip_prefix(src_dir)
+        .unwrap_or(path)
+        .components()
+        .any(|c| c.as_os_str() == "tests")
+}
+
+/// Scan a file's PRODUCTION lines (every line outside its `cfg(test)` modules,
+/// from the ONE resolver, #9367, comments stripped) and return the 1-based
+/// production-text line numbers that contain a raw spawn constructor.
 fn production_spawn_ctor_lines(path: &Path) -> Vec<usize> {
-    let src =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let src = cfg_test_modules::strip_cfg_test_inline_mods(
+        &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+    );
     let mut hits = Vec::new();
     for (idx, line) in src.lines().enumerate() {
         let trimmed = line.trim_start();
-        // Stop at the unit-test module boundary — test spawns are exempt
-        // (they exercise real subprocesses and are not production paths).
-        if trimmed.starts_with("mod tests") || trimmed.starts_with("pub mod tests") {
-            break;
-        }
         if is_comment_line(trimmed) {
             continue;
         }
@@ -106,8 +123,14 @@ fn production_spawn_ctor_lines(path: &Path) -> Vec<usize> {
 
 #[test]
 fn chokepoint_no_raw_command_new_in_production() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src_dir = repo_src_dir();
-    let chokepoint = Path::new(env!("CARGO_MANIFEST_DIR")).join(CHOKEPOINT_REL_PATH);
+    let chokepoint = pathpin::pin_file(manifest.join(CHOKEPOINT_REL_PATH));
+    let prod_files: std::collections::HashSet<String> =
+        cfg_test_modules::production_sources(manifest)
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
     let mut files = Vec::new();
     collect_rs_files(&src_dir, &mut files);
     assert!(
@@ -120,6 +143,17 @@ fn chokepoint_no_raw_command_new_in_production() {
     for path in &files {
         if path == &chokepoint {
             continue; // the audited chokepoint IS allowed to build a Command.
+        }
+        let rel_from_manifest = path
+            .strip_prefix(manifest)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_test_submodule_file(&src_dir, path) || !prod_files.contains(&rel_from_manifest) {
+            // #3612 — a `#[cfg(test)]` submodule split out of its parent
+            // (`src/<mod>/tests/<name>.rs` or `#[cfg(test)] #[path = "..."]`)
+            // is test code end to end, like the in-file module.
+            continue;
         }
         for line_no in production_spawn_ctor_lines(path) {
             let rel = path.strip_prefix(&src_dir).unwrap_or(path);
@@ -170,10 +204,18 @@ fn every_known_production_site_routes_through_the_chokepoint() {
             "audited_tokio_command",
             "CALLER_HOOK_DAEMON",
         ),
+        // #3470 — the `ai-memory wake-listen --exec` wake hook. A long-lived
+        // listener launching an operator-supplied shell is exactly the shape
+        // this audit exists for.
+        (
+            "src/cli/wake_listen.rs",
+            "audited_tokio_command",
+            "CALLER_CLI_WAKE_LISTEN_HOOK",
+        ),
     ];
     for (rel, helper, caller_const) in cases {
-        let src =
-            std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let src = std::fs::read_to_string(pathpin::pin_file(root.join(rel)))
+            .unwrap_or_else(|e| panic!("read {rel}: {e}"));
         assert!(
             src.contains(helper),
             "{rel} must route its production spawn through `spawn_audit::{helper}`"
@@ -214,7 +256,7 @@ fn emit_is_a_first_class_verifiable_event() {
     let conn = ai_memory::db::open(&path).expect("reopen");
     assert_eq!(spawn_row_count(&conn), 1, "exactly one spawn-audit row");
     // Item 3: verify_audit_trail walks + verifies the spawn row like any other.
-    let report = verify_audit_trail(&conn, None).expect("verify");
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
     assert!(
         report.chain_intact,
         "chain intact with the spawn row: {report:?}"
@@ -224,6 +266,10 @@ fn emit_is_a_first_class_verifiable_event() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "builds an audited Command for the system tool true and never spawns it; pins the #1937 audit row (#10176 gate row)"
+)]
 fn chokepoint_emits_via_seeded_db_path() {
     // Exercise the FULL production chokepoint path: seed the process-wide audit
     // DB, then mint a Command via `audited_command` and confirm the best-effort
@@ -238,7 +284,7 @@ fn chokepoint_emits_via_seeded_db_path() {
         spawn_row_count(&conn) >= 1,
         "audited_command must emit at least one spawn-audit row via the seeded DB"
     );
-    let report = verify_audit_trail(&conn, None).expect("verify");
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
     assert!(report.chain_intact, "chain intact: {report:?}");
 }
 
@@ -255,6 +301,10 @@ fn caller_slugs_are_stable_wire_values() {
     );
     assert_eq!(CALLER_HOOK_EXEC, "hooks::executor::exec_fire");
     assert_eq!(CALLER_HOOK_DAEMON, "hooks::executor::daemon_connect");
+    assert_eq!(
+        CALLER_CLI_WAKE_LISTEN_HOOK,
+        "cli::wake_listen::run_exec_hook"
+    );
     assert_eq!(PROCESS_SPAWN_AUDITED, "process.spawn_audited");
 }
 
@@ -301,7 +351,7 @@ mod postgres_parity {
 
         // The postgres verify_audit_trail twin walks + verifies it (K3 parity):
         // a single freshly-appended spawn row keeps the chain intact.
-        let report = pg.verify_audit_trail(None).await.expect("pg verify");
+        let report = pg.verify_audit_trail(None, None).await.expect("pg verify");
         assert!(
             report.chain_intact,
             "pg verify twin must keep the chain intact with the spawn row: {report:?}"

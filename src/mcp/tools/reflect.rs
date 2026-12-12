@@ -6,11 +6,19 @@
 use crate::db;
 use crate::embeddings::Embed;
 use crate::hnsw::VectorSearchIndex;
+use crate::mcp::param_guard;
 use crate::mcp::param_names;
 use crate::models::field_names;
 use crate::models::{GovernedAction, Tier};
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// The governed action name a reflect write reports on the wire (the
+/// `action` field of a pending envelope, the `<action> denied by …` refusal).
+const REFLECT_ACTION: &str = "reflect";
+/// #3638 — the operator-log site name for a failed write-admission consult
+/// (the `mcp_foreign_err` funnel names the site ONCE per file).
+const REFLECT_ADMISSION_SITE: &str = "reflect_admission";
 
 /// v0.7.0 recursive-learning Task 4/8 (issue #655) — handler for the
 /// `memory_reflect` MCP tool.
@@ -38,65 +46,28 @@ use std::path::Path;
 /// inject) but the wire-string discipline they enforce must still
 /// stay pinned by the test suite.
 ///
-/// Stability contract — each branch maps to a stable string prefix:
-/// * `Validation(m)` → raw `m` (substrate sets the operator-readable
-///   reason; the MCP layer surfaces it verbatim).
-/// * `SourceNotFound(id)` → `"source memory not found: <id>"`.
-/// * `DepthExceeded { attempted, cap, namespace }` →
-///   `"REFLECTION_DEPTH_EXCEEDED: reflection depth N would exceed
-///    namespace max_reflection_depth M (namespace='ns')"` — Task 5/8
-///   audit emission keys off this prefix.
-/// * `HookVeto { reason, code }` →
-///   `"REFLECTION_HOOK_VETO (code=C): <reason>"`. Currently
-///   unreachable from the MCP dispatch path (no in-substrate hook
-///   registered) but pinned so the wire-shape can't drift under a
-///   future MCP-side hook wire-in.
-/// * `Database(m)` → raw `m`.
+/// #3638 confidentiality contract: policy and corpus diagnostics are for
+/// operator logs only. Stable refusal prefixes remain public, but values
+/// read through internal governance authority must never enter the wire text.
+/// Validation describes caller input; source-not-found names a requested ID.
+/// Hook and database failures can wrap private governance details, so they
+/// receive fixed messages too. The typed error and its Display stay intact
+/// for internal diagnostics and audit consumers.
 pub(crate) fn map_reflect_error_to_wire_string(err: db::ReflectError) -> String {
+    tracing::warn!(target: crate::storage::reflect::REFLECT_TRACE_TARGET, error = %err, "reflection refused");
     match err {
         db::ReflectError::Validation(m) => m,
         db::ReflectError::SourceNotFound(id) => format!("source memory not found: {id}"),
-        db::ReflectError::DepthExceeded {
-            attempted,
-            cap,
-            namespace,
-        } => {
-            // Stable error string shape — Task 5/8 will key its audit
-            // emission off this refusal. Keep the structured triple
-            // visible (attempted=N, cap=M, namespace='...') so the
-            // log analyser doesn't need a regex.
-            format!(
-                "REFLECTION_DEPTH_EXCEEDED: reflection depth {attempted} would exceed \
-                 namespace max_reflection_depth {cap} (namespace='{namespace}')"
-            )
+        db::ReflectError::DepthExceeded { .. } => {
+            "REFLECTION_DEPTH_EXCEEDED: reflection depth limit exceeded".into()
         }
-        db::ReflectError::HookVeto { reason, code } => {
-            // v0.7.0 Task 6/8 — a pre_reflect hook callback returned
-            // Deny, vetoing the reflection. The MCP handler today
-            // does NOT register any in-substrate hooks (the MCP-side
-            // hook chain wiring is G7+'s problem), so this arm is
-            // currently unreachable on the MCP path. We surface a
-            // stable error-string shape anyway so a future MCP-side
-            // hook wire-in lands without churning this arm.
-            format!("REFLECTION_HOOK_VETO (code={code}): {reason}")
+        db::ReflectError::HookVeto { .. } => "REFLECTION_HOOK_VETO: reflection refused".into(),
+        db::ReflectError::DecorrelationRefused { .. } => {
+            "REFLECTION_DECORRELATION_REFUSED: reflection decorrelation requirement not met".into()
         }
-        db::ReflectError::DecorrelationRefused {
-            distinct_attested_families,
-            attested_rows,
-            quorum_n,
-            namespace,
-        } => {
-            // v0.9.0 §25.3 S2 (D3-021, #1767) — enforce-mode refusal on an
-            // evidence-backed attested monoculture. Stable string shape
-            // keyed off `REFLECTION_DECORRELATION_REFUSED` (matches the
-            // signed audit event slug) with the structured counts visible.
-            format!(
-                "REFLECTION_DECORRELATION_REFUSED: attested model-family decorrelation quorum not \
-                 met ({distinct_attested_families} distinct attested families across \
-                 {attested_rows} attested rows < required {quorum_n}, namespace='{namespace}')"
-            )
+        db::ReflectError::Database(_) => {
+            "REFLECTION_FAILED: reflection could not be completed".into()
         }
-        db::ReflectError::Database(m) => m,
     }
 }
 
@@ -128,7 +99,7 @@ fn fold_entity_id_into_metadata(metadata: &mut Value, top_level: Option<&str>) {
         Some(present) => {
             if present != alias {
                 tracing::warn!(
-                    target: "mcp.reflect",
+                    target: crate::storage::reflect::REFLECT_TRACE_TARGET,
                     "top-level entity_id alias shadowed by metadata.entity_id (using metadata)"
                 );
             }
@@ -153,10 +124,127 @@ fn fold_entity_id_into_metadata(metadata: &mut Value, top_level: Option<&str>) {
 /// or malformed (`source_ids`, `title`, `content`, `tier`, `depth`).
 // Only the postgres SAL HTTP branch (sal-gated) calls this in a non-test
 // build; the unit tests below exercise it in every feature set.
+/// #3171 / #3423 — resolve the OWNER stamped into a reflection's
+/// `metadata.agent_id`, i.e. the principal every later owner gate compares
+/// against. THE one rule, shared by both reflect parsers
+/// ([`parse_reflect_input`], the postgres path) and
+/// ([`handle_reflect_caller`], the sqlite path) so the two backends can never
+/// attribute the same request differently.
+///
+/// - `authenticated_caller` is a TRANSPORT-authenticated principal, not a wire
+///   field: on HTTP it is the `X-Agent-Id` identity resolved through
+///   `handlers::parity::resolve_caller_agent_id` (validated, and under an
+///   enrolled posture bound by the `identity_binding` IDOR gate, with any body
+///   `agent_id` only a refinement that must MATCH). When `Some`, it IS the
+///   owner.
+///
+///   It deliberately BYPASSES the #3171 `resolve_governance_subject` binding.
+///   That binding exists to stop a SELF-ASSERTED wire value from overriding the
+///   process identity (`AI_MEMORY_AGENT_ID`) on the MCP/CLI surfaces, where the
+///   process IS the principal. On HTTP the process is the SERVER and the
+///   principal is per-request, so putting an authenticated tenant through the
+///   wire binding would judge them against the daemon's own env id and refuse
+///   every legitimate reflect on a daemon that sets one.
+///
+/// - `None` is every pre-#3423 caller, byte-for-byte: the #3171 binding runs
+///   exactly as before, so an MCP/CLI wire `agent_id` that disagrees with the
+///   enforced caller is still refused and the single-operator default is
+///   unchanged.
+///
+/// # Errors
+/// An `agent_id` validation failure, or the #3171 mismatch refusal.
+fn resolve_reflect_owner(
+    explicit_agent_id: Option<&str>,
+    mcp_client: Option<&str>,
+    authenticated_caller: Option<&str>,
+) -> Result<String, String> {
+    match authenticated_caller {
+        // Re-validated so an authenticated id still cannot be a reserved
+        // sentinel (#977) or a malformed string.
+        Some(c) => {
+            crate::validate::validate_agent_id(c).map_err(|e| e.to_string())?;
+            Ok(c.to_string())
+        }
+        None => {
+            crate::identity::resolve_governance_subject(explicit_agent_id, mcp_client, "reflect")
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// #3390 — the type-strict OPTIONAL fields of a reflect request, parsed once
+/// for both entry points ([`parse_reflect_input`] behind [`handle_reflect`],
+/// and the caller-bound [`handle_reflect_caller`]).
+struct ReflectOptionals {
+    tier: Tier,
+    namespace: Option<String>,
+    priority: i32,
+    confidence: f64,
+    tags: Vec<String>,
+}
+
+/// #3390 — TYPE-STRICT and RANGE-STRICT optionals: an ABSENT key still takes
+/// its default, but a PRESENT wrong-typed value is REFUSED (the discipline the
+/// sibling tools apply through `param_guard`), and a correctly-typed value
+/// outside its documented domain is refused too. Pre-fix every optional was
+/// read with `.as_T().unwrap_or(default)` — `tier: 123` became "mid",
+/// `priority: "high"` became 5, `tags: "notarray"` became `[]`,
+/// `confidence: "hi"` became 1.0 — and a `priority` that fit an i64 but not
+/// an i32 (3_000_000_000) was silently written as 5: the caller asked for one
+/// thing, the system stored another, and said nothing.
+///
+/// # Errors
+/// The field-naming refusal for a present wrong-typed or out-of-range value.
+fn parse_reflect_optionals(params: &Value) -> Result<ReflectOptionals, String> {
+    let tier_str = param_guard::optional_str(params, "tier")?.unwrap_or(Tier::Mid.as_str());
+    let tier =
+        Tier::from_str(tier_str).ok_or_else(|| crate::errors::msg::invalid("tier", tier_str))?;
+    let namespace = param_guard::optional_str(params, "namespace")?.map(str::to_string);
+    // The documented domain is 1..=10 (`validate::validate_priority`); an
+    // integer outside it — including one that does not fit an i32 — is refused
+    // with that domain, never defaulted.
+    let priority = match param_guard::optional_i64(params, "priority")? {
+        None => 5,
+        Some(raw) => {
+            let p = i32::try_from(raw)
+                .map_err(|_| format!("priority must be between 1 and 10 (got {raw})"))?;
+            crate::validate::validate_priority(p).map_err(|e| e.to_string())?;
+            p
+        }
+    };
+    let confidence = match params.get(param_names::CONFIDENCE) {
+        None | Some(Value::Null) => 1.0,
+        Some(v) => v.as_f64().ok_or("confidence must be a number")?,
+    };
+    let tags: Vec<String> = match params.get("tags") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or("tags must be an array of strings")?
+            .iter()
+            .map(|t| {
+                t.as_str()
+                    .map(String::from)
+                    .ok_or("tags must be an array of strings")
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(ReflectOptionals {
+        tier,
+        namespace,
+        priority,
+        confidence,
+        tags,
+    })
+}
+
 #[cfg_attr(not(feature = "sal"), allow(dead_code))]
+/// `authenticated_caller` is the #3423 transport-authenticated principal —
+/// `None` for every wire/MCP caller. See [`resolve_reflect_owner`].
 pub(crate) fn parse_reflect_input(
     params: &Value,
     mcp_client: Option<&str>,
+    authenticated_caller: Option<&str>,
 ) -> Result<(db::ReflectInput, Option<i64>), String> {
     let source_ids_arr = params[param_names::SOURCE_IDS]
         .as_array()
@@ -179,25 +267,23 @@ pub(crate) fn parse_reflect_input(
         .as_str()
         .ok_or(crate::errors::msg::CONTENT_REQUIRED)?
         .to_string();
-    let tier_str = params["tier"].as_str().unwrap_or(Tier::Mid.as_str());
-    let tier =
-        Tier::from_str(tier_str).ok_or_else(|| crate::errors::msg::invalid("tier", tier_str))?;
-    let namespace = params["namespace"].as_str().map(str::to_string);
-    let priority = i32::try_from(params["priority"].as_i64().unwrap_or(5)).unwrap_or(5);
-    let confidence = params[param_names::CONFIDENCE].as_f64().unwrap_or(1.0);
-    let tags: Vec<String> = params["tags"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    // #3390 — the optionals are parsed ONCE, in `parse_reflect_optionals`,
+    // for both entry points (one concept, one definition).
+    let ReflectOptionals {
+        tier,
+        namespace,
+        priority,
+        confidence,
+        tags,
+    } = parse_reflect_optionals(params)?;
     let mut metadata = if params["metadata"].is_object() {
         params["metadata"].clone()
     } else {
         serde_json::json!({})
     };
+    // #8443 (arXiv 2610.38209): `content_principal` is server-stamped; a
+    // caller-supplied value is dropped on this ingress.
+    crate::role_grounding::strip_content_principal(&mut metadata);
     let caller_depth: Option<i64> = params
         .get(param_names::DEPTH)
         .and_then(serde_json::Value::as_i64);
@@ -213,8 +299,7 @@ pub(crate) fn parse_reflect_input(
             .get(param_names::AGENT_ID)
             .and_then(serde_json::Value::as_str)
     });
-    let agent_id = crate::identity::resolve_agent_id(explicit_agent_id, mcp_client)
-        .map_err(|e| e.to_string())?;
+    let agent_id = resolve_reflect_owner(explicit_agent_id, mcp_client, authenticated_caller)?;
     // v0.7.1 #1665 — desugar the top-level `entity_id` convenience param
     // into `metadata.entity_id` before building the input, so the binding
     // is identical across both reflect parsers and the L1-8 round-trip.
@@ -237,6 +322,29 @@ pub(crate) fn parse_reflect_input(
     Ok((input, caller_depth))
 }
 
+/// #4089 — store an already-computed reflection embedding (vector +
+/// its space fingerprint) on the committed reflection row and in the
+/// vector index. Shared by the precomputed (HTTP) and inline (MCP) arms
+/// so the write shape cannot drift between them.
+fn persist_reflection_embedding(
+    conn: &rusqlite::Connection,
+    vector_index: Option<&dyn VectorSearchIndex>,
+    outcome_id: &str,
+    embedding: Vec<f32>,
+    space: &str,
+) {
+    if let Err(e) = db::set_embedding(conn, outcome_id, &embedding, space) {
+        tracing::warn!(
+            "failed to store embedding for reflection {}: {}",
+            outcome_id,
+            e
+        );
+    }
+    if let Some(idx) = vector_index {
+        idx.insert(outcome_id.to_string(), embedding);
+    }
+}
+
 pub fn handle_reflect(
     conn: &rusqlite::Connection,
     db_path: &Path,
@@ -253,6 +361,70 @@ pub fn handle_reflect(
     // surface so the dispatcher in `mcp::mod` can pass through the
     // shared `active_keypair` argument verbatim.
     active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+) -> Result<Value, String> {
+    handle_reflect_caller(
+        conn,
+        db_path,
+        params,
+        embedder,
+        vector_index,
+        mcp_client,
+        active_keypair,
+        None,
+        None,
+    )
+}
+
+/// #3423 — [`handle_reflect`] for a surface that has ALREADY AUTHENTICATED its
+/// caller, mirroring the shipped `handle_recall` / `handle_recall_caller` split.
+///
+/// `authenticated_caller` is a TRANSPORT-authenticated principal, not a wire
+/// field: on HTTP it is the `X-Agent-Id` identity resolved through
+/// `handlers::parity::resolve_caller_agent_id` (validated, and under an
+/// enrolled posture bound by the `identity_binding` IDOR gate, with any body
+/// `agent_id` only a refinement that must MATCH). When it is `Some`, it IS the
+/// reflection's owner.
+///
+/// Why it BYPASSES the #3171 `resolve_governance_subject` binding rather than
+/// feeding it: that binding exists to stop a SELF-ASSERTED wire value from
+/// overriding the process identity (`AI_MEMORY_AGENT_ID`) on the MCP/CLI
+/// surfaces, where the process IS the principal. On HTTP the process is the
+/// SERVER and the principal is per-request, so routing an authenticated tenant
+/// through the wire binding would judge them against the daemon's own env id
+/// and refuse every legitimate reflect on a daemon that sets one. The postgres
+/// branch of `POST /api/v1/memory_reflect` has always overridden the parsed id
+/// with the header caller for exactly this reason (#2857); this entry point
+/// gives the sqlite branch the same semantics instead of leaving it to fall
+/// through to `resolve_agent_id`'s `host:<hostname>` default — which is what
+/// #3423 reported: a 200 with an id the caller then could not GET, because the
+/// row was owned by the daemon host principal.
+///
+/// `None` preserves every existing caller byte-for-byte: the #3171 binding runs
+/// exactly as before.
+///
+/// # Errors
+/// Propagates every [`handle_reflect`] refusal, plus an `agent_id` validation
+/// failure when `authenticated_caller` is not a valid wire agent id.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_reflect_caller(
+    conn: &rusqlite::Connection,
+    db_path: &Path,
+    params: &Value,
+    embedder: Option<&dyn Embed>,
+    vector_index: Option<&dyn VectorSearchIndex>,
+    mcp_client: Option<&str>,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    authenticated_caller: Option<&str>,
+    // #4089 — `(vector, space)` precomputed on the blocking pool BEFORE any
+    // lock was taken (the HTTP surface; title + content are required params
+    // so the text is known pre-write). When the HTTP surface attempted the
+    // precompute it passes `embedder: None` alongside, so a FAILED
+    // precompute (`None` here) is NOT retried inline under the locks — the
+    // reflection commits vectorless exactly as an inline failure would.
+    // `None` with an embedder preserves every existing caller byte-for-byte:
+    // the MCP dispatch embeds inline (it already runs inside
+    // `spawn_blocking`).
+    precomputed_embedding: Option<(Vec<f32>, String)>,
 ) -> Result<Value, String> {
     // ─── Argument parsing ───────────────────────────────────────────
     let source_ids_arr = params[param_names::SOURCE_IDS]
@@ -276,25 +448,23 @@ pub fn handle_reflect(
         .as_str()
         .ok_or(crate::errors::msg::CONTENT_REQUIRED)?
         .to_string();
-    let tier_str = params["tier"].as_str().unwrap_or(Tier::Mid.as_str());
-    let tier =
-        Tier::from_str(tier_str).ok_or_else(|| crate::errors::msg::invalid("tier", tier_str))?;
-    let namespace = params["namespace"].as_str().map(str::to_string);
-    let priority = i32::try_from(params["priority"].as_i64().unwrap_or(5)).unwrap_or(5);
-    let confidence = params[param_names::CONFIDENCE].as_f64().unwrap_or(1.0);
-    let tags: Vec<String> = params["tags"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    // #3390 — the optionals are parsed ONCE, in `parse_reflect_optionals`,
+    // for both entry points (one concept, one definition).
+    let ReflectOptionals {
+        tier,
+        namespace,
+        priority,
+        confidence,
+        tags,
+    } = parse_reflect_optionals(params)?;
     let mut metadata = if params["metadata"].is_object() {
         params["metadata"].clone()
     } else {
         serde_json::json!({})
     };
+    // #8443 (arXiv 2610.38209): `content_principal` is server-stamped; a
+    // caller-supplied value is dropped on this ingress.
+    crate::role_grounding::strip_content_principal(&mut metadata);
 
     // v0.7.0 #1325 — caller-asserted depth cap. When the caller passes
     // `depth: N`, the substrate-computed depth (max(source depths) + 1)
@@ -328,15 +498,14 @@ pub fn handle_reflect(
             .get(param_names::AGENT_ID)
             .and_then(serde_json::Value::as_str)
     });
-    let agent_id = crate::identity::resolve_agent_id(explicit_agent_id, mcp_client)
-        .map_err(|e| e.to_string())?;
+    let agent_id = resolve_reflect_owner(explicit_agent_id, mcp_client, authenticated_caller)?;
 
     // v0.7.1 #1665 — desugar the top-level `entity_id` convenience param
     // into `metadata.entity_id` before building the input, so the binding
     // is identical across both reflect parsers and the L1-8 round-trip.
     fold_entity_id_into_metadata(&mut metadata, params[param_names::ENTITY_ID].as_str());
 
-    let input = db::ReflectInput {
+    let mut input = db::ReflectInput {
         source_ids,
         title: title.clone(),
         content: content.clone(),
@@ -357,6 +526,38 @@ pub fn handle_reflect(
         agent_id,
         metadata,
     };
+
+    // #3014 — the reflection is a memory-creating TENANT write; cross the
+    // attestation posture like `store`. `memory_reflect` presents no caller
+    // signature, so under global-strict attestation it is REFUSED here
+    // (fail-closed, BEFORE the approval-queue branch below — no pending row is
+    // queued and no provenance-less durable row lands). The INTERNAL curator
+    // reflection pass runs through the SAL trait (`MemoryStore::reflect`,
+    // for_admin/bypass_visibility) and never reaches this MCP handler, so it
+    // is exempt.
+    //
+    // The permissive-path `attest_level="claimed"` STAMP is directed at a
+    // THROWAWAY object, NOT `input.metadata`, so it does NOT ride into the
+    // pending-approval `pending_actions` payload (the #1176 caller-intent /
+    // lossless-capture invariant: the queued payload.metadata must be exactly
+    // what the caller supplied). The durable `attest_level` is stamped at the
+    // shared reflect WRITE funnel (`db::reflect_with_hooks`) instead, so BOTH
+    // a directly-created reflection AND an approve→execute one land it. Any
+    // caller-supplied `attest_level` is scrubbed first — it is a
+    // substrate-stamped system key, never caller-authoritative (a caller
+    // cannot forge `agent_attested` onto an unsigned reflection).
+    if let Some(obj) = input.metadata.as_object_mut() {
+        obj.remove(crate::models::field_names::ATTEST_LEVEL);
+    }
+    // #9926 — a reflection of the stdio session agent is sealed (signed and
+    // verified) at the reflect write funnel, so it is not an unsigned write
+    // and the strict unsigned-surface refusal does not apply to it; a seal
+    // failure there refuses the reflection.
+    if !crate::identity::session_signer::covers(&input.agent_id) {
+        let mut attest_sink = serde_json::Value::Object(serde_json::Map::new());
+        crate::identity::attest::gate_unsigned_surface_attestation(&mut attest_sink)
+            .map_err(|e| e.to_string())?;
+    }
 
     // ─── #1325: caller-asserted depth mismatch refusal ──────────────
     // When the caller passed `depth: N`, verify it matches the
@@ -409,52 +610,116 @@ pub fn handle_reflect(
         });
 
         if let Some(ref ns) = target_namespace {
+            // Compute proposed depth: max(source depths) + 1 — used by BOTH
+            // gates below (the #3638 write admission queues the same
+            // pending shape the L1-8 gate does).
+            let max_src_depth = input
+                .source_ids
+                .iter()
+                .filter_map(|id| db::get(conn, id).ok().flatten())
+                .map(|m| m.reflection_depth)
+                .max()
+                .unwrap_or(0);
+            #[allow(clippy::cast_sign_loss)]
+            let new_depth_u32: u32 = max_src_depth.max(0).saturating_add(1) as u32;
+            // Serialise enough of the input to reconstruct the call when
+            // the approver resolves a pending row.
+            //
+            // v0.7.x (issue #1176): `metadata` MUST be included —
+            // `execute_reflect_from_payload` (`src/storage/mod.rs`, fn
+            // `execute_reflect_from_payload`) reads `payload["metadata"]`
+            // to rebuild the `ReflectInput.metadata` field, which the
+            // substrate then merges with the canonical `agent_id` +
+            // `reflection_metadata` blob. The pre-#1176 payload omitted
+            // `metadata` entirely, so an L1-8-gated reflection bound via
+            // `metadata.entity_id` (or any other caller-supplied key)
+            // silently lost the binding on the pending → execute
+            // round-trip — sibling defect to #1172, surfaced by the Block 1
+            // QC audit.
+            let payload = json!({
+                (field_names::SOURCE_IDS): input.source_ids,
+                "title": input.title,
+                "content": input.content,
+                "namespace": ns,
+                "tier": input.tier.as_str(),
+                "tags": input.tags,
+                "priority": input.priority,
+                (field_names::CONFIDENCE): input.confidence,
+                "agent_id": input.agent_id,
+                "metadata": input.metadata,
+                (field_names::PROPOSED_DEPTH): new_depth_u32,
+            });
+
+            // ─── #3638: write admission BEFORE any policy-derived limit ──
+            // A reflection is a WRITE into `ns`, and the caller must be
+            // admitted to write there — the same `policy.core.write` gate
+            // every `memory_store` crosses (`db::enforce_governance`,
+            // `GovernedAction::Reflect`) — BEFORE the substrate resolves the
+            // namespace's standard (an admin-context read of a possibly
+            // PRIVATE standard) to derive the depth cap or the approval
+            // threshold. Pre-#3638 a tenant could name ANY namespace as the
+            // target and have its private policy resolved and enforced
+            // against them, so the outcome of the depth cap was a 1-bit
+            // oracle on a standard the tenant could not read. Now a tenant
+            // the standard does not admit is refused HERE, with the
+            // governance refusal every write surface renders, and never
+            // reaches the cap. `Pending` queues the same payload the L1-8
+            // gate queues, so an approved reflect replays through
+            // `execute_reflect_from_payload` unchanged.
+            match db::enforce_governance(
+                conn,
+                GovernedAction::Reflect,
+                ns,
+                &input.agent_id,
+                None,
+                None,
+                &payload,
+                None,
+            )
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err(REFLECT_ADMISSION_SITE, e))?
+            {
+                crate::models::GovernanceDecision::Allow => {}
+                crate::models::GovernanceDecision::Deny(refusal) => {
+                    tracing::warn!(
+                        target: crate::storage::reflect::REFLECT_TRACE_TARGET,
+                        namespace = %ns,
+                        agent_id = %input.agent_id,
+                        "reflection refused: caller not admitted to write into the target namespace: {}",
+                        refusal.reason
+                    );
+                    return Err(crate::governance::deny_message(
+                        REFLECT_ACTION,
+                        crate::governance::DenyGate::Governance,
+                        &refusal.reason,
+                    ));
+                }
+                crate::models::GovernanceDecision::Pending(pending_id) => {
+                    crate::subscriptions::dispatch_approval_requested(conn, &pending_id, db_path);
+                    return Ok(json!({
+                        "status": "pending",
+                        (field_names::PENDING_ID): pending_id,
+                        "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
+                        "action": REFLECT_ACTION,
+                        "namespace": ns,
+                    }));
+                }
+            }
+
             // L1-8: read the approval threshold directly from the
             // namespace's governance metadata blob — avoids adding a
             // new field to the GovernancePolicy struct (which would
             // require updating every GovernancePolicy { … } literal).
-            if let Some(threshold) = db::resolve_require_approval_above_depth(conn, ns) {
-                // Compute proposed depth: max(source depths) + 1.
-                let max_src_depth = input
-                    .source_ids
-                    .iter()
-                    .filter_map(|id| db::get(conn, id).ok().flatten())
-                    .map(|m| m.reflection_depth)
-                    .max()
-                    .unwrap_or(0);
-                #[allow(clippy::cast_sign_loss)]
-                let new_depth_u32: u32 = max_src_depth.max(0).saturating_add(1) as u32;
-
+            // #4043 — an unreadable threshold refuses the reflection; it is never
+            // "no approval required".
+            if let Some(threshold) =
+                db::resolve_require_approval_above_depth(conn, ns).map_err(|e| {
+                    crate::mcp::error_text::mcp_foreign_err(
+                        crate::storage::GOVERNANCE_POLICY_UNREADABLE,
+                        e,
+                    )
+                })?
+            {
                 if new_depth_u32 > threshold {
-                    // Serialise enough of the input to reconstruct the
-                    // call when the approver resolves the pending row.
-                    //
-                    // v0.7.x (issue #1176): `metadata` MUST be included
-                    // — `execute_reflect_from_payload` (`src/storage/mod.rs`,
-                    // fn `execute_reflect_from_payload`) reads
-                    // `payload["metadata"]` to rebuild the
-                    // `ReflectInput.metadata` field, which the
-                    // substrate then merges with the canonical
-                    // `agent_id` + `reflection_metadata` blob. The
-                    // pre-#1176 payload omitted `metadata` entirely,
-                    // so an L1-8-gated reflection bound via
-                    // `metadata.entity_id` (or any other caller-
-                    // supplied key) silently lost the binding on the
-                    // pending → execute round-trip — sibling defect
-                    // to #1172, surfaced by the Block 1 QC audit.
-                    let payload = json!({
-                        (field_names::SOURCE_IDS): input.source_ids,
-                        "title": input.title,
-                        "content": input.content,
-                        "namespace": ns,
-                        "tier": input.tier.as_str(),
-                        "tags": input.tags,
-                        "priority": input.priority,
-                        (field_names::CONFIDENCE): input.confidence,
-                        "agent_id": input.agent_id,
-                        "metadata": input.metadata,
-                        "proposed_depth": new_depth_u32,
-                    });
                     let pending_id = db::queue_pending_action(
                         conn,
                         GovernedAction::Reflect,
@@ -463,16 +728,24 @@ pub fn handle_reflect(
                         &input.agent_id,
                         &payload,
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| {
+                        map_reflect_error_to_wire_string(db::ReflectError::Database(e.to_string()))
+                    })?;
                     crate::subscriptions::dispatch_approval_requested(conn, &pending_id, db_path);
+                    tracing::info!(
+                        target: crate::storage::reflect::REFLECT_TRACE_TARGET,
+                        namespace = %ns,
+                        proposed_depth = new_depth_u32,
+                        require_approval_above_depth = threshold,
+                        "reflection requires approval"
+                    );
                     return Ok(json!({
                         "status": "pending",
                         (field_names::PENDING_ID): pending_id,
                         "reason": "governance requires approval for reflections above depth threshold",
-                        "action": "reflect",
+                        "action": REFLECT_ACTION,
                         "namespace": ns,
-                        "proposed_depth": new_depth_u32,
-                        "require_approval_above_depth": threshold,
+                        (field_names::PROPOSED_DEPTH): new_depth_u32,
                     }));
                 }
             }
@@ -500,7 +773,8 @@ pub fn handle_reflect(
         });
         let auto_export = target_ns
             .as_deref()
-            .and_then(|ns| db::resolve_governance_policy(conn, ns))
+            // #4043 — optional feature knob: an unreadable policy leaves it OFF.
+            .map(|ns| db::resolve_governance_policy_for_optional_feature(conn, ns))
             .map(|p| p.effective_auto_export_reflections_to_filesystem())
             .unwrap_or(false);
         let mut h = if auto_export {
@@ -519,29 +793,51 @@ pub fn handle_reflect(
         h.active_keypair = active_keypair;
         h
     };
-    let outcome = match db::reflect_with_hooks(conn, &input, &hooks) {
-        Ok(o) => o,
-        Err(e) => return Err(map_reflect_error_to_wire_string(e)),
-    };
+    // #3282 — the SOURCE READ is a READ, so it must be scoped by the
+    // read-visibility caller (`resolve_read_visibility_caller` — the same
+    // resolver recall/list/search/get and the #2988 recall ledger use),
+    // NOT the write-ladder governance subject `input.agent_id`. The prior
+    // #3176 / #3237-item-4 wiring bound this READ to the WRITE subject,
+    // which mis-gated it: in the default single-operator config
+    // (`AI_MEMORY_AGENT_ID` unset) the write subject resolves to a
+    // synthesized `ai:<client>@<host>:pid-<pid>` principal, so a source
+    // written by ANY other principal (CLI, HTTP, curator, federation, a
+    // second MCP client) folded to `SourceNotFound` even though
+    // recall/list/search/get on the same session apply no filter and SHOW
+    // it — a read gated as if it were a write (the #3282 default-config
+    // regression). `resolve_read_visibility_caller()` is `None` when
+    // `AI_MEMORY_AGENT_ID` is unset (trust-all read, byte-identical to
+    // every other read surface) and `Some(enforced)` under the
+    // multi-tenant opt-in, where it gates each source through
+    // `is_visible_to_caller` exactly like the recall path — so a tenant
+    // still cannot pull another agent's private source into a reflection.
+    // The WRITE owner stays `input.agent_id` (bound above via
+    // `resolve_governance_subject`): writes remain on the write ladder.
+    let read_caller = crate::identity::resolve_read_visibility_caller();
+    let outcome =
+        match db::reflect_with_hooks_for_caller(conn, &input, &hooks, read_caller.as_deref()) {
+            Ok(o) => o,
+            Err(e) => return Err(map_reflect_error_to_wire_string(e)),
+        };
 
     // ─── Best-effort post-write side effects ────────────────────────
     // Generate + persist an embedding for the new reflection memory so
     // semantic recall can find it. Failure is logged, not fatal — the
     // memory is already committed.
-    if let Some(emb) = embedder {
+    //
+    // #4089 (rust-1.98 CONCURRENCY-22) — when the HTTP surface precomputed
+    // the embedding on the blocking pool before any lock was taken, store
+    // it directly (no worker, no lock held across a forward pass). The MCP
+    // dispatch keeps the inline path: it already runs inside
+    // `spawn_blocking`.
+    if let Some((embedding, space)) = precomputed_embedding {
+        persist_reflection_embedding(conn, vector_index, &outcome.id, embedding, &space);
+    } else if let Some(emb) = embedder {
         let text = crate::embeddings::embedding_document(title, content);
         match emb.embed(&text) {
             Ok(embedding) => {
-                if let Err(e) = db::set_embedding(conn, &outcome.id, &embedding) {
-                    tracing::warn!(
-                        "failed to store embedding for reflection {}: {}",
-                        &outcome.id,
-                        e
-                    );
-                }
-                if let Some(idx) = vector_index {
-                    idx.insert(outcome.id.clone(), embedding);
-                }
+                let space = emb.space_fingerprint();
+                persist_reflection_embedding(conn, vector_index, &outcome.id, embedding, &space);
             }
             Err(e) => {
                 tracing::warn!(
@@ -694,6 +990,159 @@ mod tests {
     //! - happy path without embedder (no-op for embedding side effect)
 
     use super::*;
+
+    // #3638: policy/corpus values are privileged even when the refusal is public.
+    #[test]
+    fn issue_3638_privileged_refusal_values_never_reach_wire() {
+        for (cap, namespace) in [(0, "victim/private"), (918_273, "secret/policy")] {
+            let err = db::ReflectError::DepthExceeded {
+                attempted: 918_274,
+                cap,
+                namespace: namespace.into(),
+            };
+            assert!(err.to_string().contains(&cap.to_string()));
+            assert_eq!(
+                map_reflect_error_to_wire_string(err),
+                "REFLECTION_DEPTH_EXCEEDED: reflection depth limit exceeded"
+            );
+        }
+        assert_eq!(
+            map_reflect_error_to_wire_string(db::ReflectError::DecorrelationRefused {
+                distinct_attested_families: 918_271,
+                attested_rows: 918_272,
+                quorum_n: 918_273,
+                namespace: "victim/private".into(),
+            }),
+            "REFLECTION_DECORRELATION_REFUSED: reflection decorrelation requirement not met"
+        );
+        assert_eq!(
+            map_reflect_error_to_wire_string(db::ReflectError::HookVeto {
+                reason: "private governance rule 918273".into(),
+                code: 403,
+            }),
+            "REFLECTION_HOOK_VETO: reflection refused"
+        );
+        assert_eq!(
+            map_reflect_error_to_wire_string(db::ReflectError::Database(
+                "private governance rule 918273".into(),
+            )),
+            "REFLECTION_FAILED: reflection could not be completed"
+        );
+    }
+
+    #[test]
+    fn issue_3638_operator_log_retains_private_depth_details() {
+        // #4088: the `tracing` callsite-interest cache is process-global; a
+        // sibling test with no subscriber can pin a callsite to `never` and this
+        // capture then reads nothing (the #3426 mechanism). Run alone in a child.
+        if crate::config::run_env_isolated_child_or_spawn(
+            "mcp::reflect::tests::issue_3638_operator_log_retains_private_depth_details",
+        ) {
+            return;
+        }
+        #[derive(Clone)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log mutex").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log(std::sync::Arc::default());
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let wire = map_reflect_error_to_wire_string(db::ReflectError::DepthExceeded {
+                attempted: 918_274,
+                cap: 918_273,
+                namespace: "victim/private".into(),
+            });
+            assert_eq!(
+                wire,
+                "REFLECTION_DEPTH_EXCEEDED: reflection depth limit exceeded"
+            );
+        });
+        let bytes = log.0.lock().expect("log mutex");
+        let text = std::str::from_utf8(&bytes).expect("UTF-8 log");
+        assert!(text.contains("918274"), "{text}");
+        assert!(text.contains("918273"), "{text}");
+        assert!(text.contains("victim/private"), "{text}");
+    }
+
+    // ── #3423 — the shared reflection-OWNER rule ────────────────────────
+    //
+    // `resolve_reflect_owner` is now the ONE site both backends reach
+    // (`parse_reflect_input` on the postgres path, `handle_reflect_caller` on
+    // the sqlite path), so these pin the rule itself rather than one backend's
+    // rendition of it.
+
+    #[test]
+    fn reflect_owner_is_the_authenticated_caller_3423() {
+        // ALLOWED — a transport-authenticated principal IS the owner, and it
+        // WINS over a divergent wire value rather than being refused by the
+        // #3171 binding (the HTTP surface has already checked that the body is
+        // only a refinement that agrees).
+        let owner = resolve_reflect_owner(None, None, Some("ai:alice")).expect("authenticated");
+        assert_eq!(owner, "ai:alice");
+        let owner =
+            resolve_reflect_owner(Some("ai:alice"), None, Some("ai:alice")).expect("agreeing");
+        assert_eq!(owner, "ai:alice");
+    }
+
+    #[test]
+    fn reflect_owner_still_validates_an_authenticated_caller_3423() {
+        // DENIED — "authenticated" does not mean "unchecked": a reserved
+        // sentinel (#977) or a malformed principal is still refused, so a
+        // transport bug cannot mint a row owned by an internal identity.
+        let err = resolve_reflect_owner(None, None, Some("daemon"))
+            .expect_err("a reserved sentinel must refuse");
+        assert!(err.contains("agent_id"), "got: {err}");
+        let err = resolve_reflect_owner(None, None, Some("has spaces"))
+            .expect_err("a malformed principal must refuse");
+        assert!(err.contains("agent_id"), "got: {err}");
+    }
+
+    // The `None`-caller half of the owner rule (the #3171 env binding: a forged
+    // wire id is refused, a matching one and the ambient default resolve to the
+    // enforced caller) installs `AI_MEMORY_AGENT_ID`, which the #3475 arm of
+    // `scripts/check-test-env-lock.sh` forbids inside the lib test binary (the
+    // READERS on sibling threads do not take the lock). It lives in its own
+    // process instead: `tests/reflect_owner_env_binding_3423.rs`.
+
+    #[test]
+    fn parse_reflect_input_threads_the_authenticated_caller_3423() {
+        // The postgres path's parser: the authenticated principal reaches
+        // `ReflectInput.agent_id`, which is what the row is owned by. Pre-#3423
+        // the HTTP handler had to OVERRIDE this field after the fact, and only
+        // did so on the postgres branch — which is exactly how the two backends
+        // came to attribute the same request differently.
+        let params = json!({
+            "source_ids": ["a"],
+            "title": "t",
+            "content": "c",
+        });
+        let (input, _) =
+            super::parse_reflect_input(&params, None, Some("ai:alice")).expect("parse ok");
+        assert_eq!(input.agent_id, "ai:alice");
+    }
+
+    /// #3423 — the shipped parser gained a third `authenticated_caller`
+    /// argument (always `None` off the HTTP surface). This 2-arg shim keeps the
+    /// pre-existing coverage below byte-identical instead of threading a
+    /// meaningless `None` through fourteen call sites.
+    fn parse_reflect_input_t(
+        params: &Value,
+        mcp_client: Option<&str>,
+    ) -> Result<(db::ReflectInput, Option<i64>), String> {
+        super::parse_reflect_input(params, mcp_client, None)
+    }
     use crate::embeddings::test_support::MockEmbedder;
     use crate::models::{Memory, MemoryKind};
     use crate::storage as db;
@@ -713,7 +1162,7 @@ mod tests {
             "tags": ["x", "y"],
             "agent_id": "ai:tester@host",
         });
-        let (input, caller_depth) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, caller_depth) = parse_reflect_input_t(&params, None).expect("parse ok");
         assert_eq!(input.source_ids, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(input.title, "t");
         assert_eq!(input.content, "c");
@@ -729,7 +1178,7 @@ mod tests {
     #[test]
     fn parse_reflect_input_defaults_when_optional_fields_absent() {
         let params = json!({ "source_ids": ["a"], "title": "t", "content": "c" });
-        let (input, _) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, _) = parse_reflect_input_t(&params, None).expect("parse ok");
         // tier defaults to Mid; priority 5; confidence 1.0; namespace None.
         assert_eq!(input.tier, Tier::Mid);
         assert_eq!(input.priority, 5);
@@ -740,13 +1189,14 @@ mod tests {
 
     #[test]
     fn parse_reflect_input_missing_source_ids_errors() {
-        let err = parse_reflect_input(&json!({ "title": "t", "content": "c" }), None).unwrap_err();
+        let err =
+            parse_reflect_input_t(&json!({ "title": "t", "content": "c" }), None).unwrap_err();
         assert!(err.contains("source_ids is required"), "got: {err}");
     }
 
     #[test]
     fn parse_reflect_input_empty_source_ids_errors() {
-        let err = parse_reflect_input(
+        let err = parse_reflect_input_t(
             &json!({ "source_ids": [], "title": "t", "content": "c" }),
             None,
         )
@@ -756,7 +1206,7 @@ mod tests {
 
     #[test]
     fn parse_reflect_input_non_string_source_errors() {
-        let err = parse_reflect_input(
+        let err = parse_reflect_input_t(
             &json!({ "source_ids": [1], "title": "t", "content": "c" }),
             None,
         )
@@ -766,14 +1216,14 @@ mod tests {
 
     #[test]
     fn parse_reflect_input_missing_title_errors() {
-        let err =
-            parse_reflect_input(&json!({ "source_ids": ["a"], "content": "c" }), None).unwrap_err();
+        let err = parse_reflect_input_t(&json!({ "source_ids": ["a"], "content": "c" }), None)
+            .unwrap_err();
         assert!(err.contains("title is required"), "got: {err}");
     }
 
     #[test]
     fn parse_reflect_input_negative_depth_is_caller_depth_mismatch() {
-        let err = parse_reflect_input(
+        let err = parse_reflect_input_t(
             &json!({ "source_ids": ["a"], "title": "t", "content": "c", "depth": -1 }),
             None,
         )
@@ -783,7 +1233,7 @@ mod tests {
 
     #[test]
     fn parse_reflect_input_returns_caller_depth_when_present() {
-        let (_, caller_depth) = parse_reflect_input(
+        let (_, caller_depth) = parse_reflect_input_t(
             &json!({ "source_ids": ["a"], "title": "t", "content": "c", "depth": 3 }),
             None,
         )
@@ -791,8 +1241,11 @@ mod tests {
         assert_eq!(caller_depth, Some(3));
     }
 
-    fn fresh_db() -> (rusqlite::Connection, tempfile::NamedTempFile) {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    fn fresh_db() -> (
+        rusqlite::Connection,
+        crate::test_tmp_retain::SidecarTempFile,
+    ) {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = db::open(tmp.path()).expect("db::open");
         (conn, tmp)
     }
@@ -801,6 +1254,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         let mem = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: ns.to_string(),
@@ -815,7 +1270,10 @@ mod tests {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: json!({"agent_id": "ai:test"}),
+            // #3176 / Fable #3237 item 4 — MCP reflect now scopes source
+            // reads. `collective` is world-readable so fixtures do not
+            // depend on the MCP caller resolving to `ai:test`.
+            metadata: json!({"agent_id": "ai:test", "scope": "collective"}),
             reflection_depth: 0,
             memory_kind: MemoryKind::Observation,
             entity_id: None,
@@ -888,7 +1346,7 @@ mod tests {
             "source_ids": ["a"], "title": "t", "content": "c",
             "entity_id": 42,
         });
-        let (input, _) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, _) = parse_reflect_input_t(&params, None).expect("parse ok");
         assert!(
             input
                 .metadata
@@ -903,7 +1361,7 @@ mod tests {
             "source_ids": ["a"], "title": "t", "content": "c",
             "entity_id": "ent-1",
         });
-        let (input, _) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, _) = parse_reflect_input_t(&params, None).expect("parse ok");
         assert_eq!(
             input.metadata[crate::models::field_names::ENTITY_ID],
             json!("ent-1")
@@ -917,7 +1375,7 @@ mod tests {
             "entity_id": "alias",
             "metadata": {"entity_id": "real"},
         });
-        let (input, _) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, _) = parse_reflect_input_t(&params, None).expect("parse ok");
         assert_eq!(
             input.metadata[crate::models::field_names::ENTITY_ID],
             json!("real")
@@ -930,7 +1388,7 @@ mod tests {
             "source_ids": ["a"], "title": "t", "content": "c",
             "entity_id": "   ",
         });
-        let (input, _) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, _) = parse_reflect_input_t(&params, None).expect("parse ok");
         assert!(
             input
                 .metadata
@@ -985,7 +1443,7 @@ mod tests {
     #[test]
     fn parse_reflect_input_omitted_entity_id_no_key() {
         let params = json!({ "source_ids": ["a"], "title": "t", "content": "c" });
-        let (input, _) = parse_reflect_input(&params, None).expect("parse ok");
+        let (input, _) = parse_reflect_input_t(&params, None).expect("parse ok");
         assert!(
             input
                 .metadata
@@ -995,6 +1453,68 @@ mod tests {
     }
 
     // Validation: source_ids missing.
+    /// #3390 — type-strict optionals: a PRESENT wrong-typed value is refused
+    /// (naming the field), while a well-typed request with every optional
+    /// set still succeeds. Table-driven so a future optional joins the table
+    /// rather than inheriting `unwrap_or(default)`. ONE parser
+    /// (`parse_reflect_optionals`) serves both entry points — `handle_reflect`
+    /// via `parse_reflect_input`, and the caller-bound `handle_reflect_caller`
+    /// — so the table drives one definition through two doors.
+    #[test]
+    fn reflect_refuses_wrong_typed_optionals_3390() {
+        let (conn, tmp) = fresh_db();
+        let src = seed_observation(&conn, "ns-3390", "source for the reflect optionals");
+        let base = json!({ "source_ids": [src.clone()], "title": "t", "content": "c" });
+        let table = [
+            ("tier", json!(123), "expected a non-empty string"),
+            ("namespace", json!(7), "expected a non-empty string"),
+            ("priority", json!("high"), "must be an integer"),
+            // Wrong RANGE, correctly typed: outside the documented 1..=10
+            // domain, and an i64 that does not fit an i32 (pre-fix: silently 5).
+            ("priority", json!(0), "priority must be between 1 and 10"),
+            (
+                "priority",
+                json!(3_000_000_000_i64),
+                "priority must be between 1 and 10",
+            ),
+            ("tags", json!("notarray"), "tags must be an array"),
+            ("tags", json!(["ok", 5]), "tags must be an array"),
+            ("confidence", json!("hi"), "confidence must be a number"),
+        ];
+        for (key, bad, want) in &table {
+            let mut p = base.clone();
+            p[*key] = bad.clone();
+            let err = handle_reflect(&conn, tmp.path(), &p, None, None, None, None)
+                .expect_err("#3390: a present wrong-typed optional must be refused");
+            assert!(
+                err.contains(want),
+                "#3390 {key}={bad}: expected refusal naming the type, got: {err}"
+            );
+        }
+        // The caller-bound twin carries the same parser block: same table.
+        for (key, bad, want) in &table {
+            let mut p = base.clone();
+            p[*key] = bad.clone();
+            let err =
+                handle_reflect_caller(&conn, tmp.path(), &p, None, None, None, None, None, None)
+                    .expect_err(
+                        "#3390: handle_reflect_caller refuses the same wrong-typed optional",
+                    );
+            assert!(err.contains(want), "#3390 (caller) {key}={bad}: got: {err}");
+        }
+        // CONTROL — absent optionals default, and well-typed optionals succeed.
+        handle_reflect(&conn, tmp.path(), &base, None, None, None, None)
+            .expect("#3390: absent optionals still default");
+        let full = json!({
+            "source_ids": [src], "title": "t2", "content": "c2",
+            "tier": "long", "namespace": "ns-3390", "priority": 8,
+            "tags": ["a", "b"], "confidence": 0.9
+        });
+        let out = handle_reflect(&conn, tmp.path(), &full, None, None, None, None)
+            .expect("#3390: well-typed optionals succeed");
+        assert!(out.get("id").is_some(), "a reflection was written: {out}");
+    }
+
     #[test]
     fn missing_source_ids_errors() {
         let (conn, tmp) = fresh_db();
@@ -1409,7 +1929,13 @@ mod tests {
         // inside set_embedding.
         let src = seed_observation(&conn, "rfl-emb-fail", "obs");
         let stable_seed_embedding: Vec<f32> = (0..768).map(|i| (i as f32) * 0.001).collect();
-        db::set_embedding(&conn, &src, &stable_seed_embedding).expect("seed 768-dim embedding");
+        db::set_embedding(
+            &conn,
+            &src,
+            &stable_seed_embedding,
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .expect("seed 768-dim embedding");
         let emb = MockEmbedder::new_local().unwrap(); // 384-dim
         // Handle_reflect must succeed end-to-end; the substrate write
         // is independent of the embedding-store side-effect.
@@ -1493,29 +2019,29 @@ mod tests {
     /// on. Exercising the mapper directly closes the coverage gap
     /// without contorting `handle_reflect`'s production signature.
     #[test]
-    fn map_reflect_error_hook_veto_shape() {
+    fn issue_3638_map_reflect_error_hook_veto_redacted() {
         let err = db::ReflectError::HookVeto {
             reason: "operator denied".to_string(),
             code: 451,
         };
         let wire = map_reflect_error_to_wire_string(err);
-        assert_eq!(wire, "REFLECTION_HOOK_VETO (code=451): operator denied");
+        assert_eq!(wire, "REFLECTION_HOOK_VETO: reflection refused");
         assert!(
             wire.starts_with("REFLECTION_HOOK_VETO"),
             "HookVeto wire shape must lead with the stable slug"
         );
     }
 
-    /// Test 7 — `Database` arm: pin the raw-string passthrough. Also
+    /// #3638 — `Database` details belong only in operator logs. Also
     /// structurally unreachable from `handle_reflect` today (a SQL
     /// fault inside the atomic reflect transaction implies a corrupt
     /// DB the test harness can't fabricate cleanly); exercising the
     /// mapper covers the production line.
     #[test]
-    fn map_reflect_error_database_passthrough() {
+    fn issue_3638_map_reflect_error_database_redacted() {
         let err = db::ReflectError::Database("disk I/O error: device busy".to_string());
         let wire = map_reflect_error_to_wire_string(err);
-        assert_eq!(wire, "disk I/O error: device busy");
+        assert_eq!(wire, "REFLECTION_FAILED: reflection could not be completed");
     }
 
     /// Test 8 — `Validation` arm passthrough through the helper. The
@@ -1540,7 +2066,7 @@ mod tests {
     /// Test 10 — `DepthExceeded` arm formatting. Stable error string
     /// shape; Task 5/8 audit emission keys off this prefix.
     #[test]
-    fn map_reflect_error_depth_exceeded_format() {
+    fn issue_3638_map_reflect_error_depth_exceeded_redacted() {
         let err = db::ReflectError::DepthExceeded {
             attempted: 6,
             cap: 5,
@@ -1549,9 +2075,131 @@ mod tests {
         let wire = map_reflect_error_to_wire_string(err);
         assert_eq!(
             wire,
-            "REFLECTION_DEPTH_EXCEEDED: reflection depth 6 would exceed namespace \
-             max_reflection_depth 5 (namespace='research')"
+            "REFLECTION_DEPTH_EXCEEDED: reflection depth limit exceeded"
         );
         assert!(wire.starts_with("REFLECTION_DEPTH_EXCEEDED"));
+    }
+
+    /// #3638 — a reflection is a WRITE into the target namespace, and the
+    /// caller is admitted by the namespace standard's `write` level BEFORE
+    /// the substrate resolves that standard (an admin-context read of a
+    /// possibly PRIVATE row) to derive the depth cap. A tenant the standard
+    /// does not admit gets the governance refusal every write surface
+    /// renders — never `REFLECTION_DEPTH_EXCEEDED`, and no
+    /// `reflection.depth_exceeded` audit row is minted for the attempt — so
+    /// the cap's outcome is no longer a 1-bit oracle on a policy the tenant
+    /// cannot read. Allowed-path controls: the OWNER the standard admits
+    /// reflects into it, and a tenant reflecting into an ungoverned namespace
+    /// is byte-identical to before.
+    #[test]
+    fn write_admission_precedes_the_private_depth_cap_3638() {
+        let _agent_id_env = crate::identity::agent_id_env_test_lock();
+        let _mode = crate::config::lock_permissions_mode_for_test();
+        crate::config::override_active_permissions_mode_for_test(
+            crate::config::PermissionsMode::Enforce,
+        );
+        let (conn, tmp) = fresh_db();
+        let attacker = "ai:attacker-3638";
+        let victim = "ai:victim-3638";
+        let src = seed_observation(&conn, "attacker-3638/sources", "readable source");
+        // The victim's PRIVATE standard: owner-only writes, a cap of 0 so the
+        // pre-#3638 path would have refused the tenant on the cap.
+        let std_id = seed_observation(&conn, "victim-3638/standards", "private standard");
+        let std_meta = json!({
+            "agent_id": victim,
+            "scope": "private",
+            "governance": {"write": "owner", "max_reflection_depth": 0},
+        });
+        conn.execute(
+            "UPDATE memories SET metadata = json(?1) WHERE id = ?2",
+            rusqlite::params![std_meta.to_string(), &std_id],
+        )
+        .unwrap();
+        db::set_namespace_standard(&conn, "victim-3638/private", &std_id, None).unwrap();
+        let audit_rows = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM signed_events WHERE event_type = 'reflection.depth_exceeded'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        };
+        let before = audit_rows(&conn);
+        // The tenant names the victim's namespace as the target.
+        let err = handle_reflect(
+            &conn,
+            tmp.path(),
+            &json!({
+                "source_ids": [src.clone()],
+                "title": "probe",
+                "content": "probe",
+                "namespace": "victim-3638/private",
+                "agent_id": attacker,
+            }),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("#3638: a tenant the standard does not admit is refused");
+        assert!(
+            err.starts_with(&crate::governance::deny_message(
+                REFLECT_ACTION,
+                crate::governance::DenyGate::Governance,
+                "",
+            )),
+            "#3638: refused at write admission, not at the cap: {err}"
+        );
+        assert!(
+            !err.contains("REFLECTION_DEPTH_EXCEEDED"),
+            "#3638: the cap's outcome must not be reachable by a tenant the standard refuses: {err}"
+        );
+        assert_eq!(
+            audit_rows(&conn),
+            before,
+            "#3638: no depth-exceeded audit row for a write that was never admitted"
+        );
+
+        // Allowed path: the owner the standard admits reaches the cap — the
+        // cap is HIS to observe (0 => depth 1 is refused there, as before).
+        let owner_err = handle_reflect(
+            &conn,
+            tmp.path(),
+            &json!({
+                "source_ids": [src.clone()],
+                "title": "owner probe",
+                "content": "owner probe",
+                "namespace": "victim-3638/private",
+                "agent_id": victim,
+            }),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("cap 0 refuses depth 1 for the admitted owner");
+        assert!(
+            owner_err.starts_with("REFLECTION_DEPTH_EXCEEDED"),
+            "#3638: the admitted owner is governed by the cap: {owner_err}"
+        );
+        // Allowed path: an ungoverned target is byte-identical to before.
+        let ok = handle_reflect(
+            &conn,
+            tmp.path(),
+            &json!({
+                "source_ids": [src],
+                "title": "free",
+                "content": "free",
+                "namespace": "attacker-3638/free",
+                "agent_id": attacker,
+            }),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("#3638: an ungoverned namespace still admits the tenant");
+        assert_eq!(ok["reflection_depth"].as_i64(), Some(1));
+        crate::config::clear_permissions_mode_override_for_test();
     }
 }

@@ -51,6 +51,7 @@
 #![allow(clippy::await_holding_lock)]
 #![allow(clippy::doc_markdown)]
 
+use common::tmp_retain;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -96,7 +97,7 @@ fn app_state_for(
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: backend,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -105,13 +106,21 @@ fn app_state_for(
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     }
 }
 
@@ -129,9 +138,9 @@ fn permissive_attestation_for_tests() {
 /// Production router over a fresh on-disk sqlite DB. The legacy `app.db`
 /// connection and the SAL `SqliteStore` open the SAME path so a seed via
 /// either surface is visible through the other.
-fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
+fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
     permissive_attestation_for_tests();
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
     let db: Db = Arc::new(AsyncMutex::new((
@@ -146,6 +155,11 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
@@ -164,9 +178,9 @@ fn fake_pg_router() -> (axum::Router, std::path::PathBuf) {
         ResolvedTtl::default(),
         true,
     )));
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
     let store_path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    tmp_retain::retain(tmp);
     let store: Arc<dyn ai_memory::store::MemoryStore> = Arc::new(
         ai_memory::store::sqlite::SqliteStore::open(&store_path).expect("open SqliteStore"),
     );
@@ -174,6 +188,11 @@ fn fake_pg_router() -> (axum::Router, std::path::PathBuf) {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (
         ai_memory::build_router(api_key_state, app_state),
@@ -225,10 +244,17 @@ async fn decode(router: &axum::Router, req: Request<Body>) -> (StatusCode, Value
 }
 
 /// Build a K10-signed `POST /api/v1/approvals/{id}` request bound to the
-/// canonical `(timestamp, "POST", pending_id, body)` envelope.
+/// canonical `(timestamp, "POST", "<pending_id>@operator-1", body)` envelope
+/// (the #8495 v2 layout binds the approver into the signed subject).
 fn signed_approval(pending_id: &str, body: &str) -> Request<Body> {
     let timestamp = chrono::Utc::now().timestamp().to_string();
-    let sig = common::sign_canonical_envelope(HMAC_SECRET, &timestamp, "POST", pending_id, body);
+    let sig = common::sign_canonical_envelope(
+        HMAC_SECRET,
+        &timestamp,
+        "POST",
+        &ai_memory::handlers::agent_api_key::approval_subject(pending_id, "operator-1"),
+        body,
+    );
     Request::builder()
         .method("POST")
         .uri(format!("/api/v1/approvals/{pending_id}"))
@@ -256,7 +282,7 @@ fn seed_pending_row(path: &std::path::Path, namespace: &str, requested_by: &str)
         source: "test".into(),
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: chrono::Utc::now().to_rfc3339(),
-        metadata: json!({}),
+        metadata: json!({"agent_id": requested_by}),
         version: 1,
         ..ai_memory::models::Memory::default()
     };
@@ -374,7 +400,8 @@ async fn inbox_populated_via_notify_round_trips() {
         "sender should carry alice; got {from}"
     );
     assert_eq!(body["messages"][0]["title"], json!("hello-bob"));
-    assert_eq!(body["messages"][0]["read"], json!(false));
+    // #3730 — no `read` field on the inbox wire shape.
+    assert!(body["messages"][0].get("read").is_none());
 }
 
 #[tokio::test]
@@ -386,13 +413,188 @@ async fn inbox_postgres_branch_empty_envelope() {
     let (status, body) = get(&r, "/api/v1/inbox").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["agent_id"], json!(AGENT));
-    // The postgres branch stamps storage_backend and an unread_count.
-    assert_eq!(
-        body[ai_memory::models::field_names::STORAGE_BACKEND],
-        json!("postgres")
-    );
+    assert_eq!(body["namespace"], json!(ai_memory::inbox_namespace(AGENT)));
+    assert_eq!(body["count"], json!(0));
+    assert_eq!(body["unread_only"], json!(false));
     assert_eq!(body["unread_count"], json!(0));
     assert_eq!(body["messages"], json!([]));
+}
+
+#[tokio::test]
+async fn notify_inbox_wire_contract_is_backend_blind_3401() {
+    let _g = GA2_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (sqlite, _sqlite_file) = sqlite_router();
+    let (postgres_path, _postgres_file) = fake_pg_router();
+    assert_inbox_contract_3401(&sqlite, &postgres_path).await;
+}
+
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn live_notify_inbox_wire_contract_3401() {
+    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let _g = GA2_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (sqlite, _file) = sqlite_router();
+    let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch");
+    let db: Db = Arc::new(AsyncMutex::new((
+        conn,
+        ":memory:".into(),
+        ResolvedTtl::default(),
+        true,
+    )));
+    let store = Arc::new(
+        ai_memory::store::postgres::PostgresStore::connect(&url)
+            .await
+            .expect("live pg"),
+    );
+    let state = app_state_for(db, store, StorageBackend::Postgres);
+    let keys = ApiKeyState {
+        key: None,
+        mtls_enforced: false,
+        enrolled_agent_keys: Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
+    };
+    let postgres_path = ai_memory::build_router(keys, state);
+    assert_inbox_contract_3401(&sqlite, &postgres_path).await;
+}
+
+async fn assert_inbox_contract_3401(sqlite: &axum::Router, postgres_path: &axum::Router) {
+    let request = json!({
+        "target_agent_id": AGENT,
+        "title": "backend-blind inbox",
+        "payload": "same request, same contract",
+    });
+
+    let (sqlite_status, sqlite_receipt) =
+        post_json(sqlite, "/api/v1/notify", request.clone()).await;
+    let (postgres_status, postgres_receipt) =
+        post_json(postgres_path, "/api/v1/notify", request).await;
+    assert_eq!(sqlite_status, StatusCode::CREATED);
+    assert_eq!(postgres_status, StatusCode::CREATED);
+    let sqlite_receipt_keys: std::collections::BTreeSet<_> = sqlite_receipt
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let postgres_receipt_keys: std::collections::BTreeSet<_> = postgres_receipt
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(sqlite_receipt_keys, postgres_receipt_keys);
+    for field in ["to", "namespace", "tier"] {
+        assert_eq!(sqlite_receipt[field], postgres_receipt[field], "{field}");
+    }
+    assert!(
+        sqlite_receipt["from"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        postgres_receipt["from"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(
+        sqlite_receipt["namespace"],
+        ai_memory::inbox_namespace(AGENT)
+    );
+    assert_eq!(sqlite_receipt["tier"], "short");
+
+    let (sqlite_status, sqlite_inbox) = get(sqlite, "/api/v1/inbox").await;
+    let (postgres_status, postgres_inbox) = get(postgres_path, "/api/v1/inbox").await;
+    assert_eq!(sqlite_status, StatusCode::OK);
+    assert_eq!(postgres_status, StatusCode::OK);
+    let sqlite_keys: std::collections::BTreeSet<_> = sqlite_inbox
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let postgres_keys: std::collections::BTreeSet<_> = postgres_inbox
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(sqlite_keys, postgres_keys);
+    for field in [
+        "agent_id",
+        "namespace",
+        "count",
+        "unread_count",
+        "unread_only",
+    ] {
+        assert_eq!(sqlite_inbox[field], postgres_inbox[field], "{field}");
+    }
+    let sqlite_message = &sqlite_inbox["messages"][0];
+    let postgres_message = &postgres_inbox["messages"][0];
+    let sqlite_message_keys: std::collections::BTreeSet<_> = sqlite_message
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let postgres_message_keys: std::collections::BTreeSet<_> = postgres_message
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(sqlite_message_keys, postgres_message_keys);
+    for field in [
+        "title",
+        "payload",
+        "content",
+        "priority",
+        "tier",
+        "namespace",
+        "access_count",
+        "target_agent_id",
+    ] {
+        assert_eq!(sqlite_message[field], postgres_message[field], "{field}");
+    }
+    assert!(
+        sqlite_message["from"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        postgres_message["from"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    for field in ["agent_id", "from_agent_id"] {
+        assert!(
+            sqlite_message[field]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(
+            postgres_message[field]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+    }
+
+    for router in [sqlite, postgres_path] {
+        let (denied, _) = get(router, "/api/v1/inbox?agent_id=ai:someone-else").await;
+        assert_eq!(denied, StatusCode::FORBIDDEN);
+        let (allowed, body) = get(router, &format!("/api/v1/inbox?agent_id={AGENT}")).await;
+        assert_eq!(allowed, StatusCode::OK);
+        assert_eq!(body["namespace"], ai_memory::inbox_namespace(AGENT));
+    }
 }
 
 // ===========================================================================
@@ -531,13 +733,30 @@ async fn namespace_standard_postgres_set_get_clear_and_merge() {
     assert_eq!(status, StatusCode::CREATED, "pg merge set body={body}");
 
     // GET (qs form) on the postgres branch, non-inherit.
+    //
+    // #3861 / #3400 — the non-inherit GET envelope is the sqlite CANONICAL
+    // shape on both backends (`handle_namespace_get_standard`, pinned
+    // structurally equal across backends by
+    // `namespace_standard_wire_shape_matches_across_backends_3400`), so it
+    // carries NEITHER a `storage_backend` marker NOR `resolved_namespace`.
+    // This pin predated #3400 and asserted the pre-normalisation postgres
+    // shape; it now pins the ruled contract instead of the opposite one.
     let (status, body) = get(&r, &format!("/api/v1/namespaces?namespace={ns}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        body[ai_memory::models::field_names::STORAGE_BACKEND],
-        json!("postgres")
+        body[ai_memory::models::field_names::STANDARD_ID],
+        json!(standard_id)
     );
-    assert_eq!(body["resolved_namespace"], json!(ns));
+    assert!(
+        body["governance"].is_object(),
+        "canonical GET carries governance: {body}"
+    );
+    assert_eq!(
+        body[ai_memory::models::field_names::STORAGE_BACKEND],
+        Value::Null,
+        "non-inherit GET is the canonical sqlite shape (#3400): no backend marker"
+    );
+    assert_eq!(body["resolved_namespace"], Value::Null);
 
     // GET with inherit=true exercises the chain-walk arm.
     let (status, body) = get(
@@ -584,13 +803,12 @@ async fn namespace_standard_postgres_get_unset_returns_null_envelope() {
     // null-standard_id 200 envelope on the postgres branch.
     let (status, body) = get(&r, "/api/v1/namespaces?namespace=ga2-pg-unset").await;
     assert_eq!(status, StatusCode::OK);
+    // #3861 / #3400 — canonical unset envelope `{namespace, standard_id: null}`
+    // on both backends; no backend marker (see the note in
+    // `namespace_standard_postgres_set_get_clear_and_merge`).
     assert_eq!(
-        body[ai_memory::models::field_names::STORAGE_BACKEND],
-        json!("postgres")
-    );
-    assert_eq!(
-        body[ai_memory::models::field_names::STANDARD_ID],
-        Value::Null
+        body,
+        json!({"namespace": "ga2-pg-unset", (ai_memory::models::field_names::STANDARD_ID): Value::Null})
     );
 }
 
@@ -717,8 +935,8 @@ async fn approval_decide_deny_sqlite_publishes_synthetic_rule() {
     let (r, t) = sqlite_router();
     let pending_id = seed_pending_row(t.path(), "scratch", "alice");
 
-    // remember=forever drives the publish_decision_event synthetic-rule arm.
-    let body = json!({"decision": "deny", "remember": "forever"}).to_string();
+    // #3394 — session is the honourable persistence horizon.
+    let body = json!({"decision": "deny", "remember": "session"}).to_string();
     let resp = r
         .clone()
         .oneshot(signed_approval(&pending_id, &body))
@@ -731,7 +949,7 @@ async fn approval_decide_deny_sqlite_publishes_synthetic_rule() {
     let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     assert_eq!(status, StatusCode::OK, "body={v}");
     assert_eq!(v["rejected"], json!(true));
-    assert_eq!(v["remember"], json!("forever"));
+    assert_eq!(v["remember"], json!("session"));
 
     let conn = ai_memory::db::open(t.path()).expect("reopen");
     let row = ai_memory::db::get_pending_action(&conn, &pending_id)
@@ -809,7 +1027,13 @@ async fn approval_decide_stale_timestamp_is_401() {
     let body = json!({"decision": "approve"}).to_string();
     // A timestamp far outside the 300s replay window -> stale -> 401.
     let stale_ts = (chrono::Utc::now().timestamp() - 10_000).to_string();
-    let sig = common::sign_canonical_envelope(HMAC_SECRET, &stale_ts, "POST", &pending_id, &body);
+    let sig = common::sign_canonical_envelope(
+        HMAC_SECRET,
+        &stale_ts,
+        "POST",
+        &ai_memory::handlers::agent_api_key::approval_subject(&pending_id, "operator-1"),
+        &body,
+    );
     let req = Request::builder()
         .method("POST")
         .uri(format!("/api/v1/approvals/{pending_id}"))
@@ -837,7 +1061,13 @@ async fn approval_decide_nonce_replay_is_401() {
     // call consumes the row (approved); the SECOND replays the exact same
     // signature, which record_hmac_nonce rejects as a single-use replay.
     let timestamp = chrono::Utc::now().timestamp().to_string();
-    let sig = common::sign_canonical_envelope(HMAC_SECRET, &timestamp, "POST", &pending_id, &body);
+    let sig = common::sign_canonical_envelope(
+        HMAC_SECRET,
+        &timestamp,
+        "POST",
+        &ai_memory::handlers::agent_api_key::approval_subject(&pending_id, "operator-1"),
+        &body,
+    );
     let make = || {
         Request::builder()
             .method("POST")
@@ -875,7 +1105,13 @@ async fn approval_decide_invalid_id_shape_is_400() {
     let decoded_id = "bad id";
     let body = json!({"decision": "approve"}).to_string();
     let timestamp = chrono::Utc::now().timestamp().to_string();
-    let sig = common::sign_canonical_envelope(HMAC_SECRET, &timestamp, "POST", decoded_id, &body);
+    let sig = common::sign_canonical_envelope(
+        HMAC_SECRET,
+        &timestamp,
+        "POST",
+        &ai_memory::handlers::agent_api_key::approval_subject(decoded_id, "operator-1"),
+        &body,
+    );
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/approvals/bad%20id")
@@ -1014,6 +1250,11 @@ async fn approval_decide_live_postgres_missing_id_is_404() {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let r = ai_memory::build_router(api_key_state, app_state);
 

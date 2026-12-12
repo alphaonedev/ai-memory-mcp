@@ -26,12 +26,14 @@
 #![allow(clippy::redundant_closure_for_method_calls)]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -52,9 +54,24 @@ fn permissive_attestation_for_tests() {
 /// Build a router with `storage_backend = Postgres` but backed by an
 /// `SqliteStore`. This drives every `if matches!(Postgres)` branch
 /// without requiring an actual postgres connection.
-fn build_fake_pg_router() -> (axum::Router, NamedTempFile) {
+fn build_fake_pg_router() -> (axum::Router, SidecarTempFile) {
+    build_fake_pg_router_with_admins(Vec::new())
+}
+
+/// #3303 — variant of [`build_fake_pg_router`] with a populated admin
+/// allowlist, for exercising the admin-bypass branch of a pg-lane authz gate
+/// (e.g. `get_lineage`). Every other wiring detail is identical to
+/// [`build_fake_pg_router`].
+fn build_fake_pg_router_with_admins(admins: Vec<String>) -> (axum::Router, SidecarTempFile) {
+    build_router_for_backend(StorageBackend::Postgres, admins)
+}
+
+fn build_router_for_backend(
+    backend: StorageBackend,
+    admins: Vec<String>,
+) -> (axum::Router, SidecarTempFile) {
     permissive_attestation_for_tests();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -77,10 +94,11 @@ fn build_fake_pg_router() -> (axum::Router, NamedTempFile) {
         mcp_config: Arc::new(None),
         active_keypair: Arc::new(None),
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
-        // The headline trick: claim to be Postgres while running on Sqlite.
-        storage_backend: StorageBackend::Postgres,
+        // `Postgres` drives the postgres handler branch while the isolated
+        // SqliteStore provides deterministic storage for parity tests.
+        storage_backend: backend,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -89,20 +107,98 @@ fn build_fake_pg_router() -> (axum::Router, NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
-        admin_agent_ids: Arc::new(Vec::new()),
+        admin_agent_ids: Arc::new(admins),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, f)
+}
+
+fn seed_memory_3400(
+    file: &SidecarTempFile,
+    id: &str,
+    namespace: &str,
+    tags: &[&str],
+    metadata: Value,
+) {
+    let conn = ai_memory::db::open(file.path()).expect("open seed db");
+    let timestamp = "2026-09-02T00:00:00Z".to_string();
+    let memory = ai_memory::models::Memory {
+        id: id.to_string(),
+        tier: ai_memory::models::Tier::Long,
+        namespace: namespace.to_string(),
+        title: format!("title-{id}"),
+        content: format!("content-{id}"),
+        tags: tags.iter().map(ToString::to_string).collect(),
+        priority: 7,
+        confidence: 1.0,
+        source: "api".to_string(),
+        created_at: timestamp.clone(),
+        updated_at: timestamp,
+        metadata,
+        ..Default::default()
+    };
+    ai_memory::db::insert(&conn, &memory).expect("insert seed memory");
+}
+
+fn seed_archived_memory_3400(file: &SidecarTempFile, id: &str, namespace: &str, tags: &[&str]) {
+    seed_memory_3400(
+        file,
+        id,
+        namespace,
+        tags,
+        serde_json::json!({"agent_id": "ops:admin", "scope": "collective"}),
+    );
+    let conn = ai_memory::db::open(file.path()).expect("open archive seed db");
+    ai_memory::db::archive_memory(&conn, id, Some("issue-3400")).expect("archive seed memory");
+}
+
+fn seed_namespace_standard_3400(file: &SidecarTempFile) {
+    let namespace = "policy-3400";
+    let id = "standard-3400";
+    seed_memory_3400(
+        file,
+        id,
+        namespace,
+        &["standard"],
+        serde_json::json!({
+            "agent_id": "alice",
+            "scope": "private",
+            "governance": {
+                "write": "owner",
+                "promote": "approve",
+                "delete": "owner",
+                "approver": "human",
+                "inherit": false,
+                "custom_gate": "preserved",
+            },
+        }),
+    );
+    let conn = ai_memory::db::open(file.path()).expect("open standard seed db");
+    ai_memory::db::set_namespace_standard(&conn, namespace, id, None)
+        .expect("bind namespace standard");
 }
 
 /// #901/#905/#907/#909 — handlers that accept a body-side `agent_id`
@@ -234,6 +330,39 @@ async fn put_json(router: &axum::Router, uri: &str, body: Value) -> (StatusCode,
     (status, v)
 }
 
+/// PUT with an authenticated `X-Agent-Id`, the sibling of `post_json_as` /
+/// `get_uri_as` / `delete_uri_as`.
+///
+/// A mutating handler resolves the caller via `identity::resolve_http_agent_id`,
+/// which — with NO header — synthesizes a FRESH `anonymous:req-<uuid>` per
+/// request (and logs a WARN). Two header-less requests therefore have two
+/// DIFFERENT principals, so the create stamps `metadata.agent_id` with one
+/// identity and a later header-less mutate arrives as another and fails the
+/// caller-owns gate. Any happy-path mutate test must pin ONE stable identity
+/// across the create and the mutate — exactly as the real sqlite smoke test
+/// does (`route_put(.., Some("ai:smoke-agent"))` in tests/integration.rs).
+async fn put_json_as(
+    router: &axum::Router,
+    uri: &str,
+    body: Value,
+    caller_agent_id: &str,
+) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("x-agent-id", caller_agent_id)
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, v)
+}
+
 // ---------------------------------------------------------------------------
 // /api/v1/memories — create / get / update / delete / promote on PG branch
 // ---------------------------------------------------------------------------
@@ -333,12 +462,20 @@ async fn pg_update_memory_happy() {
         "source": "user",
         "metadata": {},
     });
-    let (_status, v) = post_json(&router, "/api/v1/memories", body).await;
+    // ONE stable identity for BOTH the create and the update: the create
+    // stamps `metadata.agent_id` with the caller, and the pg branch's
+    // caller-owns gate (`assert_caller_owns_for_mutation`, #1412/#1628)
+    // requires the mutating caller to be that owner. Header-less requests
+    // get a FRESH `anonymous:req-<uuid>` each time, so they can never own
+    // what a previous header-less request created.
+    let caller = "ai:pgfake-upd";
+    let (_status, v) = post_json_as(&router, "/api/v1/memories", body, caller).await;
     let id = v["id"].as_str().unwrap().to_string();
-    let (status, got) = put_json(
+    let (status, got) = put_json_as(
         &router,
         &format!("/api/v1/memories/{id}"),
         json!({"content": "updated body"}),
+        caller,
     )
     .await;
     assert!(status == StatusCode::OK, "pg update: {status} body={got}");
@@ -355,6 +492,88 @@ async fn pg_update_memory_unknown_returns_404() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// FBL-12 residual (#2378) — the postgres branch of `PUT /memories/{id}`
+/// must charge the storage-byte GROWTH of an in-place update against the
+/// row owner's per-namespace storage cap. Pre-#2378 the pg branch skipped
+/// the quota entirely, so an agent could grow each row uncharged. Drives
+/// the new `app.store.charge_update_growth` call on the pg branch (landing
+/// on the `SqliteStore` delegate in this fake-pg harness).
+#[tokio::test]
+async fn pg_update_growth_charges_quota_returns_429() {
+    let (router, f) = build_fake_pg_router();
+    let db_path = f.path().to_path_buf();
+    let body = json!({
+        "tier": "mid",
+        "namespace": "qns",
+        "title": "qtitle",
+        "content": "seed",
+        "tags": [],
+        "priority": 5,
+        "confidence": 1.0,
+        "source": "user",
+        "agent_id": "qv",
+        "metadata": {},
+    });
+    let (cs, cv) = post_json_as(&router, "/api/v1/memories", body, "qv").await;
+    assert!(
+        cs == StatusCode::CREATED || cs == StatusCode::OK,
+        "create: {cs} body={cv}"
+    );
+    let id = cv["id"].as_str().unwrap().to_string();
+
+    // Pin a TINY per-(agent, namespace) storage cap with ZERO headroom so
+    // any positive growth breaches it — targeted to THIS agent only, so no
+    // other test's compiled defaults are perturbed.
+    {
+        let conn = ai_memory::db::open(&db_path).expect("open for quota seed");
+        // ensure the (agent, namespace) row exists (default ceilings)…
+        let _ = ai_memory::quotas::get_status(&conn, "qv", "qns").expect("ensure quota row");
+        // …then pin max == current so delta > 0 always exceeds.
+        conn.execute(
+            "UPDATE agent_quotas \
+               SET max_storage_bytes = 10, current_storage_bytes = 10 \
+             WHERE agent_id = 'qv' AND namespace = 'qns'",
+            [],
+        )
+        .expect("pin tiny cap");
+    }
+
+    // Growth (~1 KiB) must be refused with 429 QUOTA_EXCEEDED.
+    let big = "x".repeat(1024);
+    let (gs, gv) = put_json_as(
+        &router,
+        &format!("/api/v1/memories/{id}"),
+        json!({ "content": big }),
+        "qv",
+    )
+    .await;
+    assert_eq!(
+        gs,
+        StatusCode::TOO_MANY_REQUESTS,
+        "growth past cap must 429: {gv}"
+    );
+    assert_eq!(
+        gv["code"].as_str(),
+        Some(ai_memory::errors::error_codes::QUOTA_EXCEEDED),
+        "429 envelope carries QUOTA_EXCEEDED code: {gv}"
+    );
+    assert_eq!(
+        gv["limit"].as_str(),
+        Some(ai_memory::quotas::QuotaLimit::StorageBytes.as_str()),
+        "limit names storage_bytes: {gv}"
+    );
+
+    // Control: a shrink / no-op update charges nothing (delta <= 0) → 200.
+    let (ss, sv) = put_json_as(
+        &router,
+        &format!("/api/v1/memories/{id}"),
+        json!({ "content": "s" }),
+        "qv",
+    )
+    .await;
+    assert_eq!(ss, StatusCode::OK, "shrink must pass uncharged: {sv}");
 }
 
 #[tokio::test]
@@ -382,9 +601,14 @@ async fn pg_delete_memory_after_create() {
         "source": "user",
         "metadata": {},
     });
-    let (_status, v) = post_json(&router, "/api/v1/memories", body).await;
+    // Same stable-identity requirement as `pg_update_memory_happy`: the pg
+    // delete branch runs the same caller-owns gate, so the deleter must be
+    // the agent that created the row.
+    let caller = "ai:pgfake-del";
+    let (_status, v) = post_json_as(&router, "/api/v1/memories", body, caller).await;
     let id = v["id"].as_str().unwrap().to_string();
-    let (status, got) = delete_uri(&router, &format!("/api/v1/memories/{id}")).await;
+    let (status, got) =
+        delete_uri_as(&router, &format!("/api/v1/memories/{id}"), Some(caller)).await;
     assert_eq!(status, StatusCode::OK, "{got}");
 }
 
@@ -500,6 +724,86 @@ async fn pg_search_memories_happy() {
     assert_eq!(status, StatusCode::OK, "{v}");
 }
 
+/// #3185 / #3127 — the postgres HTTP branch must thread `?source_uri=`
+/// and `?since=` into `Filter` (pre-fix it early-returned through trait
+/// `search` and dropped both). This suite claims `StorageBackend::Postgres`
+/// while backing the SAL with `SqliteStore`, so the assertion is the
+/// handler compose path, not the pg SQL. Live pg SQL is pinned in
+/// `tests/pg_search_filter_ssot_3185.rs`.
+#[tokio::test]
+async fn pg_search_compose_q_source_uri_since_on_postgres_branch() {
+    let (router, f) = build_fake_pg_router();
+    let ns = "pgfake-compose";
+    let token = "uniquefaketoken3185";
+    let keep_uri = "doc:fake-keep";
+    let other_uri = "doc:fake-other";
+    let conn = ai_memory::db::open(f.path()).expect("reopen");
+    let now = chrono::Utc::now();
+    let seed = |title: &str, uri: &str, created: chrono::DateTime<chrono::Utc>| {
+        let ts = created.to_rfc3339();
+        let mem = ai_memory::models::Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: title.to_string(),
+            content: format!("{token} body"),
+            namespace: ns.to_string(),
+            tier: ai_memory::models::Tier::Long,
+            created_at: ts.clone(),
+            updated_at: ts,
+            source_uri: Some(uri.to_string()),
+            metadata: serde_json::json!({"agent_id": ns, "scope": "collective"}),
+            ..Default::default()
+        };
+        ai_memory::db::insert(&conn, &mem).expect("insert");
+    };
+    seed("keep-in-window", keep_uri, now - chrono::Duration::days(1));
+    seed("keep-too-old", keep_uri, now - chrono::Duration::days(10));
+    seed(
+        "other-in-window",
+        other_uri,
+        now - chrono::Duration::days(1),
+    );
+    drop(conn);
+
+    // Use `Z` (not `+00:00`): a `+` in a query string is form-decoded as
+    // space, which would make RFC3339 parse fail and silently drop `since`.
+    let since = (now - chrono::Duration::days(2))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let qs = format!(
+        "q={token}&namespace={ns}&source_uri={}&since={since}",
+        keep_uri.replace(':', "%3A"),
+    );
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/search?{qs}"))
+        .header(ai_memory::HEADER_AGENT_ID, ns)
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let results = v["results"].as_array().expect("results");
+    assert_eq!(
+        results.len(),
+        1,
+        "postgres-branch compose must return only the in-window matching-URI row; got {v}"
+    );
+    assert_eq!(
+        results[0]["source_uri"].as_str(),
+        Some(keep_uri),
+        "returned row must carry the filtered URI; got {v}"
+    );
+    assert_eq!(
+        results[0]["title"].as_str(),
+        Some("keep-in-window"),
+        "old + other-URI rows must be excluded; got {v}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // /api/v1/recall — PG keyword fallback envelope
 // ---------------------------------------------------------------------------
@@ -529,6 +833,20 @@ async fn pg_recall_get_envelope() {
     assert!(
         v.get("memories").is_some() || v.get("count").is_some(),
         "{v}"
+    );
+    // F-L8a K3 parity — the postgres recall branch carries the SAME
+    // `meta.semantic_withheld` KEY as sqlite, but HONESTLY marks it
+    // UNMEASURED (the pg SAL recall excludes foreign-space rows in SQL
+    // without counting them). The numeric fields are OMITTED rather than
+    // fabricated as 0 — never a WRONG result on the wire.
+    let sw = &v["meta"]["semantic_withheld"];
+    assert_eq!(
+        sw["measured"], false,
+        "postgres recall must report semantic_withheld as UNMEASURED; got: {v}"
+    );
+    assert!(
+        sw.get("space_mismatch").is_none() && sw.get("total").is_none(),
+        "unmeasured pg block must OMIT the numeric fields (no fabricated 0); got: {sw}"
     );
 }
 
@@ -639,8 +957,16 @@ async fn pg_list_agents_returns_array() {
 
 #[tokio::test]
 async fn pg_register_agent_then_list() {
-    let (router, _f) = build_fake_pg_router();
-    let (status, v) = post_json(
+    // #3398 (security, 2026-09-03) — `POST /api/v1/agents` UPSERTS the roster
+    // row, so registering a principal OTHER than the resolved caller is a
+    // cross-register and goes through the canonical `require_admin` gate.
+    // This suite's original caller was anonymous (no `X-Agent-Id`), which the
+    // gate now — correctly — refuses with `403 {"error":"admin role
+    // required"}`. Drive the pg branch through the ADMIN context the #3303
+    // lineage test uses instead of weakening the gate.
+    mark_request_authn_for_admin_tests();
+    let (router, _f) = build_fake_pg_router_with_admins(vec!["ai:pg-admin".to_string()]);
+    let (status, v) = post_json_as(
         &router,
         "/api/v1/agents",
         json!({
@@ -648,11 +974,44 @@ async fn pg_register_agent_then_list() {
             "agent_type": "human",
             "capabilities": ["store"],
         }),
+        "ai:pg-admin",
     )
     .await;
     assert!(
         status == StatusCode::CREATED || status == StatusCode::OK,
         "{v}",
+    );
+}
+
+#[tokio::test]
+async fn pg_register_agent_cross_register_requires_admin_3398() {
+    // The DENIED twin of `pg_register_agent_then_list`: a plain tenant caller
+    // registering SOMEONE ELSE's principal must be refused with the exact
+    // `require_admin` wire shape, on the pg branch too. Pre-#3398 this
+    // overwrote the victim's `agent_type` / `capabilities` and the admin-gated
+    // `GET` then served the forgery as roster truth.
+    mark_request_authn_for_admin_tests();
+    let (router, _f) = build_fake_pg_router_with_admins(vec!["ai:pg-admin".to_string()]);
+    let (status, v) = post_json_as(
+        &router,
+        "/api/v1/agents",
+        json!({
+            "agent_id": "pg-agent-1",
+            "agent_type": "human",
+            "capabilities": ["TAMPERED"],
+        }),
+        "ai:pg-tenant",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "#3398: cross-register by a non-admin MUST be refused; body={v}"
+    );
+    assert_eq!(
+        v,
+        json!({"error": "admin role required"}),
+        "#3398: the refusal keeps the canonical require_admin wire shape"
     );
 }
 
@@ -683,7 +1042,8 @@ async fn pg_entity_register_happy() {
 #[tokio::test]
 async fn pg_entity_register_alias_union_on_re_register() {
     let (router, _f) = build_fake_pg_router();
-    let _ = post_json(
+    let owner = "ai:pgfake-ent2-owner";
+    let _ = post_json_as(
         &router,
         "/api/v1/entities",
         json!({
@@ -692,10 +1052,12 @@ async fn pg_entity_register_alias_union_on_re_register() {
             "aliases": ["one", "two"],
             "metadata": {},
         }),
+        owner,
     )
     .await;
-    // Re-register with NEW aliases — handler should union them with prior.
-    let (status, _v) = post_json(
+    // Re-register with NEW aliases as the same owner — handler should union
+    // them with prior (#8557/#9341 owner-gated alias merge).
+    let (status, v) = post_json_as(
         &router,
         "/api/v1/entities",
         json!({
@@ -704,9 +1066,13 @@ async fn pg_entity_register_alias_union_on_re_register() {
             "aliases": ["three", "four"],
             "metadata": {},
         }),
+        owner,
     )
     .await;
-    assert!(status == StatusCode::OK || status == StatusCode::CREATED);
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "status={status} body={v}"
+    );
 }
 
 #[tokio::test]
@@ -1850,6 +2216,9 @@ async fn pg_session_start_invalid_agent_id_400() {
 
 #[tokio::test]
 async fn pg_sync_since_no_param_returns_envelope() {
+    // #7259 — the peer-enrollment opt-out used to come from a sibling test (nextest: one
+    // process per test), so the test installs its own prerequisite.
+    install_federation_legacy_bypass_pg();
     let (router, _f) = build_fake_pg_router();
     let (status, _v) = get_uri(&router, "/api/v1/sync/since").await;
     assert!(
@@ -1862,6 +2231,8 @@ async fn pg_sync_since_no_param_returns_envelope() {
 
 #[tokio::test]
 async fn pg_sync_since_with_peer_query() {
+    // #7259 — see pg_sync_since_no_param_returns_envelope.
+    install_federation_legacy_bypass_pg();
     let (router, _f) = build_fake_pg_router();
     let (status, _v) = get_uri(&router, "/api/v1/sync/since?peer=pg-peer-x&limit=10").await;
     assert!(
@@ -2061,6 +2432,131 @@ async fn pg_create_memory_rejects_spoofed_metadata_agent_id_907() {
     assert_eq!(status, StatusCode::FORBIDDEN, "got {status} body={v}");
 }
 
+// ---------------------------------------------------------------------------
+// GET /api/v1/memories/{id}/lineage — PG lane of the #3270 TOTAL caller-owns
+// authz gate (#3303). The #3270 fix expanded the pg lane from an
+// `if let Ok(mem)` chain into a total `match app.store.get(..)` (Ok / NotFound
+// / other-Err) whose branches shipped with NO handler-level test, dropping
+// `handlers/links.rs` line coverage below its 79% floor. These tests drive the
+// pg lane through the fake-pg harness (StorageBackend::Postgres backed by a
+// SqliteStore delegate, whose `get` folds scope-denial + hidden lifecycle
+// states into NotFound exactly as PostgresStore::get does), restoring coverage
+// AND pinning the fail-closed / no-existence-oracle behavior.
+// ---------------------------------------------------------------------------
+
+/// Seed a private, owner-keyed lineage pair — root `R` `reflects_on` ancestor
+/// `A` — directly into the fake-pg harness's backing SQLite file, so the
+/// pg-lane authz gate + ancestry walk in `get_lineage` can be exercised
+/// without a live Postgres. Both rows are `scope=private` owned by `owner`.
+/// Returns `(root_id, ancestor_id)`.
+fn seed_owned_lineage(db_path: &std::path::Path, owner: &str) -> (String, String) {
+    let conn = ai_memory::db::open(db_path).expect("open backing db for lineage seed");
+    let now = "2026-03-01T00:00:00+00:00";
+    let mk = |title: &str, content: &str| ai_memory::models::Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: ai_memory::models::Tier::Long,
+        namespace: "pgfake-lineage".to_string(),
+        title: title.to_string(),
+        content: content.to_string(),
+        created_at: now.to_string(),
+        updated_at: now.to_string(),
+        metadata: serde_json::json!({ "agent_id": owner, "scope": "private" }),
+        ..Default::default()
+    };
+    let a = ai_memory::db::insert(&conn, &mk("A", "ancestor")).expect("insert ancestor A");
+    let r = ai_memory::db::insert(&conn, &mk("R", "root")).expect("insert root R");
+    ai_memory::db::create_link(&conn, &r, &a, "reflects_on").expect("link R -> A");
+    (r, a)
+}
+
+#[tokio::test]
+async fn pg_lineage_owner_walks_own_private_root_3303() {
+    // pg lane, `Ok(mem)` + visible-to-owner arm: the gate passes and the
+    // ancestry walk round-trips (SqliteStore delegate under the fake-pg
+    // harness). Exercises the walk-selection + `Ok(nodes)` JSON response.
+    let (router, f) = build_fake_pg_router();
+    let (root, ancestor) = seed_owned_lineage(f.path(), "ai:pg-owner");
+    let (status, v) = get_uri_as(
+        &router,
+        &format!("/api/v1/memories/{root}/lineage"),
+        "ai:pg-owner",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "owner may walk own lineage: {v}");
+    assert_eq!(v["count"], json!(1), "exactly one ancestor: {v}");
+    assert_eq!(v["nodes"][0]["id"], json!(ancestor), "{v}");
+    assert_eq!(v["nodes"][0]["relation"], "reflects_on", "{v}");
+}
+
+#[tokio::test]
+async fn pg_lineage_stranger_refused_404_no_oracle_3303() {
+    // pg lane, `Err(NotFound)` arm: a NON-OWNER requesting another tenant's
+    // private lineage root gets 404 (store.get folds the scope denial into
+    // NotFound) with NO ancestry/node data disclosed — indistinguishable
+    // from a truly-absent id, so the route is not an existence oracle.
+    let (router, f) = build_fake_pg_router();
+    let (root, _ancestor) = seed_owned_lineage(f.path(), "ai:pg-owner");
+    let (status, v) = get_uri_as(
+        &router,
+        &format!("/api/v1/memories/{root}/lineage"),
+        "ai:pg-stranger",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "stranger refused: {v}");
+    assert!(
+        v.get("nodes").is_none() && v.get("count").is_none(),
+        "404 must disclose no ancestry/node data: {v}"
+    );
+}
+
+#[tokio::test]
+async fn pg_lineage_absent_root_is_404_matching_hidden_3303() {
+    // pg lane no-oracle equivalence: a genuinely-absent root returns the SAME
+    // 404 a hidden foreign root returns, so existence cannot be probed. A
+    // header-less (anonymous, non-admin) caller drives the `!caller_is_admin`
+    // gate.
+    let (router, _f) = build_fake_pg_router();
+    let (status, v) = get_uri(
+        &router,
+        "/api/v1/memories/00000000-0000-0000-0000-000000000000/lineage",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "absent root is 404: {v}");
+    assert!(v.get("nodes").is_none(), "no ancestry on 404: {v}");
+}
+
+/// #3303 — opt THIS test binary into request-authn-configured so an
+/// allowlisted admin NAME (with no per-agent key enrolled) is trusted by
+/// `is_admin_caller_trusted`. Safe for every other test in this binary: they
+/// use an EMPTY admin allowlist, so `is_admin_caller` is `false` regardless of
+/// this flag. Sets a process-global atomic (not an env var), so no unsafe /
+/// no cross-thread env race.
+fn mark_request_authn_for_admin_tests() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        ai_memory::handlers::admin_role::mark_request_authn_configured(true);
+    });
+}
+
+#[tokio::test]
+async fn pg_lineage_admin_bypass_walks_foreign_root_3303() {
+    // pg lane, `caller_is_admin == true`: the per-root visibility gate is
+    // SKIPPED and a trusted admin still round-trips a FOREIGN private root's
+    // lineage — the total gate must not over-restrict admins.
+    mark_request_authn_for_admin_tests();
+    let (router, f) = build_fake_pg_router_with_admins(vec!["ai:pg-admin".to_string()]);
+    let (root, ancestor) = seed_owned_lineage(f.path(), "ai:pg-owner");
+    let (status, v) = get_uri_as(
+        &router,
+        &format!("/api/v1/memories/{root}/lineage"),
+        "ai:pg-admin",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "admin walks foreign lineage: {v}");
+    assert_eq!(v["count"], json!(1), "{v}");
+    assert_eq!(v["nodes"][0]["id"], json!(ancestor), "{v}");
+}
+
 #[tokio::test]
 async fn pg_quota_status_rejects_cross_tenant_agent_id_909() {
     // #909: quota_status accepted body.agent_id with no authn binding —
@@ -2075,4 +2571,121 @@ async fn pg_quota_status_rejects_cross_tenant_agent_id_909() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "got {status} body={v}");
+}
+
+#[tokio::test]
+async fn protected_inventory_routes_deny_non_admin_on_both_backends_3400() {
+    for backend in [StorageBackend::Sqlite, StorageBackend::Postgres] {
+        for uri in [
+            "/api/v1/archive",
+            "/api/v1/archive/stats",
+            "/api/v1/namespaces",
+        ] {
+            let (router, _file) = build_router_for_backend(backend, Vec::new());
+            let (status, body) = get_uri_as(&router, uri, "not-an-admin").await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{backend:?} {uri}: {body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn archive_list_wire_shape_matches_across_backends_3400() {
+    mark_request_authn_for_admin_tests();
+    let mut envelopes = Vec::new();
+    for backend in [StorageBackend::Sqlite, StorageBackend::Postgres] {
+        let (router, file) = build_router_for_backend(backend, vec!["ops:admin".to_string()]);
+        seed_archived_memory_3400(&file, "archive-3400", "archive-ns", &["alpha", "beta"]);
+        let (status, mut body) = get_uri_as(&router, "/api/v1/archive", "ops:admin").await;
+        assert_eq!(status, StatusCode::OK, "{backend:?}: {body}");
+        assert_eq!(body["archived"][0]["tags"], json!(["alpha", "beta"]));
+        body["archived"][0]
+            .as_object_mut()
+            .expect("archive row object")
+            .remove("archived_at");
+        envelopes.push(body);
+    }
+    assert_eq!(envelopes[0], envelopes[1]);
+}
+
+#[tokio::test]
+async fn archive_stats_wire_shape_matches_across_backends_3400() {
+    mark_request_authn_for_admin_tests();
+    let mut envelopes = Vec::new();
+    for backend in [StorageBackend::Sqlite, StorageBackend::Postgres] {
+        let (router, file) = build_router_for_backend(backend, vec!["ops:admin".to_string()]);
+        seed_archived_memory_3400(&file, "stats-a-1", "stats-a", &[]);
+        seed_archived_memory_3400(&file, "stats-a-2", "stats-a", &[]);
+        seed_archived_memory_3400(&file, "stats-b-1", "stats-b", &[]);
+        let (status, body) = get_uri_as(&router, "/api/v1/archive/stats", "ops:admin").await;
+        assert_eq!(status, StatusCode::OK, "{backend:?}: {body}");
+        assert_eq!(
+            body,
+            json!({
+                "archived_total": 3,
+                "by_namespace": [
+                    {"namespace": "stats-a", "count": 2},
+                    {"namespace": "stats-b", "count": 1},
+                ],
+            })
+        );
+        envelopes.push(body);
+    }
+    assert_eq!(envelopes[0], envelopes[1]);
+}
+
+#[tokio::test]
+async fn namespace_list_wire_shape_matches_across_backends_3400() {
+    mark_request_authn_for_admin_tests();
+    let mut envelopes = Vec::new();
+    for backend in [StorageBackend::Sqlite, StorageBackend::Postgres] {
+        let (router, file) = build_router_for_backend(backend, vec!["ops:admin".to_string()]);
+        seed_memory_3400(&file, "ns-a-1", "ns-a", &[], json!({"scope": "collective"}));
+        seed_memory_3400(&file, "ns-a-2", "ns-a", &[], json!({"scope": "collective"}));
+        seed_memory_3400(&file, "ns-b-1", "ns-b", &[], json!({"scope": "collective"}));
+        let (status, body) = get_uri_as(&router, "/api/v1/namespaces", "ops:admin").await;
+        assert_eq!(status, StatusCode::OK, "{backend:?}: {body}");
+        assert_eq!(
+            body["namespaces"],
+            json!([
+                {"namespace": "ns-a", "count": 2},
+                {"namespace": "ns-b", "count": 1},
+            ]),
+            "{backend:?}: {body}"
+        );
+        envelopes.push(body);
+    }
+    assert_eq!(envelopes[0], envelopes[1]);
+}
+
+#[tokio::test]
+async fn namespace_standard_wire_shape_matches_across_backends_3400() {
+    let mut allowed_envelopes = Vec::new();
+    let mut denied_envelopes = Vec::new();
+    for backend in [StorageBackend::Sqlite, StorageBackend::Postgres] {
+        let (router, file) = build_router_for_backend(backend, Vec::new());
+        seed_namespace_standard_3400(&file);
+
+        let uri = "/api/v1/namespaces/policy-3400/standard";
+        let (allowed_status, allowed) = get_uri_as(&router, uri, "alice").await;
+        assert_eq!(allowed_status, StatusCode::OK, "{backend:?}: {allowed}");
+        assert_eq!(allowed["namespace"], "policy-3400");
+        assert_eq!(allowed["standard_id"], "standard-3400");
+        assert!(allowed["governance"].is_object(), "{backend:?}: {allowed}");
+        assert_eq!(allowed["governance"]["custom_gate"], "preserved");
+        allowed_envelopes.push(allowed);
+
+        let (denied_status, denied) = get_uri_as(&router, uri, "bob").await;
+        assert_eq!(denied_status, StatusCode::OK, "{backend:?}: {denied}");
+        assert_eq!(
+            denied,
+            json!({
+                "namespace": "policy-3400",
+                "standard_id": null,
+                "standards_withheld": 1,
+            })
+        );
+        denied_envelopes.push(denied);
+    }
+    assert_eq!(allowed_envelopes[0], allowed_envelopes[1]);
+    assert_eq!(denied_envelopes[0], denied_envelopes[1]);
 }

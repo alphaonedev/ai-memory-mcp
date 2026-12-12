@@ -33,10 +33,12 @@
 //!
 //! Tests:
 //!
-//! 1. `bob_cannot_read_alice_timeline_944` — alice owns a source
-//!    memory and a `:related_to` edge from it; bob's GET returns
-//!    HTTP 403 and the response body does NOT contain the timeline
-//!    rows.
+//! 1. `bob_cannot_read_alice_timeline_944` — alice owns a PRIVATE source
+//!    memory and a `:related_to` edge from it; bob cannot read the row, so
+//!    his GET returns the absent-source HTTP 404, byte-identical to a decoy
+//!    id (#8994). `bob_cannot_read_alice_collective_timeline_keeps_403_8994`
+//!    pins the HTTP 403 envelope for a row bob can read but does not own;
+//!    neither body contains the timeline rows.
 //! 2. `owner_can_read_own_timeline_944` — alice's GET against her
 //!    own source returns HTTP 200 + the events array (count >= 1).
 //! 3. `missing_source_returns_404_944` — GET against a non-existent
@@ -46,15 +48,17 @@
 //!    is a `_inbox/<recipient>` row, the recipient can read its
 //!    timeline (same semantic as `store::is_visible_to_caller`).
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -142,7 +146,7 @@ fn build_router_fixture(db_path: &std::path::Path) -> axum::Router {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -151,17 +155,30 @@ fn build_router_fixture(db_path: &std::path::Path) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -184,9 +201,60 @@ async fn timeline_as(router: &axum::Router, caller: &str, source_id: &str) -> (S
 
 #[tokio::test]
 async fn bob_cannot_read_alice_timeline_944() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     let alice_src = seed_memory(db_path, "alice", "shared-944/a", &json!({}));
+    let alice_tgt = seed_memory(db_path, "alice", "shared-944/a", &json!({}));
+    seed_link(db_path, &alice_src, &alice_tgt, "related_to");
+
+    let router = build_router_fixture(db_path);
+    let (status, body) = timeline_as(&router, "bob", &alice_src).await;
+    // #8994 — alice's row is PRIVATE (no scope), so bob cannot read it: the
+    // refusal is the absent-source answer, byte-identical to a decoy id, and
+    // never the 403 that would confirm the row exists (pre-#8994: 403).
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "#944 / #8994: bob (non-owner, cannot read) MUST get the absent-source 404; body={body}"
+    );
+    assert_eq!(
+        body,
+        json!({
+            "found": false,
+            "source_id": alice_src,
+            "error": ai_memory::errors::msg::SOURCE_MEMORY_NOT_FOUND,
+        }),
+        "#944 / #8994: the refusal is the exact absent-source body, with no owner and no events"
+    );
+    let decoy = uuid::Uuid::new_v4().to_string();
+    let (decoy_status, decoy_body) = timeline_as(&router, "bob", &decoy).await;
+    assert_eq!(
+        decoy_status, status,
+        "#8994: private id and decoy id share one status"
+    );
+    assert_eq!(
+        decoy_body,
+        json!({
+            "found": false,
+            "source_id": decoy,
+            "error": ai_memory::errors::msg::SOURCE_MEMORY_NOT_FOUND,
+        }),
+        "#8994: private id and decoy id share one body shape"
+    );
+}
+
+#[tokio::test]
+async fn bob_cannot_read_alice_collective_timeline_keeps_403_8994() {
+    let tmp_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/tmp");
+    std::fs::create_dir_all(&tmp_root).expect("create .local-runs/tmp");
+    let f = tempfile::NamedTempFile::new_in(&tmp_root).expect("tempfile");
+    let db_path = f.path();
+    let alice_src = seed_memory(
+        db_path,
+        "alice",
+        "shared-944/a",
+        &json!({"scope": "collective"}),
+    );
     let alice_tgt = seed_memory(db_path, "alice", "shared-944/a", &json!({}));
     seed_link(db_path, &alice_src, &alice_tgt, "related_to");
 
@@ -202,10 +270,24 @@ async fn bob_cannot_read_alice_timeline_944() {
         Some("bob"),
         "#944: 403 envelope must echo the rejected caller; body={body}"
     );
+    // #3426 — INVERTED. The 403 envelope previously echoed the source
+    // row's OWNING agent id back to a caller that is not entitled to the
+    // row, an identity oracle across tenants. The owner now goes only to
+    // the server-side `ai_memory::authz` trace line; the refusal is built
+    // by `parity::owner_gate_refusal`, which does not take an owner
+    // parameter at all, so the field cannot come back.
+    assert!(
+        body.get("owner").is_none(),
+        "#944 / #3426: refusal MUST NOT disclose the owning agent id; body={body}"
+    );
+    assert!(
+        !body.to_string().contains("alice"),
+        "#944 / #3426: no part of the refusal may name the owner; body={body}"
+    );
     assert_eq!(
-        body["owner"].as_str(),
-        Some("alice"),
-        "#944: 403 envelope must echo the source's recorded owner; body={body}"
+        body["code"].as_str(),
+        Some(ai_memory::errors::error_codes::NOT_OWNER),
+        "#944 / #3426: refusal carries the closed-vocabulary code; body={body}"
     );
     assert!(
         body.get("events").is_none(),
@@ -215,7 +297,7 @@ async fn bob_cannot_read_alice_timeline_944() {
 
 #[tokio::test]
 async fn owner_can_read_own_timeline_944() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     let alice_src = seed_memory(db_path, "alice", "shared-944/b", &json!({}));
     let alice_tgt = seed_memory(db_path, "alice", "shared-944/b", &json!({}));
@@ -237,7 +319,7 @@ async fn owner_can_read_own_timeline_944() {
 
 #[tokio::test]
 async fn missing_source_returns_404_944() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     // Seed a memory but never create the queried source so the gate's
     // pre-check hits the "source not found" branch.
@@ -260,7 +342,7 @@ async fn missing_source_returns_404_944() {
 
 #[tokio::test]
 async fn inbox_target_can_read_timeline_944() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     // Carol sent alice an inbox-style memory: sender = carol,
     // target_agent_id = alice. Alice is the legitimate reader of

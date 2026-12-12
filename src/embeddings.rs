@@ -11,6 +11,10 @@ use tokenizers::Tokenizer;
 
 use crate::config::EmbeddingModel;
 
+/// The de-facto-standard HuggingFace offline knob, honoured alongside
+/// `AI_MEMORY_EMBED_OFFLINE` (one name for the reader and its test).
+const HF_HUB_OFFLINE_ENV: &str = "HF_HUB_OFFLINE";
+
 /// #1558 batch 5 wave 2 — the canonical embedding/rerank document
 /// template: `"{title} {content}"`.
 ///
@@ -29,7 +33,350 @@ pub fn embedding_document(
     format!("{title} {content}")
 }
 
-const MINILM_MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
+// ---------------------------------------------------------------------------
+// v1.0.0 #2577 — recall-path query-embedding budget + bounded cache
+// ---------------------------------------------------------------------------
+
+/// #2577 — wall-clock budget for the query-embedding call on the RECALL
+/// (read) path, in milliseconds.
+///
+/// **Why a read needs its own budget.** The remote embed client is built
+/// with `GENERATE_TIMEOUT` (30 s) — a *generation* budget sized for chat
+/// completions — and `CONNECT_TIMEOUT` (5 s). Applying a 30 s generation
+/// budget to a READ means a slow provider converts `memory_recall` into a
+/// 30 s hang. That is an AVAILABILITY defect, not merely a latency one:
+///
+/// * On **MCP stdio** the loop is single-threaded by JSON-RPC protocol
+///   design (one request in, one response out — the #965 audit), so the
+///   stall blocks EVERY subsequent tool call, including `memory_store`.
+///   A stall longer than the host's request timeout presents as the MCP
+///   server dropping its connection.
+/// * On the **HTTP daemon** each stalled recall holds an admission permit
+///   for its whole duration (`AI_MEMORY_MAX_INFLIGHT_REQUESTS`, default-on
+///   since #2032 M3), so sustained provider latency saturates the in-flight
+///   cap and sheds HEALTHY traffic — including durable-truth writes — with
+///   503s.
+///
+/// On expiry the recall **degrades to keyword** and reports `mode:keyword`
+/// honestly, which is the #1593 posture applied to SLOWNESS rather than
+/// only to embedder-CONSTRUCTION failure. That is a DEGRADE (fewer, less
+/// refined results), never a wrong result: the durable memory text is
+/// untouched, recall is pure (#1869/#1953), and the response tells the
+/// caller which ranking it got.
+///
+/// Tri-state, mirroring `AI_MEMORY_MAX_INFLIGHT_REQUESTS` (#2032 M3):
+/// unset ⇒ [`RECALL_EMBED_BUDGET_MS_DEFAULT`]; an explicit `0` ⇒ DISABLED
+/// (restores the pre-#2577 unbounded-until-30 s behaviour); unparseable ⇒
+/// the default (an unrecognised token must never silently WIDEN the
+/// failure window — the #131/FBL-14 rule).
+pub const ENV_RECALL_EMBED_BUDGET_MS: &str = "AI_MEMORY_RECALL_EMBED_BUDGET_MS";
+
+/// #2577 — compiled default for [`ENV_RECALL_EMBED_BUDGET_MS`].
+///
+/// 2000 ms is ~4x the p99 (492 ms) and ~13x the p50 (156 ms) measured for
+/// a healthy `openrouter` round trip on the #2576/#2577 reference corpus,
+/// so under the measured distribution it fires on approximately nothing —
+/// it is a TAIL cutter aimed at the sampled 39.3 s stall, not a throughput
+/// governor. It is also the substrate's own declared read-class ceiling
+/// (`crate::hooks::timeouts::READ_CLASS_DEADLINE_MS`), so the codebase does
+/// not now hold two different answers to "how long may a read spend on an
+/// out-of-process side quest".
+pub const RECALL_EMBED_BUDGET_MS_DEFAULT: u64 = 2_000;
+
+/// #2577 — capacity (entries) of the process-wide query-embedding cache.
+/// `0` disables caching entirely.
+pub const ENV_QUERY_EMBED_CACHE_ENTRIES: &str = "AI_MEMORY_QUERY_EMBED_CACHE_ENTRIES";
+
+/// #2577 — compiled default for [`ENV_QUERY_EMBED_CACHE_ENTRIES`].
+///
+/// 512 entries bounds the cache at ~1.5 MB for a 768-dim model and ~6 MB
+/// for a 3072-dim model — a fixed ceiling that does not grow with corpus,
+/// namespace, or tenant count.
+pub const QUERY_EMBED_CACHE_ENTRIES_DEFAULT: usize = 512;
+
+/// #2577 — how long a cached query vector may be reused, in seconds.
+///
+/// A query embedding is a pure function of `(text, model, prefix scheme)`,
+/// and the cache key carries the model + prefix scheme via the
+/// [`embedding_space_fingerprint`], so a LOCAL model swap can never serve a
+/// foreign-space vector — it is a key change, hence a miss. The TTL exists
+/// for the one hazard the key cannot express: a REMOTE provider silently
+/// re-training or re-pointing a model behind a stable id, which would leave
+/// cached query vectors in the old space while newly-written ROW vectors
+/// land in the new one. A bounded TTL caps that divergence window.
+const QUERY_EMBED_CACHE_TTL_SECS: u64 = 900;
+
+/// Cached resolution of [`ENV_RECALL_EMBED_BUDGET_MS`]. Read on every
+/// recall, so resolved once and cached — the `strict_dim_enabled` /
+/// `strict_embed_model_match_enabled` direct-read pattern (`src/hnsw.rs`).
+///
+/// Deliberately NOT a boot-seeded `OnceLock`: a seed-based knob is inert in
+/// any process that does not cross the seeding funnel, which is the #2233
+/// "defaults lie" class. A direct cached read is correct in every process,
+/// including CLI one-shots and library embedders.
+///
+/// `u64::MAX` is the uninitialised sentinel (an unreachable budget value).
+static RECALL_EMBED_BUDGET_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// The effective recall-path query-embed budget for this process.
+/// `None` when the operator explicitly disabled it with `0`.
+#[must_use]
+pub fn recall_embed_budget() -> Option<std::time::Duration> {
+    let cached = RECALL_EMBED_BUDGET_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let ms = if cached == u64::MAX {
+        let resolved = match std::env::var(ENV_RECALL_EMBED_BUDGET_MS) {
+            Err(_) => RECALL_EMBED_BUDGET_MS_DEFAULT,
+            Ok(raw) => match raw.trim().parse::<u64>() {
+                // Explicit 0 = disabled (tri-state, #2032 M3 precedent).
+                Ok(v) => v,
+                Err(_) => {
+                    tracing::warn!(
+                        target: "recall.embed.budget",
+                        value = %raw,
+                        default_ms = RECALL_EMBED_BUDGET_MS_DEFAULT,
+                        "unparseable {ENV_RECALL_EMBED_BUDGET_MS}; falling back to the \
+                         compiled default (an unrecognised token must never widen the \
+                         failure window)"
+                    );
+                    RECALL_EMBED_BUDGET_MS_DEFAULT
+                }
+            },
+        };
+        RECALL_EMBED_BUDGET_MS.store(resolved, std::sync::atomic::Ordering::Relaxed);
+        resolved
+    } else {
+        cached
+    };
+    if ms == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_millis(ms))
+    }
+}
+
+/// Test-only override for the #2577 budget cache (the
+/// `set_strict_dim_for_test` twin — avoids the #2115/#2146 env-lock
+/// hazard). `None` re-reads the env on the next call. Process-global:
+/// restore `None` before returning.
+#[doc(hidden)]
+pub fn set_recall_embed_budget_for_test(forced: Option<u64>) {
+    RECALL_EMBED_BUDGET_MS.store(
+        forced.unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Cached resolution of [`ENV_QUERY_EMBED_CACHE_ENTRIES`]. `usize::MAX` is
+/// the uninitialised sentinel.
+static QUERY_EMBED_CACHE_ENTRIES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// The effective query-embedding cache capacity for this process.
+#[must_use]
+pub fn query_embed_cache_capacity() -> usize {
+    let cached = QUERY_EMBED_CACHE_ENTRIES.load(std::sync::atomic::Ordering::Relaxed);
+    if cached != usize::MAX {
+        return cached;
+    }
+    let resolved = std::env::var(ENV_QUERY_EMBED_CACHE_ENTRIES)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(QUERY_EMBED_CACHE_ENTRIES_DEFAULT);
+    QUERY_EMBED_CACHE_ENTRIES.store(resolved, std::sync::atomic::Ordering::Relaxed);
+    resolved
+}
+
+/// Test-only override for the #2577 cache-capacity cache.
+#[doc(hidden)]
+pub fn set_query_embed_cache_capacity_for_test(forced: Option<usize>) {
+    QUERY_EMBED_CACHE_ENTRIES.store(
+        forced.unwrap_or(usize::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// #2577 — cache key for a query embedding.
+///
+/// The query text is stored as a SHA-256 digest, never in cleartext: the
+/// cache is a long-lived process-global, and recall context is caller-
+/// supplied free text that may carry sensitive material. Hashing keeps raw
+/// query strings out of a heap dump / core file without changing the
+/// lookup semantics.
+///
+/// The digest is over the EXACT bytes handed to the embedder — no case
+/// folding, no whitespace collapsing, no unicode normalisation. A lossy
+/// fold would let two DIFFERENT queries collide onto one vector, which is
+/// the only way this cache could produce a wrong result.
+///
+/// `space` is the [`embedding_space_fingerprint`] of the embedder, read at
+/// LOOKUP time. It carries the canonical model id and the prefix scheme, so
+/// (a) a model swap changes the key rather than requiring an invalidation
+/// event that some funnel could forget to fire, and (b) an asymmetric
+/// (nomic) query vector can never be served where a document vector is
+/// expected, or vice versa.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct QueryEmbedKey {
+    digest: [u8; 32],
+    space: String,
+}
+
+struct QueryEmbedCacheEntry {
+    vector: Arc<Vec<f32>>,
+    inserted: std::time::Instant,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct QueryEmbedCache {
+    entries: std::collections::HashMap<QueryEmbedKey, QueryEmbedCacheEntry>,
+    tick: u64,
+    hits: u64,
+    misses: u64,
+}
+
+static QUERY_EMBED_CACHE: std::sync::OnceLock<std::sync::Mutex<QueryEmbedCache>> =
+    std::sync::OnceLock::new();
+
+fn query_embed_cache() -> &'static std::sync::Mutex<QueryEmbedCache> {
+    QUERY_EMBED_CACHE.get_or_init(|| std::sync::Mutex::new(QueryEmbedCache::default()))
+}
+
+fn query_embed_key(text: &str, space: &str) -> QueryEmbedKey {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let digest: [u8; 32] = hasher.finalize().into();
+    QueryEmbedKey {
+        digest,
+        space: space.to_string(),
+    }
+}
+
+/// #2577 — observed cache statistics `(hits, misses, live entries)`.
+/// Exposed for tests and for the operator-facing counters; carries NO
+/// cache CONTENT, so it can never surface a query string.
+#[must_use]
+#[doc(hidden)]
+pub fn query_embed_cache_stats() -> (u64, u64, usize) {
+    query_embed_cache()
+        .lock()
+        .map_or((0, 0, 0), |c| (c.hits, c.misses, c.entries.len()))
+}
+
+/// #2577 — drop every cached query vector. Test-only; the cache is a
+/// disposable derived artifact, so clearing it can never lose data.
+#[doc(hidden)]
+pub fn clear_query_embed_cache() {
+    if let Ok(mut c) = query_embed_cache().lock() {
+        c.entries.clear();
+        c.tick = 0;
+        c.hits = 0;
+        c.misses = 0;
+    }
+}
+
+/// #2577 — the ONE funnel every recall surface crosses to turn a query
+/// string into a query vector.
+///
+/// Applies, in order: the bounded cache ([`ENV_QUERY_EMBED_CACHE_ENTRIES`])
+/// and the wall-clock budget ([`ENV_RECALL_EMBED_BUDGET_MS`]). Returns
+/// `None` when no vector could be produced within budget — the caller then
+/// runs keyword-only and reports `mode:keyword`, which is the #1593 degrade
+/// posture applied to slowness.
+///
+/// Callers MUST route through this rather than calling
+/// [`Embed::embed_query`] directly on a read path; the funnel is pinned by
+/// `tests/embed_budget_funnel_ceiling_2577.rs`.
+#[must_use]
+pub fn recall_query_embedding(embedder: &dyn Embed, text: &str) -> Option<Vec<f32>> {
+    let capacity = query_embed_cache_capacity();
+    // #2577 — cache ONLY when the embedder declares a space that is a
+    // faithful identifier of its vectors. `None` (the trait default) opts
+    // out: see [`Embed::query_cache_space`] for why keying on
+    // `space_fingerprint` alone is unsound and how it produced a
+    // `mode:hybrid` response from an embedder that never ran.
+    let key = embedder
+        .query_cache_space()
+        .filter(|_| capacity > 0)
+        .map(|space| query_embed_key(text, &space));
+
+    if let Some(k) = key.as_ref()
+        && let Ok(mut cache) = query_embed_cache().lock()
+    {
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        let ttl = std::time::Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS);
+        let fresh = cache
+            .entries
+            .get(k)
+            .is_some_and(|e| e.inserted.elapsed() < ttl);
+        if fresh {
+            if let Some(e) = cache.entries.get_mut(k) {
+                e.last_used = tick;
+                let hit = Arc::clone(&e.vector);
+                cache.hits = cache.hits.saturating_add(1);
+                drop(cache);
+                crate::metrics::inc_query_embed_cache_hit();
+                return Some((*hit).clone());
+            }
+        } else {
+            // Expired entries are evicted on observation so a stale vector
+            // can never be served after the TTL window.
+            cache.entries.remove(k);
+        }
+        cache.misses = cache.misses.saturating_add(1);
+    }
+
+    let budget = recall_embed_budget();
+    let started = std::time::Instant::now();
+    let vector = match embedder.embed_query_bounded(text, budget) {
+        Ok(v) => v,
+        Err(e) => {
+            // DEGRADE, never fail the read: the caller falls back to
+            // keyword/FTS and says so on the wire.
+            tracing::warn!(
+                target: "recall.embed.degraded",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                budget_ms = budget.map_or(0, |b| b.as_millis() as u64),
+                error = %e,
+                "query embedding unavailable within budget; recall degrades to keyword \
+                 (#2577). Results will be FEWER and FTS-ranked, never wrong — the \
+                 response reports mode:keyword."
+            );
+            crate::metrics::inc_recall_embed_degraded();
+            return None;
+        }
+    };
+
+    if let Some(k) = key
+        && let Ok(mut cache) = query_embed_cache().lock()
+    {
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if cache.entries.len() >= capacity
+            && !cache.entries.contains_key(&k)
+            && let Some(victim) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            cache.entries.remove(&victim);
+        }
+        cache.entries.insert(
+            k,
+            QueryEmbedCacheEntry {
+                vector: Arc::new(vector.clone()),
+                inserted: std::time::Instant::now(),
+                last_used: tick,
+            },
+        );
+    }
+    Some(vector)
+}
+
+pub(crate) const MINILM_MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
 #[allow(dead_code)]
 const MINILM_DIM: usize = 384;
 const MAX_SEQ_LEN: usize = 256;
@@ -44,10 +391,6 @@ const MAX_SEQ_LEN: usize = 256;
 /// budget we abandon it and fall back to the offline/keyword path
 /// (`load_from_fallback`), matching the existing degraded-load contract.
 const HF_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
-/// Fallback subdirectory under $HOME for pre-downloaded `MiniLM` model files
-const FALLBACK_MODEL_SUBDIR: &str =
-    ".cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/snapshots/main";
-
 /// Nomic model ID and Ollama tag
 pub(crate) const NOMIC_OLLAMA_MODEL: &str = "nomic-embed-text";
 /// #1598 — case-insensitive substring identifying the nomic-embed
@@ -72,6 +415,254 @@ const NOMIC_DIM: usize = 768;
 /// canonical v1.5 prefixes (trailing space is part of the prefix).
 const NOMIC_PREFIX_DOCUMENT: &str = "search_document: ";
 const NOMIC_PREFIX_QUERY: &str = "search_query: ";
+
+/// #2168 — embedding-space fingerprint prefix-scheme tokens. The scheme
+/// axis records HOW a model prepends retrieval task instructions, so two
+/// peers on the SAME model id but different prefix behaviour (the #1520
+/// nomic asymmetric `search_document:` / `search_query:` scheme vs a
+/// symmetric model) are distinguished at the federation receive gate
+/// (M-DOCUMENTED-MAGIC).
+const PREFIX_SCHEME_NONE: &str = "none";
+const PREFIX_SCHEME_NOMIC_TASK_V1: &str = "nomic-task-v1";
+
+/// #2168 (SEC, data-integrity) — canonical embedding-space fingerprint
+/// used by the federation receive gate (`sync_push`, both backends) to
+/// reject a same-dimension vector produced by a DIFFERENT embedding model
+/// / prefix scheme. A same-dim vector from model A lives in a different
+/// coordinate space than one from model B: stored verbatim it silently
+/// poisons this node's cosine recall (no error, a numerically-valid but
+/// semantically-meaningless score). This generalises the existing
+/// dim-equality gate into a vector-space IDENTITY check.
+///
+/// The fingerprint is `<canonical_model_id>#<prefix_scheme>`; the vector
+/// DIMENSION is DELIBERATELY excluded — it stays on the separate dim gate
+/// (`receiver_dim == se.dim`) so there is one SSOT per axis
+/// (M-DOCUMENTED-MAGIC).
+///
+/// `model` accepts the display prose carried by
+/// [`crate::federation::ShippedEmbedding::model`] /
+/// [`Embedder::model_description`] (`"<id> (<dim>-dim, <origin>)"`) OR a
+/// bare model id: the id is the token before the ` (` suffix, lowercased.
+/// The prefix scheme is derived from that id EXACTLY as the local embed
+/// path derives it ([`Embedder::model_requires_nomic_prefix`], the #1520
+/// predicate), so a receiver and a well-behaved peer on the same model
+/// mint the SAME fingerprint WITHOUT any wire change. Distinct model ids
+/// NEVER collide, so the gate can produce a false MISMATCH (→ a safe
+/// local re-embed) but NEVER a false MATCH (→ corruption): degrade, never
+/// corrupt (#2168 CORE INVARIANT). M-STRONG-TYPES-GUARD.
+///
+/// **[#2177] The `#<prefix_scheme>` axis is MODEL-IMPLIED, not an
+/// independently transmitted wire value.** Both sides (the receiver's own
+/// fingerprint AND its canonicalisation of the shipped `model` string) call
+/// the SAME [`Embedder::model_requires_nomic_prefix`] predicate against the
+/// (folded) model id — the scheme is a pure function of the id, computed
+/// locally, never read off the wire. This is intentional and is what keeps
+/// the gate wire-back-compat with zero wire changes across DIFFERENT model
+/// ids. The residual: it CANNOT discriminate two peers on the SAME model id
+/// whose binaries apply DIFFERENT prefix behaviour (e.g. a future release
+/// that starts sending `task_type` for a role-asymmetric model this
+/// predicate doesn't yet know about, or any future edit to the
+/// `model_requires_nomic_prefix` table) — such a divergence would silently
+/// mint the SAME fingerprint on both sides today. Promoting an explicit
+/// `prefix_scheme` field onto the wire (`ShippedEmbedding`, additive +
+/// `#[serde(default)]`) so a sender can assert its scheme independently of
+/// the receiver's local derivation is DEFERRED to v1.x (tracked by #2177);
+/// until then, this function is the SSOT for the implication and
+/// `space_fingerprint_2168_tests::prefix_scheme_is_derived_from_model_id_2177`
+/// pins it so a future change to the predicate can't silently drift this
+/// axis without the test catching it.
+//
+// #2167 GENERALISATION (shared SSOT for federation-gate + per-row write-stamp +
+// recall-gate + adoption): the body below keeps #2168's prose-strip AND adds
+// the #2167 daemon-native family-fold + `:latest`-strip so every spelling of
+// the two native families collapses to one id (snake wire form `nomic_embed_v15`,
+// shortname `all-minilm`, Ollama tag, HF id). The prefix is derived from the
+// FOLDED (canonical) id so `nomic_embed_v15` (underscore — misses the
+// hyphenated `nomic-embed` needle) still yields `nomic-task-v1` via its fold.
+#[must_use]
+pub fn embedding_space_fingerprint(model: &str) -> String {
+    // 1. Strip #2168's model_description() prose suffix (`"id (prose)"` → id).
+    let bare = model
+        .split_once(" (")
+        .map_or(model, |(head, _)| head)
+        .trim();
+    // 2. Fold the two daemon-native families to their canonical HF id; else
+    //    lowercase + strip ONE trailing `:latest` (Ollama's implicit default;
+    //    any other tag e.g. `:v1.5` is version-meaningful and kept).
+    let id = if let Some(known) = crate::config::EmbeddingModel::from_canonical_id(bare) {
+        known.hf_model_id().to_ascii_lowercase()
+    } else {
+        let lowered = bare.to_ascii_lowercase();
+        lowered
+            .strip_suffix(":latest")
+            .unwrap_or(&lowered)
+            .to_string()
+    };
+    // 3. Prefix from the CANONICAL (post-fold) id via the live embed predicate.
+    let scheme = if Embedder::model_requires_nomic_prefix(&id) {
+        PREFIX_SCHEME_NOMIC_TASK_V1
+    } else {
+        PREFIX_SCHEME_NONE
+    };
+    format!("{id}#{scheme}")
+}
+
+/// v1.0.0 #2167 (S8 restore/migrate heal) — the process-wide ACTIVE
+/// embedding-space fingerprint, seeded once at every embedder-construction
+/// boot site (serve / mcp) from the resolved model, alongside the §5
+/// adoption + §6 census. Read by the archive-RESTORE heal
+/// ([`crate::storage::restore_archived`] /
+/// [`crate::storage::restore_archived_for_caller`] /
+/// `PostgresStore::archive_restore`) to classify a restored row's carried
+/// `embedding_space`:
+/// - space == active → the vector restores INTACT (no perf regression /
+///   no needless re-embed on a homogeneous corpus);
+/// - space != active OR (vector present but space NULL) → the whole
+///   embedding trio (`embedding`/`embedding_dim`/`embedding_space`) is
+///   NULLed so the existing `list_unembedded` backfill re-embeds the row
+///   from the durable text under the LIVE space = SELF-HEAL.
+///
+/// `None` (unseeded: a keyword-only process, or a CLI verb that resolved no
+/// embedder) makes the heal carry any STAMPED vector verbatim, but STILL
+/// NULLs a vector with NO provenance (`embedding_space IS NULL`) — an
+/// unverifiable vector is never re-introduced as valid. Degrade, never
+/// corrupt (North Star).
+static ACTIVE_EMBEDDING_SPACE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Seed (or clear, with `None`) the process-wide active embedding-space
+/// fingerprint. Idempotent; the last writer wins. Called at every boot
+/// site that resolves an embedder, and by tests. A poisoned lock is
+/// tolerated (the seed is best-effort — a failed seed degrades the restore
+/// heal to its `None` posture, which is still safe).
+pub fn set_active_embedding_space(space: Option<String>) {
+    if let Ok(mut guard) = ACTIVE_EMBEDDING_SPACE.write() {
+        *guard = space;
+    }
+}
+
+/// Read the process-wide active embedding-space fingerprint (`None` when
+/// unseeded). See [`set_active_embedding_space`].
+#[must_use]
+pub fn active_embedding_space() -> Option<String> {
+    ACTIVE_EMBEDDING_SPACE.read().ok().and_then(|g| g.clone())
+}
+
+#[cfg(test)]
+mod space_fingerprint_2168_tests {
+    use super::embedding_space_fingerprint;
+
+    /// The display prose carried on the wire and a bare model id parse to
+    /// the SAME fingerprint — the receiver derives the shipped fingerprint
+    /// from `se.model` (prose) and its own from `model_description()`
+    /// (prose) with byte-identical logic, and a future bare-id sender
+    /// still matches.
+    #[test]
+    fn prose_and_bare_id_agree() {
+        let prose = embedding_space_fingerprint("nomic-embed-text (768-dim, remote)");
+        let bare = embedding_space_fingerprint("nomic-embed-text");
+        assert_eq!(prose, bare, "prose suffix must not change the fingerprint");
+        // #2167 generalisation: the daemon-native nomic family FOLDS to its
+        // canonical HF id (so every spelling — Ollama tag, snake wire form,
+        // HF id — collapses to one space).
+        assert_eq!(prose, "nomic-ai/nomic-embed-text-v1.5#nomic-task-v1");
+    }
+
+    /// Two DIFFERENT 768-dim models (the exact #2168 attack: a
+    /// heterogeneous fleet where peer A runs nomic-768 and peer B runs
+    /// granite-768) mint DIFFERENT fingerprints, so the gate refuses the
+    /// foreign vector even though the dim gate would pass.
+    #[test]
+    fn same_dim_foreign_model_differs() {
+        let nomic = embedding_space_fingerprint("nomic-embed-text (768-dim, remote)");
+        let granite = embedding_space_fingerprint("granite-embedding (768-dim, remote)");
+        assert_ne!(
+            nomic, granite,
+            "same-dim foreign-model fingerprints must differ (#2168)"
+        );
+        assert_eq!(granite, "granite-embedding#none");
+    }
+
+    /// The local MiniLM embedder and a remote nomic embedder mint
+    /// different fingerprints (different id AND different prefix scheme).
+    #[test]
+    fn local_minilm_differs_from_nomic() {
+        let minilm = embedding_space_fingerprint("all-MiniLM-L6-v2 (384-dim, local)");
+        let nomic = embedding_space_fingerprint("nomic-embed-text (768-dim, remote)");
+        // #2167 generalisation: the daemon-native MiniLM family folds to its
+        // canonical HF id.
+        assert_eq!(minilm, "sentence-transformers/all-minilm-l6-v2#none");
+        assert_ne!(minilm, nomic);
+    }
+
+    /// The prefix-scheme axis (#1520): the nomic family carries the
+    /// asymmetric task-prefix scheme; a non-nomic model carries `none`.
+    /// Recording the scheme explicitly guards cross-version drift of the
+    /// prefix logic even when the model id is identical.
+    #[test]
+    fn prefix_scheme_axis_is_recorded() {
+        assert!(embedding_space_fingerprint("nomic-embed-text").ends_with("#nomic-task-v1"));
+        assert!(embedding_space_fingerprint("bge-base-en-v1.5").ends_with("#none"));
+    }
+
+    /// Case / whitespace normalisation so two spellings of the same model
+    /// id do not produce a spurious MISMATCH.
+    #[test]
+    fn id_is_case_and_whitespace_normalised() {
+        assert_eq!(
+            embedding_space_fingerprint("  Nomic-Embed-Text (768-dim, remote)  "),
+            embedding_space_fingerprint("nomic-embed-text"),
+        );
+    }
+
+    /// **[#2177]** Pins the model→prefix-scheme implication explicitly:
+    /// the `#<scheme>` half of the fingerprint is NOT an independently
+    /// transmitted axis — it is always exactly
+    /// `super::Embedder::model_requires_nomic_prefix(<canonical id>)`
+    /// re-derived from the fingerprint's own id half. This test fails the
+    /// moment a future change makes the fingerprint compute the scheme via
+    /// a DIFFERENT code path than the local embed-prefix decision (the
+    /// prose in [`super::embedding_space_fingerprint`] documents WHY this
+    /// coupling exists and what the deferred v1.x explicit-field follow-up
+    /// looks like).
+    #[test]
+    fn prefix_scheme_is_derived_from_model_id_2177() {
+        let cases = [
+            // (input, expect nomic-task-v1 scheme)
+            ("nomic-embed-text", true),
+            ("nomic-embed-text-v1.5", true),
+            ("nomic-ai/nomic-embed-text-v1.5", true),
+            ("granite-embedding", false),
+            ("bge-base-en-v1.5", false),
+            ("all-MiniLM-L6-v2", false),
+            ("sentence-transformers/all-MiniLM-L6-v2", false),
+        ];
+        for (model, expect_nomic_scheme) in cases {
+            let fp = embedding_space_fingerprint(model);
+            let (id, scheme) = fp
+                .split_once('#')
+                .unwrap_or_else(|| panic!("fingerprint {fp:?} missing '#' separator"));
+            // The scheme axis must equal a FRESH call of the same
+            // #1520 predicate against the fingerprint's own (canonical,
+            // post-fold) id — i.e. the scheme is model-IMPLIED, never an
+            // independently-set value.
+            let recomputed = super::Embedder::model_requires_nomic_prefix(id);
+            assert_eq!(
+                recomputed, expect_nomic_scheme,
+                "model={model} id={id} scheme={scheme}"
+            );
+            let expected_scheme = if recomputed {
+                super::PREFIX_SCHEME_NOMIC_TASK_V1
+            } else {
+                super::PREFIX_SCHEME_NONE
+            };
+            assert_eq!(
+                scheme, expected_scheme,
+                "model={model}: fingerprint scheme must equal \
+                 model_requires_nomic_prefix(id) — the axis is model-implied (#2177)"
+            );
+        }
+    }
+}
 
 /// Retrieval role of a text handed to the embedder. Drives the
 /// asymmetric task-instruction prefix for backends that require one
@@ -190,6 +781,96 @@ pub fn oversize_embed_reason(byte_len: usize) -> Option<String> {
         .then(|| format!("content {byte_len} bytes exceeds embed cap {EMBED_MAX_BYTES} bytes"))
 }
 
+/// #8907 — the caller-safe `embed_status_reason` of an embedder runtime
+/// error that is not a bounded provider diagnostic (#3648).
+pub const EMBED_FAILED_REASON: &str = "embedding_failed";
+
+/// #8907 X-5 — the `embed_status_reason` of an embed whose input is empty.
+pub const EMPTY_CONTENT_REASON: &str = "empty content";
+
+/// #8907 X-5 — the `embed_status_reason` of an embedder that answered with
+/// an empty vector (stored as no vector: NULL, I-3).
+pub const EMPTY_VECTOR_REASON: &str = "embedder returned empty vector";
+
+/// #8907 X-5 — the `embed_status_reason` of an embed whose blocking task did
+/// not complete (panicked or was cancelled), on every write surface.
+pub const EMBED_TASK_INCOMPLETE_REASON: &str = "embed task did not complete";
+
+/// #8907 — the `embed_status_reason` of a content-changing write on a
+/// surface with no embedder: the store cleared the stale vector and there
+/// is nothing to compute the new one with.
+pub const NO_EMBEDDER_REASON: &str = "no embedder configured";
+
+/// #8907 — the status a content-changing write reports when the surface
+/// has no embedder (the stale vector is cleared, none replaces it).
+#[must_use]
+pub fn no_embedder_status() -> EmbedStatus {
+    EmbedStatus::Skipped(NO_EMBEDDER_REASON.to_string())
+}
+
+/// #8907 / #8948 — the ONE embed decision every write funnels through, over
+/// any [`Embed`] implementor (the production [`Embedder`], the MCP `dyn
+/// Embed` handle, a test seam). [`Embedder::embed_with_status`] delegates
+/// here, so the store path and every content-changing update path share one
+/// classification:
+///
+/// * Empty input → `(None, Skipped("empty content"))`
+/// * Input larger than [`EMBED_MAX_BYTES`] → `(None, Skipped(reason))`
+/// * Embedder errors or returns an empty vector → `(None, Failed(reason))`
+/// * Otherwise → `(Some(vec), Indexed)`
+///
+/// A caller that gets `None` back must leave the row WITHOUT a vector (the
+/// store layer already cleared it on a content change) and report the
+/// outcome with [`attach_embed_status`]; it never keeps the old vector.
+pub fn embed_document_with_status(
+    embedder: &dyn Embed,
+    text: &str,
+) -> (Option<Vec<f32>>, EmbedStatus) {
+    if text.is_empty() {
+        return (None, EmbedStatus::Skipped(EMPTY_CONTENT_REASON.to_string()));
+    }
+    if let Some(reason) = oversize_embed_reason(text.len()) {
+        return (None, EmbedStatus::Skipped(reason));
+    }
+    match embedder.embed(text) {
+        Ok(v) if v.is_empty() => (None, EmbedStatus::Failed(EMPTY_VECTOR_REASON.to_string())),
+        Ok(v) => (Some(v), EmbedStatus::Indexed),
+        Err(e) => {
+            // #3648: arbitrary local/remote error chains are not caller-safe.
+            // Downcast only the bounded provider diagnostic; discard all contexts.
+            let reason = e
+                .downcast_ref::<crate::llm::ProviderError>()
+                .map_or_else(|| EMBED_FAILED_REASON.to_string(), ToString::to_string);
+            // Provider errors are sanitized upstream; preserve local causes for operators.
+            tracing::warn!(target: "embeddings.degrade", reason = %format_args!("{e:#}"), "embed_with_status: embedder failed");
+            (None, EmbedStatus::Failed(reason))
+        }
+    }
+}
+
+/// #8907 — stamp the degraded-embedding marker on a write response: the
+/// `embed_status` / `embed_status_reason` keys the HTTP create path has
+/// always emitted (`handlers/create.rs`), now shared by every update path.
+/// A no-op for [`EmbedStatus::Indexed`] and for a non-object response.
+pub fn attach_embed_status(response: &mut serde_json::Value, status: &EmbedStatus) {
+    if !status.is_degraded() {
+        return;
+    }
+    if let Some(obj) = response.as_object_mut() {
+        obj.insert(
+            "embed_status".to_string(),
+            serde_json::Value::from(status.as_str()),
+        );
+        let reason = status.reason();
+        if !reason.is_empty() {
+            obj.insert(
+                "embed_status_reason".to_string(),
+                serde_json::Value::from(reason),
+            );
+        }
+    }
+}
+
 /// v0.7.0 L0.7 — minimal dyn-compatible trait that abstracts "produces
 /// embedding vectors" away from the concrete [`Embedder`] enum.
 ///
@@ -234,6 +915,34 @@ pub trait Embed: Send + Sync {
         self.embed(text)
     }
 
+    /// v1.0.0 #2577 — [`Embed::embed_query`] under a wall-clock budget.
+    ///
+    /// The default implementation IGNORES `budget` and delegates, which is
+    /// correct for every implementor that cannot stall on a network: the
+    /// local candle MiniLM backend is CPU-bound and bounded by its own
+    /// sequence cap, and the test `MockEmbedder` is immediate. Only the
+    /// REMOTE arm of the production [`Embedder`] can hang on a third party,
+    /// and only it overrides this.
+    ///
+    /// This asymmetry is deliberate rather than an omission. A budget can
+    /// only be honoured where the work is CANCELLABLE — an in-flight
+    /// `reqwest` future is (dropping it aborts the request); a synchronous
+    /// candle forward pass is not, and "bounding" it would mean abandoning
+    /// a thread that keeps burning CPU, which is worse than waiting.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Embed::embed_query`], plus a budget-expiry error from
+    /// implementors that honour `budget`.
+    fn embed_query_bounded(
+        &self,
+        text: &str,
+        budget: Option<std::time::Duration>,
+    ) -> Result<Vec<f32>> {
+        let _ = budget;
+        self.embed_query(text)
+    }
+
     /// Produce embedding vectors for a batch of texts. Default
     /// implementation calls [`Embed::embed`] in a loop; implementors
     /// may override to do native batching.
@@ -252,6 +961,66 @@ pub trait Embed: Send + Sync {
     /// reports a dead endpoint truthfully.
     fn is_degraded(&self) -> bool {
         false
+    }
+
+    /// #3063 — canonical model id of the CONSTRUCTED embedder for the
+    /// capabilities surface, or `None` when the impl carries none (test
+    /// doubles / abstract impls). Exposed on `dyn Embed` because the
+    /// `memory_capabilities` dispatch holds the embedder as `&dyn Embed`. The
+    /// production [`Embedder`] overrides this (and [`Embed::embedding_dim`])
+    /// with its real values so `/capabilities` reports what actually loaded,
+    /// not the resolved-config default. Default `None` → capabilities leaves
+    /// the config-resolved value unchanged.
+    fn embedding_model_id(&self) -> Option<String> {
+        None
+    }
+
+    /// #3063 — vector dimensionality of the CONSTRUCTED embedder, or `None`
+    /// for impls that report none. See [`Embed::embedding_model_id`].
+    fn embedding_dim(&self) -> Option<usize> {
+        None
+    }
+
+    /// #2167 — the [`embedding_space_fingerprint`] of the vectors this embedder
+    /// produces, exposed on the `dyn Embed` interface so the trait-generic
+    /// backfill sweep ([`crate::store::run_embedding_backfill_on_store`],
+    /// [`crate::mcp::run_embedding_backfill_with_batch_size`]) can stamp the
+    /// live space without a concrete `Embedder`. The production [`Embedder`]
+    /// overrides it (delegating to its inherent #2168 `space_fingerprint`); the
+    /// default here is a stable sentinel (a mock embedder's vectors are never
+    /// scored against a live query in production).
+    fn space_fingerprint(&self) -> String {
+        embedding_space_fingerprint("mock-embedder")
+    }
+
+    /// v1.0.0 #2577 — the key under which this embedder's query vectors may
+    /// be cached process-wide, or `None` to opt OUT of caching entirely.
+    ///
+    /// **Defaults to `None`, and that default is load-bearing.** The cache
+    /// is shared by the whole process and keyed on the embedding SPACE, so
+    /// caching is only sound when the reported space is a faithful
+    /// identifier of the vectors produced — i.e. when two embedders that
+    /// report the same space really do produce the same vector for the same
+    /// text. [`Embed::space_fingerprint`]'s own default returns a single
+    /// CONSTANT sentinel for every implementor that does not override it,
+    /// so that value CANNOT serve as a cache key: two unrelated embedders
+    /// would collide, and one could be served the other's vectors.
+    ///
+    /// That is not a hypothetical. It was caught by CI on the first run of
+    /// this feature: with the cache keyed on `space_fingerprint`, a
+    /// deliberately-FAILING embedder was served a previous test's cached
+    /// vector, never called at all, and the recall reported `mode:hybrid`
+    /// when it should have degraded to `mode:keyword`. A cache that can
+    /// mask an embedder failure and then claim a semantic ranking it never
+    /// performed is a WRONG RESULT on the wire, not a slow one.
+    ///
+    /// So the opt-in is explicit and the fail-safe direction is "do not
+    /// cache": an implementor that has not reasoned about this gets correct
+    /// behaviour at the cost of a remote round trip. Only the production
+    /// [`Embedder`] overrides it, because only its fingerprint is derived
+    /// from the resolved model id + prefix scheme.
+    fn query_cache_space(&self) -> Option<String> {
+        None
     }
 }
 
@@ -304,7 +1073,17 @@ pub enum Embedder {
 /// with no operator-visible signal. This enum preserves the same `0.0`
 /// numerical fallback at the call site but lets recall *count and surface*
 /// the mismatch instead of swallowing it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// v1.0.0 #2167 — the space-identity axis extends this: a stored vector
+/// may share the query's DIMENSION yet live in a DIFFERENT vector space
+/// (a same-dim model swap), which the dim gate alone cannot catch. The
+/// two new variants let [`Embedder::cosine_similarity_space_checked`]
+/// exclude foreign / unverified rows from semantic scoring while recall
+/// counts and surfaces them (degraded, never wrong). `Copy` is dropped
+/// because [`CosineComparison::SpaceMismatch`] carries an owned space
+/// token (M-ERRORS-CANONICAL-STRUCTS — the `DimensionMismatch`
+/// precedent shape is preserved).
+#[derive(Debug, Clone, PartialEq)]
 pub enum CosineComparison {
     /// Both vectors share dimensionality; carries the cosine score.
     Comparable(f32),
@@ -317,6 +1096,19 @@ pub enum CosineComparison {
         /// Dimensionality of the stored embedding (legacy model).
         stored_dim: usize,
     },
+    /// v1.0.0 #2167 — the stored vector is VERIFIED in a DIFFERENT
+    /// embedding space than the live query embedder's (its
+    /// `embedding_space` token != the active fingerprint). NEVER scored;
+    /// remains keyword/FTS-recallable. Carries the stored space token so
+    /// telemetry / the heal WARN can name the offending fingerprint.
+    SpaceMismatch {
+        /// The stored row's `embedding_space` token (`<id>#<scheme>`).
+        stored_space: String,
+    },
+    /// v1.0.0 #2167 — the stored vector has NO provenance token
+    /// (`embedding_space IS NULL` after §5 adoption). NEVER scored;
+    /// remains keyword/FTS-recallable.
+    UnverifiedSpace,
 }
 
 impl Embedder {
@@ -329,9 +1121,7 @@ impl Embedder {
 
     /// Create a local candle embedder (MiniLM-L6-v2, 384-dim).
     pub fn new_local() -> Result<Self> {
-        let device = Device::Cpu;
-
-        let (config_path, tokenizer_path, weights_path) = if Self::remote_fetch_disabled() {
+        let paths = if Self::remote_fetch_disabled() {
             // Offline mode (#1501): skip the network HF-Hub fetch entirely and
             // rely solely on a pre-staged cache. This eliminates the cold-cache
             // concurrent-download race — many parallel `ai-memory recall`
@@ -346,12 +1136,42 @@ impl Embedder {
             match Self::download_within(HF_DOWNLOAD_TIMEOUT, Self::download_via_hf_hub) {
                 Ok(paths) => paths,
                 Err(e) => {
-                    eprintln!("ai-memory: hf-hub download failed ({e}), trying fallback dir");
+                    // #4284 — `tracing`, never `eprintln!`: this loader runs on a
+                    // worker thread while CLI verbs (`recall`) hold the
+                    // process-wide stderr lock for their whole run, so a stderr
+                    // write here blocks forever and the verb hangs instead of
+                    // degrading to keyword recall.
+                    tracing::warn!(error = %e, "hf-hub download failed, trying fallback dir");
                     Self::load_from_fallback()?
                 }
             }
         };
+        Self::build_local(paths)
+    }
 
+    /// #9509/#9515 - build the local embedder from the staged offline cache
+    /// ONLY. This constructor has no network branch at all, whatever the
+    /// environment holds, so a test that needs the real model can never
+    /// fetch it: a missing cache is the named [`Self::load_from_fallback`]
+    /// error. Hidden from the docs: it exists for the test suites.
+    ///
+    /// # Errors
+    /// The cache-miss error of [`Self::load_from_fallback`], or a model
+    /// build error.
+    #[doc(hidden)]
+    pub fn new_local_staged() -> Result<Self> {
+        Self::build_local(Self::load_from_fallback()?)
+    }
+
+    /// Build the candle `MiniLM` embedder from resolved model files.
+    fn build_local(
+        (config_path, tokenizer_path, weights_path): (
+            std::path::PathBuf,
+            std::path::PathBuf,
+            std::path::PathBuf,
+        ),
+    ) -> Result<Self> {
+        let device = Device::Cpu;
         let config_data =
             std::fs::read_to_string(&config_path).context("failed to read config.json")?;
         let config: Config =
@@ -440,16 +1260,49 @@ impl Embedder {
             // Keyword tier — embeddings disabled by the tier preset.
             return Ok(None);
         };
+        // #3627 — fail closed on a RETIRED or unknown embed selector.
+        // `is_api_embed_backend` classifies EVERYTHING that is not
+        // `ollama` as an API backend, and the URL ladder in
+        // `resolve_embeddings` ends at the loopback Ollama default, so an
+        // unrecognised selector would otherwise build an
+        // OpenAI-compatible embedder pointed at the wrong endpoint and
+        // return vectors from a model the operator never chose. Wrong
+        // vectors are wrong RANKING, i.e. wrong results — refuse instead
+        // (the #1593 degrade-loudly posture applied at construction).
+        // The accepted vocabulary is the documented one (`ollama`, the
+        // #1067 vendor aliases, or `openai-compatible` for self-hosted
+        // TEI / vLLM / llama.cpp), rendered once by
+        // `crate::config::RECOGNIZED_LLM_BACKENDS`.
+        if !crate::config::is_recognized_llm_backend(&resolved.backend) {
+            return Err(
+                crate::config::unrecognized_llm_backend_error(&resolved.backend)
+                    .context("refusing to build an embedder for an unrecognized backend (#3627)"),
+            );
+        }
+
         if crate::config::is_api_embed_backend(&resolved.backend) {
             let Some(dim) = resolved.embedding_dim else {
+                // v1.0.0 #2626 — this is also where an UNUSABLE
+                // `AI_MEMORY_EMBED_DIM` lands: the resolver fences a
+                // non-positive / unparseable pin off to UNKNOWN rather than
+                // falling through to the compiled table (which would resolve
+                // the exact width the operator was overriding), and the
+                // refusal therefore has to name the dim knobs too — a message
+                // that names only the MODEL knob leaves an env-configured
+                // operator with nowhere to go, which is the #2626 class.
                 anyhow::bail!(
                     "embedding model {:?} (backend {:?}) has no known vector dim — \
                      pick a model from the known-dims table (override with the \
-                     {} env var) or set the `[embeddings].dim` escape hatch in \
-                     config.toml (#1598)",
+                     {} env var) or pin the width explicitly with {} (env) or the \
+                     `[embeddings].dim` escape hatch in config.toml. NOTE: a {} \
+                     that is not a POSITIVE integer resolves the dim as UNKNOWN \
+                     and reaches here deliberately, rather than silently \
+                     embedding at another width (#1598, #2626)",
                     resolved.model,
                     resolved.backend,
                     crate::config::ENV_EMBED_MODEL,
+                    crate::config::ENV_EMBED_DIM,
+                    crate::config::ENV_EMBED_DIM,
                 );
             };
             // Keyless on-prem endpoints get an empty Bearer value (the
@@ -485,6 +1338,86 @@ impl Embedder {
         }
     }
 
+    /// #3822 (5-agent vote 4d3ea1c5, option A) — pinned sibling of
+    /// [`Self::from_resolved`] for the `internal-only` egress posture. The pin
+    /// applies to EGRESSING embed lanes ([`crate::config::embed_lane_egresses`]):
+    /// the API-embed lane via `new_openai_compatible_pinned`, and the
+    /// ollama+Nomic lane via `new_with_url_pinned` (#3933). `None` and the local
+    /// in-process candle embedder never egress and delegate to the
+    /// byte-identical-legacy [`Self::from_resolved`].
+    ///
+    /// # Errors
+    /// Same conditions as [`Self::from_resolved`], plus a pinned-client build
+    /// failure.
+    pub fn from_resolved_pinned(
+        resolved: &crate::config::ResolvedEmbeddings,
+        tier_model: Option<crate::config::EmbeddingModel>,
+        pin: Option<&crate::egress::PinnedTarget>,
+    ) -> Result<Option<Self>> {
+        let Some(pin) = pin else {
+            return Self::from_resolved(resolved, tier_model);
+        };
+        if !crate::config::embed_lane_egresses(&resolved.backend, tier_model) {
+            // #3933 — only an EGRESSING embed lane is gated/pinned; the local
+            // in-process candle embedder (MiniLmL6V2) never opens a socket, so
+            // it delegates unpinned to the byte-identical-legacy path.
+            return Self::from_resolved(resolved, tier_model);
+        }
+        if !crate::config::is_api_embed_backend(&resolved.backend) {
+            // #3933 — the ollama backend + Nomic model builds an OllamaClient to
+            // the resolved URL and EGRESSES, so it must be pinned to the
+            // boot-resolved addrs exactly as the API lane is, not left unpinned.
+            // `embed_lane_egresses` admits a NON-API lane here ONLY for
+            // `Some(NomicEmbedV15)`, so `tier_model` is Some — the else arm is
+            // UNREACHABLE, and failing loud beats silently disabling the embedder.
+            let Some(tier_model) = tier_model else {
+                unreachable!(
+                    "embed_lane_egresses admits a non-API embed lane only for Some(NomicEmbedV15) (#3933)"
+                )
+            };
+            let client = crate::llm::OllamaClient::new_with_url_pinned(
+                &resolved.url,
+                NOMIC_OLLAMA_MODEL,
+                &pin.host,
+                &pin.addrs,
+            )
+            .context("failed to build pinned Ollama embed client (#3933)")?;
+            return Self::for_model(tier_model, Some(Arc::new(client))).map(Some);
+        }
+        if tier_model.is_none() {
+            return Ok(None);
+        }
+        if !crate::config::is_recognized_llm_backend(&resolved.backend) {
+            return Err(
+                crate::config::unrecognized_llm_backend_error(&resolved.backend)
+                    .context("refusing to build an embedder for an unrecognized backend (#3627)"),
+            );
+        }
+        let Some(dim) = resolved.embedding_dim else {
+            anyhow::bail!(
+                "embedding model {:?} (backend {:?}) has no known vector dim — pin the width with {} (env) or `[embeddings].dim` (#1598, #2626)",
+                resolved.model,
+                resolved.backend,
+                crate::config::ENV_EMBED_DIM,
+            );
+        };
+        let api_key = resolved.api_key().unwrap_or_default();
+        let client = crate::llm::OllamaClient::new_openai_compatible_pinned(
+            &resolved.url,
+            &resolved.model,
+            api_key,
+            &pin.host,
+            &pin.addrs,
+        )
+        .context("failed to build pinned OpenAI-compatible embed client (#3822)")?
+        .with_embed_dimensions(resolved.requested_dim);
+        Ok(Some(Self::new_remote(
+            Arc::new(client),
+            resolved.model.clone(),
+            dim as usize,
+        )))
+    }
+
     /// Create an embedder for the specified model.
     ///
     /// - `MiniLmL6V2` → local candle embedder
@@ -501,7 +1434,9 @@ impl Embedder {
                 })?;
                 // Ensure the embedding model is pulled
                 if let Err(e) = client.ensure_embed_model(NOMIC_OLLAMA_MODEL) {
-                    eprintln!("ai-memory: warning: failed to pull nomic model: {e}");
+                    // #4284 — `tracing`, not `eprintln!` (see `new_local`): a CLI
+                    // verb holding the stderr lock would deadlock on this write.
+                    tracing::warn!(error = %e, "failed to pull nomic embed model");
                 }
                 Ok(Self::new_ollama(client))
             }
@@ -529,6 +1464,41 @@ impl Embedder {
                 model_name, dim, ..
             } => format!("{model_name} ({dim}-dim, remote)"),
         }
+    }
+
+    /// #3063 — canonical model identifier for the capabilities surface.
+    ///
+    /// Reports the model the process ACTUALLY constructed, NOT the
+    /// resolved-config default. The two diverge under the operator-
+    /// documented "embedding-guard-gap" fallback: config resolves the
+    /// nomic-768 tier preset while boot falls back to the local
+    /// MiniLM-384 embedder (e.g. `AI_MEMORY_NO_CONFIG=1`, or a configured
+    /// model the daemon cannot construct — see
+    /// [`crate::daemon_runtime::resolve_boot_embedder_model`]). The local
+    /// variant is ALWAYS `MiniLM` (the sole in-process model), so it
+    /// reports the [`crate::config::EmbeddingModel::MiniLmL6V2`] HF id;
+    /// the remote variant reports its operator-picked model id verbatim.
+    #[must_use]
+    pub fn capability_model_id(&self) -> String {
+        match self {
+            Self::Local { .. } => crate::config::EmbeddingModel::MiniLmL6V2
+                .hf_model_id()
+                .to_string(),
+            Self::Ollama { model_name, .. } => model_name.clone(),
+        }
+    }
+
+    /// #2168 (SEC, data-integrity) — this embedder's canonical
+    /// vector-space fingerprint. Thin wrapper over
+    /// [`embedding_space_fingerprint`] applied to
+    /// [`Embedder::model_description`], so the receiver and a well-behaved
+    /// peer on the SAME model mint the SAME fingerprint. Consumed by the
+    /// federation receive gate (`sync_push` on both backends) to reject a
+    /// same-dimension vector produced by a DIFFERENT embedding model /
+    /// prefix scheme before it is stored verbatim into the local space.
+    #[must_use]
+    pub fn space_fingerprint(&self) -> String {
+        embedding_space_fingerprint(&self.model_description())
     }
 
     /// #1598 / #1594 — true when the most recent remote embed call
@@ -563,12 +1533,63 @@ impl Embedder {
         self.embed_with_role(text, EmbedRole::Query)
     }
 
+    /// v1.0.0 #2577 — [`Self::embed_query`] under a wall-clock budget.
+    ///
+    /// The `Local` arm ignores the budget: a candle forward is CPU-bound,
+    /// bounded by [`MAX_SEQ_LEN`], and has no cancellation point. The
+    /// `Ollama` (remote) arm threads the budget into the HTTP call, where
+    /// dropping the in-flight future genuinely aborts the request.
+    ///
+    /// A budget expiry is latched as a degrade on the `degraded` flag —
+    /// identical to any other embed failure — so the capabilities surface
+    /// reports the remote endpoint's real posture (#1594), and it is
+    /// reported to the circuit breaker so repeated stalls fast-fail
+    /// instead of each paying the full budget.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the embed failure, or a budget-expiry error.
+    pub fn embed_query_bounded(
+        &self,
+        text: &str,
+        budget: Option<std::time::Duration>,
+    ) -> Result<Vec<f32>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(out) = self.test_hold_intercept_one(text) {
+            return out;
+        }
+        match self {
+            Self::Local { .. } => self.embed_with_role(text, EmbedRole::Query),
+            Self::Ollama {
+                client,
+                model_name,
+                degraded,
+                ..
+            } => {
+                let owned;
+                let payload = if Self::model_requires_nomic_prefix(model_name) {
+                    owned = format!("{}{}", EmbedRole::Query.nomic_prefix(), text);
+                    owned.as_str()
+                } else {
+                    text
+                };
+                let result = client.embed_text_with_budget(payload, model_name, budget);
+                degraded.store(result.is_err(), std::sync::atomic::Ordering::Relaxed);
+                result
+            }
+        }
+    }
+
     /// Generate an embedding for `text` under an explicit retrieval
     /// [`EmbedRole`]. The local candle MiniLM backend is symmetric and
     /// ignores the role; the Ollama nomic backend prepends the
     /// role-specific task-instruction prefix required by
     /// nomic-embed-text-v1.5 (#1520).
     pub fn embed_with_role(&self, text: &str, role: EmbedRole) -> Result<Vec<f32>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(out) = self.test_hold_intercept_one(text) {
+            return out;
+        }
         match self {
             Self::Local {
                 model,
@@ -604,6 +1625,30 @@ impl Embedder {
         }
     }
 
+    /// #4089 — route an embed through [`test_hold_hook`] when this is an
+    /// armed test embedder; `None` for every other embedder.
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_hold_intercept(&self, texts: &[&str]) -> Option<Result<Vec<Vec<f32>>>> {
+        match self {
+            Self::Ollama {
+                model_name, dim, ..
+            } => test_hold_hook::intercept(model_name, *dim, texts),
+            Self::Local { .. } => None,
+        }
+    }
+
+    /// Single-input form of [`Self::test_hold_intercept`].
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_hold_intercept_one(&self, text: &str) -> Option<Result<Vec<f32>>> {
+        self.test_hold_intercept(&[text]).map(|out| {
+            out.and_then(|v| {
+                v.into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("test hold hook returned no vector"))
+            })
+        })
+    }
+
     /// Whether the configured remote embed model uses nomic-style
     /// asymmetric task prefixes. Gated on the model id so a different
     /// (symmetric) embed model is never corrupted by an injected
@@ -633,24 +1678,7 @@ impl Embedder {
     /// Callers that don't care about the status keep using
     /// [`Embedder::embed`]; this is the new opt-in API.
     pub fn embed_with_status(&self, text: &str) -> (Option<Vec<f32>>, EmbedStatus) {
-        if text.is_empty() {
-            return (None, EmbedStatus::Skipped("empty content".to_string()));
-        }
-        if let Some(reason) = oversize_embed_reason(text.len()) {
-            return (None, EmbedStatus::Skipped(reason));
-        }
-        match self.embed(text) {
-            Ok(v) if v.is_empty() => (
-                None,
-                EmbedStatus::Failed("embedder returned empty vector".to_string()),
-            ),
-            Ok(v) => (Some(v), EmbedStatus::Indexed),
-            Err(e) => {
-                let reason = format!("{e:#}");
-                tracing::warn!(target: "embeddings.degrade", reason = %reason, "embed_with_status: embedder failed");
-                (None, EmbedStatus::Failed(reason))
-            }
-        }
+        embed_document_with_status(self, text)
     }
 
     fn embed_local(
@@ -717,6 +1745,10 @@ impl Embedder {
     pub fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(out) = self.test_hold_intercept(texts) {
+            return out;
         }
         match self {
             Self::Local {
@@ -903,6 +1935,54 @@ impl Embedder {
         CosineComparison::Comparable(Self::cosine_similarity(query, stored))
     }
 
+    /// v1.0.0 #2167 ★ — fingerprint-gated recall comparison. The load-
+    /// bearing correctness primitive: a stored row is scored **only
+    /// when** its `embedding_space` token equals the live embedder's
+    /// `active` fingerprint EXACTLY. Foreign AND NULL (unverified) rows
+    /// are excluded from semantic scoring — but callers keep them
+    /// keyword/FTS-recallable (degraded, never wrong, never invisible).
+    ///
+    /// The check ORDER is load-bearing (M-DOCUMENTED-MAGIC):
+    /// 1. **space identity** — a Verified-but-foreign row is
+    ///    [`CosineComparison::SpaceMismatch`]; a NULL row is
+    ///    [`CosineComparison::UnverifiedSpace`]. Neither is scored.
+    /// 2. **dim** (defense-in-depth) — a Verified-active row whose
+    ///    vector length nonetheless disagrees is corrupt →
+    ///    [`CosineComparison::DimensionMismatch`].
+    /// 3. **score** — [`CosineComparison::Comparable`].
+    ///
+    /// `stored_space` is the raw column value (`None` = SQL NULL). This
+    /// never substring-matches: the fingerprint is compared as a whole
+    /// value (api-newtype-safety intent, over the shared-String SSOT).
+    #[must_use]
+    pub fn cosine_similarity_space_checked(
+        query: &[f32],
+        stored: &[f32],
+        active: &str,
+        stored_space: Option<&str>,
+    ) -> CosineComparison {
+        // (1) space identity — the fail-closed gate.
+        match stored_space {
+            None => return CosineComparison::UnverifiedSpace,
+            Some(s) if s != active => {
+                return CosineComparison::SpaceMismatch {
+                    stored_space: s.to_string(),
+                };
+            }
+            Some(_) => {}
+        }
+        // (2) dim — defense-in-depth; a same-space vector whose length
+        // disagrees is corrupt, not merely foreign.
+        if query.len() != stored.len() {
+            return CosineComparison::DimensionMismatch {
+                query_dim: query.len(),
+                stored_dim: stored.len(),
+            };
+        }
+        // (3) score.
+        CosineComparison::Comparable(Self::cosine_similarity(query, stored))
+    }
+
     /// Fuse a primary query embedding with a secondary context embedding via
     /// weighted linear combination (v0.6.0.0 contextual recall).
     ///
@@ -984,32 +2064,105 @@ impl Embedder {
     /// a pre-staged cache. Honors the de-facto-standard `HF_HUB_OFFLINE` plus
     /// the dedicated `AI_MEMORY_EMBED_OFFLINE` knob. Used by hermetic CI (the
     /// integration suite sets it to dodge the #1501 cold-download race) and by
-    /// air-gapped operators who pre-stage the weights in `FALLBACK_MODEL_SUBDIR`.
-    fn remote_fetch_disabled() -> bool {
+    /// air-gapped operators who pre-stage the weights in the standard HuggingFace
+    /// cache (`HF_HOME`/hub, else `$HOME/.cache/huggingface/hub`; see
+    /// [`Self::staged_model_snapshot_dir`]).
+    ///
+    /// `pub(crate)` (#2086) — the reranker's cross-encoder loader
+    /// (`crate::reranker::CrossEncoder::resolve_cross_encoder_files`) shares
+    /// this same offline knob so `AI_MEMORY_EMBED_OFFLINE`/`HF_HUB_OFFLINE`
+    /// gates network fetches for BOTH the embedder and the reranker
+    /// consistently, one substrate-wide offline posture rather than two.
+    pub(crate) fn remote_fetch_disabled() -> bool {
         let truthy = |name: &str| {
             std::env::var(name)
                 .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "on"))
                 .unwrap_or(false)
         };
-        truthy("AI_MEMORY_EMBED_OFFLINE") || truthy("HF_HUB_OFFLINE")
+        truthy("AI_MEMORY_EMBED_OFFLINE") || truthy(HF_HUB_OFFLINE_ENV)
     }
 
-    fn load_from_fallback() -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)>
-    {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
-        let dir = std::path::PathBuf::from(home).join(FALLBACK_MODEL_SUBDIR);
-        let dir = dir.as_path();
-        let config = dir.join(HF_CONFIG_FILE);
-        let tokenizer = dir.join(HF_TOKENIZER_FILE);
-        let weights = dir.join(HF_WEIGHTS_FILE);
+    /// Resolve the pre-staged MiniLM model files from the offline HuggingFace
+    /// cache (see [`Self::staged_model_snapshot_dir`]). Public so the hermetic
+    /// `tests/hf_cache_staged_3788.rs` own-binary test can drive the #3788
+    /// resolver order without mutating `$HOME`/`HF_HOME` in the shared lib
+    /// test binary (check-test-env-lock arm (d)).
+    ///
+    /// # Errors
+    /// Returns an error when the model files are not present under the
+    /// resolved snapshot directory (the offline fallback miss).
+    pub fn load_from_fallback()
+    -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+        let snapshot_dir = Self::staged_model_snapshot_dir();
+        let config = snapshot_dir.join(HF_CONFIG_FILE);
+        let tokenizer = snapshot_dir.join(HF_TOKENIZER_FILE);
+        let weights = snapshot_dir.join(HF_WEIGHTS_FILE);
         if config.exists() && tokenizer.exists() && weights.exists() {
             Ok((config, tokenizer, weights))
         } else {
             anyhow::bail!(
-                "model files not found in fallback dir: {}. Download them manually from https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
-                dir.display()
+                "model files not found in the pre-staged HuggingFace cache: {} \
+                 (resolved refs/main -> snapshots/<commit>, else snapshots/main). Download them \
+                 from https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
+                snapshot_dir.display()
             )
         }
+    }
+
+    /// #3788 — resolve the pre-staged MiniLM model directory the way
+    /// `hf-hub 0.5.0`'s `Cache` does, so the OFFLINE loader honours a forwarded
+    /// `HF_HOME` (the #2019 coverage cache) rather than only `$HOME`. hf-hub 0.5.0
+    /// reads ONLY `HF_HOME` (never `HF_HUB_CACHE`), so no new knob is introduced;
+    /// when `HF_HOME` is unset the hub root is `$HOME/.cache/huggingface/hub` — the
+    /// SAME base as before, so behaviour is unchanged for an HF_HOME-less operator.
+    /// The snapshot dir is read from `refs/main` -> the commit dir under `snapshots/`
+    /// (the hf-hub cache-first layout), falling back to the pre-#3788 `snapshots/main`
+    /// layout so a legacy air-gapped stage is byte-for-byte unchanged.
+    fn staged_model_snapshot_dir() -> std::path::PathBuf {
+        let repo = Self::hf_repo_dir(&Self::hf_hub_root(), MINILM_MODEL_ID);
+        // hf-hub: `refs/main` -> commit hash -> `snapshots/<commit>`.
+        let commit_snapshot = Self::ref_main_commit(&repo)
+            .map(|commit| repo.join("snapshots").join(commit))
+            .filter(|p| p.is_dir());
+        // Legacy pre-#3788 layout (also the HF_HOME-unset no-behaviour-change path).
+        commit_snapshot.unwrap_or_else(|| repo.join("snapshots").join("main"))
+    }
+
+    /// #9509 - the hf-hub cache root both model loaders read: `$HF_HOME/hub`
+    /// when `HF_HOME` is set and not blank (the job-private home of the CI
+    /// legs, vote D2-1), else `$HOME/.cache/huggingface/hub`. One resolver
+    /// for the embedder and the cross-encoder, so neither can read `HOME`
+    /// while the other honours `HF_HOME` (vote D2-3).
+    pub(crate) fn hf_hub_root() -> std::path::PathBuf {
+        match std::env::var("HF_HOME") {
+            Ok(hf_home) if !hf_home.trim().is_empty() => {
+                std::path::PathBuf::from(hf_home).join("hub")
+            }
+            _ => {
+                let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+                std::path::PathBuf::from(home)
+                    .join(".cache")
+                    .join(crate::config::HF_CACHE_DIR_NAME)
+                    .join("hub")
+            }
+        }
+    }
+
+    /// The hf-hub repo directory of `model_id` under `hub`
+    /// (`models--<org>--<name>`).
+    pub(crate) fn hf_repo_dir(hub: &std::path::Path, model_id: &str) -> std::path::PathBuf {
+        hub.join(format!("models--{}", model_id.replace('/', "--")))
+    }
+
+    /// #9509 - the commit `repo/refs/main` names, when it is one path
+    /// component of ASCII alphanumerics after trimming. A blank ref would
+    /// resolve to `snapshots/` itself and a ref holding `/` or `..` would
+    /// leave the repo directory, so both read as no ref at all.
+    pub(crate) fn ref_main_commit(repo: &std::path::Path) -> Option<String> {
+        let raw = std::fs::read_to_string(repo.join("refs").join("main")).ok()?;
+        let commit = raw.trim();
+        (!commit.is_empty() && commit.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| commit.to_string())
     }
 }
 
@@ -1028,6 +2181,14 @@ impl Embed for Embedder {
         Self::embed_query(self, text)
     }
 
+    fn embed_query_bounded(
+        &self,
+        text: &str,
+        budget: Option<std::time::Duration>,
+    ) -> Result<Vec<f32>> {
+        Self::embed_query_bounded(self, text, budget)
+    }
+
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         Self::embed_batch(self, texts)
     }
@@ -1035,6 +2196,148 @@ impl Embed for Embedder {
     fn is_degraded(&self) -> bool {
         Self::is_degraded(self)
     }
+
+    fn embedding_model_id(&self) -> Option<String> {
+        // #3063 — the constructed embedder's real model id.
+        Some(Self::capability_model_id(self))
+    }
+
+    fn embedding_dim(&self) -> Option<usize> {
+        // #3063 — the constructed embedder's real vector dim.
+        Some(Self::dim(self))
+    }
+
+    fn space_fingerprint(&self) -> String {
+        // Delegate to the inherent #2168 method (returns the SSOT fingerprint).
+        Embedder::space_fingerprint(self)
+    }
+
+    fn query_cache_space(&self) -> Option<String> {
+        // The production embedder derives its fingerprint from the RESOLVED
+        // model id + prefix scheme, so two instances sharing it genuinely
+        // produce the same vectors. Safe to cache across instances.
+        Some(Embedder::space_fingerprint(self))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #3063 — capabilities must report the CONSTRUCTED embedder, not the config
+// default. The `memory_capabilities` / `GET /api/v1/capabilities` `models.*`
+// block is built from the resolver-derived `ResolvedModels`, but under the
+// embedding-guard-gap the embedder the process actually loaded can differ
+// (config resolves nomic-768; boot falls back to MiniLM-384). Left unfixed,
+// an operator reading `/capabilities` believes recall is nomic-768 quality
+// when it is MiniLM-384 — a truthfulness defect, not a data-integrity one,
+// but the capabilities surface is the operator's window into the live wiring.
+// ---------------------------------------------------------------------------
+
+/// #3063 — true when the LOADED embedder's `(model, dim)` disagrees with the
+/// config-resolved embedding identity. Pure (no side effects); drives the
+/// one-shot capabilities WARN in [`reconcile_capability_models`].
+///
+/// The dimension is the load-bearing, unambiguous signal (768 vs 384 → a
+/// different vector space); the model id is compared canonically so a matching
+/// deployment (resolved `nomic-embed-text-v1.5`, loaded remote `nomic-embed-
+/// text-v1.5`, equal dims) does not spuriously warn.
+#[must_use]
+pub fn embedder_capability_mismatch(
+    resolved: &crate::config::ResolvedEmbeddings,
+    loaded_model: &str,
+    loaded_dim: usize,
+) -> bool {
+    let dim_mismatch = resolved
+        .embedding_dim
+        .and_then(|d| usize::try_from(d).ok())
+        .is_some_and(|d| d != loaded_dim);
+    let model_mismatch = !embedding_model_ids_equivalent(&resolved.model, loaded_model);
+    dim_mismatch || model_mismatch
+}
+
+/// Canonical equivalence of two embedding-model id strings. When BOTH resolve
+/// to a known [`crate::config::EmbeddingModel`] they must be the same variant;
+/// otherwise fall back to a trimmed case-insensitive string compare (so an
+/// operator-picked API model id matches itself).
+fn embedding_model_ids_equivalent(a: &str, b: &str) -> bool {
+    use crate::config::EmbeddingModel;
+    match (
+        EmbeddingModel::from_canonical_id(a),
+        EmbeddingModel::from_canonical_id(b),
+    ) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.trim().eq_ignore_ascii_case(b.trim()),
+    }
+}
+
+/// #3063 — return the [`crate::config::ResolvedModels`] the capabilities
+/// surface should report, with `embeddings.{model, embedding_dim}` overridden
+/// to the embedder the process ACTUALLY constructed. When no embedder is loaded
+/// (keyword tier / load failure) the config-resolved value stands unchanged.
+///
+/// When the loaded embedder disagrees with what config resolved, a one-shot
+/// (`Once`-gated) WARN is emitted so an operator is not silently misled about
+/// recall quality. Both runtime emit sites — the MCP `memory_capabilities`
+/// dispatch and the HTTP `GET /api/v1/capabilities` handler — thread their live
+/// `Option<&dyn Embed>` through here.
+#[must_use]
+pub fn reconcile_capability_models(
+    resolved: &crate::config::ResolvedModels,
+    embedder: Option<&dyn Embed>,
+) -> crate::config::ResolvedModels {
+    // Held as `&dyn Embed` because the MCP `memory_capabilities` dispatch
+    // carries the live embedder that way. `embedding_model_id` /
+    // `embedding_dim` default to `None` on impls that don't carry a real
+    // model (test doubles); the production `Embedder` overrides both.
+    let (Some(loaded_model), Some(loaded_dim)) = (
+        embedder.and_then(Embed::embedding_model_id),
+        embedder.and_then(Embed::embedding_dim),
+    ) else {
+        return resolved.clone();
+    };
+    warn_on_embedder_capability_mismatch(resolved, &loaded_model, loaded_dim);
+    override_embedding_identity(resolved, &loaded_model, loaded_dim)
+}
+
+/// #3063 — clone `resolved` with the embedding model id + dim overwritten to
+/// the constructed embedder's real values. Split out from
+/// [`reconcile_capability_models`] so the override is unit-testable via
+/// primitives without constructing a live [`Embedder`].
+#[must_use]
+pub fn override_embedding_identity(
+    resolved: &crate::config::ResolvedModels,
+    loaded_model: &str,
+    loaded_dim: usize,
+) -> crate::config::ResolvedModels {
+    let mut out = resolved.clone();
+    out.embeddings.model = loaded_model.to_string();
+    out.embeddings.embedding_dim = u32::try_from(loaded_dim).ok();
+    out
+}
+
+/// One-shot WARN when the loaded embedder differs from the resolved config
+/// (the #3063 embedding-guard-gap). `Once`-gated so a busy daemon does not
+/// spam the log on every capabilities call.
+fn warn_on_embedder_capability_mismatch(
+    resolved: &crate::config::ResolvedModels,
+    loaded_model: &str,
+    loaded_dim: usize,
+) {
+    if !embedder_capability_mismatch(&resolved.embeddings, loaded_model, loaded_dim) {
+        return;
+    }
+    static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+    WARN_ONCE.call_once(|| {
+        tracing::warn!(
+            target: "embeddings.capability_drift",
+            configured_model = %resolved.embeddings.model,
+            configured_dim = resolved.embeddings.embedding_dim.unwrap_or(0),
+            loaded_model = %loaded_model,
+            loaded_dim,
+            "capabilities: LOADED embedder differs from resolved config \
+             (embedding-guard-gap #3063) — /capabilities now reports the \
+             CONSTRUCTED embedder (model+dim); recall quality is the LOADED \
+             model, NOT the configured default"
+        );
+    });
 }
 
 /// Constant for backward compatibility — dimension of the default (`MiniLM`) embedding.
@@ -1181,6 +2484,95 @@ pub fn decoded_dim(bytes: &[u8]) -> usize {
 mod tests {
     use super::*;
 
+    // ---- #2167 §0 — embedding_space_fingerprint minting ----
+
+    #[test]
+    fn embedding_space_compiled_default_pins() {
+        // §0.4 — a future default-model change becomes a deliberate,
+        // test-visible act (issue table row b′). These two literals ARE the
+        // tier-preset defaults' fingerprints.
+        assert_eq!(
+            embedding_space_fingerprint("sentence-transformers/all-MiniLM-L6-v2"),
+            "sentence-transformers/all-minilm-l6-v2#none"
+        );
+        assert_eq!(
+            embedding_space_fingerprint("nomic-ai/nomic-embed-text-v1.5"),
+            "nomic-ai/nomic-embed-text-v1.5#nomic-task-v1"
+        );
+    }
+
+    #[test]
+    fn embedding_space_folds_known_family_spellings() {
+        // Every spelling of the two daemon-native families folds to ONE token.
+        let minilm = "sentence-transformers/all-minilm-l6-v2#none";
+        for spelling in [
+            "mini_lm_l6_v2",
+            "all-MiniLM-L6-v2",
+            "all-minilm",
+            "sentence-transformers/all-MiniLM-L6-v2",
+        ] {
+            assert_eq!(embedding_space_fingerprint(spelling), minilm, "{spelling}");
+        }
+        let nomic = "nomic-ai/nomic-embed-text-v1.5#nomic-task-v1";
+        for spelling in [
+            "nomic_embed_v15",
+            "nomic-embed-text",
+            "nomic-embed-text-v1.5",
+            "nomic-ai/nomic-embed-text-v1.5",
+        ] {
+            assert_eq!(embedding_space_fingerprint(spelling), nomic, "{spelling}");
+        }
+    }
+
+    #[test]
+    fn embedding_space_api_model_lowercases_and_strips_latest() {
+        // Arbitrary API model: lowercase + strip ONE trailing ":latest".
+        assert_eq!(
+            embedding_space_fingerprint("Google/Gemini-Embedding-2"),
+            "google/gemini-embedding-2#none"
+        );
+        assert_eq!(
+            embedding_space_fingerprint("some-embed:LATEST"),
+            "some-embed#none"
+        );
+        // A version-meaningful tag is preserved.
+        assert_eq!(
+            embedding_space_fingerprint("some-embed:v1.5"),
+            "some-embed:v1.5#none"
+        );
+    }
+
+    #[test]
+    fn embedding_space_strips_shipped_prose_suffix() {
+        // #2168 wire-tolerance: a federated ShippedEmbedding.model carries
+        // model_description() prose. The SSOT strips it so a prose-suffixed
+        // shipped model and its bare id mint the SAME fingerprint — the
+        // stamp(#2167 §2-EXC) and the gate(#2168) can never disagree.
+        assert_eq!(
+            embedding_space_fingerprint("nomic-embed-text-v1.5 (768-dim, ~270 MB)"),
+            embedding_space_fingerprint("nomic-embed-text-v1.5"),
+        );
+        assert_eq!(
+            embedding_space_fingerprint("sentence-transformers/all-MiniLM-L6-v2 (384-dim, ~90 MB)"),
+            "sentence-transformers/all-minilm-l6-v2#none",
+        );
+        // An arbitrary API model with prose still strips + lowercases.
+        assert_eq!(
+            embedding_space_fingerprint("Gemini-Embedding-2 (3072-dim)"),
+            "gemini-embedding-2#none",
+        );
+    }
+
+    #[test]
+    fn embedding_space_over_distinguishes_conservatively() {
+        // §0.1 step 5 — two remote spellings that survive the fold mint
+        // DIFFERENT fingerprints (the safe DEGRADED-not-WRONG direction).
+        assert_ne!(
+            embedding_space_fingerprint("google/gemini-embedding-2"),
+            embedding_space_fingerprint("gemini-embedding-2")
+        );
+    }
+
     #[test]
     fn cosine_similarity_identical() {
         let v = vec![1.0, 0.0, 0.0];
@@ -1249,6 +2641,41 @@ mod tests {
             "google/gemini-embedding-2 (3072-dim, remote)"
         );
         assert!(!embedder.is_degraded());
+    }
+
+    #[test]
+    fn capability_model_id_reports_constructed_remote_model_3063() {
+        let embedder = Embedder::new_remote(
+            offline_openai_compatible_client(),
+            "google/gemini-embedding-2".to_string(),
+            3072,
+        );
+        assert_eq!(embedder.capability_model_id(), "google/gemini-embedding-2");
+        assert_eq!(embedder.dim(), 3072);
+    }
+
+    #[test]
+    fn reconcile_overrides_config_with_constructed_embedder_3063() {
+        // Resolved config claims the nomic-768 tier preset, but the process
+        // actually constructed a 384-dim embedder (the embedding-guard-gap).
+        // Capabilities must report the CONSTRUCTED 384, not the config 768.
+        let mut resolved = crate::config::ResolvedModels::default();
+        resolved.embeddings.model = "nomic-embed-text-v1.5".to_string();
+        resolved.embeddings.embedding_dim = Some(768);
+
+        let loaded = Embedder::new_remote(
+            offline_openai_compatible_client(),
+            "all-MiniLM-L6-v2".to_string(),
+            384,
+        );
+        let out = reconcile_capability_models(&resolved, Some(&loaded as &dyn Embed));
+        assert_eq!(out.embeddings.model, "all-MiniLM-L6-v2");
+        assert_eq!(out.embeddings.embedding_dim, Some(384));
+
+        // None embedder → config-resolved value stands unchanged.
+        let passthrough = reconcile_capability_models(&resolved, None);
+        assert_eq!(passthrough.embeddings.model, "nomic-embed-text-v1.5");
+        assert_eq!(passthrough.embeddings.embedding_dim, Some(768));
     }
 
     #[test]
@@ -1415,9 +2842,9 @@ mod tests {
         let plain = Embedder::cosine_similarity(&a, &b);
         match Embedder::cosine_similarity_checked(&a, &b) {
             CosineComparison::Comparable(c) => assert!((c - plain).abs() < 1e-6),
-            CosineComparison::DimensionMismatch { .. } => {
-                panic!("equal-length vectors must compare as Comparable")
-            }
+            // `cosine_similarity_checked` (the dim-only comparator) never
+            // produces the #2167 space variants.
+            other => panic!("equal-length vectors must compare as Comparable, got {other:?}"),
         }
     }
 
@@ -1436,8 +2863,8 @@ mod tests {
                 assert_eq!(query_dim, 5);
                 assert_eq!(stored_dim, 3);
             }
-            CosineComparison::Comparable(_) => {
-                panic!("differing-length vectors must report DimensionMismatch")
+            other => {
+                panic!("differing-length vectors must report DimensionMismatch, got {other:?}")
             }
         }
     }
@@ -1711,6 +3138,52 @@ mod tests {
     }
 }
 
+/// #4089 — test-only stand-in for a CPU-bound model forward pass; see the
+/// module docs.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hold_hook;
+
+/// #9509 - the staged-cache-after-a-changed-HOME class cell.
+#[cfg(test)]
+mod offline_home_9509_tests;
+
+/// #9509 - the `HOME` leaker the class cell runs before its probe (the module
+/// name sorts before `offline_home_9509_tests`). Its write goes through
+/// `test_support::apply_env`, the one env writer of this file.
+#[cfg(test)]
+mod offline_home_9509_leaker {
+    use super::offline_home_9509_tests::CHILD_ROLE_ENV;
+    use super::test_support::apply_env;
+
+    /// Changes `HOME` to a deleted directory and checks that the pinned
+    /// `HOME` / `HF_HOME` does not follow. Restores `HOME` except in the
+    /// cell's child, where the changed `HOME` is the condition the probe
+    /// runs under.
+    #[test]
+    fn home_leaker_9509() {
+        let _lock = crate::config::test_env_lock();
+        let pinned = crate::test_support::pristine_home_env().clone();
+        let before = std::env::var_os("HOME");
+        let gone = {
+            let dir = tempfile::tempdir().expect("leaked home");
+            dir.path().to_path_buf()
+        };
+        apply_env(&[("HOME", Some(gone.clone().into_os_string()))]);
+        let after = crate::test_support::pristine_home_env().clone();
+        if std::env::var_os(CHILD_ROLE_ENV).is_none() {
+            apply_env(&[("HOME", before)]);
+        }
+        assert!(
+            !gone.exists(),
+            "the leaked HOME must be a deleted directory"
+        );
+        assert_eq!(
+            after, pinned,
+            "the pinned HOME/HF_HOME must not follow a changed HOME"
+        );
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unused_self,
@@ -1720,6 +3193,155 @@ mod tests {
 )]
 pub mod test_support {
     use super::*;
+
+    /// #9509/#9515 - the named prerequisite text, shared with
+    /// `tests/coverage_uplift_3885.rs` so a missing offline embedder cache
+    /// reads the same wherever a test needs it.
+    pub const OFFLINE_CACHE_PREREQUISITE: &str = "prerequisite missing: offline embedder cache";
+    /// Start of the error `load_from_fallback` returns on a cache miss.
+    pub const OFFLINE_CACHE_MISS_PREFIX: &str =
+        "model files not found in the pre-staged HuggingFace cache";
+
+    pub(super) type EnvSetting = (&'static str, Option<std::ffi::OsString>);
+
+    /// Apply `settings` (`None` removes the variable). One writer for the
+    /// set-up and the restore of [`with_offline_env`], and the `HOME` write
+    /// of the #9509 leaker. The caller holds `crate::config::test_env_lock()`.
+    pub(super) fn apply_env(settings: &[EnvSetting]) {
+        for (k, v) in settings {
+            // SAFETY: serialized via the crate env LOCK held by the caller.
+            unsafe {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    /// Restores the variables [`with_offline_env`] owns, also on a panic.
+    struct OfflineEnvGuard(Vec<EnvSetting>);
+
+    impl Drop for OfflineEnvGuard {
+        fn drop(&mut self) {
+            apply_env(&self.0);
+        }
+    }
+
+    /// The `HOME` and `HF_HOME` values a helper sets (`None` removes one).
+    type HomeEnv = (Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+
+    /// Run `f` with the offline knob set (`AI_MEMORY_EMBED_OFFLINE=1`, so
+    /// `new_local` takes the staged-cache path and can never reach the
+    /// network, #9515) and `HF_HUB_OFFLINE` removed so only the knob under
+    /// test produces the posture. `home` is the new `HOME` and `HF_HOME` is
+    /// `home/hf-home` when `Some`; `None` pins the process-start `HOME` and
+    /// `HF_HOME` (the staged cache, whatever an earlier test did to `HOME`,
+    /// #9509).
+    fn with_offline_env<R>(home: Option<&std::path::Path>, f: impl FnOnce() -> R) -> R {
+        let values = match home {
+            Some(home) => (
+                Some(home.as_os_str().to_owned()),
+                Some(home.join("hf-home").into_os_string()),
+            ),
+            None => crate::test_support::pristine_home_env().clone(),
+        };
+        with_offline_env_values(values, f)
+    }
+
+    /// Run `f` offline with `HOME = home` and `HF_HOME = home/hf-home`: the
+    /// job-private hub of the CI legs (#9509 vote D2-1).
+    pub fn with_offline_home<R>(home: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        with_offline_env(Some(home), f)
+    }
+
+    /// Run `f` offline with `HF_HOME = hf_home` and `HOME` at its
+    /// process-start value: a loader must resolve the model cache from
+    /// `HF_HOME` alone (#9509 vote D2-3).
+    pub fn with_offline_hf_home<R>(hf_home: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        let (home, _) = crate::test_support::pristine_home_env().clone();
+        with_offline_env_values((home, Some(hf_home.as_os_str().to_owned())), f)
+    }
+
+    /// The one env writer behind every offline helper: sets `HOME` and
+    /// `HF_HOME` to `values`, the knob on, `HF_HUB_OFFLINE` off, and restores
+    /// all four after `f`, also on a panic.
+    fn with_offline_env_values<R>(
+        (home_value, hf_home_value): HomeEnv,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let _lock = crate::config::test_env_lock();
+        let keys = [
+            "HOME",
+            "HF_HOME",
+            "AI_MEMORY_EMBED_OFFLINE",
+            HF_HUB_OFFLINE_ENV,
+        ];
+        let _restore = OfflineEnvGuard(keys.iter().map(|k| (*k, std::env::var_os(k))).collect());
+        apply_env(&[
+            ("HOME", home_value),
+            ("HF_HOME", hf_home_value),
+            ("AI_MEMORY_EMBED_OFFLINE", Some("1".into())),
+            (HF_HUB_OFFLINE_ENV, None),
+        ]);
+        assert!(
+            Embedder::remote_fetch_disabled(),
+            "offline knob must be honored"
+        );
+        f()
+    }
+
+    /// Build with the offline knob set and an EMPTY staged cache; return the
+    /// error text. Hermetic: no network and no model needed (#9509/#9515).
+    pub fn offline_empty_cache_error<T>(build: impl FnOnce() -> Result<T>) -> String {
+        let tmp = std::env::temp_dir().join(format!(
+            "ai-memory-9509-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp).expect("mk empty home");
+        let result = with_offline_env(Some(&tmp), build);
+        let _ = std::fs::remove_dir_all(&tmp);
+        match result {
+            Ok(_) => panic!("empty cache + offline must error (degrades to keyword)"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// The offline prerequisite verdict, read under the env of
+    /// [`with_offline_env`]: the staged `config.json`, or the cache-miss text.
+    /// One function for the prerequisite of [`with_offline_staged_embedder`]
+    /// and for [`offline_staged_cache_check`], so both give the same verdict.
+    fn staged_cache_verdict() -> std::result::Result<std::path::PathBuf, String> {
+        Embedder::load_from_fallback()
+            .map(|(config, _, _)| config)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The prerequisite verdict of [`with_offline_staged_embedder`] without
+    /// building a model: the cache at the pinned process-start `HOME` /
+    /// `HF_HOME`, whatever an earlier test did to `HOME` (#9509).
+    pub fn offline_staged_cache_check() -> std::result::Result<std::path::PathBuf, String> {
+        with_offline_env(None, staged_cache_verdict)
+    }
+
+    /// Run `f` with a REAL local embedder built offline from the staged
+    /// cache. A missing cache keeps its named failure (never a skip, never a
+    /// fetch): CI stages it with `scripts/ci/stage_hf_cache.py` (#9509).
+    pub fn with_offline_staged_embedder<R>(f: impl FnOnce(&Embedder) -> R) -> R {
+        with_offline_env(None, || {
+            if let Err(e) = staged_cache_verdict() {
+                panic!(
+                    "{OFFLINE_CACHE_PREREQUISITE} ({e}). Stage it with \
+                     scripts/ci/stage_hf_cache.py (#9509); this is NOT a failure of the \
+                     test body"
+                );
+            }
+            let embedder =
+                Embedder::new_local_staged().expect("staged cache must build the embedder");
+            f(&embedder)
+        })
+    }
 
     /// Mock embedder for testing model-loading paths without HuggingFace Hub
     /// or candle dependencies. Returns deterministic fake embeddings.
@@ -2026,109 +3648,60 @@ mod w12h_extra_tests {
 
     #[test]
     fn pr9i_for_model_minilm_dispatches_to_new_local() {
-        // Exercises the MiniLmL6V2 dispatch arm (line 115). Behavior is
-        // environment-dependent: on a machine with HF cache or network the
-        // call succeeds; without either it errors with the documented
-        // "model files not found in fallback dir" message. Both outcomes
-        // are acceptable — what matters is that the dispatch arm is hit.
-        let res = Embedder::for_model(EmbeddingModel::MiniLmL6V2, None);
-        match res {
-            Ok(e) => {
-                // Path-of-success branch reachable iff HF cache is present.
-                assert_eq!(e.dim(), 384);
-                let desc = e.model_description();
-                assert!(desc.contains("MiniLM"));
-            }
-            Err(e) => {
-                // Path-of-failure branch reachable iff offline + no cache.
-                let msg = e.to_string();
-                assert!(
-                    msg.contains("model")
-                        || msg.contains("config")
-                        || msg.contains("tokenizer")
-                        || msg.contains("fallback")
-                        || msg.contains("HuggingFace"),
-                    "unexpected new_local error: {msg}"
-                );
-            }
-        }
+        // Exercises the MiniLmL6V2 dispatch arm. Offline with an empty staged
+        // cache (#9509/#9515): the dispatch reaches `new_local`'s no-network
+        // branch and surfaces its cache-miss error. One asserted outcome, and
+        // no fetch from the network.
+        let msg = test_support::offline_empty_cache_error(|| {
+            Embedder::for_model(EmbeddingModel::MiniLmL6V2, None)
+        });
+        assert!(
+            msg.starts_with(test_support::OFFLINE_CACHE_MISS_PREFIX),
+            "MiniLmL6V2 dispatch must reach new_local's offline branch: {msg}"
+        );
     }
 
     #[test]
     fn pr9i_embedder_new_alias_is_new_local() {
-        // `Embedder::new()` is a thin shim over `new_local()` (line 50-52).
-        // Same dual-outcome logic as above.
-        let res = Embedder::new();
-        match res {
-            Ok(e) => {
-                assert_eq!(e.dim(), 384);
-            }
-            Err(e) => {
-                let msg = e.to_string();
-                assert!(!msg.is_empty());
-            }
-        }
+        // `Embedder::new()` is a thin shim over `new_local()`. Offline with an
+        // empty staged cache (#9509/#9515) it surfaces `new_local`'s cache-miss
+        // error: one asserted outcome, no fetch from the network.
+        let msg = test_support::offline_empty_cache_error(Embedder::new);
+        assert!(
+            msg.starts_with(test_support::OFFLINE_CACHE_MISS_PREFIX),
+            "Embedder::new must reach new_local's offline branch: {msg}"
+        );
     }
 }
 
 #[test]
 fn embedder_returns_unreachable_when_model_path_missing() {
-    // Test that load_from_fallback returns an error when model files
-    // are not present in the fallback directory.
-    let result = Embedder::load_from_fallback();
-    // On a test machine without pre-downloaded models, this should fail
-    // with a descriptive error message.
-    match result {
-        Ok(_) => {
-            // If the fallback directory exists, that's OK — skip this assertion
-        }
-        Err(e) => {
-            // Expected: error message mentions fallback dir or model files
-            let err_msg = e.to_string();
-            assert!(
-                err_msg.contains("not found") || err_msg.contains("fallback"),
-                "error should mention missing model files: {err_msg}"
-            );
-        }
-    }
+    // #9509: one exact outcome. An empty staged cache (HOME and HF_HOME
+    // under a fresh temp dir) makes load_from_fallback return the named
+    // cache-miss error, whatever cache the host holds.
+    let msg = test_support::offline_empty_cache_error(Embedder::load_from_fallback);
+    assert!(
+        msg.starts_with(test_support::OFFLINE_CACHE_MISS_PREFIX),
+        "error should name the missing model files: {msg}"
+    );
 }
 
 #[test]
 fn load_from_fallback_succeeds_when_files_present() {
-    // Set HOME to a temp dir that has the expected fallback structure
-    // populated with placeholder files. This exercises the Ok-branch
-    // (lines 272-273) without requiring real model files — Tokenizer
-    // loading is not part of `load_from_fallback`.
-    use std::sync::Mutex;
-    // Serialize on a global mutex — env::set_var is process-wide and would
-    // race with parallel tests that also touch HOME.
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    let tmp = std::env::temp_dir().join(format!("ai-memory-w12h-fallback-{}", std::process::id()));
-    let model_dir = tmp.join(
-        ".cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/snapshots/main",
-    );
+    // A temp HOME whose job-private HF_HOME (`home/hf-home`) holds the
+    // legacy `snapshots/main` layout with placeholder files. This exercises
+    // the Ok-branch without real model files (Tokenizer loading is not part
+    // of `load_from_fallback`). The `test_support` helper owns HOME and
+    // HF_HOME under the crate env lock (#2115, #9509).
+    let tmp = tempfile::tempdir().expect("fallback home");
+    let model_dir = Embedder::hf_repo_dir(&tmp.path().join("hf-home").join("hub"), MINILM_MODEL_ID)
+        .join("snapshots")
+        .join("main");
     std::fs::create_dir_all(&model_dir).expect("mk model dir");
-    for name in ["config.json", "tokenizer.json", "model.safetensors"] {
+    for name in [HF_CONFIG_FILE, HF_TOKENIZER_FILE, HF_WEIGHTS_FILE] {
         std::fs::write(model_dir.join(name), b"{}").expect("write placeholder");
     }
-    let prev = std::env::var("HOME").ok();
-    // SAFETY: serialized via LOCK above; no other thread mutates HOME.
-    unsafe {
-        std::env::set_var("HOME", &tmp);
-    }
-    let result = Embedder::load_from_fallback();
-    // Restore HOME before any assertion that could panic.
-    unsafe {
-        match prev {
-            Some(p) => std::env::set_var("HOME", p),
-            None => std::env::remove_var("HOME"),
-        }
-    }
-    let _ = std::fs::remove_dir_all(&tmp);
+    let result = test_support::with_offline_home(tmp.path(), Embedder::load_from_fallback);
     let (cfg, tok, w) = result.expect("placeholder files satisfy load_from_fallback");
     assert!(cfg.ends_with("config.json"));
     assert!(tok.ends_with("tokenizer.json"));
@@ -2141,51 +3714,13 @@ fn offline_env_skips_network_and_errors_fast_on_empty_cache() {
     // must take the no-network branch and surface the fallback error fast
     // (the caller then degrades to keyword). This proves the cold-download
     // race can't happen: no HF-Hub fetch is attempted at all.
-    use std::sync::Mutex;
-    // env::set_var + HOME are process-wide; serialize against the other
-    // env-mutating tests in this module.
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    let tmp = std::env::temp_dir().join(format!(
-        "ai-memory-1501-offline-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&tmp).expect("mk empty home");
-    let prev_home = std::env::var("HOME").ok();
-    let prev_off = std::env::var("AI_MEMORY_EMBED_OFFLINE").ok();
-    // SAFETY: serialized via LOCK; no other thread mutates these here.
-    unsafe {
-        std::env::set_var("HOME", &tmp);
-        std::env::set_var("AI_MEMORY_EMBED_OFFLINE", "1");
-    }
+    // The shared `test_support` helper owns HOME, HF_HOME,
+    // AI_MEMORY_EMBED_OFFLINE and HF_HUB_OFFLINE under the crate env lock and
+    // restores them also on a panic (one env-mutation funnel, #9509).
+    let msg = crate::embeddings::test_support::offline_empty_cache_error(Embedder::new_local);
     assert!(
-        Embedder::remote_fetch_disabled(),
-        "offline knob must be honored"
-    );
-    let result = Embedder::new_local();
-    // Restore env before any assertion that could panic.
-    unsafe {
-        match prev_home {
-            Some(p) => std::env::set_var("HOME", p),
-            None => std::env::remove_var("HOME"),
-        }
-        match prev_off {
-            Some(v) => std::env::set_var("AI_MEMORY_EMBED_OFFLINE", v),
-            None => std::env::remove_var("AI_MEMORY_EMBED_OFFLINE"),
-        }
-    }
-    let _ = std::fs::remove_dir_all(&tmp);
-    let msg = match result {
-        Ok(_) => panic!("empty cache + offline must error (degrades to keyword)"),
-        Err(e) => e.to_string(),
-    };
-    assert!(
-        msg.contains("not found") || msg.contains("fallback"),
-        "offline empty-cache error should point at the fallback dir: {msg}"
+        msg.starts_with(test_support::OFFLINE_CACHE_MISS_PREFIX),
+        "offline empty-cache error must be the named cache miss: {msg}"
     );
 }
 
@@ -2443,15 +3978,44 @@ mod c5_ollama_variant_tests {
         assert_eq!(batch[1], vec![1.0_f32, 2.0_f32, 3.0_f32]);
     }
 
+    /// v1.0.0 #3140 — the watchdog budget this test proves is enforced, in
+    /// milliseconds, so every derived bound below is a plain multiple of it
+    /// rather than a bare wall-clock number.
+    const STALL_TEST_BUDGET_MS: u64 = 50;
+
+    /// v1.0.0 #3140 — the watchdog budget this test proves is enforced.
+    const STALL_TEST_BUDGET: std::time::Duration =
+        std::time::Duration::from_millis(STALL_TEST_BUDGET_MS);
+
+    /// v1.0.0 #3140 — how long the ABANDONED closure sleeps: 100x the budget.
+    ///
+    /// Was a flat 30 s. The closure is deliberately abandoned, so the test
+    /// process carried a detached 30-second sleeper for the rest of the run.
+    /// It only has to outlast [`STALL_TEST_RETURN_CEILING`] to keep the test
+    /// discriminating — a watchdog that wrongly JOINED the closure would take
+    /// at least this long, which is unconditionally over the ceiling — so 5 s
+    /// preserves the property at a sixth of the residue.
+    const STALL_TEST_SLEEP: std::time::Duration =
+        std::time::Duration::from_millis(STALL_TEST_BUDGET_MS * 100);
+
+    /// v1.0.0 #3140 — ceiling on how long the watchdog itself may take to
+    /// return after the budget elapses: 40x the budget.
+    ///
+    /// Must stay strictly below [`STALL_TEST_SLEEP`] (that separation is what
+    /// makes a joining watchdog fail) while leaving a correct watchdog ample
+    /// scheduling slack on a loaded runner.
+    const STALL_TEST_RETURN_CEILING: std::time::Duration =
+        std::time::Duration::from_millis(STALL_TEST_BUDGET_MS * 40);
+
     // #1487 — the download watchdog must surface an error instead of
     // blocking forever when the underlying download closure stalls.
     #[test]
     fn download_within_times_out_on_stalled_closure() {
         let start = std::time::Instant::now();
-        let res = Embedder::download_within(std::time::Duration::from_millis(50), || {
+        let res = Embedder::download_within(STALL_TEST_BUDGET, || {
             // Simulate a wedged hf-hub `.get()` that never returns within
             // the budget. The watchdog must abandon it, not join it.
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            std::thread::sleep(STALL_TEST_SLEEP);
             Ok((
                 std::path::PathBuf::new(),
                 std::path::PathBuf::new(),
@@ -2465,8 +4029,9 @@ mod c5_ollama_variant_tests {
             "error should explain the timeout budget"
         );
         assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "watchdog must return promptly after the budget, not wait for the closure: {elapsed:?}"
+            elapsed < STALL_TEST_RETURN_CEILING,
+            "watchdog must return promptly after the {STALL_TEST_BUDGET:?} budget, \
+             not wait for the closure: {elapsed:?}"
         );
     }
 

@@ -238,7 +238,19 @@ pub fn run(
     // local sqlite — has not yet started. Surfaced by the do-1461 A2A run.
     let conn = crate::db::open(db_path)
         .with_context(|| format!("rules: open db at {}", db_path.display()))?;
-    let key_dir = resolve_key_dir(args.key_dir.as_deref())?;
+    // `List` and `Check` are documented read-only / no-key. Resolving the
+    // default key dir here made `rules list` refuse on a 0o775 host
+    // keystore (#3198) — a silent tightening of "no key required".
+    // `Keygen --out PATH` writes PATH, not the default dir.
+    let key_dir = match &args.action {
+        RulesAction::List | RulesAction::Check { .. } => std::path::PathBuf::new(),
+        RulesAction::Keygen { out: Some(_), .. }
+            if args.key_dir.is_none() && kp::key_dir_env_override().is_none() =>
+        {
+            std::path::PathBuf::new()
+        }
+        _ => resolve_key_dir(args.key_dir.as_deref())?,
+    };
 
     match args.action {
         RulesAction::Add {
@@ -259,6 +271,16 @@ pub fn run(
             // input time than on the next check call.
             let matcher_json: serde_json::Value = serde_json::from_str(&matcher)
                 .with_context(|| format!("rules add: matcher is not valid JSON: {matcher}"))?;
+            // v1.0.0 #3031 — per-kind matcher SCHEMA validation. JSON syntax
+            // alone was never enough: `--kind bash --matcher
+            // '{"totally_bogus_key":123}' --severity refuse --sign` parsed
+            // fine and minted an ENABLED, operator-signed rule that enforced
+            // NOTHING (`matcher_applies` returns false for an unrecognised
+            // shape, so `rules check` answered `allow`). Refuse at write time
+            // so an inert rule is structurally unminting-able through the
+            // supported path.
+            crate::governance::agent_action::validate_matcher_for_kind(&kind, &matcher_json)
+                .map_err(|e| anyhow::anyhow!("rules add: {e}"))?;
             // SEC-12 / COR-10 (Cluster D, issue #767) — the bash
             // matcher field is a LITERAL substring (despite the
             // legacy `command_regex` field name). Reject regex
@@ -326,7 +348,16 @@ pub fn run(
         }
         RulesAction::List => {
             let rules = rules_store::list(&conn)?;
-            let payload = serde_json::Value::Array(rules.iter().map(rule_to_json).collect());
+            // #3430 — resolve the operator pubkey once for the whole
+            // table; every row's `enforced` / `enforcement_state`
+            // projection is derived from it.
+            let operator_pubkey = rules_store::resolve_operator_pubkey();
+            let payload = serde_json::Value::Array(
+                rules
+                    .iter()
+                    .map(|r| rule_to_json_with_pubkey(r, operator_pubkey.as_ref()))
+                    .collect(),
+            );
             emit_ok(json, out, "rules.list", &payload)?;
             Ok(())
         }
@@ -346,6 +377,31 @@ pub fn run(
                 bail!("governance.no_operator_key: `rules enable` requires --sign");
             }
             let signing_key = load_operator_signing_key_from_dir(&key_dir)?;
+            // v1.0.0 #3031 — `rules add` refuses an inert matcher, but a
+            // pre-#3031 row can still be sitting disabled. Enabling it
+            // would restore the exact inert-enabled-refuse hole (every
+            // action of that kind fail-closes). Validate before flip;
+            // tell the operator to re-mint via `rules add`.
+            let existing = rules_store::get(&conn, &id)?
+                .with_context(|| format!("rules.enable: no rule with id={id}"))?;
+            let matcher_json: serde_json::Value =
+                serde_json::from_str(&existing.matcher).map_err(|e| {
+                    anyhow::anyhow!(
+                        "rules.enable: stored matcher is not valid JSON ({e}); \
+                         re-mint with `rules add`"
+                    )
+                })?;
+            crate::governance::agent_action::validate_matcher_for_kind(
+                &existing.kind,
+                &matcher_json,
+            )
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "rules.enable: {e}. Re-mint with `rules add` — enabling an \
+                     inert matcher would fail-close every '{}' action (#3031)",
+                    existing.kind
+                )
+            })?;
             // v0.9.0 §25.3 S3 (F-40, #1853) — route through the audited,
             // atomic signed path. `set_enabled_signed` flips `enabled`,
             // re-signs the canonical (post-state) bytes, appends the
@@ -411,7 +467,7 @@ pub fn run(
             let key_dir_overridden = args.key_dir.is_some() || kp::key_dir_env_override().is_some();
             let resolved =
                 resolve_keygen_out_path(out_path.as_deref(), &key_dir, key_dir_overridden)?;
-            let fingerprint = keygen_operator(&resolved, force, out)?;
+            let fingerprint = keygen_operator(&resolved, force, json, out)?;
             // #1686 — generating an operator key flips the substrate to
             // attest-active (`resolve_operator_pubkey().is_some()`), which makes
             // `enforced_rule_passes` SKIP every enabled rule that is not
@@ -559,7 +615,12 @@ fn resolve_operator_key_path(override_path: Option<&Path>) -> Result<PathBuf> {
 /// The 32-byte seed is in scope only inside this function. It is
 /// never returned, never logged, never embedded in a `tracing!`
 /// macro. The caller receives only the fingerprint.
-fn keygen_operator(path: &Path, force: bool, out: &mut CliOutput<'_>) -> Result<String> {
+fn keygen_operator(
+    path: &Path,
+    force: bool,
+    json: bool,
+    out: &mut CliOutput<'_>,
+) -> Result<String> {
     let pub_path = pub_sibling_path(path);
 
     if !force && (path.exists() || pub_path.exists()) {
@@ -607,10 +668,20 @@ fn keygen_operator(path: &Path, force: bool, out: &mut CliOutput<'_>) -> Result<
     let fingerprint = pub_fingerprint(&pub_bytes);
 
     // SECURITY: print the fingerprint, never the seed.
-    writeln!(
-        out.stdout,
-        "Ed25519 operator key generated: {fingerprint} -> {}",
-        path.display()
+    //
+    // v1.0.0 #3436 — through the `--json` contract funnel. This line used to
+    // go to stdout UNCONDITIONALLY and was immediately followed by
+    // `emit_ok`'s JSON envelope on the same stream, so `rules keygen --json`
+    // emitted `<human line>\n<json>` and no caller could pipe it into `jq`.
+    // Under `--json` it now goes to stderr; the fingerprint and both paths
+    // are already in the JSON payload, so nothing is lost to the machine and
+    // nothing is hidden from the human.
+    out.human_line(
+        json,
+        format_args!(
+            "Ed25519 operator key generated: {fingerprint} -> {}",
+            path.display()
+        ),
     )?;
 
     // `seed` is `[u8; 32]`, a `Copy` type, so an explicit `drop`
@@ -756,10 +827,20 @@ fn pub_sibling_path(seed_path: &Path) -> PathBuf {
 ///   see `src/identity/keypair.rs` "Hardware-backed key storage"
 ///   section).
 pub fn load_operator_signing_key(path: &Path) -> Result<SigningKey> {
+    // #1790 finding 2 — open the file ONCE and run the 0600 gate on THAT
+    // handle (`f.metadata()` = fstat), then read the seed from the SAME
+    // handle. The pre-fix form did `fs::metadata(path)` then
+    // `fs::read(path)`: two path lookups, so a local attacker able to write
+    // the directory could satisfy the 0600 gate with a decoy and have a
+    // different file read as the OPERATOR SIGNING SEED in its place — the
+    // key that authenticates every `governance_rules` row.
+    let mut f = std::fs::File::open(path)
+        .with_context(|| format!("load_operator_signing_key: read {}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(path)
+        let meta = f
+            .metadata()
             .with_context(|| format!("load_operator_signing_key: stat {}", path.display()))?;
         let mode = meta.permissions().mode() & 0o777;
         if mode != 0o600 {
@@ -771,8 +852,12 @@ pub fn load_operator_signing_key(path: &Path) -> Result<SigningKey> {
             );
         }
     }
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("load_operator_signing_key: read {}", path.display()))?;
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read as _;
+        f.read_to_end(&mut bytes)
+            .with_context(|| format!("load_operator_signing_key: read {}", path.display()))?;
+    }
     if bytes.len() != ED25519_SEED_LEN {
         bail!(
             "load_operator_signing_key: {} has {} bytes, expected {ED25519_SEED_LEN}",
@@ -1110,11 +1195,28 @@ fn build_action(kind: &str, payload_json: &str) -> Result<AgentAction> {
 /// base64-encoded (URL-safe, no padding) so the JSON is operator-
 /// readable. Empty signature ⇒ null.
 fn rule_to_json(rule: &Rule) -> serde_json::Value {
+    rule_to_json_with_pubkey(rule, rules_store::resolve_operator_pubkey().as_ref())
+}
+
+/// v1.0.0 #3430 — [`rule_to_json`] with the operator verifying key
+/// hoisted out, so `rules list` resolves it ONCE for the whole table
+/// instead of per row.
+fn rule_to_json_with_pubkey(
+    rule: &Rule,
+    operator_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+) -> serde_json::Value {
     use base64::Engine;
     let sig_b64 = rule
         .signature
         .as_ref()
         .map(|b| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b));
+    // v1.0.0 #3430 — the REAL enforcement verdict, from the SAME
+    // predicate the engine applies at load time. `enabled` alone is a
+    // lie once an operator pubkey is resolved: a signed row whose
+    // signature no longer verifies (e.g. `enabled` flipped after
+    // `rules sign-seed`) reads `enabled: true` here while the engine
+    // silently drops it.
+    let enforcement = rules_store::enforcement_state(rule, operator_pubkey);
     serde_json::json!({
         "id": rule.id,
         "kind": rule.kind,
@@ -1127,6 +1229,19 @@ fn rule_to_json(rule: &Rule) -> serde_json::Value {
         "enabled": rule.enabled,
         "signature_b64": sig_b64,
         (field_names::ATTEST_LEVEL): rule.attest_level,
+        // v1.0.0 #3031 — `true` when this rule's matcher can never fire for
+        // ANY action of its kind (malformed JSON, or no field the kind
+        // recognises). Such a rule enforces NOTHING; pre-#3031 that was
+        // invisible here and indistinguishable from a rule that simply did
+        // not match. `rules add` now refuses to mint one, so a `true` here
+        // means a legacy row or an out-of-band DB edit.
+        "inert": crate::governance::agent_action::rule_matcher_is_inert(rule),
+        // v1.0.0 #3430 — `enforced` is the only honest answer to "is
+        // this rule live?"; `enforcement_state` names WHY when it is
+        // not. The MCP `memory_rule_list` tool projects the SAME two
+        // fields from the SAME predicate (the #3027 divergence class).
+        "enforced": enforcement.is_enforced(),
+        "enforcement_state": enforcement.as_str(),
     })
 }
 
@@ -1303,6 +1418,44 @@ mod tests {
         assert_ne!(fp1, fp3);
     }
 
+    /// #1790 finding 2 parity — the loader is single-handle now (open once,
+    /// `fstat` that handle, read the seed from the same handle), so a missing
+    /// path fails at the open with the read context rather than at a separate
+    /// `fs::metadata` stat. The 0600 refusal and the 32-byte length refusal
+    /// are unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn load_operator_signing_key_is_single_handle_and_still_gates_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // (a) missing file -> contextualised error from the single open.
+        let missing = dir.path().join("nope.key");
+        let err = load_operator_signing_key(&missing).unwrap_err();
+        assert!(
+            err.to_string().contains("load_operator_signing_key"),
+            "expected a contextualised error, got: {err}"
+        );
+
+        // (b) group/world-readable seed -> still refused fail-closed.
+        let lax = dir.path().join("lax.key");
+        std::fs::write(&lax, [7u8; ED25519_SEED_LEN]).unwrap();
+        std::fs::set_permissions(&lax, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = load_operator_signing_key(&lax).unwrap_err();
+        assert!(
+            err.to_string().contains("permissions too open"),
+            "lax mode must fail closed, got: {err}"
+        );
+
+        // (c) 0600 seed -> loads, and the bytes come from THAT file.
+        let good = dir.path().join("good.key");
+        std::fs::write(&good, [9u8; ED25519_SEED_LEN]).unwrap();
+        std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let key = load_operator_signing_key(&good).expect("0600 seed loads");
+        assert_eq!(key.to_bytes(), [9u8; ED25519_SEED_LEN]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn keygen_writes_priv_0600_and_pub_0644_then_loads() {
@@ -1316,7 +1469,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        let fp = keygen_operator(&key_path, false, &mut out).expect("keygen");
+        let fp = keygen_operator(&key_path, false, false, &mut out).expect("keygen");
         assert_eq!(fp.len(), 16);
 
         // Private file: mode 0600 + 32 bytes.
@@ -1363,11 +1516,11 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).expect("first");
+        keygen_operator(&key_path, false, false, &mut out).expect("first");
         let bytes_before = std::fs::read(&key_path).unwrap();
 
         // Second call without --force must refuse.
-        let err = keygen_operator(&key_path, false, &mut out).unwrap_err();
+        let err = keygen_operator(&key_path, false, false, &mut out).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("refusing to overwrite"), "got: {msg}");
 
@@ -1387,8 +1540,8 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        let fp1 = keygen_operator(&key_path, false, &mut out).expect("first");
-        let fp2 = keygen_operator(&key_path, true, &mut out).expect("force");
+        let fp1 = keygen_operator(&key_path, false, false, &mut out).expect("first");
+        let fp2 = keygen_operator(&key_path, true, false, &mut out).expect("force");
         assert_ne!(fp1, fp2, "fresh keypair must have new fingerprint");
 
         let s = String::from_utf8(stderr).unwrap();
@@ -1411,7 +1564,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).expect("keygen");
+        keygen_operator(&key_path, false, false, &mut out).expect("keygen");
         // Loosen perms.
         std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let err = load_operator_signing_key(&key_path).unwrap_err();
@@ -1484,7 +1637,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).unwrap();
+        keygen_operator(&key_path, false, false, &mut out).unwrap();
 
         let conn = fresh_rules_conn();
         // Seed two unsigned rules to mirror the migration's R001..R004
@@ -1546,6 +1699,14 @@ mod tests {
         let kp = kp::generate(OPERATOR_KEY_ID).expect("generate");
         let key_dir = dir.path().join("keys");
         std::fs::create_dir_all(&key_dir).expect("mkdir keys");
+        // #3198 — kp::save refuses a group/world-writable key dir. Host
+        // umask 0002 makes mkdir 0775; pin the sandbox to 0700.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod 0700 test key dir");
+        }
         kp::save(&kp, &key_dir).expect("save kp");
         (dir, db_path, key_dir)
     }
@@ -1810,6 +1971,50 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn run_rules_enable_refuses_inert_matcher_3031() {
+        let (_dir, db_path, key_dir) = fresh_env_with_operator_key();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        rules_store::insert(
+            &conn,
+            &Rule {
+                id: "R-inert-enable".into(),
+                kind: "bash".into(),
+                matcher: r#"{"totally_bogus_key":123}"#.into(),
+                severity: "refuse".into(),
+                reason: "legacy inert".into(),
+                namespace: "_global".into(),
+                created_by: "test".into(),
+                created_at: 1,
+                enabled: false,
+                signature: None,
+                attest_level: "unsigned".into(),
+            },
+        )
+        .unwrap();
+        drop(conn);
+        let args = RulesArgs {
+            key_dir: Some(key_dir),
+            action: RulesAction::Enable {
+                id: "R-inert-enable".into(),
+                sign: true,
+            },
+        };
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let mut out = CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let err = run(&db_path, args, false, &mut out).expect_err("must refuse inert enable");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("rules.enable") && msg.contains("rules add"),
+            "enable of an inert matcher must point at `rules add`, got: {msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn run_rules_enable_and_disable_roundtrip() {
         let (_dir, db_path, key_dir) = fresh_env_with_operator_key();
         // First add a disabled rule.
@@ -2062,7 +2267,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_file, false, &mut out).unwrap();
+        keygen_operator(&key_file, false, false, &mut out).unwrap();
 
         let args = RulesArgs {
             key_dir: Some(key_dir),
@@ -2101,7 +2306,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_file, false, &mut out).unwrap();
+        keygen_operator(&key_file, false, false, &mut out).unwrap();
         let args = RulesArgs {
             key_dir: Some(key_dir),
             action: RulesAction::SignSeed {
@@ -2165,7 +2370,7 @@ mod tests {
         let stderr_s = String::from_utf8_lossy(&stderr).to_string();
         assert!(
             result.is_ok(),
-            "#822: sign-seed must honor --key-dir; got err={result:?} stderr={stderr_s}"
+            "#822: sign-seed must honor --key-dir; stderr={stderr_s}"
         );
         let s = String::from_utf8(stdout).unwrap();
         assert!(s.contains("rules.sign-seed"), "got: {s}");
@@ -2188,7 +2393,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_file, false, &mut out).unwrap();
+        keygen_operator(&key_file, false, false, &mut out).unwrap();
         assert!(key_file.exists(), "keygen must lay down operator.key");
         assert!(
             !key_dir.join("operator.priv").exists(),
@@ -2229,12 +2434,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_rules_sign_seed_neither_layout_falls_through_to_legacy_path_and_errors() {
-        // Serialize HOME/XDG mutation against parallel tests in this
-        // module so we don't race other tests that read those vars.
-        static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = HOME_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Serialize HOME/XDG mutation against every other `$HOME`-mutating
+        // test in the crate (#2127, residual of #2115): a module-local
+        // lock only covers this module's own tests, so it still races the
+        // shared `test_env_lock` cohort (e.g. `src/embeddings.rs` /
+        // `src/reranker.rs` / `src/config.rs` / `src/cli/commands/config.rs`)
+        // under parallel `cargo test`.
+        let _guard = crate::config::test_env_lock();
 
         // Snapshot prior values so we restore even on assertion panic.
         let prev_home = std::env::var("HOME").ok();
@@ -2263,7 +2469,8 @@ mod tests {
         let fake_xdg = dir.path().join("fake-xdg-config");
         std::fs::create_dir_all(&fake_home).unwrap();
         std::fs::create_dir_all(&fake_xdg).unwrap();
-        // SAFETY: env mutation is serialized by `HOME_ENV_LOCK` above.
+        // SAFETY: env mutation is serialized by `_guard` (shared
+        // `crate::config::test_env_lock()`) above.
         unsafe {
             std::env::set_var("HOME", &fake_home);
             std::env::set_var("XDG_CONFIG_HOME", &fake_xdg);
@@ -2310,7 +2517,8 @@ mod tests {
 
         // Restore env BEFORE assertions so we don't leak state on
         // assertion panic.
-        // SAFETY: env mutation is serialized by `HOME_ENV_LOCK` above.
+        // SAFETY: env mutation is serialized by `_guard` (shared
+        // `crate::config::test_env_lock()`) above.
         unsafe {
             match prev_home {
                 Some(v) => std::env::set_var("HOME", v),
@@ -2444,7 +2652,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).unwrap();
+        keygen_operator(&key_path, false, false, &mut out).unwrap();
 
         let conn = fresh_rules_conn();
         rules_store::insert(
@@ -2497,7 +2705,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).unwrap();
+        keygen_operator(&key_path, false, false, &mut out).unwrap();
 
         // Full migration ladder so governance_rules (v30) exists at
         // the path `run()` opens.
@@ -2528,6 +2736,131 @@ mod tests {
             "rules add --sign must store a signature"
         );
         assert_eq!(rule.namespace, crate::quotas::GLOBAL_NAMESPACE);
+    }
+
+    /// v1.0.0 #3031 — `rules add` must REFUSE a kind-wrong / typo'd matcher
+    /// instead of signing an ENABLED `refuse` rule that enforces NOTHING.
+    ///
+    /// The reported reproduction: `rules add --kind bash --matcher
+    /// '{"totally_bogus_key":123}' --severity refuse --sign` landed a signed,
+    /// enabled, operator-attested rule whose `rules check` answered `allow`
+    /// for every bash command, with nothing in `rules list` to flag it.
+    #[cfg(unix)]
+    #[test]
+    fn rules_add_refuses_a_kind_wrong_matcher_3031() {
+        let _g = forensic_lock();
+        let tdir = tempfile::tempdir().unwrap();
+        let key_path = tdir.path().join("operator.key");
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let mut out = CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        keygen_operator(&key_path, false, false, &mut out).unwrap();
+        let db_path = tdir.path().join("rules.db");
+        drop(crate::storage::open(&db_path).expect("init schema"));
+
+        let bogus = RulesArgs {
+            key_dir: Some(tdir.path().to_path_buf()),
+            action: RulesAction::Add {
+                id: "R3031-inert".into(),
+                kind: "bash".into(),
+                matcher: r#"{"totally_bogus_key":123}"#.into(),
+                severity: "refuse".into(),
+                reason: "#3031 repro".into(),
+                namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
+                disabled: false,
+                sign: true,
+            },
+        };
+        let err = run(&db_path, bogus, false, &mut out)
+            .expect_err("#3031: an inert matcher must be REFUSED at write time");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("unrecognised key"),
+            "the refusal must name the offending key; got {msg}"
+        );
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        assert!(
+            rules_store::get(&conn, "R3031-inert").unwrap().is_none(),
+            "#3031: no inert rule may be persisted"
+        );
+        drop(conn);
+
+        // A matcher with only OPTIONAL keys is equally inert (it can never
+        // fire without the required `binary`).
+        let optional_only = RulesArgs {
+            key_dir: Some(tdir.path().to_path_buf()),
+            action: RulesAction::Add {
+                id: "R3031-optional-only".into(),
+                kind: "process_spawn".into(),
+                matcher: r#"{"args_contain":"--release"}"#.into(),
+                severity: "refuse".into(),
+                reason: "#3031 optional-only".into(),
+                namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
+                disabled: false,
+                sign: true,
+            },
+        };
+        let err = run(&db_path, optional_only, false, &mut out)
+            .expect_err("#3031: a matcher with no required key must be REFUSED");
+        assert!(
+            format!("{err:#}").contains("required key"),
+            "the refusal must say which required key set is missing"
+        );
+
+        // The well-formed twin still lands (the validator is not a blanket
+        // refusal).
+        let good = RulesArgs {
+            key_dir: Some(tdir.path().to_path_buf()),
+            action: RulesAction::Add {
+                id: "R3031-good".into(),
+                kind: "bash".into(),
+                matcher: r#"{"command_substring":"rm -rf"}"#.into(),
+                severity: "refuse".into(),
+                reason: "#3031 well-formed".into(),
+                namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
+                disabled: false,
+                sign: true,
+            },
+        };
+        run(&db_path, good, false, &mut out).expect("a well-formed matcher must still land");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let landed = rules_store::get(&conn, "R3031-good")
+            .unwrap()
+            .expect("landed");
+        assert!(!crate::governance::agent_action::rule_matcher_is_inert(
+            &landed
+        ));
+    }
+
+    /// v1.0.0 #3031 — `rules list` must SHOW that a legacy rule is inert.
+    #[test]
+    fn rules_list_json_flags_an_inert_rule_3031() {
+        let inert = Rule {
+            id: "R-legacy-inert".into(),
+            kind: "bash".into(),
+            matcher: r#"{"totally_bogus_key":123}"#.into(),
+            severity: "refuse".into(),
+            reason: "legacy".into(),
+            namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
+            created_by: "test".into(),
+            created_at: 0,
+            enabled: true,
+            signature: None,
+            attest_level: "operator_signed".into(),
+        };
+        let mut healthy = inert.clone();
+        healthy.id = "R-healthy".into();
+        healthy.matcher = r#"{"command_substring":"rm -rf"}"#.into();
+
+        assert_eq!(rule_to_json(&inert)["inert"], serde_json::Value::Bool(true));
+        assert_eq!(
+            rule_to_json(&healthy)["inert"],
+            serde_json::Value::Bool(false)
+        );
     }
 
     /// Coverage restoration: the clap `default_value =
@@ -2629,7 +2962,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        let err = keygen_operator(&key_path, false, &mut out).unwrap_err();
+        let err = keygen_operator(&key_path, false, false, &mut out).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("create parent dir"), "got: {msg}");
     }
@@ -2647,7 +2980,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).expect("first keygen");
+        keygen_operator(&key_path, false, false, &mut out).expect("first keygen");
 
         let mut failing = FailingWriter;
         let mut stdout2: Vec<u8> = Vec::new();
@@ -2655,7 +2988,7 @@ mod tests {
             stdout: &mut stdout2,
             stderr: &mut failing,
         };
-        let res = keygen_operator(&key_path, true, &mut out2);
+        let res = keygen_operator(&key_path, true, false, &mut out2);
         assert!(res.is_err(), "stderr write failure must propagate");
     }
 
@@ -2672,7 +3005,7 @@ mod tests {
             stdout: &mut failing,
             stderr: &mut stderr,
         };
-        let res = keygen_operator(&key_path, false, &mut out);
+        let res = keygen_operator(&key_path, false, false, &mut out);
         assert!(res.is_err(), "stdout write failure must propagate");
         assert!(key_path.exists(), "key material still lands on disk");
     }
@@ -2690,7 +3023,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_path, false, &mut out).unwrap();
+        keygen_operator(&key_path, false, false, &mut out).unwrap();
 
         let conn = fresh_rules_conn();
         rules_store::insert(
@@ -2804,7 +3137,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_file, false, &mut out).expect("keygen");
+        keygen_operator(&key_file, false, false, &mut out).expect("keygen");
         (dir, db_path, key_dir)
     }
 
@@ -2880,7 +3213,7 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        keygen_operator(&key_file, false, &mut out).expect("keygen");
+        keygen_operator(&key_file, false, false, &mut out).expect("keygen");
         let key_dir = dir.path().join("keys");
         std::fs::create_dir_all(&key_dir).expect("mkdir keys");
         (dir, db_path, key_dir)

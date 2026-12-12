@@ -191,11 +191,14 @@ async fn postgres_recall_purity_sal_and_http_entry_paths() {
     let mut expected_growth: i64 = 0;
 
     // ---- SAL entry path (recall_hybrid) — pure read on postgres. ----
+    // #3180: SAL postgres now appends the access ledger (sqlite parity);
+    // count those rows so the growth pin below is exact.
     let ctx = CallerContext::for_agent("ai:test:p01");
-    let filter = Filter {
-        namespace: Some(ns.to_string()),
-        limit: 10,
-        ..Default::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some(ns.to_string());
+        __f.limit = 10;
+        __f
     };
     let mut first_ids: Option<Vec<String>> = None;
     for _ in 0..10 {
@@ -205,6 +208,7 @@ async fn postgres_recall_purity_sal_and_http_entry_paths() {
             .expect("sal recall_hybrid");
         assert!(!rows.is_empty(), "SAL recall must return the corpus");
         let got: Vec<String> = rows.iter().map(|(m, _)| m.id.clone()).collect();
+        expected_growth += i64::try_from(got.len()).expect("SAL row count fits i64");
         match &first_ids {
             None => first_ids = Some(got),
             Some(prev) => assert_eq!(prev, &got, "SAL result set drifted"),
@@ -243,7 +247,7 @@ async fn postgres_recall_purity_sal_and_http_entry_paths() {
             family_embeddings: std::sync::Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
             storage_backend: ai_memory::handlers::StorageBackend::Postgres,
             store: store_arc,
-            llm: std::sync::Arc::new(None),
+            llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
             auto_tag_model: std::sync::Arc::new(None),
             llm_call_timeout: std::time::Duration::from_secs(30),
             replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -252,18 +256,31 @@ async fn postgres_recall_purity_sal_and_http_entry_paths() {
                 ai_memory::identity::replay::FederationNonceCache::default(),
             ),
             autonomous_hooks: false,
+            auto_tag_queue: None,
+            atomise_queue: None,
             recall_scope: std::sync::Arc::new(None),
             deferred_audit_queue: std::sync::Arc::new(None),
             admin_agent_ids: std::sync::Arc::new(Vec::new()),
             rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-            resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+            resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+                ai_memory::config::ResolvedModels::default(),
+            )),
             runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
             max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+            enrolled_agent_keys: std::sync::Arc::new(
+                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+            ),
+            http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
         };
         let router = ai_memory::build_router(
             ai_memory::handlers::ApiKeyState {
                 key: None,
                 mtls_enforced: false,
+                enrolled_agent_keys: std::sync::Arc::new(
+                    ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+                ),
+                identity_mode: ai_memory::config::HttpIdentityMode::default(),
+                ..Default::default()
             },
             app_state,
         );
@@ -301,9 +318,11 @@ async fn postgres_recall_purity_sal_and_http_entry_paths() {
         pre_dump, post_dump,
         "PURITY VIOLATION (postgres): recall mutated a table other than recall_observations"
     );
-    // (c) Ledger grew by exactly the HTTP returned-row total (the SAL
-    // trait recall itself does not append on postgres — the handler
-    // does), every row unfolded in the pure default.
+    // (c) Ledger grew by exactly the SAL returned-row total (#3180
+    // append) plus the HTTP returned-row total (handler records the
+    // post-filter set once; skip_access_ledger stops the SAL append
+    // on that path so HTTP is not double-counted). Every row unfolded
+    // in the pure default.
     let (post_total, unfolded) = ledger_counts(&pool).await;
     assert_eq!(post_total - pre_total, expected_growth);
     assert_eq!(unfolded, expected_growth);
@@ -332,7 +351,7 @@ struct FoldedRow {
 // awaits); each test runs on its own thread + runtime, so a blocked
 // std::Mutex merely parks that test thread.
 #[expect(clippy::await_holding_lock)]
-async fn postgres_sqlite_fold_parity_promotion_decade_and_decay() {
+async fn postgres_sqlite_fold_parity_no_escalation_and_decay() {
     let _g = env_lock();
     clear_flags();
     common::permissive_attestation_for_tests();
@@ -382,18 +401,19 @@ async fn postgres_sqlite_fold_parity_promotion_decade_and_decay() {
         )
         .expect("sqlite fixture shape");
 
-    // -- identical ledger fixture: 9 observations per backend --
+    // -- identical ledger fixture: 9 observations by 9 distinct attributed readers per backend --
     for k in 0..9 {
+        let reader = format!("ai:parity-{k}");
         store
             .record_recall_observation(
                 &format!("parity-r{k}"),
                 &[(pg_id.clone(), "fts5".to_string(), 1, 0.5)],
-                None,
+                Some(&reader),
                 None,
             )
             .await
             .expect("pg ledger row");
-        ai_memory::observations::record_recall(
+        ai_memory::observations::record_recall_with_identity(
             &sqlite_conn,
             &format!("parity-r{k}"),
             &[ai_memory::observations::Candidate {
@@ -402,6 +422,8 @@ async fn postgres_sqlite_fold_parity_promotion_decade_and_decay() {
                 rank: 1,
                 score: 0.5,
             }],
+            Some(&reader),
+            None,
         )
         .expect("sqlite ledger row");
     }
@@ -461,16 +483,27 @@ async fn postgres_sqlite_fold_parity_promotion_decade_and_decay() {
         .expect("sqlite read");
 
     assert_eq!(pg.access_count, sq.access_count, "access_count parity");
-    assert_eq!(pg.access_count, 11, "2 + 9 observations");
+    assert_eq!(
+        pg.access_count, 11,
+        "2 + 9 observations — access still folds"
+    );
     assert_eq!(pg.tier, sq.tier, "tier parity");
-    assert_eq!(pg.tier, "long", "promotion crossed in a single window");
+    // v1.0.0 Boids item 1 (5-agent vote 4d3ea1c5): the fold no longer
+    // escalates on either backend — the mid row does NOT promote despite
+    // crossing threshold 5, and priority does NOT bump despite crossing a
+    // decade. Both backends stay identical (the parity this test exists
+    // for) at the NEW no-escalation contract.
+    assert_eq!(pg.tier, "mid", "R2: fold no longer auto-promotes mid→long");
     assert_eq!(pg.priority, sq.priority, "priority parity");
-    assert_eq!(pg.priority, 6, "one decade crossed (2 → 11)");
+    assert_eq!(pg.priority, 5, "R2: fold no longer bumps priority");
     assert_eq!(
         pg.expires_is_null, sq.expires_is_null,
         "expires_at-window parity"
     );
-    assert!(pg.expires_is_null, "promotion clears expires_at");
+    assert!(
+        !pg.expires_is_null,
+        "R2: mid row keeps a non-NULL expiry (no promotion clear)"
+    );
     // Decay parity with timestamp normalization: both backends decay
     // 0.9 from the SAME created_at anchor at (approximately) the same
     // wall-clock instant — the residual difference is the sub-second
@@ -498,6 +531,19 @@ fn crate_mid_extend() -> i64 {
 // =====================================================================
 // C — fold-before-gc race (postgres eviction path)
 // =====================================================================
+
+/// v1.0.0 #3140 — TTL given to the two racing rows below.
+const RACE_EXPIRY_MS: i64 = 900;
+
+/// v1.0.0 #3140 — how long the test sleeps before running gc, as a multiple
+/// of [`RACE_EXPIRY_MS`].
+///
+/// Was a flat 1200 ms against a 900 ms TTL: a 1.33x margin, thin enough that a
+/// scheduler stall or a backwards system-clock step (the TTL comparison is
+/// wall-clock, the sleep is monotonic) could leave the control row un-expired
+/// and fail a test with no defect behind it. 5x keeps the exact property under
+/// test and removes the timing knife-edge.
+const RACE_EXPIRY_MARGIN: u32 = 5;
 
 #[tokio::test]
 #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL (live postgres); run with --include-ignored"]
@@ -533,7 +579,7 @@ async fn postgres_fold_before_gc_retains_recalled_expiring_row() {
         .await
         .expect("store control");
     // Both expire in <1s.
-    let soon = chrono::Utc::now() + chrono::Duration::milliseconds(900);
+    let soon = chrono::Utc::now() + chrono::Duration::milliseconds(RACE_EXPIRY_MS);
     for id in [&recalled, &control] {
         sqlx::query("UPDATE memories SET expires_at = $2 WHERE id = $1")
             .bind(id)
@@ -542,18 +588,21 @@ async fn postgres_fold_before_gc_retains_recalled_expiring_row() {
             .await
             .expect("shape expiry");
     }
-    // Only one is recalled (ledger row), then fold BEFORE gc.
+    // Only one is recalled (attributed ledger row), then fold BEFORE gc.
     store
         .record_recall_observation(
             "race-r1",
             &[(recalled.clone(), "fts5".to_string(), 1, 0.5)],
-            None,
+            Some("ai:race-pg-1"),
             None,
         )
         .await
         .expect("ledger row");
     assert_eq!(store.fold_recall_accesses().await.expect("fold"), 1);
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(
+        RACE_EXPIRY_MS.unsigned_abs() * u64::from(RACE_EXPIRY_MARGIN),
+    ))
+    .await;
     store.run_gc(false).await.expect("run_gc");
 
     let count = |id: &str| {

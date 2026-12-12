@@ -72,6 +72,7 @@ use ai_memory::db::{
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{GovernancePolicy, Memory, MemoryLink, Tier};
 use chrono::Utc;
+use common::tmp_retain;
 use rusqlite::Connection;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -165,7 +166,7 @@ fn legacy_sqlite_forwards_migrates_to_v29_reflection_depth() {
     // legitimate "the column does not yet exist" starting state. This
     // exercises the actual v29 ALTER TABLE in `src/db.rs:973` rather
     // than a hand-rolled minimal-schema fixture.
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let path = tmp.path().to_path_buf();
 
     // Seed under the full v29 schema.
@@ -180,6 +181,10 @@ fn legacy_sqlite_forwards_migrates_to_v29_reflection_depth() {
         // schema_version to 28. SQLite 3.35+ supports DROP COLUMN; we
         // dropped any indexes on the column at schema-init time (we
         // never built one) so the operation is direct.
+        // #9176 F2: `memories_sync_seq_au` names `reflection_depth`; drop the
+        // v102 triggers first (the ladder re-run recreates them).
+        conn.execute_batch(ai_memory::storage::sync_seq::SQL_DROP_SYNC_SEQ_TRIGGERS)
+            .expect("drop sync_seq triggers");
         conn.execute("ALTER TABLE memories DROP COLUMN reflection_depth", [])
             .expect("drop reflection_depth col");
         conn.execute("DELETE FROM schema_version", [])
@@ -407,7 +412,10 @@ fn mid_tx_link_write_failure_rolls_back_reflection_memory() {
     assert!(matches!(err, ReflectError::Validation(_)));
 
     // No reflection memory landed.
-    let all = db::list(&conn, None, None, 1000, 0, None, None, None, None, None).unwrap();
+    let all = db::list(
+        &conn, None, None, 1000, 0, None, None, None, None, None, None,
+    )
+    .unwrap();
     assert_eq!(
         all.len(),
         2,
@@ -468,7 +476,7 @@ fn mid_tx_link_write_failure_rolls_back_reflection_memory() {
 // the substrate rolls back the in-flight reflection memory.
 #[test]
 fn mid_tx_target_deletion_rolls_back_reflection_atomically() {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let path = tmp.path().to_path_buf();
     let conn = db::open(&path).expect("open");
 
@@ -514,7 +522,10 @@ fn mid_tx_target_deletion_rolls_back_reflection_atomically() {
     assert!(matches!(err, ReflectError::Database(_)));
 
     // No reflection memory landed.
-    let all = db::list(&conn, None, None, 1000, 0, None, None, None, None, None).unwrap();
+    let all = db::list(
+        &conn, None, None, 1000, 0, None, None, None, None, None, None,
+    )
+    .unwrap();
     assert_eq!(
         all.len(),
         1,
@@ -556,7 +567,7 @@ fn post_reflect_panic_leaves_reflection_committed_documented_gap() {
     // The reflection is committed BEFORE post_reflect fires. A panic
     // in the handler propagates upward, but the row already landed.
     // We catch the panic at the test layer to verify the row is durable.
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let path = tmp.path().to_path_buf();
 
     // Open a connection used to mint the source memory before the
@@ -633,7 +644,7 @@ fn post_reflect_panic_leaves_reflection_committed_documented_gap() {
 async fn concurrent_reflects_against_same_source_land_independently() {
     use tokio::task;
 
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let path = tmp.path().to_path_buf();
     let src_id = {
         let conn = db::open(&path).expect("open");
@@ -735,6 +746,13 @@ fn audit_write_failure_does_not_block_cap_refusal_propagation() {
     // append errors but the refusal still propagates. We exercise the
     // missing-table case by dropping signed_events after open.
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+    // #3877 — seed the fail-CLOSED record-stop gate from the HEALTHY chain
+    // BEFORE pruning signed_events, so the gate uses its cached clean state (as
+    // production caches at open / first write) and this test exercises the
+    // best-effort-AUDIT contract, not a first-touch unreadable-chain refusal.
+    // Never weakens the gate: a fresh open over a pruned chain still refuses.
+    ai_memory::storage::record_stop::seed_from_conn(&conn)
+        .expect("seed record-stop from the healthy chain before pruning signed_events");
     conn.execute("DROP TABLE signed_events", [])
         .expect("drop signed_events");
 
@@ -773,7 +791,7 @@ async fn federation_apply_remote_memory_round_trips_reflection_depth() {
     use ai_memory::store::MemoryStore;
     use ai_memory::store::sqlite::SqliteStore;
 
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let path = tmp.path().to_path_buf();
     let store = SqliteStore::open(&path).expect("open sqlite store");
     // #910 — federation catchup is operator-level (peer sync), so the
@@ -834,7 +852,7 @@ async fn federation_apply_remote_link_round_trips_reflects_on_edge() {
     use ai_memory::store::MemoryStore;
     use ai_memory::store::sqlite::SqliteStore;
 
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let path = tmp.path().to_path_buf();
     let store = SqliteStore::open(&path).expect("open sqlite store");
     let ctx = CallerContext::for_agent("test-agent-task7-fed".to_string());
@@ -866,6 +884,8 @@ async fn federation_apply_remote_link_round_trips_reflects_on_edge() {
         valid_from: None,
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     };
     store
         .apply_remote_link(&ctx, &link, "unsigned")
@@ -940,7 +960,10 @@ fn validation_refuses_oversized_or_malformed_inputs() {
     assert!(matches!(err, ReflectError::Validation(_)));
 
     // None of those refusals create any new memories.
-    let all = db::list(&conn, None, None, 1000, 0, None, None, None, None, None).unwrap();
+    let all = db::list(
+        &conn, None, None, 1000, 0, None, None, None, None, None, None,
+    )
+    .unwrap();
     assert_eq!(
         all.len(),
         1,

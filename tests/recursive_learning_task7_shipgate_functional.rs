@@ -44,6 +44,12 @@
 //! test, `expect()` over `unwrap()` where the error message is
 //! load-bearing.
 
+// #10176: every proptest! block here opens with proptest_guarded(..), which
+// refuses proptest's fork and timeout (a child process outside the sandbox).
+#[path = "common/proptest_guard.rs"]
+mod proptest_guard;
+use proptest_guard::proptest_guarded;
+
 use ai_memory::db::{
     self, ReflectError, ReflectHookDecision, ReflectHooks, ReflectInput, ReflectOutcome,
 };
@@ -349,6 +355,7 @@ fn reflection_is_recall_visible_alongside_non_reflection_memories() {
         false,
         None,
         None, // #1720 caller
+        None, // #1834 valid_at
     )
     .expect("recall ok");
     let ids: Vec<String> = results.iter().map(|(m, _)| m.id.clone()).collect();
@@ -514,7 +521,10 @@ fn hook_veto_refuses_reflection_without_depth_cap_audit() {
 
     // No reflection memory persisted (the substrate never reached the
     // tx open).
-    let all = db::list(&conn, None, None, 1000, 0, None, None, None, None, None).unwrap();
+    let all = db::list(
+        &conn, None, None, 1000, 0, None, None, None, None, None, None,
+    )
+    .unwrap();
     assert_eq!(all.len(), 1, "veto must leave only the original source");
     assert_eq!(all[0].id, sid);
 
@@ -743,14 +753,14 @@ fn source_not_found_when_id_well_formed_but_missing() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
+    #![proptest_config(proptest_guarded(proptest::test_runner::Config {
         cases: 32,
         // Larger inputs blow out the SQL plan cache without paying for
         // any extra coverage at the shim layer; 32 keeps wall-clock
         // well under 5s.
         max_shrink_iters: 128,
         .. proptest::test_runner::Config::default()
-    })]
+    }))]
 
     /// For any well-formed title + content + tag list + priority +
     /// confidence, `db::reflect` and `db::reflect_with_hooks(_, _,

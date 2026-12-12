@@ -62,6 +62,21 @@ pub const LEASE_ACQUIRE: &str = "coordination.lease_acquire";
 pub const LEASE_RENEW: &str = "coordination.lease_renew";
 /// Lease release (`memory_lease_release`).
 pub const LEASE_RELEASE: &str = "coordination.lease_release";
+/// Forced lease reclamation by the background expiry sweeper
+/// (`background::lease_sweep` / the postgres maintenance loop). The
+/// asymmetric twin of the VOLUNTARY [`LEASE_RELEASE`]: the sweeper reclaims
+/// coordination authority a holder did NOT voluntarily surrender, so — as the
+/// only FORCED revocation of a lease — it MUST leave the same tamper-evident
+/// forensic trace the voluntary ops do (#2371).
+pub const LEASE_SWEEP_RECLAIM: &str = "coordination.lease_expire_reclaim";
+/// Forced `claimed -> pending` requeue of an action whose lease the background
+/// expiry sweeper reclaimed (#2419). Distinct from [`ACTION_TRANSITION`] (a
+/// CALLER-requested state change) for the same reason [`LEASE_SWEEP_RECLAIM`]
+/// is distinct from [`LEASE_RELEASE`]: this reversion is FORCED by the
+/// substrate, so an auditor must be able to tell it apart from one an operator
+/// asked for. Emitted only when the requeue actually applied (the
+/// `state = 'claimed'` CAS guard held).
+pub const ACTION_LEASE_EXPIRE_REQUEUE: &str = "coordination.action_lease_expire_requeue";
 /// Attested-checkpoint creation (`memory_checkpoint_create`).
 pub const CHECKPOINT_CREATE: &str = "coordination.checkpoint_create";
 /// Attested-checkpoint resolution (`memory_checkpoint_resolve`).
@@ -72,6 +87,23 @@ pub const ROUTINE_CREATE: &str = "coordination.routine_create";
 pub const ROUTINE_FREEZE: &str = "coordination.routine_freeze";
 /// Routine run / materialisation (`memory_routine_run`).
 pub const ROUTINE_RUN: &str = "coordination.routine_run";
+
+/// Build the coordination-audit `payload_hash`: SHA-256 over `identity_parts`
+/// joined by the 0x1F unit separator (the module's canonical bounded-identity
+/// digest). Shared by [`emit`] (the sqlite append) and the postgres
+/// coordination-audit append so a given `identity_parts` hashes byte-identically
+/// on both backends (#2371 lease-sweep parity).
+#[must_use]
+pub fn coordination_payload_hash(identity_parts: &[&str]) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    for (i, part) in identity_parts.iter().enumerate() {
+        if i > 0 {
+            hasher.update([FIELD_SEP]);
+        }
+        hasher.update(part.as_bytes());
+    }
+    hasher.finalize().to_vec()
+}
 
 /// Emit one `signed_events` audit row for a coordination state-mutation.
 ///
@@ -87,17 +119,8 @@ pub const ROUTINE_RUN: &str = "coordination.routine_run";
 /// already succeeded, so an audit-append failure must not surface to the
 /// caller. See the module docs for the rationale.
 pub fn emit(conn: &rusqlite::Connection, event_type: &str, actor: &str, identity_parts: &[&str]) {
-    let mut hasher = Sha256::new();
-    for (i, part) in identity_parts.iter().enumerate() {
-        if i > 0 {
-            hasher.update([FIELD_SEP]);
-        }
-        hasher.update(part.as_bytes());
-    }
-    let payload_hash = hasher.finalize().to_vec();
-
     let event = crate::signed_events::SignedEvent::with_daemon_signature(
-        payload_hash,
+        coordination_payload_hash(identity_parts),
         actor.to_string(),
         event_type.to_string(),
         chrono::Utc::now().to_rfc3339(),
@@ -113,6 +136,37 @@ pub fn emit(conn: &rusqlite::Connection, event_type: &str, actor: &str, identity
             "coordination audit append failed (op already committed)"
         );
     }
+}
+
+/// Append one coordination audit row INSIDE the caller's open write
+/// transaction, failing closed (#7098).
+///
+/// Unlike [`emit`], which runs after the op committed and swallows an append
+/// error, this variant is for a mutation whose audit row must commit or roll
+/// back with it: the caller owns a `WriteTxn` (or an outer transaction) and
+/// the row is appended with `append_signed_event_no_tx`, so a failed append
+/// surfaces as `Err` and the caller's mutation rolls back. The off-table
+/// audit anchor is handed to the transaction owner, which records it only
+/// after a successful COMMIT (#7241).
+///
+/// # Errors
+/// Propagates the chain-head read or the `signed_events` INSERT error.
+pub fn emit_in_tx(
+    conn: &rusqlite::Connection,
+    event_type: &str,
+    actor: &str,
+    identity_parts: &[&str],
+) -> anyhow::Result<()> {
+    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        coordination_payload_hash(identity_parts),
+        actor.to_string(),
+        event_type.to_string(),
+        chrono::Utc::now().to_rfc3339(),
+        None,
+    );
+    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+    crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -158,7 +212,7 @@ mod tests {
             &["cp-1", "resolver-b", "resolved"],
         );
 
-        let report = crate::signed_events::verify_audit_trail(&conn, None).expect("verify");
+        let report = crate::signed_events::verify_audit_trail(&conn, None, None).expect("verify");
         assert!(report.chain_intact, "chain must verify; report={report:?}");
         assert!(report.total_events >= 2);
     }

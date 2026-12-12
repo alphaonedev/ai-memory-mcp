@@ -54,9 +54,27 @@ fn scratch_db(infix: &str) -> std::path::PathBuf {
 
 /// Poll `GET /api/v1/health` until it returns `200` or `budget`
 /// elapses. Returns `Some(elapsed)` on success, `None` on timeout.
-fn wait_for_health_within(port: u16, budget: Duration) -> Option<Duration> {
+/// #4166 — a child that exits before answering fails at once with its
+/// captured stderr (read from `stderr_log`) instead of burning the budget.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
+fn wait_for_health_within(
+    port: u16,
+    budget: Duration,
+    tls: &common::tls::TestTls,
+    child: &mut std::process::Child,
+    stderr_log: &std::path::Path,
+) -> Option<Duration> {
     let started = Instant::now();
     while started.elapsed() < budget {
+        if let Some(status) = child.try_wait().expect("try_wait on serve child") {
+            panic!(
+                "ai-memory serve exited before /api/v1/health answered ({status}); stderr:\n{}",
+                String::from_utf8_lossy(&std::fs::read(stderr_log).unwrap_or_default())
+            );
+        }
         let out = Command::new("curl")
             .args([
                 "-s",
@@ -66,7 +84,9 @@ fn wait_for_health_within(port: u16, budget: Duration) -> Option<Duration> {
                 "%{http_code}",
                 "--max-time",
                 "1",
-                &format!("http://127.0.0.1:{port}/api/v1/health"),
+                "--cacert",
+                tls.cert_path.to_str().unwrap(),
+                &format!("https://127.0.0.1:{port}/api/v1/health"),
             ])
             .output();
         if let Ok(out) = out
@@ -80,17 +100,29 @@ fn wait_for_health_within(port: u16, budget: Duration) -> Option<Duration> {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn b3_precompute_does_not_block_serve_health() {
     let db = scratch_db("ai-memory-b3-precompute-block");
     let port = free_port();
+    // #3705 — the daemon refuses every plaintext bind.
+    let tls = common::tls::TestTls::generate(&db.with_extension("tls3705"));
 
     // `AI_MEMORY_NO_CONFIG=1` mirrors the project's standard test env
     // (see CLAUDE.md): prevents loading user config that could
     // trigger embedder/LLM init outside the precompute we're
     // probing. The bug doesn't depend on this env var, but setting
     // it isolates the test from operator environment leaks.
+    let stderr_log = db.with_extension("serve-stderr.log");
+    let stderr_file = std::fs::File::create(&stderr_log).expect("create serve stderr log");
     let mut child = Command::cargo_bin("ai-memory")
         .expect("locate ai-memory cargo bin")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         // `HF_HUB_OFFLINE=1` keeps the candle/hf-hub path from
         // attempting a network download in the spawned task. Even
@@ -111,8 +143,9 @@ fn b3_precompute_does_not_block_serve_health() {
             "--port",
             &port.to_string(),
         ])
+        .args(tls.serve_arg_strs())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("spawn ai-memory serve");
 
@@ -136,18 +169,26 @@ fn b3_precompute_does_not_block_serve_health() {
     // itself is 3-5× the 8 s baseline. Without this carve-out the
     // Per-Module Coverage Thresholds CI job failed deterministically
     // on this test even though it is GREEN under normal execution.
-    let budget = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
-        Duration::from_mins(1)
-    } else {
-        Duration::from_secs(10)
-    };
-    let result = wait_for_health_within(port, budget);
+    // v1.0.0 #3140 — ONE budget for both execution modes.
+    //
+    // The non-coverage leg used to run a 10 s budget while the instrumented
+    // leg got 60 s. That 10 s was a *performance* number on shared CI
+    // hardware, and it is not what this test proves: the regression it
+    // catches is "/health blocked on the precompute", which under either
+    // execution mode blows past a minute (the precompute alone is 8 embed
+    // calls, ~1 s each uninstrumented and 3-5x that under llvm-cov). Using
+    // the instrumented budget everywhere keeps the regression-catching
+    // property intact and removes a knife-edge that could only fail on a
+    // slow runner, never on a defect.
+    let budget = Duration::from_mins(1);
+    let result = wait_for_health_within(port, budget, &tls, &mut child, &stderr_log);
 
     // Always reap the child before asserting so a failed assertion
     // doesn't leave a zombie daemon holding the port.
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&stderr_log);
 
     assert!(
         result.is_some(),

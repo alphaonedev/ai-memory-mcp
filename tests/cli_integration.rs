@@ -13,18 +13,27 @@
 //! triggering embedder/LLM init) is bypassed. Each test gets a unique
 //! tempdir for the DB so the suite parallelises cleanly.
 
-use std::io::Write;
 use std::process::{Command as StdCommand, Stdio};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 
 /// Build the standard `ai-memory --db <tmp>` command shape with
 /// `AI_MEMORY_NO_CONFIG=1` set. The returned `Command` still needs the
 /// subcommand and any extra args.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory(db: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .args(["--db", db.to_str().unwrap()]);
@@ -33,8 +42,16 @@ fn ai_memory(db: &std::path::Path) -> Command {
 
 /// Build a `std::process::Command` for the binary so callers can pipe
 /// to/from stdin / stdout (`assert_cmd::Command` doesn't surface those).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory_std(db: &std::path::Path) -> StdCommand {
     let mut cmd = StdCommand::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .args(["--db", db.to_str().unwrap()]);
@@ -42,9 +59,17 @@ fn ai_memory_std(db: &std::path::Path) -> StdCommand {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn binary_help_succeeds() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("--help")
@@ -54,9 +79,17 @@ fn binary_help_succeeds() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn binary_version_succeeds() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("--version")
@@ -66,6 +99,10 @@ fn binary_version_succeeds() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn each_subcommand_help() {
     // Parametrised: every subcommand from `Cli::Command` must accept
     // `--help` and exit 0. If a future subcommand is added without a
@@ -109,6 +146,10 @@ fn each_subcommand_help() {
     for sub in subcommands {
         Command::cargo_bin("ai-memory")
             .unwrap()
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
             .args([sub, "--help"])
@@ -259,10 +300,7 @@ fn store_with_stdin_content() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        stdin.write_all(b"hello-from-stdin").unwrap();
-    }
+    child_stdin_report::write_open(&mut child, "stdin payload", b"hello-from-stdin");
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
@@ -529,10 +567,7 @@ fn shell_quit_immediately() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        stdin.write_all(b"quit\n").unwrap();
-    }
+    child_stdin_report::write_open(&mut child, "stdin payload", b"quit\n");
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
@@ -542,9 +577,17 @@ fn shell_quit_immediately() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn invalid_subcommand_errors_with_useful_message() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("notarealcommand")
@@ -573,4 +616,40 @@ fn invalid_tier_errors_with_validation_message() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("invalid tier"));
+}
+
+/// #7271 — `serve --help` snapshot: every listener is TLS (#3705), so the
+/// `--tls-cert` text must never say that omitting the flags means "plain
+/// HTTP". The help is whitespace-normalised first so clap's line wrapping
+/// cannot split the phrase; the hyphenated "plain-HTTP listener" denial in
+/// the real text is not the rejected phrase.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
+fn serve_help_never_claims_plain_http_7271() {
+    let out = Command::cargo_bin("ai-memory")
+        .unwrap()
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env("AI_MEMORY_NO_CONFIG", "1")
+        .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+        .args(["serve", "--help"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8_lossy(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("--tls-cert"),
+        "serve --help must document --tls-cert: {help}"
+    );
+    assert!(
+        !help.to_ascii_lowercase().contains("plain http"),
+        "#7271: serve --help must not say the daemon can run over plain HTTP: {help}"
+    );
 }

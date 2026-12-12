@@ -1,0 +1,15 @@
+[
+  ["use std::include as inc;\n", []],
+  ["use std::{fmt, {vec, include as inc}};\n", []],
+  ["use std::*;\n", []],
+  ["use crate::include::helpers;\n", []],
+  ["use std::include;\n", []],
+  ["use std::include as _;\n", []],
+  ["use a::b;\nconst X: () = include;\n", []],
+  ["fn f() { let x = include; }\n", []],
+  ["use std::{\n    fmt,\n    include as\n        inc,\n};\n", []],
+  ["macro_rules! m { ($n:ident) => { use std::include as $n; }; }\n", [1]],
+  ["use other::thing as include;\n", [1]],
+  ["use std::fmt;\nuse std::{vec, include as 7};\n", [2]],
+  ["use std::include as a;\nuse std::{include\n as $b};\n", [2]]
+]

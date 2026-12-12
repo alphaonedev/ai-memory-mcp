@@ -12,8 +12,9 @@
 //! Boot deliberately does **not** load the embedder. It returns the
 //! most-recently-accessed memories in the inferred namespace, falls back to
 //! the most-recently-accessed memories globally if the namespace is empty,
-//! and clamps output to a token budget so a misconfigured agent can't bloat
-//! its first turn.
+//! clusters near-duplicates (#3352) so a `--limit` budget prefers distinct
+//! facts, and clamps output to a token budget so a misconfigured agent
+//! can't bloat its first turn.
 //!
 //! Failure modes are graceful by default:
 //! - DB unavailable + `--quiet`: exit 0, empty stdout (a hook that fails
@@ -36,6 +37,10 @@
 //! - `latency`     — wall-clock from `run()` entry to header emit
 //! - `namespace`   — resolved namespace + how many memories matched
 
+use crate::boot_cluster::{
+    BOOT_PAYLOAD_LIST_CAP, ClusteredMemory, cluster_payload, memory_json_with_similar,
+    overfetch_limit,
+};
 use crate::cli::CliOutput;
 use crate::cli::helpers::{human_age, id_short};
 use crate::config::AppConfig;
@@ -65,7 +70,7 @@ pub const MIN_SUPPORTED_SCHEMA: u32 = 16;
 /// `docs/MIGRATION_v0.7.md` for the per-version column inventory and
 /// `migrations/{sqlite,postgres}/` for the SQL.
 ///
-/// **Current value: tracks `current_schema_version()` (v54 at v0.7.0
+/// **Current value: tracks `current_schema_version()` (v57 at v0.7.0
 /// release).** The const auto-resolves from the SSOT at
 /// `crate::storage::migrations::CURRENT_SCHEMA_VERSION`; this docstring
 /// names the v0.7.0-release tip for narrative continuity but the value
@@ -219,7 +224,15 @@ fn fetch_boot_memories(
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )?;
+    // v1.0.0 #3348 — `ai-memory boot` had NO visibility filter at all: on a
+    // shared store it listed other agents' `_messages/*` inbox mail and the
+    // `_agents` registry as boot context. Routed through the visibility SSOT,
+    // which withholds substrate namespaces unless the request names one and
+    // applies the canonical owner/inbox predicate when an identity resolves.
+    let vis_caller = crate::identity::resolve_read_visibility_caller();
+    let primary = filter_boot_visible(primary, vis_caller.as_deref(), Some(namespace));
     if !primary.is_empty() {
         return Ok((primary, namespace.to_string()));
     }
@@ -237,31 +250,44 @@ fn fetch_boot_memories(
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )?;
+    // Stage 2 is UNSCOPED by construction (the global fallback), so no
+    // substrate row is eligible here at all.
+    let fallback = filter_boot_visible(fallback, vis_caller.as_deref(), None);
     Ok((fallback, String::new()))
 }
 
-/// Cumulative character → approximate-tokens budget clamp. Returns the
-/// prefix of `mems` that fits in the budget. Always keeps the first
-/// memory (R1 always-return-at-least-one parity with `memory_recall`).
-fn clamp_to_budget(mems: Vec<models::Memory>, budget_tokens: usize) -> Vec<models::Memory> {
+/// v1.0.0 #3348 — the one place `boot` applies the visibility SSOT, so the two
+/// stages cannot drift apart.
+fn filter_boot_visible(
+    mems: Vec<models::Memory>,
+    caller: Option<&str>,
+    requested_namespace: Option<&str>,
+) -> Vec<models::Memory> {
+    mems.into_iter()
+        .filter(|m| crate::visibility::is_readable_on_query(m, caller, requested_namespace))
+        .collect()
+}
+
+/// Cumulative character → approximate-tokens budget clamp over clustered
+/// boot rows. Always keeps the first memory (R1 always-return-at-least-one
+/// parity with `memory_recall`). Preserves #3352 `similar_count`.
+fn clamp_clustered(mems: Vec<ClusteredMemory>, budget_tokens: usize) -> Vec<ClusteredMemory> {
     if budget_tokens == 0 || mems.is_empty() {
         return mems;
     }
     let mut chars_so_far: usize = 0;
     let mut out = Vec::with_capacity(mems.len());
-    for (idx, mem) in mems.into_iter().enumerate() {
-        // Conservative per-row width: title + namespace + tier label +
-        // age + ~20 chars of decorations. Real toon/text rows are ~150
-        // chars; we round up to bound risk.
-        let row_chars = mem.title.len() + mem.namespace.len() + 80;
+    for (idx, item) in mems.into_iter().enumerate() {
+        let row_chars = item.memory.title.len() + item.memory.namespace.len() + 80;
         let projected_tokens =
             ((chars_so_far + row_chars) as f32 * TOKENS_PER_CHAR).ceil() as usize;
         if idx > 0 && projected_tokens > budget_tokens {
             break;
         }
         chars_so_far += row_chars;
-        out.push(mem);
+        out.push(item);
     }
     out
 }
@@ -279,7 +305,8 @@ enum BootStatus {
     /// First-run condition for greenfield checkouts. Not an error.
     InfoEmpty,
     /// Requested DB path does not exist or could not be opened. With
-    /// `--quiet` we still exit 0, but the header surfaces the warning so
+    /// `--quiet` stdout is empty (hooks); without it the header surfaces
+    /// the warning so
     /// the agent can say "I would have loaded context but couldn't" rather
     /// than silently appearing memory-less.
     WarnDbUnavailable,
@@ -290,6 +317,34 @@ enum BootStatus {
     /// `ai-memory doctor` and consider upgrading. v0.6.3.1 (PR-9h /
     /// issue #487 PR #497 req #72).
     WarnSchemaUnsupported { db_schema: u32 },
+    /// #2445 / #8683 - `db::open` refused because the database is AHEAD of
+    /// this binary. The note is the one shared `schema_guard` refusal text
+    /// every entry path prints, not a boot-private string.
+    WarnSchemaAhead { observed: i64, supported: i64 },
+    /// v1.0.0 #2564 — `db::open` refused because the recorded schema
+    /// stamp is zero / negative / deleted on a database that holds
+    /// durable rows. Distinct from [`Self::WarnSchemaUnsupported`]:
+    /// that one says "install a newer (or older) binary"; this one
+    /// says "your stamp row was destroyed — snapshot first, then
+    /// restore the stamp". Mapping the two together printed the
+    /// opposite remedy (`consider upgrading`) for a database whose
+    /// binary is already the right one.
+    WarnSchemaStampInvalid { observed: i64 },
+    /// v1.0.0 #2555 — `db::open` refused because the recorded schema stamp is
+    /// ABOVE the maximum any real migration ladder can reach (a fabricated /
+    /// corrupted `schema_version`, an unconstrained-integer kill-switch).
+    /// Distinct from [`Self::WarnSchemaUnsupported`] (a plausible newer schema
+    /// → "install a newer binary") and [`Self::WarnSchemaStampInvalid`] (a
+    /// destroyed stamp): this one names the repair verb, because no binary ever
+    /// wrote the observed version.
+    WarnSchemaVersionPoisoned { observed: i64 },
+    /// v1.0.0 #3411 / #3434 — `open_existing_read_only` refused because the
+    /// recorded schema stamp is strictly BEHIND this binary. Distinct from
+    /// [`Self::WarnSchemaUnsupported`] (ahead → "install a newer binary"):
+    /// this one names the repair clause of `schema_behind_repair_clause`,
+    /// because the binary is already the right one and the database needs
+    /// the writer funnel.
+    WarnSchemaBehind { observed: i64, supported: i64 },
 }
 
 impl BootStatus {
@@ -297,7 +352,12 @@ impl BootStatus {
         match self {
             Self::OkLoaded => "ok",
             Self::InfoFallback | Self::InfoEmpty => "info",
-            Self::WarnDbUnavailable | Self::WarnSchemaUnsupported { .. } => "warn",
+            Self::WarnDbUnavailable
+            | Self::WarnSchemaUnsupported { .. }
+            | Self::WarnSchemaAhead { .. }
+            | Self::WarnSchemaStampInvalid { .. }
+            | Self::WarnSchemaVersionPoisoned { .. }
+            | Self::WarnSchemaBehind { .. } => "warn",
         }
     }
 }
@@ -467,6 +527,45 @@ impl BootManifest {
                 min = MIN_SUPPORTED_SCHEMA,
                 max = MAX_SUPPORTED_SCHEMA,
             ),
+            BootStatus::WarnSchemaAhead {
+                observed,
+                supported,
+            } => crate::storage::schema_guard::render(
+                observed,
+                supported,
+                crate::storage::schema_guard::BACKEND_SQLITE,
+                &db_path.display().to_string(),
+            ),
+            BootStatus::WarnSchemaStampInvalid { observed } => format!(
+                "db schema stamp invalid (observed {observed}) — the version \
+                 row is zero, negative or deleted while the database holds \
+                 durable rows. Migrating from a zero stamp would replay the \
+                 entire ladder over live data with the pre-migration safety \
+                 snapshot suppressed. Snapshot first with `ai-memory backup`, \
+                 then restore the `schema_version` row (the version this \
+                 database was last migrated to). Run `ai-memory doctor` for \
+                 the full diagnosis."
+            ),
+            BootStatus::WarnSchemaVersionPoisoned { observed } => format!(
+                "db schema stamp POISONED (observed {observed}) — above the \
+                 maximum any real migration ladder can reach. No ai-memory \
+                 binary wrote this; it is a fabricated / corrupted \
+                 `schema_version` value, so upgrading cannot fix it. Snapshot \
+                 first with `ai-memory backup`, then restamp with \
+                 `ai-memory doctor --repair-schema-version <N>`. Run \
+                 `ai-memory doctor` for the full diagnosis."
+            ),
+            BootStatus::WarnSchemaBehind {
+                observed,
+                supported,
+            } => format!(
+                "db schema v{observed} is behind this binary (v{supported}); \
+                 this read-only verb will not migrate. {repair}. \
+                 Run `ai-memory doctor`.",
+                repair = crate::storage::schema_guard::schema_behind_repair_clause(
+                    crate::storage::schema_guard::BACKEND_SQLITE
+                ),
+            ),
         };
 
         Self {
@@ -512,25 +611,75 @@ pub fn run(
     let redact_titles = boot_cfg.effective_redact_titles();
 
     let format = BootFormat::parse(&args.format)?;
-    let limit = args.limit.clamp(1, 50);
+    let limit = args.limit.clamp(1, BOOT_PAYLOAD_LIST_CAP);
     let namespace = resolve_namespace(args);
 
-    // Open the DB. On failure, honor `--quiet` (exit 0 with empty stdout
-    // when `--no-header` is also set; otherwise emit a warning header so
-    // the agent always sees that boot ran, even on failure).
-    let conn = match db::open(db_path) {
+    // Open the DB read-only. A missing path is a refusal, never a
+    // create-and-migrate (#3411). On failure, honour `--quiet` as
+    // empty stdout (clap + module docs + CLI_REFERENCE): a hook that
+    // cannot load context must not inject a warn header into the
+    // agent's first turn.
+    let conn = match db::open_existing_read_only(db_path) {
         Ok(c) => c,
         Err(e) => {
-            if !args.quiet {
-                writeln!(
-                    out.stderr,
-                    "ai-memory boot: db unavailable at {}: {e}",
-                    db_path.display()
-                )?;
+            if args.quiet {
+                return Ok(());
             }
+            writeln!(
+                out.stderr,
+                "ai-memory boot: db unavailable at {}: {e}",
+                db_path.display()
+            )?;
             if !args.no_header {
-                let manifest = BootManifest::build(
-                    BootStatus::WarnDbUnavailable,
+                // v1.0.0 #2445 — a schema-AHEAD refusal is reported as the
+                // schema-drift warn it actually is, NOT as "db unavailable".
+                // `boot` is one of the two verbs an operator reaches for to
+                // find out WHY a downgraded node will not start; degrading it
+                // to an opaque unavailability message would take the answer
+                // away at the exact moment it is needed.
+                //
+                // v1.0.0 #2564 — the LOW-end twin is a DISTINCT status.
+                // `WarnSchemaUnsupported` tells the operator to upgrade
+                // (or roll back) the binary; a destroyed stamp needs the
+                // opposite action (backup first, then restore the stamp).
+                // Mapping the two together printed "consider upgrading"
+                // for a database whose binary is already the right one.
+                // `observed` is the raw i64 so a negative stamp cannot
+                // be reported as schema v0-of-a-too-new-binary.
+                let ahead = crate::storage::schema_guard::schema_ahead_of(&e);
+                let status = ahead
+                    .map(|ahead| BootStatus::WarnSchemaAhead {
+                        observed: ahead.observed,
+                        supported: ahead.supported,
+                    })
+                    .or_else(|| {
+                        crate::storage::schema_guard::schema_stamp_zeroed(&e).map(|zeroed| {
+                            BootStatus::WarnSchemaStampInvalid {
+                                observed: zeroed.observed,
+                            }
+                        })
+                    })
+                    // v1.0.0 #2555 — a POISONED ledger gets its OWN status so
+                    // the manifest names the repair verb, not "consider
+                    // upgrading" (no newer binary wrote a fabricated version).
+                    .or_else(|| {
+                        crate::storage::schema_guard::schema_version_poisoned(&e).map(|poisoned| {
+                            BootStatus::WarnSchemaVersionPoisoned {
+                                observed: poisoned.observed,
+                            }
+                        })
+                    })
+                    .or_else(|| {
+                        crate::storage::schema_guard::schema_behind_read_only(&e).map(|behind| {
+                            BootStatus::WarnSchemaBehind {
+                                observed: behind.observed,
+                                supported: behind.supported,
+                            }
+                        })
+                    })
+                    .unwrap_or(BootStatus::WarnDbUnavailable);
+                let mut manifest = BootManifest::build(
+                    status,
                     &namespace,
                     0,
                     db_path,
@@ -540,6 +689,11 @@ pub fn run(
                     start.elapsed().as_millis(),
                     false, // schema_supported: DB unavailable → unknown → false
                 );
+                // #8683: the refusal's own detail (it also covers the
+                // hatch-mismatch wording) is the note, verbatim.
+                if let Some(ahead) = ahead {
+                    manifest.note.clone_from(&ahead.detail);
+                }
                 emit_status_header(out, &manifest, format)?;
             }
             return Ok(());
@@ -579,8 +733,8 @@ pub fn run(
         return Ok(());
     }
 
-    let (mems, used_namespace) = fetch_boot_memories(&conn, &namespace, limit)?;
-    let mems = clamp_to_budget(mems, args.budget_tokens);
+    let (mems, used_namespace) = fetch_boot_memories(&conn, &namespace, overfetch_limit(limit))?;
+    let mems = clamp_clustered(cluster_payload(mems, limit, None), args.budget_tokens);
     let fell_back = !mems.is_empty() && used_namespace.is_empty();
 
     if mems.is_empty() {
@@ -623,7 +777,7 @@ pub fn run(
                     out.stdout,
                     "{}",
                     serde_json::to_string(&serde_json::json!({
-                        "memories": render_memories_for_emit(&mems, redact_titles)
+                        "memories": render_clustered_for_emit(&mems, redact_titles)
                     }))?
                 )?;
             } else {
@@ -673,7 +827,12 @@ pub fn run(
                 );
                 emit_status_header(out, &manifest, format)?;
             }
-            emit_toon(out, &mems, redact_titles)?;
+            emit_toon(
+                out,
+                &mems,
+                redact_titles,
+                crate::identity::resolve_read_visibility_caller().as_deref(),
+            )?;
         }
     }
 
@@ -725,6 +884,21 @@ fn render_memories_for_emit(mems: &[models::Memory], redact_titles: bool) -> Vec
         .collect()
 }
 
+/// JSON/TOON emit of clustered boot rows. Applies the redact kill-switch
+/// then stamps `similar_count` on non-singleton clusters (#3352).
+fn render_clustered_for_emit(
+    mems: &[ClusteredMemory],
+    redact_titles: bool,
+) -> Vec<serde_json::Value> {
+    let owned: Vec<models::Memory> = mems.iter().map(|c| c.memory.clone()).collect();
+    let rendered = render_memories_for_emit(&owned, redact_titles);
+    rendered
+        .iter()
+        .zip(mems.iter())
+        .map(|(m, c)| memory_json_with_similar(m, c.similar_count))
+        .collect()
+}
+
 /// Always-visible diagnostic header. Agents see this in their session log
 /// even when the body is empty, so the absence of memory context is a
 /// surfaced signal rather than a silent failure.
@@ -732,8 +906,8 @@ fn render_memories_for_emit(mems: &[models::Memory], redact_titles: bool) -> Vec
 /// **Format (text/toon)** — multi-line manifest, every field labelled:
 /// ```text
 /// # ai-memory boot: ok
-/// #   version:    0.6.3+patch.1
-/// #   db:         /home/u/.claude/ai-memory.db (schema=v19, 161 memories)
+/// #   version:    <crate version>
+/// #   db:         /home/u/.claude/ai-memory.db (schema=v<db schema_version>, 161 memories)
 /// #   tier:       autonomous (embedder=..., reranker=..., llm=...)
 /// #   latency:    12ms
 /// #   namespace:  ns-x (loaded 3 memories)
@@ -842,14 +1016,59 @@ fn emit_status_header(
                         MAX_SUPPORTED_SCHEMA,
                     )?;
                 }
+                BootStatus::WarnSchemaAhead { .. } => {
+                    writeln!(
+                        out.stdout,
+                        "#   namespace:  {} ({})",
+                        manifest.namespace, manifest.note
+                    )?;
+                }
+                BootStatus::WarnSchemaStampInvalid { observed } => {
+                    writeln!(
+                        out.stdout,
+                        "#   namespace:  {} (db schema stamp invalid \
+                         (observed {}); snapshot first with `ai-memory backup`, \
+                         then restore the `schema_version` row. \
+                         Run `ai-memory doctor` for the full diagnosis.)",
+                        manifest.namespace, observed,
+                    )?;
+                }
+                BootStatus::WarnSchemaVersionPoisoned { observed } => {
+                    writeln!(
+                        out.stdout,
+                        "#   namespace:  {} (db schema stamp POISONED \
+                         (observed {}) — above the max any real ladder can reach; \
+                         no binary wrote it. Snapshot first with `ai-memory backup`, \
+                         then restamp with `ai-memory doctor --repair-schema-version <N>`. \
+                         Run `ai-memory doctor` for the full diagnosis.)",
+                        manifest.namespace, observed,
+                    )?;
+                }
+                BootStatus::WarnSchemaBehind {
+                    observed,
+                    supported,
+                } => {
+                    writeln!(
+                        out.stdout,
+                        "#   namespace:  {} (db schema v{} is behind this binary \
+                         (v{}); this read-only verb will not migrate. {}.)",
+                        manifest.namespace,
+                        observed,
+                        supported,
+                        crate::storage::schema_guard::schema_behind_repair_clause(
+                            crate::storage::schema_guard::BACKEND_SQLITE
+                        ),
+                    )?;
+                }
             }
         }
     }
     Ok(())
 }
 
-fn emit_text(out: &mut CliOutput<'_>, mems: &[models::Memory], redact_titles: bool) -> Result<()> {
-    for mem in mems {
+fn emit_text(out: &mut CliOutput<'_>, mems: &[ClusteredMemory], redact_titles: bool) -> Result<()> {
+    for item in mems {
+        let mem = &item.memory;
         let age = human_age(&mem.updated_at);
         // PR-9h (#487 PR #497 req #73) — when `[boot] redact_titles =
         // true`, replace the title field with the redaction sentinel.
@@ -862,9 +1081,16 @@ fn emit_text(out: &mut CliOutput<'_>, mems: &[models::Memory], redact_titles: bo
         } else {
             &mem.title
         };
+        // #3352 — note folded near-duplicates so the slot budget's
+        // compression is visible instead of silent.
+        let similar = if item.similar_count > 0 {
+            format!(", {} similar", item.similar_count)
+        } else {
+            String::new()
+        };
         writeln!(
             out.stdout,
-            "- [{}/{}] {} (ns={}, p={}, {})",
+            "- [{}/{}] {} (ns={}, p={}, {}{similar})",
             mem.tier,
             id_short(&mem.id),
             title,
@@ -879,7 +1105,7 @@ fn emit_text(out: &mut CliOutput<'_>, mems: &[models::Memory], redact_titles: bo
 fn emit_json_with_status(
     out: &mut CliOutput<'_>,
     manifest: &BootManifest,
-    mems: &[models::Memory],
+    mems: &[ClusteredMemory],
     fell_back: bool,
     redact_titles: bool,
 ) -> Result<()> {
@@ -887,7 +1113,7 @@ fn emit_json_with_status(
     // `fell_back_to_global`. Agents that ingest JSON get every manifest
     // field as a top-level key so they can reason about the runtime
     // without parsing a free-text header.
-    let rendered = render_memories_for_emit(mems, redact_titles);
+    let rendered = render_clustered_for_emit(mems, redact_titles);
     let body = serde_json::json!({
         "status": manifest.status.label(),
         "version": manifest.version,
@@ -910,16 +1136,21 @@ fn emit_json_with_status(
     Ok(())
 }
 
-fn emit_toon(out: &mut CliOutput<'_>, mems: &[models::Memory], redact_titles: bool) -> Result<()> {
+fn emit_toon(
+    out: &mut CliOutput<'_>,
+    mems: &[ClusteredMemory],
+    redact_titles: bool,
+    reader: Option<&str>,
+) -> Result<()> {
     // Reuse the canonical TOON serializer used by `memory_recall` so boot
     // output is byte-identical to a recall response on the wire format.
     // `memories_to_toon` takes the `{memories: [...], count: N}` shape.
-    let rendered = render_memories_for_emit(mems, redact_titles);
+    let rendered = render_clustered_for_emit(mems, redact_titles);
     let body = serde_json::json!({
         "memories": rendered,
         "count": rendered.len(),
     });
-    let toon_str = toon::memories_to_toon(&body, true);
+    let toon_str = toon::memories_to_toon_for(&body, true, reader);
     writeln!(out.stdout, "{toon_str}")?;
     Ok(())
 }
@@ -927,7 +1158,63 @@ fn emit_toon(out: &mut CliOutput<'_>, mems: &[models::Memory], redact_titles: bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::test_utils::{TestEnv, seed_memory};
+    use crate::cli::test_utils::{TestEnv, materialize_empty_schema, seed_memory};
+
+    // ---- #3348 — substrate namespaces on the `ai-memory boot` funnel -----
+    //
+    // `boot` had NO visibility filter at all: on a shared store it listed
+    // other agents' `_messages/*` inbox mail and the `_agents` registry as
+    // boot context. Both assertions below fail against the pre-#3348 code.
+
+    #[test]
+    fn boot_fetch_withholds_substrate_rows_3348() {
+        let env = TestEnv::fresh();
+        seed_memory(&env.db_path, "proj", "own", "ordinary context");
+        seed_memory(&env.db_path, "_messages/ai:carol", "mail", "a2a traffic");
+        seed_memory(&env.db_path, "_agents", "registry", "registry row");
+
+        let conn = crate::db::open(&env.db_path).expect("open");
+        // Stage 1 names an ordinary namespace; stage 2 (the global fallback)
+        // is unscoped by construction. Neither may serve substrate rows.
+        let (primary, _) = fetch_boot_memories(&conn, "proj", 50).expect("fetch");
+        let namespaces: Vec<&str> = primary.iter().map(|m| m.namespace.as_str()).collect();
+        assert!(
+            namespaces.contains(&"proj"),
+            "#3348 must not hide ordinary boot context; got {namespaces:?}"
+        );
+
+        // Force the stage-2 global fallback by asking for an empty namespace.
+        let (fallback, used) = fetch_boot_memories(&conn, "no-such-ns-3348", 50).expect("fetch");
+        assert!(used.is_empty(), "precondition: the global fallback ran");
+        let fallback_ns: Vec<&str> = fallback.iter().map(|m| m.namespace.as_str()).collect();
+        for ns in &fallback_ns {
+            assert!(
+                !ns.starts_with("_messages/") && *ns != "_agents",
+                "#3348: the UNSCOPED boot fallback must not serve substrate \
+                 bookkeeping as context; got {fallback_ns:?}"
+            );
+        }
+    }
+
+    /// Naming the namespace is the opt-in — stage 1 with an explicit inbox
+    /// namespace still reaches it (subject to the owner/inbox predicate).
+    #[test]
+    fn boot_fetch_honours_an_explicit_inbox_namespace_3348() {
+        let env = TestEnv::fresh();
+        seed_memory(&env.db_path, "_messages/ai:carol", "mail", "a2a traffic");
+        let conn = crate::db::open(&env.db_path).expect("open");
+        let (rows, used) = fetch_boot_memories(&conn, "_messages/ai:carol", 50).expect("fetch");
+        assert_eq!(
+            used, "_messages/ai:carol",
+            "precondition: stage 1 matched the named namespace"
+        );
+        assert_eq!(
+            rows.len(),
+            1,
+            "#3348: the fix withholds substrate rows from UNSCOPED reads; it does \
+             not make them unreachable by name"
+        );
+    }
 
     fn default_args() -> BootArgs {
         BootArgs {
@@ -1012,6 +1299,72 @@ mod tests {
         assert!(stdout.contains("first"));
         assert!(stdout.contains("second"));
         assert!(!stdout.contains("elsewhere"));
+    }
+
+    /// #3352 — 5 near-duplicates of one fact + 5 distinct facts under
+    /// `--limit 10` must occupy 6 body lines, not 10. The collapsed
+    /// cluster notes `N similar`.
+    #[test]
+    fn boot_clusters_near_duplicates_into_six_lines_3352() {
+        let _g = test_lock();
+        let mut env = TestEnv::fresh();
+        let body = "The Grok A2A channel wiring check requires the inbox \
+                    poller to sort messages by created_at rather than priority \
+                    so that P10 crowding cannot hide a P9 mail about the same \
+                    channel fact.";
+        for i in 1..=5 {
+            seed_memory(
+                &env.db_path,
+                "ns-dedupe",
+                &format!("Grok A2A channel wiring {i}"),
+                body,
+            );
+        }
+        let distinct = [
+            (
+                "Rust ownership aliasing",
+                "OWNERSHIP-10 many shared references xor one exclusive mutable borrow at a time.",
+            ),
+            (
+                "Postgres pool sizing",
+                "Read-path GET links p95 dropped after the handler stopped taking the writer lock.",
+            ),
+            (
+                "Schema ladder v96",
+                "embed_skip durable skip markers land as sqlite 0080 and postgres 0053 after v95.",
+            ),
+            (
+                "TLS listener 9077",
+                "Do not restart the live mTLS endpoint; tests must never point at production PG 5445.",
+            ),
+            (
+                "Cargo slot flock",
+                "Wrap every clippy and test invocation in cargo-slot.sh with CARGO_BUILD_JOBS set.",
+            ),
+        ];
+        for (title, content) in distinct {
+            seed_memory(&env.db_path, "ns-dedupe", title, content);
+        }
+        let db_path = env.db_path.clone();
+        let cfg = default_config();
+        let mut args = default_args();
+        args.namespace = Some("ns-dedupe".to_string());
+        args.limit = 10;
+        args.no_header = true;
+        let mut out = env.output();
+        run(&db_path, &args, &cfg, &mut out).unwrap();
+        let stdout = std::str::from_utf8(&env.stdout).unwrap();
+        let body_lines: Vec<&str> = stdout.lines().filter(|l| l.starts_with("- [")).collect();
+        assert_eq!(
+            body_lines.len(),
+            6,
+            "5 near-dupes + 5 distinct must yield 6 boot lines, got {}: {stdout}",
+            body_lines.len()
+        );
+        assert!(
+            stdout.contains("similar"),
+            "collapsed cluster must note N similar: {stdout}"
+        );
     }
 
     #[test]
@@ -1210,12 +1563,10 @@ mod tests {
     }
 
     #[test]
-    fn boot_quiet_with_unreachable_db_emits_warn_header_no_stderr() {
-        // The user-facing diagnostic header MUST appear so the agent (and
-        // a human looking at the agent log) sees that boot ran but
-        // couldn't load context. --quiet suppresses *only* stderr.
-        // PR-4: the warn variant still emits the manifest fields, with
-        // `<unavailable>` in slots that need a live DB to fill.
+    fn boot_quiet_with_unreachable_db_is_silent_3411() {
+        // Clap + module docs + CLI_REFERENCE: `--quiet` + missing DB
+        // exits 0 with empty stdout (a hook must not inject a warn
+        // header into the agent's first turn). #3411.
         let _g = test_lock();
         let mut env = TestEnv::fresh();
         let bad_path = env
@@ -1228,40 +1579,36 @@ mod tests {
         args.quiet = true;
         let mut out = env.output();
         run(&bad_path, &args, &cfg, &mut out).unwrap();
-        let stdout = std::str::from_utf8(&env.stdout).unwrap();
         assert!(
-            stdout.contains("# ai-memory boot: warn"),
-            "warn header should always appear under --quiet: {stdout}"
-        );
-        assert!(
-            stdout.contains("db unavailable"),
-            "header should explain the warning cause: {stdout}"
-        );
-        // What the warn variant CAN surface even without the DB.
-        assert!(
-            stdout.contains("#   version:"),
-            "warn manifest should still carry version: {stdout}"
-        );
-        assert!(
-            stdout.contains(env!("CARGO_PKG_VERSION")),
-            "warn manifest version should be CARGO_PKG_VERSION: {stdout}"
-        );
-        assert!(
-            stdout.contains("#   tier:"),
-            "warn manifest should still carry tier: {stdout}"
-        );
-        assert!(
-            stdout.contains("#   latency:"),
-            "warn manifest should still carry latency: {stdout}"
-        );
-        // Slots that need a live DB degrade to the sentinel.
-        assert!(
-            stdout.contains(UNAVAILABLE),
-            "warn manifest should mark unreachable fields as <unavailable>: {stdout}"
+            env.stdout.is_empty(),
+            "--quiet must yield empty stdout: {}",
+            String::from_utf8_lossy(&env.stdout)
         );
         assert!(
             env.stderr.is_empty(),
             "stderr should be silent under --quiet"
+        );
+    }
+
+    #[test]
+    fn boot_missing_file_in_existing_dir_is_not_created_3411() {
+        // The pre-fix funnel used `db::open` → `Connection::open`, which
+        // CREATES a missing file in an existing parent and then migrates
+        // it. A parent-missing path already failed; this is the path
+        // that lied about "read-only".
+        let _g = test_lock();
+        let mut env = TestEnv::fresh();
+        let missing = env.db_path.parent().unwrap().join("no-such-boot.db");
+        assert!(!missing.exists());
+        let cfg = default_config();
+        let args = default_args();
+        let mut out = env.output();
+        run(&missing, &args, &cfg, &mut out).unwrap();
+        assert!(!missing.exists(), "boot must not create a missing --db");
+        let stderr = std::str::from_utf8(&env.stderr).unwrap();
+        assert!(
+            stderr.contains(crate::db::MISSING_DATABASE_REFUSAL),
+            "refusal must name the read-only contract: {stderr}"
         );
     }
 
@@ -1343,6 +1690,7 @@ mod tests {
     fn boot_empty_namespace_emits_info_empty_status() {
         let _g = test_lock();
         let mut env = TestEnv::fresh();
+        materialize_empty_schema(&env.db_path);
         let db_path = env.db_path.clone();
         let cfg = default_config();
         let mut args = default_args();
@@ -1398,7 +1746,6 @@ mod tests {
         let cfg = default_config();
         let mut args = default_args();
         args.format = "json".to_string();
-        args.quiet = true;
         let mut out = env.output();
         run(&bad_path, &args, &cfg, &mut out).unwrap();
         let stdout = std::str::from_utf8(&env.stdout).unwrap();
@@ -1438,9 +1785,22 @@ mod tests {
         .unwrap();
     }
 
+    /// v1.0.0 #2445 — the schema-drift warn now arrives via the DOWNGRADE
+    /// GUARD rather than via a successful open followed by a version read:
+    /// `db::open` REFUSES an above-MAX database, and `run` downcasts that
+    /// typed refusal back into `WarnSchemaUnsupported`. Without that downcast
+    /// `BootStatus::WarnSchemaUnsupported` becomes structurally unreachable
+    /// (below-MIN is documented unreachable by
+    /// `boot_warns_on_schema_below_min`), so this test is what keeps the
+    /// operator's "why won't my downgraded node start?" answer alive.
     #[test]
     fn boot_warns_on_schema_above_max() {
         let _g = test_lock();
+        let _guard_env = crate::storage::schema_guard::test_env_lock();
+        // SAFETY: process-wide env mutation, serialised by `_guard_env`.
+        unsafe {
+            std::env::remove_var(crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD);
+        }
         let mut env = TestEnv::fresh();
         seed_memory(&env.db_path, "ns-drift", "row", "x");
         // Bump schema beyond MAX_SUPPORTED_SCHEMA. Cast through i64 to
@@ -1459,15 +1819,213 @@ mod tests {
             "expected warn header for schema drift: {stdout}"
         );
         assert!(
-            stdout.contains("unsupported by binary"),
-            "expected schema-drift message text: {stdout}"
+            stdout.contains("database schema is AHEAD of this binary"),
+            "expected the shared schema-ahead refusal text: {stdout}"
         );
         assert!(
-            stdout.contains(&format!(
-                "v{}..v{}",
-                MIN_SUPPORTED_SCHEMA, MAX_SUPPORTED_SCHEMA
-            )),
-            "expected supported range in message: {stdout}"
+            stdout.contains("upgrade ai-memory to the build that wrote this database"),
+            "expected the shared remediation: {stdout}"
+        );
+    }
+
+    /// #8679 / #8683 - invariant 1: the boot hook is an entry path that
+    /// reaches a schema-ahead refusal, so it prints the single
+    /// `schema_guard` refusal text (the same bytes `db::open` returns), in the
+    /// text header and in the JSON `note`, not a boot-private string.
+    #[test]
+    fn boot_schema_ahead_prints_the_shared_refusal_text_8683() {
+        let _g = test_lock();
+        crate::storage::schema_guard::with_hatch(None, || {
+            let cfg = default_config();
+            let mut env = TestEnv::fresh();
+            seed_memory(&env.db_path, "ns-ahead", "row", "x");
+            override_schema_version(&env.db_path, i64::from(MAX_SUPPORTED_SCHEMA) + 1);
+            let expected = crate::storage::schema_guard::schema_ahead_of(
+                &db::open(&env.db_path).expect_err("an ahead database is refused"),
+            )
+            .expect("typed refusal")
+            .detail
+            .clone();
+            let db_path = env.db_path.clone();
+            let mut args = default_args();
+            args.namespace = Some("ns-ahead".to_string());
+            let mut out = env.output();
+            run(&db_path, &args, &cfg, &mut out).unwrap();
+            let stdout = std::str::from_utf8(&env.stdout).unwrap().to_string();
+            assert!(stdout.contains("# ai-memory boot: warn"), "{stdout}");
+            assert!(
+                stdout.contains(&expected),
+                "text header must carry the shared refusal text verbatim: {stdout}"
+            );
+            assert!(
+                !stdout.contains("unsupported by binary"),
+                "the boot-private string must be gone"
+            );
+
+            let mut env = TestEnv::fresh();
+            seed_memory(&env.db_path, "ns-ahead", "row", "x");
+            override_schema_version(&env.db_path, i64::from(MAX_SUPPORTED_SCHEMA) + 1);
+            let json_db = env.db_path.clone();
+            let mut json_args = default_args();
+            json_args.namespace = Some("ns-ahead".to_string());
+            json_args.format = "json".to_string();
+            let mut out = env.output();
+            run(&json_db, &json_args, &cfg, &mut out).unwrap();
+            let json: serde_json::Value =
+                serde_json::from_str(std::str::from_utf8(&env.stdout).unwrap().trim()).unwrap();
+            let note = json["note"].as_str().expect("note");
+            assert!(
+                note.contains("database schema is AHEAD of this binary"),
+                "JSON note must be the shared refusal text: {note}"
+            );
+            assert!(note.contains("upgrade ai-memory to the build that wrote this database"));
+        });
+    }
+
+    /// v1.0.0 #2564 — a destroyed stamp must NOT reuse the
+    /// `WarnSchemaUnsupported` "consider upgrading" copy. The binary is
+    /// already the right one; the operator needs backup-first / restore-the-
+    /// stamp. Pins both the text header and the JSON `note` so a regression
+    /// that remaps `schema_stamp_zeroed` onto `WarnSchemaUnsupported` cannot
+    /// pass by matching `status=warn` alone (`WarnDbUnavailable` is also warn).
+    #[test]
+    fn boot_warns_on_schema_stamp_invalid() {
+        let _g = test_lock();
+        let _guard_env = crate::storage::schema_guard::test_env_lock();
+        // SAFETY: process-wide env mutation, serialised by `_guard_env`.
+        unsafe {
+            std::env::remove_var(crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD);
+        }
+        let mut env = TestEnv::fresh();
+        seed_memory(&env.db_path, "ns-stamp", "row", "x");
+        {
+            let conn = rusqlite::Connection::open(&env.db_path).expect("rusqlite::open");
+            conn.execute("DELETE FROM schema_version", [])
+                .expect("zero the stamp");
+        }
+        let db_path = env.db_path.clone();
+        let cfg = default_config();
+        let mut args = default_args();
+        args.namespace = Some("ns-stamp".to_string());
+        let mut out = env.output();
+        run(&db_path, &args, &cfg, &mut out).unwrap();
+        let stdout = std::str::from_utf8(&env.stdout).unwrap();
+        assert!(
+            stdout.contains("# ai-memory boot: warn"),
+            "expected warn header for an invalid stamp: {stdout}"
+        );
+        assert!(
+            stdout.contains("schema stamp invalid"),
+            "expected the invalid-stamp diagnosis, not generic unavailability: {stdout}"
+        );
+        assert!(
+            stdout.contains("ai-memory backup"),
+            "expected backup-first remedy: {stdout}"
+        );
+        assert!(
+            stdout.contains("schema_version"),
+            "expected restore-the-stamp remedy: {stdout}"
+        );
+        assert!(
+            !stdout.contains("unsupported by binary"),
+            "must not print the schema-ahead upgrade remedy for a destroyed stamp"
+        );
+        assert!(
+            !stdout.contains("consider upgrading"),
+            "must not tell the operator to upgrade a binary that is already current"
+        );
+    }
+
+    /// v1.0.0 #2555 — a POISONED stamp (above the ceiling) warns by NAME and
+    /// names the repair verb, never "consider upgrading" (no binary wrote it).
+    #[test]
+    fn boot_warns_on_schema_version_poisoned_2555() {
+        let _g = test_lock();
+        let _guard_env = crate::storage::schema_guard::test_env_lock();
+        // SAFETY: process-wide env mutation, serialised by `_guard_env`.
+        unsafe {
+            std::env::remove_var(crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD);
+        }
+        let mut env = TestEnv::fresh();
+        seed_memory(&env.db_path, "ns-poison", "row", "x");
+        {
+            // The migrated table carries the bounding CHECK, so plant the poison
+            // on a legacy CHECK-less table (the #2555 pre-migration shape).
+            let conn = rusqlite::Connection::open(&env.db_path).expect("rusqlite::open");
+            conn.execute_batch(
+                "DROP TABLE schema_version; \
+                 CREATE TABLE schema_version (version INTEGER NOT NULL);",
+            )
+            .expect("recreate legacy check-less schema_version");
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (2147483647)",
+                [],
+            )
+            .expect("plant the poison stamp");
+        }
+        let db_path = env.db_path.clone();
+        let cfg = default_config();
+        let mut args = default_args();
+        args.namespace = Some("ns-poison".to_string());
+        let mut out = env.output();
+        run(&db_path, &args, &cfg, &mut out).unwrap();
+        let stdout = std::str::from_utf8(&env.stdout).unwrap();
+        assert!(
+            stdout.contains("# ai-memory boot: warn"),
+            "expected warn header for a poisoned stamp: {stdout}"
+        );
+        assert!(
+            stdout.to_lowercase().contains("poison"),
+            "expected the poisoned-stamp diagnosis by name: {stdout}"
+        );
+        assert!(
+            stdout.contains("--repair-schema-version"),
+            "expected the repair verb remedy: {stdout}"
+        );
+        assert!(
+            !stdout.contains("consider upgrading"),
+            "must not tell the operator to upgrade — no binary wrote this version"
+        );
+    }
+
+    #[test]
+    fn boot_json_schema_stamp_invalid_does_not_recommend_upgrade() {
+        let _g = test_lock();
+        let _guard_env = crate::storage::schema_guard::test_env_lock();
+        // SAFETY: process-wide env mutation, serialised by `_guard_env`.
+        unsafe {
+            std::env::remove_var(crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD);
+        }
+        let mut env = TestEnv::fresh();
+        seed_memory(&env.db_path, "ns-stamp-json", "row", "x");
+        {
+            let conn = rusqlite::Connection::open(&env.db_path).expect("rusqlite::open");
+            conn.execute("DELETE FROM schema_version", [])
+                .expect("zero the stamp");
+        }
+        let db_path = env.db_path.clone();
+        let cfg = default_config();
+        let mut args = default_args();
+        args.namespace = Some("ns-stamp-json".to_string());
+        args.format = "json".to_string();
+        let mut out = env.output();
+        run(&db_path, &args, &cfg, &mut out).unwrap();
+        let stdout = std::str::from_utf8(&env.stdout).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(parsed["status"], "warn");
+        assert_eq!(parsed["schema_supported"], false);
+        let note = parsed["note"].as_str().unwrap_or_default();
+        assert!(
+            note.contains("schema stamp invalid"),
+            "JSON note must name the invalid stamp, got: {note}"
+        );
+        assert!(
+            note.contains("ai-memory backup"),
+            "JSON note must lead with backup, got: {note}"
+        );
+        assert!(
+            !note.contains("unsupported by binary") && !note.contains("consider upgrading"),
+            "JSON note must not print the schema-ahead upgrade remedy"
         );
     }
 
@@ -1501,10 +2059,15 @@ mod tests {
 
     #[test]
     fn boot_ok_for_schema_at_min() {
+        // After #3411 the read-only funnel no longer migrates, so planting
+        // `MIN_SUPPORTED_SCHEMA` on a CURRENT database is the schema-behind
+        // refusal (`boot_warns_on_schema_behind_read_only_3411`). This test
+        // keeps the supported-range happy path: a fully-migrated (CURRENT)
+        // stamp still boots ok. The MIN-range helper is
+        // `schema_below_min_is_unsupported`.
         let _g = test_lock();
         let mut env = TestEnv::fresh();
         seed_memory(&env.db_path, "ns-min", "row", "x");
-        override_schema_version(&env.db_path, i64::from(MIN_SUPPORTED_SCHEMA));
         let db_path = env.db_path.clone();
         let cfg = default_config();
         let mut args = default_args();
@@ -1514,8 +2077,55 @@ mod tests {
         let stdout = std::str::from_utf8(&env.stdout).unwrap();
         assert!(
             stdout.contains("# ai-memory boot: ok"),
-            "MIN boundary should be supported (not warn): {stdout}"
+            "CURRENT stamp should be supported (not warn): {stdout}"
         );
+    }
+
+    /// #3411 — a stamp of CURRENT-1 must be a typed schema-behind refusal
+    /// (warn header, both versions, repair verb), and the file must not
+    /// be migrated.
+    #[test]
+    fn boot_warns_on_schema_behind_read_only_3411() {
+        let _g = test_lock();
+        let mut env = TestEnv::fresh();
+        seed_memory(&env.db_path, "ns-behind", "row", "x");
+        let supported = crate::storage::migrations::current_schema_version();
+        let behind = supported - 1;
+        override_schema_version(&env.db_path, behind);
+        let db_path = env.db_path.clone();
+        let cfg = default_config();
+        let mut args = default_args();
+        args.namespace = Some("ns-behind".to_string());
+        let mut out = env.output();
+        run(&db_path, &args, &cfg, &mut out).unwrap();
+        let stdout = std::str::from_utf8(&env.stdout).unwrap();
+        assert!(
+            stdout.contains("# ai-memory boot: warn"),
+            "expected schema-drift warn header: {stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("v{behind}")) && stdout.contains(&format!("v{supported}")),
+            "expected both versions in the warn: {stdout}"
+        );
+        assert!(
+            stdout.contains(&crate::storage::schema_guard::schema_behind_repair_clause(
+                crate::storage::schema_guard::BACKEND_SQLITE
+            )),
+            "expected the repair verb: {stdout}"
+        );
+        assert!(
+            !stdout.contains("consider upgrading"),
+            "must not print the schema-ahead upgrade remedy for a behind stamp"
+        );
+        let still: i64 = rusqlite::Connection::open(&db_path)
+            .expect("raw reopen")
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+                [],
+                |r| r.get(0),
+            )
+            .expect("stamp readable");
+        assert_eq!(still, behind, "boot must not migrate a behind stamp");
     }
 
     #[test]
@@ -1541,6 +2151,11 @@ mod tests {
     fn boot_json_includes_schema_supported_flag() {
         // Happy path — schema in range → schema_supported = true.
         let _g = test_lock();
+        let _guard_env = crate::storage::schema_guard::test_env_lock();
+        // SAFETY: process-wide env mutation, serialised by `_guard_env`.
+        unsafe {
+            std::env::remove_var(crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD);
+        }
         let mut env = TestEnv::fresh();
         seed_memory(&env.db_path, "ns-ssj", "row", "x");
         let db_path = env.db_path.clone();
@@ -1561,6 +2176,12 @@ mod tests {
         let mut env2 = TestEnv::fresh();
         seed_memory(&env2.db_path, "ns-ssj2", "row", "x");
         override_schema_version(&env2.db_path, i64::from(MAX_SUPPORTED_SCHEMA) + 1);
+        let expected_ahead = crate::storage::schema_guard::schema_ahead_of(
+            &db::open(&env2.db_path).expect_err("an ahead database is refused"),
+        )
+        .expect("typed refusal")
+        .detail
+        .clone();
         let db_path2 = env2.db_path.clone();
         let mut args2 = default_args();
         args2.namespace = Some("ns-ssj2".to_string());
@@ -1574,6 +2195,18 @@ mod tests {
             "drift path → schema_supported=false: {stdout2}"
         );
         assert_eq!(parsed2["status"], "warn");
+        // v1.0.0 #2445 — this assertion is why the test is not vacuous:
+        // `WarnDbUnavailable` ALSO yields status=warn + schema_supported=false,
+        // so without pinning the NOTE the drift path and the "db is gone" path
+        // are indistinguishable and a regression in the typed downcast would
+        // pass silently.
+        // #8679 / #8683 - the note is the shared `schema_guard` refusal text,
+        // derived from the same refusal `db::open` returns for this database.
+        assert_eq!(
+            parsed2["note"].as_str().unwrap_or_default(),
+            expected_ahead,
+            "drift path must report SCHEMA drift, not generic unavailability: {stdout2}"
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1679,11 +2312,11 @@ mod tests {
         // The original distinctive titles MUST NOT leak.
         assert!(
             !stdout.contains("secret-subject-alpha"),
-            "title leaked despite redact_titles=true: {stdout}"
+            "title leaked despite redact_titles=true"
         );
         assert!(
             !stdout.contains("secret-subject-beta"),
-            "title leaked despite redact_titles=true: {stdout}"
+            "title leaked despite redact_titles=true"
         );
     }
 
@@ -1728,10 +2361,7 @@ mod tests {
             "title slot must carry the redaction sentinel: {row_line}"
         );
         // The original title MUST NOT leak anywhere.
-        assert!(
-            !stdout.contains("private-title"),
-            "raw title must not leak: {stdout}"
-        );
+        assert!(!stdout.contains("private-title"), "raw title must not leak");
     }
 
     #[test]
@@ -1763,7 +2393,7 @@ mod tests {
         );
         assert!(
             !stdout.contains(REDACTED_TITLE),
-            "default config must NOT redact: {stdout}"
+            "default config must NOT redact"
         );
     }
 
@@ -1941,7 +2571,7 @@ mod tests {
         // The raw subject payload must not leak anywhere in stdout.
         assert!(
             !stdout.contains("super-secret-memory-subject-content"),
-            "content leaked despite redact_titles=true: {stdout}"
+            "content leaked despite redact_titles=true"
         );
     }
 
@@ -1970,11 +2600,11 @@ mod tests {
         let stdout = std::str::from_utf8(&env.stdout).unwrap();
         assert!(
             !stdout.contains("toon-secret-subject-payload"),
-            "content leaked in toon output despite redact_titles=true: {stdout}"
+            "content leaked in toon output despite redact_titles=true"
         );
         assert!(
             !stdout.contains("toon-private-title"),
-            "title leaked in toon output despite redact_titles=true: {stdout}"
+            "title leaked in toon output despite redact_titles=true"
         );
     }
 

@@ -4,7 +4,7 @@
 //! Wave 2 Tier-A7 (issue #855) — pin the canonical environment-variable
 //! precedence ladder + secret-classification invariant.
 //!
-//! CLAUDE.md §"Environment Variables" enumerates the production
+//! `docs/reference/ARCHITECTURE_REFERENCE.md` §"Environment Variables" enumerates the production
 //! `AI_MEMORY_*` env vars and asserts the ladder:
 //!
 //! ```text
@@ -94,6 +94,21 @@
 //!     Mirrors `test_secret_not_in_capabilities` for the embeddings
 //!     sibling of the LLM key.
 //!
+//! 11. **`test_vectorlite_extension_env_falls_through_to_default_backend_2256`**
+//!     (#2256; the #1860/#2219 knob) — `AI_MEMORY_VECTORLITE_EXTENSION`
+//!     selects the opt-in vectorlite ANN backend. It is a pure runtime
+//!     env knob (no CLI flag, no `config.toml` binding), so the ladder
+//!     collapses to `env > compiled default backend`, resolved through
+//!     the boot funnel `hnsw::boxed_configured_index`. In the DEFAULT
+//!     build the OFF-by-default `vectorlite` cargo feature is not
+//!     compiled, so the env is INERT — setting it can never hand back a
+//!     broken or non-default index (fail-closed: a derived-artifact
+//!     selector never risks the durable path). A feature-gated arm
+//!     (runs only in the `--features vectorlite` CI leg, #2257) pins the
+//!     actual env-resolution ladder through `vectorlite::from_env`:
+//!     unset / empty / bogus-path all resolve `None` (the compiled
+//!     default backend), degrade never corrupt.
+//!
 //! All tests serialize env mutation through the shared `ENV_LOCK`: the
 //! single-key tests via [`EnvVarGuard`], and the multi-key `[limits]`
 //! tests via [`MultiEnvVarGuard`] (which acquires the non-reentrant
@@ -135,7 +150,7 @@ fn test_cli_flag_overrides_env() {
 
     assert_eq!(
         cli.db,
-        PathBuf::from("/a.db"),
+        Some(PathBuf::from("/a.db")),
         "CLI flag MUST override AI_MEMORY_DB env var; clap resolved {:?}",
         cli.db,
     );
@@ -148,7 +163,7 @@ fn test_cli_flag_overrides_env() {
         Cli::try_parse_from(["ai-memory", "stats"]).expect("clap parse must succeed (env-only)");
     assert_eq!(
         cli_env_only.db,
-        PathBuf::from("/b.db"),
+        Some(PathBuf::from("/b.db")),
         "env var MUST be honored when --db is absent; clap resolved {:?}",
         cli_env_only.db,
     );
@@ -167,11 +182,18 @@ fn test_env_overrides_config() {
         db: Some("/y.db".to_string()),
         ..AppConfig::default()
     };
-    let default_cli_db = PathBuf::from("ai-memory.db");
 
     // ---- Branch A: env unset → config wins over default ----
+    // #3431 — "the operator did not type --db and set no AI_MEMORY_DB" is now
+    // spelled `None`, not "the value happens to equal the DEFAULT_DB literal".
     let guard_a = EnvVarGuard::remove("AI_MEMORY_DB");
-    let resolved_a = cfg.effective_db(&default_cli_db);
+    let cli_no_db =
+        Cli::try_parse_from(["ai-memory", "stats"]).expect("clap parse must succeed (no db)");
+    assert_eq!(
+        cli_no_db.db, None,
+        "no --db and no AI_MEMORY_DB MUST parse to None (#3431)"
+    );
+    let resolved_a = cfg.effective_db_explicit(cli_no_db.db.as_deref());
     assert_eq!(
         resolved_a,
         PathBuf::from("/y.db"),
@@ -187,7 +209,7 @@ fn test_env_overrides_config() {
     let _guard_b = EnvVarGuard::set("AI_MEMORY_DB", "/x.db".to_string());
     let cli =
         Cli::try_parse_from(["ai-memory", "stats"]).expect("clap parse must succeed (env-only)");
-    let resolved_b = cfg.effective_db(&cli.db);
+    let resolved_b = cfg.effective_db_explicit(cli.db.as_deref());
     assert_eq!(
         resolved_b,
         PathBuf::from("/x.db"),
@@ -629,9 +651,10 @@ fn test_limits_garbage_env_falls_through_to_default() {
         ("AI_MEMORY_MAX_PAGE_SIZE", Some("-9")),
         ("AI_MEMORY_MAX_STORAGE_BYTES", Some("lots")),
         ("AI_MEMORY_MAX_LINKS_PER_DAY", None),
-        // #1733 — garbage inflight env must fall through to the compiled
-        // default (`0` = admission control DISABLED), never panic or enable
-        // a bogus cap.
+        // #1733 + #2032 M3 — garbage inflight env is unparseable, so the
+        // tri-state resolver maps it to `None` and falls through the ladder
+        // to the CPU-scaled default (NOT the `0`-disabled sentinel — that is
+        // reserved for an EXPLICIT `0`). Never panic or enable a bogus cap.
         ("AI_MEMORY_MAX_INFLIGHT_REQUESTS", Some("nope")),
     ]);
 
@@ -650,8 +673,8 @@ fn test_limits_garbage_env_falls_through_to_default() {
     assert!(r.max_storage_bytes > 0, "unparseable env must be ignored");
     assert_eq!(
         r.max_inflight_requests,
-        ai_memory::config::DEFAULT_MAX_INFLIGHT_REQUESTS,
-        "garbage inflight env must fall through to the disabled default",
+        ai_memory::config::resolve_default_max_inflight_requests(),
+        "#2032 M3: garbage inflight env must fall through to the CPU-scaled default",
     );
 }
 
@@ -1040,6 +1063,9 @@ fn test_embed_env_overrides_config_1598() {
         ("OPENROUTER_API_KEY", None),
         ("OPENAI_API_KEY", None),
         ("CONFIG_POINTED_EMBED_KEY_1598", Some("config-ladder-key")),
+        // #2626 — the new dim knob must be CLEARED here or an ambient value
+        // from the operator's shell silently rewrites this ladder's answer.
+        (ai_memory::config::ENV_EMBED_DIM, None),
     ]);
     let r_cfg = cfg.resolve_embeddings();
     assert_eq!(
@@ -1085,6 +1111,7 @@ fn test_embed_env_overrides_config_1598() {
         ("OPENROUTER_API_KEY", None),
         ("OPENAI_API_KEY", None),
         ("CONFIG_POINTED_EMBED_KEY_1598", Some("config-ladder-key")),
+        (ai_memory::config::ENV_EMBED_DIM, None),
     ]);
     let r_env = cfg.resolve_embeddings();
     assert_eq!(
@@ -1118,6 +1145,101 @@ fn test_embed_env_overrides_config_1598() {
         ConfigSource::Env,
         "provenance must report Env"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 9b. v1.0.0 #2626 — AI_MEMORY_EMBED_DIM: the env form of `[embeddings].dim`.
+//
+// Pre-fix the dim was CONFIG-FILE-ONLY while every sibling embeddings knob had
+// an env form, so one model id resolved to TWO different widths depending on
+// which configuration path an operator used, and an env-configured node could
+// not reproduce a file-configured fleet's vector space at all. This pins the
+// three-layer ladder (env > config file > compiled table), the Matryoshka
+// `requested_dim` wiring, and the FAIL-CLOSED handling of an unusable value.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn embed_dim_env_beats_config_file_beats_compiled_table_2626() {
+    use ai_memory::config::{ENV_EMBED_DIM, EmbedDimSource};
+
+    // `google/gemini-embedding-2` is 3072 in KNOWN_EMBEDDING_DIMS — the
+    // model's NATIVE width, and the "surprising default" #2626 is about.
+    let toml_no_pin = r#"
+[embeddings]
+backend = "openrouter"
+model = "google/gemini-embedding-2"
+"#;
+    let toml_pinned = r#"
+[embeddings]
+backend = "openrouter"
+model = "google/gemini-embedding-2"
+dim = 768
+"#;
+    let cfg_no_pin: ai_memory::config::AppConfig = toml::from_str(toml_no_pin).expect("parse");
+    let cfg_pinned: ai_memory::config::AppConfig = toml::from_str(toml_pinned).expect("parse");
+
+    // Layer 3 — no pin anywhere: the compiled table's NATIVE width, and the
+    // source says so rather than implying an operator chose it.
+    {
+        let _g = MultiEnvVarGuard::apply(&[(ENV_EMBED_DIM, None)]);
+        let r = cfg_no_pin.resolve_embeddings();
+        assert_eq!(r.embedding_dim, Some(3072));
+        assert_eq!(r.dim_source, EmbedDimSource::CompiledTable);
+        assert_eq!(
+            r.requested_dim, None,
+            "a TABLE dim describes the model's native output and must never be \
+             re-requested as the wire `dimensions` param"
+        );
+    }
+
+    // Layer 2 — the config-file pin beats the table, and IS re-requested.
+    {
+        let _g = MultiEnvVarGuard::apply(&[(ENV_EMBED_DIM, None)]);
+        let r = cfg_pinned.resolve_embeddings();
+        assert_eq!(r.embedding_dim, Some(768));
+        assert_eq!(r.dim_source, EmbedDimSource::ConfigFile);
+        assert_eq!(r.requested_dim, Some(768));
+    }
+
+    // Layer 1 — the env pin beats BOTH. This is the case that did not exist
+    // before #2626: a container can now reproduce the fleet's vector space.
+    {
+        let _g = MultiEnvVarGuard::apply(&[(ENV_EMBED_DIM, Some("768"))]);
+        let r = cfg_no_pin.resolve_embeddings();
+        assert_eq!(
+            r.embedding_dim,
+            Some(768),
+            "AI_MEMORY_EMBED_DIM env MUST beat the compiled model table"
+        );
+        assert_eq!(r.dim_source, EmbedDimSource::Env);
+        assert_eq!(r.requested_dim, Some(768));
+    }
+    {
+        let _g = MultiEnvVarGuard::apply(&[(ENV_EMBED_DIM, Some("384"))]);
+        let r = cfg_pinned.resolve_embeddings();
+        assert_eq!(
+            r.embedding_dim,
+            Some(384),
+            "AI_MEMORY_EMBED_DIM env MUST beat [embeddings].dim"
+        );
+        assert_eq!(r.dim_source, EmbedDimSource::Env);
+    }
+
+    // Fail closed — an unusable value must NOT fall through to the table (that
+    // would resolve the exact value the operator was overriding) and must NOT
+    // fall through to the config file (guessing at intent). The dim becomes
+    // UNKNOWN, which degrades to keyword rather than embedding at a wrong
+    // width.
+    for bad in ["0", "-1", "768x", "seven", " "] {
+        let _g = MultiEnvVarGuard::apply(&[(ENV_EMBED_DIM, Some(bad))]);
+        let r = cfg_pinned.resolve_embeddings();
+        assert_eq!(
+            r.embedding_dim, None,
+            "AI_MEMORY_EMBED_DIM={bad} must fail CLOSED, not silently resolve another width"
+        );
+        assert_eq!(r.dim_source, EmbedDimSource::Unknown);
+        assert_eq!(r.requested_dim, None);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1279,5 +1401,258 @@ fn test_secret_screen_mode_precedence() {
             SecretScreenMode::Refuse,
             "unparseable env + no config MUST fall through to the compiled default"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #2032 M2 → #3705 — the two TLS escape-hatch envs. The M2 (tranche 2/3)
+// contract this cell used to pin — `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK`
+// parses to a bool that silences the plaintext non-loopback WARN, and
+// `AI_MEMORY_REQUIRE_TLS` parses to a bool that defaults to `false` — is
+// gone under "only encrypted data in transit": in-process TLS is a FLOOR on
+// every bind (loopback included), so `require_tls_enabled()` is always
+// `true`, `allow_plaintext_nonloopback_enabled()` is always `false`, a
+// truthy `ALLOW_PLAINTEXT_NONLOOPBACK` is a REMOVED downgrade path that
+// refuses boot, and a falsy or unrecognised `REQUIRE_TLS` token refuses
+// boot rather than proceeding in cleartext. This cell pins THAT contract:
+// the resolvers are constants, and the only thing either env can still do
+// is refuse.
+// ---------------------------------------------------------------------------
+#[test]
+fn test_m2_tls_escape_hatch_envs_default_and_parse_2032() {
+    use ai_memory::daemon_runtime::{
+        ENV_ALLOW_PLAINTEXT_NONLOOPBACK, ENV_REQUIRE_TLS, allow_plaintext_nonloopback_enabled,
+        require_tls_enabled,
+    };
+    use ai_memory::transit_encryption::{
+        REMOVED_DOWNGRADE_ENVS, armed_downgrade_paths, enforce_no_downgrade_paths,
+        enforce_require_tls_token,
+    };
+
+    assert!(
+        REMOVED_DOWNGRADE_ENVS.contains(&ENV_ALLOW_PLAINTEXT_NONLOOPBACK),
+        "the M2 plaintext acknowledgement is a removed downgrade path (#3705)"
+    );
+
+    // (env-value, arms the removed downgrade path?, REQUIRE_TLS token refuses boot?)
+    let cases: &[(Option<&str>, bool, bool)] = &[
+        (None, false, false),
+        (Some(""), false, false),
+        (Some("1"), true, false),
+        (Some("true"), true, false),
+        (Some("TRUE"), true, false),
+        (Some("yes"), true, false),
+        (Some("on"), true, false),
+        (Some("0"), false, true),
+        (Some("false"), false, true),
+        (Some("garbage"), false, true),
+    ];
+
+    for &(val, arms_downgrade, require_tls_refuses) in cases {
+        let _g = MultiEnvVarGuard::apply(&[
+            (ENV_ALLOW_PLAINTEXT_NONLOOPBACK, val),
+            (ENV_REQUIRE_TLS, val),
+        ]);
+        // The resolvers no longer read the environment at all.
+        assert!(
+            !allow_plaintext_nonloopback_enabled(),
+            "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK={val:?}: the plaintext acknowledgement can never \
+             open a plaintext bind again (#3705)"
+        );
+        assert!(
+            require_tls_enabled(),
+            "AI_MEMORY_REQUIRE_TLS={val:?}: in-process TLS is a floor, not an opt-in (#3705)"
+        );
+        // What the envs CAN still do: refuse boot.
+        assert_eq!(
+            armed_downgrade_paths().contains(&ENV_ALLOW_PLAINTEXT_NONLOOPBACK),
+            arms_downgrade,
+            "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK={val:?} armed={arms_downgrade}"
+        );
+        assert_eq!(
+            enforce_no_downgrade_paths().is_err(),
+            arms_downgrade,
+            "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK={val:?}: a truthy token refuses boot"
+        );
+        assert_eq!(
+            enforce_require_tls_token().is_err(),
+            require_tls_refuses,
+            "AI_MEMORY_REQUIRE_TLS={val:?}: unset/truthy affirm the floor; falsy or \
+             unrecognised refuse boot"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10b. AI_MEMORY_FED_REQUIRE_SERVER_VERIFY — outbound federation server-cert
+//      verification (#2448). Pure runtime env knob (no CLI flag, no
+//      config.toml binding), so the ladder collapses to `env > compiled
+//      default`. It is the INVERSE polarity of the #2032 pair above: this one
+//      defaults ON (fail-closed), the house `env_flag_default_on` grammar
+//      shared with AI_MEMORY_FED_REQUIRE_{WRITE,SIGNAL,TRANSITION,CHECKPOINT}_SIG.
+// ---------------------------------------------------------------------------
+#[test]
+fn test_fed_require_server_verify_default_on_grammar_2448() {
+    use ai_memory::tls::{FED_REQUIRE_SERVER_VERIFY_ENV, server_verify_required};
+
+    // Table of (env-value, expected-bool). `None` = unset (default TRUE —
+    // the fail-closed direction; a typo must never silently weaken it).
+    let cases: &[(Option<&str>, bool)] = &[
+        (None, true),
+        (Some("1"), true),
+        (Some("true"), true),
+        (Some("yes"), true),
+        (Some("on"), true),
+        (Some(""), true),
+        (Some("garbage"), true),
+        (Some("0"), false),
+        (Some("false"), false),
+        (Some("no"), false),
+        (Some("off"), false),
+        (Some("  off  "), false),
+    ];
+
+    for &(val, want) in cases {
+        let _g = MultiEnvVarGuard::apply(&[(FED_REQUIRE_SERVER_VERIFY_ENV, val)]);
+        assert_eq!(
+            server_verify_required(),
+            want,
+            "AI_MEMORY_FED_REQUIRE_SERVER_VERIFY={val:?} must resolve to {want}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. AI_MEMORY_VECTORLITE_EXTENSION — opt-in vectorlite ANN backend selector
+//     (#2256; the #1860/#2219 knob). Pure runtime env knob (no CLI flag, no
+//     config.toml binding): the ladder collapses to `env > compiled default
+//     backend`, resolved through the boot funnel `hnsw::boxed_configured_index`.
+// ---------------------------------------------------------------------------
+#[test]
+fn test_vectorlite_extension_env_falls_through_to_default_backend_2256() {
+    use ai_memory::hnsw::boxed_configured_index;
+
+    // The knob const lives in the feature-gated `ai_memory::vectorlite`
+    // module, so the DEFAULT build cannot name the symbol — use the wire
+    // string literal (the SSOT is `vectorlite::VECTORLITE_EXTENSION_ENV`,
+    // pinned end-to-end by the feature-gated arm below).
+    const VECTORLITE_EXTENSION_ENV: &str = "AI_MEMORY_VECTORLITE_EXTENSION";
+
+    // ---- Default build: env is INERT (feature not compiled) ----
+    // Setting a bogus path can never hand back a broken or non-default
+    // index — the funnel is hard-wired to the compiled default backend and
+    // the env knob is a no-op. Degrade, never corrupt.
+    {
+        let _guard = EnvVarGuard::set(
+            VECTORLITE_EXTENSION_ENV,
+            "/nonexistent/dir/vectorlite.so".to_string(),
+        );
+        let idx = boxed_configured_index(0, false);
+        assert!(
+            idx.is_empty(),
+            "funnel must return a fresh default index regardless of the env var"
+        );
+        idx.insert("a".into(), vec![1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(idx.len(), 1, "the returned index must be fully functional");
+        let hits = idx.search(&[1.0, 0.0, 0.0, 0.0], 1, None);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "a");
+    }
+
+    // ---- Compiled-default half: env UNSET yields the same functional
+    //      default backend ----
+    {
+        let _unset = EnvVarGuard::remove(VECTORLITE_EXTENSION_ENV);
+        let idx = boxed_configured_index(0, false);
+        assert!(idx.is_empty(), "unset env → default backend");
+    }
+
+    // ---- Feature-gated arm — pins the ACTUAL env-resolution ladder
+    //      (`env > compiled default backend`) through `vectorlite::from_env`.
+    //      Runs only in the `--features vectorlite` CI leg (#2257). ----
+    #[cfg(feature = "vectorlite")]
+    {
+        use ai_memory::vectorlite::{VECTORLITE_EXTENSION_ENV as ENV_CONST, from_env};
+
+        // The wire-string literal above must equal the SSOT const.
+        assert_eq!(
+            VECTORLITE_EXTENSION_ENV, ENV_CONST,
+            "the config_precedence pin string must track the vectorlite SSOT const"
+        );
+
+        // env set to a bogus path → fail-closed → None (default backend).
+        {
+            let _bogus = EnvVarGuard::set(ENV_CONST, "/nonexistent/dir/vectorlite.so".to_string());
+            assert!(
+                from_env(0, false).is_none(),
+                "a bogus extension path must fail closed to the default backend"
+            );
+        }
+        // env set to a real-but-not-an-extension file → fail-closed → None.
+        {
+            let _bad = EnvVarGuard::set(ENV_CONST, "Cargo.toml".to_string());
+            assert!(
+                from_env(0, false).is_none(),
+                "a non-extension file must fail closed to the default backend"
+            );
+        }
+        // env unset → None (compiled default).
+        {
+            let _off = EnvVarGuard::remove(ENV_CONST);
+            assert!(
+                from_env(0, false).is_none(),
+                "unset env must resolve to the default backend"
+            );
+        }
+        // env empty / whitespace → None (trimmed to empty → default).
+        {
+            let _empty = EnvVarGuard::set(ENV_CONST, "   ".to_string());
+            assert!(
+                from_env(0, false).is_none(),
+                "empty/whitespace env must resolve to the default backend"
+            );
+        }
+    }
+}
+
+/// v1.0.0 #2383 (N1) — `AI_MEMORY_STRICT_DECRYPT_READS` precedence.
+///
+/// The read-posture knob is a DIRECT-READ env var (no clap flag, no
+/// `[section]` field), so its ladder is just `env > compiled default false`.
+/// It is consulted ONLY on the rare decrypt-failure branch, which is why it
+/// is deliberately NOT cached behind an atomic — a stale cache would make the
+/// posture untoggleable at runtime and would be a test-isolation hazard in a
+/// parallel test binary.
+mod strict_decrypt_reads_2383 {
+    use super::EnvVarGuard;
+    use ai_memory::storage::{ENV_STRICT_DECRYPT_READS, strict_decrypt_reads_enabled};
+
+    #[test]
+    fn env_truthy_set_enables_strict_reads_unset_is_the_split_posture() {
+        // Unset ⇒ compiled default: the split posture (scans degrade).
+        {
+            let _off = EnvVarGuard::remove(ENV_STRICT_DECRYPT_READS);
+            assert!(
+                !strict_decrypt_reads_enabled(),
+                "unset must resolve to the compiled default (split posture)"
+            );
+        }
+        // Every truthy spelling the sibling require-mode gates accept.
+        for truthy in ["1", "true", "TRUE", "yes", "on", " on "] {
+            let _on = EnvVarGuard::set(ENV_STRICT_DECRYPT_READS, truthy.to_string());
+            assert!(
+                strict_decrypt_reads_enabled(),
+                "{truthy:?} must enable the fail-closed read posture"
+            );
+        }
+        // Anything else falls through to the default (a typo must never
+        // silently change the posture in either direction).
+        for falsy in ["0", "false", "no", "off", "", "  ", "strict", "maybe"] {
+            let _off = EnvVarGuard::set(ENV_STRICT_DECRYPT_READS, falsy.to_string());
+            assert!(
+                !strict_decrypt_reads_enabled(),
+                "{falsy:?} must fall through to the split posture"
+            );
+        }
     }
 }

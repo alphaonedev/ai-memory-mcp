@@ -20,8 +20,8 @@
 //!     two SSE subscribers, each identifying as a distinct agent, and
 //!     fires one `approval_requested` per agent. Each subscriber must
 //!     see only its own event, never the other tenant's.
-//!   * **H10 (`remember=forever` actually remembers)** —
-//!     `remember_forever_actually_remembers`. After approving a pending
+//!   * **H10 (a recorded synthetic rule actually auto-decides; `remember=forever` itself is refused, #3394)** —
+//!     `session_rule_in_registry_auto_decides_next_call_h10`. After approving a pending
 //!     row with `remember=forever`, asserts that
 //!     `Permissions::evaluate` auto-decides the same `(action_type,
 //!     namespace, agent_id)` tuple to `Allow` without re-prompting.
@@ -32,6 +32,8 @@
 //! level instead of at every test fn.
 #![allow(clippy::await_holding_lock)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::approvals::{
     SyntheticPermissionRule, clear_synthetic_rules_for_test, list_synthetic_rules,
     record_synthetic_rule,
@@ -67,9 +69,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     )));
     #[cfg(feature = "sal")]
     let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         std::sync::Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"),
         )
@@ -88,7 +90,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -98,17 +100,30 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, db)
@@ -219,7 +234,11 @@ fn sign_with_method(
             .collect()
     }
     let key_hash = sha256_hex(secret);
-    let canonical = format!("{timestamp}.{method}.{pending_id}.{body}");
+    // #8495 layout v2: every decide in this file is sent as "operator-1".
+    let canonical = format!(
+        "{timestamp}.{method}.{}.{body}",
+        ai_memory::handlers::agent_api_key::approval_subject(pending_id, "operator-1")
+    );
     let sig = hmac_sha256_hex(&key_hash, &canonical);
     format!("sha256={sig}")
 }
@@ -272,7 +291,11 @@ fn sign(secret: &str, timestamp: &str, pending_id: &str, body: &str) -> String {
     }
     let key_hash = sha256_hex(secret);
     // P1 (#628 agent-4): canonical request now binds method + pending_id.
-    let canonical = format!("{timestamp}.POST.{pending_id}.{body}");
+    // #8495 layout v2: every decide in this file is sent as "operator-1".
+    let canonical = format!(
+        "{timestamp}.POST.{}.{body}",
+        ai_memory::handlers::agent_api_key::approval_subject(pending_id, "operator-1")
+    );
     let sig = hmac_sha256_hex(&key_hash, &canonical);
     format!("sha256={sig}")
 }
@@ -632,10 +655,10 @@ async fn sse_http_two_subscribers_isolated() {
 }
 
 // ---------------------------------------------------------------------------
-// H10 — `remember=forever` actually remembers.
+// H10 — a synthetic rule recorded in the registry (the `remember=session` path; `forever` is refused, #3394) actually auto-decides.
 // ---------------------------------------------------------------------------
 
-/// Approve a pending row with `remember=forever`, then re-evaluate
+/// Record a synthetic rule as the `remember=session` path does, then re-evaluate
 /// the same `(action_type, namespace, agent_id)` tuple via the
 /// unified K9 [`Permissions::evaluate`] entry point and assert it
 /// short-circuits to `Allow` without re-prompting.
@@ -644,7 +667,7 @@ async fn sse_http_two_subscribers_isolated() {
 /// recorded in a separate registry that K9 never consulted, so the
 /// next call still landed in `Ask` (or its mode-default fallback).
 #[tokio::test]
-async fn remember_forever_actually_remembers() {
+async fn session_rule_in_registry_auto_decides_next_call_h10() {
     let _g = K10_SECURITY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     clear_synthetic_rules_for_test();
 
@@ -690,7 +713,7 @@ async fn remember_forever_actually_remembers() {
 /// Counter-control: the same evaluator MUST still ask (or fall
 /// through to the mode default) when no synthetic rule is recorded.
 /// Without this assertion a buggy synthetic-rule reader that always
-/// returned `Allow` would silently pass `remember_forever_actually_remembers`.
+/// returned `Allow` would silently pass `session_rule_in_registry_auto_decides_next_call_h10`.
 #[tokio::test]
 async fn evaluate_without_synthetic_rule_does_not_auto_allow() {
     let _g = K10_SECURITY_LOCK.lock().unwrap_or_else(|p| p.into_inner());

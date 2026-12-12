@@ -89,7 +89,56 @@ use serde_json::json;
 // (11000, still green) — the tighter 6500 remains the "we still care
 // about per-session token cost" tripwire. Decided by a 5-agent
 // adversarial vote (operator crossroads protocol, #1709 comment).
-const FULL_PROFILE_TOKEN_CEILING: usize = 6_500;
+// 2026-07-16 — raised 6500 -> 6650: #2024/#2037 landed the skill
+// retire/delete MCP tools (memory_skill_retire + memory_skill_delete,
+// 101 -> 103 advertised), whose property-restored (#859) schemas grew the
+// full-profile tools/list payload to ~6563 cl100k_base tokens. 6650 = 6563
+// + 87 margin; still 4350 below the 11000 structural backstop.
+// 2026-07-19 — raised 6650 -> 6750: #2204 (#1834 claim-bitemporal) added
+// three new optional wire params — `valid_at` on `memory_recall` +
+// `memory_list`, `valid_until` on `memory_update` — which grew the
+// trimmed full-profile tools/list payload to 6692 cl100k_base tokens.
+// Confirmed structural, not prose: `wire_compact_descriptions` +
+// `strip_docs_from_tools` already strip every per-property `description`
+// on this trimmed path, so the added cost is the three property KEYS +
+// their `inputSchema` type shapes, not natural-language text (the
+// v0.8.0 #1709 precedent — 3 new legitimate wire fields on 3 already-
+// advertised tools, not a prose regression). #2204's own PR re-blessed
+// the tool-definition + per-profile snapshots but missed this ceiling.
+// 6750 = 6692 + 58 margin; still 4250 below the 11000 structural
+// backstop.
+// 2026-08-24 — raised 6750 -> 7650: #3171 declared previously-undeclared
+// MCP params on the wire (handler-reads ⊆ schema). CI measured 7567
+// cl100k_base on the trimmed full-profile tools/list. Structural keys,
+// not prose (trim already strips per-property descriptions). 7650 =
+// 7567 + 83 margin; still 3350 below the 11000 structural backstop.
+// 2026-08-31 — raised 7650 -> 7760: #3322 (#3266 MVG) added the
+// `memory_swarm_rewind` tool (104th advertised entry) with a 5-property
+// inputSchema (`to`, `max_depth`, `freeze_routines`, `dry_run`, `agent_id`).
+// CI measured 7684 cl100k_base on the trimmed full-profile tools/list —
+// structural (the new tool's name/description + property KEYS + type
+// shapes), not prose (the trim already strips per-property descriptions).
+// 7760 = 7684 + 76 margin; still 3240 below the 11000 structural backstop.
+// 2026-09-10 — raised 7760 -> 8110 (lockstep, Conductor ruling on the
+// 869b4d49 campaign): #3378 units 1-2 deliberately grew the wire — tool
+// descriptions no longer cut at a dangling 32-byte boundary (extend up to
+// 80 bytes) and closed params advertise their inline JSON-Schema enum
+// lists from the domain enums, so MCP clients see the exact accepted
+// values instead of a bare string. Measured 8029 on 869b4d49; 8110 =
+// 8029 + 81 margin (~1%); still 2890 below the 11000 structural backstop.
+// Lesson: the CI gate runs this #[ignore]d test explicitly; every f2
+// merge-result gate for a tools/list-touching lane now runs
+// `cargo test --test budget_tokens -- --ignored` as well.
+// 2026-12-06 — raised 8110 -> 8230 (lockstep with .github/workflows/token-budget.yml):
+// #3323 (G-12 / #10646) added the `memory_cost` read-only tool (105th advertised
+// entry) with a 4-property inputSchema (`namespace`, `lineage_id`, `max_depth`,
+// `all_namespaces`). Measured 8148 cl100k_base on the trimmed full-profile
+// tools/list — purely structural (tool name/description + 4 property KEYS + type
+// shapes; trim strips per-property descriptions). 8230 = 8148 + 82 margin (~1%).
+// 2026-12-06 — raised 8230 -> 8310 (lockstep with .github/workflows/token-budget.yml):
+// #10646 (G-03b) added `memory_corroborate` (106th advertised entry, Power family,
+// 5-property inputSchema); still 2690 below the 11000 structural backstop.
+const FULL_PROFILE_TOKEN_CEILING: usize = 8_310;
 
 fn mem_with_content(id: &str, content: &str) -> Memory {
     Memory {

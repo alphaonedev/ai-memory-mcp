@@ -25,9 +25,25 @@ Design notes
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class WriteReceipt(TypedDict):
+    """#3555 write evidence; class is local-only, quorum W-of-N, or replicated+backup."""
+
+    durability_class: str
+    fsync: str
+
+
+class MemoryWriteReceipt(WriteReceipt, total=False):
+    """Dictionary response from store/update, retaining existing wire fields."""
+
+    id: str
+    quorum_acks: int
+    quorum_n: int
+    quorum_required: int
 
 
 class _Base(BaseModel):
@@ -109,10 +125,27 @@ class GovernancePolicy(_Base):
 
 
 class Memory(_Base):
-    """Full ``struct Memory`` — 15 fields.
+    """A Memory row. Mirrors ``ai_memory::models::Memory``, which carries
 
-    Every field present on the Rust side is mapped here. ``metadata`` is
-    a free-form ``dict`` since the server stores ``serde_json::Value``.
+    **30 fields** at v1.0.0 (``Memory::FIELD_COUNT``, SSOT
+    ``src/models/memory.rs``) — and all 30 are now typed here (#2834). The
+    first 15 are the v0.6.x core; the 15 declared after ``metadata`` are the
+    v0.7.0+ additions (``reflection_depth``, ``memory_kind``, ``entity_id``,
+    ``persona_version``, ``citations``, ``source_uri``, ``source_span``,
+    ``confidence_source``, ``confidence_signals``, ``confidence_decayed_at``,
+    ``version``, ``lifecycle_state``, ``cid``, ``valid_from``,
+    ``valid_until``).
+
+    This is a **typing-completeness** change, not a data-loss fix: those 15
+    already survived a round trip because ``_Base`` sets ``extra="allow"``, so
+    an unknown key was kept on the object verbatim — it was untyped, never
+    lost. Declaring them gives callers typed, attribute-style access for the
+    full row. (``kind_provenance`` is a schema-v79 DB column but is NOT a field
+    on the Rust ``struct Memory``, so it is deliberately not declared here.)
+
+    Every added field is ``Optional[T] = None`` so a response from an OLDER
+    daemon that omits it still parses. ``metadata`` is a free-form ``dict``
+    since the server stores ``serde_json::Value``.
     """
 
     id: str
@@ -130,6 +163,31 @@ class Memory(_Base):
     last_accessed_at: str | None = None
     expires_at: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # v0.7.0+ typed columns (#2834 typing completeness). All optional-with-
+    # default so an older daemon's response that omits any of them still
+    # parses. Wire keys match the Rust serde field names verbatim (snake_case).
+    reflection_depth: int | None = None
+    # ``memory_kind`` / ``confidence_source`` / ``lifecycle_state`` are
+    # snake_case enum strings on the wire (e.g. "observation",
+    # "caller_provided", "open"); kept as ``str`` so a future variant the SDK
+    # predates still parses.
+    memory_kind: str | None = None
+    entity_id: str | None = None
+    persona_version: int | None = None
+    # ``citations`` is a JSON array of Citation envelopes
+    # ({uri, accessed_at, hash?, span?}); ``source_span`` is a JSON
+    # {start, end} object; ``confidence_signals`` is a JSON object.
+    citations: list[Any] | None = None
+    source_uri: str | None = None
+    source_span: dict[str, Any] | None = None
+    confidence_source: str | None = None
+    confidence_signals: dict[str, Any] | None = None
+    confidence_decayed_at: str | None = None
+    version: int | None = None
+    lifecycle_state: str | None = None
+    cid: str | None = None
+    valid_from: str | None = None
+    valid_until: str | None = None
 
 
 class MemoryLink(_Base):
@@ -148,6 +206,13 @@ class CreateMemory(_Base):
     server will stamp ``metadata.agent_id`` from the body, the
     ``X-Agent-Id`` header, or a per-request anonymous id — callers only
     need to set it when they want a specific NHI claim.
+
+    #2455 — ``signature`` / ``created_at`` / ``kind`` were MISSING here,
+    which made a successful store impossible against a stock daemon:
+    ``POST /api/v1/memories`` is ``WriteSurface::HttpDirect`` and fails
+    CLOSED by default, so an unsigned write is ``403 ATTESTATION_FAILED``.
+    Use :func:`ai_memory.attestation.attestation_fields` (or pass
+    ``signing_key=`` to :meth:`AiMemoryClient.store`) to populate them.
     """
 
     title: str
@@ -163,10 +228,33 @@ class CreateMemory(_Base):
     metadata: dict[str, Any] = Field(default_factory=dict)
     agent_id: str | None = None
     scope: str | None = None
+    # #1385 — Batman-taxonomy memory-kind selector. Absent/unknown values are
+    # treated as omission by the server, which then stores ``observation``.
+    # It is INSIDE the signed envelope, so a signed write must send the same
+    # kind it signed.
+    kind: str | None = None
+    # #626 Layer-3 — detached Ed25519 attestation over the ``SignableWrite``
+    # envelope, STANDARD base64. When set, ``created_at`` is REQUIRED (the
+    # signer cannot predict the server clock).
+    signature: str | None = None
+    # RFC3339 timestamp the caller signed. Validated against the server's
+    # +/-300s attestation freshness window, then adopted verbatim.
+    created_at: str | None = None
 
 
 class UpdateMemory(_Base):
-    """Request body for ``PUT /api/v1/memories/{id}`` — all fields optional."""
+    """Request body for ``PUT /api/v1/memories/{id}`` — all fields optional.
+
+    **Optimistic concurrency is a HEADER, not a body field.** The server
+    reads the expected row version from ``If-Match`` (bare integer or a
+    quoted ETag-style value) — see ``src/handlers/memories.rs:245-260``;
+    ``struct UpdateMemory`` in ``src/models/memory.rs:1602`` has no
+    ``version`` field at all. A ``version`` key placed in this body would be
+    silently swallowed by ``extra="allow"`` and ignored by the server,
+    giving the caller a false sense of lost-update protection while the
+    write remained last-write-wins. Pass ``expected_version=`` to
+    :meth:`AiMemoryClient.update` instead; a stale version yields ``409``.
+    """
 
     title: str | None = None
     content: str | None = None
@@ -233,20 +321,22 @@ class PendingAction(_Base):
 class Stats(_Base):
     """``struct Stats`` — output of ``GET /api/v1/stats``."""
 
-    total: int
+    total_memories: int
     by_tier: list[dict[str, Any]] = Field(default_factory=list)
     by_namespace: list[dict[str, Any]] = Field(default_factory=list)
     expiring_soon: int = 0
     links_count: int = 0
     db_size_bytes: int = 0
+    live: int = 0
+    expired_pending_gc: int = 0
+    storage_backend: str | None = None
 
 
 # ---------------------------------------------------------------------------
-# Subscriptions / webhooks / inbox / cluster
+# Subscriptions / webhooks / inbox
 #
-# These endpoints may not be merged on every server — the models are kept
-# loose (extra=allow) so the SDK can target in-flight server branches
-# without breaking when fields shift. Requests use snake_case to match the
+# The models are kept loose (extra=allow) so the SDK tolerates fields the
+# server adds without breaking. Requests use snake_case to match the
 # existing Rust serde conventions.
 # ---------------------------------------------------------------------------
 
@@ -278,11 +368,17 @@ class Subscription(_Base):
 class NotifyRequest(_Base):
     """Body for ``POST /api/v1/notify`` — agent-to-agent message."""
 
-    to: str
-    subject: str
-    body: str
-    namespace: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    target_agent_id: str
+    title: str
+    #: Message body. The daemon's ``NotifyBody`` takes ``payload`` OR ``content``
+    #: (both ``Option<String>``); exactly one is required. Strings only — a
+    #: structured object is rejected (422) by the daemon.
+    payload: str | None = None
+    content: str | None = None
+    priority: int | None = None
+    tier: str | None = None
+    agent_id: str | None = None
+    why_trace: str | None = None
 
 
 class InboxMessage(_Base):
@@ -294,12 +390,47 @@ class InboxMessage(_Base):
     subject: str
     body: str
     received_at: str
-    read: bool = False
+    # #3730 — no ``read`` field: the inbox carries no read/handled marker.
+    # Handled = the recipient deleted the message (archived on this
+    # namespace); ``unread_only`` is accepted for compatibility and narrows
+    # nothing.
+
+
+# ---------------------------------------------------------------------------
+# Bulk create
+# ---------------------------------------------------------------------------
 
 
 class BulkCreateResponse(_Base):
-    """Response envelope for ``POST /api/v1/memories/bulk``."""
+    """Response envelope for ``POST /api/v1/memories/bulk``.
 
+    ``created + updated + deduped + rejected + len(pending) == sent`` is the
+    reconciliation identity a bulk loader should assert on every batch
+    (ai-memory#2551).
+
+    ``created`` counts rows the call INSERTED and ``updated`` counts rows it
+    upserted onto an existing ``(title, namespace)``; both are persisted.
+    ``deduped`` counts rows whose content was superseded by a LATER row in the
+    SAME batch — that row is NOT what you sent, and ``deduped_rows`` carries
+    the affected input indices.
+
+    ``warnings`` reports post-commit REPLICATION problems only: those rows are
+    durable locally, which is why they are not in ``errors``.
+
+    The daemon-declared ``ids`` field was removed: the handler has never
+    emitted it, so it was permanently empty and misdescribed the wire.
+    """
+
+    durability_class: str
+    fsync: str
+    quorum_acks: int | None = None
+    quorum_n: int | None = None
+    sent: int = 0
     created: int = 0
-    ids: list[str] = Field(default_factory=list)
+    updated: int = 0
+    deduped: int = 0
+    rejected: int = 0
     errors: list[dict[str, Any]] = Field(default_factory=list)
+    deduped_rows: list[dict[str, Any]] = Field(default_factory=list)
+    pending: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)

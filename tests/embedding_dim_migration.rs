@@ -12,7 +12,7 @@
 //! Fix: the postgres adapter exposes
 //! `connect_with_dim_and_timeout_auto_migrate(url, dim, secs)` — a new
 //! daemon-bootstrap entry point that detects the dim mismatch and runs
-//! the destructive `migrate_embedding_dim` in-place. The daemon
+//! the destructive `migrate_embedding_dim_for` in-place. The daemon
 //! `bootstrap_serve` path resolves the configured embedder dim from the
 //! same ladder `build_embedder` uses (`app_config` override > tier preset)
 //! and threads it through `build_store_handle` → the new auto-migrate
@@ -38,13 +38,25 @@
 
 #![cfg(feature = "sal-postgres")]
 
-use ai_memory::store::postgres::{PoolConfig, PostgresStore};
+use ai_memory::store::postgres::{EmbeddingDimIntent, PoolConfig, PostgresStore};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 mod common;
 use common::postgres_env::PublicSchemaLock;
 use common::postgres_url;
+
+/// #9952 — the argv order `schema-init --embedding-dim 768 --force-reembed`,
+/// built the only way a caller outside the crate can: from parsed args.
+fn argv_order_768() -> Option<ai_memory::store::embedding_dim_policy::ForceReembedOrder> {
+    ai_memory::cli::schema_init::SchemaInitArgs {
+        store_url: None,
+        json: false,
+        embedding_dim: Some(768),
+        force_reembed: true,
+    }
+    .force_reembed_order()
+}
 
 // Issue #1381 (2026-05-28): the three tests in this file exercise
 // substrate paths that are HARDCODED to probe + mutate
@@ -141,7 +153,7 @@ async fn run_schema_init_default(url: &str, config_default_dim: Option<u32>) -> 
     use ai_memory::cli::schema_init::{SchemaInitArgs, run as schema_init_run};
 
     let args = SchemaInitArgs {
-        store_url: url.to_string(),
+        store_url: Some(url.to_string()),
         json: true,
         // Operator omits the flag → dim resolves from `config_default_dim`.
         embedding_dim: None,
@@ -151,9 +163,14 @@ async fn run_schema_init_default(url: &str, config_default_dim: Option<u32>) -> 
     let mut se = Vec::<u8>::new();
     {
         let mut out = CliOutput::from_std(&mut so, &mut se);
-        schema_init_run(&args, config_default_dim, &mut out)
-            .await
-            .expect("schema-init run");
+        // #9933 — the daemon hands a tier-preset default as Defaulted.
+        schema_init_run(
+            &args,
+            config_default_dim.map(EmbeddingDimIntent::Defaulted),
+            &mut out,
+        )
+        .await
+        .expect("schema-init run");
     }
     let raw = String::from_utf8(so).expect("utf-8 schema-init json");
     serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parseable JSON, got {raw}: {e}"))
@@ -196,9 +213,13 @@ async fn auto_migrate_converts_384_schema_to_768_on_daemon_bootstrap() {
     {
         let _store = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
             &url,
-            768,
+            EmbeddingDimIntent::Configured(768),
             30,
             PoolConfig::default(),
+            // #2567 — embedder available: this test exercises the destructive
+            // migrate/backfill path, which is reachable only when an embedder
+            // can regenerate the NULLed vectors.
+            true,
         )
         .await
         .expect("auto-migrate to dim=768");
@@ -214,9 +235,13 @@ async fn auto_migrate_converts_384_schema_to_768_on_daemon_bootstrap() {
     {
         let _store = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
             &url,
-            768,
+            EmbeddingDimIntent::Configured(768),
             30,
             PoolConfig::default(),
+            // #2567 — embedder available: this test exercises the destructive
+            // migrate/backfill path, which is reachable only when an embedder
+            // can regenerate the NULLed vectors.
+            true,
         )
         .await
         .expect("idempotent auto-migrate");
@@ -246,9 +271,13 @@ async fn auto_migrate_no_op_when_fresh_schema_already_matches() {
     {
         let _store = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
             &url,
-            768,
+            EmbeddingDimIntent::Configured(768),
             30,
             PoolConfig::default(),
+            // #2567 — embedder available: this test exercises the destructive
+            // migrate/backfill path, which is reachable only when an embedder
+            // can regenerate the NULLed vectors.
+            true,
         )
         .await
         .expect("fresh bootstrap at dim=768 via auto-migrate path");
@@ -289,9 +318,13 @@ async fn http_write_path_accepts_768_after_auto_migrate() {
     //    bootstrap path with an autonomous-tier embedder).
     let store = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
         &url,
-        768,
+        EmbeddingDimIntent::Configured(768),
         30,
         PoolConfig::default(),
+        // #2567 — embedder available: this test exercises the destructive
+        // migrate/backfill path, which is reachable only when an embedder
+        // can regenerate the NULLed vectors.
+        true,
     )
     .await
     .expect("auto-migrate at bootstrap");
@@ -318,7 +351,7 @@ async fn http_write_path_accepts_768_after_auto_migrate() {
     let ctx = CallerContext::for_agent("issue-877-test");
     let embedding: Vec<f32> = vec![0.0_f32; 768];
     store
-        .store_with_embedding(&ctx, &mem, Some(&embedding))
+        .store_with_embedding(&ctx, &mem, Some(&embedding), Some("test-space#none"))
         .await
         .expect("768-dim insert must succeed after auto-migrate");
 
@@ -349,7 +382,7 @@ async fn http_write_path_accepts_768_after_auto_migrate() {
 /// server on its next `list` — alternating 200/503 across pool
 /// connections until they recycle. The fix
 /// ([`PostgresStore::discard_pool_cached_plans`], invoked at the tail of
-/// `migrate_embedding_dim`) evicts every pooled connection's
+/// `migrate_embedding_dim_for`) evicts every pooled connection's
 /// prepared-statement cache immediately after the DDL commits.
 ///
 /// This is the production-faithful reproduction: warm the serving pool
@@ -399,7 +432,7 @@ async fn list_survives_embedding_dim_alter_without_cached_plan_503_1881() {
         };
         let embedding: Vec<f32> = vec![0.1_f32; 384];
         store
-            .store_with_embedding(&ctx, &mem, Some(&embedding))
+            .store_with_embedding(&ctx, &mem, Some(&embedding), Some("test-space#none"))
             .await
             .expect("seed 384-dim row");
     }
@@ -408,10 +441,11 @@ async fn list_survives_embedding_dim_alter_without_cached_plan_503_1881() {
     // prepared plan (result type includes `vector(384)`) is cached across
     // the pool's connections — exactly what a live daemon does while
     // serving `GET /api/v1/memories` before the boot-time auto-migrate.
-    let filter = Filter {
-        namespace: Some("issue-1881".to_string()),
-        limit: 50,
-        ..Default::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some("issue-1881".to_string());
+        __f.limit = 50;
+        __f
     };
     for _ in 0..10 {
         store
@@ -421,11 +455,11 @@ async fn list_survives_embedding_dim_alter_without_cached_plan_503_1881() {
     }
 
     // The #877 in-place dim migrate (384→768) on the SAME warmed pool.
-    // `force = true` mirrors the daemon auto-migrate opt-in. This is the
+    // The argv order (`--embedding-dim 768 --force-reembed`) authorises it. This is the
     // DDL whose column-type change invalidates the cached `SELECT *`
     // plans; the fix must evict them here.
     let converted = store
-        .migrate_embedding_dim(768, true)
+        .migrate_embedding_dim_for(EmbeddingDimIntent::Explicit(768), argv_order_768())
         .await
         .expect("in-place embedding-dim migrate to 768");
     assert!(converted, "a real 384→768 conversion returns Ok(true)");
@@ -534,9 +568,13 @@ async fn default_deploy_no_boot_alter_cross_process_1882() {
     // NO boot-time ALTER.
     let serve = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
         &url,
-        daemon_default_dim,
+        EmbeddingDimIntent::Defaulted(daemon_default_dim),
         30,
         PoolConfig::default(),
+        // #2567 — embedder available: this test exercises the destructive
+        // migrate/backfill path, which is reachable only when an embedder
+        // can regenerate the NULLed vectors.
+        true,
     )
     .await
     .expect("serving pool boots at the daemon default dim");
@@ -550,10 +588,11 @@ async fn default_deploy_no_boot_alter_cross_process_1882() {
     // vector(768)) is cached across its connections — the plan the #1881
     // 503 came from invalidating.
     let ctx = CallerContext::for_agent("issue-1882-test");
-    let filter = Filter {
-        namespace: Some("issue-1882".to_string()),
-        limit: 50,
-        ..Default::default()
+    let filter = {
+        let mut __f = Filter::new();
+        __f.namespace = Some("issue-1882".to_string());
+        __f.limit = 50;
+        __f
     };
     for _ in 0..10 {
         serve
@@ -604,9 +643,9 @@ async fn default_deploy_no_boot_alter_cross_process_1882() {
 }
 
 /// Issue #1781 — refuse-destructive-by-default guard on
-/// `migrate_embedding_dim`. With stored embeddings present, a real
-/// dim conversion REFUSES (typed `InvalidInput`) without `force` and
-/// leaves the embedding intact; with `force = true` it proceeds and
+/// `migrate_embedding_dim_for`. With stored embeddings present, a real
+/// dim conversion REFUSES (typed `InvalidInput`) without a `ForceReembedOrder`
+/// and leaves the embedding intact; with the argv order it proceeds and
 /// NULLs the embedding. Precedent: the #1785 DROP-confirm pattern.
 #[tokio::test]
 async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
@@ -647,15 +686,15 @@ async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
     let ctx = CallerContext::for_agent("issue-1781-test");
     let embedding: Vec<f32> = vec![0.25_f32; 384];
     store
-        .store_with_embedding(&ctx, &mem, Some(&embedding))
+        .store_with_embedding(&ctx, &mem, Some(&embedding), Some("test-space#none"))
         .await
         .expect("seed 384-dim embedding");
 
     // 1) A real conversion (384 -> 768) with stored embeddings present
-    //    and force = false MUST refuse with a typed InvalidInput and
+    //    and no order MUST refuse with a typed InvalidInput and
     //    MUST NOT mutate anything.
     let refusal = store
-        .migrate_embedding_dim(768, false)
+        .migrate_embedding_dim_for(EmbeddingDimIntent::Explicit(768), None)
         .await
         .expect_err("must refuse a destructive conversion of a populated corpus");
     match &refusal {
@@ -687,12 +726,12 @@ async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
         "refusal must leave the stored embedding non-NULL (nothing destroyed)"
     );
 
-    // 2) With force = true the same conversion proceeds: Ok(true), the
+    // 2) With the argv order the same conversion proceeds: Ok(true), the
     //    column flips to vector(768), and the embedding is NULLed.
     let did_convert = store
-        .migrate_embedding_dim(768, true)
+        .migrate_embedding_dim_for(EmbeddingDimIntent::Explicit(768), argv_order_768())
         .await
-        .expect("force = true must proceed with the destructive conversion");
+        .expect("the argv order must proceed with the destructive conversion");
     assert!(did_convert, "a real conversion returns Ok(true)");
     assert_eq!(
         current_dim(&inspect).await,
@@ -708,5 +747,190 @@ async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
         nulled,
         Some((true,)),
         "forced conversion must NULL the stored embedding (re-embed required)"
+    );
+}
+
+/// \#2567 (5-agent vote `4d3ea1c5`) — DEGRADE, never destroy. When the
+/// stored `memories.embedding` column dim disagrees with the incoming
+/// configured dim AND NO embedder is constructible
+/// (`embedder_available = false`: keyword tier / inference-egress denied /
+/// the embedder failed to build), the daemon-bootstrap auto-migrate MUST
+/// PRESERVE the stored embeddings rather than clear them. Clearing derived
+/// state that cannot be regenerated (no embedder ⇒ no backfill) is
+/// irreversible data loss, and `updated_at` is untouched so it would be
+/// invisible to staleness checks. The connect still SUCCEEDS (degrade, not
+/// error), the column dim stays untouched, and the vectors stay non-NULL;
+/// the schema self-heals the next boot that DOES build an embedder.
+#[tokio::test]
+async fn auto_migrate_preserves_embeddings_without_embedder_2567() {
+    use ai_memory::models::Memory;
+    use ai_memory::store::{CallerContext, MemoryStore};
+    use chrono::Utc;
+
+    let Some(url) = postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let _public_lock = PublicSchemaLock::acquire()
+        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+
+    let inspect = inspection_pool(&url).await;
+    reset_schema(&inspect).await;
+
+    // Bootstrap at 768 and seed a 768-dim embedding — a POPULATED corpus at
+    // a dim that will disagree with the incoming (keyword-only) config.
+    let store = PostgresStore::connect_with_dim(&url, 768)
+        .await
+        .expect("connect at dim=768");
+    assert_eq!(current_dim(&inspect).await, Some(768), "bootstrap at 768");
+
+    let now = Utc::now().to_rfc3339();
+    let mem = Memory {
+        id: "issue-2567-preserve".to_string(),
+        namespace: "ai-memory-mcp".to_string(),
+        title: "issue #2567 preserve".to_string(),
+        content: "this embedding must survive a no-embedder dim disagreement".to_string(),
+        tags: vec!["issue-2567".to_string()],
+        source: "test".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        metadata: serde_json::json!({"agent_id":"issue-2567-test"}),
+        ..Default::default()
+    };
+    let ctx = CallerContext::for_agent("issue-2567-test");
+    let embedding: Vec<f32> = vec![0.25_f32; 768];
+    store
+        .store_with_embedding(&ctx, &mem, Some(&embedding), Some("test-space#none"))
+        .await
+        .expect("seed 768-dim embedding");
+    drop(store);
+
+    // Boot the auto-migrate entry point at a DIFFERENT dim (384) with
+    // embedder_available = FALSE — the #2567 no-embedder case. The dims
+    // disagree (768 != 384) but there is no embedder to regenerate the
+    // vectors, so the destructive migrate MUST be skipped and the connect
+    // MUST still succeed.
+    {
+        let _serve = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
+            &url,
+            EmbeddingDimIntent::Defaulted(384),
+            30,
+            PoolConfig::default(),
+            // #2567 — NO constructible embedder ⇒ preserve, do not NULL.
+            false,
+        )
+        .await
+        .expect("no-embedder auto-migrate connect must SUCCEED (degrade, never error)");
+    }
+
+    // Nothing destroyed: the column dim is UNCHANGED (still 768) and the
+    // stored embedding is still non-NULL.
+    assert_eq!(
+        current_dim(&inspect).await,
+        Some(768),
+        "#2567: no-embedder auto-migrate must leave the column dim untouched (no destructive ALTER)"
+    );
+    let still_present: Option<(bool,)> = sqlx::query_as(
+        "SELECT embedding IS NOT NULL FROM memories WHERE id = 'issue-2567-preserve'",
+    )
+    .fetch_optional(&inspect)
+    .await
+    .expect("inspect embedding nullability");
+    assert_eq!(
+        still_present,
+        Some((true,)),
+        "#2567: no-embedder auto-migrate must PRESERVE the stored embedding \
+         (never NULL derived state that cannot be regenerated)"
+    );
+}
+
+/// \#2567 / #9933 — the CONTRAST case. With `embedder_available = true`
+/// the SAME dim disagreement over a populated corpus used to take the
+/// destructive migrate and NULL every stored vector. #9933: the boot now
+/// REFUSES with the typed mismatch (both dims, the count at risk and the
+/// `--force-reembed` opt-in) and leaves the column and the vector intact.
+/// The #877 heal of an EMPTY column is pinned by
+/// `auto_migrate_converts_384_schema_to_768_on_daemon_bootstrap`.
+#[tokio::test]
+async fn auto_migrate_refuses_populated_with_embedder_2567_9933() {
+    use ai_memory::models::Memory;
+    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use chrono::Utc;
+
+    let Some(url) = postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let _public_lock = PublicSchemaLock::acquire()
+        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+
+    let inspect = inspection_pool(&url).await;
+    reset_schema(&inspect).await;
+
+    let store = PostgresStore::connect_with_dim(&url, 768)
+        .await
+        .expect("connect at dim=768");
+    assert_eq!(current_dim(&inspect).await, Some(768), "bootstrap at 768");
+
+    let now = Utc::now().to_rfc3339();
+    let mem = Memory {
+        id: "issue-2567-migrate".to_string(),
+        namespace: "ai-memory-mcp".to_string(),
+        title: "issue #2567 migrate".to_string(),
+        content: "this embedding must survive a refused boot conversion".to_string(),
+        tags: vec!["issue-2567".to_string()],
+        source: "test".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        metadata: serde_json::json!({"agent_id":"issue-2567-test"}),
+        ..Default::default()
+    };
+    let ctx = CallerContext::for_agent("issue-2567-test");
+    let embedding: Vec<f32> = vec![0.25_f32; 768];
+    store
+        .store_with_embedding(&ctx, &mem, Some(&embedding), Some("test-space#none"))
+        .await
+        .expect("seed 768-dim embedding");
+    drop(store);
+
+    let refusal = PostgresStore::connect_with_dim_and_timeout_auto_migrate(
+        &url,
+        EmbeddingDimIntent::Defaulted(384),
+        30,
+        PoolConfig::default(),
+        // #2567 — a live embedder IS available; #9933 — still no NULLing.
+        true,
+    )
+    .await
+    .err()
+    .expect("#9933: a populated column at another dim must refuse the boot");
+    match &refusal {
+        StoreError::InvalidInput { detail } => assert_eq!(
+            detail,
+            "refusing destructive embedding-dim conversion: live column is vector(768), \
+             requested vector(384) from a defaulted dimension (tier preset or compiled default); \
+             1 stored embeddings would be NULLed. To keep them, configure an embedder whose \
+             dimension is 768; to convert them and re-embed, run \
+             `ai-memory schema-init --embedding-dim 384 --force-reembed`.",
+            "#9933: exact refusal text"
+        ),
+        other => panic!("expected StoreError::InvalidInput, got {other:?}"),
+    }
+
+    assert_eq!(
+        current_dim(&inspect).await,
+        Some(768),
+        "#9933: a refused boot must leave the column at vector(768)"
+    );
+    let kept: Option<(bool,)> = sqlx::query_as(
+        "SELECT embedding IS NOT NULL FROM memories WHERE id = 'issue-2567-migrate'",
+    )
+    .fetch_optional(&inspect)
+    .await
+    .expect("inspect embedding nullability");
+    assert_eq!(
+        kept,
+        Some((true,)),
+        "#9933: a refused boot must leave the stored embedding non-NULL"
     );
 }

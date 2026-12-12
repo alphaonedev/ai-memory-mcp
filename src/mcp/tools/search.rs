@@ -43,6 +43,11 @@ pub struct SearchRequest {
     /// Response format. toon_compact saves 79%.
     #[serde(default)]
     pub format: Option<String>,
+
+    /// #3171 — exact `source_uri` filter (honoured but undeclared until the
+    /// tool-contract audit).
+    #[serde(default)]
+    pub source_uri: Option<String>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_search`.
@@ -57,7 +62,7 @@ impl McpTool for SearchTool {
         "Search memories by exact keyword match (AND semantics)."
     }
     fn docs() -> &'static str {
-        "Exact keyword AND search. Deterministic; no fuzzy/semantic. Filters: namespace, tier, agent_id, as_agent (Task 1.5 scope). WT-1-E: atomised sources hidden by default."
+        "Exact keyword AND search. Deterministic; no fuzzy/semantic. Filters: namespace, tier, agent_id, as_agent (scope position that only narrows; never an ownership identity). Private/inbox rows require an enforced caller when as_agent is supplied. WT-1-E: atomised sources hidden by default."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<SearchRequest>()
@@ -74,8 +79,8 @@ impl McpTool for SearchTool {
 /// `caller` is `Some` (MCP dispatch resolved a stable `AI_MEMORY_AGENT_ID`
 /// identity via [`crate::identity::resolve_read_visibility_caller`]) we
 /// additionally drop rows the caller does not own per
-/// [`crate::visibility::is_visible_to_caller`]. `None` keeps the
-/// single-tenant trust-all behavior.
+/// `crate::visibility::is_visible_to_caller`. `None` keeps the
+/// single-tenant trust-all behavior only when `as_agent` is also absent.
 pub(super) fn handle_search(
     conn: &rusqlite::Connection,
     params: &Value,
@@ -98,7 +103,10 @@ pub(super) fn handle_search(
                 )
             })?;
     }
-    let tier = params["tier"].as_str().and_then(Tier::from_str);
+    // v1.0.0 #3130 — FAIL CLOSED on an unrecognised `tier` (was
+    // `.and_then(Tier::from_str)`, which silently dropped the filter and
+    // returned UNFILTERED results — wrong results, not fewer).
+    let tier = Tier::parse_optional(params["tier"].as_str())?;
     // Ultrareview #339: saturate instead of panic on 32-bit targets
     // where u64 may exceed usize::MAX. A malicious client passing
     // limit=2^63 would otherwise take down the daemon.
@@ -145,8 +153,8 @@ pub(super) fn handle_search(
                 as_agent,
                 caller,
             )
-            .map_err(|e| e.to_string())?;
-            let results = filter_visible(results, caller);
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_search", e))?;
+            let results = filter_visible(results, caller, namespace, as_agent);
             return Ok(json!({"results": results, "count": results.len()}));
         }
         return Err(crate::errors::msg::QUERY_REQUIRED.into());
@@ -168,23 +176,64 @@ pub(super) fn handle_search(
         source_uri,
         caller,
     )
-    .map_err(|e| e.to_string())?;
-    let results = filter_visible(results, caller);
+    .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_search", e))?;
+    let results = filter_visible(results, caller, namespace, as_agent);
     Ok(json!({"results": results, "count": results.len()}))
 }
 
-/// Drop rows the `caller` does not own (canonical #951 predicate). No-op
-/// when `caller` is `None` (single-tenant trust-all read posture).
+/// Drop rows the `caller` may not read, via the canonical #951 predicate.
+///
+/// v1.0.0 #3348 — routes through [`crate::visibility::is_readable_on_query`]
+/// rather than applying the predicate only when a `caller` happens to resolve.
+/// The old shape (`None` => return everything) meant an unscoped `search` on a
+/// shared store returned every other agent's `_messages/<them>` inbox mail and
+/// the `_agents` registry as ordinary results. Substrate rows now require the
+/// request to NAME their namespace; ordinary namespaces are unchanged.
 fn filter_visible(
     results: Vec<crate::models::Memory>,
     caller: Option<&str>,
+    requested_namespace: Option<&str>,
+    as_agent: Option<&str>,
 ) -> Vec<crate::models::Memory> {
-    match caller {
-        Some(c) => results
-            .into_iter()
-            .filter(|m| crate::visibility::is_visible_to_caller(m, c))
-            .collect(),
-        None => results,
+    results
+        .into_iter()
+        .filter(|m| {
+            crate::visibility::is_readable_on_query_with_scope(
+                m,
+                caller,
+                requested_namespace,
+                as_agent,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tier_fail_closed_3130_tests {
+    //! v1.0.0 #3130 — `memory_search` REFUSES an unrecognised `tier`
+    //! instead of dropping the filter and answering with unfiltered
+    //! results (wrong results, not fewer).
+    use super::*;
+    use crate::models::Tier as MTier;
+    use crate::storage as db;
+
+    #[test]
+    fn unknown_tier_is_refused_not_unfiltered_3130() {
+        let conn = db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
+        let err = handle_search(&conn, &json!({"query": "anything", "tier": "Long"}), None)
+            .expect_err("an unrecognised tier must be refused");
+        assert!(err.contains("invalid tier"), "got: {err}");
+        assert!(
+            err.contains(MTier::VALUES_HINT),
+            "must name the valid tiers: {err}"
+        );
+    }
+
+    #[test]
+    fn absent_tier_is_still_unconstrained_3130() {
+        let conn = db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
+        handle_search(&conn, &json!({"query": "anything"}), None)
+            .expect("an absent tier stays genuinely unconstrained");
     }
 }
 
@@ -208,6 +257,8 @@ mod visibility_1468_tests {
         };
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: MTier::Mid,
             namespace: "ns".to_string(),
@@ -260,6 +311,13 @@ mod visibility_1468_tests {
 
     #[test]
     fn non_owner_excludes_cross_agent_private() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
         let conn = fresh_conn();
         seed(&conn);
         let out = handle_search(&conn, &json!({"query": "needle"}), Some("ai:carol")).expect("ok");
@@ -269,10 +327,107 @@ mod visibility_1468_tests {
 
     #[test]
     fn owner_sees_own_private_and_shared() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
         let conn = fresh_conn();
         seed(&conn);
         let out = handle_search(&conn, &json!({"query": "needle"}), Some("ai:alice")).expect("ok");
         assert_eq!(out["count"].as_u64(), Some(2));
+    }
+
+    // ---- #3348 — substrate namespaces on the `memory_search` funnel -------
+    //
+    // Reported: an unscoped `search` on a shared store returned other agents'
+    // `_messages/*` inbox mail and `_agents` registry rows as ordinary
+    // results. Pre-#3348 `caller == None` skipped the filter entirely, so the
+    // first assertion below returned 3 instead of 2.
+
+    fn mem_in(ns: &str, agent: &str, scope: Option<&str>) -> Memory {
+        let mut m = mem("row", agent, scope);
+        m.namespace = ns.to_string();
+        m
+    }
+
+    #[test]
+    fn unscoped_search_withholds_substrate_rows_3348() {
+        let conn = fresh_conn();
+        seed(&conn);
+        db::insert(&conn, &mem_in("_messages/ai:carol", "ai:bob", None)).expect("ins mail");
+        db::insert(
+            &conn,
+            &mem_in(
+                "_agents",
+                "ai:bob",
+                Some(crate::models::namespace::MemoryScope::Collective.as_str()),
+            ),
+        )
+        .expect("ins registry");
+
+        for caller in [None, Some("ai:alice")] {
+            let out = handle_search(&conn, &json!({"query": "needle"}), caller).expect("ok");
+            let namespaces: Vec<&str> = out["results"]
+                .as_array()
+                .expect("results array")
+                .iter()
+                .filter_map(|r| r["namespace"].as_str())
+                .collect();
+            assert!(
+                !namespaces.iter().any(|n| n.starts_with("_messages/")),
+                "#3348: an unscoped search must not return another agent's inbox \
+                 mail (caller={caller:?}); got {namespaces:?}"
+            );
+            assert!(
+                !namespaces.contains(&"_agents"),
+                "#3348: a BROAD scope must not make the agent registry an ambient \
+                 search result (caller={caller:?}); got {namespaces:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn naming_the_inbox_namespace_still_reaches_your_own_mail_3348() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
+        let conn = fresh_conn();
+        let mut mail = mem_in("_messages/ai:carol", "ai:bob", None);
+        mail.metadata[crate::META_KEY_TARGET_AGENT_ID] = json!("ai:carol");
+        db::insert(&conn, &mail).expect("ins mail");
+
+        let out = handle_search(
+            &conn,
+            &json!({"query": "needle", "namespace": "_messages/ai:carol"}),
+            Some("ai:carol"),
+        )
+        .expect("ok");
+        assert_eq!(
+            out["count"].as_u64(),
+            Some(1),
+            "#3348: naming the namespace is the opt-in — the recipient reading \
+             their OWN inbox must still work"
+        );
+
+        let denied = handle_search(
+            &conn,
+            &json!({"query": "needle", "namespace": "_messages/ai:carol"}),
+            Some("ai:dave"),
+        )
+        .expect("ok");
+        assert_eq!(
+            denied["count"].as_u64(),
+            Some(0),
+            "#3348: the opt-in lifts the AMBIENT exclusion only — the canonical \
+             owner/inbox predicate still confines the row to its addressee"
+        );
     }
 
     /// #1468 — the empty-query + `source_uri` early-return branch
@@ -282,6 +437,13 @@ mod visibility_1468_tests {
     /// cross-agent private row.
     #[test]
     fn source_uri_only_branch_excludes_cross_agent_private() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
         // Build the fixture URI from the validator's accepted-scheme
         // SSOT so the test can't rot if the scheme set changes.
         let uri = format!(

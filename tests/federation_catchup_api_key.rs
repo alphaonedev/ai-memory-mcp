@@ -111,6 +111,8 @@ async fn spawn_since_peer(expected_api_key: Option<&str>) -> (String, HeaderCapt
 }
 
 fn build_cfg(peer_url: &str, api_key: Option<String>) -> FederationConfig {
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -120,12 +122,13 @@ fn build_cfg(peer_url: &str, api_key: Option<String>) -> FederationConfig {
         peers: vec![PeerEndpoint {
             id: "peer-0".to_string(),
             sync_push_url: format!("{peer_url}/api/v1/sync/push"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client,
         sender_agent_id: "ai:catchup-api-key-test".to_string(),
         api_key,
         signing_key: None,
-        #[cfg(feature = "sal")]
         dlq_sink: None,
     }
 }

@@ -7,7 +7,7 @@
 //! constant, and the `migrate` function out of `src/db.rs` into
 //! this sub-module. Pure refactor — semantics unchanged. The
 //! `MAX_SUPPORTED_SCHEMA` constant in `cli::boot` must still bump
-//! in lockstep with [`CURRENT_SCHEMA_VERSION`] (current value: 81).
+//! in lockstep with [`CURRENT_SCHEMA_VERSION`] (current value: 109).
 //! Versions 45/46 are reserved for sibling provenance-write landings
 //! (Gaps 1+2, #884/#885); this crate jumps 44 → 47 for Gap 3 (#886).
 //! v48 (Track D #933) adds the `federation_push_dlq` table so quorum-
@@ -23,9 +23,11 @@
 //! `memory_capture_turn` MCP tool). Closes the #1388 substrate
 //! failure mode at the storage layer.
 
+use super::embed_skip::{self, TRIGGER_CLEAR_ON_CONTENT, TRIGGER_CLEAR_ON_EMBED};
+use super::snapshot_file;
 use crate::models::field_names;
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use std::path::PathBuf;
 
 /// Canonical schema-version probe — shared by both SAL adapters,
@@ -219,6 +221,14 @@ CREATE INDEX IF NOT EXISTS idx_memories_updated_at ON memories(updated_at);
 -- ladder arm, not this bootstrap.
 CREATE INDEX IF NOT EXISTS idx_memories_list_order ON memories(priority DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_memories_ns_list_order ON memories(namespace, priority DESC, updated_at DESC);
+-- v100 (#3690): the SHIPPED index is PARTIAL (`WHERE lifecycle_state <>
+-- 'tombstoned'`, `models::TITLE_SLOT_INDEX_PREDICATE`) so a consolidation
+-- tombstone gives its slot up. It is rebuilt by the v100 LADDER arm, not here:
+-- `lifecycle_state` is a ladder-added column (v64), and a bootstrap index
+-- that references it would crash the open of a pre-v64 database (guardrail-D
+-- rule (f), the #2424 class). This full form is what a fresh database gets
+-- until the ladder — which runs on every open, fresh ones included — rebuilds
+-- it under the same name before any write.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_title_ns ON memories(title, namespace);
 -- Partial indexes referencing v36+ columns (`atom_of`, `atomised_into`,
 -- `source_uri`, `confidence_source`, `mentioned_entity_id`) and the v41
@@ -331,6 +341,9 @@ CREATE TABLE IF NOT EXISTS archived_memory_links (
     signature    BLOB,
     attest_level TEXT,
     archived_at  TEXT NOT NULL,
+    -- v91 (#3250) — lineage-DAG cid pins carried through archive→restore.
+    source_cid   TEXT,
+    target_cid   TEXT,
     PRIMARY KEY (source_id, target_id, relation)
 );
 CREATE INDEX IF NOT EXISTS idx_archived_memory_links_source
@@ -380,6 +393,54 @@ CREATE INDEX IF NOT EXISTS idx_memory_revisions_memory_id
     ON memory_revisions(memory_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_revisions_sequence
     ON memory_revisions(sequence);
+
+-- v1.0.0 #3419 (schema v95) — the attested-write replay ledger. One row per
+-- caller-presented Ed25519 write envelope this node has already accepted;
+-- `fingerprint` (SHA-256 over the length-prefixed
+-- `(agent_id, created_at, signature)` triple) is the PRIMARY KEY, so the
+-- admit-once decision IS the uniqueness constraint. `seen_at` is unix epoch
+-- SECONDS so the bounded-retention prune is a numeric comparison that no
+-- timestamp rendering can confuse. Created by migration v95 for upgrading
+-- DBs; inline here so a fresh bootstrap has it. The index IS inline (the
+-- `memory_revisions` precedent): the #1861 / v75 bootstrap-inline-index
+-- lesson is about indexing a column the LADDER adds — this index covers a
+-- column of a table the same bootstrap batch creates, so a legacy open
+-- cannot race it.
+CREATE TABLE IF NOT EXISTS attested_write_ledger (
+    fingerprint BLOB    NOT NULL PRIMARY KEY,
+    agent_id    TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL,
+    seen_at     INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_attested_write_ledger_seen_at
+    ON attested_write_ledger(seen_at);
+
+-- v1.0.0 #3344 (schema v96) — durable embed skip list. Derived cache of
+-- rows that cannot be embedded under the current key material
+-- (undecryptable envelope) or that exceed the embed byte cap. Boot and
+-- the live backfill worker skip them without a re-read / re-WARN;
+-- restoring the key changes the fingerprint and the next scan retries.
+-- Created by migration v96 for upgrading DBs; the TABLE + INDEX are
+-- inline here so a fresh bootstrap has them (same bootstrap-batch
+-- table). The memories-clearing TRIGGERS are deliberately NOT inline:
+-- `memories_embed_skip_clear_on_embed` references `NEW.embedding`, and
+-- `embedding` is a v3 ALTER (not a SCHEMA column). `open()` replays
+-- this bootstrap against LEGACY / mid-ladder databases BEFORE the
+-- ladder runs — installing that trigger here makes every later
+-- ALTER TABLE / shadow-table rebuild fail with `error in trigger
+-- memories_embed_skip_clear_on_embed: no such column: NEW.embedding`
+-- (the #1861 / v75 bootstrap-inline-index lesson). The v96 arm owns
+-- the triggers on both the fresh-install and the upgrade path.
+CREATE TABLE IF NOT EXISTS embed_skip (
+    memory_id        TEXT NOT NULL PRIMARY KEY,
+    agent_id         TEXT NOT NULL DEFAULT '',
+    key_fingerprint  TEXT NOT NULL,
+    reason           TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    CHECK (reason IN ('undecryptable', 'oversize'))
+);
+CREATE INDEX IF NOT EXISTS idx_embed_skip_fp
+    ON embed_skip(key_fingerprint);
 
 -- v0.9.0 G13 (#1828, schema v76) — identity-lineage succession chain.
 -- One row per (agent_id, epoch); the composite PK is the DB-enforced
@@ -463,6 +524,56 @@ CREATE TABLE IF NOT EXISTS agent_subkey_certs (
     created_at         TEXT NOT NULL
 );
 
+-- v97 (#3464, v1.0.0, security-high) — APPEND-ONLY AGENT PUBKEY HISTORY. One
+-- row per (agent, dense 1-based key version); the composite PK is the
+-- anti-equivocation constraint (a duplicate version is refused by the
+-- DATABASE, the `agent_lineage` (agent_id, epoch) precedent). Rows are never
+-- deleted and `pubkey_b64` is never rewritten — the sole mutation is stamping
+-- `superseded_at` once on the row whose window is still open — so rebinding a
+-- key no longer orphans the `agent_attested` rows the previous key signed.
+-- Created by migration v97 for upgrading DBs; inline here so a fresh bootstrap
+-- carries it. The `idx_agent_pubkey_history_agent_bound` lookup index is
+-- LADDER-OWNED (the v97 arm), NOT inline — the #1861 / v75
+-- bootstrap-inline-index lesson.
+CREATE TABLE IF NOT EXISTS agent_pubkey_history (
+    agent_id       TEXT    NOT NULL,
+    version        INTEGER NOT NULL,
+    pubkey_b64     TEXT    NOT NULL CHECK (
+        length(pubkey_b64) = 43 AND pubkey_b64 NOT GLOB '*[^A-Za-z0-9_-]*'
+        AND substr(pubkey_b64, 43, 1) IN
+            ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')
+    ),
+    bind_authority TEXT    NOT NULL,
+    proof_nonce    TEXT,
+    bound_at       TEXT    NOT NULL,
+    superseded_at  TEXT,
+    PRIMARY KEY (agent_id, version)
+);
+
+-- v97 (#3464) — DURABLE proof-of-possession bind challenges. The challenge a
+-- candidate key must sign before `bind_agent_pubkey` accepts it. Durable, not
+-- in-process: the certified postgres tier supports SEVERAL DAEMONS ON ONE
+-- SHARED STORE, so issue-on-A / bind-on-B is a supported shape, and the rows
+-- must also survive a restart. Single use is the `consumed_at IS NULL`
+-- predicate of the consuming UPDATE. Created by migration v97 for upgrading
+-- DBs; inline here so a fresh bootstrap carries it. The
+-- `idx_agent_pubkey_challenges_expires` reaping index is LADDER-OWNED (the v97
+-- arm), NOT inline — the #1861 / v75 bootstrap-inline-index lesson.
+CREATE TABLE IF NOT EXISTS agent_pubkey_challenges (
+    challenge_id     TEXT NOT NULL PRIMARY KEY,
+    agent_id         TEXT NOT NULL,
+    pubkey_b64       TEXT NOT NULL CHECK (
+        length(pubkey_b64) = 43 AND pubkey_b64 NOT GLOB '*[^A-Za-z0-9_-]*'
+        AND substr(pubkey_b64, 43, 1) IN
+            ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')
+    ),
+    nonce            TEXT NOT NULL UNIQUE,
+    issued_at        TEXT NOT NULL,
+    expires_at       TEXT NOT NULL,
+    consumed_at      TEXT,
+    issuer_daemon_id TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     title,
     content,
@@ -495,8 +606,35 @@ CREATE TRIGGER IF NOT EXISTS memories_au
     VALUES (new.rowid, new.title, new.content, new.tags);
 END;
 
+-- v1.0.0 #2555 — the `version <= 100000` upper CHECK bounds the stamp so an
+-- unconstrained fleet kill-switch write (`INSERT ... VALUES (2147483647)`) is
+-- rejected at the boundary. The literal MUST equal `MAX_SCHEMA_VERSION`
+-- (asserted by `schema_version_ceiling_ssot_2555`). It is UPPER-BOUND ONLY on
+-- purpose: the low end (0 / negative / deleted) is #2564's read-time domain
+-- (the ZEROED guard), and a `version >= 0` bound here would reject #2564's own
+-- negative-stamp recovery fixtures. Existing databases are retrofitted by the
+-- v92 forward migration (`MIGRATION_V92_SQLITE`), which rebuilds the table
+-- when this CHECK is absent.
 CREATE TABLE IF NOT EXISTS schema_version (
-    version INTEGER NOT NULL
+    version INTEGER NOT NULL CHECK (version <= 100000)
+);
+
+-- v1.0.0 (#3172) — durable high-water marks for the SCHEMA-masks-data-loss
+-- gate. db::open replays this bootstrap SCHEMA on EVERY open, which silently
+-- re-creates a DROPPED append-only relation (e.g. agent_lineage) EMPTY before
+-- the ladder runs; the v80 rebuild then succeeds over zero rows and the whole
+-- identity-lineage chain is lost with no skip logged. This side table records
+-- the max row count ever observed for each such relation so
+-- schema_integrity::enforce_lineage_watermarks can FAIL CLOSED on a regression
+-- instead of stamping loss as success. It is a DERIVED integrity artifact
+-- (regenerable purely by re-observation), never the durable truth, so
+-- recording it can neither corrupt nor lose data. Shipped inline here (not a
+-- ladder arm) precisely because the every-open replay is what must create it
+-- on an upgrading database too. Postgres twin: src/store/postgres_schema.sql.
+CREATE TABLE IF NOT EXISTS lineage_integrity_watermark (
+    relation     TEXT    NOT NULL PRIMARY KEY,
+    high_water   INTEGER NOT NULL,
+    observed_at  TEXT    NOT NULL
 );
 
 -- v0.6.4-009 — capability-expansion audit log (NHI guardrails phase 1).
@@ -523,7 +661,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_event_type
 -- Mirrors `migrations/sqlite/0034_v07_signed_events_dlq.sql` so a
 -- fresh DB bootstrap that bypasses the migration ladder still ends
 -- up with the table present. See the migration file for the design
--- rationale (failure-split between race-requeue and DLQ-land).
+-- rationale (bounded same-call retry followed by a DLQ attempt).
 CREATE TABLE IF NOT EXISTS signed_events_dlq (
     dlq_id          INTEGER PRIMARY KEY AUTOINCREMENT,
     id              TEXT NOT NULL,
@@ -567,6 +705,14 @@ CREATE INDEX IF NOT EXISTS idx_federation_push_dlq_peer_pending
 CREATE UNIQUE INDEX IF NOT EXISTS idx_federation_push_dlq_pending_uniq
     ON federation_push_dlq(memory_id, peer_id)
     WHERE replayed_at IS NULL;
+-- v83 (#2044, v1.0.0) — per-agent api-key principal binding (H1 IDOR + M1
+-- admin spoof). sha256(token) → agent_id; the raw token is never stored.
+CREATE TABLE IF NOT EXISTS agent_api_keys (
+    token_sha256 TEXT PRIMARY KEY,
+    agent_id     TEXT NOT NULL,
+    bound_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_api_keys_agent ON agent_api_keys(agent_id);
 ";
 
 // v17 = v0.6.3.1 (P4, audit G1) governance.inherit backfill.
@@ -692,7 +838,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_federation_push_dlq_pending_uniq
 //       `idx_personas_by_entity` covering Persona-kind rows. The
 //       ALTERs are emitted from Rust (SQLite has no `ADD COLUMN IF
 //       NOT EXISTS`); the SQL file holds the supporting partial
-//       index. Substrate for Tencent-pattern L3 personas; non-
+//       index. Substrate for System Y-pattern L3 personas; non-
 //       Persona rows keep NULL payloads with no backfill.
 // v38 = v0.7.0 Form 4 — fact-provenance closeout (issue #757). Adds
 //       `memories.citations TEXT NOT NULL DEFAULT '[]'` (JSON array of
@@ -719,13 +865,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_federation_push_dlq_pending_uniq
 // v40 = v0.7.0 Cluster-C SEC-3 closeout (issue #767) — adds the
 //       `signed_events_dlq` table backing the deferred-audit drainer's
 //       new dead-letter-queue path. Pre-Cluster-C the drainer dropped
-//       failed appends silently; with v40 in place the drainer requeues
-//       on `SQLITE_CONSTRAINT_UNIQUE` (chain-head race) and lands every
-//       other failure in `signed_events_dlq`. Pure additive on legacy
-//       data — fresh installs inherit the table via the bootstrap
-//       SCHEMA; pre-v40 deployments pick it up here. The DLQ is
-//       intentionally NOT append-only (operator-driven replay deletes
-//       rows after re-append).
+//       failed appends silently; with v40 in place the sink retries
+//       classified sequence races within the same call, then attempts
+//       `signed_events_dlq` on exhaustion or non-race failure. A failed
+//       DLQ INSERT still returns an error; journal-backed admission keeps
+//       the spool evidence. Pure additive on legacy data — fresh installs
+//       inherit the table via the bootstrap SCHEMA; pre-v40 deployments
+//       pick it up here. v1.0.0 has no replay/deletion CLI.
 // v41 = v0.7.0 Cluster G — shadow-mode retention + denormalised
 //       `source` column + compound `(namespace, source, observed_at)`
 //       index supporting the calibration scan (issue #767, PERF-4 +
@@ -853,10 +999,46 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_federation_push_dlq_pending_uniq
 /// schema version. The literal lives HERE and nowhere else on the
 /// sqlite side; every migration arm/gate/stamp/meta entry references
 /// this constant (or the `current_schema_version()` accessor) by name,
-/// so no call site carries a bare version literal. The latest migration
-/// always targets THIS tip, so its ladder arm gates on
-/// `version < CURRENT_SCHEMA_VERSION` rather than a version-pinned alias.
-const CURRENT_SCHEMA_VERSION: i64 = 81;
+/// for schema reporting and compatibility checks. Settled ladder arms still
+/// gate on their own literal rung so adding v98 cannot make a v96 database
+/// skip v97.
+const CURRENT_SCHEMA_VERSION: i64 = 109;
+
+/// v1.0.0 #2555 — the ABSOLUTE upper ceiling for a `schema_version` stamp,
+/// the single source of truth shared by the SQL-side `CHECK` constraint (the
+/// v92 forward migration + the bootstrap `SCHEMA`, and the postgres twin) and
+/// the read-time poison classifier
+/// ([`crate::storage::schema_guard::SchemaStamp::Poisoned`]).
+///
+/// # Why this exists (2026-08-30)
+///
+/// `schema_version` was an UNCONSTRAINED integer and therefore a fleet
+/// kill-switch: `INSERT INTO schema_version VALUES (2147483647)` is permanent,
+/// reads back through `COALESCE(MAX(version), 0)`, and — on a SHARED postgres
+/// cluster where the ai-memory role has full DML — takes EVERY daemon down at
+/// once via the #2445 schema-ahead DENY, with no in-product recovery. The
+/// `CHECK (version <= MAX_SCHEMA_VERSION)` rejects such a write at the boundary
+/// (fail closed), and any stamp that is nonetheless observed ABOVE this ceiling
+/// (a legacy database poisoned before this migration shipped, or one on a
+/// backend where the constraint could not be retrofitted) is classified as a
+/// POISONED LEDGER — a different failure from a legitimate downgrade — and
+/// routed to the operator-gated repair verb rather than the "run a newer
+/// binary" remediation.
+///
+/// # Why 100_000
+///
+/// The ladder tip is `94` after the ENTIRE project history (single-digit
+/// growth per release), so 100,000 is on the order of a thousand
+/// product-lifetimes of schema evolution — permanently unreachable by a real
+/// ladder, which keeps the ceiling from ever rejecting a legitimate future
+/// stamp (a newer binary writing a genuinely newer schema stays FAR below it
+/// and classifies as an ordinary downgrade). Yet it sits four orders of
+/// magnitude below `i32::MAX` (2,147,483,647), so every fabricated / overflow
+/// value in the #2555 poison class is rejected at write time and named as
+/// poison at read time. It is a PERMANENT ceiling: shipping a schema beyond it
+/// would be a deliberate, breaking change requiring a new migration — which,
+/// four orders of magnitude away, will never arise in practice.
+pub(crate) const MAX_SCHEMA_VERSION: i64 = 100_000;
 
 /// Filename infix tagging a pre-migration safety snapshot. The snapshot
 /// lands as a SIBLING of the live database file (never a temp dir) so a
@@ -897,6 +1079,56 @@ fn database_main_file_path(conn: &Connection) -> Option<PathBuf> {
     .map(PathBuf::from)
 }
 
+/// Row-existence half of the pre-migration snapshot gate, named per tier so
+/// SQLite's prepare-time relation resolution cannot turn a missing
+/// `archived_memories` (pre-v4) into a failed probe of `memories`.
+const SQL_MEMORIES_HOLDS_ROWS: &str = "SELECT EXISTS(SELECT 1 FROM memories LIMIT 1)";
+const SQL_ARCHIVED_MEMORIES_HOLDS_ROWS: &str =
+    "SELECT EXISTS(SELECT 1 FROM archived_memories LIMIT 1)";
+
+/// v1.0.0 #2564 — does this database hold any durable rows worth snapshotting?
+///
+/// Used ONLY to widen the pre-migration snapshot gate, never to refuse an
+/// open. BOTH tiers are probed, each in its OWN statement. `archived_memories`
+/// is durable text too — a corpus that has been fully archived (or restored
+/// from a bundle into cold storage) holds no `memories` rows at all, and the
+/// v86/v87 ladder arms rewrite `archived_memories` renderings — so a
+/// `memories`-only probe would skip the snapshot on exactly that database.
+/// Two statements rather than one `OR` because SQLite resolves relations at
+/// PREPARE time: a single statement naming both would fail outright on a
+/// pre-v4 database that has `memories` but not yet `archived_memories`.
+///
+/// Table-presence is the legitimate "no rows to snapshot" case (a genuinely
+/// fresh open, or a partial-schema fixture). Distinguish it STRUCTURALLY:
+/// ask `sqlite_master` first, then run the row test with `?`. A catalogue
+/// or row probe that cannot answer is damage — propagate it rather than
+/// `.unwrap_or(false)`, which would skip the snapshot on a populated
+/// database whose pages we failed to read (ERRORS-19).
+///
+/// # Errors
+///
+/// Propagates a genuine `sqlite_master` or row-probe failure.
+fn database_holds_durable_rows(conn: &Connection) -> Result<bool> {
+    for (table, has_rows_sql) in [
+        (super::TABLE_MEMORIES, SQL_MEMORIES_HOLDS_ROWS),
+        (
+            super::TABLE_ARCHIVED_MEMORIES,
+            SQL_ARCHIVED_MEMORIES_HOLDS_ROWS,
+        ),
+    ] {
+        if !super::connection::sqlite_table_present(conn, table)? {
+            continue;
+        }
+        let has_rows: bool = conn
+            .query_row(has_rows_sql, [], |r| r.get::<_, i64>(0).map(|n| n != 0))
+            .with_context(|| format!("probe whether {table} holds durable rows"))?;
+        if has_rows {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Snapshot the live DB file immediately BEFORE a schema-mutating upgrade
 /// runs, so an interrupted or partial migration is recoverable. Returns
 /// the snapshot path on success, or `None` when no snapshot applies (an
@@ -912,7 +1144,7 @@ fn database_main_file_path(conn: &Connection) -> Option<PathBuf> {
 ///
 /// The snapshot path encodes the from→to version span plus a monotonic
 /// nanosecond token, so repeated upgrades of the same DB never collide.
-fn snapshot_before_migration(
+pub(super) fn snapshot_before_migration(
     conn: &Connection,
     from_version: i64,
     to_version: i64,
@@ -932,16 +1164,14 @@ fn snapshot_before_migration(
     );
     let snapshot_path = parent.join(snapshot_name);
 
-    // Single-quote-escape the target for the SQL string literal (the path
-    // is crate-derived, but doubling quotes is the correct hygiene).
-    let target = snapshot_path.to_string_lossy().replace('\'', "''");
-    conn.execute(&format!("VACUUM INTO '{target}'"), [])
-        .with_context(|| {
-            format!(
-                "pre-migration snapshot (v{from_version}→v{to_version}) failed; \
-                 refusing to mutate schema without a recoverable backup"
-            )
-        })?;
+    // #8679 / #8950 / #10214: staged privately, published by a no-replace
+    // link; not written leaves nothing, not durable keeps the snapshot.
+    snapshot_file::vacuum_into_private(conn, &snapshot_path, &db_path).with_context(|| {
+        format!(
+            "pre-migration snapshot (v{from_version}→v{to_version}) is not a confirmed \
+             recoverable backup; refusing to mutate schema"
+        )
+    })?;
 
     Ok(Some(snapshot_path))
 }
@@ -968,6 +1198,14 @@ pub const fn current_schema_version_for_tests() -> i64 {
 #[must_use]
 pub const fn current_schema_version() -> i64 {
     CURRENT_SCHEMA_VERSION
+}
+
+/// v1.0.0 #2555 — the absolute upper ceiling a `schema_version` stamp may not
+/// exceed, exposed for the schema-guard poison classifier and cross-surface
+/// regression tests. See [`MAX_SCHEMA_VERSION`] for the rationale.
+#[must_use]
+pub const fn max_schema_version() -> i64 {
+    MAX_SCHEMA_VERSION
 }
 
 const MIGRATION_V15_SQLITE: &str =
@@ -1216,7 +1454,7 @@ const MIGRATION_V39_SQLITE: &str =
 // v0.7.0 Cluster-C SEC-3 closeout (issue #767) — `signed_events_dlq`
 // table. CREATE TABLE IF NOT EXISTS + indexes — fully idempotent.
 // Substrate for the deferred-audit drainer's new dead-letter-queue
-// path (race-on-UNIQUE requeue; non-race errors land here).
+// path (bounded same-call sequence-race retry, then a DLQ attempt).
 const MIGRATION_V40_SQLITE: &str =
     include_str!("../../migrations/sqlite/0034_v07_signed_events_dlq.sql");
 // v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
@@ -1303,6 +1541,10 @@ const MIGRATION_V50_SQLITE: &str =
 // + two indexes — fully idempotent.
 const MIGRATION_V51_SQLITE: &str =
     include_str!("../../migrations/sqlite/0043_v51_federation_nonce_cache.sql");
+// v1.0.0 #9187 — `federation_nonce_claims` keyed `(key_fp, nonce_fp)` (PK = atomic arbiter,
+// never pruned, #9234); additive create-if-absent, no backfill; v51 table left as it is.
+const MIGRATION_V108_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0091_v108_federation_nonce_claims.sql");
 // v0.7.0 #1389 — `transcript_line_dedup` table backing the
 // sha256-keyed idempotency layer for the four-layer capture
 // architecture (L2 recover-on-boot + L3 substrate watcher + L4
@@ -1481,6 +1723,179 @@ const MIGRATION_V80_SQLITE: &str =
 // bootstrap SCHEMA already ships the widened table) skips it.
 const MIGRATION_V81_SQLITE: &str =
     include_str!("../../migrations/sqlite/0065_v81_lineage_recovery_quorum.sql");
+// v82 (#2024, v1.0.0) — operator-authorized skill retire/unretire
+// lifecycle. Three additive nullable `skills` columns (`retired_at`,
+// `retired_by`, `retire_reason`). Probe-guarded ALTER (SQLite has no
+// ADD COLUMN IF NOT EXISTS — the v79 precedent). Purely additive, no
+// full-table rebuild → no trigger recreation (the v63/v65 lesson does
+// not arise). skills is SQLite-only; the postgres twin is a
+// version-stamp no-op (`migrate_v82`).
+const MIGRATION_V82_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0066_v82_skill_retire.sql");
+// v83 (#2044, v1.0.0) — per-agent api-key principal binding (H1 IDOR + M1
+// admin spoof). Additive `CREATE TABLE IF NOT EXISTS agent_api_keys` +
+// index — replay-safe, no full-table rebuild (no trigger-drop hazard). A
+// fresh install ships the table via the bootstrap SCHEMA; this arm covers
+// upgrades. The postgres twin is `migrate_v83`.
+const MIGRATION_V83_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0067_v83_agent_api_keys.sql");
+
+// v90 (#2385, v1.0.0) — ARCHIVE CID PARITY. Two additive nullable
+// `archived_memories` columns (`cid TEXT`, `cid_genesis BLOB`) mirroring the
+// v74 (#1825) genesis-identity pair on `memories`, so the archive funnels
+// CARRY the content address instead of dropping it and both restore paths
+// stop RE-MINTING it. Probe-guarded ALTER (SQLite has no `ADD COLUMN IF NOT
+// EXISTS` — the v79/v82/v87 precedent). Purely additive, no full-table
+// rebuild → no trigger recreation (the v63/v65 lesson does not arise). The
+// postgres twin is `PostgresStore::migrate_v90`.
+const MIGRATION_V90_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0074_v90_archived_cid.sql");
+
+// v91 (#3250, v1.0.0) — ARCHIVE-LINK CID PARITY. Two additive nullable
+// `archived_memory_links` columns (`source_cid TEXT`, `target_cid TEXT`)
+// mirroring the v75 (#1859) lineage-DAG pins on `memory_links`, so archive
+// snapshots CARRY the pins and restore stops re-inserting NULL. Probe-guarded
+// ALTER. Purely additive, no full-table rebuild. The postgres twin is
+// `PostgresStore::migrate_v91`.
+const MIGRATION_V91_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0075_v91_archived_memory_links_cid.sql");
+
+// v92 (#2555, v1.0.0) — BOUND schema_version with the `version <= 100000`
+// upper CHECK. Full-table rebuild (SQLite cannot ADD a column CHECK), applied
+// by the terminal ladder arm only when the live table lacks the CHECK. The
+// literal MUST equal `MAX_SCHEMA_VERSION` (asserted by
+// `schema_version_ceiling_ssot_2555`).
+const MIGRATION_V92_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0076_v92_schema_version_bound.sql");
+
+// v94 (#3324, #3266 MVG, v1.0.0) — LIFECYCLE_STATE INDEX. Additive
+// `idx_memories_lifecycle_state` supporting the system-only (hidden) state
+// listings that filter `WHERE lifecycle_state = ?` (`list_quarantined`, the
+// operator/curator review of contaminated / tombstoned / quarantined rows).
+// Ships with the new `contaminated` lifecycle vocabulary (auto-propagated
+// downstream of an invalidated root); the vocabulary itself is migration-free
+// (no column/CHECK change). `IF NOT EXISTS`-idempotent, additive, reversible.
+// Slots after #3323's settled v93 token-cost arm. The postgres twin is
+// `PostgresStore::migrate_v94`.
+const MIGRATION_V94_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0078_v94_lifecycle_state_index.sql");
+
+// v1.0.0 #3419 (schema v95) — the ATTESTED-WRITE REPLAY LEDGER. One row per
+// caller-presented Ed25519 write envelope this node has already accepted,
+// keyed on the SHA-256 `(agent_id, created_at, signature)` fingerprint as the
+// PRIMARY KEY, so the storage engine's own uniqueness constraint IS the
+// admit-once decision. Retention is exactly the ±`ATTEST_CREATED_AT_SKEW_SECS`
+// replay window the freshness gate already enforces (pruned on every
+// admission), so the table is bounded by the attested-write RATE and never by
+// history. Pure additive `CREATE TABLE IF NOT EXISTS`, no backfill, no
+// rebuild; also inline in the bootstrap SCHEMA const above. The postgres twin
+// is `PostgresStore::migrate_v95`.
+const MIGRATION_V95_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0079_v95_attested_write_ledger.sql");
+
+// v97 (#3464, v1.0.0, security-high) — APPEND-ONLY AGENT PUBKEY HISTORY. The
+// `agent_pubkey_history` ledger (composite PK `(agent_id, version)`) that
+// preserves every key an agent has ever bound, so rebinding no longer orphans
+// the `agent_attested` rows the previous key signed. Carries the version-1
+// backfill of every live `metadata.agent_pubkey`, plus the authoritative
+// trigger that prevents generic writes from diverging the flat mirror from
+// history. Additive, idempotent, reversible. The postgres twin is
+// `PostgresStore::migrate_v97`.
+const MIGRATION_V97_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0081_v97_agent_pubkey_history.sql");
+
+// v98 (#3401): canonical namespace for live and archived inbox rows.
+const MIGRATION_V98_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0082_v98_canonical_inbox_namespace.sql");
+
+pub(super) const SQL_CLEAR_SCHEMA_VERSION: &str = "DELETE FROM schema_version";
+
+fn migrate_v98(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V98_SQLITE)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (98)", [])?;
+    Ok(())
+}
+
+// v99 (#3655): durable per-peer CONTACT, stored apart from the data
+// watermark. `sync_state.last_pulled_at` moves only when a pull advanced the
+// watermark; `sync_peer_contact.last_contact_at` moves on every answered
+// pull, empty window included, together with the catch-up cadence so the
+// offline doctor applies the same reachability window as the live daemon.
+// Additive `CREATE TABLE IF NOT EXISTS`, idempotent, reversible. The
+// postgres twin is `PostgresStore::migrate_v99` (a parity mirror of the
+// table; the sync daemon and its `sync_state` live on the sqlite file).
+const MIGRATION_V99_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0083_v99_sync_peer_contact.sql");
+
+fn migrate_v99(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V99_SQLITE)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (99)", [])?;
+    Ok(())
+}
+
+fn clear_trigger_count(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (?1, ?2)",
+        params![TRIGGER_CLEAR_ON_CONTENT, TRIGGER_CLEAR_ON_EMBED],
+        |row| row.get(0),
+    )
+}
+
+/// #4078 / #8679 - run the trigger-gap repair under the writer lock; it stays
+/// here, the only caller module (#4324 pin). `true` when it ran, `false` when
+/// a racing open repaired first: the gap is re-probed UNDER the lock because
+/// the repair also clears the derived `embed_skip` cache. A lock, probe, DDL
+/// or commit failure propagates and the guard rolls back (ERRORS-02).
+pub(super) fn repair_under_writer_lock(conn: &Connection) -> Result<bool> {
+    let repair_txn = super::connection::WriteTxn::begin_exclusive(conn)?;
+    if clear_trigger_count(conn).context("re-probe the embed_skip clear triggers")? == 2 {
+        return Ok(false);
+    }
+    embed_skip::repair_sqlite_after_trigger_gap(conn)?;
+    repair_txn.commit()?;
+    Ok(true)
+}
+
+// v103 (#4371): clamp `version` counters a peer pinned above the replicated
+// ceiling before the #4218 bound. Data-only; the postgres twin is
+// `PostgresStore::migrate_v103`.
+fn migrate_v103(conn: &Connection) -> Result<()> {
+    super::version_repair_4371::repair_poisoned_versions(conn)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (103)", [])?;
+    Ok(())
+}
+
+// v104 (#4024, security / data-integrity): durable operation identity for
+// federated action transitions — `action_transition_nonces`, written by
+// `actions::transition_cas_once` in the SAME transaction as the CAS, so an
+// op's identity is recorded iff the op was applied. Additive
+// `CREATE TABLE IF NOT EXISTS`, idempotent, reversible (NoLoss). The postgres
+// twin is `PostgresStore::migrate_v104`.
+const MIGRATION_V105_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0088_v105_action_transition_nonces.sql");
+
+fn migrate_v105(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V105_SQLITE)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (105)", [])?;
+    Ok(())
+}
+
+// v106 (#8487): the `notify_dedup` table backing the optional sender
+// idempotency key on `memory_notify`. Additive. The postgres twin is
+// `PostgresStore::migrate_v106`.
+const MIGRATION_V106_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0089_v106_notify_dedup.sql");
+
+fn migrate_v106(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V106_SQLITE)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (106)", [])?;
+    Ok(())
+}
 
 // COVERAGE: per-version ALTER/CREATE branches inside this function
 // are guarded by `has_X` column-existence probes and `IF NOT EXISTS`
@@ -1500,24 +1915,96 @@ const MIGRATION_V81_SQLITE: &str =
 // semantic SQL-fault injection.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn migrate(conn: &Connection) -> Result<()> {
-    let version: i64 = conn
-        .query_row(SELECT_SCHEMA_VERSION_SQL, [], |r| r.get(0))
-        .unwrap_or(0);
+    // v1.0.0 #2445 — tri-state, never `.unwrap_or(0)`. The pre-#2445 form
+    // collapsed a READ ERROR into "fresh", and the pre-migration safety
+    // snapshot below is gated on `version > 0` — so an unreadable stamp
+    // replayed the whole v1 -> tip ladder over a POPULATED database WITH THE
+    // SNAPSHOT SUPPRESSED. An absent `schema_version` relation still reads as
+    // 0 (a genuinely fresh database); a failed READ now propagates.
+    // v1.0.0 #2564 — `operable_version`, never `version()`. #2445 closed the
+    // "stamp too HIGH" hole; a stamp too LOW was the strictly better attack and
+    // was undefended: `DELETE FROM schema_version` reads as 0 through
+    // `COALESCE(MAX(version), 0)`, which replays the ENTIRE v1 -> tip ladder
+    // over a POPULATED database with the pre-migration safety snapshot below
+    // SUPPRESSED (it was gated on `version > 0`). A ZEROED stamp now refuses
+    // here with a typed error instead of resolving to a permissive `0`.
+    let version = super::connection::probe_schema_stamp(conn)?.operable_version(
+        super::schema_guard::BACKEND_SQLITE,
+        conn.path().unwrap_or(""),
+    )?;
 
-    if version >= CURRENT_SCHEMA_VERSION {
+    // v1.0.0 #2555 — POISON guard, before the #2445 downgrade DENY: a stamp
+    // ABOVE `MAX_SCHEMA_VERSION` is a fabricated/corrupted ledger, not a
+    // legitimate downgrade, so it must not be handed to `evaluate` (which would
+    // offer the "run a newer binary" remediation that cannot recover it).
+    // Defense-in-depth behind the pre-bootstrap gate in `db::open`.
+    super::schema_guard::assert_schema_not_poisoned(
+        version,
+        super::schema_guard::BACKEND_SQLITE,
+        &conn.path().unwrap_or("<in-memory>").to_string(),
+    )?;
+
+    // v1.0.0 #2445 — DOWNGRADE guard, defense-in-depth behind the pre-bootstrap
+    // gate in `db::open`. `>` refuses (this binary would write a schema it does
+    // not understand); `==` keeps the historical no-op fast path byte-for-byte.
+    if version > CURRENT_SCHEMA_VERSION {
+        super::schema_guard::evaluate(
+            version,
+            CURRENT_SCHEMA_VERSION,
+            super::schema_guard::BACKEND_SQLITE,
+            &conn.path().unwrap_or("<in-memory>").to_string(),
+        )?;
+        // The hatch authorised this database: leave it EXACTLY as found. The
+        // ladder must not run, and the bootstrap DDL must not be replayed.
+        return Ok(());
+    }
+    if version == CURRENT_SCHEMA_VERSION {
+        // #4078: older binaries stamped v100 after dropping the v96 clear
+        // triggers. Repair that derived state even when no ladder runs.
+        // Probe first so a healthy store does not take another writer lock.
+        let clear_trigger_count = clear_trigger_count(conn)?;
+        if clear_trigger_count != 2 {
+            // #8677: the repair mutates the database, so the safety-snapshot
+            // contract holds here too (from == to: the schema does not move).
+            // Taken before the writer lock, like the ladder snapshot below.
+            if let Some(snapshot) =
+                snapshot_before_migration(conn, version, CURRENT_SCHEMA_VERSION)?
+            {
+                tracing::info!(
+                    from_version = version,
+                    to_version = CURRENT_SCHEMA_VERSION,
+                    snapshot = %snapshot.display(),
+                    "pre-repair database snapshot written"
+                );
+            }
+            // ERRORS-02: propagate DDL/commit failures; the guard rolls back
+            // both definitions together if repair cannot complete.
+            repair_under_writer_lock(conn)?;
+        }
         return Ok(());
     }
 
     // Pre-migration safety snapshot. A `version > 0` stamp means this is a
     // pre-existing, populated DB about to be schema-mutated by the ladder
     // below (a fresh DB stamps 0 and has nothing to lose, so it is
-    // skipped). Several ladder arms are irreversible (see
-    // `migration_meta::MIGRATION_LADDER`: v34/v50/v54) — restore-from-
-    // backup is their only rollback path, so we take that backup HERE,
-    // before any schema mutation, rather than leaving it to an external
-    // step. Runs before `BEGIN EXCLUSIVE` because `VACUUM INTO` cannot
-    // execute inside a transaction.
-    if version > 0 {
+    // skipped). Many ladder arms are irreversible — restore-from-backup
+    // is their only rollback path, so we take that backup HERE, before
+    // any schema mutation, rather than leaving it to an external step.
+    //
+    // #3158 (v1.0.0) — the authoritative, ARM-DERIVED list lives in
+    // `migration_meta::MIGRATION_LADDER` (`reversible: false`), which is
+    // pinned one-row-per-arm by the `arch_8_*` tests. Do NOT re-inline a
+    // short list here — read the matrix. Two of those arms destroy
+    // caller-visible data (`DataLossRisk::Column`): v43 (rewrites
+    // pre-existing `memory_links.attest_level` values) and v50 (the
+    // agent_quotas PK widening).
+    // v1.0.0 #2564 (a) — the gate is no longer `version > 0` ALONE. A stamp of
+    // 0 on a database that holds durable rows now refuses above, but a legacy
+    // pre-v2 database legitimately stamps 0 AND holds rows, and it is exactly
+    // the database with the longest ladder still to replay — precisely the one
+    // that most needs a snapshot. Probe for durable rows so the snapshot can
+    // never again be suppressed on a populated database.
+    if version > 0 || database_holds_durable_rows(conn)? {
         if let Some(snapshot) = snapshot_before_migration(conn, version, CURRENT_SCHEMA_VERSION)? {
             tracing::info!(
                 from_version = version,
@@ -1528,8 +2015,16 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         }
     }
 
-    conn.execute_batch("BEGIN EXCLUSIVE")?;
+    let write_txn = super::connection::WriteTxn::begin_exclusive(conn)?;
     let result = (|| -> Result<()> {
+        // #3344 — drop leftover bootstrap `embed_skip` memories triggers
+        // BEFORE any ladder ALTER / shadow-table rebuild. SQLite 3.25+
+        // revalidates every trigger body on RENAME / ALTER; a trigger
+        // whose WHEN clause names `NEW.embedding` blows up on a
+        // mid-ladder `memories` table that has not grown that column
+        // yet (v3). Idempotent. Recreated at the migration tail for ALL
+        // starting versions, and only when `embedding` exists.
+        crate::storage::embed_skip::drop_sqlite_clear_triggers(conn)?;
         if version < 2 {
             let mut has_confidence = false;
             let mut has_source = false;
@@ -2731,6 +3226,15 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
                      deployment-without-quotas); skipping shadow-table swap"
                 );
             } else if !cols.contains("namespace") {
+                // #3344 — DROP the embed_skip memories triggers before
+                // the shadow-table swap. SQLite revalidates every
+                // trigger body on RENAME; a leftover
+                // `memories_embed_skip_clear_on_embed` (installed by a
+                // previous SCHEMA replay) fails this rebuild with
+                // `no such column: NEW.embedding`. Recreate is the v96
+                // arm's job (this arm runs only when starting
+                // version < 50, so version >= 96 is unreachable here).
+                crate::storage::embed_skip::drop_sqlite_clear_triggers(conn)?;
                 conn.execute_batch(MIGRATION_V50_SQLITE)?;
             }
         }
@@ -3227,6 +3731,8 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
                     signature    BLOB,
                     attest_level TEXT,
                     archived_at  TEXT NOT NULL,
+                    source_cid   TEXT,
+                    target_cid   TEXT,
                     PRIMARY KEY (source_id, target_id, relation)
                 );
                 CREATE INDEX IF NOT EXISTS idx_archived_memory_links_source
@@ -3517,7 +4023,720 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
             }
         }
 
-        conn.execute("DELETE FROM schema_version", [])?;
+        if version < 82 {
+            // v82 (#2024, v1.0.0) — operator-authorized skill retire/unretire
+            // lifecycle. Additive nullable `skills` columns (`retired_at`,
+            // `retired_by`, `retire_reason`). Probe `retired_at` (SQLite has
+            // no ADD COLUMN IF NOT EXISTS) AND the table's presence (a
+            // synthetic fixture may stamp a version without the v32 `skills`
+            // table — the v58/v77/v80/v81 precedent). Pure ALTER ADD COLUMN,
+            // no rebuild → no trigger drop (the v63/v65 lesson does not
+            // arise; `skills` carries no triggers).
+            let skill_cols: std::collections::HashSet<String> = conn
+                .prepare("PRAGMA table_info(skills)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<_>>()?;
+            if skill_cols.is_empty() {
+                tracing::debug!(
+                    target: TRACE_TARGET,
+                    "v82: skills table absent (test fixture); skipping \
+                     retire-column add"
+                );
+            } else if !skill_cols.contains("retired_at") {
+                conn.execute_batch(MIGRATION_V82_SQLITE)?;
+            }
+        }
+
+        if version < 83 {
+            // v83 (#2044, v1.0.0) — per-agent api-key principal binding (H1
+            // IDOR + M1 admin spoof). Additive `CREATE TABLE IF NOT EXISTS
+            // agent_api_keys` + index. Replay-safe (IF NOT EXISTS) and no
+            // full-table rebuild → no trigger-drop hazard (the v63/v65 lesson
+            // does not arise). A fresh install already ships the table via the
+            // bootstrap SCHEMA; this arm covers upgrades.
+            conn.execute_batch(MIGRATION_V83_SQLITE)?;
+        }
+
+        if version < 84 {
+            // v84 (#2167, v1.0.0) — embedding vector-space provenance. Adds the
+            // per-row `embedding_space TEXT` column (NULL = legacy/unverified)
+            // to `memories` AND `archived_memories` so recall can never score a
+            // vector from a different embedding space (a same-dim model swap) —
+            // worst case is DEGRADED recall (excluded until `reembed`
+            // regenerates from the durable text), never WRONG recall.
+            //
+            // Independent column-existence probes per table (the v18
+            // `embedding_dim` precedent — SQLite has no `ADD COLUMN IF NOT
+            // EXISTS`); `archived_memories` is guarded by a table-presence probe
+            // because a partial-schema fixture may stamp a version without it
+            // (the v68/v80 precedent). Pure `ALTER TABLE ADD COLUMN`, no
+            // full-table rebuild → no trigger-drop hazard (v63/v65 does not
+            // arise). Canonical DDL: migrations/sqlite/0068_v84_embedding_space.sql.
+            let has_memories_space = conn
+                .prepare("SELECT embedding_space FROM memories LIMIT 0")
+                .is_ok();
+            if !has_memories_space {
+                conn.execute("ALTER TABLE memories ADD COLUMN embedding_space TEXT", [])?;
+            }
+            let has_archive_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'archived_memories')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_archive_table {
+                let has_archive_space = conn
+                    .prepare("SELECT embedding_space FROM archived_memories LIMIT 0")
+                    .is_ok();
+                if !has_archive_space {
+                    conn.execute(
+                        "ALTER TABLE archived_memories ADD COLUMN embedding_space TEXT",
+                        [],
+                    )?;
+                }
+            }
+            // Ladder-owned partial index (the #1861 lesson: an inline bootstrap
+            // index on a column a legacy `memories` lacks crashes the open).
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memories_embedding_space \
+                 ON memories(embedding_space) WHERE embedding_space IS NOT NULL",
+                [],
+            )?;
+        }
+
+        if version < 85 {
+            // v85 (#2035, v1.0.0) — archive→restore lossless round-trip for the
+            // #1834 claim-bitemporal VALID-time. LITERALIZED from the
+            // const-phrased tip form when the v86 arm landed (#2265; the
+            // #2218 convention — settled arms take a literal guard and enter
+            // the monotonic lane, ONLY the current tip stays symbolic).
+            // Behaviour-identical: any DB below 85 still runs it; a DB at
+            // >= 85 already carries the columns (probe-guarded, idempotent).
+            // #1834 claim-bitemporal VALID-time. Adds `valid_from` + `valid_until`
+            // (RFC3339 TEXT) to `archived_memories` so a memory archived via GC
+            // eviction (archive_on_gc), explicit `forget`, or the in_place_edit
+            // supersede snapshot — and later restored — no longer DROPS the
+            // claim-validity interval (both columns already live on `memories`
+            // since v79). Additive, NO full-table rebuild → the v63/v65
+            // trigger-drop hazard does not arise. Mirrors the v49/#1025
+            // archive-column-parity precedent and the v84 embedding_space probe
+            // shape (SQLite has no `ADD COLUMN IF NOT EXISTS`, so probe each
+            // column; `archived_memories` is guarded by a table-presence probe
+            // because a partial-schema fixture may stamp a version without it —
+            // the v68/v80/v84 precedent). Canonical DDL:
+            // migrations/sqlite/0069_v85_archived_valid_time.sql.
+            let has_archive_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'archived_memories')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_archive_table {
+                let has_valid_from = conn
+                    .prepare("SELECT valid_from FROM archived_memories LIMIT 0")
+                    .is_ok();
+                if !has_valid_from {
+                    conn.execute(
+                        "ALTER TABLE archived_memories ADD COLUMN valid_from TEXT",
+                        [],
+                    )?;
+                }
+                let has_valid_until = conn
+                    .prepare("SELECT valid_until FROM archived_memories LIMIT 0")
+                    .is_ok();
+                if !has_valid_until {
+                    conn.execute(
+                        "ALTER TABLE archived_memories ADD COLUMN valid_until TEXT",
+                        [],
+                    )?;
+                }
+            }
+        }
+
+        if version < 86 {
+            // v86 (#1834 pre-ship 3x7, v1.0.0) — LITERALIZED from the
+            // const-phrased tip form when the v87 arm landed (#2333; the
+            // #2218 convention — settled arms take a literal guard, ONLY the
+            // current tip stays symbolic). Behaviour-identical: idempotent
+            // normalization, any DB below 86 still runs it. — normalize legacy
+            // claim-bitemporal VALID-time renderings on `memories` +
+            // `archived_memories` to the ONE canonical fixed-UTC form
+            // (`validate::canonicalize_valid_time`,
+            // `YYYY-MM-DDTHH:MM:SS.ffffffZ`). Every #1834 predicate compares
+            // these TEXT columns lexicographically, and RFC3339 admits many
+            // renderings of the SAME instant (`Z` vs `+00:00`, variable
+            // fractional digits, non-UTC offsets) that order WRONGLY as
+            // bytes — silently violating the start-inclusive / end-exclusive
+            // contract. The write funnels canonicalize from v86 on; this
+            // one-time in-code arm (the v54 backfill precedent) heals rows
+            // written before the fix. Instant-preserving (the parsed
+            // timestamp is unchanged — only its rendering), idempotent (a
+            // canonical value re-canonicalizes to itself), and fail-safe
+            // (an unparseable value keeps its exact bytes — never destroy).
+            // These columns are UNSIGNED metadata (NOT in the SignableWrite
+            // v2 envelope, NOT in the cid genesis pre-image), so rewriting
+            // the rendering breaks no signature. Doc twin:
+            // migrations/sqlite/0070_v86_valid_time_canonicalize.sql.
+            normalize_valid_time_rows(
+                conn,
+                "SELECT rowid, valid_from, valid_until FROM memories \
+                 WHERE valid_from IS NOT NULL OR valid_until IS NOT NULL",
+                "UPDATE memories SET valid_from = ?1, valid_until = ?2 WHERE rowid = ?3",
+            )?;
+            let has_archive_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'archived_memories')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_archive_table {
+                normalize_valid_time_rows(
+                    conn,
+                    "SELECT rowid, valid_from, valid_until FROM archived_memories \
+                     WHERE valid_from IS NOT NULL OR valid_until IS NOT NULL",
+                    "UPDATE archived_memories SET valid_from = ?1, valid_until = ?2 \
+                     WHERE rowid = ?3",
+                )?;
+            }
+        }
+
+        if version < 87 {
+            // v87 (#2333 FBL-03 + #2332 FBL-02, v1.0.0) — two coordinated
+            // heals, both additive / instant-preserving, NO table rebuild:
+            //
+            //  (a) `archived_memories.kind_provenance` — the third v79
+            //      (#1945) column finally mirrored onto the archive (its two
+            //      v79 siblings valid_from/valid_until landed at v85/#2035;
+            //      kind_provenance was skipped), closing the archive→restore
+            //      drop of the SQL-queryable epistemic-provenance copy. The
+            //      v49/#1025 + v85/#2035 archive-column-parity precedent;
+            //      probe-guarded (SQLite has no `ADD COLUMN IF NOT EXISTS`),
+            //      table-presence-guarded for partial-schema fixtures.
+            //      Canonical DDL: migrations/sqlite/0071_v87_archived_kind_provenance.sql.
+            //
+            //  (b) one-time normalization of legacy `expires_at` (and the
+            //      archive's `original_expires_at`) renderings to the v86
+            //      canonical fixed-UTC form — the #2332 write funnels
+            //      canonicalize from v87-adjacent code on, and every expiry
+            //      predicate (GC reap, recall/list visibility, the #1596
+            //      touch/fold MAX() floors) compares these TEXT columns
+            //      lexicographically, so a pre-fix caller-supplied non-UTC
+            //      offset rendering mis-ordered as bytes (premature reap /
+            //      over-retention). Same contract as the v86 valid-time
+            //      heal: instant-preserving, idempotent, fail-safe on
+            //      unparseable values. Postgres needs no expiry heal
+            //      (`expires_at` is TIMESTAMPTZ there).
+            let has_archive_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'archived_memories')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_archive_table {
+                let has_kind_provenance = conn
+                    .prepare("SELECT kind_provenance FROM archived_memories LIMIT 0")
+                    .is_ok();
+                if !has_kind_provenance {
+                    conn.execute(
+                        "ALTER TABLE archived_memories ADD COLUMN kind_provenance TEXT",
+                        [],
+                    )?;
+                }
+            }
+            normalize_expiry_rows(
+                conn,
+                "SELECT rowid, expires_at FROM memories WHERE expires_at IS NOT NULL",
+                "UPDATE memories SET expires_at = ?1 WHERE rowid = ?2",
+            )?;
+            if has_archive_table {
+                normalize_expiry_rows(
+                    conn,
+                    "SELECT rowid, expires_at FROM archived_memories \
+                     WHERE expires_at IS NOT NULL",
+                    "UPDATE archived_memories SET expires_at = ?1 WHERE rowid = ?2",
+                )?;
+                let has_original_expires = conn
+                    .prepare("SELECT original_expires_at FROM archived_memories LIMIT 0")
+                    .is_ok();
+                if has_original_expires {
+                    normalize_expiry_rows(
+                        conn,
+                        "SELECT rowid, original_expires_at FROM archived_memories \
+                         WHERE original_expires_at IS NOT NULL",
+                        "UPDATE archived_memories SET original_expires_at = ?1 \
+                         WHERE rowid = ?2",
+                    )?;
+                }
+            }
+        }
+
+        if version < 90 {
+            // v90 (#2385, v1.0.0) — ARCHIVE CID PARITY: mirror the v74
+            // (#1825) genesis content-id pair (`cid` TEXT / `cid_genesis`
+            // BLOB) onto `archived_memories`, closing the archive→restore
+            // IDENTITY re-mint.
+            //
+            // Pre-v90 the archive mirror had no cid columns, so every archive
+            // INSERT...SELECT dropped the address and both `restore_archived*`
+            // paths recomputed it from six reconstructed inputs (agent_id /
+            // namespace / title / memory_kind / created_at / decrypted
+            // plaintext). A re-mint reproduces the original address ONLY if all
+            // six are byte-identical at restore time — a rewritten
+            // `metadata.agent_id`, or a decrypt failure whose `unwrap_or` falls
+            // back to the ciphertext placeholder, silently re-addressed the
+            // durable row and dangled every `memory_links.source_cid` /
+            // `target_cid` mirror resolving to it. No write intent, no error:
+            // the v74 genesis-identity contract violated in silence.
+            //
+            // Purely additive and probe-guarded (SQLite has no `ADD COLUMN IF
+            // NOT EXISTS`), table-presence-guarded for partial-schema fixtures,
+            // and idempotent — a second pass finds both columns and does
+            // nothing. NO full-table rebuild, so every `memories` /
+            // `memory_links` trigger survives (the v63/v65 lesson).
+            //
+            // The migration deliberately BACKFILLS NOTHING: a pre-v90 archived
+            // row's genesis address cannot be proven from the archive alone, so
+            // its columns stay NULL and the restore path keeps the legacy
+            // re-mint fallback for exactly those rows. Inventing an address we
+            // cannot prove would be the corruption this arm exists to stop.
+            // Canonical DDL: migrations/sqlite/0074_v90_archived_cid.sql.
+            debug_assert!(
+                MIGRATION_V90_SQLITE.contains(super::TABLE_ARCHIVED_MEMORIES),
+                "v90 doc twin must ship the archived_memories DDL"
+            );
+            let has_archive_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'archived_memories')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_archive_table {
+                if conn
+                    .prepare("SELECT cid FROM archived_memories LIMIT 0")
+                    .is_err()
+                {
+                    conn.execute("ALTER TABLE archived_memories ADD COLUMN cid TEXT", [])?;
+                }
+                if conn
+                    .prepare("SELECT cid_genesis FROM archived_memories LIMIT 0")
+                    .is_err()
+                {
+                    conn.execute(
+                        "ALTER TABLE archived_memories ADD COLUMN cid_genesis BLOB",
+                        [],
+                    )?;
+                }
+            }
+        }
+
+        if version < 91 {
+            // v91 (#3250, v1.0.0) — ARCHIVE-LINK CID PARITY: mirror the v75
+            // (#1859) lineage-DAG `source_cid` / `target_cid` pair onto
+            // `archived_memory_links`, closing the archive→restore DROP of
+            // the pins. Probe-guarded (SQLite has no `ADD COLUMN IF NOT
+            // EXISTS`), table-presence-guarded for partial-schema fixtures.
+            // NO full-table rebuild (v63/v65 lesson). Pre-v91 snapshots keep
+            // NULL and restore binds NULL — never invent a cid we cannot
+            // prove. Canonical DDL:
+            // migrations/sqlite/0075_v91_archived_memory_links_cid.sql.
+            debug_assert!(
+                MIGRATION_V91_SQLITE.contains(super::TABLE_ARCHIVED_MEMORY_LINKS),
+                "v91 doc twin must ship the archived_memory_links DDL"
+            );
+            let has_archive_links: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'archived_memory_links')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_archive_links {
+                if conn
+                    .prepare("SELECT source_cid FROM archived_memory_links LIMIT 0")
+                    .is_err()
+                {
+                    conn.execute(
+                        "ALTER TABLE archived_memory_links ADD COLUMN source_cid TEXT",
+                        [],
+                    )?;
+                }
+                if conn
+                    .prepare("SELECT target_cid FROM archived_memory_links LIMIT 0")
+                    .is_err()
+                {
+                    conn.execute(
+                        "ALTER TABLE archived_memory_links ADD COLUMN target_cid TEXT",
+                        [],
+                    )?;
+                }
+            }
+        }
+
+        if version < 92 {
+            // v92 (#2555, v1.0.0) — BOUND schema_version with the
+            // `version <= MAX_SCHEMA_VERSION` upper CHECK so an unconstrained
+            // fleet kill-switch write (`INSERT ... VALUES (2147483647)`) is
+            // refused at the boundary. SQLite cannot ADD a column CHECK to an
+            // existing table, so this is a full-table rebuild — safe and
+            // lossless because `schema_version` is a standalone one-column
+            // table with no indexes / triggers / views / foreign keys (the
+            // v63/v65 trigger-recreation lesson does not arise). Applied ONLY
+            // when the live table lacks the CHECK, so it is idempotent and a
+            // no-op on a fresh database whose bootstrap SCHEMA already ships it.
+            // A poisoned database (a stamp already ABOVE the ceiling) never
+            // reaches here: the pre-bootstrap guard refuses it before `migrate`
+            // runs, so the rebuild's `INSERT ... SELECT` copy only ever sees
+            // in-bounds rows. Canonical DDL:
+            // migrations/sqlite/0076_v92_schema_version_bound.sql.
+            debug_assert!(
+                MIGRATION_V92_SQLITE.contains("CHECK (version <= 100000)"),
+                "v92 doc twin must ship the schema_version CHECK DDL"
+            );
+            let ddl: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'schema_version'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            if !ddl.contains("CHECK") {
+                conn.execute_batch(MIGRATION_V92_SQLITE)?;
+            }
+        }
+
+        if version < 93 {
+            // v93 (#3323, v1.0.0) — PER-LINEAGE + PER-NAMESPACE TOKEN/COST
+            // ACCOUNTING. Adds the standalone advisory `token_cost_counters`
+            // relation so a runaway atomisation/reflection cascade shows a
+            // DOLLAR FIGURE, not a discovery. Purely additive `CREATE TABLE IF
+            // NOT EXISTS` (no probe needed, no full-table rebuild, no trigger
+            // to recreate — the v63/v65 hazard does not arise), so it is
+            // idempotent and a no-op on a database already carrying the table.
+            // The DDL is the SSOT doc twin embedded in the `cost` module
+            // (`crate::cost::MIGRATION_V93_SQLITE`), the postgres twin is
+            // `PostgresStore::migrate_v93`. This table holds NO durable memory
+            // truth — it is disposable, regenerable advisory data, and every
+            // increment on the write/recall funnels is best-effort.
+            // Canonical DDL: migrations/sqlite/0077_v93_token_cost_counters.sql.
+            debug_assert!(
+                crate::cost::MIGRATION_V93_SQLITE
+                    .contains("CREATE TABLE IF NOT EXISTS token_cost_counters"),
+                "v93 doc twin must ship the token_cost_counters DDL"
+            );
+            conn.execute_batch(crate::cost::MIGRATION_V93_SQLITE)?;
+        }
+
+        if version < 94 {
+            // v94 (#3324, #3266 MVG, v1.0.0) — LIFECYCLE_STATE INDEX. Ships
+            // alongside the new `contaminated` lifecycle vocabulary (the state
+            // auto-propagated DOWNSTREAM over the provenance DAG when a root
+            // memory is invalidated — see
+            // `crate::storage::stamp_contaminated_descendants`). Slots AFTER
+            // #3323's settled v93 token-cost arm (this MVG piece rebased onto
+            // it; #3323 took v93 first).
+            //
+            // The `contaminated` value itself needs NO column/CHECK change: it
+            // round-trips on the existing `lifecycle_state TEXT NOT NULL
+            // DEFAULT 'open'` column, and transition legality is a SAL-layer
+            // gate (`LifecycleState::can_transition_to` /
+            // `validate_lifecycle_state`), never a SQL CHECK — so a new state
+            // is deliberately migration-free at the column level (the #1709 /
+            // #1948 precedent). What this arm DOES add is the supporting index
+            // for the SYSTEM-ONLY (hidden) state listings: `list_quarantined`
+            // and the operator/curator reviews of contaminated / tombstoned /
+            // quarantined rows filter `WHERE lifecycle_state = ?`, a
+            // high-selectivity lookup that scanned the whole `memories` table
+            // pre-v94. Additive, `IF NOT EXISTS`-idempotent, reversible
+            // (a plain index — revert is DROP INDEX), NoLoss, and no full-table
+            // rebuild (the v63/v65 trigger-recreation lesson does not arise).
+            // Doc twin: migrations/sqlite/0078_v94_lifecycle_state_index.sql.
+            debug_assert!(
+                MIGRATION_V94_SQLITE.contains("idx_memories_lifecycle_state"),
+                "v94 doc twin must ship the lifecycle_state index DDL"
+            );
+            conn.execute_batch(MIGRATION_V94_SQLITE)?;
+        }
+
+        // #3464 — settled arm: the v95 attested-write ledger is no longer the
+        // tip, so it gates on its LITERAL version. A bare
+        // CURRENT_SCHEMA_VERSION here would re-run v95's DDL for a database
+        // already at 95 and, worse, let a crash between the v95 and v97
+        // commits strand the schema claiming a tip it does not have (the
+        // #3323/#3324 settled-arm convention).
+        if version < 95 {
+            // v95 (#3419, v1.0.0) — ATTESTED-WRITE REPLAY LEDGER. The direct
+            // signed-write surfaces (`POST /api/v1/memories`, `/memories/bulk`,
+            // MCP `memory_store`) validated a caller-presented Ed25519
+            // signature by shape and by the ±300 s freshness window and nothing
+            // else, so within that window a captured signed body verified an
+            // UNBOUNDED number of times — minting duplicate rows, or
+            // RESURRECTING a deleted memory, each landing
+            // `attest_level="agent_attested"` with a genuine signature. The
+            // federated `/sync/push` surface has had an `X-Memory-Nonce` guard
+            // since v0.7.0 (#922); the direct path had none.
+            //
+            // The ledger records ONE row per accepted envelope, keyed on the
+            // SHA-256 `(agent_id, created_at, signature)` fingerprint as the
+            // PRIMARY KEY — so "already accepted?" is decided by the storage
+            // engine's uniqueness constraint, not by a check-then-act read, and
+            // two concurrent submissions of the same body can never BOTH be
+            // admitted. Retention is exactly the replay window the freshness
+            // gate already enforces (`seen_at < now - 2×skew` is pruned on every
+            // admission), so the table is bounded by the attested-write RATE,
+            // never by history.
+            //
+            // Additive `CREATE TABLE IF NOT EXISTS`, idempotent, reversible
+            // (revert is DROP TABLE + lowering the stamp), NoLoss, no
+            // full-table rebuild. Settled arm: gates on the literal 95, not
+            // CURRENT_SCHEMA_VERSION (now 96). Doc twin:
+            // migrations/sqlite/0079_v95_attested_write_ledger.sql.
+            debug_assert!(
+                MIGRATION_V95_SQLITE.contains("attested_write_ledger"),
+                "v95 doc twin must ship the attested_write_ledger DDL"
+            );
+            conn.execute_batch(MIGRATION_V95_SQLITE)?;
+        }
+
+        if version < 96 {
+            // v96 (#3344, v1.0.0) — DURABLE EMBED SKIP LIST. Additive
+            // `embed_skip` table so boot/backfill remember undecryptable
+            // and oversize rows (keyed by id + encryption-key fingerprint)
+            // instead of re-reading and re-WARNing them every pass.
+            // Restoring the key invalidates the skip (healing path).
+            // `CREATE TABLE IF NOT EXISTS` + triggers; no rebuild.
+            // Canonical DDL: migrations/sqlite/0080_v96_embed_skip.sql.
+            debug_assert!(
+                crate::storage::embed_skip::MIGRATION_V96_SQLITE
+                    .contains("CREATE TABLE IF NOT EXISTS embed_skip"),
+                "v96 doc twin must ship the embed_skip DDL"
+            );
+            debug_assert!(
+                crate::storage::embed_skip::MIGRATION_V96_SQLITE
+                    .contains(crate::storage::embed_skip::TRIGGER_CLEAR_ON_EMBED),
+                "v96 doc twin must ship the embedding-clear trigger"
+            );
+            crate::storage::embed_skip::apply_sqlite_v96(conn)?;
+        }
+
+        if version < 97 {
+            // v97 (#3464, v1.0.0, security-high) — APPEND-ONLY AGENT PUBKEY
+            // HISTORY. Pre-#3464 an agent's Ed25519 attestation key lived ONLY
+            // in the flat `metadata.agent_pubkey` field of its `_agents` row,
+            // and every rebind OVERWROTE it — silently destroying the anchor
+            // for every `agent_attested` row the previous key signed, so those
+            // rows could no longer be re-verified by anything (the federation
+            // `AI_MEMORY_FED_REQUIRE_WRITE_SIG` lane, an attestation audit,
+            // `row_is_agent_attested`). Destroying a durable provenance anchor
+            // in order to record a rotation is the data-loss class the
+            // substrate must never have.
+            //
+            // `agent_pubkey_history` is that anchor's append-only ledger: one
+            // row per (agent, dense 1-based key version), composite PK
+            // `(agent_id, version)` as the anti-equivocation constraint (the
+            // `agent_lineage` (agent_id, epoch) precedent — a duplicate version
+            // is refused by the DATABASE), `bound_at`/`superseded_at` as the
+            // key's validity window, and `bind_authority` recording WHY the
+            // binding was admitted. Rows are never deleted and `pubkey_b64` is
+            // never rewritten; the sole mutation is stamping `superseded_at`
+            // once on the open row. The backfill copies each CANONICAL live
+            // registration's `metadata.agent_pubkey` in as version 1 under
+            // the honest `legacy_unproven` authority, so a pre-v97 planted
+            // row with a noncanonical title cannot win `(agent_id, 1)` for a
+            // victim. The upgrade itself loses no legitimate anchor and an
+            // operator can enumerate every binding that predates the
+            // proof-of-possession gate.
+            //
+            // Additive, `IF NOT EXISTS` + targeted PK-conflict idempotency,
+            // reversible by dropping the v97 triggers before its tables,
+            // NoLoss, no full-table rebuild. The
+            // postgres twin is `PostgresStore::migrate_v97`.
+            // Doc twin: migrations/sqlite/0081_v97_agent_pubkey_history.sql.
+            debug_assert!(
+                MIGRATION_V97_SQLITE.contains("CREATE TABLE IF NOT EXISTS agent_pubkey_history"),
+                "v97 doc twin must ship the agent_pubkey_history DDL"
+            );
+            debug_assert!(
+                MIGRATION_V97_SQLITE.contains("agent_pubkey_history_authoritative_update_v97"),
+                "v97 doc twin must ship the authoritative flat-projection trigger"
+            );
+            debug_assert!(
+                MIGRATION_V97_SQLITE.contains("idx_agent_pubkey_history_key_once"),
+                "v97 must structurally prevent retired key reuse"
+            );
+            debug_assert!(
+                MIGRATION_V97_SQLITE
+                    .contains("title = 'agent:' || (json_extract(metadata, '$.agent_id'))"),
+                "v97 backfill must reject noncanonical registration-shaped poison rows"
+            );
+            let history_exists: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                  WHERE type = 'table' AND name = 'agent_pubkey_history')",
+                [],
+                |row| row.get(0),
+            )?;
+            let duplicate: Option<(String, String)> = if history_exists {
+                conn.query_row(
+                    "SELECT agent_id, pubkey_b64 FROM agent_pubkey_history
+                     GROUP BY agent_id, pubkey_b64 HAVING COUNT(*) > 1 LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            if let Some((agent_id, _)) = duplicate {
+                anyhow::bail!(
+                    "v97 pubkey history corruption for {agent_id}: a retired key appears in \
+                     multiple versions; refusing migration rather than deduplicating trust history"
+                );
+            }
+            conn.execute_batch(MIGRATION_V97_SQLITE)?;
+        }
+
+        if version < 98 {
+            // v98 (#3401): alias legacy inbox rows without rewriting signed data.
+            migrate_v98(conn)?;
+        }
+
+        if version < 99 {
+            // v99 (#3655): durable per-peer contact, apart from the data watermark.
+            migrate_v99(conn)?;
+        }
+
+        if version < 100 {
+            // v100 (#3690): the (title, namespace) slot belongs to live rows only.
+            super::title_slot_archive::migrate_v100(conn)?;
+        }
+
+        if version < 101 {
+            // v101 (#8444): durable a2a_tasks table for the Agent2Agent binding.
+            super::a2a_tasks::migrate_v101(conn)?;
+        }
+
+        if version < 102 {
+            // v102 (#8341): the v97 projection triggers become abort guards.
+            super::agent_projection::migrate_v102(conn)?;
+        }
+
+        if version < 103 {
+            // v103 (#4371): repair counters pinned above the replicated ceiling.
+            migrate_v103(conn)?;
+        }
+
+        if version < 104 {
+            // v104 (#10040): the additive `row_attestations` side table and
+            // its per-table cutover watermarks.
+            super::row_attest::sqlite::migrate_v104(conn)?;
+        }
+
+        if version < 105 {
+            // v105 (#4024): federated transition identity, atomic with the CAS.
+            migrate_v105(conn)?;
+        }
+
+        if version < 106 {
+            // v106 (#8487): the notify_dedup table for the sender idempotency key.
+            migrate_v106(conn)?;
+        }
+
+        if version < 107 {
+            // v107 (#9082): the serving-assigned change sequence
+            // (`memories.sync_seq`, the one-row counter, `sync_pull_seq`).
+            super::sync_seq::migrate_v107(conn)?;
+        }
+
+        if version < 108 {
+            // v108 (#9187): store-scoped `federation_nonce_claims` table.
+            conn.execute_batch(MIGRATION_V108_SQLITE)?;
+        }
+
+        if version < CURRENT_SCHEMA_VERSION {
+            // v109 (#8542): at-rest daemon signature columns on `pending_actions`.
+            super::pending_decision_sig_8542::migrate_v109(conn)?;
+        }
+
+        // v88 (#2578, v1.0.0: composite list/archive ordering indexes on
+        // POSTGRES) is a SQLite NO-OP. SQLite has carried all three indexes
+        // since v56 (#1579 A2 + B6d) — `idx_memories_list_order`,
+        // `idx_memories_ns_list_order`, `idx_archived_ns_archived_at`, see
+        // `migrations/sqlite/0047_v56_list_composite_indexes.sql`. It was the
+        // POSTGRES twin that was recorded as a version-stamp no-op and never
+        // followed up, so a namespace-scoped `list` there read every row in
+        // the namespace and sorted it for the whole v56..v87 range. v88 is
+        // postgres catching up (`PostgresStore::migrate_v88`); there is
+        // nothing for this ladder to do. The unconditional stamp below moves
+        // the SQLite schema to v88 so both adapters keep ONE logical number
+        // (the v69 `kg_projection_outbox` precedent).
+        // Doc twin: migrations/sqlite/0072_v88_list_composite_indexes.sql.
+
+        // v89 (#2392, v1.0.0: fold `tags` into the POSTGRES stored generated
+        // `tsv` tsvector so postgres FTS indexes title+content+tags) is a
+        // SQLite NO-OP. SQLite's `memories_fts` virtual table has indexed
+        // `(title, content, tags)` since inception (`SCHEMA` const above +
+        // the v53 `memories_au` trigger scope, R5.F5.2 / #1418), so a
+        // tag-only-hit `q`/`context` search already matches on this backend.
+        // v89 is POSTGRES catching up (`PostgresStore::migrate_v89` redefines
+        // the generated column + reindexes `memories_tsv_gin`); there is
+        // nothing for this ladder to do. The unconditional stamp below moves
+        // the SQLite schema to v89 so both adapters keep ONE logical number
+        // (the v57/v69/v88 postgres-only-arm precedent — here the roles are
+        // reversed vs v55, exactly as v57's docstring notes).
+        // Doc twin: migrations/sqlite/0073_v89_tsv_tags_noop.sql.
+
+        // v1.0.0 (#3113) — CORE-RELATION INTEGRITY GATE, immediately before the
+        // stamp. Several arms above are gated on an existence probe (v34
+        // `signed_events`, v66 `governance_rules`, v73 `signed_events.cause_hash`)
+        // and SKIP when the relation is absent. Skipping is correct for a test
+        // fixture that stamped a high version over a `SCHEMA`-only database, but
+        // NOTHING previously distinguished that from a POPULATED database whose
+        // relation was LOST (corruption / partial file-level restore / operator
+        // DROP) — and the stamp below fires either way, asserting integrity
+        // controls that were never applied. That is fail-OPEN.
+        //
+        // Reporting is unconditional (a loud WARN + a `doctor` signal); the
+        // REFUSAL is opt-in via AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES. Sited
+        // INSIDE the migrate transaction and BEFORE the stamp, so a refusal
+        // rolls the entire ladder back: the database is left EXACTLY as found,
+        // still stamped at its old version and still fully readable. The probe
+        // itself reads `sqlite_master` + `COUNT(*)` and issues no DDL/DML, so
+        // this gate can neither lose nor corrupt data.
+        let missing_core = super::schema_integrity::report(conn, CURRENT_SCHEMA_VERSION)?;
+        // Refusal requires a missing relation AND (a populated corpus OR an
+        // unreadable COUNT). `Some(0)` is the documented no-brick empty
+        // fixture / archive-less shape — no lost data, because no data — so
+        // refusing it would brick a fresh `asi-hard` deployment (which PINS
+        // enforcement on) for nothing. `None` is a failed COUNT
+        // (corruption / I/O / BUSY), not "no corpus"; #3246 refuses that
+        // under enforcement and propagates it otherwise so the tail cannot
+        // stamp integrity as intact on the strength of a failed read.
+        if super::schema_integrity::refusal_required(conn, &missing_core)? {
+            return Err(anyhow::anyhow!(super::schema_integrity::refusal_message(
+                &missing_core,
+                CURRENT_SCHEMA_VERSION
+            )));
+        }
+
+        // #4078: entry dropped these before any ALTER. The v96 arm is
+        // skipped by v96-v99 stores, so restore the final definitions here
+        // inside the SAME transaction, before publishing the new version. The
+        // skip cache is cleared with them: rows edited while the triggers were
+        // absent would otherwise keep a stale marker (L8 finding on #4078).
+        crate::storage::embed_skip::repair_sqlite_after_trigger_gap(conn)?;
+
+        conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
         conn.execute(
             "INSERT INTO schema_version (version) VALUES (?1)",
             params![CURRENT_SCHEMA_VERSION],
@@ -3527,11 +4746,11 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 
     match result {
         Ok(()) => {
-            conn.execute_batch(super::connection::SQL_COMMIT)?;
+            write_txn.commit()?;
             Ok(())
         }
         Err(e) => {
-            let _ = conn.execute_batch(super::connection::SQL_ROLLBACK);
+            write_txn.rollback();
             Err(e)
         }
     }
@@ -3566,6 +4785,59 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 /// legacy rows were NULLed after the ladder already ran. Safe to call
 /// outside a transaction (each per-row UPDATE autocommits); inside the
 /// migrate tx it participates in that tx.
+/// v86 (#1834 pre-ship 3x7) — one-table VALID-time rendering normalizer
+/// behind the v86 migration arm. `select_sql` yields
+/// `(rowid, valid_from, valid_until)` for rows carrying at least one bound;
+/// `update_sql` writes `(valid_from, valid_until, rowid)`. A value that
+/// parses as RFC3339 is re-rendered canonically
+/// (`validate::canonicalize_valid_time`); an unparseable value keeps its
+/// exact bytes (fail-safe — the migration NEVER destroys a value, it only
+/// re-renders instants). Rows already canonical are skipped (idempotent —
+/// a re-run updates nothing). Column presence is probed via the SELECT
+/// prepare so a partial-schema fixture that stamped a version without the
+/// v79/v85 columns is a clean no-op (the v84/v85 probe precedent).
+/// v87 (#2332 FBL-02) — single-column sibling of
+/// [`normalize_valid_time_rows`] for the expiry columns: re-render every
+/// parseable RFC3339 value to the canonical fixed-UTC form
+/// (`validate::canonicalize_valid_time` shape). Instant-preserving,
+/// idempotent (canonical values are skipped), fail-safe (unparseable
+/// values keep their exact bytes — never destroy), and probe-tolerant
+/// (a missing column/table makes the SELECT prepare fail → no-op).
+fn normalize_expiry_rows(conn: &Connection, select_sql: &str, update_sql: &str) -> Result<()> {
+    let Ok(mut stmt) = conn.prepare(select_sql) else {
+        return Ok(());
+    };
+    let rows: Vec<(i64, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for (rowid, exp) in rows {
+        let exp_canon = crate::validate::canonical_valid_time_opt(exp.as_deref());
+        if exp_canon != exp {
+            conn.execute(update_sql, params![exp_canon, rowid])?;
+        }
+    }
+    Ok(())
+}
+
+fn normalize_valid_time_rows(conn: &Connection, select_sql: &str, update_sql: &str) -> Result<()> {
+    let Ok(mut stmt) = conn.prepare(select_sql) else {
+        return Ok(());
+    };
+    let rows: Vec<(i64, Option<String>, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for (rowid, vf, vu) in rows {
+        let vf_canon = crate::validate::canonical_valid_time_opt(vf.as_deref());
+        let vu_canon = crate::validate::canonical_valid_time_opt(vu.as_deref());
+        if vf_canon != vf || vu_canon != vu {
+            conn.execute(update_sql, params![vf_canon, vu_canon, rowid])?;
+        }
+    }
+    Ok(())
+}
+
 pub fn backfill_memory_cids(conn: &Connection) -> Result<usize> {
     // The `in_place_edit` snapshot exclusion needs `archived_memories`; some
     // fixture DBs (partial-schema migration-ladder tests) don't create it, so
@@ -3767,7 +5039,11 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
 //     the module docstring (29 as of v0.7.0).
 // -----------------------------------------------------------------
 #[cfg(test)]
+#[path = "migrations_rollback_tests.rs"]
+mod rollback_tests;
+#[cfg(test)]
 mod tests {
+    use super::rebuild_tests::{assert_memory_links_tip_shape, triggers_on};
     use super::*;
     use rusqlite::Connection;
 
@@ -3780,11 +5056,61 @@ mod tests {
     /// entirely once v55+ are terminal.
     const V54_DISPATCH_TRIGGER: i64 = 54;
 
+    /// v1.0.0 #2555 — the `schema_version` CHECK literal is a single source of
+    /// truth: the ceiling baked into the bootstrap `SCHEMA` and the v92 forward
+    /// migration MUST equal [`MAX_SCHEMA_VERSION`], or a fresh database and an
+    /// upgraded one would bound the stamp differently.
+    #[test]
+    fn schema_version_ceiling_ssot_2555() {
+        assert_eq!(
+            MAX_SCHEMA_VERSION, 100_000,
+            "the SQL CHECK literals pin 100000"
+        );
+        let needle = format!("CHECK (version <= {MAX_SCHEMA_VERSION})");
+        assert!(
+            SCHEMA.contains(&needle),
+            "bootstrap SCHEMA must bound schema_version with `{needle}`"
+        );
+        assert!(
+            MIGRATION_V92_SQLITE.contains(&needle),
+            "the v92 forward migration must rebuild schema_version with `{needle}`"
+        );
+    }
+
+    /// v1.0.0 #2555 — a fresh database's `schema_version` table carries the
+    /// bounding CHECK (so an out-of-band write is refused), and the tip stamp
+    /// is comfortably inside the ceiling.
+    #[test]
+    fn fresh_schema_version_is_bounded_2555() {
+        let conn = fresh_db_via_migrate();
+        let ddl: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("schema_version DDL");
+        assert!(
+            ddl.contains("CHECK"),
+            "fresh schema_version must carry the CHECK: {ddl}"
+        );
+        let err = conn
+            .execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                params![MAX_SCHEMA_VERSION + 1],
+            )
+            .expect_err("an out-of-band stamp must be rejected by the CHECK");
+        assert!(
+            err.to_string().to_lowercase().contains("check"),
+            "expected a CHECK-constraint failure, got: {err}"
+        );
+    }
+
     /// Open an in-memory DB and apply the production schema + every
     /// migration. Mirrors `crate::db::open(":memory:")` without going
     /// through the connection pragma setter — keeps the test focused
     /// on the migration ladder.
-    fn fresh_db_via_migrate() -> Connection {
+    pub(super) fn fresh_db_via_migrate() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");
         conn.execute_batch(SCHEMA).expect("apply SCHEMA");
         // Force a fresh DB to claim it's at version 0 so the migrate
@@ -3798,7 +5124,7 @@ mod tests {
         conn
     }
 
-    fn current_version(conn: &Connection) -> i64 {
+    pub(super) fn current_version(conn: &Connection) -> i64 {
         conn.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap_or(0)
     }
@@ -3918,7 +5244,7 @@ mod tests {
         // The full SCHEMA already ships the v63 (9-relation) memory_links
         // shape, so drop it and recreate the pre-v63 form to exercise the
         // rebuild rather than the idempotent skip path.
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute_batch(
             "DROP TABLE memory_links;
              CREATE TABLE memory_links (
@@ -4005,6 +5331,13 @@ mod tests {
             rel_index_present,
             "v63 rebuild must recreate idx_links_relation"
         );
+
+        // #3160 — this test used to stop at ONE of the four indexes and
+        // ZERO of the four triggers, so it would NOT have caught the very
+        // defect it was written for (the v63 rebuild dropping the
+        // memory_links signature triggers, which v65 had to restore).
+        // Assert the COMPLETE tip shape from sqlite_master.
+        assert_memory_links_tip_shape(&conn, "v63 rebuild arm");
     }
 
     #[test]
@@ -4024,7 +5357,7 @@ mod tests {
         //   (c) post-v66 an 'escalate' row inserts cleanly,
         //   (d) both indexes were recreated.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
 
         // The pre-v66 governance_rules shape (3-value severity CHECK).
         conn.execute_batch(
@@ -4214,13 +5547,55 @@ mod tests {
     }
 
     #[test]
+    fn v97_refuses_duplicate_retired_key_history_with_clear_diagnostic_3464() {
+        let conn = fresh_db_via_migrate();
+        conn.execute_batch(
+            "DROP INDEX idx_agent_pubkey_history_key_once;
+             DELETE FROM agent_pubkey_history;",
+        )
+        .expect("remove canonical uniqueness guard");
+        let key = crate::identity::keypair::generate("ai:corrupt")
+            .expect("key")
+            .public_base64();
+        conn.execute(
+            "INSERT INTO agent_pubkey_history
+             (agent_id, version, pubkey_b64, bind_authority, bound_at, superseded_at)
+             VALUES ('ai:corrupt', 1, ?1, 'legacy_unproven',
+                     '2026-01-01T00:00:00+00:00', '2026-02-01T00:00:00+00:00')",
+            params![&key],
+        )
+        .expect("seed retired key");
+        conn.execute(
+            "INSERT INTO agent_pubkey_history
+             (agent_id, version, pubkey_b64, bind_authority, bound_at)
+             VALUES ('ai:corrupt', 2, ?1, 'guardian_recovery',
+                     '2026-03-01T00:00:00+00:00')",
+            params![&key],
+        )
+        .expect("seed duplicate-key corruption");
+        conn.execute_batch(
+            "DELETE FROM schema_version;
+             INSERT INTO schema_version(version) VALUES (96);",
+        )
+        .expect("restore pre-v97 stamp");
+        let error = super::migrate(&conn)
+            .expect_err("migration must never silently deduplicate ambiguous trust history");
+        let message = error.to_string();
+        assert!(
+            message.contains("retired key appears in multiple versions"),
+            "got: {message}"
+        );
+        assert_eq!(current_version(&conn), 96, "refusal must not stamp v97");
+    }
+
+    #[test]
     fn migrate_from_current_minus_one_runs_only_terminal_arm() {
         // Stamp `version = CURRENT - 1` and run migrate; only the terminal
         // arm (`if version < CURRENT_SCHEMA_VERSION`) executes. We verify it
         // lands at CURRENT and the EXCLUSIVE transaction wraps the single
         // arm cleanly.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("DELETE FROM schema_version", []).unwrap();
         conn.execute(
             "INSERT INTO schema_version (version) VALUES (?1)",
@@ -4241,7 +5616,7 @@ mod tests {
         // and re-run migrate so the v54 backfill arm executes (the
         // terminal v55 index arm also runs but does not touch expiry).
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         let created = "2026-01-01T00:00:00+00:00";
         for (id, tier) in [("mid1", "mid"), ("short1", "short"), ("long1", "long")] {
             conn.execute(
@@ -4291,7 +5666,7 @@ mod tests {
         // (which lands the backfill), capture the value, rewind + re-run,
         // and assert the expiry is unchanged.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         let created = "2026-01-01T00:00:00+00:00";
         conn.execute(
             "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at, expires_at) \
@@ -4346,7 +5721,7 @@ mod tests {
         const UPDATED_AT_INDEX: &str = "idx_memories_updated_at";
 
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         // SCHEMA carries the index inline (fresh-bootstrap parity), so
         // drop it to simulate a DB that predates the index migration.
         conn.execute(&format!("DROP INDEX IF EXISTS {UPDATED_AT_INDEX}"), [])
@@ -4401,7 +5776,7 @@ mod tests {
         const LIST_INDEXES: [&str; 2] = ["idx_memories_list_order", "idx_memories_ns_list_order"];
 
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         for idx in LIST_INDEXES {
             conn.execute(&format!("DROP INDEX IF EXISTS {idx}"), [])
                 .expect("drop index to simulate a pre-index DB");
@@ -4438,8 +5813,35 @@ mod tests {
 
     #[test]
     fn migrate_no_op_when_version_already_current() {
-        // Fast-path: `version >= CURRENT_SCHEMA_VERSION` returns
-        // immediately without entering the EXCLUSIVE transaction.
+        // Fast-path: `version == CURRENT_SCHEMA_VERSION` returns immediately
+        // without entering the EXCLUSIVE transaction. #2445 split the former
+        // `>=` into `==` (this test) and `>` (the refusal below); the `==`
+        // behaviour is byte-identical to pre-#2445.
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        conn.execute("DELETE FROM schema_version", []).unwrap();
+        conn.execute(
+            "INSERT INTO schema_version (version) VALUES (?1)",
+            params![CURRENT_SCHEMA_VERSION],
+        )
+        .unwrap();
+        super::migrate(&conn).expect("at-current is a no-op");
+        assert_eq!(current_version(&conn), CURRENT_SCHEMA_VERSION);
+    }
+
+    /// v1.0.0 #2445 — the arm this test used to PIN THE DEFECT for. Its
+    /// predecessor asserted `super::migrate(&conn).expect("ahead-of-current is
+    /// a no-op")` at `CURRENT + 5`, with the message "fast-path must not
+    /// overwrite a newer version stamp" — encoding the silent-corruption
+    /// behaviour as the contract. It is now a refusal, and the stamp must
+    /// STILL be left alone (that half of the old contract was always right).
+    #[test]
+    fn migrate_refuses_when_version_is_ahead_of_this_binary_2445() {
+        let _g = crate::storage::schema_guard::test_env_lock();
+        // SAFETY: process-wide env mutation, serialised by `_g`.
+        unsafe {
+            std::env::remove_var(crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD);
+        }
         let conn = Connection::open_in_memory().expect("in-memory db");
         conn.execute_batch(SCHEMA).expect("apply SCHEMA");
         conn.execute("DELETE FROM schema_version", []).unwrap();
@@ -4448,13 +5850,15 @@ mod tests {
             params![CURRENT_SCHEMA_VERSION + 5],
         )
         .unwrap();
-        // Even when ahead of current, the no-op path returns Ok().
-        super::migrate(&conn).expect("ahead-of-current is a no-op");
-        let v = current_version(&conn);
+        let err = super::migrate(&conn).expect_err("ahead-of-current must REFUSE");
+        assert!(
+            crate::storage::schema_guard::schema_ahead_of(&err).is_some(),
+            "must be the typed verdict: {err:#}"
+        );
         assert_eq!(
-            v,
+            current_version(&conn),
             CURRENT_SCHEMA_VERSION + 5,
-            "fast-path must not overwrite a newer version stamp"
+            "a refusal must not overwrite a newer version stamp"
         );
     }
 
@@ -4514,7 +5918,7 @@ mod tests {
         // a pre-v29 DB by stamping version=28 on the full schema, then
         // re-add the row, then check the column value (which would be
         // 0 because the SCHEMA default already populates it).
-        conn.execute_batch(SCHEMA).unwrap();
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("DELETE FROM schema_version", []).unwrap();
         conn.execute("INSERT INTO schema_version VALUES (28)", [])
             .unwrap();
@@ -4684,7 +6088,7 @@ mod tests {
 
     /// Build a legacy v1 database and walk the full migrate() ladder.
     /// Returns the migrated connection.
-    fn replay_from_v1() -> Connection {
+    pub(super) fn replay_from_v1() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");
         conn.execute_batch(LEGACY_V1_SCHEMA)
             .expect("apply legacy v1 schema");
@@ -4866,6 +6270,36 @@ mod tests {
             "agent_lineage",
             "suspected_compromise_from_seq"
         ));
+
+        // #3160 — the UPGRADE path crosses THREE `memory_links` full-table
+        // rebuilds (v33 / v36 / v63), each of which drops every trigger and
+        // secondary index on the table. This headline replay asserted none
+        // of them, so the v63 -> v65 trigger loss was invisible here.
+        // Assert the complete tip shape: all four triggers, all four
+        // rebuild-owned indexes, plus the v75 lineage-cid index that the
+        // rebuilds predate.
+        assert_memory_links_tip_shape(&conn, "historical replay from v1");
+        assert!(index_exists(&conn, "idx_memory_links_target_cid"));
+
+        // v96 (#3344) — embed_skip table + memories-clearing triggers.
+        // The triggers are ladder-owned (not SCHEMA) because they
+        // reference `NEW.embedding`, a v3 ALTER. A v1 replay must still
+        // land them once embedding exists.
+        assert!(table_exists(&conn, "embed_skip"));
+        let mem_triggers = triggers_on(&conn, "memories");
+        assert!(
+            mem_triggers
+                .iter()
+                .any(|t| t == "memories_embed_skip_clear_on_embed"),
+            "v1 replay must install memories_embed_skip_clear_on_embed once embedding exists; \
+             present: {mem_triggers:?}"
+        );
+        assert!(
+            mem_triggers
+                .iter()
+                .any(|t| t == "memories_embed_skip_clear_on_content"),
+            "v1 replay must install memories_embed_skip_clear_on_content; present: {mem_triggers:?}"
+        );
     }
 
     /// v1.0.0 crypto-core stage 2 (#1942/#1941/#1945/#1834) — the
@@ -5140,7 +6574,7 @@ mod tests {
         // correlation_id must migrate cleanly to CURRENT_SCHEMA_VERSION
         // with the column + index both present.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).unwrap();
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("DELETE FROM schema_version", []).unwrap();
         conn.execute("DROP TABLE IF EXISTS subscription_events", [])
             .unwrap();
@@ -5168,8 +6602,101 @@ mod tests {
         );
         // And the index landed.
         assert!(index_exists(&conn, "idx_subscription_events_correlation"));
-        // Final state at CURRENT_SCHEMA_VERSION.
+    }
+
+    /// #3344 — bootstrap `SCHEMA` must NOT install the memories-clearing
+    /// embed_skip triggers. `open()` replays SCHEMA against mid-ladder
+    /// databases BEFORE the ladder; `embedding` is a v3 ALTER, not a
+    /// SCHEMA column, so a SCHEMA-installed `WHEN NEW.embedding IS NOT
+    /// NULL` trigger makes later ALTER / v50 rebuild fail with
+    /// `no such column: NEW.embedding`.
+    #[test]
+    fn schema_bootstrap_does_not_install_embed_skip_memories_triggers_3344() {
+        assert!(
+            !SCHEMA.contains("CREATE TRIGGER IF NOT EXISTS memories_embed_skip_clear_on_embed"),
+            "SCHEMA must not CREATE memories_embed_skip_clear_on_embed \
+             (ladder-owned by v96; embedding is a v3 ALTER)"
+        );
+        assert!(
+            !SCHEMA.contains("CREATE TRIGGER IF NOT EXISTS memories_embed_skip_clear_on_content"),
+            "SCHEMA must not CREATE memories_embed_skip_clear_on_content \
+             (ladder-owned by v96; keep both triggers in one arm)"
+        );
+        assert!(
+            SCHEMA.contains("CREATE TABLE IF NOT EXISTS embed_skip"),
+            "SCHEMA still carries the embed_skip TABLE (no memories-column refs)"
+        );
+    }
+
+    /// #3344 — a v26-stamped database whose `memories` table already has
+    /// `embedding` (v3 ALTER; not a SCHEMA column) must walk the rest of
+    /// the ladder, including v50's agent_quotas rebuild and v96's
+    /// trigger install, without `error in trigger
+    /// memories_embed_skip_clear_on_embed`. Mirrors the v27
+    /// subscription_events fixture: SCHEMA + stamp 26, plus the v3
+    /// embedding column the production v26 shape actually carries.
+    #[test]
+    fn historical_replay_v26_shaped_db_installs_v96_embed_skip_triggers_3344() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
+        conn.execute("ALTER TABLE memories ADD COLUMN embedding BLOB", [])
+            .expect("v3 embedding column on v26-shaped memories");
+        conn.execute("DELETE FROM schema_version", [])
+            .expect("clear schema_version");
+        conn.execute("INSERT INTO schema_version (version) VALUES (26)", [])
+            .expect("stamp v26");
+        conn.execute(
+            "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at) \
+             VALUES ('m-v26', 'short', 'ns', 't', 'c', \
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("seed v26 row");
+
+        super::migrate(&conn).expect("v26-shaped db must migrate to tip");
         assert_eq!(current_version(&conn), CURRENT_SCHEMA_VERSION);
+        assert!(
+            table_exists(&conn, "embed_skip"),
+            "v96 must create embed_skip on a v26-shaped upgrade"
+        );
+        assert!(
+            column_exists(&conn, "memories", "embedding"),
+            "v26-shaped memories already had embedding; tip must keep it"
+        );
+        let mem_triggers = triggers_on(&conn, "memories");
+        assert!(
+            mem_triggers
+                .iter()
+                .any(|t| t == "memories_embed_skip_clear_on_embed"),
+            "v96 must install memories_embed_skip_clear_on_embed after embedding exists; \
+             present: {mem_triggers:?}"
+        );
+        assert!(
+            mem_triggers
+                .iter()
+                .any(|t| t == "memories_embed_skip_clear_on_content"),
+            "v96 must install memories_embed_skip_clear_on_content; present: {mem_triggers:?}"
+        );
+
+        // Control: a successful embedding write drops the skip row.
+        conn.execute(
+            "INSERT INTO embed_skip (memory_id, agent_id, key_fingerprint, reason, created_at) \
+             VALUES ('m-v26', '', 'fp', 'oversize', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("plant skip");
+        conn.execute(
+            "UPDATE memories SET embedding = x'00000000' WHERE id = 'm-v26'",
+            [],
+        )
+        .expect("write embedding");
+        let leftover: i64 = conn
+            .query_row("SELECT COUNT(*) FROM embed_skip", [], |r| r.get(0))
+            .expect("count skip");
+        assert_eq!(
+            leftover, 0,
+            "memories_embed_skip_clear_on_embed must DELETE the skip on a non-NULL embedding write"
+        );
     }
 
     #[test]
@@ -5336,4 +6863,84 @@ mod tests {
             "migrate must propagate err when terminal INSERT fails"
         );
     }
+
+    #[test]
+    fn v98_aliases_live_and_archived_legacy_messages_3401() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
+        let conn = fresh_db_via_migrate();
+        for (id, namespace) in [
+            ("legacy-live", "_messages/ai:bob"),
+            ("ordinary-live", "project/notes"),
+            ("legacy-archive", "_messages/ai:carol"),
+        ] {
+            conn.execute(
+                "INSERT INTO memories
+                 (id, tier, namespace, title, content, tags, priority, confidence,
+                  source, access_count, created_at, updated_at, metadata)
+                 VALUES (?1, 'short', ?2, ?1, 'payload', '[]', 5, 1.0,
+                         'test', 0, '2026-09-02T00:00:00Z',
+                         '2026-09-02T00:00:00Z', '{}')",
+                params![id, namespace],
+            )
+            .unwrap();
+        }
+        crate::storage::archive_memory(&conn, "legacy-archive", Some("test")).unwrap();
+
+        let snapshot = |table: &str| {
+            let mut statement = conn
+                .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+                .unwrap();
+            let columns = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let live_before = snapshot("memories");
+        let archived_before = snapshot("archived_memories");
+        conn.execute("DELETE FROM schema_version", []).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (97)", [])
+            .unwrap();
+        migrate_v98(&conn).unwrap();
+
+        migrate_v98(&conn).unwrap();
+        assert_eq!(snapshot("memories"), live_before);
+        assert_eq!(snapshot("archived_memories"), archived_before);
+        let aliases: i64 = conn
+            .query_row("SELECT COUNT(*) FROM inbox_namespace_aliases", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(aliases, 1);
+        let inbox = crate::mcp::handle_inbox(
+            &conn,
+            &serde_json::json!({"agent_id": "ai:bob"}),
+            None,
+            Some("ai:bob"),
+        )
+        .unwrap();
+        assert_eq!(inbox["messages"][0]["id"], "legacy-live");
+        assert_eq!(inbox["messages"][0]["namespace"], "_inbox/ai:bob");
+        let archives =
+            crate::storage::list_archived(&conn, Some("_inbox/ai:carol"), 10, 0).unwrap();
+        assert_eq!(archives[0]["id"], "legacy-archive");
+        // v99 (#3655) moved the tip: this test exercises the v98 rung, whose
+        // stamp is the literal 98 (the ladder continues to the tip on open).
+        assert_eq!(current_version(&conn), 98);
+    }
 }
+
+#[cfg(test)]
+#[path = "migrations_rebuild_tests.rs"]
+mod rebuild_tests;

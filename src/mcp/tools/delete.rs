@@ -27,6 +27,13 @@ pub struct DeleteRequest {
         description = "#1827 capability token (cap1:..) — may flip a governance Deny/Pending on this delete to Allow within its caveats."
     )]
     pub capability: Option<String>,
+
+    /// #3171 — operator-as-actor: the id recorded as the ACTOR of this
+    /// operation (audit / provenance). Honoured since before v1.0.0 but
+    /// undeclared until the tool-contract audit. Under the multi-tenant
+    /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.6 (#987) — `McpTool` impl for `memory_delete`.
@@ -41,7 +48,11 @@ impl McpTool for DeleteTool {
         "Delete a memory by ID."
     }
     fn docs() -> &'static str {
-        "Hard-delete by id (removes row, embedding, FTS, links). Use memory_forget for bulk pattern delete (archives first)."
+        "Hard-delete by id (removes row, embedding, FTS, links). Use memory_forget for bulk \
+         pattern delete (archives first). #3171: `id` also accepts a UNIQUE ID PREFIX on this \
+         IRREVERSIBLE delete — pass the full id unless you intend prefix resolution. #3730: a \
+         message in the caller's inbox (_inbox/<agent>) is ARCHIVED instead (restorable via \
+         memory_archive_restore); the response says which: `archived: true|false`."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<DeleteRequest>()
@@ -93,22 +104,34 @@ pub(super) fn handle_delete(
     // caller's intent regardless of downstream outcome. Complementary
     // to `audit::emit(AuditAction::Delete)` further down which writes
     // the SIEM-shaped enterprise row AFTER the delete commits.
-    let caller_for_forensic =
-        crate::identity::resolve_agent_id(params["agent_id"].as_str(), mcp_client)
-            .unwrap_or_else(|_| crate::identity::sentinels::ANONYMOUS_INVALID.to_string());
+    //
+    // #3363 — the forensic ACTOR is bound to the enforced caller too. #3171
+    // bound the two governance SUBJECT sites below, but this row is emitted
+    // FIRST, so a forged `agent_id` still wrote a forged actor into the
+    // tamper-evident chain for an operation the subject binding then refused.
+    // Same helper, same refusal, one op earlier.
+    let caller_for_forensic = crate::identity::resolve_governance_subject(
+        params[param_names::AGENT_ID].as_str(),
+        mcp_client,
+        "delete",
+    )
+    .map_err(|e| e.to_string())?;
     crate::governance::audit::record_decision(
         &caller_for_forensic,
         "allow",
         crate::mcp::registry::tool_names::MEMORY_DELETE,
         "",
-        json!({ "id": id }),
+        crate::governance::audit::ForensicPayload::new().ident("id", id),
     );
 
     // Resolve the memory first so governance has owner context.
-    let target = if let Some(m) = db::get(conn, id).map_err(|e| e.to_string())? {
+    let target = if let Some(m) =
+        db::get(conn, id).map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?
+    {
         Some(m)
     } else {
-        db::get_by_prefix(conn, id).map_err(|e| e.to_string())?
+        db::get_by_prefix(conn, id)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?
     };
     let Some(target) = target else {
         return Err(crate::errors::msg::MEMORY_NOT_FOUND.into());
@@ -129,8 +152,18 @@ pub(super) fn handle_delete(
     // v0.7.0 K9 — unified permission pipeline (delete-side).
     {
         use crate::permissions::{Op, PermissionContext, Permissions};
-        let agent_id = crate::identity::resolve_agent_id(params["agent_id"].as_str(), mcp_client)
-            .map_err(|e| e.to_string())?;
+        // #3171 — bind the permission/governance/capability SUBJECT to the
+        // enforced-read caller. `resolve_agent_id` gives the WIRE value
+        // precedence over the env identity, while the #1772 owner gate below
+        // (`caller_owns_for_mutation`) is keyed on the ENV caller — two
+        // controls that can never agree by construction. Single-operator
+        // default (env unset) unchanged.
+        let agent_id = crate::identity::resolve_governance_subject(
+            params[param_names::AGENT_ID].as_str(),
+            mcp_client,
+            "delete",
+        )
+        .map_err(|e| e.to_string())?;
         let payload = json!({"id": target.id, "title": target.title});
         let ctx = PermissionContext {
             op: Op::MemoryDelete,
@@ -161,8 +194,18 @@ pub(super) fn handle_delete(
     // Task 1.9: governance enforcement (delete-side).
     {
         use crate::models::{GovernanceDecision, GovernedAction};
-        let agent_id = crate::identity::resolve_agent_id(params["agent_id"].as_str(), mcp_client)
-            .map_err(|e| e.to_string())?;
+        // #3171 — bind the permission/governance/capability SUBJECT to the
+        // enforced-read caller. `resolve_agent_id` gives the WIRE value
+        // precedence over the env identity, while the #1772 owner gate below
+        // (`caller_owns_for_mutation`) is keyed on the ENV caller — two
+        // controls that can never agree by construction. Single-operator
+        // default (env unset) unchanged.
+        let agent_id = crate::identity::resolve_governance_subject(
+            params[param_names::AGENT_ID].as_str(),
+            mcp_client,
+            "delete",
+        )
+        .map_err(|e| e.to_string())?;
         let mem_owner = target
             .metadata
             .get(param_names::AGENT_ID)
@@ -174,7 +217,16 @@ pub(super) fn handle_delete(
         let capability = crate::governance::capability::parse_presented_token(
             params[param_names::CAPABILITY].as_str(),
             &agent_id,
-        );
+        )
+        .map_err(|rej| crate::governance::capability::edge_reject_message(&rej))?;
+        // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
+        // consult BEFORE the governance decision dispatches.
+        crate::mcp::consult_pre_governance_decision_gate(
+            &target.namespace,
+            "delete",
+            &agent_id,
+            Some(&target.id),
+        )?;
         match db::enforce_governance(
             conn,
             GovernedAction::Delete,
@@ -185,8 +237,12 @@ pub(super) fn handle_delete(
             &payload,
             capability.as_ref(),
         )
-        .map_err(|e| e.to_string())?
-        {
+        .map_err(|e| {
+            crate::mcp::error_text::mcp_foreign_err(
+                crate::mcp::error_text::site::ENFORCE_GOVERNANCE,
+                e,
+            )
+        })? {
             GovernanceDecision::Allow => {}
             GovernanceDecision::Deny(refusal) => {
                 return Err(crate::governance::deny_message(
@@ -217,16 +273,52 @@ pub(super) fn handle_delete(
     // fires ONLY when `AI_MEMORY_AGENT_ID` is set (the multi-tenant opt-in),
     // matching the read-path ownership posture (#1468/#1720 B1) so the
     // single-operator trust-all default is byte-unchanged. Lenient (unstamped /
-    // self-owned / daemon / inbox-target pass); `allow_inbox = true` mirrors the
-    // HTTP delete-side gate.
+    // self-owned / daemon / inbox-target pass). #3730 — the inbox-target
+    // admission is DERIVED from the namespace: the recipient is admitted only
+    // for a row `inbox_delete_retains` archives on delete (the disposition
+    // below), never for one it would erase — a bare `true` here let a
+    // non-owner erase any row addressed to it outside an inbox namespace
+    // (pinned by recipient_gate_derived_from_namespace_3730). Mirrors the HTTP
+    // delete-side gate and both SAL stores.
     if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
-        if !crate::visibility::caller_owns_for_mutation(&target, &caller, true) {
+        if !crate::visibility::caller_owns_for_mutation(
+            &target,
+            &caller,
+            crate::visibility::inbox_delete_retains(&target.namespace),
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::DELETE,
+            ),
+        ) {
             return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
         }
     }
 
-    let deleted = db::delete(conn, &target.id).map_err(|e| e.to_string())?;
+    // #3730 — retention policy by namespace (`inbox_delete_retains`): a
+    // message in the recipient's inbox is ARCHIVED (restorable, listed by
+    // memory_archive_list), every other row is erased as before. The
+    // disposition is reported on the wire (`archived`) so a caller never has
+    // to consult documentation to know whether its data still exists.
+    let archived = crate::visibility::inbox_delete_retains(&target.namespace);
+    let deleted = if archived {
+        db::delete_archive_first(conn, &target.id)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("delete_archive_first", e))?
+    } else {
+        db::delete(conn, &target.id)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("delete_archive_first", e))?
+    };
     if deleted {
+        // v1.0.0 #2446 — queue the erasure for federated fan-out. The MCP
+        // surface never constructs a `FederationConfig` (it is HTTP-`serve`
+        // only), so a local delete used to leave every replica holding the
+        // row. Best-effort + infallible: an outbox failure NEVER converts
+        // this previously-local, always-succeeding operation into an error,
+        // and an unfederated deployment writes nothing at all.
+        crate::federation::erasure_outbox::enqueue_erasure(
+            conn,
+            &target.id,
+            &target.namespace,
+            crate::federation::erasure_outbox::surfaces::MCP_DELETE,
+        );
         if let Some(idx) = vector_index {
             idx.remove(&target.id);
         }
@@ -252,21 +344,20 @@ pub(super) fn handle_delete(
         ));
         // P5 (G9): fire `memory_delete` webhook AFTER the row is gone
         // (best-effort, fire-and-forget — same pattern as memory_store).
-        let details = serde_json::to_value(crate::subscriptions::DeleteEventDetails {
-            title: snapshot_title,
-            tier: snapshot_tier,
-        })
-        .ok();
-        crate::subscriptions::dispatch_event_with_details(
+        // #3403 — through the shared write-event funnel (see
+        // `crate::write_events`), which owns the event-name/details pairing.
+        crate::write_events::delete(
             conn,
-            crate::mcp::registry::tool_names::MEMORY_DELETE,
+            db_path,
             &target.id,
             &snapshot_namespace,
             snapshot_owner.as_deref(),
-            db_path,
-            details,
+            &crate::subscriptions::DeleteEventDetails {
+                title: snapshot_title,
+                tier: snapshot_tier,
+            },
         );
-        Ok(json!({"deleted": true}))
+        Ok(json!({"deleted": true, "archived": archived}))
     } else {
         Err(crate::errors::msg::MEMORY_NOT_FOUND.into())
     }
@@ -299,6 +390,8 @@ mod tests {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Mid,
             namespace: ns.to_string(),
@@ -332,6 +425,15 @@ mod tests {
     // A. happy path — full id
     #[test]
     fn happy_path_deletes_full_id() {
+        // #2448 CI-flake fix: this test resolves its delete caller from the
+        // AMBIENT `AI_MEMORY_AGENT_ID`, so it MUST take the same lock the
+        // env-MUTATING tests in this module take (`cross_owner_delete_refused_1786`
+        // sets it to `ai:bob`/`ai:alice`). The lock previously guarded only the
+        // writers from each other, leaving every reader free to observe a
+        // half-applied `ai:bob` and fail with "caller does not own this memory"
+        // — which is exactly how `double_delete_errors_second_time` went red on
+        // a contended CI leg. Readers must hold it too.
+        let _envg = crate::identity::agent_id_env_test_lock();
         let conn = fresh_conn();
         let mem = make_mem("doomed", "test");
         let id = db::insert(&conn, &mem).expect("insert");
@@ -346,6 +448,7 @@ mod tests {
     // A. happy path — prefix resolution (no exact-id match, prefix matches)
     #[test]
     fn happy_path_prefix_resolution() {
+        let _envg = crate::identity::agent_id_env_test_lock();
         let conn = fresh_conn();
         let mut mem = make_mem("prefixed", "test");
         mem.id = "abcdef01-aaaa-bbbb-cccc-ddddeeeeffff".to_string();
@@ -361,6 +464,7 @@ mod tests {
     // The Some-branch needs a VectorIndex; we exercise it minimally below.
     #[test]
     fn happy_path_with_vector_index_removes_entry() {
+        let _envg = crate::identity::agent_id_env_test_lock();
         use crate::hnsw::VectorIndex;
         let conn = fresh_conn();
         let mem = make_mem("vec-target", "test");
@@ -416,6 +520,7 @@ mod tests {
     // E. idempotency: deleting twice errors the second time
     #[test]
     fn double_delete_errors_second_time() {
+        let _envg = crate::identity::agent_id_env_test_lock();
         let conn = fresh_conn();
         let mem = make_mem("twice", "test");
         let id = db::insert(&conn, &mem).expect("insert");
@@ -432,6 +537,7 @@ mod tests {
     // the audit/emit codepath ran inline.
     #[test]
     fn happy_path_drives_audit_emit_call_path() {
+        let _envg = crate::identity::agent_id_env_test_lock();
         let conn = fresh_conn();
         let mem = make_mem("audit", "test");
         let id = db::insert(&conn, &mem).expect("insert");
@@ -574,6 +680,8 @@ mod tests {
         }
         let standard = Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: format!("_standards-{ns}"),
@@ -718,6 +826,56 @@ mod tests {
             db::get(&conn, &id).unwrap().is_none(),
             "owner delete removes the row"
         );
+
+        unsafe { std::env::remove_var("AI_MEMORY_AGENT_ID") };
+        crate::config::clear_permissions_mode_override_for_test();
+    }
+
+    #[test]
+    fn forensic_actor_is_bound_to_the_caller_3363() {
+        // #3363 — #3171 bound the two governance SUBJECT sites in this handler,
+        // but the forensic-chain row emitted FIRST still took the wire
+        // `agent_id` verbatim, so a caller could stamp an arbitrary actor into
+        // the tamper-evident audit chain for a delete that was then refused.
+        // DENIED: the wire principal disagrees with the enforced caller.
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let _pm = crate::config::lock_permissions_mode_for_test();
+        crate::config::override_active_permissions_mode_for_test(
+            crate::config::PermissionsMode::Off,
+        );
+        let conn = fresh_conn();
+        let mem = make_mem("alice-forensic", "forensic-3363"); // owner = ai:alice
+        let id = db::insert(&conn, &mem).expect("insert");
+        let db_path = db_path();
+
+        unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", "ai:alice") };
+        let err = handle_delete(
+            &conn,
+            &db_path,
+            &json!({"id": id.clone(), "agent_id": "ai:mallory"}),
+            None,
+            None,
+        )
+        .expect_err("a forged forensic actor must refuse the delete");
+        assert!(
+            err.contains("agent_id mismatch") && err.contains("ai:mallory"),
+            "got: {err}"
+        );
+        assert!(
+            db::get(&conn, &id).unwrap().is_some(),
+            "the refusal must precede the destructive write"
+        );
+
+        // ALLOWED: the enforced caller acting as itself still deletes.
+        let ok = handle_delete(
+            &conn,
+            &db_path,
+            &json!({"id": id.clone(), "agent_id": "ai:alice"}),
+            None,
+            None,
+        );
+        assert!(ok.is_ok(), "owner delete must succeed: {ok:?}");
+        assert!(db::get(&conn, &id).unwrap().is_none());
 
         unsafe { std::env::remove_var("AI_MEMORY_AGENT_ID") };
         crate::config::clear_permissions_mode_override_for_test();

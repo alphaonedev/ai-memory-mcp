@@ -25,7 +25,50 @@
 //! | L1 `observe_tool_call` | < 1 µs mean | < 100 µs mean (debug) / < 5 µs mean (release) |
 //! | L2 fast-path (`recover_from_transcript`, mtime ≤ watermark) | < 100 ms | < 1 s (debug) / < 200 ms (release) |
 //! | L2 gap-path (`recover_from_transcript`, 100 turns) | < 1 s | < 10 s (debug) / < 3 s (release) |
-//! | L4 `memory_capture_turn` happy path | < 10 ms p95 | < 100 ms p95 (debug) / < 25 ms p95 (release) |
+//! | L4 `memory_capture_turn` happy path | < 10 ms p95 | < 100 ms p95 (debug, OPT-IN — see below) / < 25 ms p95 (release) |
+//!
+//! ## v1.0.0 #3509 — the L4 wall-clock budget is opt-in under `debug`
+//!
+//! A wall-clock p95 in a **debug** test binary on a **shared** CI/gate
+//! host is not a stable contract: it measures the host, not the code.
+//! On the 2026-09-05 final-tip gate (14 cores, load 50-66 while two
+//! coder lanes compiled alongside it) `l4_capture_turn_p95_under_budget`
+//! read `p95 = 390 ms > budget 100 ms` — a true statement about that
+//! host's run queue and nothing at all about
+//! `handle_capture_turn`.
+//!
+//! So the L4 budget assertion now fires only when it can mean something:
+//!
+//! * **release profile** (`cfg!(debug_assertions)` false) — always
+//!   enforced, at the tight 25 ms budget. This is, and always was, the
+//!   load-bearing assertion (the `Build release` CI step).
+//! * **debug profile** — enforced only when the harness knob
+//!   `AI_MEMORY_PERF_BUDGET=1` is set in the environment. Set it for a
+//!   deliberate local perf run on a quiet box:
+//!   `AI_MEMORY_PERF_BUDGET=1 cargo test --test capture_layers_perf_budget`.
+//!
+//! `AI_MEMORY_PERF_BUDGET` is a **test-harness knob only**: it is read
+//! by this integration-test binary (never written — no `set_var`
+//! anywhere) and no product code path consults it. It is deliberately
+//! absent from `.github/`, so CI can never silently arm a wall-clock
+//! budget on a host it does not control.
+//!
+//! The default debug path is NOT weakened into a no-op: it still drives
+//! all 200 calls, still asserts every call completed and missed dedup,
+//! still asserts the reported p95 is a real measured sample, and prints
+//! the p95 / min / max so a regression is visible in the log even where
+//! it is not assertable. It measures BEHAVIOUR; it just refuses to
+//! convert host load into a red build.
+//!
+//! Every debug wall-clock pin is gated the same way: the L1 mean-cost
+//! pins, the L2 fast path, the L2 gap path and the L4 p95. L1/L2 were
+//! first left unconditional because they had not been observed to flake;
+//! CI run 39146194630 then read `L2 gap-path 100-turn cost 21024 ms >
+//! budget 10000 ms` on a saturated runner (every correctness assert
+//! before it green), so they now share the L4 rule: release always
+//! enforced, debug measured-and-printed unless `AI_MEMORY_PERF_BUDGET=1`.
+//! Every correctness assert (gap path taken, 100 lines atomised, no
+//! errors, shape asserts) stays unconditional in both profiles.
 //!
 //! ## Why two budgets?
 //!
@@ -93,10 +136,58 @@ const L2_GAP_PATH_100_TURNS_BUDGET_MS: u128 = 3_000;
 /// Production budget: <10 ms p95 (synchronous MCP-tool surface; any
 /// regression past this stalls the host's turn pipeline). The dev-
 /// loop budget is 10x for debug + I/O-volatile hardware.
+///
+/// #3509: under `debug` this value is only ASSERTED when
+/// [`ENV_PERF_BUDGET`] is `1` — see [`wall_clock_budget_enforced`]. It
+/// is always computed against and printed with the measured p95.
 #[cfg(debug_assertions)]
 const L4_CAPTURE_TURN_P95_BUDGET_MS: u128 = 100;
 #[cfg(not(debug_assertions))]
 const L4_CAPTURE_TURN_P95_BUDGET_MS: u128 = 25;
+
+/// #3509 — opt-in for the debug-profile wall-clock budget assertion.
+///
+/// A TEST-HARNESS knob, not a product knob: only this integration-test
+/// binary reads it, nothing writes it (`std::env::set_var` is unsound
+/// under concurrent access and is banned repo-wide), and no `src/` path
+/// consults it. Deliberately not set anywhere under `.github/`.
+const ENV_PERF_BUDGET: &str = "AI_MEMORY_PERF_BUDGET";
+
+/// Whether a wall-clock budget assertion is meaningful in THIS run.
+///
+/// Release: always — the tight release budget on an optimised build is
+/// the load-bearing contract. Debug: only when the operator explicitly
+/// arms it with `AI_MEMORY_PERF_BUDGET=1`, because a debug binary's
+/// wall clock on a saturated shared host measures the host (#3509).
+///
+/// Consulted by every wall-clock pin (L1, L2 fast and gap path, L4):
+/// CI run 39146194630 showed the L2 gap path at 21024 ms against a
+/// 10_000 ms debug budget on a saturated runner, so no debug wall clock
+/// is unconditional any more. Correctness asserts never consult it.
+fn wall_clock_budget_enforced() -> bool {
+    !cfg!(debug_assertions) || std::env::var(ENV_PERF_BUDGET).is_ok_and(|raw| raw.trim() == "1")
+}
+
+/// #3509 — the single wall-clock assertion path for L1 and L2 (the L4
+/// case keeps its own p95 arm, same shape).
+///
+/// Always prints `measured` against `budget` (so a regression is visible
+/// in the log even where it is not assertable). It then asserts
+/// `measured <= budget` only when [`wall_clock_budget_enforced`] holds:
+/// always on the release profile, under debug only with
+/// `AI_MEMORY_PERF_BUDGET=1`. Every correctness assert stays at its call
+/// site, unconditional. `failure` is the full panic message.
+fn assert_wall_clock_budget(label: &str, measured: u128, budget: u128, unit: &str, failure: &str) {
+    let enforcement = if wall_clock_budget_enforced() {
+        "ENFORCED"
+    } else {
+        "recorded only (debug profile; set AI_MEMORY_PERF_BUDGET=1 to enforce)"
+    };
+    eprintln!("{label}: measured {measured} {unit}; budget {budget} {unit} — {enforcement}");
+    if wall_clock_budget_enforced() {
+        assert!(measured <= budget, "{failure}");
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // L1 — observe_tool_call mean-cost pin.
@@ -130,15 +221,20 @@ fn l1_observe_tool_call_mean_cost_under_budget() {
     let elapsed = start.elapsed();
     let mean_ns = elapsed.as_nanos() / (N as u128);
 
-    assert!(
-        mean_ns <= L1_BUDGET_NS_MEAN,
-        "L1 budget violated: observe_tool_call mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns \
+    assert_wall_clock_budget(
+        "L1 observe_tool_call mean cost",
+        mean_ns,
+        L1_BUDGET_NS_MEAN,
+        "ns",
+        &format!(
+            "L1 budget violated: observe_tool_call mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns \
          (operator directive 2026-05-28: optimal performance on the critical path). \
          {N} iterations in {elapsed:?}. \
          If this fires in release-mode CI but passes locally in debug, the budget is doing its job — \
          investigate src/recover/nag.rs::observe_tool_call hot path. \
          If this fires in debug mode locally, it's a major regression: the dev-loop \
          budget is 100x the production budget specifically to avoid debug-mode flakes."
+        ),
     );
 }
 
@@ -165,10 +261,15 @@ fn l1_observe_tool_call_memory_write_reset_cost_under_budget() {
     let elapsed = start.elapsed();
     let mean_ns = elapsed.as_nanos() / (N as u128);
 
-    assert!(
-        mean_ns <= L1_BUDGET_NS_MEAN,
-        "L1 budget violated on MemoryWrite path: mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns. \
-         {N} iterations in {elapsed:?}."
+    assert_wall_clock_budget(
+        "L1 MemoryWrite mean cost",
+        mean_ns,
+        L1_BUDGET_NS_MEAN,
+        "ns",
+        &format!(
+            "L1 budget violated on MemoryWrite path: mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns. \
+             {N} iterations in {elapsed:?}."
+        ),
     );
 }
 
@@ -203,12 +304,17 @@ fn l1_per_session_independence_does_not_inflate_mean_cost() {
     let total_calls = SESSIONS * PER_SESSION;
     let mean_ns = elapsed.as_nanos() / (total_calls as u128);
 
-    assert!(
-        mean_ns <= L1_BUDGET_NS_MEAN,
-        "L1 multi-session mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns \
-         ({SESSIONS} sessions × {PER_SESSION} calls = {total_calls} in {elapsed:?}). \
-         A regression here likely means the HashMap inner lookup is no longer O(1) — \
-         check src/recover/nag.rs::observe_tool_call inner.lock().entry(key) path."
+    assert_wall_clock_budget(
+        "L1 multi-session mean cost",
+        mean_ns,
+        L1_BUDGET_NS_MEAN,
+        "ns",
+        &format!(
+            "L1 multi-session mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns \
+             ({SESSIONS} sessions × {PER_SESSION} calls = {total_calls} in {elapsed:?}). \
+             A regression here likely means the HashMap inner lookup is no longer O(1) — \
+             check src/recover/nag.rs::observe_tool_call inner.lock().entry(key) path."
+        ),
     );
 }
 
@@ -259,6 +365,7 @@ fn base_recover_opts(transcript: PathBuf, agent: &str) -> RecoverOpts {
         dry_run: false,
         quiet: false,
         agent_id: agent.to_string(),
+        bypass_fast_path: false,
     }
 }
 
@@ -271,6 +378,8 @@ fn seed_watermark_in_future(db_path: &std::path::Path, agent_id: &str) {
     let future = chrono::Utc::now() + chrono::Duration::hours(1);
     let mem = Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: "perf-budget".to_string(),
@@ -349,11 +458,17 @@ fn l2_fast_path_under_budget_when_mtime_le_watermark() {
         report.lines_atomised, 0,
         "fast-path does not parse → 0 lines atomised; got: {report:?}"
     );
-    assert!(
-        elapsed_ms <= L2_FAST_PATH_BUDGET_MS,
-        "L2 fast-path took {elapsed_ms} ms > budget {L2_FAST_PATH_BUDGET_MS} ms. \
-         If this fires only in debug, raise L2_FAST_PATH_BUDGET_MS for debug; if it \
-         fires in release CI, investigate the open-DB + stat-mtime + SELECT MAX query path."
+    assert_wall_clock_budget(
+        "L2 fast-path",
+        elapsed_ms,
+        L2_FAST_PATH_BUDGET_MS,
+        "ms",
+        &format!(
+            "L2 fast-path took {elapsed_ms} ms > budget {L2_FAST_PATH_BUDGET_MS} ms. \
+             If this fires in release CI, investigate the open-DB + stat-mtime + SELECT MAX \
+             query path; a debug run armed with AI_MEMORY_PERF_BUDGET=1 measures the host as \
+             much as the code (#3509)."
+        ),
     );
 }
 
@@ -393,13 +508,18 @@ fn l2_gap_path_100_turns_under_budget() {
         "gap-path must not error in the happy case; got errors: {:?}",
         report.errors
     );
-    assert!(
-        elapsed_ms <= L2_GAP_PATH_100_TURNS_BUDGET_MS,
-        "L2 gap-path 100-turn cost {elapsed_ms} ms > budget {L2_GAP_PATH_100_TURNS_BUDGET_MS} ms. \
-         Per-turn amortised: {} ms/turn. Production target is 10 ms/turn. \
-         Investigate src/recover/mod.rs::recover_from_transcript step-4 \
-         (BEGIN IMMEDIATE → INSERT memory → INSERT dedup row → COMMIT).",
-        elapsed_ms / 100
+    assert_wall_clock_budget(
+        "L2 gap-path 100 turns",
+        elapsed_ms,
+        L2_GAP_PATH_100_TURNS_BUDGET_MS,
+        "ms",
+        &format!(
+            "L2 gap-path 100-turn cost {elapsed_ms} ms > budget {L2_GAP_PATH_100_TURNS_BUDGET_MS} ms. \
+             Per-turn amortised: {} ms/turn. Production target is 10 ms/turn. \
+             Investigate src/recover/mod.rs::recover_from_transcript step-4 \
+             (BEGIN IMMEDIATE → INSERT memory → INSERT dedup row → COMMIT).",
+            elapsed_ms / 100
+        ),
     );
 }
 
@@ -478,14 +598,49 @@ fn l4_capture_turn_p95_under_budget() {
         );
     }
 
+    // `p95` sorts `samples` in place.
     let p95_ms = p95(&mut samples);
-    assert!(
-        p95_ms <= L4_CAPTURE_TURN_P95_BUDGET_MS,
-        "L4 capture_turn p95 = {p95_ms} ms > budget {L4_CAPTURE_TURN_P95_BUDGET_MS} ms over {N} calls. \
-         If this fires only in debug, raise L4_CAPTURE_TURN_P95_BUDGET_MS for debug; if it fires \
-         in release CI, investigate src/mcp/tools/capture_turn.rs::handle_capture_turn (sha256 + \
-         BEGIN IMMEDIATE + memory INSERT + dedup row INSERT)."
+
+    // ---- Behavioural assertions: enforced in EVERY profile, on every
+    // host, load or no load (#3509). These are what make the default
+    // debug path a real test rather than a no-op.
+    assert_eq!(
+        samples.len(),
+        N,
+        "every one of the {N} capture_turn calls must have completed and been sampled"
     );
+    let min_ms = samples[0];
+    let max_ms = samples[N - 1];
+    assert!(
+        (min_ms..=max_ms).contains(&p95_ms),
+        "reported p95 {p95_ms} ms must be one of the {N} measured samples \
+         (observed range {min_ms}..={max_ms} ms) — a p95 outside the sample \
+         range means the percentile arithmetic, not the host, is broken"
+    );
+
+    // Always recorded, so a regression is visible in the log even in a
+    // run where the wall-clock budget is not assertable.
+    let enforcement = if wall_clock_budget_enforced() {
+        "ENFORCED"
+    } else {
+        "recorded only (debug profile; set AI_MEMORY_PERF_BUDGET=1 to enforce)"
+    };
+    eprintln!(
+        "L4 capture_turn over {N} calls: p95 = {p95_ms} ms \
+         (min {min_ms} ms, max {max_ms} ms); budget {L4_CAPTURE_TURN_P95_BUDGET_MS} ms — {enforcement}"
+    );
+
+    // ---- Wall-clock budget: release always, debug only when armed.
+    if wall_clock_budget_enforced() {
+        assert!(
+            p95_ms <= L4_CAPTURE_TURN_P95_BUDGET_MS,
+            "L4 capture_turn p95 = {p95_ms} ms > budget {L4_CAPTURE_TURN_P95_BUDGET_MS} ms over {N} calls. \
+             If this fires in release CI, investigate src/mcp/tools/capture_turn.rs::handle_capture_turn \
+             (sha256 + BEGIN IMMEDIATE + memory INSERT + dedup row INSERT). If it fires in a debug run \
+             you armed with AI_MEMORY_PERF_BUDGET=1, re-run on a quiet host before believing it — the \
+             debug budget measures a shared host as much as it measures the code (#3509)."
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,41 @@
+# #8615: the CI gate audits without these ignores, then reconciles every
+# finding with these exact identities. Expired or absent findings fail closed.
+[[exceptions]]
+id = "RUSTSEC-2023-0071"
+package = "rsa"
+version = "0.9.10"
+issue = 8473
+expires = 2027-02-03
+reason = "SQLx macros pull the unused MySQL sibling driver; removal is tracked in #8473."
+
+[[exceptions]]
+id = "RUSTSEC-2024-0449"
+package = "unsafe-libyaml"
+version = "0.2.11"
+issue = 8476
+expires = 2027-02-03
+reason = "No patched release exists; replacing the YAML dependency is tracked in #8476."
+
+[[exceptions]]
+id = "RUSTSEC-2026-0459"
+package = "libsqlite3-sys"
+version = "0.30.1"
+issue = 8696
+expires = 2027-02-03
+reason = "Not mitigated: a database file opened with a sibling -wal of a different page size can expose uninitialized memory; precondition is an operator-supplied database plus mismatched -wal, local-only, reached whenever an operator-supplied database pair is opened (any SqliteStore::open or db::open of an operator-chosen file, including the plain --db open, migrate --from and restore); no fixed release is usable (sqlx links=sqlite3 conflicts with libsqlite3-sys >= 0.39, the sqlcipher feature has no upstream fix); removal trigger: an sqlx release accepting libsqlite3-sys >= 0.39, tracked in #8696; code guard #8697."
+
+[[exceptions]]
+id = "RUSTSEC-2026-0543"
+package = "chrono"
+version = "0.4.44"
+issue = 9421
+expires = 2027-02-01
+reason = "Unmaintained notice with no stated defect and no patched release; migrating off chrono (jiff or time) is tracked in #9421 and #9420."
+
+[[exceptions]]
+id = "RUSTSEC-2026-0620"
+package = "curve25519-dalek"
+version = "4.1.3"
+issue = 8473
+expires = 2027-02-03
+reason = "AVX-512 IFMA backend is compiled only on a nightly rustc (cfg(nightly) in curve25519-dalek 4.1.3 build.rs/backend); ai-memory builds and ships on stable 1.99.1 pinned in rust-toolchain.toml, so the affected code is not compiled. The default x86_64 simd (AVX2) backend is unaffected per the advisory. Re-evaluate if any shipped build moves to nightly (fuzz.yml nightly is non-shipped). Fixed in breaking 5.1.0 not yet adopted by ed25519-dalek 2.2.0 / x25519-dalek 2.0.1; tracked in #8473."

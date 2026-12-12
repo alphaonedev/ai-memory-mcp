@@ -15,24 +15,39 @@
 //!
 //! # Wire shape
 //!
-//! Every daemon-side wire-point — the skill exporter's filesystem
+//! Every production wire-point — the skill exporter's filesystem
 //! writes, the federation client's outbound HTTPS POST, the hooks
 //! executor's child-process spawn, and the LLM client's Ollama HTTP
-//! — calls a single uniform helper:
+//! — calls a single uniform helper (`check` or `check_governed`):
 //!
 //! ```ignore
 //! use crate::governance::wire_check;
-//! wire_check::check(&action)?;
+//! wire_check::check(&action)?;            // CLI-reachable sinks
+//! wire_check::check_governed(&action)?;   // daemon/MCP-only sinks
 //! ```
 //!
 //! The helper consults the process-wide [`GOVERNANCE_PRE_ACTION`]
-//! `OnceLock`. When unset (CLI one-shot mode, pre-hook-install daemon
-//! path), the call is a zero-cost no-op `Ok(())`. When set, the
-//! closure runs and an `Err(reason)` wraps into a
-//! [`crate::storage::GovernanceRefusal`] propagated up the `anyhow`
-//! chain — the same typed error the storage hook produces, so the
-//! existing `MemoryError::from(anyhow::Error)` impl in `errors.rs`
+//! `OnceLock`. When set, the closure runs and an `Err(reason)` wraps
+//! into a [`crate::storage::GovernanceRefusal`] propagated up the
+//! `anyhow` chain — the same typed error the storage hook produces, so
+//! the existing `MemoryError::from(anyhow::Error)` impl in `errors.rs`
 //! handles the 403 / `GOVERNANCE_REFUSED` mapping uniformly.
+//!
+//! # Two entry points: `check` (CLI-exempt) vs `check_governed` (fail-closed)
+//!
+//! [`check`] keeps the documented CLI exemption: when the hook is unset
+//! (CLI one-shot mode) the call is a zero-cost no-op `Ok(())`. That is a
+//! deliberate operator-facing design (rationale 3 below) and applies ONLY
+//! to sinks a CLI one-shot can actually reach.
+//!
+//! [`check_governed`] is the FAIL-CLOSED variant for wire-points that are
+//! structurally daemon/MCP-only — every production caller of those sinks
+//! reaches them after `serve` / `run_mcp_server` has installed the hook.
+//! There, "hook unset" is not the CLI exemption, it is a broken bootstrap,
+//! and a security gate that cannot consult its policy must REFUSE rather
+//! than wave the action through (ERRORS-01/ERRORS-09; the same direction
+//! the installed hook itself already takes for an unavailable consultation
+//! connection, #1455).
 //!
 //! # Layering rationale (mirrors `storage::GOVERNANCE_PRE_WRITE`)
 //!
@@ -99,6 +114,55 @@ pub fn check(action: &AgentAction) -> std::result::Result<(), GovernanceRefusal>
     Ok(())
 }
 
+/// Refusal reason emitted by [`check_governed`] when the wire-action hook
+/// is not installed. One const (pm-v3.1 no-scattered-literals discipline)
+/// shared by every daemon-side wire-point.
+pub const HOOK_NOT_INSTALLED_REASON: &str = "governance wire-action hook is not installed — refusing this daemon-side action \
+     (fail-closed). This sink is reachable only from `ai-memory serve` / `ai-memory mcp`, \
+     both of which install the hook during bootstrap, so an uninstalled hook means the \
+     governance bootstrap did not complete: check the daemon start-up log for the \
+     pre-action hook install line and restart the daemon";
+
+/// FAIL-CLOSED variant of [`check`] for wire-points that are structurally
+/// daemon/MCP-only.
+///
+/// Identical to [`check`] when the hook IS installed. The difference is the
+/// unset-hook leg: [`check`] returns `Ok(())` (the documented CLI
+/// exemption), whereas this refuses.
+///
+/// # When to use which
+///
+/// Use `check_governed` when EVERY production caller of the sink runs
+/// inside `ai-memory serve` or `ai-memory mcp` (both install the hook
+/// during bootstrap, before any request is dispatched), so an unset hook
+/// can only mean a broken bootstrap — never the operator's own hands-on
+/// CLI ops. Use [`check`] for sinks a CLI one-shot can reach (e.g. the
+/// LLM egress in `llm.rs`, reached by `ai-memory curator` / `atomise` /
+/// `expand`), where refusing would break the documented exemption.
+///
+/// # Errors
+///
+/// Returns [`GovernanceRefusal`] when the installed hook refuses `action`,
+/// OR when no hook is installed at all ([`HOOK_NOT_INSTALLED_REASON`]).
+#[inline]
+pub fn check_governed(action: &AgentAction) -> std::result::Result<(), GovernanceRefusal> {
+    let Some(hook) = GOVERNANCE_PRE_ACTION.get() else {
+        tracing::error!(
+            target: crate::governance::GOVERNANCE_TRACE_TARGET,
+            action = action.kind(),
+            "wire_check: REFUSING a daemon-side action because the GOVERNANCE_PRE_ACTION \
+             hook is not installed (fail-closed)"
+        );
+        return Err(GovernanceRefusal {
+            reason: HOOK_NOT_INSTALLED_REASON.to_string(),
+        });
+    };
+    if let Err(reason) = hook(action) {
+        return Err(GovernanceRefusal { reason });
+    }
+    Ok(())
+}
+
 /// Anyhow-chained variant of [`check`] for call sites whose error type
 /// is already `anyhow::Error`. Promotes a [`GovernanceRefusal`] into
 /// an `anyhow::Error` so the upstream `MemoryError::from(anyhow::Error)`
@@ -129,6 +193,46 @@ pub fn check_anyhow(action: &AgentAction) -> anyhow::Result<()> {
 #[cfg(test)]
 pub fn install_for_test(hook: WireCheckHook) -> std::result::Result<(), ()> {
     GOVERNANCE_PRE_ACTION.set(hook).map_err(|_| ())
+}
+
+/// Test-only helper: guarantee that SOME wire-action hook is installed in
+/// this test process, so every [`check_governed`] sink behaves
+/// deterministically under the default multi-threaded test harness.
+///
+/// # Why this exists (#3515)
+///
+/// [`GOVERNANCE_PRE_ACTION`] is a process-wide, ONE-SHOT `OnceLock`. That is
+/// a deliberate integrity property (rationale 1 in the module comment): there
+/// is no reset, no override and no production-reachable escape hatch. A
+/// per-test RAII guard that saves and restores the previous hook is therefore
+/// structurally impossible here, and inventing one would punch exactly the
+/// bypass seam the operator directive forbids.
+///
+/// The consequence is that "has the hook been installed yet?" is process-
+/// global state shared by every test in the `--lib` binary:
+/// `daemon_runtime::tests::test_bootstrap_serve_*` installs the real hook as
+/// a side effect of `bootstrap_serve`, while the federation egress tests hit
+/// [`check_governed`] and fail closed with [`HOOK_NOT_INSTALLED_REASON`] if
+/// they win the scheduling race instead. At default parallelism the outcome
+/// is a coin-flip, which is what made the quorum / id-drift / retry tests in
+/// `federation::tests` flaky (#3515).
+///
+/// Calling this from a test fixture removes the race WITHOUT weakening the
+/// gate: the gate is still consulted on every action; the test merely
+/// supplies the allow-all verdict a booted daemon's rule engine returns for
+/// an action no operator rule matches. The fail-closed unset-hook contract
+/// itself stays pinned by `tests/governance_wire_check_fail_closed.rs` — a
+/// SEPARATE cargo test binary whose `OnceLock` is independent of this one.
+///
+/// First-write-wins: when a sibling test (or `bootstrap_serve`) already
+/// installed the real hook, that hook stays active and this is a no-op. The
+/// helper is therefore safe to call from every test and in any order.
+#[doc(hidden)]
+#[cfg(test)]
+pub fn ensure_installed_for_test() {
+    // Deliberate discard (ERRORS-19): `Err(())` means a hook is already
+    // installed, which IS the post-condition this helper promises.
+    let _ = install_for_test(Box::new(|_| Ok(())));
 }
 
 // ---------------------------------------------------------------------------

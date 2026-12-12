@@ -27,8 +27,11 @@
 //! exercises the admin export handler through the real router and asserts the
 //! markers ride the response alongside the unchanged corpus shape.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::export_scope;
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
@@ -37,7 +40,6 @@ use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -135,6 +137,10 @@ fn assert_shape_and_markers(v: &Value, ctx: &str) {
 // ─── CLI surface (subprocess against the real binary) ─────────────────────
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_export_warns_on_stderr_and_marks_payload_without_changing_shape_1944() {
     // Arrange: a fresh db under .local-runs (project no-/tmp HARD RULE) with
     // one seeded row so `count` is non-trivial.
@@ -152,6 +158,10 @@ fn cli_export_warns_on_stderr_and_marks_payload_without_changing_shape_1944() {
 
     // Act: drive the real `ai-memory --db <db> export` subprocess.
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .arg("--db")
         .arg(&db_path)
         .arg("export")
@@ -228,7 +238,7 @@ fn build_router_fixture(db_path: &std::path::Path, admin_ids: Vec<String>) -> ax
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -237,24 +247,37 @@ fn build_router_fixture(db_path: &std::path::Path, admin_ids: Vec<String>) -> ax
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(admin_ids),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
 
 #[tokio::test]
 async fn http_export_carries_scope_markers_without_changing_shape_1944() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path();
     seed_memory(db_path, "alice", "ns-1944/a");
     seed_memory(db_path, "carol", "ns-1944/c");

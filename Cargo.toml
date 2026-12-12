@@ -1,8 +1,8 @@
 [package]
 name = "ai-memory"
-version = "0.10.0"
+version = "1.0.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 description = "AI-agnostic persistent memory system — MCP server, HTTP API, and CLI for any AI platform"
 license = "Apache-2.0"
@@ -30,6 +30,18 @@ include = [
 ]
 
 [dependencies]
+# v1.0.0 #3709 item 1 — zero-config TLS on first boot: the daemon generates a
+# local CA + server certificate into the key directory (rcgen), reads expiry
+# and subject alternative names back from the artefact (x509-parser, pem) and
+# renews inside the window. Pinned exactly like the former dev-dependency.
+rcgen = { version = "=0.14.7", default-features = false, features = ["pem", "ring", "x509-parser"] }
+x509-parser = "0.18"
+pem = "3"
+time = "0.3"
+# #8444 - the official Linux Foundation A2A crate, WIRE TYPES and ERROR CODES
+# only (operator-approved Option B, memory 9d72176d). Exact pin, default
+# features; dispatch, auth and storage stay first-party.
+a2a-lf = "=0.4.2"
 anyhow = "1"
 axum = { version = "0.8", features = ["json"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
@@ -37,7 +49,7 @@ dirs = "6"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 clap_mangen = "0.2"
-rusqlite = { version = "0.32" }
+rusqlite = { version = "0.32", features = ["functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # v0.7.0 #972 D1.1 (#982) — schemars derives the MCP tool inputSchema
@@ -48,7 +60,12 @@ serde_json = "1"
 # additional features yet and the API churn isn't worth pulling forward
 # in a release-gate cycle.
 schemars = "0.8"
-tokio = { version = "1", features = ["full"] }
+# #3745 / #3940 — floor at 1.52.1. tokio 1.52.0's sharded blocking pool
+# (tokio#7757) could leave a `spawn_blocking` task queued behind a running
+# one while it believed an idle thread would take it (tokio#8056, reverted in
+# 1.52.1 by tokio#8057); every webhook delivery runs on that pool. Pinned by
+# tests/spawn_blocking_no_starvation_3745.rs.
+tokio = { version = "1.52.1", features = ["full"] }
 # v0.7 K10 — Approval API SSE endpoint adapts a `tokio::sync::broadcast`
 # Receiver into the `futures_core::Stream` axum's `Sse` requires.
 # `tokio-stream`'s `BroadcastStream` wrapper does that bridging, and
@@ -56,6 +73,13 @@ tokio = { version = "1", features = ["full"] }
 # Pure Rust, dep-light, both are in the tokio family.
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-core = "0.3"
+# #2271 — cross-process advisory lock for deferred-audit spool admission,
+# preventing concurrent daemon/MCP processes from overshooting byte/inode caps.
+# Pure-Rust facade over flock/LockFileEx; no native build script.
+fs2 = "0.4"
+# Cross-platform stable file identity (dev+ino on Unix, volume/file ID on
+# Windows) for detecting spool-directory and lock-path replacement races.
+same-file = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 # v0.6.3.1 (PR-5 / issue #487) — rolling file appender for the
@@ -66,7 +90,7 @@ tracing-appender = "0.2"
 # v0.6.3.1 (PR-5 / issue #487) — `ai-memory logs archive` compresses
 # rotated operational logs past their retention horizon. Pure-Rust
 # bindings via the `zstd` crate.
-zstd = { version = "0.13", default-features = false }
+zstd = { version = "0.14.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7"] }
 # #1579 B4 (operator-approved feature delta) — `compression-gzip`
 # adds the response CompressionLayer for the HTTP daemon (measured
@@ -82,6 +106,30 @@ gethostname = "0.5"
 # OpenSSL dep; rustls matches reqwest's rustls-tls choice already in
 # use for the sync-daemon's outbound HTTPS.
 axum-server = { version = "0.8", features = ["tls-rustls"] }
+# #2045 L6 — the mTLS cert↔X-Peer-Id peer-binding acceptor
+# (`tls::PeerBindingAcceptor`) hand-writes a per-connection
+# `tower_service::Service` wrapper (`CertExtensionService`) to inject the
+# operator-bound peer identity into request extensions after the TLS
+# handshake. We need ONLY the `Service` trait — `tower-service` is the
+# tiny trait-only crate axum / hyper / tower / tower-http already all
+# pull transitively, so this adds NO new crate to `Cargo.lock` (the full
+# `tower` toolkit stays a dev-dependency, for the test `ServiceExt`).
+tower-service = "0.3"
+# v1.0.0 #3467 (EPIC #3466) — `ai-memory wake-hub` framing. `tokio-util`'s
+# `LengthDelimitedCodec` is the `max_frame_length`-bounded framer on the hub's
+# Unix-socket wire, and `bytes::Bytes` is what makes a topic fan-out refcount
+# ONE encoded buffer across N recipients instead of copying it N times.
+# Both crates are ALREADY in `Cargo.lock` (tokio-util via the tokio family,
+# bytes via tokio/axum/hyper) with exactly the dependency set the `codec`
+# feature needs — bytes, futures-core, futures-sink, pin-project-lite, tokio —
+# so promoting them to direct dependencies adds ZERO new entries to the lock
+# file. Same "promote a transitive to a direct dep so the import is explicit"
+# precedent as `tower-service`, `subtle` and `hex` above. The wake-hub
+# transport decision (rust-a2a `2026-09-02-wake-hub-implementation-decision.md`)
+# is explicitly ZERO NEW THIRD-PARTY CRATES; Google's cargo-vet covers
+# tokio/tokio-util/bytes/ed25519-dalek and none of the broker alternatives.
+tokio-util = { version = "0.7", features = ["codec"] }
+bytes = "1"
 # rustls 0.23 requires an explicit CryptoProvider — `ring` matches
 # reqwest's default for the sync-daemon, keeping a single provider
 # across the process. PEM parsing is handled by
@@ -102,6 +150,18 @@ hmac = "0.12"
 # form). Introduced ONLY as the cid address function; the inner content
 # digest + the whole audit spine stay on `sha2`.
 blake3 = "1.5"
+# v1.0.0 #2064 (TRACT-gap G16, #1830) — Reed-Solomon erasure coding for the
+# opt-in archive cold-tier redundancy layer (`src/erasure`). OPERATOR-
+# AUTHORIZED dependency (2026-07-18, sole-authority rule): the #1830 2x5
+# adversarial vote (4d3ea1c5) UNANIMOUSLY rejected hand-rolling a GF(2^8)
+# codec (a codec bug corrupts the cold tier irrecoverably), so the vetted
+# crate IS the design. Vetting evidence (recorded in the introducing PR):
+# crates.io since 2023-11, 1.77M downloads (670k recent), maintained
+# (3.1.0 2025-10-14), MIT AND BSD-3-Clause (Apache-2.0-compatible), zero
+# RustSec advisories, MSRV 1.82 <= our 1.98. O(n log n) Leopard-RS
+# (GF(2^16)) with SIMD on x86-64 + AArch64; the shard on-disk format is
+# this crate's codec format (resolves the vote's T4 freeze concern).
+reed-solomon-simd = "3.1"
 # v0.7.0 (issue #654 MVP attestation) — hex-encode the SHA-256 of model
 # weight files for `src/inference::AttestedWeights`. Already pulled in
 # transitively via several other crates; promoted to a direct dep so
@@ -173,9 +233,10 @@ zeroize = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 
 # Semantic embedding support
-candle-core = "0.10"
-candle-nn = "0.10"
-candle-transformers = "0.10"
+# Caret floor 0.11.1 (admits 0.11.x >= 0.11.1): 0.11.0 still resolves zip 8 (RUSTSEC-2026-0429, #8472), so the floor must not admit it.
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
 # v0.7.0 #1070 (Agent QC follow-up) — `default-features = false`
 # strips the implicit `default-tls = [native-tls]` chain that pulled
 # openssl-sys into every build, breaking the mobile-runtime Android
@@ -225,7 +286,11 @@ tempfile = "3"
 # standard for `Capabilities`-style bitmask types. `thiserror` gives
 # us the typed `StoreError` the red-team asked for on #222. All three
 # are small, pure-Rust, MIT/Apache dual-licensed.
-async-trait = { version = "0.1", optional = true }
+# #2678 — non-optional. The federation push-DLQ trait needs object-safe
+# async methods on the DEFAULT (sqlite-only) build; gating it under `sal`
+# compiled the sink out of every shipped binary while migrations still
+# created the table and metrics still advertised depth=0 as healthy.
+async-trait = "0.1"
 bitflags = { version = "2", optional = true }
 thiserror = { version = "2", optional = true }
 
@@ -235,6 +300,7 @@ thiserror = { version = "2", optional = true }
 # the `vector` type used by the hybrid-recall path.
 sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
 pgvector = { version = "0.4", optional = true, features = ["sqlx"] }
+notify = { version = "8.2.0", optional = true }
 
 # v0.6.0.0 — SQLite variant selection. Default builds the standard
 # bundled SQLite (matching pre-v0.6.0.0 behavior byte-for-byte). The
@@ -244,6 +310,7 @@ pgvector = { version = "0.4", optional = true, features = ["sqlx"] }
 # Operators who want encryption at rest also supply
 # `--db-passphrase-file <path>` at daemon startup to unlock the DB.
 [features]
+test-support = []
 # ARCH-11 (FX-C4-batch2, 2026-05-26) — every flag listed below MUST
 # have at least one `cfg(feature = "<name>")` consumer in `src/` or
 # `tests/`, OR be enumerated in the carve-out list in
@@ -257,7 +324,7 @@ sqlite-bundled = ["rusqlite/bundled"]
 sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 # v0.7 — Storage Abstraction Layer. `sal` brings in the trait + SqliteStore
 # adapter. `sal-postgres` layers on the Postgres/pgvector backend.
-sal = ["dep:async-trait", "dep:bitflags", "dep:thiserror"]
+sal = ["dep:bitflags", "dep:thiserror"]
 sal-postgres = ["sal", "dep:sqlx", "dep:pgvector"]
 # W11/S11b — opt-in feature for tests that pull large model weights at runtime
 # (BERT cross-encoder, MiniLM, etc.). Off by default so CI doesn't download
@@ -273,15 +340,41 @@ test-with-models = []
 e2e = []
 # #1765 (v0.8.0) — OS-agnostic remote syslog sink: RFC 5424 over TCP, with
 # optional rustls TLS (RFC 5425), to a collector/SIEM. Pure network I/O so it
-# behaves identically on Linux/macOS/Windows/mobile. OFF by default and
+# behaves identically on Linux/macOS/mobile. OFF by default and
 # zero-cost when off (the `LogSink::Syslog` writer + framer in `src/logging.rs`
 # are entirely `#[cfg(feature = "syslog")]`-gated). Reuses the existing rustls
 # 0.23 + chrono + gethostname deps — NO new dependency (the re-scope dropped the
 # Linux-only journald sink, avoiding the operator-gated dep additions of the
 # original #1765). cfg(feature) consumer: `src/logging.rs` (arch-11 audit).
 syslog = []
+# #1978 (v1.0.0) — OPT-IN inotify/FSEvents/ReadDirectoryChangesW-backed L3
+# watch path (the `notify` crate, notify-rs org, CC0-1.0). OFF by default:
+# the std-only `std::fs::metadata` poll loop stays the portable default and
+# the build is byte-identical when this flag is off (the `notify` dep is not
+# compiled). When ON, `run_watch_daemon` first tries the event-driven loop
+# and FALLS BACK to the poll loop on any init failure (unsupported platform,
+# watch-limit exhaustion, no watchable dir) so capture never silently stops
+# (North Star: DEGRADE, never corrupt). cfg(feature) consumer:
+# `src/recover/watcher.rs` (arch-11 audit).
+fs-notify = ["dep:notify"]
+# v1.0.0 #1860 — OPT-IN vectorlite ANN backend scaffolding. OFF by
+# default and deliberately NOT in any CI job or release channel: the
+# vectorlite native library (an Apache-2.0 C++ SQLite loadable
+# extension; NO Rust crate exists — the crates.io `vectorlite` name is
+# an unrelated project) cannot be acquired reproducibly across the
+# 3-OS CI matrix + 5 release channels, which is the plan-killer #1860
+# itself documents. This feature adds ZERO build-time acquisition: it
+# only enables rusqlite's `load_extension` API (still bundled SQLite)
+# and compiles `src/vectorlite.rs`, which loads an OPERATOR-ACQUIRED
+# extension binary at runtime from AI_MEMORY_VECTORLITE_EXTENSION
+# (see scripts/fetch-vectorlite.sh) and FAILS CLOSED to the default
+# pure-Rust HNSW backend on any load/smoke failure. cfg(feature)
+# consumers: `src/vectorlite.rs`, `src/lib.rs`, `src/hnsw.rs`,
+# `tests/vectorlite_1860.rs` (arch-11 audit).
+vectorlite = ["rusqlite/load_extension"]
 
 [dev-dependencies]
+ai-memory = { path = ".", features = ["test-support"] }
 proptest = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 uuid = { version = "1", features = ["v4", "v7"] }
@@ -290,20 +383,20 @@ tempfile = "3"
 # v0.7.0 Cluster-F PERF regression suite (`tests/cluster_f_perf_regressions.rs`)
 # needs `Connection::trace` to count individual statements fired during
 # recall, so the `trace` feature on rusqlite is dev-only. Production
-# builds keep the bare `rusqlite = { version = "0.32" }` import — the
-# trace surface compiles into a no-op without this feature.
-rusqlite = { version = "0.32", features = ["trace"] }
+# builds enable only the production `functions` surface; the `trace` surface
+# compiles into a no-op outside dev/test builds.
+rusqlite = { version = "0.32", features = ["functions", "trace"] }
 tower = { version = "0.5", features = ["util"] }
 # Wave 4 (v0.6.3) — TLS test fixture generator. Pinned to an exact version
 # so cert / key / fingerprint bytes stay stable across machines (rcgen's
 # RNG is seeded but its DER encoding can shift between minor releases).
-rcgen = { version = "=0.14.7", default-features = false, features = ["pem", "ring"] }
 # W6 (v0.6.3) — re-declare tokio for tests with the `test-util` feature
 # turned on so `tokio::test(start_paused = true)` and `tokio::time::advance`
 # (used by the daemon_runtime gc/wal-checkpoint loop tests) compile. The
 # production tokio dep keeps just "full" to avoid leaking the test-util
 # surface into release binaries.
-tokio = { version = "1", features = ["full", "test-util"] }
+# #3745 — same 1.52.1 floor as the runtime dependency above.
+tokio = { version = "1.52.1", features = ["full", "test-util"] }
 # W7 (v0.6.3) / I7 — binary-spawn integration tests. `assert_cmd` and
 # `predicates` are the standard pair for CLI subprocess assertions; the
 # production `reqwest` dep already has the `blocking` feature on, which
@@ -347,6 +440,32 @@ libc = "0.2"
 # hash chain, not the file flag.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# CONFIG-1 full-spectrum AI-NHI acceptance harness (sqlite-bundled build).
+# Declared explicitly because it lives in the tests/acceptance/ subdirectory
+# (cargo only auto-discovers tests/*.rs at the TOP level, not subdirectories).
+# Drives the compiled `ai-memory serve` sqlite daemon end-to-end as ONE
+# attested NHI identity (X-Agent-Id + Ed25519 write-attestation) across the
+# full tool surface, plus durability-across-restart, at-rest encryption, and
+# crypto-erase invariants — see the module docs in the file.
+# #3858 — `examples/fed_issue.rs` carries a `#[cfg(test)]` module (nine tests, among them
+# the #3783 0600-credential pin). An `[[example]]` target defaults to `test = false`, so
+# plain `cargo test` built the example as a binary and never compiled or ran that module —
+# on any CI posture, ever. `test = true` makes it a real test target everywhere.
+[[example]]
+name = "fed_issue"
+test = true
+
+[[test]]
+name = "acceptance_nhi_sqlite"
+path = "tests/acceptance/acceptance_nhi_sqlite.rs"
+
+# #3344 — durable embed-skip DENIED/ALLOWED coverage. The sqlite DENIED
+# gate and (when sal-postgres + AI_MEMORY_TEST_POSTGRES_URL) the pg twin
+# sit on the SAL `MemoryStore` trait, which is `sal`-gated.
+[[test]]
+name = "embed_skip_undecryptable_3344"
+required-features = ["sal"]
 
 [[bench]]
 name = "recall"
@@ -436,23 +555,27 @@ bin-dir = "ai-memory"
 pkg-fmt = "tgz"
 
 [patch.crates-io]
-# C1 — `paste` 1.x is unmaintained (RUSTSEC-2024-0436). The crate is now
-# vendored under `vendor/paste/` (#2050; release/v1.0.0 commit b835cadfa,
-# main port PR #7128) and patched in from the `path` entry below, so the
-# build is self-contained and rebuildable offline. The former
-# alphaonedev/paste fork (rev `6a30252`) was deleted and is unfetchable.
-# Cargo's `[patch.crates-io]` rejects a same-source registry-to-registry
-# rename, so the two remaining migration paths to `pastey` (a
-# community-maintained drop-in fork) stay open as future options:
+# C1 — `paste` 1.x is unmaintained (RUSTSEC-2024-0436). The recommended
+# migration target is `pastey`, a community-maintained drop-in fork on
+# crates.io. Cargo's `[patch.crates-io]` rejects a same-source
+# registry-to-registry rename (it requires the patch source to differ
+# from the registry), so two viable swap paths exist:
 #
 #   1. Vendor a chosen pastey release into `vendor/pastey/` and patch
-#      from a `path = "vendor/pastey"` entry.
+#      from a `path = "vendor/pastey"` entry. This is the audit-clean
+#      path: the third-party source lands in-tree under our review and
+#      is rebuildable offline.
 #
 #   2. Patch from a vetted git mirror under our control (e.g. fork
-#      `pastey` into `alphaonedev/pastey` then pin a tag here).
+#      `pastey` into `alphaonedev/pastey` then pin a tag here). Avoids
+#      vendoring but adds a second fork to maintain.
 #
-# No direct caller in this repo invokes `paste::paste!`; the patch only
-# feeds transitive consumers (gemm-*, candle-*, etc.).
+# Until either path lands, we hold on the existing alphaonedev/paste
+# fork pinned to rev `6a30252`. That fork is the maintained substitute
+# under our org's control and addresses the RUSTSEC advisory by
+# pointing cargo-audit at code we attest to. No direct caller in this
+# repo invokes `paste::paste!`; the substitution only feeds transitive
+# consumers (gemm-*, candle-*, etc.).
 paste = { path = "vendor/paste" }  # #2050: vendored (alphaonedev/paste fork deleted; rev 6a30252 unfetchable). Self-contained for cold CI.
 
 [profile.release]
@@ -520,6 +643,18 @@ lto = false
 codegen-units = 16
 incremental = false
 
+# #7188 - shrink the dev/test target. The linux-fed enterprise-fed CI leg builds
+# every integration test binary with `--features sal-postgres` and its
+# per-runner `target/` reached ~166 GiB. Dependencies are never debugged in CI
+# (the workspace crate keeps the line tables the CARGO_PROFILE_DEV_DEBUG
+# workflow env asks for), so drop their debuginfo and strip it from linked
+# artifacts. A per-package override beats the profile-wide env value. Profile
+# sections only: no dependency edit, Cargo.lock unchanged; `[profile.release]`
+# is untouched.
+[profile.dev.package."*"]
+debug = 0
+strip = "debuginfo"
+
 # v0.7.0 #873 — codify the per-function size budget so future PRs cannot
 # silently grow new god-functions past the threshold. 250 lines is the
 # discipline anchor (any tool body that needs more than 250 lines is
@@ -542,7 +677,7 @@ too_many_lines = { level = "warn", priority = -1 }
 # target: `libai_memory.so` lands under `jniLibs/<abi>/` in the
 # `.aar`-compatible archive produced by `release.yml`'s
 # `mobile-android` job. Neither additional crate-type changes default
-# `cargo build` behavior on linux / macOS / windows — they just emit
+# `cargo build` behavior on linux / macOS — they just emit
 # additional artifacts under `target/<profile>/`. The C-callable FFI
 # surface itself lands in a follow-up (#1068 Layer 2 v0.7.x or
 # #1069 wrapper SDK); v0.7.0 Layer 2 only validates that the BUILD

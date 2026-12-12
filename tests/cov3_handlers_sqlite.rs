@@ -19,6 +19,8 @@
 #![allow(clippy::await_holding_lock)]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -44,9 +46,16 @@ fn permissive_attestation_for_tests() {
     ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
 }
 
-fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
+fn sqlite_router() -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
+    sqlite_router_with_keys(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty())
+}
+
+fn sqlite_router_with_keys(
+    enrolled: ai_memory::handlers::identity_binding::EnrolledAgentKeys,
+) -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
     permissive_attestation_for_tests();
-    let db_tmp = tempfile::NamedTempFile::new().expect("db tempfile");
+    let enrolled = std::sync::Arc::new(enrolled);
+    let db_tmp = crate::tmp_retain::SidecarTempFile::new().expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -71,7 +80,7 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
         store: Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore"),
         ),
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -80,17 +89,26 @@ fn sqlite_router() -> (axum::Router, tempfile::NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: enrolled.clone(),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: enrolled,
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_tmp)
 }
@@ -276,6 +294,31 @@ async fn recall_get_with_context_is_200() {
     assert_eq!(body["mode"], "keyword");
 }
 
+/// F-L8a — the sqlite HTTP recall branch MUST emit the additive
+/// `meta.semantic_withheld` block (never absent), so a JSON-only HTTP NHI
+/// has the same in-band withheld signal the MCP surface gained. This router
+/// has no embedder, so recall is keyword-only: the block is present, MEASURED
+/// (this is a sqlite funnel that threads telemetry), and a truthful zero —
+/// no semantic scoring ran, so nothing was withheld from it.
+#[tokio::test]
+async fn recall_http_sqlite_emits_semantic_withheld_meta_fl8a() {
+    let (r, _t) = sqlite_router();
+    let (status, body) = get(&r, "/api/v1/recall?context=hello%20world&limit=5").await;
+    assert_eq!(status, StatusCode::OK);
+    let sw = &body["meta"]["semantic_withheld"];
+    assert_eq!(
+        sw["measured"], true,
+        "sqlite HTTP recall is a MEASURED funnel; got: {body}"
+    );
+    assert_eq!(
+        sw["total"], 0,
+        "keyword-only recall withholds nothing from semantic scoring; got: {sw}"
+    );
+    assert_eq!(sw["space_mismatch"], 0);
+    assert_eq!(sw["unverified_space"], 0);
+    assert_eq!(sw["dim_mismatch"], 0);
+}
+
 #[tokio::test]
 async fn recall_get_invalid_as_agent_is_400() {
     let (r, _t) = sqlite_router();
@@ -367,7 +410,14 @@ async fn recall_get_verbose_provenance_header() {
 /// make progress); completion is itself the no-deadlock proof.
 #[tokio::test(flavor = "current_thread")]
 async fn recall_post_sqlite_populates_observations_ledger_1710() {
-    let (r, db_tmp) = sqlite_router();
+    let token = "cov3-bound-key-1710";
+    let enrolled = ai_memory::handlers::identity_binding::EnrolledAgentKeys::from_map(
+        std::collections::HashMap::from([(
+            ai_memory::handlers::identity_binding::api_key_sha256_hex(token),
+            "ai:cov3-tester".to_string(),
+        )]),
+    );
+    let (r, db_tmp) = sqlite_router_with_keys(enrolled);
 
     // (1) Store a memory the recall will return. The `post_json` helper
     // sends `x-agent-id: ai:cov3-tester` so the caller principal resolves.
@@ -394,14 +444,30 @@ async fn recall_post_sqlite_populates_observations_ledger_1710() {
         "store failed: {store_status} {store_body}"
     );
 
-    // (2) Recall it over the sqlite HTTP branch. If the ledger write
-    // re-acquired the lock this call would never return.
-    let (status, body) = post_json(
-        &r,
-        "/api/v1/recall",
-        json!({"context": "observations", "namespace": "ns-1710", "limit": 10}),
-    )
-    .await;
+    // (2) Recall it over the sqlite HTTP branch with the bound agent key
+    // (#10646 G-06: recall_observations stamps authenticated principals, not
+    // unauthenticated bare X-Agent-Id claims).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/recall")
+        .header("content-type", "application/json")
+        .header("x-agent-id", "ai:cov3-tester")
+        .header(ai_memory::HEADER_API_KEY, token)
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "context": "observations",
+                "namespace": "ns-1710",
+                "limit": 10
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp = r.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     assert_eq!(status, StatusCode::OK, "recall failed: {body}");
     assert!(
         body["count"].as_i64().unwrap_or(0) >= 1,
@@ -499,7 +565,7 @@ async fn link_delete_unknown_field_is_400() {
 }
 
 #[tokio::test]
-async fn link_delete_nonexistent_source_returns_deleted_false() {
+async fn link_delete_nonexistent_source_returns_404_not_found_8994() {
     let (r, _t) = sqlite_router();
     let (status, body) = delete_json(
         &r,
@@ -507,8 +573,10 @@ async fn link_delete_nonexistent_source_returns_deleted_false() {
         json!({"source_id": "ghostsrc", "target_id": "ghosttgt", "relation": "related_to"}),
     )
     .await;
+    // #9466 E-1 — neither endpoint exists: returns the same `200 {"deleted": false}`
+    // a missing edge gives (no existence oracle, no DELETE).
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["deleted"], false);
+    assert_eq!(body, json!({"deleted": false}));
 }
 
 #[tokio::test]
@@ -724,4 +792,47 @@ async fn entity_get_by_alias_invalid_namespace_is_400() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// #3707 R1 (reviewer-f2r) — both populations through ONE sink. An own
+/// refusal reaches the caller verbatim as a 400 (present). A storage fault
+/// wrapped in a `.context("literal")` is an opaque 500 (absent: neither the
+/// context label nor the driver's text crosses). The previous arm classified
+/// by carrier type (`&'static str` / `String`) and anyhow's `downcast_ref`
+/// matched the context label, so a driver fault came back as an unlogged 400.
+#[tokio::test]
+async fn route_1111_export_reflection_context_wrapped_fault_is_opaque_500_3707() {
+    let (r, db_tmp) = sqlite_router();
+
+    // PRESENT — the own refusal, verbatim.
+    let (status, body) = post_json(&r, "/api/v1/memory_export_reflection", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], ai_memory::errors::msg::MEMORY_ID_REQUIRED);
+
+    // Induce a fault under the `.context("reading reflection substrate")`
+    // wrapper: the substrate's first query can no longer find `memories`.
+    {
+        let conn = rusqlite::Connection::open(db_tmp.path()).expect("open the router's db file");
+        conn.execute_batch("ALTER TABLE memories RENAME TO memories_gone;")
+            .expect("rename memories");
+    }
+
+    // ABSENT — the fault is a 500 with the opaque body; no label, no driver text.
+    let (status, body) = post_json(
+        &r,
+        "/api/v1/memory_export_reflection",
+        json!({"memory_id": "mem-any"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(body["error"], ai_memory::errors::msg::INTERNAL_SERVER_ERROR);
+    let text = body.to_string();
+    assert!(
+        !text.contains("reading reflection substrate"),
+        "the context label crossed to the caller: {text}"
+    );
+    assert!(
+        !text.contains("no such table") && !text.contains("memories_gone"),
+        "driver text crossed to the caller: {text}"
+    );
 }

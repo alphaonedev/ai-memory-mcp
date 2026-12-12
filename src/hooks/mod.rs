@@ -51,7 +51,8 @@ pub mod pre_store;
 // G1's `use crate::hooks::HookEvent` (and the
 // `crate::hooks::config::HookEvent` compatibility alias) resolving.
 pub use chain::{
-    AskUserPrompt, ChainResult, HookChain, dispatch_pre_event_enforced, fire_on_index_eviction,
+    AskUserPrompt, ChainResult, HookChain, PAYLOAD_KEY_NAMESPACE, PAYLOAD_KEY_NAMESPACES,
+    dispatch_pre_event_enforced, fire_on_index_eviction, payload_namespaces,
     spawn_eviction_observer, spawn_post_event_observer,
 };
 pub use config::{FailMode, HookConfig, HookMode, HooksConfigError};
@@ -79,9 +80,8 @@ pub use executor::{
 // can both reach for the canonical type without a deeper import.
 pub use timeouts::{
     EventClass, HOT_PATH_CLASS_DEADLINE_MS, INDEX_CLASS_DEADLINE_MS, READ_CLASS_DEADLINE_MS,
-    TRANSCRIPT_CLASS_DEADLINE_MS, WRITE_CLASS_DEADLINE_MS, class_deadline,
-    class_deadline_for_event, event_class, per_hook_budget_ms, record_timeout_violation,
-    timeout_violations_total,
+    WRITE_CLASS_DEADLINE_MS, class_deadline, class_deadline_for_event, event_class,
+    per_hook_budget_ms, record_timeout_violation, timeout_violations_total,
 };
 // G10 — pre_recall_expand hot-path helper.
 pub use recall::{PreRecallOutcome, apply_pre_recall_expand};

@@ -9,15 +9,17 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -96,7 +98,7 @@ fn build_router_fixture(db_path: &std::path::Path) -> axum::Router {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -105,17 +107,30 @@ fn build_router_fixture(db_path: &std::path::Path) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -166,23 +181,54 @@ async fn delete_link_as(
     (status, v)
 }
 
+async fn get_links_as(router: &axum::Router, caller: &str, id: &str) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/links/{id}"))
+        .header("x-agent-id", caller)
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 #[tokio::test]
 async fn bob_cannot_create_link_rooted_at_alice_memory_941() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/test", &json!({}));
     let target = seed_memory(tmp.path(), "ai:alice", "link-gate/test", &json!({}));
     let router = build_router_fixture(tmp.path());
-    let (status, _body) = post_link_as(&router, "ai:bob", &alice_src, &target).await;
+    let (status, body) = post_link_as(&router, "ai:bob", &alice_src, &target).await;
+    // #8994 — alice's PRIVATE source is not readable by bob, so the refusal
+    // is the one source not-found answer an absent id gets (pre-#8994 a
+    // 403, an existence oracle). The link is still refused and not written.
     assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
+        (status, &body),
+        (
+            StatusCode::NOT_FOUND,
+            &json!({"error": "source memory not found", "source_id": alice_src})
+        ),
         "bob must NOT be able to create a link rooted at alice's source memory"
+    );
+    let (owner_view, links) = get_links_as(&router, "ai:alice", &alice_src).await;
+    assert_eq!(owner_view, StatusCode::OK, "{links}");
+    assert_eq!(
+        links["links"].as_array().map(Vec::len),
+        Some(0),
+        "nothing written: {links}"
     );
 }
 
 #[tokio::test]
 async fn owner_can_create_own_link_941() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/own", &json!({}));
     let target = seed_memory(tmp.path(), "ai:alice", "link-gate/own", &json!({}));
     let router = build_router_fixture(tmp.path());
@@ -196,32 +242,66 @@ async fn owner_can_create_own_link_941() {
 
 #[tokio::test]
 async fn bob_cannot_delete_alice_link_939() {
-    let tmp = NamedTempFile::new().expect("tempfile");
-    let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/del", &json!({}));
+    let tmp = SidecarTempFile::new().expect("tempfile");
+    let alice_src = seed_memory(
+        tmp.path(),
+        "ai:alice",
+        "link-gate/del",
+        &json!({"scope": "collective"}),
+    );
     let alice_tgt = seed_memory(tmp.path(), "ai:alice", "link-gate/del", &json!({}));
     let router = build_router_fixture(tmp.path());
     let (s1, _) = post_link_as(&router, "ai:alice", &alice_src, &alice_tgt).await;
     assert_eq!(s1, StatusCode::CREATED);
-    let (s2, _) = delete_link_as(&router, "ai:bob", &alice_src, &alice_tgt).await;
+    let (s2, body) = delete_link_as(&router, "ai:bob", &alice_src, &alice_tgt).await;
+    // #9466 — bob owns neither endpoint of an existing link, so DELETE
+    // refuses with 403 NOT_OWNER and leaves the link intact.
     assert_eq!(
         s2,
         StatusCode::FORBIDDEN,
-        "bob owns neither endpoint → must NOT delete"
+        "bob owns neither endpoint → must NOT delete: {body}"
+    );
+    assert_eq!(
+        body["code"], "NOT_OWNER",
+        "bob owns neither endpoint → NOT_OWNER: {body}"
+    );
+    let (owner_view, links) = get_links_as(&router, "ai:alice", &alice_src).await;
+    assert_eq!(owner_view, StatusCode::OK, "{links}");
+    assert_eq!(
+        links["links"].as_array().map(Vec::len),
+        Some(1),
+        "the link survives: {links}"
     );
 }
 
 #[tokio::test]
 async fn either_endpoint_owner_can_delete_link_939() {
-    let tmp = NamedTempFile::new().expect("tempfile");
-    let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/del2", &json!({}));
+    let tmp = SidecarTempFile::new().expect("tempfile");
+    // The source must be READABLE by bob: PR 9390 L3 refuses a target owner
+    // whose source is hidden with the decoy not-found answer (pinned in
+    // tests/enforce_identity_funnel_9341.rs, the L3 cell), so symmetric
+    // severance is exercised on a collective source alice owns.
+    let alice_src = seed_memory(
+        tmp.path(),
+        "ai:alice",
+        "link-gate/del2",
+        &json!({"scope": "collective"}),
+    );
     let bob_tgt = seed_memory(tmp.path(), "ai:bob", "link-gate/del2", &json!({}));
     let router = build_router_fixture(tmp.path());
     let (s1, _) = post_link_as(&router, "ai:alice", &alice_src, &bob_tgt).await;
     assert_eq!(s1, StatusCode::CREATED);
-    let (s2, _) = delete_link_as(&router, "ai:bob", &alice_src, &bob_tgt).await;
+    let (s2, body) = delete_link_as(&router, "ai:bob", &alice_src, &bob_tgt).await;
     assert_eq!(
-        s2,
-        StatusCode::OK,
-        "bob owns the target → symmetric severance permitted"
+        (s2, &body),
+        (StatusCode::OK, &json!({"deleted": true})),
+        "bob owns the target of a visible source → symmetric severance permitted"
+    );
+    let (owner_view, links) = get_links_as(&router, "ai:alice", &alice_src).await;
+    assert_eq!(owner_view, StatusCode::OK, "{links}");
+    assert_eq!(
+        links["links"].as_array().map(Vec::len),
+        Some(0),
+        "the link is gone: {links}"
     );
 }

@@ -16,6 +16,7 @@
               "null"
             ]
           },
+          "citations": {},
           "confidence": {
             "format": "double",
             "type": [
@@ -94,6 +95,7 @@
               "null"
             ]
           },
+          "source_span": {},
           "source_uri": {
             "type": [
               "string",
@@ -117,6 +119,18 @@
           },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -128,7 +142,7 @@
       "name": "memory_store"
     },
     {
-      "description": "Recall memories relevant to a",
+      "description": "Recall memories relevant to a context (ranked)",
       "inputSchema": {
         "definitions": {
           "KindsFilter": {
@@ -146,6 +160,13 @@
           }
         },
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "as_agent": {
             "type": [
               "string",
@@ -254,6 +275,13 @@
               "null"
             ]
           },
+          "valid_at": {
+            "title": "1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "verbose_provenance": {
             "type": [
               "boolean",
@@ -312,6 +340,13 @@
           "query": {
             "type": "string"
           },
+          "source_uri": {
+            "title": "3171 — exact `source_uri` filter (honoured but undeclared until the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tier": {
             "type": [
               "string",
@@ -360,6 +395,13 @@
               "string",
               "null"
             ]
+          },
+          "valid_at": {
+            "title": "1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -367,7 +409,7 @@
       "name": "memory_list"
     },
     {
-      "description": "Load top-k recent +",
+      "description": "Load top-k recent + high-priority memories from a Family",
       "inputSchema": {
         "properties": {
           "family": {
@@ -426,6 +468,13 @@
       "description": "Delete a memory by ID.",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -447,6 +496,13 @@
       "description": "Promote a memory to long (or",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the governance / capability-binding subject for this promote.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -477,7 +533,7 @@
       "name": "memory_promote"
     },
     {
-      "description": "Bulk delete memories matching a",
+      "description": "Bulk delete memories matching a pattern",
       "inputSchema": {
         "properties": {
           "capability": {
@@ -519,6 +575,13 @@
       "description": "Update an existing memory by ID",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -533,6 +596,24 @@
             ]
           },
           "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_append": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_replace_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_replace_to": {
             "type": [
               "string",
               "null"
@@ -612,6 +693,12 @@
               "string",
               "null"
             ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -622,9 +709,16 @@
       "name": "memory_update"
     },
     {
-      "description": "Get a specific memory by ID,",
+      "description": "Get a specific memory by ID",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           }
@@ -637,7 +731,7 @@
       "name": "memory_get"
     },
     {
-      "description": "Discover runtime capabilities",
+      "description": "Discover runtime capabilities; full per-tool docs: verbose=true",
       "inputSchema": {
         "properties": {
           "accept": {
@@ -764,7 +858,7 @@
       "name": "memory_capture_turn"
     },
     {
-      "description": "Trigger garbage collection on",
+      "description": "Trigger garbage collection on expired memories (archives first WHEN ENABLED)",
       "inputSchema": {
         "properties": {
           "dry_run": {
@@ -779,9 +873,16 @@
       "name": "memory_gc"
     },
     {
-      "description": "Set a memory as the",
+      "description": "Set a memory as the standard/policy for a namespace",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the principal the #929/#2541 ownership gate compares against",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "governance": {},
           "id": {
             "type": "string"
@@ -826,9 +927,16 @@
       "name": "memory_namespace_get_standard"
     },
     {
-      "description": "Clear the standard/policy for a",
+      "description": "Clear the standard/policy for a namespace",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the principal the #1777 ownership gate compares against the",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "namespace": {
             "type": "string"
           }
@@ -863,7 +971,7 @@
       "name": "memory_pending_list"
     },
     {
-      "description": "Approve a pending action",
+      "description": "Approve a pending action.",
       "inputSchema": {
         "definitions": {
           "ApproverSignatureArg": {
@@ -881,6 +989,13 @@
           }
         },
         "properties": {
+          "agent_id": {
+            "title": "3171 — the APPROVER identity: the subject of the self-approval",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "approvals": {
             "items": {
               "$ref": "#/definitions/ApproverSignatureArg"
@@ -908,9 +1023,16 @@
       "name": "memory_pending_approve"
     },
     {
-      "description": "Reject a pending action",
+      "description": "Reject a pending action.",
       "inputSchema": {
         "properties": {
+          "agent_id": {
+            "title": "3171 — the id written as `decided_by` on the governance-ledger row.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },

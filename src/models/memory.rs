@@ -29,7 +29,7 @@ const KIND_PROVENANCE_LLM: &str = "llm";
 ///
 /// `Observation` and `Reflection` exist since v0.7.0. `Persona`
 /// landed in v0.7.0 QW-2 (schema v36) as the substrate-native
-/// Tencent-pattern L3 persona artefact.
+/// System Y-pattern L3 persona artefact.
 ///
 /// v0.7.x Form 6 (issue #759) — Batman taxonomy extension. The
 /// `Concept | Entity | Claim | Relation | Event | Conversation |
@@ -279,6 +279,41 @@ impl std::fmt::Display for MemoryKind {
     }
 }
 
+/// v1.0.0 [#2402] — one row in the operator's quarantine listing.
+///
+/// Plaintext IDENTIFYING metadata ONLY — deliberately NOT `content`. A
+/// quarantined row is untrusted input by construction (the #1948 route-IN is
+/// an UNATTRIBUTED federation write), and its content may additionally be
+/// sealed at rest, where the `content` column holds an empty sentinel rather
+/// than the memory. Projecting it into this new operator lane would either
+/// surface untrusted bytes where nothing asked for them or render the
+/// sentinel as though it were the text. The operator adjudicates from the
+/// identity, releases, and then reads the row through the ordinary
+/// decrypting, governed lanes.
+///
+/// [#2402]: https://github.com/alphaonedev/ai-memory-mcp/issues/2402
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantinedMemory {
+    /// Memory id — the argument to `ai-memory quarantine release`.
+    pub id: String,
+    /// Namespace the row was written into.
+    pub namespace: String,
+    /// Row title (never sealed at rest; only `content` is).
+    pub title: String,
+    /// `memories.source` role label (e.g. `federation`), i.e. WHICH lane
+    /// admitted it — the first thing an operator needs to adjudicate.
+    pub source: String,
+    /// `memories.memory_kind` discriminator.
+    pub memory_kind: String,
+    /// RFC3339 creation timestamp.
+    pub created_at: String,
+    /// RFC3339 last-update timestamp (quarantining bumps it).
+    pub updated_at: String,
+    /// #3945 / #10646 G-14 — held lifecycle state (`"quarantined"` or `"contaminated"`).
+    #[serde(default)]
+    pub lifecycle_state: String,
+}
+
 /// v0.8.0 Pillar 2 (#1709) — typed-cognition lifecycle state stored on the
 /// `memories.lifecycle_state` column (schema v64).
 ///
@@ -335,6 +370,25 @@ pub enum LifecycleState {
     /// self-exfiltration, no self-quarantine). Terminal; cleared only via
     /// the route-out dequarantine helpers.
     Quarantined,
+    /// v1.0.0 #3324 (#3266 MVG) — system-only CONTAMINATION taint,
+    /// AUTO-PROPAGATED downstream over the provenance DAG when a root memory
+    /// is invalidated: every record transitively derived from the invalidated
+    /// root (the `derived_from` / `reflects_on` / `derives_from` subset P) is
+    /// stamped `Contaminated` by the transactional auto-stamp
+    /// [`crate::storage::stamp_contaminated_descendants`]. The row is STORED
+    /// (bytes converge, CRDT-safe — the durable memory TEXT is never touched)
+    /// but structurally hidden from every ordinary read/egress lane by the
+    /// fail-CLOSED [`lifecycle_visible_clause`] allow-list (it is ABSENT from
+    /// [`RECALL_VISIBLE_LIFECYCLE_STATES`]).
+    ///
+    /// Set ONLY by the system auto-stamp path via a raw UPDATE — it is ABSENT
+    /// from [`Self::can_transition_to`] and REJECTED by
+    /// [`crate::validate::validate_lifecycle_state`] as caller input (a caller
+    /// can neither self-contaminate nor clear a taint). Terminal for caller
+    /// purposes. The auto-stamp is REVERSIBLE: it records the pre-taint
+    /// `lifecycle_state` in `metadata.contamination.prior_lifecycle_state` so a
+    /// future `swarm_rewind` can restore the exact prior state.
+    Contaminated,
 }
 
 impl LifecycleState {
@@ -349,6 +403,7 @@ impl LifecycleState {
             Self::Abandoned => "abandoned",
             Self::Tombstoned => "tombstoned",
             Self::Quarantined => "quarantined",
+            Self::Contaminated => "contaminated",
         }
     }
 
@@ -365,6 +420,7 @@ impl LifecycleState {
             "abandoned" => Some(Self::Abandoned),
             "tombstoned" => Some(Self::Tombstoned),
             "quarantined" => Some(Self::Quarantined),
+            "contaminated" => Some(Self::Contaminated),
             _ => None,
         }
     }
@@ -381,17 +437,24 @@ impl LifecycleState {
             Self::Abandoned,
             Self::Tombstoned,
             Self::Quarantined,
+            Self::Contaminated,
         ]
     }
 
     /// Terminal states accept no outbound transition. `Tombstoned` (the
-    /// v0.9.0 G13-mem logical-delete state) and `Quarantined` (the v1.0.0
-    /// R19/A3 system-only quarantine) are terminal like `Done` / `Abandoned`.
+    /// v0.9.0 G13-mem logical-delete state), `Quarantined` (the v1.0.0
+    /// R19/A3 system-only quarantine), and `Contaminated` (the v1.0.0 #3324
+    /// auto-propagated invalidation taint) are terminal like `Done` /
+    /// `Abandoned`.
     #[must_use]
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Done | Self::Abandoned | Self::Tombstoned | Self::Quarantined
+            Self::Done
+                | Self::Abandoned
+                | Self::Tombstoned
+                | Self::Quarantined
+                | Self::Contaminated
         )
     }
 
@@ -399,10 +462,14 @@ impl LifecycleState {
     /// from [`Self::can_transition_to`] (so the `memory_update` transition
     /// path can never reach them) AND rejected by
     /// [`crate::validate::validate_lifecycle_state`] as caller input. Set
-    /// only by the system tombstone / quarantine raw-UPDATE paths.
+    /// only by the system tombstone / quarantine / contamination
+    /// raw-UPDATE paths.
     #[must_use]
     pub fn is_system_only(self) -> bool {
-        matches!(self, Self::Tombstoned | Self::Quarantined)
+        matches!(
+            self,
+            Self::Tombstoned | Self::Quarantined | Self::Contaminated
+        )
     }
 
     /// Whether this state is surfaced on ordinary read/egress lanes
@@ -446,6 +513,33 @@ impl LifecycleState {
                 | (Self::Active, Self::Abandoned)
                 | (Self::Blocked, Self::Active)
                 | (Self::Blocked, Self::Abandoned)
+        )
+    }
+
+    /// Boids `#10646` (`G-16`) — whether a federation merge may move a stored
+    /// row from `self` to `to`.
+    ///
+    /// For non-overlay caller-visible states (`open`/`active`/`blocked`/`done`/`abandoned`),
+    /// this enforces the transitive closure of [`Self::can_transition_to`]:
+    /// multi-hop forward progress between sync batches (e.g. `open -> active -> done`
+    /// arriving as `open -> done`) is permitted, while backward transitions
+    /// (`active -> open`, `blocked -> open`) and terminal-state regressions
+    /// (`done -> *`, `abandoned -> *`) are rejected.
+    ///
+    /// System states (`tombstoned`, route-IN `quarantined`) are outside the
+    /// caller transition graph and keep their `#3750` / variant-B rules.
+    #[must_use]
+    pub fn can_federation_transition_to(self, to: Self) -> bool {
+        if self == to || !self.is_recall_visible() || !to.is_recall_visible() {
+            return true;
+        }
+        matches!(
+            (self, to),
+            (
+                Self::Open,
+                Self::Active | Self::Blocked | Self::Done | Self::Abandoned
+            ) | (Self::Active, Self::Blocked | Self::Done | Self::Abandoned)
+                | (Self::Blocked, Self::Active | Self::Done | Self::Abandoned)
         )
     }
 }
@@ -500,12 +594,21 @@ pub const RECALL_VISIBLE_LIFECYCLE_STATES: [LifecycleState; 5] = [
 /// `table_alias` is the memories-table alias in the host query (`"m"`,
 /// `"memories"`, or `""` for an unqualified column).
 #[must_use]
-pub fn lifecycle_visible_clause(table_alias: &str) -> String {
-    let col = if table_alias.is_empty() {
+/// Qualify the `lifecycle_state` column with a trusted SQL alias (bare when
+/// `table_alias` is empty) - the single spelling shared by the
+/// visibility-clause builders and the #2894 restore re-open assignment, so
+/// the alias qualification cannot drift between them (pm-v3.1
+/// hardcoded-literals ratchet: one named site, not three copies).
+fn qualified_lifecycle_col(table_alias: &str) -> String {
+    if table_alias.is_empty() {
         super::field_names::LIFECYCLE_STATE.to_string()
     } else {
         format!("{table_alias}.{}", super::field_names::LIFECYCLE_STATE)
-    };
+    }
+}
+
+pub fn lifecycle_visible_clause(table_alias: &str) -> String {
+    let col = qualified_lifecycle_col(table_alias);
     let mut list = String::new();
     for (i, state) in RECALL_VISIBLE_LIFECYCLE_STATES.iter().enumerate() {
         if i > 0 {
@@ -516,6 +619,180 @@ pub fn lifecycle_visible_clause(table_alias: &str) -> String {
         list.push('\'');
     }
     format!("AND ({col} IS NULL OR {col} IN ({list}))")
+}
+
+/// v1.0.0 #3690 / #3695 / #3699 — the `(title, namespace)` slot belongs to
+/// LIVE rows only: the predicate of the PARTIAL unique index both adapters
+/// carry from schema v100 (`idx_memories_title_ns` on sqlite,
+/// `memories_title_ns_uidx` on postgres). A consolidation tombstone gives
+/// its slot up, so a later store of the same title is a fresh, visible row
+/// and never a write INTO the hidden one (#3690: the CLI printed an id and
+/// `get`/`list`/`recall` never showed the text).
+///
+/// The text is spelled verbatim at every `ON CONFLICT (title, namespace)`
+/// target — an upsert only matches a partial index whose predicate it
+/// repeats — and in both v100 migration rungs; a structural test pins every
+/// target to this ONE const so a future target cannot drift back to the
+/// full form. Deliberately `<> 'tombstoned'` and NOT the recall allow-list
+/// (the #3690 vote, Q4): a quarantined or contaminated row KEEPS its slot,
+/// and the write funnels refuse to write into it with a typed conflict
+/// instead ([`LifecycleState::title_slot_admission`]) — widening the index
+/// would let a quarantine route-in insert beside a live row and diverge
+/// replicas, and would make dequarantine-on-attest collide with a live key
+/// holder. NULL-safe: the column is `NOT NULL DEFAULT 'open'`.
+pub const TITLE_SLOT_INDEX_PREDICATE: &str = "lifecycle_state <> 'tombstoned'";
+
+/// #3690 — what a write funnel may do when a row already holds the
+/// `(title, namespace)` it is about to claim. Derived ONCE from the row's
+/// [`LifecycleState`] and consulted by every CREATE funnel on both adapters
+/// BEFORE its statement runs, so the admission and the disposition read the
+/// same value (the #3730 rule: a gate that runs before the lookup that
+/// qualifies it is not a gate). #3750 — the FEDERATION funnels do NOT consult
+/// it, so on the replication path the #3730 gate is unenforced (a known gap,
+/// code fix deferred to v1.1). The same-id merge path also DIVERGES by backend
+/// for the system-only states (`quarantined` / `contaminated`), so there is no
+/// single mechanism to name here: sqlite `db::merge_inbound` reaches them
+/// through `db::get`, which HIDES a non-recall-visible row (#2402), so the write
+/// takes `insert_if_newer` (SQL-CASE LWW + a 5-key metadata rebuild that
+/// DESTROYS the contamination record); postgres `merge_inbound` reads the row
+/// RAW (no lifecycle filter) and field-merges via `merge_memory`
+/// (`crate::models::crdt_merge`), whose deep metadata merge PRESERVES it. For
+/// RECALL-VISIBLE states both backends field-merge via crdt_merge. That
+/// preserve-vs-destroy asymmetry is the #3905 cross-backend parity defect
+/// (described here, not fixed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleSlotAdmission {
+    /// The occupant is a live, caller-visible row: the funnel's ordinary
+    /// arm applies (merge / refuse / same-id CAS).
+    Occupied,
+    /// The occupant is a consolidation tombstone: it holds NO slot (the v100
+    /// partial index excludes it), so the write lands as a fresh row beside
+    /// it. Nothing is written into the tombstone.
+    Free,
+    /// The occupant is hidden for a SECURITY reason (`quarantined` /
+    /// `contaminated`) or an unknown future state: it keeps its slot, and
+    /// the write is refused with a typed conflict that does NOT name the
+    /// hidden row (#3695). Writing into it would launder the quarantine and
+    /// hand a peer-attributed row the local author's text.
+    Refused,
+}
+
+impl LifecycleState {
+    /// #3690 — the ONE admission predicate for a `(title, namespace)`
+    /// occupant, see [`TitleSlotAdmission`].
+    #[must_use]
+    pub fn title_slot_admission(self) -> TitleSlotAdmission {
+        if self == Self::Tombstoned {
+            TitleSlotAdmission::Free
+        } else if self.is_recall_visible() {
+            TitleSlotAdmission::Occupied
+        } else {
+            TitleSlotAdmission::Refused
+        }
+    }
+
+    /// #3690 — [`Self::title_slot_admission`] over the RAW column text a
+    /// write funnel just read. An unrecognised value (a state a newer binary
+    /// wrote) is NOT a live occupant the funnel may merge into and NOT a
+    /// tombstone that gave its slot up: it is [`TitleSlotAdmission::Refused`]
+    /// (fail-closed), so an older binary refuses rather than writes into a
+    /// row whose hiding reason it cannot read.
+    #[must_use]
+    pub fn title_slot_admission_for(raw: &str) -> TitleSlotAdmission {
+        Self::from_str(raw).map_or(TitleSlotAdmission::Refused, Self::title_slot_admission)
+    }
+    /// v1.0.0 #2894 - the ONE re-open predicate for a rollback restore: a
+    /// `restore_or_conflict` write that merges into a stored row re-opens it
+    /// (returns it to a caller-visible lifecycle) exactly when the STORED row
+    /// is a consolidation tombstone and the INCOMING snapshot is itself a
+    /// visible state. Every other combination keeps the stored lifecycle: a
+    /// stored visible row keeps its (possibly advanced) state (#1709 - the
+    /// plain re-store rule, unchanged), and a stored quarantined /
+    /// contaminated row is NEVER re-opened by a restore (those funnels refuse
+    /// before the statement runs, #3695). The statement-level twin
+    /// ([`crate::models::restore_reopen_lifecycle_assignment`], called by
+    /// BOTH adapters) renders this same decision into the restore `DO UPDATE`
+    /// arm so it holds atomically; this bool form is what unit tests pin
+    /// directly.
+    #[must_use]
+    pub fn restore_reopens_row(stored: Self, incoming: Self) -> bool {
+        stored == Self::Tombstoned && incoming.is_recall_visible()
+    }
+}
+
+/// #3690 — the ONE upsert conflict target for the `(title, namespace)` slot,
+/// on both adapters: an upsert matches a PARTIAL unique index only when its
+/// conflict target repeats the index predicate, so every
+/// `INSERT … ON CONFLICT` funnel that claims a title spells THIS (built from
+/// [`TITLE_SLOT_INDEX_PREDICATE`], pinned equal by a unit test) and never
+/// the bare `ON CONFLICT (title, namespace)` form, which would target an
+/// index that no longer exists at v100 and fail every upsert. The structural
+/// pin `tests/title_slot_conflict_targets_3690.rs` refuses a bare target
+/// anywhere under `src/`.
+pub const TITLE_SLOT_CONFLICT_TARGET: &str =
+    "ON CONFLICT (title, namespace) WHERE lifecycle_state <> 'tombstoned'";
+
+/// #3690 — the DO-UPDATE backstop every merge arm appends: the merge fires
+/// only when the occupant is caller-VISIBLE, so a `quarantined` /
+/// `contaminated` occupant makes the statement update nothing (zero
+/// `RETURNING` rows → the funnel's typed, non-naming conflict) even when a
+/// concurrent quarantine landed between the funnel's admission probe and
+/// its statement. Same allow-list as [`lifecycle_visible_clause`]; the
+/// tombstone case never reaches the arm because the index excludes it.
+#[must_use]
+pub fn title_slot_merge_backstop(table_alias: &str) -> String {
+    format!(
+        "{TITLE_SLOT_MERGE_BACKSTOP_HEAD} {}",
+        lifecycle_visible_clause(table_alias)
+    )
+}
+
+/// #3690 — the fixed head of [`title_slot_merge_backstop`]; a funnel that
+/// must DROP the backstop (the same-id tombstone restore, which re-targets
+/// the merge arm at the PRIMARY KEY) splits its literal here.
+pub const TITLE_SLOT_MERGE_BACKSTOP_HEAD: &str = "WHERE 1 = 1";
+
+/// v1.0.0 #2894 - the statement-level twin of
+/// [`LifecycleState::restore_reopens_row`] for the restore `DO UPDATE` arm.
+/// Called by BOTH adapters (sqlite `storage::INSERT_UPSERT_SQL`, postgres
+/// `store_with_embedding_inner`) so the re-open decision lives at exactly
+/// ONE site: `CASE WHEN <stored> IS the consolidation tombstone AND the
+/// incoming snapshot IS a recall-visible state THEN the snapshot's lifecycle
+/// ELSE the stored lifecycle END`. The incoming-state arm reuses
+/// [`lifecycle_visible_clause`] (the same allow-list `is_recall_visible`
+/// mirrors), so a quarantined / contaminated / unknown snapshot keeps the
+/// row hidden even if it ever reached the statement, and a concurrent
+/// quarantine that lands between the funnel's admission probe and its
+/// statement still updates nothing - the guard is evaluated atomically in
+/// the statement, exactly like [`title_slot_merge_backstop`].
+///
+/// `table_alias` must be a trusted SQL alias (both adapters pass the
+/// `memories` table name their `DO UPDATE` arm already qualifies).
+#[must_use]
+pub fn restore_reopen_lifecycle_assignment(table_alias: &str) -> String {
+    let stored_col = qualified_lifecycle_col(table_alias);
+    let incoming_visible = lifecycle_visible_clause("excluded");
+    let incoming_visible = incoming_visible
+        .strip_prefix("AND ")
+        .unwrap_or(incoming_visible.as_str());
+    format!(
+        "CASE WHEN {stored_col} = '{}' AND {incoming_visible} THEN excluded.{} ELSE {stored_col} END",
+        LifecycleState::Tombstoned.as_str(),
+        super::field_names::LIFECYCLE_STATE,
+    )
+}
+
+/// Exclude quarantined rows from invalidation review queues (#3614).
+///
+/// These queues must retain contaminated dependents for curator review (#3324),
+/// so they cannot use [`lifecycle_visible_clause`]. Other lifecycle states,
+/// including lineage tombstones, retain their existing listing behavior.
+/// `table_alias` must be a trusted SQL alias, or empty for an unqualified column.
+#[must_use]
+pub fn quarantine_hidden_clause(table_alias: &str) -> String {
+    let col = qualified_lifecycle_col(table_alias);
+    let quarantined = LifecycleState::Quarantined.as_str();
+    format!("AND ({col} IS NULL OR {col} <> '{quarantined}')")
 }
 
 /// v0.7.0 Form 5 (issue #758) — typed discriminator for the provenance
@@ -781,8 +1058,9 @@ impl Default for ConfidenceSignals {
 
 /// Memory-lifecycle tier — short (6h TTL) / mid (7d TTL) / long
 /// (permanent). Drives the create-time backstop, the touch-time
-/// sliding window, the auto-promotion at 5 accesses (mid → long),
-/// the GC sweep, and the recall ranker's per-tier bonus.
+/// TTL floor-extend, explicit promotion via `memory_promote` (recall
+/// never auto-promotes since v1.0.0 Boids item 1), the GC sweep, and
+/// the recall ranker's per-tier bonus.
 ///
 /// # Disambiguation (issue #970)
 ///
@@ -839,6 +1117,48 @@ impl Tier {
         }
     }
 
+    /// v1.0.0 #3130 — the canonical, human-readable list of the values
+    /// [`Tier::from_str`] accepts. Rendered into every fail-closed tier
+    /// refusal so an operator who mistyped is told what IS valid, and
+    /// single-sourced here so the message cannot drift from the match
+    /// arms above (it previously appeared as a hand-copied literal in
+    /// `cli::store` and `cli::io`).
+    pub const VALUES_HINT: &'static str = "short, mid, long";
+
+    /// v1.0.0 #3130 — FAIL-CLOSED tier parse.
+    ///
+    /// [`Tier::from_str`] answers `None` for an unrecognised value, and
+    /// every filter surface in the substrate reads `None` as **"no tier
+    /// constraint"**. Chaining the two (`.and_then(Tier::from_str)`)
+    /// therefore turned a typo into a WIDENING of the operation instead
+    /// of a refusal: `forget --tier Long` matched every tier and erased
+    /// the whole corpus while printing success, and `search` / `list`
+    /// returned unfiltered rows. Any surface that accepts a
+    /// caller-supplied tier string MUST route through this (or
+    /// [`Tier::parse_optional`]) so an unrecognised value is a loud
+    /// refusal, never a silently-dropped filter.
+    ///
+    /// # Errors
+    /// The caller-facing refusal naming [`Tier::VALUES_HINT`], when
+    /// `raw` is not one of the canonical wire strings.
+    pub fn parse_strict(raw: &str) -> Result<Self, String> {
+        Self::from_str(raw)
+            .ok_or_else(|| format!("invalid tier: {raw} (use {hint})", hint = Self::VALUES_HINT))
+    }
+
+    /// v1.0.0 #3130 — optional-filter form of [`Tier::parse_strict`].
+    ///
+    /// An ABSENT tier stays `None` — genuinely unconstrained, the
+    /// documented default of every filter surface. A PRESENT-but-
+    /// unrecognised tier is REFUSED. That is exactly the distinction the
+    /// `.and_then(Tier::from_str)` shape collapsed.
+    ///
+    /// # Errors
+    /// Propagates [`Tier::parse_strict`]'s refusal.
+    pub fn parse_optional(raw: Option<&str>) -> Result<Option<Self>, String> {
+        raw.map(Self::parse_strict).transpose()
+    }
+
     /// Numeric rank for tier comparison: Short=0, Mid=1, Long=2.
     #[cfg(test)]
     pub fn rank(&self) -> u8 {
@@ -849,7 +1169,28 @@ impl Tier {
         }
     }
 
+    /// The per-tier default TTL. Routes through the substrate's
+    /// [`RetentionModel`](crate::retention::RetentionModel) so the retention
+    /// posture is resolved in ONE place (TRACT-gap G15, #1829): the discrete
+    /// per-tier values live in [`Tier::discrete_ttl_secs`], and this delegates
+    /// via the model. Byte-identical to the pre-#1829 direct match — the
+    /// `RetentionModel::DiscreteTtlTiers` arm returns exactly these values — so
+    /// every eviction/TTL-floor caller is unchanged, but the model now has a
+    /// real live consumer (this, the most-called TTL function) rather than
+    /// being an inert anchor.
+    #[must_use]
     pub fn default_ttl_secs(&self) -> Option<i64> {
+        crate::retention::RetentionModel::current().ttl_secs_for(self)
+    }
+
+    /// The raw per-tier TTL under the CURRENT discrete-tier retention model
+    /// (Short 6h / Mid 7d / Long permanent). The canonical value source; callers
+    /// go through [`Tier::default_ttl_secs`] (which routes via
+    /// [`RetentionModel`](crate::retention::RetentionModel)). Kept separate so a
+    /// future continuous cost-of-access model (G15) adds a `RetentionModel`
+    /// variant + its own resolution WITHOUT rewriting these baseline values.
+    #[must_use]
+    pub fn discrete_ttl_secs(&self) -> Option<i64> {
         match self {
             Self::Short => Some(6 * crate::SECS_PER_HOUR),
             Self::Mid => Some(crate::SECS_PER_WEEK),
@@ -1028,6 +1369,32 @@ pub struct Memory {
     /// the absent shape off the wire for pre-v74 federation peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cid: Option<String>,
+    /// v1.0.0 #1834 (TRACT G20, schema v79) — claim-level bitemporal
+    /// VALID-TIME lower bound: the RFC3339 instant from which this claim is
+    /// asserted to hold IN THE WORLD. DISTINCT from `created_at` (transaction
+    /// time — when the row was written): a backfilled fact can be valid_from a
+    /// past instant, a future-effective policy from a future one. `None` =
+    /// unbounded past (−∞), so a claim with no lower bound is valid at every
+    /// `valid_at` query instant (legacy / default rows stay visible). Stored
+    /// on `memories.valid_from TEXT NULL`. Mirrors the `memory_links`
+    /// edge-level temporal columns. UNSIGNED, caller-CLAIMED metadata — NOT in
+    /// the `SignableWrite` v2 envelope; the federation write-signature path
+    /// does NOT attest it (trust-on-write, like `metadata.agent_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    /// v1.0.0 #1834 (TRACT G20, schema v79) — claim-level bitemporal
+    /// VALID-TIME upper bound (END-EXCLUSIVE): the RFC3339 instant AT which the
+    /// claim stops being asserted. A `valid_at` query matches when
+    /// `valid_until IS NULL OR valid_until > valid_at` (half-open
+    /// `[valid_from, valid_until)`, SQL:2011 convention — a claim ending at T
+    /// and one starting at T do not both match `valid_at = T`). `None` = still
+    /// valid (unbounded future, +∞). Set/updated via `memory_update` to CLOSE a
+    /// claim (the canonical bitemporal event); `valid_from` is immutable once
+    /// set (a correction is a supersede, not a mutation). Stored on
+    /// `memories.valid_until TEXT NULL`. Same UNSIGNED / non-attested posture
+    /// as `valid_from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
 }
 
 impl Memory {
@@ -1036,7 +1403,9 @@ impl Memory {
     /// (26 at v0.7.0, was 15 at v0.6.x)" narrative in CLAUDE.md /
     /// README.md / ROADMAP.md / release-notes — the 27th field is the
     /// v0.8.0 Pillar-2 (#1709) `lifecycle_state` column; the 28th field is
-    /// the v0.9.0 G8 (#1825) additive `cid` content-id column.
+    /// the v0.9.0 G8 (#1825) additive `cid` content-id column; the 29th + 30th
+    /// are the v1.0.0 #1834 claim-bitemporal `valid_from` + `valid_until`
+    /// VALID-TIME columns.
     /// Adding or removing a field requires
     /// bumping this const in the same commit, OR the parity test pin
     /// at `tests/memory_field_count_invariant.rs` fails the build.
@@ -1045,13 +1414,34 @@ impl Memory {
     /// (Memory shape drift), mirrors the
     /// `MemoryLinkRelation::COUNT` + `EXPECTED_CLI_SUBCOMMANDS_*`
     /// drift-blocker pattern landed in commits 960578cfd + 233e8a247.
-    pub const FIELD_COUNT: usize = 28;
+    pub const FIELD_COUNT: usize = 30;
+
+    /// #3404 — the ONE canonical `memories` row projection. Every
+    /// `Memory`-materializing read on both backends (sqlite `storage`
+    /// via `memory_row_columns`, postgres via `MEMORY_READ_COLUMNS`)
+    /// projects exactly these columns, so `version`, `cid`,
+    /// `lifecycle_state`, the VALID-time bounds and
+    /// `confidence_source` always come from the row — never from the
+    /// `.unwrap_or(...)` fallbacks in the row mappers. 30 `Memory`
+    /// struct fields + `encrypted_envelope` (the at-rest decrypt input,
+    /// not a struct field). Keep in step with `FIELD_COUNT`; the
+    /// `pg_projection_column_fidelity_2585` census pins the same 31
+    /// names against the postgres DDL.
+    pub(crate) const READ_COLUMNS: &str = "id, tier, namespace, title, content, tags, \
+         priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, \
+         expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, \
+         citations, source_uri, source_span, confidence_source, confidence_signals, \
+         confidence_decayed_at, version, lifecycle_state, cid, valid_from, valid_until, \
+         encrypted_envelope";
 
     /// v0.7.0 #1466 — the `expires_at` value a fresh store must persist.
     /// An explicit value the caller supplied wins; otherwise a non-`Long`
     /// row is stamped with `created_at + Tier::default_ttl_secs()` so it
     /// is reapable by GC (`expires_at IS NOT NULL AND expires_at < now`).
-    /// `Long` rows have no TTL and stay immortal (returns `None`).
+    /// `Long` rows have no TTL and stay immortal (returns `None`) — v1.0.0
+    /// #2399: including when the caller supplied an explicit `expires_at`,
+    /// which the long-tier gate overrides so a fresh long-tier insert can
+    /// never be handed to the tier-blind GC reap predicate.
     ///
     /// Single SSOT for the tier-default backfill across every store
     /// backend (SQLite `storage::insert` + the `insert_with_conflict` /
@@ -1067,6 +1457,26 @@ impl Memory {
     /// than silently dropping the expiry.
     #[must_use]
     pub fn effective_expires_at(&self) -> Option<String> {
+        // v1.0.0 #2399 — the #1626 long-tier immortality coupling, enforced at
+        // the SHARED write funnel (this helper is the SSOT every store path
+        // binds `expires_at` through: sqlite `insert_inner` / the
+        // `ConflictMode::Error` arm / `consolidate` / both federation funnels,
+        // and ~10 postgres write sites). Pre-#2399 the explicit-value
+        // passthrough BELOW was tier-blind, so a FRESH insert of a `long` row
+        // that carried a caller-supplied `expires_at` kept that expiry — while
+        // EVERY other lane forces NULL for long: the insert `ON CONFLICT` arms
+        // (`expires_at = CASE WHEN excluded.tier = 'long' OR memories.tier =
+        // 'long' THEN NULL ...`), both update funnels (#2331 FBL-01) and the
+        // supersede funnel. Because the GC reap predicate is TIER-BLIND
+        // (`expires_at IS NOT NULL AND expires_at < now`), that left a
+        // documented-permanent row archived — or hard-deleted + crypto-erased
+        // under `archive_on_gc=false` — at the caller's deadline. Silent
+        // destruction of a documented-permanent row is a direct North-Star
+        // data-integrity violation, so the tier gate runs FIRST and overrides
+        // the caller value, exactly as the other lanes do.
+        if matches!(self.tier, Tier::Long) {
+            return None;
+        }
         if self.expires_at.is_some() {
             return self.expires_at.clone();
         }
@@ -1318,12 +1728,56 @@ impl ConfidenceTier {
 }
 
 impl Memory {
-    /// v0.7.0 Gap 4 (#887) — derived [`ConfidenceTier`] for this
-    /// memory's `confidence` value. Stable mapping; see
-    /// [`ConfidenceTier::from_confidence`] for the thresholds.
+    /// v0.7.0 Gap 4 (#887) + #3266 R3 / #10646 G-03a — derived
+    /// [`ConfidenceTier`] for this memory.
+    ///
+    /// Thresholds the stored `confidence` via
+    /// [`ConfidenceTier::from_confidence`], then enforces Boids R3 epistemic
+    /// honesty so bare or uncorroborated assertions NEVER present or filter
+    /// as [`ConfidenceTier::Confirmed`]:
+    /// - Rows with `confidence_source == ConfidenceSource::Default` (caller
+    ///   omitted `confidence` and the store stamped `DEFAULT_CONFIDENCE = 1.0`)
+    ///   are capped at [`ConfidenceTier::Likely`].
+    /// - Uncorroborated [`MemoryKind::Claim`] rows (i.e. `Default` or
+    ///   `CallerProvided` without substrate-backed corroboration) are capped
+    ///   at [`ConfidenceTier::Likely`]; a `Claim` reaches `Confirmed` only
+    ///   when `confidence >= 0.95` AND [`Memory::is_corroborated_claim`] is
+    ///   `true`.
+    ///
+    /// Rows with `confidence < 0.95` keep their exact numeric tier (`Likely`
+    /// or `Ambiguous`). Non-default non-`Claim` rows with `confidence >= 0.95`
+    /// remain `Confirmed` for backward compatibility.
     #[must_use]
     pub fn confidence_tier(&self) -> ConfidenceTier {
-        ConfidenceTier::from_confidence(self.confidence)
+        let raw = ConfidenceTier::from_confidence(self.confidence);
+        if raw != ConfidenceTier::Confirmed {
+            return raw;
+        }
+        if self.confidence_source == ConfidenceSource::Default {
+            return ConfidenceTier::Likely;
+        }
+        if self.memory_kind == MemoryKind::Claim && !self.is_corroborated_claim() {
+            return ConfidenceTier::Likely;
+        }
+        ConfidenceTier::Confirmed
+    }
+
+    /// #10646 G-03a — whether a [`MemoryKind::Claim`] carries substrate-backed
+    /// corroboration sufficient to reach [`ConfidenceTier::Confirmed`].
+    #[must_use]
+    pub fn is_corroborated_claim(&self) -> bool {
+        let substrate_verified = matches!(
+            self.confidence_source,
+            ConfidenceSource::AutoDerived
+                | ConfidenceSource::Calibrated
+                | ConfidenceSource::CuratorDerived
+                | ConfidenceSource::Decayed
+        );
+        let has_corroboration = self
+            .confidence_signals
+            .as_ref()
+            .is_some_and(|s| s.prior_corroboration_count > 0);
+        substrate_verified || has_corroboration
     }
 }
 
@@ -1335,6 +1789,8 @@ impl Default for Memory {
     fn default() -> Self {
         Self {
             cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+            valid_from: None,
+            valid_until: None,
             id: String::new(),
             tier: Tier::Mid,
             namespace: crate::DEFAULT_NAMESPACE.to_string(),
@@ -1483,6 +1939,20 @@ pub struct CreateMemory {
     /// the verifier re-derives the identical signed envelope.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// #2258 / #1834 — claim-bitemporal VALID-time start. RFC3339 timestamp
+    /// recording when the fact BECAME true (backfill / future-effective),
+    /// distinct from `created_at` transaction-time. Validated via
+    /// `validate::validate_valid_at`. IMMUTABLE after create — a later upsert
+    /// keeps the stored value (`db::insert` / `PostgresStore::store` ON
+    /// CONFLICT preserve `valid_from`). Absent ⇒ unbounded start.
+    #[serde(default)]
+    pub valid_from: Option<String>,
+    /// #2258 / #1834 — claim-bitemporal VALID-time end bound (half-open
+    /// `[valid_from, valid_until)`). RFC3339; validated via
+    /// `validate::validate_valid_at`. Stays updatable via `PUT /memories/{id}`
+    /// (`memory_update`). Absent ⇒ unbounded end.
+    #[serde(default)]
+    pub valid_until: Option<String>,
 }
 
 /// Compiled default `confidence` stamped when a store surface (MCP
@@ -1491,6 +1961,114 @@ pub struct CreateMemory {
 /// fallback carry `confidence_source = `[`ConfidenceSource::Default`]
 /// instead of falsely claiming `caller_provided`.
 pub const DEFAULT_CONFIDENCE: f64 = 1.0;
+
+/// Lowest semantic `priority` a memory row may carry.
+pub const PRIORITY_MIN: i32 = 1;
+
+/// Highest semantic `priority` a memory row may carry.
+pub const PRIORITY_MAX: i32 = 10;
+
+/// Compiled default `priority` stamped when a surface receives no explicit
+/// caller value.
+pub const DEFAULT_PRIORITY: i32 = 5;
+
+/// v1.0.0 batch-2 (cross-backend parity) — SSOT for turning a caller-supplied
+/// wire `priority` (an `i64` on every JSON surface) into the stored `i32`.
+///
+/// Clamps in `i64` space FIRST, which makes the subsequent narrowing total:
+/// the clamped value is always in `[PRIORITY_MIN, PRIORITY_MAX]`, so the
+/// `TryFrom` can never fail and the `unwrap_or` is unreachable defence rather
+/// than a behaviour (PERF-07 — the narrowing is explicit, never a silent `as`).
+///
+/// Saturation is DIRECTIONAL: a value below the band lands on the floor and a
+/// value above it lands on the ceiling, for ANY magnitude. The prior inline
+/// expression (`i32::try_from(raw).unwrap_or(i32::MAX).clamp(1, 10)`, in
+/// `mcp::handle_notify`) saturated a value below `i32::MIN` UPWARD, so
+/// `priority = i64::MIN` was stored as the MAXIMUM priority 10 — the exact
+/// inversion of what the caller asked for. That is corrected here.
+///
+/// Pre-fix the HTTP `POST /api/v1/notify` sqlite branch clamped through
+/// `mcp::handle_notify` while the postgres branch used
+/// `i64 -> i32 try_from().ok()`, which (a) DROPPED an out-of-`i32` priority to
+/// the default and (b) never clamped an in-`i32` but out-of-band value like
+/// `50`. Identical requests therefore produced different durable rows
+/// depending on the backend.
+#[must_use]
+pub fn normalize_priority(raw: i64) -> i32 {
+    let clamped = raw.clamp(i64::from(PRIORITY_MIN), i64::from(PRIORITY_MAX));
+    // Unreachable fallback: `clamped` is provably inside the i32 band above.
+    i32::try_from(clamped).unwrap_or(DEFAULT_PRIORITY)
+}
+
+/// #10646 G-03a — SQL expression for effective recall confidence on Postgres.
+/// Discounts `confidence_source = 'default'` (or NULL) to `0.5`, AND caps
+/// uncorroborated `memory_kind = 'claim'` rows (`caller_provided` with no
+/// positive `prior_corroboration_count`) at `0.5` so bare claims never receive
+/// confirmed-fact ranking weight. Uses a regex check on `confidence_signals`
+/// (TEXT) to avoid JSON cast errors on corrupt/legacy text.
+#[cfg(feature = "sal-postgres")]
+pub(crate) const EFFECTIVE_CONFIDENCE_PG_SQL: &str = "CASE \
+    WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 \
+    WHEN memory_kind = 'claim' \
+         AND confidence_source = 'caller_provided' \
+         AND NOT (confidence_signals IS NOT NULL \
+                  AND confidence_signals ~ '\"prior_corroboration_count\"[[:space:]]*:[[:space:]]*[1-9]') \
+    THEN LEAST(confidence, 0.5) \
+    ELSE confidence \
+END";
+
+#[cfg(test)]
+mod priority_normalization_tests {
+    use super::{DEFAULT_PRIORITY, PRIORITY_MAX, PRIORITY_MIN, normalize_priority};
+
+    #[test]
+    fn in_band_values_pass_through() {
+        for p in PRIORITY_MIN..=PRIORITY_MAX {
+            assert_eq!(
+                normalize_priority(i64::from(p)),
+                p,
+                "in-band priority {p} must pass through unchanged"
+            );
+        }
+        assert_eq!(
+            normalize_priority(i64::from(DEFAULT_PRIORITY)),
+            DEFAULT_PRIORITY
+        );
+    }
+
+    #[test]
+    fn out_of_band_and_out_of_i32_saturate_to_the_band() {
+        assert_eq!(
+            normalize_priority(0),
+            PRIORITY_MIN,
+            "0 clamps up to the floor"
+        );
+        assert_eq!(
+            normalize_priority(-9_000),
+            PRIORITY_MIN,
+            "negatives clamp to the floor"
+        );
+        assert_eq!(
+            normalize_priority(50),
+            PRIORITY_MAX,
+            "in-i32 but out-of-band clamps down"
+        );
+        assert_eq!(
+            normalize_priority(3_000_000_000),
+            PRIORITY_MAX,
+            "an i64 beyond i32::MAX saturates to the ceiling, never drops to the default"
+        );
+        // DIRECTIONAL saturation at the extremes. The pre-SSOT inline
+        // expression saturated `i64::MIN` UPWARD to the ceiling (10) — a
+        // hugely NEGATIVE caller priority became the HIGHEST priority.
+        assert_eq!(
+            normalize_priority(i64::MIN),
+            PRIORITY_MIN,
+            "a value below the band must land on the FLOOR, never invert to the ceiling"
+        );
+        assert_eq!(normalize_priority(i64::MAX), PRIORITY_MAX);
+    }
+}
 
 impl CreateMemory {
     /// #1591 — effective confidence for this request: the caller's
@@ -1551,6 +2129,14 @@ pub struct UpdateMemory {
     /// Validated by `validate::validate_source_uri` before reaching
     /// storage.
     pub source_uri: Option<String>,
+    /// v1.0.0 #1834 — opt-in claim-bitemporal `valid_until` patch. `None`
+    /// leaves the stored value alone (COALESCE at the SQL layer); `Some(v)`
+    /// closes or moves the claim's VALID interval. `valid_from` is IMMUTABLE
+    /// (the genesis assertion instant) and is deliberately absent from this
+    /// patch — it is never updatable. Validated by `validate::validate_valid_at`
+    /// before reaching storage.
+    #[serde(default)]
+    pub valid_until: Option<String>,
     /// v0.7.0 #930 SECURITY-high (Track A P9, 2026-05-20) — optional
     /// caller-asserted `agent_id` for body/header parity. When set,
     /// MUST match the resolved `X-Agent-Id` header (Full-Measure-A
@@ -1637,6 +2223,11 @@ pub struct ListQuery {
     pub since: Option<String>,
     #[serde(default)]
     pub until: Option<String>,
+    /// v1.0.0 #1834 — claim-bitemporal AS-OF: RFC3339 point in VALID-time.
+    /// Returns only claims asserted to hold at this instant (their half-open
+    /// `[valid_from, valid_until)` window contains it). Omit for no filter.
+    #[serde(default)]
+    pub valid_at: Option<String>,
     #[serde(default)]
     pub tags: Option<String>,
     /// Filter by `metadata.agent_id` (exact match).
@@ -1667,6 +2258,9 @@ pub struct RecallQuery {
     pub since: Option<String>,
     #[serde(default)]
     pub until: Option<String>,
+    /// #1834 claim-bitemporal as-of: RFC3339 point in valid-time.
+    #[serde(default)]
+    pub valid_at: Option<String>,
     /// Task 1.5 visibility filtering.
     #[serde(default)]
     pub as_agent: Option<String>,
@@ -1759,6 +2353,9 @@ pub struct RecallBody {
     pub since: Option<String>,
     #[serde(default)]
     pub until: Option<String>,
+    /// #1834 claim-bitemporal as-of: RFC3339 point in valid-time.
+    #[serde(default)]
+    pub valid_at: Option<String>,
     /// Task 1.5 visibility filtering.
     #[serde(default)]
     pub as_agent: Option<String>,
@@ -1937,6 +2534,20 @@ pub struct RecallMeta {
     /// `keyword_only` mode; otherwise the average semantic weight across
     /// the returned candidates (varies 0.50→0.15 with content length).
     pub blend_weight: f64,
+    /// v1.0.0 F-L8a (#2167 follow-up) — rows WITHHELD from SEMANTIC
+    /// scoring this query because their stored vector could not be
+    /// safely compared against the live query vector: a foreign VERIFIED
+    /// space, an UNVERIFIED (`embedding_space IS NULL`) space, or a
+    /// dimensionality mismatch. Such rows stay KEYWORD-recallable
+    /// (degraded, never invisible) — their semantic cosine was forced to
+    /// `0.0` and excluded from the ranking. The correctness danger is
+    /// already CLOSED (a foreign/unverified vector is never scored); this
+    /// block is the missing IN-BAND signal that `mode:"hybrid"` served
+    /// fewer semantically-scored rows than the corpus holds. A JSON-only
+    /// MCP-stdio NHI has no `/metrics`, so the daemon's tracing WARN is
+    /// invisible to it — this block is the only introspectable channel.
+    /// `mode` is UNCHANGED (still `"hybrid"`); this is additive.
+    pub semantic_withheld: SemanticWithheld,
 }
 
 /// v0.6.3.1 (P3): retrieval-stage candidate counts feeding `RecallMeta`.
@@ -1947,6 +2558,87 @@ pub struct CandidateCounts {
     /// Number of candidates retrieved by HNSW (or linear-scan fallback)
     /// semantic search. `0` in keyword-only mode.
     pub hnsw: usize,
+}
+
+/// v1.0.0 F-L8a (#2167 follow-up) — per-query breakdown of rows withheld
+/// from SEMANTIC scoring, populated from the ALREADY-computed
+/// [`RecallTelemetry`] counters (never recomputed). See
+/// [`RecallMeta::semantic_withheld`].
+///
+/// **Honesty contract (North Star: DEGRADE, never report a WRONG value).**
+/// `measured` distinguishes a path that COUNTS per-query exclusions from
+/// one that does not:
+/// - On a MEASURED recall path (the sqlite MCP / HTTP / CLI recall funnels
+///   that thread [`RecallTelemetry`]) `measured` is `true` and the three
+///   cause counters + `total` are present — an explicit `0` here is a
+///   TRUTHFUL "nothing withheld".
+/// - On an UNMEASURED path (the postgres SAL `recall_hybrid`, which
+///   excludes foreign-space rows in SQL via `AND embedding_space = $fp`
+///   but never counts them) `measured` is `false` and the numeric fields
+///   are OMITTED rather than fabricated as `0` — emitting `0` where rows
+///   were excluded uncounted would be a wrong result on the wire, the
+///   exact failure this signal exists to prevent. Postgres per-query
+///   counting is tracked as a follow-up.
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticWithheld {
+    /// `true` when this recall path counts per-query exclusions and the
+    /// numeric fields below are authoritative; `false` on a backend that
+    /// excludes foreign-space rows without counting them (postgres SAL),
+    /// where the numeric fields are absent.
+    pub measured: bool,
+    /// #2167 — rows VERIFIED in a DIFFERENT embedding space than the
+    /// active embedder's fingerprint (a same-dim model swap the dim gate
+    /// cannot catch). Absent on an unmeasured path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space_mismatch: Option<usize>,
+    /// #2167 — rows with NO provenance token (`embedding_space IS NULL`)
+    /// or an ANN hit whose row-side vector could not be re-verified.
+    /// Absent on an unmeasured path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unverified_space: Option<usize>,
+    /// v0.7.0 H7 — rows whose stored embedding dimensionality disagreed
+    /// with the active embedder model. Absent on an unmeasured path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dim_mismatch: Option<usize>,
+    /// Convenience sum of the three causes above. Absent on an unmeasured
+    /// path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+}
+
+impl SemanticWithheld {
+    /// Build the MEASURED block from the already-computed recall
+    /// telemetry counters. Used by every sqlite recall funnel (MCP / HTTP
+    /// / CLI); a keyword-only recall passes a zeroed [`RecallTelemetry`],
+    /// which is a truthful "no semantic scoring ran, nothing withheld".
+    #[must_use]
+    pub fn measured(telemetry: &RecallTelemetry) -> Self {
+        let total = telemetry.embedding_space_mismatch
+            + telemetry.embedding_unverified_space
+            + telemetry.embedding_dim_mismatch;
+        Self {
+            measured: true,
+            space_mismatch: Some(telemetry.embedding_space_mismatch),
+            unverified_space: Some(telemetry.embedding_unverified_space),
+            dim_mismatch: Some(telemetry.embedding_dim_mismatch),
+            total: Some(total),
+        }
+    }
+
+    /// Build the UNMEASURED block for a backend that excludes foreign-space
+    /// rows without counting them (the postgres SAL recall path). The
+    /// numeric fields are omitted so a consumer never mistakes an
+    /// uncounted exclusion for a measured zero.
+    #[must_use]
+    pub fn unmeasured() -> Self {
+        Self {
+            measured: false,
+            space_mismatch: None,
+            unverified_space: None,
+            dim_mismatch: None,
+            total: None,
+        }
+    }
 }
 
 /// v0.6.3.1 (P3): internal telemetry returned alongside recall results.
@@ -1972,11 +2664,59 @@ pub struct RecallTelemetry {
     /// changed and the affected rows need re-embedding. The recall path
     /// also emits one aggregated `warn!` per query when this is non-zero.
     pub embedding_dim_mismatch: usize,
+    /// v1.0.0 #2167 — count of stored embeddings VERIFIED in a DIFFERENT
+    /// embedding space than the active embedder's fingerprint during this
+    /// recall (a same-dim model swap the dim gate cannot catch). Excluded
+    /// from semantic scoring (kept keyword-recallable). `0` in the
+    /// homogeneous steady state; non-zero means a foreign-space corpus
+    /// that `ai-memory reembed` heals.
+    pub embedding_space_mismatch: usize,
+    /// v1.0.0 #2167 — count of stored embeddings with NO provenance token
+    /// (`embedding_space IS NULL` post-adoption, or an ANN hit whose
+    /// row-side vector could not be re-verified) excluded from semantic
+    /// scoring this recall. `0` after a clean boot adoption (§5).
+    pub embedding_unverified_space: usize,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Stats {
+    /// RAW physical row count (`COUNT(*)`), INCLUDING rows that are
+    /// expired-awaiting-GC and lifecycle-hidden (tombstoned/quarantined).
+    /// v1.0.0 #2334 (FBL-15): documented as the physical count; agents
+    /// reconciling against boot's `total_memories` (a LIVE count) should
+    /// read [`Stats::live`] instead — the two surfaces previously
+    /// disagreed silently on the expiry axis.
     pub total: usize,
+    /// v1.0.0 #2334 (FBL-15) — LIVE row count: non-expired
+    /// (`expires_at IS NULL OR expires_at > now`) AND lifecycle-visible
+    /// (the fail-closed [`lifecycle_visible_clause`] allow-list) — the
+    /// same definition the boot inventory and `export_all` use. Additive
+    /// wire field.
+    #[serde(default)]
+    pub live: usize,
+    /// v1.0.0 #2334 (FBL-15) — rows past their `expires_at` still awaiting
+    /// the next GC tick (up to 30 min in daemon topologies; indefinitely
+    /// in CLI-only topologies between manual `ai-memory gc` runs). The
+    /// expiry-axis remainder that made `total` and boot's live count
+    /// diverge. Additive wire field.
+    #[serde(default)]
+    pub expired_pending_gc: usize,
+    /// v1.0.0 #3345 — how many of [`Stats::total`] are SUBSTRATE-namespace
+    /// rows (`_curator/*`, `_messages/*`, `_agents`, … — the closed
+    /// [`crate::visibility::SUBSTRATE_NAMESPACE_PREFIXES`] /
+    /// [`crate::visibility::SUBSTRATE_NAMESPACES_EXACT`] set): substrate
+    /// bookkeeping ABOUT the store rather than knowledge IN it.
+    ///
+    /// The reported defect was that an operator could not tell 512 real
+    /// memories from 25,671 rows, 24,930 of which were curator self-reports.
+    /// This field is ADDITIVE and `total` deliberately keeps its documented
+    /// #2334 meaning — the RAW physical count. Redefining `total` to exclude
+    /// these rows would re-open exactly the reconciliation defect #2334 closed
+    /// (two surfaces silently disagreeing about what "total" counts), so the
+    /// operator-legible number is `total - substrate`, which the CLI prints
+    /// and any dashboard can derive. Additive wire field.
+    #[serde(default)]
+    pub substrate: usize,
     pub by_tier: Vec<TierCount>,
     pub by_namespace: Vec<NamespaceCount>,
     pub expiring_soon: usize,
@@ -1995,6 +2735,13 @@ pub struct Stats {
     /// (not persisted) because the index itself is process-local.
     #[serde(default)]
     pub index_evictions_total: u64,
+    /// v1.0.0 #4024 (5-agent vote 4d3ea1c5, decision f41cf98b) — row count of
+    /// `action_transition_nonces`, the durable federated-transition operation
+    /// identities. The table is never pruned below the replay window (pruning
+    /// would reopen #1805), so its growth is reported here and in
+    /// `ai-memory doctor`. Additive wire field, both backends.
+    #[serde(default)]
+    pub action_transition_nonces: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -2003,7 +2750,7 @@ pub struct TierCount {
     pub count: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NamespaceCount {
     pub namespace: String,
     pub count: usize,
@@ -2018,6 +2765,116 @@ pub struct NamespaceCount {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3690 — the conflict target is the index predicate, verbatim: the two
+    /// consts cannot drift apart (an upsert that spells a different predicate
+    /// than the partial index carries fails at runtime, on every store).
+    #[test]
+    fn title_slot_conflict_target_repeats_the_index_predicate_3690() {
+        assert_eq!(
+            TITLE_SLOT_CONFLICT_TARGET,
+            format!("ON CONFLICT (title, namespace) WHERE {TITLE_SLOT_INDEX_PREDICATE}")
+        );
+        assert!(title_slot_merge_backstop("memories").contains("memories.lifecycle_state IN ("));
+    }
+
+    /// #3690 — the ONE admission predicate: visible → Occupied, tombstoned →
+    /// Free, every hidden or unknown state → Refused (fail-closed).
+    #[test]
+    fn title_slot_admission_partitions_every_state_3690() {
+        for state in RECALL_VISIBLE_LIFECYCLE_STATES {
+            assert_eq!(
+                state.title_slot_admission(),
+                TitleSlotAdmission::Occupied,
+                "{state:?}"
+            );
+            assert_eq!(
+                LifecycleState::title_slot_admission_for(state.as_str()),
+                TitleSlotAdmission::Occupied
+            );
+        }
+        assert_eq!(
+            LifecycleState::Tombstoned.title_slot_admission(),
+            TitleSlotAdmission::Free
+        );
+        assert_eq!(
+            LifecycleState::Quarantined.title_slot_admission(),
+            TitleSlotAdmission::Refused
+        );
+        assert_eq!(
+            LifecycleState::Contaminated.title_slot_admission(),
+            TitleSlotAdmission::Refused
+        );
+        assert_eq!(
+            LifecycleState::title_slot_admission_for("some-future-state"),
+            TitleSlotAdmission::Refused,
+            "an unreadable hiding reason is never a merge target"
+        );
+    }
+
+    /// #2894 - the ONE re-open predicate: only (stored tombstone, incoming
+    /// visible) re-opens. A stored visible row never re-opens (the #1709
+    /// stored-wins rule); a stored quarantined / contaminated row never
+    /// re-opens (hidden stays hidden); a hidden incoming snapshot never
+    /// re-opens (even onto a tombstone - the row stays hidden).
+    #[test]
+    fn restore_reopens_row_only_for_tombstone_to_visible_2894() {
+        for incoming in RECALL_VISIBLE_LIFECYCLE_STATES {
+            assert!(
+                LifecycleState::restore_reopens_row(LifecycleState::Tombstoned, incoming),
+                "stored tombstone + visible {incoming:?} re-opens"
+            );
+        }
+        for stored in RECALL_VISIBLE_LIFECYCLE_STATES {
+            for incoming in LifecycleState::all() {
+                assert!(
+                    !LifecycleState::restore_reopens_row(stored, *incoming),
+                    "stored visible {stored:?} never re-opens (stored wins)"
+                );
+            }
+        }
+        for stored in [LifecycleState::Quarantined, LifecycleState::Contaminated] {
+            for incoming in LifecycleState::all() {
+                assert!(
+                    !LifecycleState::restore_reopens_row(stored, *incoming),
+                    "stored hidden {stored:?} is never re-opened"
+                );
+            }
+        }
+        for incoming in [
+            LifecycleState::Tombstoned,
+            LifecycleState::Quarantined,
+            LifecycleState::Contaminated,
+        ] {
+            assert!(
+                !LifecycleState::restore_reopens_row(LifecycleState::Tombstoned, incoming),
+                "hidden incoming {incoming:?} never re-opens, even onto a tombstone"
+            );
+        }
+    }
+
+    /// #2894 - the statement-level twin renders the same decision both
+    /// adapters execute: the stored-tombstone guard names the tombstone
+    /// literal (never a second copy of the decision), the incoming arm
+    /// reuses the shared visible allow-list, and the fallback keeps the
+    /// stored lifecycle. Mutating this rendering to keep the stored state
+    /// must turn the funnel re-open pins red (the seam-mutation proof).
+    #[test]
+    fn restore_reopen_assignment_renders_the_one_predicate_2894() {
+        let sql = restore_reopen_lifecycle_assignment("memories");
+        assert!(
+            sql.contains("memories.lifecycle_state = 'tombstoned'"),
+            "the stored-tombstone guard is the predicate's stored arm: {sql}"
+        );
+        assert!(
+            sql.contains("excluded.lifecycle_state IN ("),
+            "the incoming arm reuses the shared visible allow-list: {sql}"
+        );
+        assert!(
+            sql.contains("ELSE memories.lifecycle_state END"),
+            "the fallback keeps the stored lifecycle: {sql}"
+        );
+    }
 
     #[test]
     fn tier_round_trips_strings() {
@@ -2117,7 +2974,10 @@ mod tests {
     #[test]
     fn effective_expires_at_preserves_explicit_value() {
         let explicit = "2027-06-15T12:00:00+00:00".to_string();
-        for tier in [Tier::Short, Tier::Mid, Tier::Long] {
+        // v1.0.0 #2399 — Long is DELIBERATELY excluded: the long-tier gate
+        // overrides a caller expiry (see
+        // `effective_expires_at_long_forces_none_over_explicit_caller_expiry`).
+        for tier in [Tier::Short, Tier::Mid] {
             let mut m = Memory::default();
             m.tier = tier;
             m.created_at = "2026-01-01T00:00:00+00:00".to_string();
@@ -2128,6 +2988,26 @@ mod tests {
                 "an explicit expiry must win over the tier default"
             );
         }
+    }
+
+    /// v1.0.0 #2399 — a FRESH long-tier row carrying a caller-supplied
+    /// `expires_at` must come back immortal. Pre-#2399 the explicit value was
+    /// preserved verbatim and the TIER-BLIND GC reap predicate
+    /// (`expires_at IS NOT NULL AND expires_at < now`) then destroyed a
+    /// documented-permanent row at the caller's deadline, while the SAME
+    /// logical write through the upsert / update lanes survived forever.
+    #[test]
+    fn effective_expires_at_long_forces_none_over_explicit_caller_expiry() {
+        let mut m = Memory::default();
+        m.tier = Tier::Long;
+        m.created_at = "2026-01-01T00:00:00+00:00".to_string();
+        m.expires_at = Some("2026-01-01T01:00:00+00:00".to_string());
+        assert_eq!(
+            m.effective_expires_at(),
+            None,
+            "long-tier permanence must override a caller-supplied expiry \
+             (#2399): the GC reap predicate is tier-blind"
+        );
     }
 
     #[test]
@@ -2382,6 +3262,9 @@ mod tests {
             ("goal", MemoryKind::Goal),
             ("plan", MemoryKind::Plan),
             ("step", MemoryKind::Step),
+            ("told", MemoryKind::Told),
+            ("instruction", MemoryKind::Instruction),
+            ("intervention", MemoryKind::Intervention),
         ] {
             assert_eq!(MemoryKind::from_str(s), Some(v));
             assert_eq!(v.as_str(), s);
@@ -2522,6 +3405,7 @@ mod tests {
             LifecycleState::Abandoned,
             LifecycleState::Tombstoned,
             LifecycleState::Quarantined,
+            LifecycleState::Contaminated,
         ] {
             assert_eq!(LifecycleState::from_str(s.as_str()), Some(s));
         }
@@ -2551,6 +3435,7 @@ mod tests {
                 LifecycleState::Abandoned,
                 LifecycleState::Tombstoned,
                 LifecycleState::Quarantined,
+                LifecycleState::Contaminated,
             ]
         );
     }
@@ -2564,6 +3449,8 @@ mod tests {
         assert!(LifecycleState::Tombstoned.is_terminal());
         // v1.0.0 R19/A3 (#1948) — the system-only quarantine state is terminal.
         assert!(LifecycleState::Quarantined.is_terminal());
+        // v1.0.0 #3324 — the auto-propagated contamination taint is terminal.
+        assert!(LifecycleState::Contaminated.is_terminal());
         assert!(!LifecycleState::Open.is_terminal());
         assert!(!LifecycleState::Active.is_terminal());
         assert!(!LifecycleState::Blocked.is_terminal());
@@ -2581,6 +3468,8 @@ mod tests {
         }
         assert!(LifecycleState::Quarantined.is_system_only());
         assert!(LifecycleState::Tombstoned.is_system_only());
+        // v1.0.0 #3324 — the auto-propagated contamination taint is system-only.
+        assert!(LifecycleState::Contaminated.is_system_only());
         assert!(!LifecycleState::Open.is_system_only());
         assert!(!LifecycleState::Done.is_system_only());
     }
@@ -2596,6 +3485,8 @@ mod tests {
         assert!(LifecycleState::Abandoned.is_recall_visible());
         assert!(!LifecycleState::Tombstoned.is_recall_visible());
         assert!(!LifecycleState::Quarantined.is_recall_visible());
+        // v1.0.0 #3324 — the contamination taint is hidden (fail-closed).
+        assert!(!LifecycleState::Contaminated.is_recall_visible());
         // Every allow-list member is non-system-only, and vice-versa.
         for st in LifecycleState::all() {
             assert_eq!(st.is_recall_visible(), !st.is_system_only());

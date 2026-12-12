@@ -144,7 +144,7 @@ Artifact: [`deploy/do-v100/results/p2_3_to_5_results.json`](../../deploy/do-v100
   - **Wave 1 (15 NHIs / 15 LLM calls):** `45` ok, `0` err, `3.28 ops/s`, store p50 `745.2 ms`
   - **Wave 2 (50 NHIs / 20 LLM calls):** `127` ok, `1` err, `13.40 ops/s`, store p50 `846.0 ms`
   - **Wave 3 (150 NHIs / 25 LLM calls):** `360` ok, `2` err, `26.05 ops/s`, store p50 `1,006.7 ms`
-  - **Cross-continent verification:** GLM-generated signed memory converged **`9/9` peers** and was corroborated `200 OK` from another continent; A2A choreography `agent_card=200, notify=202, inbox=200, monitoring_status=200`.
+  - **Cross-continent verification:** Flash-LLM-generated signed memory converged **`9/9` peers** and was corroborated `200 OK` from another continent; A2A choreography `agent_card=200, notify=202, inbox=200, monitoring_status=200`.
 - **Boid Poisoning Red-Team & 3-Continent Emergency Fleet `record-stop`:**
   - Self-corroboration blocked `409`; multi-hop cascade `memory_swarm_rewind` returned `200` with **`post_recall_leaked=False`**, followed by `POST /api/v1/admin/quarantine/{id}/release-subtree` `200 OK`.
   - **3-Continent Fleet `record-stop`:** Engaging `fleet: true` on `nyc1-01` halted writes with **`503 RECORD_STOPPED` across `nyc1`, `ams3`, AND `sgp1`** while keeping reads **`200 OK`** across all 3 continents; lifting resumed `201 Created` on `sgp1`.
@@ -227,3 +227,5 @@ All 15 DigitalOcean droplets, 3 regional VPCs, and the `do-v100-fw` firewall wer
 - **Raw Sanitized JSON Reports:** [`deploy/do-v100/results/`](../../deploy/do-v100/results/)
 - **GitHub Global Tracking Issue:** [`#10687`](https://github.com/alphaonedev/ai-memory-mcp/issues/10687)
 - **GitHub Pages Live Testing & Evidence Hubs:** [Testing Hub](https://alphaonedev.github.io/ai-memory-mcp/testing/) · [Evidence Hub](https://alphaonedev.github.io/ai-memory-mcp/evidence/)
+
+> **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

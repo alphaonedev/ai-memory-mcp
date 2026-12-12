@@ -8,7 +8,7 @@ use crate::models::{
     UpdateMemory, VALID_AGENT_TYPES, VALID_SCOPES,
 };
 
-const MAX_TITLE_LEN: usize = 512;
+pub(crate) const MAX_TITLE_LEN: usize = 512;
 /// Max characters in a namespace string (post-Task 1.4).
 /// Flat namespaces still fit in the historical 128 budget; 512 is the ceiling
 /// for hierarchical paths like `a/b/c/…` up to 8 levels deep.
@@ -16,8 +16,16 @@ const MAX_NAMESPACE_LEN: usize = 512;
 const MAX_SOURCE_LEN: usize = 64;
 const MAX_TAG_LEN: usize = 128;
 const MAX_TAGS_COUNT: usize = 50;
+/// v1.0.0 #4032 — the REPLICATED-state tag cap: the bound on a FULL row
+/// (federation receive, sync pull, import), distinct from the authored-input
+/// cap [`MAX_TAGS_COUNT`] a create/update request is held to. The CRDT tag
+/// join (`models::crdt_merge`) is bounded by exactly this value, so a merged
+/// row is always valid at every receiver — the representation is closed
+/// under the join. 512 x 128-byte tags keeps a row far inside the 2 MiB
+/// `/sync/push` body limit.
+pub const MAX_REPLICATED_TAGS: usize = 512;
 const MAX_RELATION_LEN: usize = 64;
-const MAX_ID_LEN: usize = 128;
+pub(crate) const MAX_ID_LEN: usize = 128;
 const MAX_AGENT_ID_LEN: usize = 128;
 /// Max characters in a wire-supplied base64 Ed25519 public key. A raw
 /// 32-byte key is 44 chars padded / 43 unpadded; 128 leaves generous
@@ -25,7 +33,20 @@ const MAX_AGENT_ID_LEN: usize = 128;
 /// decode work a hostile caller can force (#626 Layer-3 attestation).
 const MAX_AGENT_PUBKEY_B64_LEN: usize = 128;
 const MAX_METADATA_SIZE: usize = 65_536;
+/// v1.0.0 #4032 — the REPLICATED-state metadata cap (serialized bytes) for a
+/// FULL row; the authored-input cap stays [`MAX_METADATA_SIZE`]. The CRDT
+/// metadata join degrades to the row-LWW winner's metadata before exceeding
+/// it, so a merged row is always relayable.
+pub const MAX_REPLICATED_METADATA_SIZE: usize = 512 * 1024;
 const MAX_METADATA_DEPTH: usize = 32;
+/// Maximum caller-controlled relative time window (approximately 100 years).
+/// Keeps `chrono` duration construction and timestamp subtraction bounded.
+pub const MAX_DURATION_DAYS: i64 = 36_500;
+
+/// #9945 — the typed archive retention bound (`RetentionDays`) and the
+/// operator purge bound (`ArchivePurgeBound`).
+pub mod retention_days;
+pub use retention_days::{ArchivePurgeBound, RetentionDays, RetentionDaysError};
 
 /// Canonical role-categorical source values accepted by the substrate.
 ///
@@ -80,7 +101,7 @@ pub(crate) const VALID_SOURCES: &[&str] = &[
 /// a single vendor's name on every reflection — regardless of which
 /// AI NHI made the call — is a monoculture defect: forensic queries
 /// keyed on `source = 'claude'` silently miss every row minted by an
-/// OpenAI / xAI / Anthropic / Gemini / DeepSeek / Groq / etc. NHI.
+/// OpenAI / xAI / Anthropic / Gemini / Groq / etc. NHI.
 ///
 /// **Migration:** pre-existing rows with `source = "claude"` are
 /// untouched. New substrate writes stamp `DEFAULT_NHI_SOURCE`. Tests
@@ -335,6 +356,14 @@ pub fn validate_source(source: &str) -> Result<()> {
 /// - `"governance-internal"` → `src/store/postgres.rs::governance_*`
 /// - `"embedding-backfill"` → `src/daemon_runtime.rs` serve-boot
 ///   embedding-backfill sweep (#1579 A4)
+/// - `"wake-hub-producer"` → `src/wake_sink/*` (#3469): the identity a
+///   SUBSTRATE-originated wake frame is stamped with on the wake-hub
+///   plane. Reserved so a wire caller cannot register the name and
+///   forge a substrate-originated wake.
+/// - `"a2a-hub"` and its `/...` scoped forms → the hub delegation's
+///   authority domain (#3578), never a wire caller principal.
+/// - `"ai:curator"` → the background passes' writer id (#8443): rows a pass
+///   formed are substrate content, so a wire caller must not claim it.
 /// - `"system"` → `src/handlers/hook_subscribers.rs` (stamped on
 ///   legacy-rewrite rows; also matched as the unowned-marker sentinel
 ///   in cross-tenant gates, so wire spoofing it would let the caller
@@ -349,6 +378,17 @@ pub const RESERVED_AGENT_IDS: &[&str] = &[
     crate::identity::sentinels::EXPORT_INTERNAL,
     crate::identity::sentinels::GOVERNANCE_INTERNAL,
     crate::identity::sentinels::EMBEDDING_BACKFILL,
+    crate::identity::sentinels::WAKE_HUB_PRODUCER,
+    // #8443 (sec S1): the writer id every background pass (curator,
+    // compaction, reflection, persona, autonomy) writes under. A wire caller
+    // that could claim it would have its rows read as the substrate's own
+    // (owner content) by those passes.
+    crate::identity::sentinels::AI_CURATOR,
+    crate::identity::hub_delegation::A2A_HUB_SCOPE,
+    // #8443 (sec M4): the content-principal words `owner` / `unknown` /
+    // `mixed` are NOT reserved agent ids. An agent named `owner` stays a valid
+    // writer; the grounding seam (`ContentPrincipal::from_agent_id_or_unknown`)
+    // records such an author as `unknown`, never as the role it spells.
 ];
 
 /// Shape-only validation for an agent identifier — the pre-#977
@@ -378,7 +418,7 @@ pub fn validate_agent_id_shape(agent_id: &str) -> Result<()> {
         bail!("agent_id exceeds max length of {MAX_AGENT_ID_LEN} bytes");
     }
     for c in agent_id.chars() {
-        if !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '@' | '.' | '/')) {
+        if !is_agent_id_char(c) {
             bail!("agent_id contains invalid character '{c}' (allowed: alphanumeric, _-:@./)");
         }
     }
@@ -410,10 +450,21 @@ pub fn validate_agent_id_shape(agent_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The one agent-id alphabet: ASCII alphanumeric plus `_-:@./`.
+///
+/// Single source of truth for [`validate_agent_id_shape`] and for the K9
+/// agent-pattern matcher (`crate::governance::agent_match`, #8760), which
+/// classifies a rule's `agent_pattern` against this alphabet plus `*`.
+#[must_use]
+pub(crate) const fn is_agent_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '@' | '.' | '/')
+}
+
 /// Validate an agent identifier (NHI-hardened) for wire-side use.
 ///
 /// Calls [`validate_agent_id_shape`] for the shape check, then rejects
-/// the [`RESERVED_AGENT_IDS`] reserved-name set (issue #977) so wire
+/// the [`RESERVED_AGENT_IDS`] reserved-name set (issue #977), including
+/// `a2a-hub/...` scoped forms (#3578), so wire
 /// callers cannot spoof an internal `CallerContext` principal. Internal
 /// callers constructing `CallerContext::for_admin` directly do not
 /// traverse this validator and remain unaffected; internal keypair
@@ -433,13 +484,69 @@ pub fn validate_agent_id(agent_id: &str) -> Result<()> {
     // signal. Internal `CallerContext::for_admin(...)` constructions +
     // the daemon's own keypair load (via `validate_agent_id_shape`)
     // skip this reserved-name reject by design.
-    if RESERVED_AGENT_IDS.contains(&agent_id) {
+    let hub_scoped_form = agent_id
+        .strip_prefix(crate::identity::hub_delegation::A2A_HUB_SCOPE)
+        .is_some_and(|suffix| suffix.starts_with('/'));
+    if RESERVED_AGENT_IDS.contains(&agent_id) || hub_scoped_form {
         bail!(
             "agent_id '{agent_id}' is reserved for internal use and cannot be supplied by wire \
              callers"
         );
     }
     Ok(())
+}
+
+/// The ONE writer-id check for a reflection, shared by the sqlite and postgres
+/// reflect paths (issue #8443, code C-1). The substrate curator writes its
+/// reflections under the reserved [`crate::identity::sentinels::AI_CURATOR`]
+/// id, so an `internal` write (an admin / substrate context: sqlite's
+/// unscoped `caller == None`, postgres' `ctx.bypass_visibility`) naming
+/// exactly that id is shape-checked only. Every other write, and every
+/// non-internal write naming it, runs the full wire [`validate_agent_id`]
+/// and is refused (fail closed).
+///
+/// # Errors
+///
+/// Returns the [`validate_agent_id`] error (or the shape error) unchanged.
+pub fn validate_reflect_writer(agent_id: &str, internal: bool) -> Result<()> {
+    if internal && agent_id == crate::identity::sentinels::AI_CURATOR {
+        validate_agent_id_shape(agent_id)
+    } else {
+        validate_agent_id(agent_id)
+    }
+}
+
+/// Fixed refusal text for an invalid notify recipient (#4338). It never
+/// carries the offending value: a recipient id is wire input, so echoing it
+/// would reflect arbitrary bytes into logs and responses.
+pub const NOTIFY_TARGET_REFUSAL: &str =
+    "target_agent_id is not a valid agent id (1-128 bytes of alphanumeric or _-:@./, not reserved)";
+
+/// Typed refusal for a notify recipient that fails [`validate_agent_id`].
+/// Its `Display` is the fixed [`NOTIFY_TARGET_REFUSAL`] text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidNotifyTarget;
+
+impl std::fmt::Display for InvalidNotifyTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NOTIFY_TARGET_REFUSAL)
+    }
+}
+
+impl std::error::Error for InvalidNotifyTarget {}
+
+/// The ONE validator for a notify `target_agent_id`, shared by every notify
+/// funnel on both backends (MCP, HTTP, sqlite and postgres `MemoryStore::notify`)
+/// so a recipient the sqlite path refuses is refused identically on postgres
+/// (#4338). Fails closed and must run BEFORE any quota charge or write.
+///
+/// # Errors
+///
+/// [`InvalidNotifyTarget`] when `target` is empty, longer than the agent-id
+/// bound, outside the agent-id charset, or a reserved internal id. The error
+/// never contains `target`.
+pub fn validate_notify_target(target: &str) -> std::result::Result<(), InvalidNotifyTarget> {
+    validate_agent_id(target).map_err(|_| InvalidNotifyTarget)
 }
 
 /// Validate a wire-supplied base64-encoded Ed25519 agent public key
@@ -495,6 +602,57 @@ pub fn validate_scope(scope: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// #2633 — validate an INLINE `metadata.scope` on a CALLER-ORIGIN write.
+///
+/// [`validate_scope`] only ever guarded the surfaces that take an explicit
+/// top-level `scope` PARAMETER (`handlers::create`, `mcp::tools::store`,
+/// `cli::store`). A caller who instead wrote the key straight into
+/// `metadata` bypassed it entirely — and pre-#2633 an unrecognised token
+/// made the row world-readable on every non-SQL read path
+/// (`crate::visibility::is_visible_to_caller`), so a one-character typo was
+/// a disclosure. The read path now degrades an unrecognised token to the
+/// owner-keyed default; this refuses it at INGRESS so the writer finds out
+/// at write time instead of silently getting a row nobody else can see.
+///
+/// **Accepted set** = [`VALID_SCOPES`] ∪ [`crate::visibility::LEGACY_BROAD_SCOPES`].
+/// The legacy token must be accepted here because the substrate ITSELF
+/// stamps `scope: "shared"` on the `_standard:<ns>` governance-policy
+/// placeholder rows (`crate::handlers::hook_subscribers` first-write +
+/// ownership-restamp; `crate::mcp::tools::namespace` set-standard restamp),
+/// and some of those writes route through a caller-origin funnel.
+///
+/// **Deliberately NOT wired into [`validate_metadata`] / [`validate_memory`].**
+/// Those two are on the federation-receive, import, reflect and consolidate
+/// funnels, where a REFUSAL diverges replicas — the #1821 secret-screen
+/// lesson (caller-origin refuses; federation/recovery degrades). An inbound
+/// peer row with a typo'd scope is stored verbatim and simply reads as
+/// private locally: DEGRADE, never diverge.
+///
+/// A non-string `scope` value is left alone: it cannot be a valid token, it
+/// parses to `None` on every read path (owner-keyed private, fail-closed),
+/// and refusing it would reject legitimately-shaped metadata whose `scope`
+/// key means something else to the caller.
+///
+/// # Errors
+///
+/// Returns an error naming the offending token and the valid set.
+pub fn validate_metadata_scope(metadata: &serde_json::Value) -> Result<()> {
+    let Some(scope) = metadata
+        .get(crate::META_KEY_SCOPE)
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(());
+    };
+    if VALID_SCOPES.contains(&scope) || crate::visibility::is_legacy_broad_scope(scope) {
+        return Ok(());
+    }
+    bail!(
+        "invalid metadata.scope '{}' — must be one of: {}",
+        scope,
+        VALID_SCOPES.join(", ")
+    );
 }
 
 /// Validate a [`GovernancePolicy`] (Task 1.8). Closed-set tag checks are
@@ -587,8 +745,14 @@ pub fn validate_capabilities(caps: &[String]) -> Result<()> {
 }
 
 pub fn validate_tags(tags: &[String]) -> Result<()> {
-    if tags.len() > MAX_TAGS_COUNT {
-        bail!("too many tags (max {MAX_TAGS_COUNT})");
+    validate_tags_bounded(tags, MAX_TAGS_COUNT)
+}
+
+/// [`validate_tags`] against an explicit count cap — the authored-input cap
+/// for requests, [`MAX_REPLICATED_TAGS`] for a full replicated row (#4032).
+fn validate_tags_bounded(tags: &[String], max_count: usize) -> Result<()> {
+    if tags.len() > max_count {
+        bail!("too many tags (max {max_count})");
     }
     for tag in tags {
         let trimmed = tag.trim();
@@ -610,6 +774,48 @@ pub fn validate_tags(tags: &[String]) -> Result<()> {
         crate::secret_screen::screen_for_caller(trimmed).map_err(|r| anyhow::anyhow!("{r}"))?;
     }
     Ok(())
+}
+
+/// Fixed refusal text for an invalid signal recipient (#4408). It never
+/// carries the offending value: a recipient id is wire input, so echoing it
+/// would reflect arbitrary bytes into logs, audit records and responses.
+pub const SIGNAL_RECIPIENT_REFUSAL: &str =
+    "to_agent is not a valid agent id (1-128 bytes of alphanumeric or _-:@./, not reserved)";
+
+/// Typed refusal for a signal recipient that fails [`validate_agent_id`].
+/// Its `Display` is the fixed [`SIGNAL_RECIPIENT_REFUSAL`] text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidSignalRecipient;
+
+impl std::fmt::Display for InvalidSignalRecipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(SIGNAL_RECIPIENT_REFUSAL)
+    }
+}
+
+impl std::error::Error for InvalidSignalRecipient {}
+
+/// The ONE validator for a signal `to_agent`, shared by every `signal_send`
+/// funnel on both backends (MCP, HTTP, sqlite and postgres
+/// `MemoryStore::signal_send`) (#4408). An absent recipient (`None`) is a
+/// namespace broadcast and passes; a PRESENT recipient (including the empty
+/// or blank string) must satisfy the agent-id registration contract. Fails
+/// closed and must run BEFORE any quota charge, signature, write or audit.
+///
+/// # Errors
+///
+/// [`InvalidSignalRecipient`] when a present `to_agent` is empty, blank,
+/// longer than the agent-id bound, outside the agent-id charset, or a
+/// reserved internal id. The error never contains the value.
+pub fn validate_signal_recipient(
+    to_agent: Option<&str>,
+) -> std::result::Result<(), InvalidSignalRecipient> {
+    match to_agent {
+        None => Ok(()),
+        // ERRORS-15 exception: the underlying error is dropped on purpose because
+        // `validate_agent_id`'s messages (e.g. the reserved-id one) contain the value.
+        Some(id) => validate_agent_id(id).map_err(|_| InvalidSignalRecipient),
+    }
 }
 
 pub fn validate_id(id: &str) -> Result<()> {
@@ -677,15 +883,55 @@ pub fn validate_ttl_secs(ttl: Option<i64>) -> Result<()> {
     Ok(())
 }
 
+/// Validate a caller-controlled day count and subtract it from `now` using
+/// checked `chrono` operations.
+///
+/// `minimum` expresses the surface contract: confidence calibration passes
+/// `0`, while the archive retention bound ([`RetentionDays`], #9945) passes
+/// `1`. The upper bound is always
+/// [`MAX_DURATION_DAYS`].
+///
+/// # Errors
+///
+/// Returns an error when `days` lies outside `minimum..=MAX_DURATION_DAYS`,
+/// cannot form a `chrono::TimeDelta`, or would underflow `now`.
+pub fn checked_days_ago(
+    now: chrono::DateTime<chrono::Utc>,
+    field: &str,
+    days: i64,
+    minimum: i64,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    if days < minimum {
+        if minimum == 0 {
+            bail!("{field} must be non-negative (got {days})");
+        }
+        bail!("{field} must be at least {minimum} days (got {days})");
+    }
+    if days > MAX_DURATION_DAYS {
+        bail!("{field} must not exceed {MAX_DURATION_DAYS} days (got {days})");
+    }
+    let delta = chrono::TimeDelta::try_days(days)
+        .ok_or_else(|| anyhow::anyhow!("{field} duration is outside the supported range"))?;
+    now.checked_sub_signed(delta)
+        .ok_or_else(|| anyhow::anyhow!("{field} produces a timestamp outside the supported range"))
+}
+
 pub fn validate_metadata(metadata: &serde_json::Value) -> Result<()> {
+    validate_metadata_bounded(metadata, MAX_METADATA_SIZE)
+}
+
+/// [`validate_metadata`] against an explicit size cap — the authored-input
+/// cap for requests, [`MAX_REPLICATED_METADATA_SIZE`] for a full replicated
+/// row (#4032).
+fn validate_metadata_bounded(metadata: &serde_json::Value, max_size: usize) -> Result<()> {
     if !metadata.is_object() {
         bail!("metadata must be a JSON object");
     }
     let serialized = serde_json::to_string(metadata)
         .map_err(|e| anyhow::anyhow!("metadata is not valid JSON: {e}"))?;
-    if serialized.len() > MAX_METADATA_SIZE {
+    if serialized.len() > max_size {
         bail!(
-            "metadata exceeds max size of {MAX_METADATA_SIZE} bytes (got {})",
+            "metadata exceeds max size of {max_size} bytes (got {})",
             serialized.len()
         );
     }
@@ -882,6 +1128,127 @@ pub fn validate_source_uri(s: &str) -> Result<()> {
     }
 }
 
+/// v1.0.0 #3366 — validate a caller-supplied RFC3339 timestamp used as a
+/// lexicographic TEXT bound (`since` / `until` / `valid_at` /
+/// `subscription_replay.since`). A non-RFC3339 string would silently
+/// mis-filter (`garbage` → 0 rows, `not-a-date` → all rows, unix-epoch
+/// digits → an arbitrary cutoff) rather than error. Refuse at the entry
+/// surfaces so a malformed bound is a clear `400`/typed error.
+///
+/// After this returns `Ok`, the caller MUST bind
+/// [`canonical_rfc3339`] / [`canonicalize_valid_time`] — not the raw
+/// input. RFC3339 offsets (`+05:00`) pass this check but still
+/// mis-order as TEXT against stored `Z` / `+00:00` bytes.
+///
+/// # Errors
+/// Returns an error when `value` is not a parseable RFC3339 timestamp.
+pub fn validate_rfc3339_timestamp(field: &str, value: &str) -> Result<()> {
+    if !is_valid_rfc3339(value) {
+        bail!("{field} must be an RFC3339 timestamp (e.g. 2026-01-01T00:00:00Z)");
+    }
+    Ok(())
+}
+
+/// v1.0.0 #1834 — validate a claim-bitemporal AS-OF (`valid_at`) recall/list
+/// query parameter. The value is canonicalized ([`canonicalize_valid_time`])
+/// and then compared LEXICOGRAPHICALLY against the (canonical) stored RFC3339
+/// `valid_from`/`valid_until` bounds, so a non-RFC3339 string would silently
+/// mis-filter rather than error. Reject it at the entry surfaces (HTTP
+/// recall/list handlers, MCP tools, CLI) so a malformed as-of is a clear
+/// `400`/typed error, not a wrong-but-successful result set.
+///
+/// This validates the RFC3339 FORMAT ONLY, not interval ORDERING. When a store
+/// caller supplies `valid_from > valid_until` (or `==`), the half-open
+/// `[valid_from, valid_until)` interval is EMPTY by definition — no `valid_at`
+/// instant satisfies `valid_from <= t < valid_until` — so the memory is simply
+/// never returned on a `valid_at`-filtered recall. This is INTENTIONAL and
+/// accepted (matching the `memory_update` `valid_until`-patch precedent, which
+/// likewise does not enforce ordering): an empty interval DEGRADES to fewer
+/// results, never WRONG results (North Star). It is a caller assertion, not a
+/// corruption — the durable memory text is untouched — so the store surfaces
+/// deliberately do NOT reject an inverted interval.
+///
+/// # Errors
+/// Returns an error when `valid_at` is not a parseable RFC3339 timestamp.
+pub fn validate_valid_at(valid_at: &str) -> Result<()> {
+    validate_rfc3339_timestamp("valid_at", valid_at)
+}
+
+/// v1.0.0 #1834 (pre-ship 3x7 fix) — canonicalize a claim-bitemporal
+/// VALID-time instant (`valid_from` / `valid_until` / `valid_at`) to the ONE
+/// fixed UTC rendering the substrate stores and compares:
+/// `YYYY-MM-DDTHH:MM:SS.ffffffZ` (`chrono::SecondsFormat::Micros`, `Z`
+/// suffix — fixed width, microsecond precision, matching postgres
+/// `timestamptz` resolution).
+///
+/// WHY: every #1834 predicate — the sqlite list/recall/hybrid/semantic SQL,
+/// the HNSW Rust re-filter, and the postgres `::text` binds — compares these
+/// columns LEXICOGRAPHICALLY as TEXT. RFC3339 admits many renderings of the
+/// SAME instant (`Z` vs `+00:00`, variable fractional digits, non-UTC
+/// offsets), and equal instants rendered differently order WRONGLY as bytes:
+/// `…T00:00:00Z` > `…T00:00:00+00:00` (`'Z'` 0x5A > `'+'` 0x2B), and a
+/// `+05:00` offset mis-orders by hours. Canonicalizing at every trust
+/// boundary (store/update/federation/import funnels + the `valid_at` query
+/// binds) makes byte comparison EXACTLY instant comparison, so the
+/// documented start-inclusive / end-exclusive contract holds. On-disk legacy
+/// renderings are normalized once by schema migration v86.
+///
+/// Returns `None` when `ts` is not parseable RFC3339 — callers keep the
+/// original bytes in that case (degrade to prior behaviour, never destroy a
+/// value the validation gates admitted).
+#[must_use]
+pub fn canonicalize_valid_time(ts: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(ts.trim())
+        .ok()
+        .map(|dt| render_canonical_utc(dt.with_timezone(&chrono::Utc)))
+}
+
+/// v1.0.0 #2418 (L-EXPIRY-CANON) — the ONE renderer behind
+/// [`canonicalize_valid_time`], exposed for the funnels that already hold a
+/// `DateTime<Utc>` and would otherwise render it themselves.
+///
+/// WHY this exists rather than a second `to_rfc3339_opts` call at each site:
+/// the sqlite `expires_at` / `valid_from` / `valid_until` columns are TEXT
+/// compared LEXICOGRAPHICALLY, so the rendering IS the ordering contract. The
+/// #1596 TTL-extension floors (`touch` / `touch_many` / `fold_recall_accesses`)
+/// bind a Rust-side `now + extend` straight into
+/// `expires_at = MAX(expires_at, ?N)` — a WRITE, not a read — and
+/// `chrono`'s bare `to_rfc3339()` renders `+00:00` with an `AutoSi` fraction
+/// (0/3/6/9 digits), so those funnels were re-introducing a non-canonical
+/// rendering on every recall fold even after the v87 heal + the #2332
+/// create/update-funnel canonicalization. One renderer, one contract.
+#[must_use]
+pub fn render_canonical_utc(dt: chrono::DateTime<chrono::Utc>) -> String {
+    dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
+/// Option-in / lossy sibling of [`canonicalize_valid_time`]: `None` passes
+/// through, a parseable value canonicalizes, an unparseable value is
+/// preserved byte-for-byte (fail-safe — the funnel never erases data).
+#[must_use]
+pub fn canonical_valid_time_opt(v: Option<&str>) -> Option<String> {
+    v.map(|s| canonicalize_valid_time(s).unwrap_or_else(|| s.to_string()))
+}
+
+/// Required-string sibling of [`canonical_valid_time_opt`]. Parseable
+/// RFC3339 → micros+`Z` ([`render_canonical_utc`]); unparseable values
+/// pass through byte-for-byte (fail-safe).
+///
+/// Used for query bounds (`since` / `until` filters), never for a stored
+/// write clock: since #10403 every caller- or peer-clock write funnel on
+/// both backends stores `updated_at`, `last_accessed_at` and
+/// `confidence_decayed_at` through the one write clock
+/// ([`crate::models::write_clock::WriteClock`]; on `SQLite` via
+/// [`crate::models::write_clock::canonical_memory_clocks`]): one
+/// canonical form, an unparseable value refused, never passed through.
+/// `created_at` stays caller-signed-verbatim. The
+/// newer-wins comparison is on the instant
+/// ([`crate::models::write_clock::clock_newer`]), not on this text.
+#[must_use]
+pub fn canonical_rfc3339(ts: &str) -> String {
+    canonicalize_valid_time(ts).unwrap_or_else(|| ts.to_string())
+}
+
 /// v0.7.0 Form 4 (issue #757) — validate a [`SourceSpan`] byte-range.
 ///
 /// Requires `start < end` and bounds both values within
@@ -948,27 +1315,25 @@ pub fn validate_source_span_for_body(span: &SourceSpan, body: &str) -> Result<()
     Ok(())
 }
 
-/// v1.0.0 R22 (#1947) — namespaces that are WRITE-RESERVED for a substrate
-/// internal lane and refused for a normal caller memory write.
+/// Namespaces that are WRITE-RESERVED for substrate-internal lanes and refused
+/// for a normal caller memory write.
 ///
-/// There is no general namespace-reservation mechanism (the `_`-prefix is
-/// only a curator/autonomy sweep skip, not a write refusal), so this is the
-/// minimal, documented validate-layer refusal for the ONE reserved name the
-/// equivocation-proof lane owns. It mirrors the system-only
-/// [`validate_lifecycle_state`] refusal: the value round-trips on reads but a
-/// caller may never author it. The entanglement records that live under this
-/// namespace are resolved-checkpoint rows the (deferred) federation runtime
-/// writes, never caller memories.
+/// #3362 extends the original R22 single-name reservation to the system-prefix
+/// contract: every trimmed namespace beginning with `_` belongs to its owning
+/// funnel (`memory_notify`, `memory_agent_register`, curator, federation, and
+/// similar substrate lanes). These values still round-trip on reads, but the
+/// generic memory create/update/promote surfaces may never author them.
 ///
 /// # Errors
 ///
-/// Returns an error when `namespace` (trimmed) equals a reserved name.
+/// Returns an error when `namespace` (trimmed) begins with the reserved `_`
+/// prefix.
 pub fn reject_reserved_write_namespace(namespace: &str) -> Result<()> {
-    if namespace.trim() == crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE {
+    let namespace = namespace.trim();
+    if namespace.starts_with('_') {
         bail!(
-            "namespace '{}' is reserved for substrate peer-head-entanglement records \
-             and cannot be written by a caller",
-            crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE
+            "namespace '{namespace}' is reserved for substrate-internal records and cannot be \
+             written by a caller; use the owning system tool"
         );
     }
     Ok(())
@@ -992,6 +1357,12 @@ pub fn validate_create(mem: &CreateMemory) -> Result<()> {
     validate_expires_at(mem.expires_at.as_deref())?;
     validate_ttl_secs(mem.ttl_secs)?;
     validate_metadata(&mem.metadata)?;
+    // #2633 — an inline `metadata.scope` never reached `validate_scope`
+    // (which only guards the top-level `scope` PARAMETER), so a typo'd
+    // token rode straight through to the read path. Caller-origin funnel
+    // ⇒ refuse at ingress; see `validate_metadata_scope` for why this is
+    // NOT inside `validate_metadata` (federation must degrade, not diverge).
+    validate_metadata_scope(&mem.metadata)?;
     // v0.7.0 #1467 — reject an explicit, non-parseable Form-6 `kind` at
     // the DTO boundary so the HTTP / MCP write surfaces stop silently
     // coercing it to `Observation` (CLI already rejects). The downstream
@@ -1006,6 +1377,15 @@ pub fn validate_create(mem: &CreateMemory) -> Result<()> {
     }
     if let Some(ref span) = mem.source_span {
         validate_source_span(span)?;
+    }
+    // #2258 / #1834 — reject a malformed claim-bitemporal valid_from /
+    // valid_until at the DTO boundary (lexicographic `valid_at` filtering
+    // means a non-RFC3339 bound would silently mis-filter rather than error).
+    if let Some(ref v) = mem.valid_from {
+        validate_valid_at(v)?;
+    }
+    if let Some(ref v) = mem.valid_until {
+        validate_valid_at(v)?;
     }
     Ok(())
 }
@@ -1076,19 +1456,31 @@ pub fn validate_lifecycle_state(state: Option<&str>) -> Result<()> {
     }
 }
 
-/// Validate a full Memory (used for import).
+/// Validate a full Memory — RETAINED / replicated state (import, federation
+/// receive, sync pull), never an authored request.
+///
+/// v1.0.0 #4032 — a full row is held to the REPLICATED-state caps
+/// ([`MAX_REPLICATED_TAGS`], [`MAX_REPLICATED_METADATA_SIZE`]), not the
+/// authored-input caps: a CRDT merge of two individually valid rows unions
+/// their tags and metadata keys, and a receiver that validated the joined row
+/// against the authored caps refused to relay it, stranding the state. The
+/// merge is bounded by exactly these caps, so the representation is closed
+/// under the join. Every other rule is unchanged.
 pub fn validate_memory(mem: &Memory) -> Result<()> {
     validate_id(&mem.id)?;
     validate_title(&mem.title)?;
     validate_content(&mem.content)?;
     validate_namespace(&mem.namespace)?;
     validate_source(&mem.source)?;
-    validate_tags(&mem.tags)?;
+    validate_tags_bounded(&mem.tags, MAX_REPLICATED_TAGS)?;
     validate_priority(mem.priority)?;
     validate_confidence(mem.confidence)?;
     if mem.access_count < 0 {
         bail!("access_count cannot be negative");
     }
+    // #4218 — a replicated `version` is bounded: one peer must not pin the
+    // optimistic-concurrency counter near `i64::MAX` on every node.
+    crate::models::replicated_version::validate_replicated_version(mem.version)?;
     if !is_valid_rfc3339(&mem.created_at) {
         bail!("created_at is not valid RFC3339");
     }
@@ -1106,7 +1498,21 @@ pub fn validate_memory(mem: &Memory) -> Result<()> {
     {
         bail!("expires_at is not valid RFC3339");
     }
-    validate_metadata(&mem.metadata)?;
+    // v1.0.0 #1834 claim-bitemporal VALID-time (pre-ship 3x7, #2006 L1
+    // parity): a full-Memory import must not land a malformed validity
+    // interval. Format-only — the `validate_update` posture; historical
+    // intervals are legitimate on import.
+    if let Some(ref ts) = mem.valid_from
+        && !is_valid_rfc3339(ts)
+    {
+        bail!("valid_from is not valid RFC3339");
+    }
+    if let Some(ref ts) = mem.valid_until
+        && !is_valid_rfc3339(ts)
+    {
+        bail!("valid_until is not valid RFC3339");
+    }
+    validate_metadata_bounded(&mem.metadata, MAX_REPLICATED_METADATA_SIZE)?;
     // v0.7.0 Form 4 — fact-provenance fields on a full Memory import.
     validate_citations(&mem.citations)?;
     if let Some(ref uri) = mem.source_uri {
@@ -1130,6 +1536,10 @@ pub fn validate_update(update: &UpdateMemory) -> Result<()> {
     }
     if let Some(ref ns) = update.namespace {
         validate_namespace(ns)?;
+        // #2357 (W1A4-08) — an update that MOVES a row into a namespace is a
+        // caller write into that namespace; the R22 reserved-namespace
+        // refusal applies exactly as it does on `validate_create`.
+        reject_reserved_write_namespace(ns)?;
     }
     if let Some(ref tags) = update.tags {
         validate_tags(tags)?;
@@ -1145,9 +1555,16 @@ pub fn validate_update(update: &UpdateMemory) -> Result<()> {
     }
     if let Some(ref meta) = update.metadata {
         validate_metadata(meta)?;
+        // #2633 — same caller-origin ingress gate as `validate_create`; an
+        // UPDATE that rewrites `metadata.scope` is a scope write.
+        validate_metadata_scope(meta)?;
     }
     if let Some(ref uri) = update.source_uri {
         validate_source_uri(uri)?;
+    }
+    // v1.0.0 #1834 — reject a malformed claim-bitemporal valid_until up front.
+    if let Some(ref v) = update.valid_until {
+        validate_valid_at(v)?;
     }
     // #1726 — reject an unparseable lifecycle_state target up front (naming
     // the valid set); transition legality is enforced in the update path.
@@ -1175,12 +1592,18 @@ pub fn validate_link(source_id: &str, target_id: &str, relation: &str) -> Result
 }
 
 /// Validate consolidation request.
-pub fn validate_consolidate(
-    ids: &[String],
-    title: &str,
-    summary: &str,
-    namespace: &str,
-) -> Result<()> {
+/// v1.0.0 #3380 — the REQUEST-SHAPE half of [`validate_consolidate`]:
+/// everything that does not depend on the summary.
+///
+/// Split out so a handler can refuse a malformed consolidation
+/// (`ids: []`, a duplicate id, a bad namespace) BEFORE paying for the LLM
+/// round-trip that materialises the summary. Pre-#3380 `handle_consolidate`
+/// ran the whole validator AFTER the model call, so `{"ids": []}` still cost a
+/// paid request and still shipped whatever sources were named to the model.
+///
+/// # Errors
+/// Propagates the id-count / duplicate-id / title / namespace failures.
+pub fn validate_consolidate_request(ids: &[String], title: &str, namespace: &str) -> Result<()> {
     if ids.len() < 2 {
         bail!("need at least 2 memory IDs to consolidate");
     }
@@ -1195,8 +1618,24 @@ pub fn validate_consolidate(
         }
     }
     validate_title(title)?;
-    validate_content(summary)?;
     validate_namespace(namespace)?;
+    Ok(())
+}
+
+pub fn validate_consolidate(
+    ids: &[String],
+    title: &str,
+    summary: &str,
+    namespace: &str,
+) -> Result<()> {
+    // #3380 — the shape half is single-sourced in
+    // [`validate_consolidate_request`] so the pre-LLM gate and this full gate
+    // can never drift. NOTE: the summary check now runs AFTER the namespace
+    // check (it ran between title and namespace pre-#3380), so a request that
+    // is invalid in BOTH surfaces its namespace error first. Every individual
+    // rejection is unchanged.
+    validate_consolidate_request(ids, title, namespace)?;
+    validate_content(summary)?;
     Ok(())
 }
 
@@ -1298,10 +1737,10 @@ impl std::error::Error for ValidationError {}
 /// Validate parameters** per the NSA Cybersecurity Information document
 /// on MCP security (U/OO/6030316-26 \| PP-26-1834, May 2026, Version
 /// 1.0). Every wire-entry layer — HTTP routes
-/// (`EXPECTED_PRODUCTION_ROUTES_COUNT=89` in `src/lib.rs`), MCP
-/// tools (`Profile::full().expected_tool_count()=74` per
+/// (`EXPECTED_PRODUCTION_ROUTES_COUNT` in `src/lib.rs`), MCP
+/// tools (`Profile::full().expected_tool_count()` per
 /// `src/profile.rs`), CLI subcommands
-/// (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT=83` / `_SAL=85` in `src/lib.rs`)
+/// (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT` / `_SAL` in `src/lib.rs`)
 /// — routes DTO-bundling validation through
 /// `RequestValidator` so adding a new cross-field invariant is one
 /// struct-method edit rather than 3+ audited per-surface edits. The
@@ -1309,7 +1748,7 @@ impl std::error::Error for ValidationError {}
 /// attribution while preserving byte-equal wire-side error messages
 /// for v0.6.x backwards compatibility. Mapping anchor:
 /// `request_validator_input_validation` in
-/// [`docs/compliance/_inventory/v0.7.0-capabilities.json`](../docs/compliance/_inventory/v0.7.0-capabilities.json);
+/// [`docs/compliance/_inventory/v1.0.0-capabilities.json`](../docs/compliance/_inventory/v1.0.0-capabilities.json);
 /// narrative in
 /// [`docs/compliance/nsa-csi-mcp.html`](../docs/compliance/nsa-csi-mcp.html)
 /// §3.9 (concern i) and §4.3 (recommendation c).
@@ -1381,6 +1820,22 @@ impl RequestValidator {
             .map_err(|e| ValidationError::from_anyhow("link", e))
     }
 
+    /// v1.0.0 #3380 — facade for [`validate_consolidate_request`], the
+    /// summary-independent half, for handlers that must refuse a malformed
+    /// consolidation request before paying for an LLM call.
+    ///
+    /// # Errors
+    ///
+    /// Mirrors [`validate_consolidate_request`] exactly.
+    pub fn validate_consolidate_request(
+        ids: &[String],
+        title: &str,
+        namespace: &str,
+    ) -> Result<(), ValidationError> {
+        validate_consolidate_request(ids, title, namespace)
+            .map_err(|e| ValidationError::from_anyhow(crate::audit::OP_CONSOLIDATE, e))
+    }
+
     /// Memory-consolidation request validation. Mirrors
     /// [`validate_consolidate`] exactly.
     ///
@@ -1394,7 +1849,7 @@ impl RequestValidator {
         namespace: &str,
     ) -> Result<(), ValidationError> {
         validate_consolidate(ids, title, summary, namespace)
-            .map_err(|e| ValidationError::from_anyhow("consolidate", e))
+            .map_err(|e| ValidationError::from_anyhow(crate::audit::OP_CONSOLIDATE, e))
     }
 
     /// Single-field id validation, surfaced through the facade for
@@ -1480,6 +1935,32 @@ impl RequestValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rfc3339_timestamp_bound_refuses_garbage_3366() {
+        // #3366 — since/until/replay-since must not silently become TEXT compares.
+        assert!(validate_rfc3339_timestamp("since", "garbage").is_err());
+        assert!(validate_rfc3339_timestamp("until", "not-a-date").is_err());
+        assert!(validate_rfc3339_timestamp("since", "1725000000").is_err());
+        assert!(validate_rfc3339_timestamp("since", "2026-01-01T00:00:00Z").is_ok());
+        assert!(validate_rfc3339_timestamp("until", "2026-01-01T00:00:00+00:00").is_ok());
+        let err = validate_rfc3339_timestamp("since", "garbage").unwrap_err();
+        assert!(
+            err.to_string().contains("RFC3339"),
+            "error must name RFC3339, got {err}"
+        );
+    }
+
+    #[test]
+    fn rfc3339_offset_canonicalizes_to_same_utc_bound_3366() {
+        // #3366 amendment — `+00:00` and `+05:00` of the SAME instant
+        // must bind as one fixed-width UTC string, or TEXT compare
+        // against stored `created_at` / `delivered_at` mis-filters.
+        let utc = canonicalize_valid_time("2026-03-01T00:00:00+00:00").expect("utc");
+        let offset = canonicalize_valid_time("2026-03-01T05:00:00+05:00").expect("offset");
+        assert_eq!(utc, offset);
+        assert_eq!(utc, "2026-03-01T00:00:00.000000Z");
+    }
 
     #[test]
     fn test_valid_title() {
@@ -1684,7 +2165,7 @@ mod tests {
     /// set didn't accidentally swallow a legitimate prefix family.
     #[test]
     fn test_legitimate_agent_ids_still_pass_after_977() {
-        // These are the shapes documented in CLAUDE.md "Agent Identity
+        // These are the shapes documented in docs/reference/ARCHITECTURE_REFERENCE.md "Agent Identity
         // (NHI)" and exercised across the integration suite.
         for legitimate in [
             "alice",
@@ -2116,6 +2597,7 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #![proptest_config(crate::test_support::proptest_guard::proptest_guarded(proptest::test_runner::Config::default()))]
         // Title rejection happens iff trimmed string is empty (whitespace-only or "").
         #[test]
         fn prop_validate_title_rejects_empty_strings_only_when_actually_empty(
@@ -2135,6 +2617,7 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(crate::test_support::proptest_guard::proptest_guarded(proptest::test_runner::Config::default()))]
         // Namespaces with control chars / spaces / backslashes / null bytes must reject.
         #[test]
         fn prop_validate_namespace_rejects_invalid_chars(
@@ -2151,6 +2634,7 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(crate::test_support::proptest_guard::proptest_guarded(proptest::test_runner::Config::default()))]
         // a/b/c style paths up to 8 levels with safe chars should validate.
         #[test]
         fn prop_validate_namespace_accepts_valid_hierarchy(
@@ -2173,6 +2657,7 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(crate::test_support::proptest_guard::proptest_guarded(proptest::test_runner::Config::default()))]
         // Priority must accept 1..=10, reject anything outside that band.
         #[test]
         fn prop_validate_priority_rejects_outside_range(p in -1000i32..1000i32) {
@@ -2186,6 +2671,7 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(crate::test_support::proptest_guard::proptest_guarded(proptest::test_runner::Config::default()))]
         // Confidence rejects NaN / infinity / out-of-band values, accepts [0.0, 1.0].
         // Documented behavior: rejects (does not clamp).
         #[test]
@@ -2207,6 +2693,7 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(crate::test_support::proptest_guard::proptest_guarded(proptest::test_runner::Config::default()))]
         // Self-link must reject for every relation type, regardless of id payload.
         #[test]
         fn prop_validate_link_rejects_self_link_for_every_relation(
@@ -2453,6 +2940,22 @@ mod tests {
         );
     }
 
+    /// #3362 — caller memory writes cannot mint inbox or agent-registry rows;
+    /// those namespaces belong exclusively to their purpose-built funnels.
+    #[test]
+    fn validate_create_refuses_all_system_namespaces_3362() {
+        for namespace in ["_messages/ai:victim", "_agents", "_curator/reports"] {
+            let mut m = cm_valid();
+            m.namespace = namespace.to_string();
+            let err = validate_create(&m).expect_err("system namespace must be refused");
+            assert!(
+                err.to_string()
+                    .contains("reserved for substrate-internal records"),
+                "unexpected refusal for {namespace}: {err}"
+            );
+        }
+    }
+
     /// The refusal is exact — a namespace that merely CONTAINS the reserved
     /// name (as a sub-segment) is a distinct namespace and still writable.
     #[test]
@@ -2464,9 +2967,10 @@ mod tests {
 
     #[test]
     fn reject_reserved_write_namespace_trims_before_compare() {
-        // Leading/trailing whitespace around the reserved name is still refused.
-        assert!(reject_reserved_write_namespace("  _peer_head_entanglement  ").is_err());
+        // Leading/trailing whitespace around a system namespace is still refused.
+        assert!(reject_reserved_write_namespace("  _messages/ai:victim  ").is_err());
         assert!(reject_reserved_write_namespace("global").is_ok());
+        assert!(reject_reserved_write_namespace("team/_messages").is_ok());
     }
 
     // --- v0.7.0 #1467 — Form-6 `kind` strict validation ------------------
@@ -2679,6 +3183,17 @@ mod tests {
         let mut u = upd();
         u.namespace = Some("has space".to_string());
         assert!(validate_update(&u).is_err());
+    }
+
+    /// #2357 (W1A4-08) — an update that MOVES a row into the write-reserved
+    /// namespace is refused at the shared `validate_update` funnel (covers
+    /// the HTTP PUT surface via `RequestValidator::validate_update`).
+    #[test]
+    fn validate_update_rejects_reserved_namespace_move() {
+        let mut u = upd();
+        u.namespace = Some(crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE.into());
+        let err = validate_update(&u).expect_err("reserved namespace move must be refused");
+        assert!(err.to_string().contains("reserved"), "got: {err}");
     }
 
     #[test]

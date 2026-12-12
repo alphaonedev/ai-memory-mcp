@@ -33,32 +33,85 @@
 //!   server is a single-tenant stdio client and the CLI is local; both
 //!   rely on the sync-daemon for eventual propagation. Only the HTTP
 //!   daemon is a federation node.
+//! - **ERASURE is the exception (#2446).** Anti-entropy catch-up can
+//!   propagate a WRITE but can never propagate a DELETE (there is no
+//!   row left to pull), so an MCP / CLI erasure used to leave every
+//!   replica holding data the origin had erased — a GDPR Article 17
+//!   failure and a permanent divergence. Those funnels now queue the
+//!   erasure into the durable [`erasure_outbox`], which the daemon's
+//!   existing push-DLQ replay worker drains and fans out. The erasure
+//!   itself stays local, network-free and always-succeeding.
 
 // v0.7.0 epic — federation identity at scale. Phase 1: `identity::resolver`
 // de-hardcodes the `host:<hostname>` bootstrap identity behind an explicit
 // precedence (env > operator config > hostname). See ADR-001.
+// v1.0.0 #2446 — the local erasure outbox. Deliberately NOT feature-gated
+// (unlike `push_dlq` below): the write side is raw `rusqlite` against the
+// v48 `federation_push_dlq` table, so the MCP / CLI erasure funnels can
+// queue on every build. Only the DRAIN side needs the SAL-gated sink
+// trait, and the drainability marker is stamped exclusively by a
+// `--features sal` sqlite-backed `serve` — so a build that cannot drain
+// never queues a row. See the module docs for the full bound.
+/// v1.0.0 #3631 — the receive paths' "did this apply deliver a new inbox
+/// message?" decision, which wakes the local inbox bus so a cross-host
+/// recipient does not wait for its backstop poll.
+pub(crate) mod applied_wake;
+/// v1.0.0 #4033 — the ONE byte-capped reader for every peer response body
+/// (the `/sync/since` pulls and the `/sync/push` fanout / DLQ replay / bulk
+/// catch-up lanes).
+pub mod capped_body;
+/// v1.0.0 #2672 — typed, peer-unforgeable push-DLQ error class (replaces the
+/// steerable `last_error LIKE '%429%'` substring classifier that a peer could
+/// steer with a count containing `429`).
+mod dlq_class;
+pub mod erasure_outbox;
+pub mod inbound_taint;
+// #3654 — per-peer federation freshness (census, attempt/success, streaks,
+// clock skew, per-peer DLQ backlog) and its Prometheus series.
+pub mod freshness;
 pub mod identity;
+/// #4478 — the #4356 ancestor-owner bind gate on the federated namespace_meta apply.
+pub mod ns_meta_ancestor_gate;
+pub mod outbound_scope;
+pub mod outbound_scope_serve;
 pub mod peer;
 pub mod peer_attestation;
-// v0.7.0 Track D #933 — federation push DLQ + replay worker. The
-// concrete module requires `async-trait` for the object-safe sink
-// trait + sqlx for the postgres sink; both are SAL-feature deps so
-// the entire DLQ surface is feature-gated to `--features sal`. The
-// sqlite-only (default-features) build keeps `FederationConfig.dlq_sink`
-// typed as `Option<()>` via the stub below so call sites stay uniform
-// across builds.
-#[cfg(feature = "sal")]
+pub mod peer_posture;
+pub mod peer_reputation;
+/// #10059 — the shared peer-list and outbound-scope source of the posture.
+pub mod shared_source;
+// #3654 — per-peer fan-out task set that keeps its peer on a JoinError.
+mod peer_tasks;
+// #8743 — the receiver-clock-bounded `/sync/since` pull cursor.
+pub(crate) mod pull_cursor;
+pub(crate) mod pull_seq;
+// v0.7.0 Track D #933 — federation push DLQ + replay worker.
+// #2678: the module is ungated on the default (sqlite-only) build so
+// failed fanouts land in `federation_push_dlq` rather than being
+// silently dropped. `async-trait` is a non-optional dep because the
+// sink is stored as `Arc<dyn FederationDlqSink>` (dyn dispatch for
+// sqlite vs postgres backends). Native AFIT is not object-safe yet
+// (rust-skills: async-fn-in-trait caveat 1) — keep `#[async_trait]`
+// until a dyn-compatible AFIT path lands. Postgres sink remains
+// `#[cfg(feature = "sal-postgres")]` inside the module.
+// proj-feature-additive: un-gating is additive; do NOT flip `default`.
 pub mod push_dlq;
+pub mod push_dlq_cap;
+pub mod push_lanes;
 pub mod quorum;
 pub mod receive;
 pub mod receive_auth;
 pub mod reflection_bookkeeping;
+/// #10646 (`G-02` Wave 2A) — signed cross-node `RewindIntent` & fleet
+/// `record-stop` wire lane, replay dedup, and `/sync/since` catch-up ring.
+pub mod rewind_intent;
 // v0.7.0 #791 — per-message Ed25519 signing of federation POSTs.
 // Outbound POSTs (`broadcast_*_quorum`) attach an `X-Memory-Sig`
 // header; inbound `/sync/push` rejects missing / invalid sigs with
 // `401 Unauthorized` when `AI_MEMORY_FED_REQUIRE_SIG=1` (default).
 pub mod signing;
 pub mod sync;
+pub mod sync_daemon_push;
 pub mod vector_clock;
 
 pub use quorum::*;
@@ -71,12 +124,19 @@ pub use receive::spawn_catchup_loop_with_store;
 // the source-side so it doesn't appear in rustdoc, but kept `pub`
 // here so the integration test (separate crate) can import it.
 pub use receive::catchup_once_for_tests;
+// #8743 — the per-peer pull-window outcome and its named outcomes, plus the
+// integration-test drivers that return them.
+pub use pull_cursor::{
+    OUTCOME_DEFERRED_FUTURE_SKEW, PULL_HOLD_STALL_PASSES, PullOutcome, RefusalReason, RefusedRow,
+};
+pub use receive::catchup_pass_for_tests;
+#[cfg(feature = "sal")]
+pub use receive::catchup_pass_with_store_for_tests;
 pub use sync::*;
 // v0.7.0 Track D #933 — re-export push DLQ surface for daemon bootstrap +
 // integration tests.
-#[cfg(feature = "sal")]
 pub use push_dlq::{
-    FederationDlqSink, FederationPushDlqRow, REPLAY_BATCH_SIZE, replay_once,
+    FederationDlqSink, FederationPushDlqRow, REPLAY_BATCH_SIZE, SentinelExpansion, replay_once,
     spawn_replay_federation_push_dlq,
 };
 
@@ -93,6 +153,11 @@ pub(crate) const SYNC_TRACE_TARGET: &str = "ai_memory::federation::sync";
 /// verification branch (`handlers::federation_signing_check`).
 /// #1558 tracing-target SSOT.
 pub(crate) const SIGNING_TRACE_TARGET: &str = "federation::signing";
+
+/// Tracing target for federation NAMESPACE-SCOPE + cursor-guard WARNs
+/// (the `/sync/since` projection scope filter and the #2718 pull-cursor
+/// poisoning guards). #1558 tracing-target SSOT.
+pub(crate) const SCOPE_TRACE_TARGET: &str = "federation::scope";
 
 /// Configured-at-serve federation state. Parsed from
 /// `--quorum-writes` + `--quorum-peers` + `--quorum-timeout-ms`.
@@ -126,18 +191,27 @@ pub struct FederationConfig {
     /// — typically test harnesses that exercise `broadcast_*_quorum`
     /// in isolation.
     ///
-    /// Feature-gated to `--features sal` because the trait surface
-    /// (`async-trait`) is a SAL-only dep.
-    #[cfg(feature = "sal")]
+    /// #2678 — always present. Default-build daemons wire
+    /// [`push_dlq::SqliteDlqSink`]; postgres daemons wire
+    /// [`push_dlq::PostgresDlqSink`] under `sal-postgres`. `None` only
+    /// in isolated unit tests that exercise `broadcast_*_quorum`
+    /// without a durable sink.
     pub dlq_sink: Option<std::sync::Arc<dyn push_dlq::FederationDlqSink>>,
 }
 
 /// A single peer in the quorum mesh. The `id` is what we record in
-/// the ack tracker (typically the URL or the peer's mTLS fingerprint).
+/// the ack tracker: the credential-free `stable_peer_id` digest of the
+/// normalized URL (#2442), never the URL itself. `sync_push_url` may carry
+/// credentials, so render it only through `url_display::url_origin_and_path`
+/// (#3667/#3711: an allowlist renderer, never a masker).
 #[derive(Clone, Debug)]
 pub struct PeerEndpoint {
     pub id: String,
     pub sync_push_url: String,
+    /// #9996 — what this node may send to this peer. Built `Deny` by
+    /// [`FederationConfig::build`]; set from
+    /// `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` by [`outbound_scope::apply_env`].
+    pub outbound_scope: outbound_scope::PeerOutboundScope,
 }
 
 /// #1566 / #1579 B1 — embed-once-replicate-vector. A source-side
@@ -187,9 +261,16 @@ pub struct PeerEndpoint {
 pub struct ShippedEmbedding {
     /// Id of the memory row (in the same push) this vector belongs to.
     pub memory_id: String,
-    /// Human-readable id of the model that produced the vector
-    /// (sender's `Embedder::model_description()`). Observability only —
-    /// the dim gate is the load-bearing safety check.
+    /// Id of the model that produced the vector (sender's
+    /// [`crate::embeddings::Embedder::model_description`]). #2168 — this is
+    /// LOAD-BEARING at the receive gate, not observability: the receiver
+    /// canonicalises it via
+    /// [`crate::embeddings::embedding_space_fingerprint`] and compares it
+    /// against its OWN configured embedder fingerprint before storing the
+    /// vector verbatim. A same-dimension vector from a DIFFERENT model
+    /// lives in a different coordinate space, so the dim gate alone is
+    /// insufficient — a fingerprint mismatch routes the row to the
+    /// deferred local re-embed instead of poisoning the local space.
     pub model: String,
     /// Dimensionality the sender claims for `vector`. Receivers verify
     /// `dim == vector.len()` AND `dim == local embedder dim` before
@@ -269,6 +350,86 @@ pub fn sanitize_shipped_vector(vector: &[f32]) -> Option<Vec<f32>> {
     Some(vector.iter().map(|x| x * inv).collect())
 }
 
+/// v1.0.0 #3699 (5-agent vote 4d3ea1c5, option (a)) — the order a receiver
+/// APPLIES one push body's `memories[]`: CAUSAL, `updated_at` ascending with
+/// the `id` tiebreak — the very order `/sync/since` emits and the newer-wins
+/// SQL compares, applied on the RECEIVE side so it holds for every sender,
+/// including the push-DLQ replay that re-POSTs a captured body and the
+/// retry paths that could reorder it.
+///
+/// Why: the `(title, namespace)` newer-wins merge folds an inbound row whose
+/// title is held locally by a DIFFERENT live id into that row (the intended
+/// dedup for two nodes that independently stored the same title). Delivered
+/// out of causal order — a new memory W arriving BEFORE the consolidation
+/// tombstone that freed its title (#3690 / v100) — W is folded into the
+/// still-live source A, and when A's tombstone arrives it loses by-id to the
+/// merged row: the peer keeps A live carrying W's text and never creates W,
+/// permanently. In causal order the tombstone lands first (by id, A hidden),
+/// so W lands beside it as its own row and both replicas agree on ids.
+///
+/// Scope, stated honestly: this closes reordering WITHIN one push body. A
+/// tombstone and a W split across two pushes (the DLQ replays one captured
+/// body per row) is not ordered by this and stays a documented residual; the
+/// cross-id merge itself is counted (`ai_memory_fed_cross_id_title_merge_total`)
+/// and WARNed at the merge site so it is never silent inside a 200.
+///
+/// Stable: rows with equal `(updated_at, id)` keep their wire order. Every
+/// row is returned exactly once, paired with its WIRE position, so counters
+/// and the quota short-circuit see the same multiset the sender shipped and
+/// the per-item response arrays (`attestation_rejections`) are rendered back
+/// in wire order — the sender's contract is positional; only the APPLY order
+/// changes, and the applied prefix before a 429 is then causally closed
+/// rather than arbitrary.
+#[must_use]
+pub fn causal_apply_order(
+    memories: &[crate::models::Memory],
+) -> Vec<(usize, &crate::models::Memory)> {
+    let mut ordered: Vec<(usize, &crate::models::Memory)> = memories.iter().enumerate().collect();
+    ordered.sort_by(|(_, a), (_, b)| {
+        // #10403 — by instant (the one `models::write_clock` key), then id.
+        use crate::models::write_clock::clock_key;
+        (clock_key(&a.updated_at), a.id.as_str()).cmp(&(clock_key(&b.updated_at), b.id.as_str()))
+    });
+    ordered
+}
+
+/// #3699 — `tracing` target of the per-merge WARN paired with
+/// `ai_memory_fed_cross_id_title_merge_total`.
+pub const CROSS_ID_TITLE_MERGE_TARGET: &str = "federation.cross_id_merge";
+
+#[cfg(test)]
+mod causal_apply_order_tests {
+    use super::causal_apply_order;
+    use crate::models::Memory;
+
+    fn row(id: &str, updated_at: &str) -> Memory {
+        Memory {
+            id: id.to_string(),
+            updated_at: updated_at.to_string(),
+            ..Memory::default()
+        }
+    }
+
+    /// #3699 — a body carrying W (newer) before the tombstone A (older)
+    /// applies A first; equal stamps fall back to the id; nothing is lost.
+    #[test]
+    fn orders_by_updated_at_then_id_and_keeps_every_row_3699() {
+        let body = vec![
+            row("w-new", "2026-09-15T10:00:02Z"),
+            row("a-tombstone", "2026-09-15T10:00:01Z"),
+            row("b", "2026-09-15T10:00:02Z"),
+            row("a-tombstone-dup", "2026-09-15T10:00:01Z"),
+        ];
+        let ordered = causal_apply_order(&body);
+        let ids: Vec<&str> = ordered.iter().map(|(_, m)| m.id.as_str()).collect();
+        assert_eq!(ids, ["a-tombstone", "a-tombstone-dup", "b", "w-new"]);
+        let wire: Vec<usize> = ordered.iter().map(|(i, _)| *i).collect();
+        assert_eq!(wire, [1, 3, 2, 0], "each row keeps its wire position");
+        assert_eq!(ids.len(), body.len());
+        assert!(causal_apply_order(&[]).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod sanitize_shipped_vector_tests {
     use super::sanitize_shipped_vector;
@@ -330,13 +491,14 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
-    use tokio::net::TcpListener;
     use tokio::sync::Mutex;
 
     fn sample_memory() -> Memory {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: "fed-test".to_string(),
             tier: crate::models::Tier::Mid,
             namespace: "app".to_string(),
@@ -431,6 +593,10 @@ mod tests {
     }
 
     async fn spawn_mock_peer(behaviour: MockBehaviour) -> (String, Arc<AtomicUsize>) {
+        // #7259 — see `spawn_envelope_peer`: seed the one-shot governance hook
+        // so a test that reaches the peer POST without `build_config` does not
+        // depend on a sibling test having installed it (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         let call_count = Arc::new(AtomicUsize::new(0));
         let state = MockState {
             behaviour,
@@ -439,19 +605,27 @@ mod tests {
         let app = Router::new()
             .route("/api/v1/sync/push", post(mock_handler))
             .with_state(state);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
-        });
-        (format!("http://{addr}"), call_count)
+        // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+        let base = crate::test_support::spawn_tls_mock(app).await;
+        (base, call_count)
     }
 
     fn build_config(peers: Vec<String>, w: usize, timeout_ms: u64) -> FederationConfig {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(timeout_ms))
-            .build()
-            .unwrap();
+        // #3515 — every peer POST built from this config runs through the
+        // `NetworkRequest` governance gate in `sync::build_governed_peer_post`,
+        // which FAILS CLOSED while the process-wide `GOVERNANCE_PRE_ACTION`
+        // `OnceLock` is still empty. Whether it is empty is process-global
+        // state shared with the rest of the `--lib` binary (the
+        // `daemon_runtime::tests::test_bootstrap_serve_*` tests install the
+        // real hook as a side effect), so at default parallelism the quorum /
+        // id-drift / retry assertions below were deciding a scheduling race,
+        // not the broadcast contract. Seeding the gate here makes the outcome
+        // the peer mock's every time; see
+        // `governance::wire_check::ensure_installed_for_test` for why a
+        // save/restore RAII guard is structurally impossible on a one-shot
+        // `OnceLock` and must not be invented.
+        crate::governance::wire_check::ensure_installed_for_test();
+        let client = crate::test_support::tls_test_client(Duration::from_millis(timeout_ms));
         let n = 1 + peers.len();
         FederationConfig {
             policy: QuorumPolicy::new(
@@ -467,15 +641,39 @@ mod tests {
                 .map(|(i, url)| PeerEndpoint {
                     id: format!("peer-{i}:{url}"),
                     sync_push_url: format!("{url}/api/v1/sync/push"),
+                    outbound_scope:
+                        crate::federation::outbound_scope::PeerOutboundScope::all_explicit(),
                 })
                 .collect(),
             client,
             sender_agent_id: "ai:fed-test".to_string(),
             api_key: None,
             signing_key: None,
-            #[cfg(feature = "sal")]
             dlq_sink: None,
         }
+    }
+
+    /// #3515 — pin the fixture invariant itself. Every quorum / id-drift /
+    /// retry test in this module reaches a peer through
+    /// `sync::build_governed_peer_post`, which consults
+    /// `governance::wire_check::check_governed` and REFUSES with
+    /// `HOOK_NOT_INSTALLED_REASON` while the process-wide
+    /// `GOVERNANCE_PRE_ACTION` `OnceLock` is empty. That refusal surfaces as
+    /// an ordinary peer miss (`AckOutcome::Fail`), so a regression here does
+    /// not announce itself — it silently turns the whole module back into a
+    /// coin-flip on whichever sibling test installed the hook first. Assert
+    /// the post-condition directly so removing the seed from `build_config`
+    /// fails loudly instead.
+    #[test]
+    fn build_config_seeds_the_wire_action_gate_3515() {
+        let _cfg = build_config(Vec::new(), 1, 100);
+        assert!(
+            crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+                .get()
+                .is_some(),
+            "build_config must leave a wire-action hook installed, or every \
+             governed peer POST in this module fails closed (#3515)"
+        );
     }
 
     #[tokio::test]
@@ -487,7 +685,7 @@ mod tests {
             .await
             .unwrap();
         let result = finalise_quorum(&tracker);
-        assert!(result.is_ok(), "expected quorum met, got {result:?}");
+        assert!(result.is_ok(), "expected quorum met");
         // At least one peer called before quorum returned. With v0.6.0's
         // post-quorum detach, additional fan-outs complete in the
         // background and may or may not have landed by the time this
@@ -772,17 +970,14 @@ mod tests {
             .await
             .unwrap();
         let result = finalise_quorum(&tracker);
-        assert!(
-            result.is_ok(),
-            "majority should tolerate 1 peer down, got {result:?}"
-        );
+        assert!(result.is_ok(), "majority should tolerate 1 peer down");
     }
 
     #[test]
     fn config_build_disabled_when_w_zero() {
         let cfg = FederationConfig::build(
             0,
-            &["http://example.com".to_string()],
+            &["https://example.com".to_string()],
             Duration::from_millis(500),
             None,
             None,
@@ -831,9 +1026,15 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-s29").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-s29",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let result = finalise_quorum(&tracker);
-        assert!(result.is_ok(), "expected quorum met, got {result:?}");
+        assert!(result.is_ok(), "expected quorum met");
         // Let detached fanout complete so both peers are observed.
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -851,7 +1052,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-s29").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-s29",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         match err {
             QuorumError::QuorumNotMet { got, needed, .. } => {
@@ -874,7 +1081,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del").await.unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -891,7 +1104,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del").await.unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         match err {
             QuorumError::QuorumNotMet { got, needed, .. } => {
@@ -909,7 +1128,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_restore_quorum(&cfg, "mem-restore").await.unwrap();
+        let tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-restore",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -926,7 +1151,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_restore_quorum(&cfg, "mem-restore").await.unwrap();
+        let tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-restore",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -944,6 +1175,8 @@ mod tests {
             valid_from: None,
             valid_until: None,
             attest_level: None,
+            source_cid: None,
+            target_cid: None,
         }
     }
 
@@ -952,7 +1185,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -969,7 +1208,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -983,7 +1228,7 @@ mod tests {
         let cfg = build_config(vec![url1, url2], 2, 2000);
         let new_mem = sample_memory();
         let sources = vec!["src-a".to_string(), "src-b".to_string()];
-        let tracker = broadcast_consolidate_quorum(&cfg, &new_mem, &sources)
+        let tracker = broadcast_consolidate_quorum(&cfg, &new_mem, &sources, &[], &[])
             .await
             .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
@@ -1003,7 +1248,7 @@ mod tests {
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
         let new_mem = sample_memory();
-        let tracker = broadcast_consolidate_quorum(&cfg, &new_mem, &[])
+        let tracker = broadcast_consolidate_quorum(&cfg, &new_mem, &[], &[], &[])
             .await
             .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
@@ -1025,6 +1270,7 @@ mod tests {
             decided_by: None,
             decided_at: None,
             approvals: vec![],
+            decision_attestation: None,
         }
     }
 
@@ -1080,9 +1326,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1099,9 +1349,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -1169,9 +1423,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { got: 1, .. }));
         assert_eq!(tracker.id_drift_count(), 2);
@@ -1204,9 +1462,13 @@ mod tests {
         let (url_fast, _) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url_slow, _) = spawn_mock_peer(MockBehaviour::SlowFail).await;
         let cfg = build_config(vec![url_fast, url_slow], 1, 2000);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         // local + the fast peer's ack meet W=1; the slow-fail peer is detached.
         assert!(finalise_quorum(&tracker).is_ok());
         // Let the detached task drain the SlowFail peer (covers the inner arm).
@@ -1242,9 +1504,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1261,9 +1527,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -1417,8 +1687,8 @@ mod tests {
         let cfg = FederationConfig::build(
             2,
             &[
-                "http://peer-a.example/".to_string(),
-                "http://peer-b.example".to_string(),
+                "https://peer-a.example/".to_string(),
+                "https://peer-b.example".to_string(),
             ],
             Duration::from_millis(500),
             None,
@@ -1430,16 +1700,35 @@ mod tests {
         .unwrap()
         .expect("config should be Some when w>0 and peers nonempty");
         assert_eq!(cfg.peer_count(), 2);
-        assert_eq!(cfg.peers[0].id, "peer-0");
-        assert_eq!(cfg.peers[1].id, "peer-1");
+        // #2442 — ids are derived from peer IDENTITY (the normalised URL),
+        // never from the flag position. Assert the SHAPE and the distinctness,
+        // not a hard-coded digest: pinning the literal here would turn a
+        // silent change to the derivation (which re-keys every persisted
+        // federation_push_dlq row) into a one-line test edit instead of the
+        // migration it actually is. The frozen-wire-format contract is pinned
+        // deliberately, once, in tests/federation_stable_peer_id_2442.rs.
+        for peer in &cfg.peers {
+            assert!(
+                peer.id.starts_with("peer-h"),
+                "peer id must carry the #2442 stable-identity prefix",
+            );
+            assert!(
+                !crate::federation::peer::is_legacy_positional_peer_id(&peer.id),
+                "a minted peer id must never impersonate the legacy positional shape",
+            );
+        }
+        assert_ne!(
+            cfg.peers[0].id, cfg.peers[1].id,
+            "distinct peers must mint distinct routing keys"
+        );
         // Trailing slash is stripped during URL normalization.
         assert_eq!(
             cfg.peers[0].sync_push_url,
-            "http://peer-a.example/api/v1/sync/push"
+            "https://peer-a.example/api/v1/sync/push"
         );
         assert_eq!(
             cfg.peers[1].sync_push_url,
-            "http://peer-b.example/api/v1/sync/push"
+            "https://peer-b.example/api/v1/sync/push"
         );
         assert_eq!(cfg.sender_agent_id, "ai:builder");
     }
@@ -1449,8 +1738,8 @@ mod tests {
         let result = FederationConfig::build(
             2,
             &[
-                "http://peer.example".to_string(),
-                "http://peer.example/".to_string(),
+                "https://peer.example".to_string(),
+                "https://peer.example/".to_string(),
             ],
             Duration::from_millis(500),
             None,
@@ -1476,7 +1765,7 @@ mod tests {
         let bogus = std::path::PathBuf::from("/definitely/does/not/exist/ca.pem");
         let result = FederationConfig::build(
             2,
-            &["http://peer.example".to_string()],
+            &["https://peer.example".to_string()],
             Duration::from_millis(500),
             None,
             None,
@@ -1503,7 +1792,7 @@ mod tests {
         std::fs::write(&bad, b"this is not a valid pem certificate").unwrap();
         let result = FederationConfig::build(
             2,
-            &["http://peer.example".to_string()],
+            &["https://peer.example".to_string()],
             Duration::from_millis(500),
             None,
             None,
@@ -1528,7 +1817,7 @@ mod tests {
         let bogus_key = std::path::PathBuf::from("/definitely/missing/key.pem");
         let result = FederationConfig::build(
             2,
-            &["http://peer.example".to_string()],
+            &["https://peer.example".to_string()],
             Duration::from_millis(500),
             Some(&bogus_cert),
             Some(&bogus_key),
@@ -1551,9 +1840,9 @@ mod tests {
     fn peer_count_matches_peer_list() {
         let cfg = build_config(
             vec![
-                "http://a.example".to_string(),
-                "http://b.example".to_string(),
-                "http://c.example".to_string(),
+                "https://a.example".to_string(),
+                "https://b.example".to_string(),
+                "https://c.example".to_string(),
             ],
             2,
             500,
@@ -1593,7 +1882,7 @@ mod tests {
         // Hyphen IS in the unreserved set → must NOT be percent-encoded.
         assert!(
             !encoded.contains("%2D"),
-            "hyphen must pass through unencoded: {encoded}"
+            "hyphen must pass through unencoded"
         );
     }
 
@@ -1621,12 +1910,8 @@ mod tests {
 
     async fn spawn_id_drift_peer() -> String {
         let app = Router::new().route("/api/v1/sync/push", post(id_drift_handler));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
-        });
-        format!("http://{addr}")
+        // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+        crate::test_support::spawn_tls_mock(app).await
     }
 
     #[tokio::test]
@@ -1772,12 +2057,9 @@ mod tests {
         let app = Router::new()
             .route("/api/v1/sync/since", axum::routing::get(since_handler))
             .with_state(state);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
-        });
-        (format!("http://{addr}"), hits, last_since, last_peer)
+        // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+        let base = crate::test_support::spawn_tls_mock(app).await;
+        (base, hits, last_since, last_peer)
     }
 
     /// Build an in-memory `Db` matching `handlers::Db` shape. Catchup only
@@ -1794,6 +2076,52 @@ mod tests {
         )))
     }
 
+    /// #3582: authorize the fixture namespace in an isolated child test process.
+    /// Command env applies only at child launch; no lib-test process env mutation
+    /// or blocking lock crosses an await (UNSAFE-01, CONCURRENCY-20).
+    fn with_scoped_catchup_env(
+        name: &str,
+        start_paused: bool,
+        test: impl std::future::Future<Output = ()>,
+    ) {
+        const SCOPE: &str = r#"{"peer-0":{"allowed_namespaces":["catchup"]}}"#;
+        let full_name = format!("federation::tests::{name}");
+        let args: Vec<String> = std::env::args().collect();
+        let isolated = args.iter().any(|arg| arg == "--exact")
+            && args.iter().any(|arg| arg == &full_name)
+            && args.iter().any(|arg| arg == "--test-threads=1")
+            && std::env::var(super::peer_attestation::PEER_ATTESTATION_ENV).as_deref() == Ok(SCOPE);
+        if isolated {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(start_paused)
+                .build()
+                .expect("catchup test runtime")
+                .block_on(test);
+            return;
+        }
+        // Avoid inheriting another parallel test's temporary security posture.
+        // Only the short scratch root and explicit fixture authorization cross
+        // into the child; no operator config, keys or database are needed.
+        let sandbox = crate::test_support::TestSandbox::new();
+        let output = crate::test_support::SandboxedTestChild::new(
+            "federation::catchup_isolated_child",
+            &sandbox,
+        )
+        .args(["--exact", &full_name, "--test-threads=1", "--nocapture"])
+        .env(super::peer_attestation::PEER_ATTESTATION_ENV, SCOPE)
+        .env(super::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "1")
+        .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, &full_name)
+        .expect("isolated catchup test child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "{full_name}: isolated child must run exactly one passing test\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
     /// Build a `FederationConfig` whose peer's `id` matches the segment we
     /// pull from sync_state — `peer-0`. This mirrors the production
     /// invariant: the catchup loop keys vector-clock entries by peer.id.
@@ -1802,10 +2130,7 @@ mod tests {
     /// depends on the trailing `/api/v1/sync/push` and the id stays opaque
     /// either way — but the simpler shape is also closer to production.
     fn build_catchup_cfg(peer_url: &str, timeout_ms: u64) -> FederationConfig {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(timeout_ms))
-            .build()
-            .unwrap();
+        let client = crate::test_support::tls_test_client(Duration::from_millis(timeout_ms));
         FederationConfig {
             policy: QuorumPolicy::new(
                 2,
@@ -1817,12 +2142,13 @@ mod tests {
             peers: vec![PeerEndpoint {
                 id: "peer-0".to_string(),
                 sync_push_url: format!("{peer_url}/api/v1/sync/push"),
+                outbound_scope: crate::federation::outbound_scope::PeerOutboundScope::all_explicit(
+                ),
             }],
             client,
             sender_agent_id: "ai:catchup-test".to_string(),
             api_key: None,
             signing_key: None,
-            #[cfg(feature = "sal")]
             dlq_sink: None,
         }
     }
@@ -1834,6 +2160,8 @@ mod tests {
     fn catchup_memory(title: &str, updated_at: &str) -> Memory {
         Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: format!("cat-{title}"),
             tier: crate::models::Tier::Mid,
             namespace: "catchup".to_string(),
@@ -1880,272 +2208,312 @@ mod tests {
 
     // ---- catchup_once: pulls `since`, advances state ----
 
-    #[tokio::test]
-    async fn test_catchup_once_pulls_since_cursor_advances_state() {
-        // First-time catchup with empty sync_state: we expect the request
-        // to land WITHOUT a `since` query param, and after the call
-        // sync_state should be advanced to the latest memory's timestamp.
-        let mems = vec![
-            catchup_memory("a", "2026-04-26T10:00:00Z"),
-            catchup_memory("b", "2026-04-26T10:00:01Z"),
-            catchup_memory("c", "2026-04-26T10:00:02Z"),
-            catchup_memory("d", "2026-04-26T10:00:03Z"),
-            catchup_memory("e", "2026-04-26T10:00:04Z"),
-        ];
-        let latest_ts = mems.last().unwrap().updated_at.clone();
-        let (url, hits, last_since, last_peer) =
-            spawn_since_peer(SinceMockBehaviour::ReturnMemories(mems.clone())).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
+    #[test]
+    fn test_catchup_once_pulls_since_cursor_advances_state() {
+        with_scoped_catchup_env(
+            "test_catchup_once_pulls_since_cursor_advances_state",
+            false,
+            async {
+                // First-time catchup with empty sync_state: we expect the request
+                // to land WITHOUT a `since` query param, and after the call
+                // sync_state should be advanced to the latest memory's timestamp.
+                let mems = vec![
+                    catchup_memory("a", "2026-04-26T10:00:00Z"),
+                    catchup_memory("b", "2026-04-26T10:00:01Z"),
+                    catchup_memory("c", "2026-04-26T10:00:02Z"),
+                    catchup_memory("d", "2026-04-26T10:00:03Z"),
+                    catchup_memory("e", "2026-04-26T10:00:04Z"),
+                ];
+                let latest_ts = mems.last().unwrap().updated_at.clone();
+                let (url, hits, last_since, last_peer) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(mems.clone())).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
 
-        catchup_once(&cfg, &db).await;
+                catchup_once(&cfg, &db).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1, "peer hit exactly once");
-        // First-time call → no `since` query param.
-        assert!(
-            last_since.lock().await.is_none(),
-            "first catchup must omit since"
+                assert_eq!(hits.load(Ordering::Relaxed), 1, "peer hit exactly once");
+                // First-time call → no `since` query param.
+                assert!(
+                    last_since.lock().await.is_none(),
+                    "first catchup must omit since"
+                );
+                // Local agent id is forwarded.
+                assert_eq!(last_peer.lock().await.as_deref(), Some("ai:catchup-test"));
+                // sync_state advanced to the latest memory's timestamp.
+                let lock = db.lock().await;
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test")
+                    .expect("load sync state");
+                assert_eq!(
+                    clock.entries.get("peer-0").map(String::as_str),
+                    Some(latest_ts.as_str()),
+                    "sync state advanced to latest pulled memory's updated_at"
+                );
+                // All 5 memories landed.
+                let count: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 5, "all five memories inserted");
+            },
         );
-        // Local agent id is forwarded.
-        assert_eq!(last_peer.lock().await.as_deref(), Some("ai:catchup-test"));
-        // sync_state advanced to the latest memory's timestamp.
-        let lock = db.lock().await;
-        let clock =
-            crate::db::sync_state_load(&lock.0, "ai:catchup-test").expect("load sync state");
-        assert_eq!(
-            clock.entries.get("peer-0").map(String::as_str),
-            Some(latest_ts.as_str()),
-            "sync state advanced to latest pulled memory's updated_at"
-        );
-        // All 5 memories landed.
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 5, "all five memories inserted");
     }
 
     // ---- catchup_once: empty array no-op ----
 
-    #[tokio::test]
-    async fn test_catchup_once_no_new_memories_no_op() {
-        let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
+    #[test]
+    fn test_catchup_once_no_new_memories_no_op() {
+        with_scoped_catchup_env("test_catchup_once_no_new_memories_no_op", false, async {
+            let (url, hits, _, _) =
+                spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
+            let cfg = build_catchup_cfg(&url, 2000);
+            let db = build_test_db();
 
-        catchup_once(&cfg, &db).await;
+            catchup_once(&cfg, &db).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-        let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert!(
-            clock.entries.get("peer-0").is_none(),
-            "empty response must not advance sync_state"
-        );
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 0);
+            assert_eq!(hits.load(Ordering::Relaxed), 1);
+            let lock = db.lock().await;
+            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            assert!(
+                clock.entries.get("peer-0").is_none(),
+                "empty response must not advance sync_state"
+            );
+            let count: i64 = lock
+                .0
+                .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0);
+        });
     }
 
     // ---- catchup_once: 5xx error swallowed, state untouched ----
 
-    #[tokio::test]
-    async fn test_catchup_once_peer_500_error_logged_no_panic() {
-        let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::Error500).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
+    #[test]
+    fn test_catchup_once_peer_500_error_logged_no_panic() {
+        with_scoped_catchup_env(
+            "test_catchup_once_peer_500_error_logged_no_panic",
+            false,
+            async {
+                let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::Error500).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
 
-        // Must NOT panic. The function logs at debug! and continues.
-        catchup_once(&cfg, &db).await;
+                // Must NOT panic. The function logs at debug! and continues.
+                catchup_once(&cfg, &db).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-        let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert!(
-            clock.entries.get("peer-0").is_none(),
-            "500 must not advance sync state"
+                assert_eq!(hits.load(Ordering::Relaxed), 1);
+                let lock = db.lock().await;
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+                assert!(
+                    clock.entries.get("peer-0").is_none(),
+                    "500 must not advance sync state"
+                );
+            },
         );
     }
 
     // ---- catchup_once: timeout swallowed ----
 
-    #[tokio::test]
-    async fn test_catchup_once_peer_timeout_handled() {
-        // Mock hangs for 2s, client timeout is 200ms → reqwest returns Err,
-        // catchup logs at debug! and skips this peer.
-        let (url, hits, _, _) =
-            spawn_since_peer(SinceMockBehaviour::Hang(Duration::from_secs(2))).await;
-        let cfg = build_catchup_cfg(&url, 200);
-        let db = build_test_db();
+    #[test]
+    fn test_catchup_once_peer_timeout_handled() {
+        with_scoped_catchup_env("test_catchup_once_peer_timeout_handled", false, async {
+            // Mock hangs for 2s, client timeout is 200ms → reqwest returns Err,
+            // catchup logs at debug! and skips this peer.
+            let (url, hits, _, _) =
+                spawn_since_peer(SinceMockBehaviour::Hang(Duration::from_secs(2))).await;
+            let cfg = build_catchup_cfg(&url, 200);
+            let db = build_test_db();
 
-        let start = Instant::now();
-        catchup_once(&cfg, &db).await;
-        let elapsed = start.elapsed();
+            let start = Instant::now();
+            catchup_once(&cfg, &db).await;
+            let elapsed = start.elapsed();
 
-        // Must return promptly after the client-timeout fires, not after
-        // the full 2s mock-side hang.
-        assert!(
-            elapsed < Duration::from_millis(1500),
-            "catchup_once should honour the client timeout, took {elapsed:?}"
-        );
-        assert_eq!(hits.load(Ordering::Relaxed), 1, "request was sent");
-        let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert!(clock.entries.get("peer-0").is_none());
+            // Must return promptly after the client-timeout fires, not after
+            // the full 2s mock-side hang.
+            assert!(
+                elapsed < Duration::from_millis(1500),
+                "catchup_once should honour the client timeout, took {elapsed:?}"
+            );
+            assert_eq!(hits.load(Ordering::Relaxed), 1, "request was sent");
+            let lock = db.lock().await;
+            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            assert!(clock.entries.get("peer-0").is_none());
+        });
     }
 
     // ---- catchup_once: malformed JSON body ----
 
-    #[tokio::test]
-    async fn test_catchup_once_malformed_response_handled() {
-        let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::MalformedBody).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
+    #[test]
+    fn test_catchup_once_malformed_response_handled() {
+        with_scoped_catchup_env(
+            "test_catchup_once_malformed_response_handled",
+            false,
+            async {
+                let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::MalformedBody).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
 
-        // No panic — the function `tracing::warn!`s and skips the peer.
-        catchup_once(&cfg, &db).await;
+                // No panic — the function `tracing::warn!`s and skips the peer.
+                catchup_once(&cfg, &db).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-        let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert!(
-            clock.entries.get("peer-0").is_none(),
-            "malformed body must not advance sync state"
+                assert_eq!(hits.load(Ordering::Relaxed), 1);
+                let lock = db.lock().await;
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+                assert!(
+                    clock.entries.get("peer-0").is_none(),
+                    "malformed body must not advance sync state"
+                );
+            },
         );
     }
 
     // ---- catchup_once: only newer memories overwrite local ----
 
-    #[tokio::test]
-    async fn test_catchup_once_inserts_only_newer_memories() {
-        // Pre-seed local DB with a memory titled "shared" at t=10:00:01.
-        // Mock peer returns:
-        //   - "shared" at t=10:00:00  (older — must NOT clobber local)
-        //   - "fresh"  at t=10:00:02  (new title — must insert)
-        let db = build_test_db();
-        {
-            let lock = db.lock().await;
-            let local = catchup_memory("shared", "2026-04-26T10:00:01Z");
-            // Insert via the test path — this is the "we already have it
-            // locally at a newer timestamp" precondition.
-            crate::db::insert_if_newer(&lock.0, &local).unwrap();
-            // Confirm pre-state.
-            let cnt: i64 = lock
+    #[test]
+    fn test_catchup_once_inserts_only_newer_memories() {
+        with_scoped_catchup_env(
+            "test_catchup_once_inserts_only_newer_memories",
+            false,
+            async {
+                // Pre-seed local DB with a memory titled "shared" at t=10:00:01.
+                // Mock peer returns:
+                //   - "shared" at t=10:00:00  (older — must NOT clobber local)
+                //   - "fresh"  at t=10:00:02  (new title — must insert)
+                let db = build_test_db();
+                {
+                    let lock = db.lock().await;
+                    let local = catchup_memory("shared", "2026-04-26T10:00:01Z");
+                    // Insert via the test path — this is the "we already have it
+                    // locally at a newer timestamp" precondition.
+                    crate::db::insert_if_newer(&lock.0, &local).unwrap();
+                    // Confirm pre-state.
+                    let cnt: i64 = lock
+                        .0
+                        .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                        .unwrap();
+                    assert_eq!(cnt, 1, "pre-seeded shared row");
+                }
+
+                let mut stale_shared = catchup_memory("shared", "2026-04-26T10:00:00Z");
+                // Distinct content so the "did the older catchup body win?" assertion
+                // is meaningful — base catchup_memory derives content from title.
+                stale_shared.content = "stale-from-catchup-peer".to_string();
+                stale_shared.id = "cat-shared-OLD".to_string();
+                let stale_shared_content = stale_shared.content.clone();
+                let new_fresh = catchup_memory("fresh", "2026-04-26T10:00:02Z");
+                let (url, _, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![
+                    stale_shared,
+                    new_fresh,
+                ]))
+                .await;
+                let cfg = build_catchup_cfg(&url, 2000);
+
+                catchup_once(&cfg, &db).await;
+
+                let lock = db.lock().await;
+                // Both rows now exist.
+                let cnt: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(cnt, 2, "fresh row inserted, shared kept");
+                // The "shared" row's content must still be the locally-seeded
+                // version (older catchup body did NOT win).
+                let shared_content: String = lock
                 .0
-                .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                .query_row(
+                    "SELECT content FROM memories WHERE title = 'shared' AND namespace = 'catchup'",
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap();
-            assert_eq!(cnt, 1, "pre-seeded shared row");
-        }
-
-        let mut stale_shared = catchup_memory("shared", "2026-04-26T10:00:00Z");
-        // Distinct content so the "did the older catchup body win?" assertion
-        // is meaningful — base catchup_memory derives content from title.
-        stale_shared.content = "stale-from-catchup-peer".to_string();
-        stale_shared.id = "cat-shared-OLD".to_string();
-        let stale_shared_content = stale_shared.content.clone();
-        let new_fresh = catchup_memory("fresh", "2026-04-26T10:00:02Z");
-        let (url, _, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![
-            stale_shared,
-            new_fresh,
-        ]))
-        .await;
-        let cfg = build_catchup_cfg(&url, 2000);
-
-        catchup_once(&cfg, &db).await;
-
-        let lock = db.lock().await;
-        // Both rows now exist.
-        let cnt: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(cnt, 2, "fresh row inserted, shared kept");
-        // The "shared" row's content must still be the locally-seeded
-        // version (older catchup body did NOT win).
-        let shared_content: String = lock
-            .0
-            .query_row(
-                "SELECT content FROM memories WHERE title = 'shared' AND namespace = 'catchup'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_ne!(
-            shared_content, stale_shared_content,
-            "older catchup memory must NOT overwrite newer local row"
-        );
-        // sync_state advanced to the LATEST timestamp seen, not to the
-        // one we actually applied — function tracks `latest_ts` over the
-        // whole batch.
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert_eq!(
-            clock.entries.get("peer-0").map(String::as_str),
-            Some("2026-04-26T10:00:02Z"),
+                assert_ne!(
+                    shared_content, stale_shared_content,
+                    "older catchup memory must NOT overwrite newer local row"
+                );
+                // sync_state advanced to the LATEST timestamp seen, not to the
+                // one we actually applied — function tracks `latest_ts` over the
+                // whole batch.
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+                assert_eq!(
+                    clock.entries.get("peer-0").map(String::as_str),
+                    Some("2026-04-26T10:00:02Z"),
+                );
+            },
         );
     }
 
     // ---- spawn_catchup_loop: runs at interval (paused-time) ----
 
-    #[tokio::test(start_paused = true)]
-    async fn test_spawn_catchup_loop_runs_at_interval() {
-        // The loop sleeps 5s up-front then ticks every `interval`. With
-        // paused time, advance past the initial sleep and one full tick
-        // and assert the mock saw at least one hit.
-        let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
-        let cfg = build_catchup_cfg(&url, 5000);
-        let db = build_test_db();
+    #[test]
+    fn test_spawn_catchup_loop_runs_at_interval() {
+        with_scoped_catchup_env("test_spawn_catchup_loop_runs_at_interval", true, async {
+            // The loop sleeps 5s up-front then ticks every `interval`. With
+            // paused time, advance past the initial sleep and one full tick
+            // and assert the mock saw at least one hit.
+            let (url, hits, _, _) =
+                spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
+            let cfg = build_catchup_cfg(&url, 5000);
+            let db = build_test_db();
 
-        let handle = spawn_catchup_loop(cfg, db, Duration::from_secs(60));
+            let handle = spawn_catchup_loop(cfg, db, Duration::from_secs(60));
 
-        // Advance past the 5s startup delay + give the first catchup_once
-        // a slice of real wall-clock to actually execute the network call.
-        // Paused time still yields() between awaits; the network IO is
-        // not virtualized — so we step in chunks separated by yields.
-        for _ in 0..6 {
-            tokio::time::advance(Duration::from_secs(1)).await;
-            tokio::task::yield_now().await;
-        }
-        // Allow the spawned reqwest::send to actually complete on the
-        // real runtime — a small real-time wait covers in-process axum
-        // round-trip latency without paused-time interference.
-        for _ in 0..50 {
-            if hits.load(Ordering::Relaxed) >= 1 {
-                break;
+            // Advance past the 5s startup delay + give the first catchup_once
+            // a slice of real wall-clock to actually execute the network call.
+            // Paused time still yields() between awaits; the network IO is
+            // not virtualized — so we step in chunks separated by yields.
+            for _ in 0..6 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-            tokio::time::advance(Duration::from_millis(10)).await;
-        }
+            // Allow the spawned reqwest::send to actually complete on the
+            // real runtime — a small real-time wait covers in-process axum
+            // round-trip latency without paused-time interference.
+            for _ in 0..50 {
+                if hits.load(Ordering::Relaxed) >= 1 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+                tokio::time::advance(Duration::from_millis(10)).await;
+            }
 
-        assert!(
-            hits.load(Ordering::Relaxed) >= 1,
-            "first catchup tick must hit the mock peer (got {})",
-            hits.load(Ordering::Relaxed),
-        );
+            assert!(
+                hits.load(Ordering::Relaxed) >= 1,
+                "first catchup tick must hit the mock peer (got {})",
+                hits.load(Ordering::Relaxed),
+            );
 
-        handle.abort();
+            handle.abort();
+        });
     }
 
     // ---- spawn_catchup_loop: aborts cleanly on handle drop ----
 
-    #[tokio::test]
-    async fn test_spawn_catchup_loop_aborts_cleanly_on_handle_drop() {
-        // Drop the JoinHandle (via abort) and confirm the task ends quickly
-        // — no lingering tasks, no panics from being killed mid-tick.
-        let (url, _, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
+    #[test]
+    fn test_spawn_catchup_loop_aborts_cleanly_on_handle_drop() {
+        with_scoped_catchup_env(
+            "test_spawn_catchup_loop_aborts_cleanly_on_handle_drop",
+            false,
+            async {
+                // Drop the JoinHandle (via abort) and confirm the task ends quickly
+                // — no lingering tasks, no panics from being killed mid-tick.
+                let (url, _, _, _) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
 
-        let handle = spawn_catchup_loop(cfg, db, Duration::from_secs(crate::SECS_PER_HOUR as u64));
-        // Don't let it run a full 5s startup-sleep. Abort and confirm
-        // the join future resolves promptly with a Cancelled error.
-        handle.abort();
-        let result = tokio::time::timeout(Duration::from_millis(500), handle).await;
-        let join = result.expect("aborted handle must resolve within 500ms");
-        assert!(
-            join.is_err() && join.unwrap_err().is_cancelled(),
-            "handle.abort() must surface as is_cancelled() == true"
+                let handle =
+                    spawn_catchup_loop(cfg, db, Duration::from_secs(crate::SECS_PER_HOUR as u64));
+                // Don't let it run a full 5s startup-sleep. Abort and confirm
+                // the join future resolves promptly with a Cancelled error.
+                handle.abort();
+                let result = tokio::time::timeout(Duration::from_millis(500), handle).await;
+                let join = result.expect("aborted handle must resolve within 500ms");
+                assert!(
+                    join.is_err() && join.unwrap_err().is_cancelled(),
+                    "handle.abort() must surface as is_cancelled() == true"
+                );
+            },
         );
     }
 
@@ -2163,12 +2531,12 @@ mod tests {
         let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tls/valid_key_pkcs8.pem");
         // Sanity: fixtures exist on disk.
-        assert!(cert.exists(), "missing test fixture: {cert:?}");
-        assert!(key.exists(), "missing test fixture: {key:?}");
+        assert!(cert.exists(), "missing test fixture: valid_cert.pem");
+        assert!(key.exists(), "missing test fixture: valid_key_pkcs8.pem");
 
         let result = FederationConfig::build(
             2,
-            &["http://peer.example".to_string()],
+            &["https://peer.example".to_string()],
             Duration::from_millis(500),
             Some(&cert),
             Some(&key),
@@ -2196,11 +2564,11 @@ mod tests {
         let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tls/valid_cert.pem");
         let bogus_key = std::path::PathBuf::from("/definitely/missing/key.pem");
-        assert!(cert.exists(), "missing test fixture: {cert:?}");
+        assert!(cert.exists(), "missing test fixture: valid_cert.pem");
 
         let result = FederationConfig::build(
             2,
-            &["http://peer.example".to_string()],
+            &["https://peer.example".to_string()],
             Duration::from_millis(500),
             Some(&cert),
             Some(&bogus_key),
@@ -2247,6 +2615,40 @@ mod tests {
     // (`spawn_mock_peer`, `spawn_since_peer`) and do not require disk.
     // -----------------------------------------------------------------
 
+    /// #3654 — `post_once` / `post_and_classify` take the whole peer so every
+    /// attempt is recorded against its freshness; the direct tests below wrap
+    /// a bare URL in a throwaway endpoint.
+    ///
+    /// #9730 — `post_once` reaches the `check_governed` outbound sink, which
+    /// fails closed while no wire-action hook is installed. Under `cargo test`
+    /// a sibling that went through `build_config` installed it for the whole
+    /// process; under nextest (one process per test) a direct caller sees an
+    /// empty hook. This is the only way the direct tests obtain a peer, so it
+    /// seeds the hook itself (the same call `build_config` makes, #3515).
+    fn test_peer(url: &str) -> PeerEndpoint {
+        crate::governance::wire_check::ensure_installed_for_test();
+        PeerEndpoint {
+            id: format!("peer-test-{}", uuid::Uuid::new_v4()),
+            sync_push_url: url.to_string(),
+            outbound_scope: crate::federation::outbound_scope::PeerOutboundScope::all_explicit(),
+        }
+    }
+
+    /// #9730 — the class guard: obtaining a direct-test peer installs the
+    /// wire-action hook, so a test that sends through `test_peer` cannot
+    /// depend on a sibling having installed it. Red alone in a fresh process
+    /// (nextest) when `test_peer` skips the install.
+    #[test]
+    fn test_peer_seeds_the_wire_action_gate_9730() {
+        let _peer = test_peer("http://127.0.0.1:1/api/v1/sync/push");
+        assert!(
+            crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+                .get()
+                .is_some(),
+            "test_peer must install the wire-action hook (#9730)"
+        );
+    }
+
     /// W12-G #1: `post_and_classify` returns `Fail` after retry also fails,
     /// and the failure string carries BOTH attempts' reasons (`first:` /
     /// `retry:` prefixes). Hits the `Fail(format!("first: {}; retry: {}"))`
@@ -2255,15 +2657,20 @@ mod tests {
     #[tokio::test]
     async fn post_and_classify_persistent_fail_concatenates_both_reasons() {
         let (url, count) = spawn_mock_peer(MockBehaviour::Fail).await;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(2000))
-            .build()
-            .unwrap();
-        let body = serde_json::json!({"sender_agent_id":"ai:test","memories":[]});
+        let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
+        let body = scoped_test_body();
         let target = format!("{url}/api/v1/sync/push");
 
-        let outcome =
-            post_and_classify(&client, &target, &body, "mem-x", Some("mem-x"), None, None).await;
+        let outcome = post_and_classify(
+            &client,
+            &test_peer(&target),
+            &body,
+            "mem-x",
+            Some("mem-x"),
+            None,
+            None,
+        )
+        .await;
         match outcome {
             AckOutcome::Fail(reason) => {
                 assert!(
@@ -2292,6 +2699,9 @@ mod tests {
     /// dispatch) — distinct from the `Fail` arm that performs the retry.
     #[tokio::test]
     async fn post_and_classify_id_drift_does_not_retry() {
+        // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
+        // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         // Hand-rolled mock that always 200's with a divergent id.
         let count = Arc::new(AtomicUsize::new(0));
         let cnt_clone = count.clone();
@@ -2308,20 +2718,22 @@ mod tests {
                 }
             }),
         );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
-        });
-        let url = format!("http://{addr}/api/v1/sync/push");
+        // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+        let base = crate::test_support::spawn_tls_mock(app).await;
+        let url = format!("{base}/api/v1/sync/push");
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(2000))
-            .build()
-            .unwrap();
-        let body = serde_json::json!({"sender_agent_id":"ai:test","memories":[]});
-        let outcome =
-            post_and_classify(&client, &url, &body, "mem-x", Some("mem-x"), None, None).await;
+        let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
+        let body = scoped_test_body();
+        let outcome = post_and_classify(
+            &client,
+            &test_peer(&url),
+            &body,
+            "mem-x",
+            Some("mem-x"),
+            None,
+            None,
+        )
+        .await;
         assert!(
             matches!(outcome, AckOutcome::IdDrift),
             "expected IdDrift, got {outcome:?}"
@@ -2333,6 +2745,134 @@ mod tests {
         );
     }
 
+    // ---- #2341 (W1A2-01/02) — 2xx receiver-report ack classification ----
+
+    /// Spawn a mock peer that always 200s with the given response envelope.
+    async fn spawn_envelope_peer(envelope: serde_json::Value) -> String {
+        // #7259 — every peer POST fails closed while the one-shot governance
+        // hook is unset; under cargo-nextest (one process per test) no sibling
+        // test installs it, so seed it here like `build_config` does (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
+        let app = Router::new().route(
+            "/api/v1/sync/push",
+            post(move |AxumJson(_b): AxumJson<serde_json::Value>| {
+                let env = envelope.clone();
+                async move { (StatusCode::OK, AxumJson(env)) }
+            }),
+        );
+        // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+        let base = crate::test_support::spawn_tls_mock(app).await;
+        format!("{base}/api/v1/sync/push")
+    }
+
+    /// #9996 — a one-memory body admitted for an all-namespaces peer; the
+    /// transport only accepts a body the outbound scope admitted.
+    fn scoped_test_body() -> super::outbound_scope::ScopedOutbound {
+        let raw = serde_json::json!({
+            "sender_agent_id": "ai:test",
+            "memories": [{"id": "mem-x", "namespace": "transport-test"}],
+        });
+        super::outbound_scope::admit(
+            &super::outbound_scope::PeerOutboundScope::all_explicit(),
+            &raw,
+        )
+        .expect("an all-namespaces peer admits a one-memory body")
+    }
+
+    async fn classify_against_envelope(envelope: serde_json::Value) -> AckOutcome {
+        let url = spawn_envelope_peer(envelope).await;
+        let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
+        let body = scoped_test_body();
+        super::sync::post_once(
+            &client,
+            &test_peer(&url),
+            &body,
+            "mem-x",
+            Some("mem-x"),
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// #2341 — a postgres receiver's 200 carrying `unsupported_on_postgres`
+    /// items (the FED-RQ-01 honest count of subcollections it cannot apply)
+    /// must NOT count as an applied-ack: quorum would be met and push-DLQ
+    /// rows retired for writes the peer never landed.
+    #[tokio::test]
+    async fn success_with_unsupported_on_postgres_is_not_ack() {
+        let outcome = classify_against_envelope(serde_json::json!({
+            "applied": 0, "skipped": 0, "unsupported_on_postgres": 1
+        }))
+        .await;
+        match outcome {
+            AckOutcome::Fail(reason) => assert!(
+                reason.contains("unsupported_on_postgres"),
+                "reason must name the unsupported count: {reason}"
+            ),
+            other => panic!("expected Fail, got {other:?}"),
+        }
+    }
+
+    /// #2341 — a receiver's 200 that SKIPPED items (validation / attestation
+    /// / namespace-scope refusal) must NOT count as an applied-ack.
+    #[tokio::test]
+    async fn success_with_skipped_items_is_not_ack() {
+        let outcome = classify_against_envelope(serde_json::json!({
+            "applied": 0, "skipped": 1
+        }))
+        .await;
+        match outcome {
+            AckOutcome::Fail(reason) => assert!(
+                reason.contains("skipped"),
+                "reason must name the skipped count: {reason}"
+            ),
+            other => panic!("expected Fail, got {other:?}"),
+        }
+    }
+
+    /// #2341 — a fully-applied 200 stays an ack, and so does a legacy /
+    /// counter-less 2xx body (backward compatibility with peers that do not
+    /// emit the structured report). Idempotent replays land in `noop` on the
+    /// receiver, never `skipped`, so a converged no-op push also stays Ack.
+    #[tokio::test]
+    async fn success_with_clean_or_absent_report_stays_ack() {
+        for envelope in [
+            serde_json::json!({"applied": 1, "skipped": 0, "unsupported_on_postgres": 0}),
+            serde_json::json!({"applied": 0, "noop": 1, "skipped": 0}),
+            serde_json::json!({"status": "ok"}),
+        ] {
+            let outcome = classify_against_envelope(envelope.clone()).await;
+            assert!(
+                matches!(outcome, AckOutcome::Ack),
+                "expected Ack for {envelope}, got {outcome:?}"
+            );
+        }
+    }
+
+    /// #2341 — pure-classifier arms (no HTTP): the exact before/after pin.
+    /// Before the fix ANY 2xx classified Ack; after, the receiver's own
+    /// report gates the ack.
+    #[test]
+    fn success_report_non_ack_reason_arms() {
+        use super::sync::success_report_non_ack_reason;
+        // Non-ack: unsupported wins the reason even when skipped is also set.
+        let both = serde_json::json!({"skipped": 2, "unsupported_on_postgres": 3});
+        let reason = success_report_non_ack_reason(&both).expect("non-ack");
+        assert!(reason.contains("3 item(s) unsupported_on_postgres"));
+        // Non-ack: skipped alone.
+        let skipped = serde_json::json!({"skipped": 2});
+        let reason = success_report_non_ack_reason(&skipped).expect("non-ack");
+        assert!(reason.contains("2 item(s) skipped"));
+        // Ack: clean report, absent counters, non-numeric garbage.
+        assert!(success_report_non_ack_reason(&serde_json::json!({"skipped": 0})).is_none());
+        assert!(success_report_non_ack_reason(&serde_json::json!({})).is_none());
+        assert!(
+            success_report_non_ack_reason(&serde_json::json!({"skipped": "weird"})).is_none(),
+            "non-numeric counters fall back to the legacy ack posture"
+        );
+    }
+
     /// W12-G #3: `bulk_catchup_push` with no peers returns immediately
     /// without spawning. Hits the `if memories.is_empty() || config.peers
     /// .is_empty()` shortcut — the existing
@@ -2340,10 +2880,7 @@ mod tests {
     /// only.
     #[tokio::test]
     async fn bulk_catchup_push_no_peers_is_noop() {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(500))
-            .build()
-            .unwrap();
+        let client = crate::test_support::tls_test_client(Duration::from_millis(500));
         let cfg = FederationConfig {
             policy: QuorumPolicy::new(1, 1, Duration::from_millis(500), Duration::from_secs(30))
                 .unwrap(),
@@ -2352,7 +2889,6 @@ mod tests {
             sender_agent_id: "ai:no-peers".to_string(),
             api_key: None,
             signing_key: None,
-            #[cfg(feature = "sal")]
             dlq_sink: None,
         };
         // Non-empty memories list — the shortcut should still fire because
@@ -2479,8 +3015,8 @@ mod tests {
         let result = FederationConfig::build(
             2,
             &[
-                "http://peer.example".to_string(),
-                "http://peer.example/".to_string(),
+                "https://peer.example".to_string(),
+                "https://peer.example/".to_string(),
             ],
             Duration::from_millis(500),
             None,
@@ -2508,8 +3044,12 @@ mod tests {
         let result = FederationConfig::build(
             2,
             &[
-                "http://Peer.Example".to_string(),
-                "http://peer.example".to_string(),
+                // #2477 — both peers are https:// so the subject under test
+                // stays the CASE-INSENSITIVE duplicate check. The scheme
+                // guard runs first in the same loop, so a plaintext peer
+                // here would report the scheme refusal instead.
+                "https://Peer.Example".to_string(),
+                "https://peer.example".to_string(),
             ],
             Duration::from_millis(500),
             None,
@@ -2543,7 +3083,13 @@ mod tests {
         // is the only source of acks; quorum cannot be met.
         let cfg = build_config(vec![url1, url2], 2, 200);
         let start = Instant::now();
-        let tracker = broadcast_archive_quorum(&cfg, "mem-arch-id").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arch-id",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let elapsed = start.elapsed();
         // Loop must give up at the deadline, not hang for the full 10s
         // peer sleep.
@@ -2595,89 +3141,105 @@ mod tests {
     /// the constructed `since` URL appends `/api/v1/sync/since` to the
     /// raw base. Exercises the trim-noop branch at the start of
     /// catchup_once.
-    #[tokio::test]
-    async fn catchup_once_peer_url_without_push_suffix_still_builds_since() {
-        let (url, hits, _, last_peer) =
-            spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
-        // Build a config whose peer.sync_push_url does NOT end in
-        // `/api/v1/sync/push`. The trim_end_matches in catchup_once is
-        // a no-op for this shape, so the base URL is the raw `url`.
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(2000))
-            .build()
-            .unwrap();
-        let cfg = FederationConfig {
-            policy: QuorumPolicy::new(2, 1, Duration::from_millis(2000), Duration::from_secs(30))
-                .unwrap(),
-            peers: vec![PeerEndpoint {
-                id: "peer-0".to_string(),
-                // No /api/v1/sync/push suffix — verifies the trim is
-                // tolerant of unexpected shapes.
-                sync_push_url: url.clone(),
-            }],
-            client,
-            sender_agent_id: "ai:no-suffix".to_string(),
-            api_key: None,
-            signing_key: None,
-            #[cfg(feature = "sal")]
-            dlq_sink: None,
-        };
-        let db = build_test_db();
-        catchup_once(&cfg, &db).await;
-        // The mock saw a hit at /api/v1/sync/since with the local agent id.
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-        assert_eq!(
-            last_peer.lock().await.as_deref(),
-            Some("ai:no-suffix"),
-            "local agent id should be forwarded as ?peer="
+    #[test]
+    fn catchup_once_peer_url_without_push_suffix_still_builds_since() {
+        with_scoped_catchup_env(
+            "catchup_once_peer_url_without_push_suffix_still_builds_since",
+            false,
+            async {
+                let (url, hits, _, last_peer) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![])).await;
+                // Build a config whose peer.sync_push_url does NOT end in
+                // `/api/v1/sync/push`. The trim_end_matches in catchup_once is
+                // a no-op for this shape, so the base URL is the raw `url`.
+                let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
+                let cfg = FederationConfig {
+                    policy: QuorumPolicy::new(
+                        2,
+                        1,
+                        Duration::from_millis(2000),
+                        Duration::from_secs(30),
+                    )
+                    .unwrap(),
+                    peers: vec![PeerEndpoint {
+                        id: "peer-0".to_string(),
+                        // No /api/v1/sync/push suffix — verifies the trim is
+                        // tolerant of unexpected shapes.
+                        sync_push_url: url.clone(),
+                        outbound_scope:
+                            crate::federation::outbound_scope::PeerOutboundScope::all_explicit(),
+                    }],
+                    client,
+                    sender_agent_id: "ai:no-suffix".to_string(),
+                    api_key: None,
+                    signing_key: None,
+                    dlq_sink: None,
+                };
+                let db = build_test_db();
+                catchup_once(&cfg, &db).await;
+                // The mock saw a hit at /api/v1/sync/since with the local agent id.
+                assert_eq!(hits.load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    last_peer.lock().await.as_deref(),
+                    Some("ai:no-suffix"),
+                    "local agent id should be forwarded as ?peer="
+                );
+            },
         );
     }
 
     /// W12-G #13: `catchup_once` skips memories that fail
     /// `validate_memory` (e.g. invalid `source` enum). The valid memory
-    /// IS applied; sync_state advances to the latest TS seen. Exercises
-    /// the `if crate::validate::validate_memory(&mem).is_err() { continue; }`
-    /// branch which the F9 happy-path tests don't trigger.
-    #[tokio::test]
-    async fn catchup_once_skips_invalid_memory_but_applies_valid_neighbour() {
-        // valid memory uses source="system" (whitelisted by validate_memory).
-        let valid = catchup_memory("ok-mem", "2026-04-26T10:00:00Z");
-        // invalid memory has source not in the allowlist (validate fails).
-        let mut bad = catchup_memory("bad-source", "2026-04-26T10:00:01Z");
-        bad.source = "made-up-source-not-in-allowlist".to_string();
-        let mems = vec![valid.clone(), bad];
+    /// IS applied; the invalid one is refused and recorded (#8789) and
+    /// sync_state passes it. Exercises the validate-fail refusal branch
+    /// which the F9 happy-path tests don't trigger.
+    #[test]
+    fn catchup_once_skips_invalid_memory_but_applies_valid_neighbour() {
+        with_scoped_catchup_env(
+            "catchup_once_skips_invalid_memory_but_applies_valid_neighbour",
+            false,
+            async {
+                // valid memory uses source="system" (whitelisted by validate_memory).
+                let valid = catchup_memory("ok-mem", "2026-04-26T10:00:00Z");
+                // invalid memory has source not in the allowlist (validate fails).
+                let mut bad = catchup_memory("bad-source", "2026-04-26T10:00:01Z");
+                bad.source = "made-up-source-not-in-allowlist".to_string();
+                let mems = vec![valid.clone(), bad];
 
-        let (url, hits, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(mems)).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
-        catchup_once(&cfg, &db).await;
+                let (url, hits, _, _) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(mems)).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
+                catchup_once(&cfg, &db).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-        let lock = db.lock().await;
-        // Only the valid memory was inserted.
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 1, "only the valid memory should land");
-        let title: String = lock
-            .0
-            .query_row(
-                "SELECT title FROM memories WHERE namespace='catchup' LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(title, "ok-mem");
-        // sync_state advanced to the latest TS of the APPLIED rows
-        // only — the validate-fail `continue` happens before the
-        // `latest_ts` bump, so the invalid 10:00:01 row does NOT
-        // contribute. Net: latest_ts == valid memory's timestamp.
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert_eq!(
-            clock.entries.get("peer-0").map(String::as_str),
-            Some("2026-04-26T10:00:00Z"),
-            "sync_state tracks latest_ts of validate-passing rows"
+                assert_eq!(hits.load(Ordering::Relaxed), 1);
+                let lock = db.lock().await;
+                // Only the valid memory was inserted.
+                let count: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 1, "only the valid memory should land");
+                let title: String = lock
+                    .0
+                    .query_row(
+                        "SELECT title FROM memories WHERE namespace='catchup' LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(title, "ok-mem");
+                // #8789: the invalid 10:00:01 row is refused AND recorded
+                // (WARN + `federation_pull_rows_refused_total{reason=
+                // "invalid_memory"}`), so the cursor may pass it: a page
+                // that is not full settles at its newest settled row.
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+                assert_eq!(
+                    clock.entries.get("peer-0").map(String::as_str),
+                    Some("2026-04-26T10:00:01Z"),
+                    "sync_state passes a refused-and-recorded row (#8789)"
+                );
+            },
         );
     }
 
@@ -2691,7 +3253,7 @@ mod tests {
     ///      "ai:alice@plan-c" — not openclaw-2's daemon identity, not the
     ///      receiver-side anonymous fallback.
     ///
-    /// The contract is documented in CLAUDE.md §Agent Identity (NHI):
+    /// The contract is documented in `docs/reference/ARCHITECTURE_REFERENCE.md` §Agent Identity (NHI):
     /// > Once a memory is stored, `metadata.agent_id` is preserved across
     /// > update, dedup (UPSERT), MCP `memory_update`, HTTP `PUT /memories/{id}`,
     /// > import, sync, and consolidate.
@@ -2702,53 +3264,60 @@ mod tests {
     /// the per-request anonymous fallback. This test pins the catchup path
     /// directly so future refactors of `insert_if_newer` can't silently
     /// regress the federation contract.
-    #[tokio::test]
-    async fn l11_catchup_preserves_original_agent_id_through_replication() {
-        // Build a peer-side memory carrying alice's claim.
-        let mut alice_mem = catchup_memory("alice-note", "2026-05-10T10:00:00Z");
-        alice_mem.metadata = serde_json::json!({
-            "agent_id": "ai:alice@plan-c",
-            "shared": "alice wrote this"
-        });
+    #[test]
+    fn l11_catchup_preserves_original_agent_id_through_replication() {
+        with_scoped_catchup_env(
+            "l11_catchup_preserves_original_agent_id_through_replication",
+            false,
+            async {
+                // Build a peer-side memory carrying alice's claim.
+                let mut alice_mem = catchup_memory("alice-note", "2026-05-10T10:00:00Z");
+                alice_mem.metadata = serde_json::json!({
+                    "agent_id": "ai:alice@plan-c",
+                    "shared": "alice wrote this"
+                });
 
-        let (url, hits, _, _) =
-            spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![alice_mem.clone()])).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
+                let (url, hits, _, _) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![alice_mem.clone()]))
+                        .await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
 
-        catchup_once(&cfg, &db).await;
+                catchup_once(&cfg, &db).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1, "catchup should hit once");
+                assert_eq!(hits.load(Ordering::Relaxed), 1, "catchup should hit once");
 
-        // Read back the replicated row and assert agent_id is intact.
-        let lock = db.lock().await;
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 1, "alice's row must land on the receiver");
+                // Read back the replicated row and assert agent_id is intact.
+                let lock = db.lock().await;
+                let count: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 1, "alice's row must land on the receiver");
 
-        let (raw_metadata,): (String,) = lock
-            .0
-            .query_row(
-                "SELECT metadata FROM memories WHERE title='alice-note'",
-                [],
-                |r| Ok((r.get(0)?,)),
-            )
-            .unwrap();
-        let stored: serde_json::Value = serde_json::from_str(&raw_metadata).unwrap();
-        assert_eq!(
-            stored.get("agent_id").and_then(serde_json::Value::as_str),
-            Some("ai:alice@plan-c"),
-            "agent_id must survive federation replication verbatim — \
-             observed rewrite to receiver identity is the L11 NHI-D \
-             regression"
-        );
-        // Non-agent_id metadata fields must also round-trip.
-        assert_eq!(
-            stored.get("shared").and_then(serde_json::Value::as_str),
-            Some("alice wrote this"),
-            "sibling metadata fields must round-trip alongside agent_id"
+                let (raw_metadata,): (String,) = lock
+                    .0
+                    .query_row(
+                        "SELECT metadata FROM memories WHERE title='alice-note'",
+                        [],
+                        |r| Ok((r.get(0)?,)),
+                    )
+                    .unwrap();
+                let stored: serde_json::Value = serde_json::from_str(&raw_metadata).unwrap();
+                assert_eq!(
+                    stored.get("agent_id").and_then(serde_json::Value::as_str),
+                    Some("ai:alice@plan-c"),
+                    "agent_id must survive federation replication verbatim — \
+                 observed rewrite to receiver identity is the L11 NHI-D \
+                 regression"
+                );
+                // Non-agent_id metadata fields must also round-trip.
+                assert_eq!(
+                    stored.get("shared").and_then(serde_json::Value::as_str),
+                    Some("alice wrote this"),
+                    "sibling metadata fields must round-trip alongside agent_id"
+                );
+            },
         );
     }
 
@@ -2776,37 +3345,40 @@ mod tests {
     /// loop `continue`s without applying anything or advancing
     /// sync_state. Hits the `None => continue` arm at line ~1478
     /// (the existing F9 tests always include the `memories` array).
-    #[tokio::test]
-    async fn catchup_once_body_without_memories_key_is_skipped() {
-        // Hand-rolled handler returning `{"applied": 0}` (no memories key).
-        let app = Router::new().route(
-            "/api/v1/sync/since",
-            axum::routing::get(|| async {
-                (
-                    StatusCode::OK,
-                    AxumJson(serde_json::json!({"applied":0,"note":"empty cluster"})),
-                )
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
-        });
-        let url = format!("http://{addr}");
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
-        catchup_once(&cfg, &db).await;
-        let lock = db.lock().await;
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 0, "no memories key → no inserts");
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert!(
-            clock.entries.get("peer-0").is_none(),
-            "no memories key → sync_state untouched"
+    #[test]
+    fn catchup_once_body_without_memories_key_is_skipped() {
+        with_scoped_catchup_env(
+            "catchup_once_body_without_memories_key_is_skipped",
+            false,
+            async {
+                // Hand-rolled handler returning `{"applied": 0}` (no memories key).
+                let app = Router::new().route(
+                    "/api/v1/sync/since",
+                    axum::routing::get(|| async {
+                        (
+                            StatusCode::OK,
+                            AxumJson(serde_json::json!({"applied":0,"note":"empty cluster"})),
+                        )
+                    }),
+                );
+                // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+                let base = crate::test_support::spawn_tls_mock(app).await;
+                let url = base;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
+                catchup_once(&cfg, &db).await;
+                let lock = db.lock().await;
+                let count: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 0, "no memories key → no inserts");
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+                assert!(
+                    clock.entries.get("peer-0").is_none(),
+                    "no memories key → sync_state untouched"
+                );
+            },
         );
     }
 
@@ -2814,41 +3386,45 @@ mod tests {
     /// a `memories` array containing an unparseable element. The
     /// individual element is skipped (`serde_json::from_value` Err) and
     /// the rest of the batch is applied. Hits lines 1492-1494.
-    #[tokio::test]
-    async fn catchup_once_unparseable_individual_memory_is_skipped() {
-        // `memories[0]` is a valid Memory, `memories[1]` is a JSON object
-        // with the wrong shape (missing required fields).
-        let valid_mem = serde_json::to_value(catchup_memory("ok", "2026-04-26T10:00:00Z")).unwrap();
-        let bad_mem = serde_json::json!({"id":"oops","not_a_memory_field": true});
-        let app = Router::new().route(
-            "/api/v1/sync/since",
-            axum::routing::get(move || {
-                let valid = valid_mem.clone();
-                let bad = bad_mem.clone();
-                async move {
-                    (
-                        StatusCode::OK,
-                        AxumJson(serde_json::json!({"memories": [valid, bad]})),
-                    )
-                }
-            }),
+    #[test]
+    fn catchup_once_unparseable_individual_memory_is_skipped() {
+        with_scoped_catchup_env(
+            "catchup_once_unparseable_individual_memory_is_skipped",
+            false,
+            async {
+                // `memories[0]` is a valid Memory, `memories[1]` is a JSON object
+                // with the wrong shape (missing required fields).
+                let valid_mem =
+                    serde_json::to_value(catchup_memory("ok", "2026-04-26T10:00:00Z")).unwrap();
+                let bad_mem = serde_json::json!({"id":"oops","not_a_memory_field": true});
+                let app = Router::new().route(
+                    "/api/v1/sync/since",
+                    axum::routing::get(move || {
+                        let valid = valid_mem.clone();
+                        let bad = bad_mem.clone();
+                        async move {
+                            (
+                                StatusCode::OK,
+                                AxumJson(serde_json::json!({"memories": [valid, bad]})),
+                            )
+                        }
+                    }),
+                );
+                // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
+                let base = crate::test_support::spawn_tls_mock(app).await;
+                let url = base;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
+                catchup_once(&cfg, &db).await;
+                let lock = db.lock().await;
+                // Only the parseable memory landed.
+                let count: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 1, "only parseable memory inserted");
+            },
         );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
-        });
-        let url = format!("http://{addr}");
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
-        catchup_once(&cfg, &db).await;
-        let lock = db.lock().await;
-        // Only the parseable memory landed.
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 1, "only parseable memory inserted");
     }
 
     /// W12-G #16: id-drift on `broadcast_delete_quorum` exercises the
@@ -2859,7 +3435,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del-x").await.unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del-x",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         // local + 0 peer acks = 1 < W=2 → not met.
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(
@@ -2880,7 +3462,13 @@ mod tests {
     async fn archive_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-arch-x").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arch-x",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -2892,7 +3480,13 @@ mod tests {
     async fn restore_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_restore_quorum(&cfg, "mem-res-x").await.unwrap();
+        let tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-res-x",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -2904,7 +3498,13 @@ mod tests {
     async fn link_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -2917,7 +3517,7 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
         let new_mem = sample_memory();
-        let tracker = broadcast_consolidate_quorum(&cfg, &new_mem, &[])
+        let tracker = broadcast_consolidate_quorum(&cfg, &new_mem, &[], &[], &[])
             .await
             .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
@@ -2945,9 +3545,13 @@ mod tests {
     async fn pending_decision_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -2993,7 +3597,13 @@ mod tests {
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url3, count3) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2, url3], 2, 2000);
-        let _tracker = broadcast_delete_quorum(&cfg, "mem-detach").await.unwrap();
+        let _tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-detach",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         // Wait long enough for the detached failing peer to finish its
         // first attempt + 250ms backoff + retry.
         for _ in 0..100 {
@@ -3061,9 +3671,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_delete_quorum(&cfg, "mem-del-retry")
-            .await
-            .unwrap();
+        let _tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del-retry",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3082,9 +3696,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_archive_quorum(&cfg, "mem-arc-retry")
-            .await
-            .unwrap();
+        let _tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arc-retry",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3099,9 +3717,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_restore_quorum(&cfg, "mem-res-retry")
-            .await
-            .unwrap();
+        let _tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-res-retry",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3116,7 +3738,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let _tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3133,7 +3761,7 @@ mod tests {
         let cfg = build_config(vec![url1, url2], 2, 2000);
         let mem = sample_memory();
         let sources = vec!["src-1".to_string(), "src-2".to_string()];
-        let _tracker = broadcast_consolidate_quorum(&cfg, &mem, &sources)
+        let _tracker = broadcast_consolidate_quorum(&cfg, &mem, &sources, &[], &[])
             .await
             .unwrap();
         for _ in 0..200 {
@@ -3167,9 +3795,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let _tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3221,9 +3853,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del-drift")
-            .await
-            .unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del-drift",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         match err {
             QuorumError::QuorumNotMet { got, .. } => assert_eq!(got, 1),
@@ -3236,9 +3872,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-arc-drift")
-            .await
-            .unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arc-drift",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -3248,7 +3888,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -3264,47 +3910,53 @@ mod tests {
     // observe at end of batch are both hit.
 
     #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn catchup_once_with_store_applies_via_sal_handle() {
-        use super::receive::catchup_once_with_store;
-        use crate::store::MemoryStore;
+    #[test]
+    fn catchup_once_with_store_applies_via_sal_handle() {
+        with_scoped_catchup_env(
+            "catchup_once_with_store_applies_via_sal_handle",
+            false,
+            async {
+                use super::receive::catchup_once_with_store;
+                use crate::store::MemoryStore;
 
-        let mem = catchup_memory("sal-applied", "2026-04-26T10:00:00Z");
-        let (url, hits, _, _) =
-            spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![mem.clone()])).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
-        // Build a SqliteStore on the same DB path the federation Db
-        // owns. Since build_test_db returns an in-memory db that is
-        // distinct from any SqliteStore-opened DB, we use a tempdir
-        // for the SAL store and a separate in-memory db for the
-        // Federation Db. The catchup path writes via the store; the
-        // vector-clock advancement happens on the Federation Db.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store_path = dir.path().join("store.db");
-        let store: Arc<dyn MemoryStore> = Arc::new(
-            crate::store::sqlite::SqliteStore::open(&store_path).expect("open SqliteStore"),
-        );
-        catchup_once_with_store(&cfg, &db, Some(&store)).await;
+                let mem = catchup_memory("sal-applied", "2026-04-26T10:00:00Z");
+                let (url, hits, _, _) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![mem.clone()])).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
+                // Build a SqliteStore on the same DB path the federation Db
+                // owns. Since build_test_db returns an in-memory db that is
+                // distinct from any SqliteStore-opened DB, we use a tempdir
+                // for the SAL store and a separate in-memory db for the
+                // Federation Db. The catchup path writes via the store; the
+                // vector-clock advancement happens on the Federation Db.
+                let dir = tempfile::tempdir().expect("tempdir");
+                let store_path = dir.path().join("store.db");
+                let store: Arc<dyn MemoryStore> = Arc::new(
+                    crate::store::sqlite::SqliteStore::open(&store_path).expect("open SqliteStore"),
+                );
+                catchup_once_with_store(&cfg, &db, Some(&store)).await;
 
-        assert_eq!(hits.load(Ordering::Relaxed), 1, "peer must be hit once");
-        // The mem must have been applied via the SAL store handle —
-        // read it back through the store's get() method.
-        let ctx = crate::store::CallerContext::for_agent("test");
-        let got = store
-            .get(&ctx, &mem.id)
-            .await
-            .expect("SAL store should have the catchup memory");
-        assert_eq!(got.title, "sal-applied");
+                assert_eq!(hits.load(Ordering::Relaxed), 1, "peer must be hit once");
+                // The mem must have been applied via the SAL store handle —
+                // read it back through the store's get() method.
+                let ctx = crate::store::CallerContext::for_agent("test");
+                let got = store
+                    .get(&ctx, &mem.id)
+                    .await
+                    .expect("SAL store should have the catchup memory");
+                assert_eq!(got.title, "sal-applied");
 
-        // sync_state should have advanced to the memory's timestamp on
-        // the Federation Db (sync_state is always tracked via the
-        // local rusqlite handle even on SAL builds).
-        let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert_eq!(
-            clock.entries.get("peer-0").map(String::as_str),
-            Some("2026-04-26T10:00:00Z"),
+                // sync_state should have advanced to the memory's timestamp on
+                // the Federation Db (sync_state is always tracked via the
+                // local rusqlite handle even on SAL builds).
+                let lock = db.lock().await;
+                let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+                assert_eq!(
+                    clock.entries.get("peer-0").map(String::as_str),
+                    Some("2026-04-26T10:00:00Z"),
+                );
+            },
         );
     }
 
@@ -3313,50 +3965,63 @@ mod tests {
     /// `else` branch (line 219-247 of receive.rs) is exercised by
     /// the SAL build.
     #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn catchup_once_with_store_none_uses_legacy_rusqlite() {
-        use super::receive::catchup_once_with_store;
-        let mem = catchup_memory("legacy-applied", "2026-04-26T10:00:00Z");
-        let (url, hits, _, _) =
-            spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![mem])).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
-        catchup_once_with_store(&cfg, &db, None).await;
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-        let lock = db.lock().await;
-        let count: i64 = lock
-            .0
-            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 1, "legacy path must insert the row locally");
+    #[test]
+    fn catchup_once_with_store_none_uses_legacy_rusqlite() {
+        with_scoped_catchup_env(
+            "catchup_once_with_store_none_uses_legacy_rusqlite",
+            false,
+            async {
+                use super::receive::catchup_once_with_store;
+                let mem = catchup_memory("legacy-applied", "2026-04-26T10:00:00Z");
+                let (url, hits, _, _) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![mem])).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
+                catchup_once_with_store(&cfg, &db, None).await;
+                assert_eq!(hits.load(Ordering::Relaxed), 1);
+                let lock = db.lock().await;
+                let count: i64 = lock
+                    .0
+                    .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 1, "legacy path must insert the row locally");
+            },
+        );
     }
 
     /// SAL store path with an invalid memory in the batch — the
     /// `validate_memory` skip-branch must trigger and the valid
     /// neighbour must still apply via the store handle.
     #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn catchup_once_with_store_skips_invalid_memory_via_sal_path() {
-        use super::receive::catchup_once_with_store;
-        let valid = catchup_memory("sal-valid", "2026-04-26T10:00:00Z");
-        let mut bad = catchup_memory("sal-bad", "2026-04-26T10:00:01Z");
-        bad.source = "not-in-allowlist".to_string();
-        let mems = vec![valid.clone(), bad];
+    #[test]
+    fn catchup_once_with_store_skips_invalid_memory_via_sal_path() {
+        with_scoped_catchup_env(
+            "catchup_once_with_store_skips_invalid_memory_via_sal_path",
+            false,
+            async {
+                use super::receive::catchup_once_with_store;
+                let valid = catchup_memory("sal-valid", "2026-04-26T10:00:00Z");
+                let mut bad = catchup_memory("sal-bad", "2026-04-26T10:00:01Z");
+                bad.source = "not-in-allowlist".to_string();
+                let mems = vec![valid.clone(), bad];
 
-        let (url, _, _, _) = spawn_since_peer(SinceMockBehaviour::ReturnMemories(mems)).await;
-        let cfg = build_catchup_cfg(&url, 2000);
-        let db = build_test_db();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store: Arc<dyn crate::store::MemoryStore> = Arc::new(
-            crate::store::sqlite::SqliteStore::open(dir.path().join("store.db"))
-                .expect("open SqliteStore"),
-        );
-        catchup_once_with_store(&cfg, &db, Some(&store)).await;
-        // Only the valid memory should be in the SAL store.
-        let ctx = crate::store::CallerContext::for_agent("test");
-        assert!(
-            store.get(&ctx, &valid.id).await.is_ok(),
-            "valid memory must land via SAL store"
+                let (url, _, _, _) =
+                    spawn_since_peer(SinceMockBehaviour::ReturnMemories(mems)).await;
+                let cfg = build_catchup_cfg(&url, 2000);
+                let db = build_test_db();
+                let dir = tempfile::tempdir().expect("tempdir");
+                let store: Arc<dyn crate::store::MemoryStore> = Arc::new(
+                    crate::store::sqlite::SqliteStore::open(dir.path().join("store.db"))
+                        .expect("open SqliteStore"),
+                );
+                catchup_once_with_store(&cfg, &db, Some(&store)).await;
+                // Only the valid memory should be in the SAL store.
+                let ctx = crate::store::CallerContext::for_agent("test");
+                assert!(
+                    store.get(&ctx, &valid.id).await.is_ok(),
+                    "valid memory must land via SAL store"
+                );
+            },
         );
     }
 }

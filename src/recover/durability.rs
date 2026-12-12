@@ -34,6 +34,7 @@
 //! on replay. The power-loss harness exercises both the memory-row WAL path
 //! and (optionally) the journal replay path.
 
+use crate::storage::sqlite_integrity::Soundness;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
@@ -48,9 +49,24 @@ use rusqlite::Connection;
 /// = never abort (the normal path).
 ///
 /// Extends the existing `AI_MEMORY_TEST_*` fault-injection family
-/// (`AI_MEMORY_TEST_FORCE_SPAWN_EAGAIN`, `AI_MEMORY_AUTO_EXPORT_INJECT_PANIC`).
+/// (`AI_MEMORY_TEST_FORCE_SPAWN_EAGAIN`).
 /// Production deployments MUST leave it unset.
 pub const ENV_ABORT_AFTER_COMMIT: &str = "AI_MEMORY_TEST_ABORT_AFTER_COMMIT";
+
+/// #7029 H1: fail matching captures before their signed-event append.
+/// The helper and its callsites exist only in the private library test harness.
+/// Exact IDs (trimmed, nonempty) isolate faults from unrelated healthy writes.
+#[cfg(test)]
+const ENV_FAIL_BEFORE_SIGNED_COMMIT: &str = "AI_MEMORY_TEST_FAIL_BEFORE_SIGNED_COMMIT";
+
+#[cfg(test)]
+pub(crate) const INJECTED_BEFORE_SIGNED_COMMIT_MSG: &str = "injected before signed commit";
+
+#[cfg(test)]
+pub(crate) fn fail_before_signed_commit_decision(memory_id: &str) -> bool {
+    std::env::var(ENV_FAIL_BEFORE_SIGNED_COMMIT)
+        .is_ok_and(|value| !value.trim().is_empty() && value.trim() == memory_id)
+}
 
 /// The `source` + `metadata.agent_id` label stamped on durability-probe
 /// rows. One named site so the label is not scattered as a literal.
@@ -110,7 +126,7 @@ pub fn maybe_inject_power_loss(index: usize) {
 /// is a durable, acknowledged write. The power-loss harness spawns this in a
 /// child, lets the injected abort kill it, then re-opens the DB and asserts
 /// exactly the acknowledged prefix survived (no lost acked write, no torn
-/// row, integrity_check clean).
+/// row, whole-database integrity check clean — see [`integrity_verdict`]).
 ///
 /// # Errors
 /// Propagates any insert error.
@@ -142,6 +158,8 @@ fn synth_durability_memory(namespace: &str, i: usize) -> crate::models::Memory {
     let now = chrono::Utc::now().to_rfc3339();
     crate::models::Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: uuid::Uuid::new_v4().to_string(),
         tier: crate::models::Tier::Long,
         namespace: namespace.to_string(),
@@ -172,16 +190,39 @@ fn synth_durability_memory(namespace: &str, i: usize) -> crate::models::Memory {
     }
 }
 
-/// Run SQLite's `PRAGMA integrity_check` and return `true` iff the database
-/// reports `ok` (no corruption) — the post-crash no-corruption assertion.
+/// The post-crash no-corruption VERDICT, with the reason attached when the
+/// database is not sound.
+///
+/// v1.0.0 #3510 — this routes through
+/// [`crate::storage::sqlite_integrity::check`], the ONE whole-database
+/// integrity implementation, rather than asking `PRAGMA integrity_check`
+/// directly. That matters for the durability CLAIM, not merely for tidiness:
+/// on the v98 schema a root-less object (the `inbox_namespace_aliases` VIEW,
+/// `memories_fts`) can downgrade SQLite's own check to a PARTIAL one that
+/// SKIPS the freelist scan and the every-page-referenced pass while still
+/// answering `ok` (#3508). A power-loss harness asserting on that bare verdict
+/// would have reported "no corruption" without ever looking for the
+/// unreferenced pages a torn write is most likely to leave — the claim would
+/// have read stronger than the evidence.
 ///
 /// # Errors
-/// Propagates the query error.
+/// The check could not be COMPLETED (a PRAGMA failed, this build has no
+/// `dbstat`). "Cannot verify" is never reported as "verified".
+pub fn integrity_verdict(conn: &Connection) -> Result<Soundness> {
+    crate::storage::sqlite_integrity::check(conn).context("integrity_check")
+}
+
+/// Run the whole-database integrity check and return `true` iff the database
+/// is sound (no corruption AND every page accounted for) — the post-crash
+/// no-corruption assertion.
+///
+/// Use [`integrity_verdict`] when the caller wants to REPORT why a database
+/// was rejected; this predicate collapses that to a bool.
+///
+/// # Errors
+/// Propagates a check that could not be completed (never a clean verdict).
 pub fn integrity_ok(conn: &Connection) -> Result<bool> {
-    let verdict: String = conn
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-        .context("integrity_check")?;
-    Ok(verdict.eq_ignore_ascii_case("ok"))
+    Ok(matches!(integrity_verdict(conn)?, Soundness::Sound(_)))
 }
 
 /// Count the rows in `namespace` — the post-reopen "no lost acked write"
@@ -242,7 +283,7 @@ mod tests {
     fn write_batch_acks_and_survives_reopen() {
         let _g = env_lock().lock().unwrap();
         unsafe { std::env::remove_var(ENV_ABORT_AFTER_COMMIT) };
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let ns = "durability-unit";
         let acked = {
             let conn = crate::db::open(tmp.path()).unwrap();

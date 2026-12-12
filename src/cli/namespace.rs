@@ -28,7 +28,8 @@
 use crate::cli::CliOutput;
 use crate::db;
 use crate::mcp::{
-    handle_namespace_clear_standard, handle_namespace_get_standard, handle_namespace_set_standard,
+    handle_namespace_clear_standard_trusted, handle_namespace_get_standard,
+    handle_namespace_set_standard_trusted,
 };
 use crate::models::field_names;
 use anyhow::{Context, Result};
@@ -166,7 +167,16 @@ fn set_standard(
     json_out: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    // v1.0.0 #2572 — REFUSE this governance-standard write on a Postgres store
+    // (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "namespace set-standard", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
+    // #2541 / #2721 — the local CLI is an operator/admin surface that acts as
+    // the daemon principal. Pass `DAEMON_PRINCIPAL` OUT OF BAND via the trusted
+    // entry, NOT via the wire `params.agent_id` field: a self-asserted wire
+    // `agent_id="daemon"` is rejected at the resolution boundary (#977, CB-19),
+    // so the reserved principal is producible only by this in-process surface.
     let mut params = json!({
         "namespace": namespace,
         "id": id,
@@ -179,7 +189,12 @@ fn set_standard(
             serde_json::from_str(g).context("--governance must be a valid JSON object")?;
         params[field_names::GOVERNANCE] = gov_val;
     }
-    let resp = handle_namespace_set_standard(&conn, &params).map_err(|e| anyhow::anyhow!(e))?;
+    let resp = handle_namespace_set_standard_trusted(
+        &conn,
+        &params,
+        crate::identity::sentinels::DAEMON_PRINCIPAL,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     emit(out, json_out, &resp, |o, r| {
         writeln!(
             o.stdout,
@@ -209,12 +224,22 @@ fn get_standard(
     json_out: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    // v1.0.0 #2572 — REFUSE on a Postgres store (a phantom SQLite read returns
+    // an empty conjured database; see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "namespace get-standard", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let params = json!({
         "namespace": namespace,
         "inherit": inherit,
     });
-    let resp = handle_namespace_get_standard(&conn, &params).map_err(|e| anyhow::anyhow!(e))?;
+    // v1.0.0 #2537 — `None` visibility caller: the CLI is operator-as-actor
+    // (the same posture that exempts it from quotas + the L1-6 governance
+    // hook). A caller holding shell access to the DB file is not a security
+    // boundary, and this verb is the operator's remediation path when a
+    // standard is bound to a row the fleet's agents cannot read.
+    let resp =
+        handle_namespace_get_standard(&conn, &params, None).map_err(|e| anyhow::anyhow!(e))?;
     emit(out, json_out, &resp, |o, r| {
         if let Some(chain) = r.get("chain").and_then(Value::as_array) {
             writeln!(
@@ -270,9 +295,24 @@ fn clear_standard(
     json_out: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    // v1.0.0 #2572 — REFUSE this governance-standard write on a Postgres store
+    // (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "namespace clear-standard", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
+    // #3171 — the CLEAR owner gate is now unconditional (it was caller-opt-in
+    // via an UNDECLARED `agent_id`), so the CLI takes the same out-of-band
+    // trusted entry `set-standard` already uses: the local CLI is an
+    // operator/admin surface acting as the daemon principal, and a
+    // self-asserted wire `agent_id="daemon"` is rejected at the resolution
+    // boundary (#977, CB-19) so this authority stays in-process-only.
     let params = json!({ "namespace": namespace });
-    let resp = handle_namespace_clear_standard(&conn, &params).map_err(|e| anyhow::anyhow!(e))?;
+    let resp = handle_namespace_clear_standard_trusted(
+        &conn,
+        &params,
+        crate::identity::sentinels::DAEMON_PRINCIPAL,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     emit(out, json_out, &resp, |o, r| {
         writeln!(
             o.stdout,

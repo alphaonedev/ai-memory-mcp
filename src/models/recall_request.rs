@@ -37,9 +37,24 @@ use serde_json::Value;
 /// #1558 batch 5 wave 3 — canonical recall-mode label stamped on the
 /// `mode` response field and the `recall_observations` ledger when the
 /// hybrid (FTS+semantic) pipeline ran AND the cross-encoder reranker
-/// re-ordered the results. The plain `"hybrid"` / `"keyword"` labels
-/// stay short literals at the two emit sites.
+/// re-ordered the results.
 pub const RECALL_MODE_HYBRID_RERANK: &str = "hybrid+rerank";
+
+/// #1839 (TRACT-gap G31) — canonical `mode` field label when the hybrid
+/// (FTS + semantic) pipeline ran WITHOUT a reranker re-order. Const-ified
+/// from the bare `"hybrid"` literals at the recall-`mode`-field emit sites so
+/// the mode vocabulary has one typed source of truth (pm-v3.1 no-hardcoded-
+/// literals). Capability-cut (embedder present), NOT a latency tier — see the
+/// contract §11 (G31 degradation ledger).
+pub const RECALL_MODE_HYBRID: &str = "hybrid";
+
+/// #1839 (TRACT-gap G31) — canonical `mode` field label when only the FTS
+/// keyword half ran (no semantic component — embedder absent or degraded).
+/// Const-ified from the bare `"keyword"` literals at the recall-`mode`-field
+/// emit sites. Capability-cut, NOT a latency tier. NB: distinct from the
+/// `meta.recall_mode = "keyword_only"` telemetry label, which is deliberately
+/// a different string and is left untouched.
+pub const RECALL_MODE_KEYWORD: &str = "keyword";
 
 /// v0.7.0 #972 D1.3 (#984) — `kinds` filter shape for `memory_recall`.
 ///
@@ -119,6 +134,9 @@ pub struct RecallRequest {
     #[serde(default)]
     pub namespace: Option<String>,
 
+    /// Max results. #3171 — the recall engine CLAMPS this to 50
+    /// (`limit.min(50)` on both the hybrid and keyword-only paths); a
+    /// larger value returns 50, it is not an error.
     #[serde(default)]
     pub limit: Option<i64>,
 
@@ -133,6 +151,16 @@ pub struct RecallRequest {
     /// RFC3339 upper bound on created_at
     #[serde(default)]
     pub until: Option<String>,
+
+    /// #1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only
+    /// claims asserted to hold at this instant — `valid_from <= valid_at` AND
+    /// (`valid_until` is unset OR `valid_until > valid_at`), half-open
+    /// end-exclusive. DISTINCT from `since`/`until` (which bound `created_at`,
+    /// transaction-time). `None` = no valid-time filter. Rows with NULL bounds
+    /// are unbounded and always match.
+    #[serde(default)]
+    #[schemars(description = "#1834 claim-bitemporal as-of: RFC3339 point in valid-time.")]
+    pub valid_at: Option<String>,
 
     #[serde(default)]
     #[schemars(description = "#151 scope-visibility agent.")]
@@ -181,6 +209,11 @@ pub struct RecallRequest {
     /// Response format. toon_compact saves 79% vs json.
     #[serde(default)]
     pub format: Option<String>,
+    /// #3171 — read-governance actor (single-tenant fallback; the resolved
+    /// caller wins when present). Honoured by the `memory_recall` read gate
+    /// but undeclared until the tool-contract audit.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 impl RecallRequest {
@@ -258,6 +291,7 @@ impl RecallRequest {
             tags: q.tags.clone(),
             since: q.since.clone(),
             until: q.until.clone(),
+            valid_at: q.valid_at.clone(),
             as_agent: q.as_agent.clone(),
             budget_tokens: q.budget_tokens.and_then(|v| i64::try_from(v).ok()),
             // #1622 — CSV on the GET surface (`context_tokens=a,b`),
@@ -285,6 +319,9 @@ impl RecallRequest {
             confidence_tier: q.confidence_tier.clone(),
             verbose_provenance: q.verbose_provenance,
             format: q.format.clone(),
+            // #3171 — MCP-only read-governance actor; the HTTP surface
+            // resolves its caller from `X-Agent-Id`, never from the query.
+            agent_id: None,
         }
     }
 
@@ -313,6 +350,7 @@ impl RecallRequest {
             tags: body.tags.clone(),
             since: body.since.clone(),
             until: body.until.clone(),
+            valid_at: body.valid_at.clone(),
             as_agent: body.as_agent.clone(),
             budget_tokens: body.budget_tokens.and_then(|v| i64::try_from(v).ok()),
             // #1622 — wired through from RecallBody; pre-#1622 this was
@@ -330,6 +368,9 @@ impl RecallRequest {
             confidence_tier: body.confidence_tier.clone(),
             verbose_provenance: body.verbose_provenance,
             format: body.format.clone(),
+            // #3171 — MCP-only read-governance actor; the HTTP surface
+            // resolves its caller from `X-Agent-Id`, never from the body.
+            agent_id: None,
         }
     }
 
@@ -344,6 +385,7 @@ impl RecallRequest {
             tags: args.tags.clone(),
             since: args.since.clone(),
             until: args.until.clone(),
+            valid_at: args.valid_at.clone(),
             as_agent: args.as_agent.clone(),
             budget_tokens: args.budget_tokens.and_then(|v| i64::try_from(v).ok()),
             context_tokens: args.context_tokens.clone(),
@@ -373,6 +415,9 @@ impl RecallRequest {
             // marshal it through unchanged so the downstream DTO
             // honours an explicit `--format json` / `--format toon`.
             format: Some(args.format.clone()),
+            // #3171 — MCP-only read-governance actor; the CLI resolves its
+            // caller from the environment, never from an argument.
+            agent_id: None,
         }
     }
 
@@ -408,6 +453,16 @@ impl RecallRequest {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// #1839 (G31) — the recall-`mode` vocabulary SSOT. These exact strings are
+    /// the frozen wire contract every recall surface (HTTP/MCP) emits; a change
+    /// here is a wire regression. Capability-cut labels, NOT latency tiers.
+    #[test]
+    fn recall_mode_vocabulary_is_frozen() {
+        assert_eq!(RECALL_MODE_HYBRID_RERANK, "hybrid+rerank");
+        assert_eq!(RECALL_MODE_HYBRID, "hybrid");
+        assert_eq!(RECALL_MODE_KEYWORD, "keyword");
+    }
 
     #[test]
     fn from_mcp_params_requires_context() {
@@ -622,6 +677,7 @@ mod tests {
             tags: Some("rust".to_string()),
             since: Some("2026-01-01T00:00:00Z".to_string()),
             until: Some("2026-12-31T00:00:00Z".to_string()),
+            valid_at: None,
             tier: Some("keyword".to_string()),
             as_agent: Some("ai:viewer".to_string()),
             budget_tokens: Some(50),
@@ -686,6 +742,7 @@ mod tests {
             tags: None,
             since: None,
             until: None,
+            valid_at: None,
             as_agent: None,
             budget_tokens: None,
             context_tokens: None,
@@ -717,6 +774,7 @@ mod tests {
             tags: None,
             since: None,
             until: None,
+            valid_at: None,
             as_agent: None,
             budget_tokens: None,
             context_tokens: None,
@@ -777,6 +835,7 @@ mod tests {
             tags: None,
             since: None,
             until: None,
+            valid_at: None,
             as_agent: None,
             budget_tokens: None,
             context_tokens: Some(" alpha, beta ,,".to_string()),

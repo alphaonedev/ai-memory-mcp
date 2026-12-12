@@ -20,6 +20,7 @@
 #![allow(clippy::await_holding_lock)]
 #![allow(clippy::redundant_closure_for_method_calls)]
 
+use common::tmp_retain;
 use std::sync::{Arc, Mutex};
 
 use ai_memory::approvals::ApprovalEvent;
@@ -40,10 +41,10 @@ static APPROVALS_GLOBAL_LOCK: Mutex<()> = Mutex::new(());
 const TEST_SECRET: &str = "cov-fupb-approvals-secret";
 
 fn build_sqlite_router() -> (axum::Router, std::path::PathBuf) {
-    let f = tempfile::NamedTempFile::new().expect("tempfile");
+    let f = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
-    std::mem::forget(f);
+    tmp_retain::retain(f);
     let conn = ai_memory::db::open(&db_path).expect("reopen");
     let db: Db = Arc::new(tokio::sync::Mutex::new((
         conn,
@@ -66,7 +67,7 @@ fn build_sqlite_router() -> (axum::Router, std::path::PathBuf) {
         family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Sqlite,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -75,17 +76,30 @@ fn build_sqlite_router() -> (axum::Router, std::path::PathBuf) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     (ai_memory::build_router(api_key_state, app_state), db_path)
 }
@@ -128,7 +142,9 @@ fn seed_pending_row(db_path: &std::path::Path, namespace: &str, requested_by: &s
 
 fn signed_request(pending_id: &str, body: &str) -> Request<Body> {
     let timestamp = chrono::Utc::now().timestamp().to_string();
-    let sig = common::sign_canonical_envelope(TEST_SECRET, &timestamp, "POST", pending_id, body);
+    // #8495 layout v2: the approver is inside the signed subject.
+    let subject = ai_memory::handlers::agent_api_key::approval_subject(pending_id, "operator-1");
+    let sig = common::sign_canonical_envelope(TEST_SECRET, &timestamp, "POST", &subject, body);
     Request::builder()
         .method("POST")
         .uri(format!("/api/v1/approvals/{pending_id}"))
@@ -333,7 +349,7 @@ async fn approval_decide_deny_missing_row_returns_404() {
 }
 
 #[tokio::test]
-async fn approval_decide_approve_forever_records_synthetic_rule() {
+async fn approval_decide_approve_forever_is_refused_3394() {
     let _g = APPROVALS_GLOBAL_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -342,8 +358,7 @@ async fn approval_decide_approve_forever_records_synthetic_rule() {
     let (router, db_path) = build_sqlite_router();
     let pending_id = seed_pending_row(&db_path, "team-syn", "alice");
 
-    // remember=forever → publish_decision_event records a synthetic
-    // permission rule (the `Forever | Session` branch).
+    // #3394 — remember=forever is refused before any decision is recorded.
     let body = json!({"decision": "approve", "remember": "forever"}).to_string();
     let resp = router
         .oneshot(signed_request(&pending_id, &body))
@@ -354,14 +369,15 @@ async fn approval_decide_approve_forever_records_synthetic_rule() {
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    assert_eq!(status, StatusCode::OK, "approve forever; body={v}");
-    assert_eq!(v["approved"], json!(true));
-    assert_eq!(v["remember"], json!("forever"));
-
+    assert_eq!(status, StatusCode::BAD_REQUEST, "approve forever; body={v}");
+    assert_eq!(
+        v["error"],
+        json!(ai_memory::errors::msg::REMEMBER_FOREVER_UNHONOURABLE)
+    );
     let synth = ai_memory::approvals::list_synthetic_rules();
     assert!(
-        synth.iter().any(|r| r.namespace == "team-syn"),
-        "remember=forever must record a synthetic permission rule for the namespace; got {synth:?}"
+        synth.is_empty(),
+        "remember=forever must record nothing; got {synth:?}"
     );
     ai_memory::approvals::clear_synthetic_rules_for_test();
     set_active_hooks_hmac_secret(None);

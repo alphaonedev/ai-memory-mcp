@@ -274,10 +274,11 @@ fn consolidate_fires_hook_on_allow() {
         &Tier::Long,
         "test",
         "ai:fxc5-consolidator",
+        false,
     )
     .expect("Allow verdict must let consolidate succeed");
 
-    assert!(!new_id.is_empty());
+    assert_ne!(new_id, "");
     let fires = hook_fire_count().load(Ordering::SeqCst);
     assert!(
         fires >= 1,
@@ -317,6 +318,7 @@ fn consolidate_refusal_blocks_insert_and_preserves_sources() {
         &Tier::Long,
         "test",
         "ai:fxc5-refuse",
+        false,
     )
     .expect_err("Refuse verdict MUST short-circuit consolidate");
     assert!(

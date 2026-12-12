@@ -38,6 +38,10 @@ pub struct ListArgs {
     pub since: Option<String>,
     #[arg(long)]
     pub until: Option<String>,
+    /// #1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only
+    /// claims asserted to hold at this instant (valid_from/valid_until window).
+    #[arg(long)]
+    pub valid_at: Option<String>,
     #[arg(long)]
     pub tags: Option<String>,
     #[arg(long, default_value_t = 0)]
@@ -53,8 +57,35 @@ pub struct DeleteArgs {
     /// v0.9.0 G10.1 (#1827) — optional macaroon capability token
     /// (`cap1:...`) that may flip a governance Deny/Pending to Allow
     /// within its caveats. Inert unless `[capabilities].enabled`.
+    ///
+    /// SECURITY: a token passed here lands in world-readable
+    /// `/proc/<pid>/cmdline`, `ps auxww` and shell history, where any local
+    /// UID can lift and replay it within its caveats. Prefer
+    /// `--capability-file` (or `AI_MEMORY_CAPABILITY_FILE`); this flag warns
+    /// when used.
     #[arg(long)]
     pub capability: Option<String>,
+    /// Path to a `0600` file whose sole contents are the `cap1:` token — the
+    /// non-argv channel (never in `/proc/<pid>/cmdline`, never in shell
+    /// history), mirroring `--store-url`'s `AI_MEMORY_STORE_URL_FILE` (#1927).
+    /// Conflicts with `--capability`.
+    #[arg(long, conflicts_with = "capability")]
+    pub capability_file: Option<std::path::PathBuf>,
+    /// v1.0.0 #3012 — IRREVERSIBLY destroy the row instead of archiving it.
+    ///
+    /// The default `delete <id>` is ARCHIVE-FIRST: the memory (and its
+    /// `memory_links` edges) is copied into `archived_memories` under
+    /// `archive_reason = "delete"` and can be brought back with
+    /// `ai-memory archive restore <id>`. `--hard` skips the archive copy and
+    /// destroys the last copy of the memory's CURRENT text — there is NO
+    /// recovery afterwards short of a `backup`. (It removes the live row only;
+    /// an older `in_place_edit` snapshot in `archived_memories` survives, so a
+    /// later `archive restore <id>` may resurrect STALE pre-edit content.)
+    /// Pre-#3012 this was the ONLY behaviour and it was the unflagged default,
+    /// which meant the targeted verb was unrecoverable while the BULK `forget`
+    /// was restorable.
+    #[arg(long, default_value_t = false)]
+    pub hard: bool,
 }
 
 /// `get` handler. Looks up by full id then prefix; prints memory + links.
@@ -65,6 +96,10 @@ pub fn cmd_get(
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
     validate::validate_id(&args.id)?;
+    // v1.0.0 #2572 — REFUSE on a Postgres store (a phantom SQLite read returns
+    // an empty conjured database; see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "get", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     if let Some(mem) = db::resolve_id(&conn, &args.id)? {
         let links = db::get_links(&conn, &mem.id).unwrap_or_default();
@@ -106,9 +141,34 @@ pub fn cmd_list(
     if let Some(ref aid) = args.agent_id {
         validate::validate_agent_id(aid)?;
     }
+    // v1.0.0 #1834 — RFC3339-validate --valid-at at the CLI entry.
+    if let Some(ref v) = args.valid_at {
+        validate::validate_valid_at(v)?;
+    }
+    // #3413 — same #3366 parse-or-refuse for `--since`/`--until` that
+    // `search` already applies. Without this, a malformed bound is bound
+    // as TEXT (`canonical_valid_time_opt` keeps raw bytes) and SQLite
+    // `strftime` matches nothing → empty list, exit 0.
+    for (field, value) in [
+        ("since", args.since.as_deref()),
+        ("until", args.until.as_deref()),
+    ] {
+        if let Some(value) = value {
+            validate::validate_rfc3339_timestamp(field, value)?;
+        }
+    }
+    let since = args.since.as_deref().map(validate::canonical_rfc3339);
+    let until = args.until.as_deref().map(validate::canonical_rfc3339);
+    // v1.0.0 #3130 — FAIL CLOSED on an unrecognised `--tier` (was
+    // `.and_then(Tier::from_str)`, which dropped the filter and listed
+    // EVERY tier as if the operator had asked for it).
+    let tier = Tier::parse_optional(args.tier.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
+    // v1.0.0 #2572 — REFUSE on a Postgres store (a phantom SQLite read returns
+    // an empty conjured database; see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "list", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
-    let _ = db::gc_if_needed(&conn, app_config.effective_archive_on_gc());
-    let tier = args.tier.as_deref().and_then(Tier::from_str);
+    crate::cli::helpers::opportunistic_gc(&conn, app_config.effective_archive_on_gc());
     let results = db::list(
         &conn,
         args.namespace.as_deref(),
@@ -116,10 +176,12 @@ pub fn cmd_list(
         args.limit,
         args.offset,
         None,
-        args.since.as_deref(),
-        args.until.as_deref(),
+        since.as_deref(),
+        until.as_deref(),
         args.tags.as_deref(),
         args.agent_id.as_deref(),
+        // v1.0.0 #1834 — claim-bitemporal AS-OF.
+        args.valid_at.as_deref(),
     )?;
     if json_out {
         writeln!(
@@ -161,6 +223,9 @@ pub fn cmd_delete(
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
     validate::validate_id(&args.id)?;
+    // v1.0.0 #2572 — REFUSE this delete on a Postgres store (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "delete", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let target = db::resolve_id(&conn, &args.id)?;
     let Some(target) = target else {
@@ -177,12 +242,22 @@ pub fn cmd_delete(
             .and_then(|v| v.as_str())
             .map(str::to_string);
         let payload = serde_json::json!({"id": target.id, "title": target.title});
-        // v0.9.0 G10.1 (#1827) — edge-parse the optional `--capability`
-        // token ONCE; inert unless `[capabilities].enabled`.
-        let capability = crate::governance::capability::parse_presented_token(
+        // v0.9.0 G10.1 (#1827) — edge-parse the optional capability token
+        // ONCE; inert unless `[capabilities].enabled`. Resolved through the
+        // NON-argv channels first (`--capability-file` /
+        // `AI_MEMORY_CAPABILITY_FILE`, a 0600 file) so the macaroon need
+        // never sit in `/proc/<pid>/cmdline`; `--capability` still works and
+        // warns. A named-but-unreadable/lax-mode file is a hard error, never
+        // a silent downgrade to "no token".
+        let presented_capability = crate::governance::capability::resolve_capability(
             args.capability.as_deref(),
+            args.capability_file.as_deref(),
+        )?;
+        let capability = crate::governance::capability::parse_presented_token(
+            presented_capability.as_deref(),
             &caller_agent_id,
-        );
+        )
+        .map_err(|rej| anyhow::anyhow!(crate::governance::capability::edge_reject_message(&rej)))?;
         match enforce_governance(
             &conn,
             GovernedAction::Delete,
@@ -205,7 +280,44 @@ pub fn cmd_delete(
         }
     }
 
-    if db::delete(&conn, &target.id)? {
+    // v1.0.0 #3012 — ARCHIVE-FIRST by default. `db::delete_archive_first`
+    // snapshots the row + its edges into `archived_memories`
+    // (`archive_reason = "delete"`) and removes it from the live set in ONE
+    // transaction, so the durable TEXT survives an operator mistake and
+    // `archive restore <id>` brings it back — the same recoverability the
+    // bulk `forget` has always had. `--hard` is the explicit, documented
+    // opt-in to the pre-#3012 destroy-in-place behaviour. Both paths carry
+    // the #1955 R45 record-stop fence.
+    // #3730 — `--hard` on an inbox message is legitimate (an operator erasing
+    // a payload that should not exist) but never silent: name what is being
+    // destroyed, then proceed. Plain `delete` archives it (the drain idiom).
+    if args.hard && crate::visibility::inbox_delete_retains(&target.namespace) {
+        writeln!(
+            out.stderr,
+            "warning: --hard on inbox message {} destroys the record of what {} was told \
+             (no archive copy, unrecoverable); plain `delete` would archive it",
+            target.id,
+            target
+                .namespace
+                .trim_start_matches(crate::INBOX_NAMESPACE_PREFIX)
+        )?;
+    }
+    let removed = if args.hard {
+        db::delete(&conn, &target.id)?
+    } else {
+        db::delete_archive_first(&conn, &target.id)?
+    };
+    if removed {
+        // v1.0.0 #2446 — queue the erasure for federated fan-out. The CLI
+        // never constructs a `FederationConfig` (HTTP `serve` only), so a
+        // local delete used to leave every replica holding the row.
+        // Best-effort + infallible; writes nothing when undrainable.
+        crate::federation::erasure_outbox::enqueue_erasure(
+            &conn,
+            &target.id,
+            &target.namespace,
+            crate::federation::erasure_outbox::surfaces::CLI_DELETE,
+        );
         // PR-5 (issue #487): security audit trail.
         crate::audit::emit(crate::audit::EventBuilder::new(
             crate::audit::AuditAction::Delete,
@@ -224,14 +336,42 @@ pub fn cmd_delete(
                 None,
             ),
         ));
+        // v1.0.0 #3403 — subscription/webhook fan-out for a CLI-originated
+        // delete, through the shared funnel the MCP twin calls
+        // (`crate::write_events`). Fired AFTER the row is gone, carrying the
+        // PRE-delete snapshot: there is no row left to read `title`/`tier`
+        // from, which is why the details block is built from `target`.
+        crate::write_events::delete(
+            &conn,
+            db_path,
+            &target.id,
+            &target.namespace,
+            crate::write_events::owner_of(&target).as_deref(),
+            &crate::subscriptions::DeleteEventDetails {
+                title: target.title.clone(),
+                tier: target.tier.to_string(),
+            },
+        );
         if json_out {
             writeln!(
                 out.stdout,
                 "{}",
-                serde_json::json!({"deleted": true, "id": target.id})
+                // #3012 — `archived` tells a scripting caller whether the row
+                // is still recoverable via `archive restore <id>`.
+                serde_json::json!({
+                    "deleted": true,
+                    "id": target.id,
+                    "archived": !args.hard,
+                })
             )?;
+        } else if args.hard {
+            writeln!(out.stdout, "deleted (hard, unrecoverable): {}", target.id)?;
         } else {
-            writeln!(out.stdout, "deleted: {}", target.id)?;
+            writeln!(
+                out.stdout,
+                "deleted: {} (archived — restore with `ai-memory archive restore {}`)",
+                target.id, target.id
+            )?;
         }
     } else {
         writeln!(out.stderr, "{}", crate::errors::msg::not_found(&args.id))?;
@@ -252,6 +392,7 @@ mod tests {
             limit: 20,
             since: None,
             until: None,
+            valid_at: None,
             tags: None,
             offset: 0,
             agent_id: None,
@@ -473,6 +614,62 @@ mod tests {
     }
 
     #[test]
+    fn list_malformed_since_until_refused_3413() {
+        let cfg = config::AppConfig::default();
+        for (since, until) in [(Some("garbage"), None), (None, Some("not-a-date"))] {
+            let mut env = TestEnv::fresh();
+            let db = env.db_path.clone();
+            let _ = seed_memory(&db, "ns", "kept", "c");
+            let mut args = list_args();
+            args.since = since.map(str::to_string);
+            args.until = until.map(str::to_string);
+            let err = cmd_list(&db, &args, true, &cfg, &mut env.output()).unwrap_err();
+            assert!(
+                err.to_string().contains("RFC3339"),
+                "expected RFC3339 refusal, got: {err}"
+            );
+            assert!(
+                env.stdout_str().is_empty(),
+                "denied path must not emit a zero-row success: {}",
+                env.stdout_str()
+            );
+        }
+    }
+
+    #[test]
+    fn list_valid_since_until_filters_3413() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        seed_memory(&db, "ns", "old", "c");
+        seed_memory(&db, "ns", "new", "c");
+        {
+            let conn = db::open(&db).unwrap();
+            conn.execute(
+                "UPDATE memories SET created_at = ?1 WHERE title = ?2",
+                rusqlite::params!["2026-01-01T00:00:00.000000Z", "old"],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE memories SET created_at = ?1 WHERE title = ?2",
+                rusqlite::params!["2026-03-01T02:00:00.000000Z", "new"],
+            )
+            .unwrap();
+        }
+        let cfg = config::AppConfig::default();
+        let mut args = list_args();
+        args.since = Some("2026-03-01T00:00:00+00:00".to_string());
+        args.until = Some("2026-03-02T00:00:00Z".to_string());
+        {
+            let mut out = env.output();
+            cmd_list(&db, &args, true, &cfg, &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        let mems = v["memories"].as_array().unwrap();
+        assert_eq!(mems.len(), 1, "got: {v}");
+        assert_eq!(mems[0]["title"].as_str().unwrap(), "new");
+    }
+
+    #[test]
     fn test_list_text_output_includes_short_id_and_age() {
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
@@ -503,6 +700,8 @@ mod tests {
                 &DeleteArgs {
                     id: id.clone(),
                     capability: None,
+                    capability_file: None,
+                    hard: false,
                 },
                 false,
                 Some("test-agent"),
@@ -519,6 +718,176 @@ mod tests {
         assert!(db::get(&conn, &id).unwrap().is_none());
     }
 
+    // ---- #3012 — targeted delete is ARCHIVE-FIRST -----------------------
+
+    /// Pre-#3012 this exact sequence returned `not found in archive`: the
+    /// TARGETED verb destroyed the last copy of the memory's current text
+    /// while the BULK `forget` stayed restorable, and `docs/CLI_REFERENCE.md`
+    /// claimed the opposite. The row must now round-trip through the archive.
+    #[test]
+    fn delete_archives_and_is_restorable_3012() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let id = seed_memory(&db, "ns", "keepable", "durable text");
+        {
+            let mut out = env.output();
+            cmd_delete(
+                &db,
+                &DeleteArgs {
+                    id: id.clone(),
+                    capability: None,
+                    capability_file: None,
+                    hard: false,
+                },
+                true,
+                Some("test-agent"),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(v["deleted"].as_bool().unwrap(), true);
+        assert_eq!(v["archived"].as_bool().unwrap(), true, "got: {v}");
+
+        let conn = db::open(&db).unwrap();
+        // Gone from the live set...
+        assert!(db::get(&conn, &id).unwrap().is_none());
+        // ...but the durable TEXT survives in the archive, stamped with the
+        // reason that says WHICH destructive verb produced it.
+        let archived = db::list_archived(&conn, Some("ns"), 10, 0).unwrap();
+        assert_eq!(archived.len(), 1, "got: {archived:?}");
+        assert_eq!(archived[0]["id"].as_str().unwrap(), id);
+        assert_eq!(
+            archived[0][crate::models::field_names::ARCHIVE_REASON]
+                .as_str()
+                .unwrap(),
+            crate::models::field_names::ARCHIVE_REASON_DELETE
+        );
+        // And it restores.
+        assert!(db::restore_archived(&conn, &id).unwrap());
+        let back = db::get(&conn, &id).unwrap().expect("restored");
+        assert_eq!(back.content, "durable text");
+    }
+
+    /// #3012 — the stale-snapshot correction. `db::delete` is `DELETE FROM
+    /// memories` only (no FK, no trigger onto `archived_memories`), so where a
+    /// #1725 `in_place_edit` snapshot existed a hard delete LEFT it behind and
+    /// `archive restore <id>` resurrected the STALE pre-edit content under that
+    /// id — a restore that reads as successful and returns the wrong text. The
+    /// archive-first path must replace that snapshot with what was actually
+    /// LIVE at delete time.
+    #[test]
+    fn delete_replaces_a_stale_in_place_edit_snapshot_3012() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let id = seed_memory(&db, "ns", "t", "v1 pre-edit");
+
+        // Edit in place: #1725 snapshots the PRE-EDIT content into
+        // `archived_memories` under the SAME id.
+        {
+            let conn = db::open(&db).unwrap();
+            db::update(
+                &conn,
+                &id,
+                None,
+                Some("v2 live at delete"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let archived = db::list_archived(&conn, Some("ns"), 10, 0).unwrap();
+            assert_eq!(
+                archived.len(),
+                1,
+                "the #1725 snapshot must exist: {archived:?}"
+            );
+            assert_eq!(
+                archived[0][crate::models::field_names::ARCHIVE_REASON]
+                    .as_str()
+                    .unwrap(),
+                crate::models::field_names::ARCHIVE_REASON_IN_PLACE_EDIT
+            );
+            assert_eq!(archived[0]["content"].as_str().unwrap(), "v1 pre-edit");
+        }
+
+        {
+            let mut out = env.output();
+            cmd_delete(
+                &db,
+                &DeleteArgs {
+                    id: id.clone(),
+                    capability: None,
+                    capability_file: None,
+                    hard: false,
+                },
+                true,
+                Some("test-agent"),
+                &mut out,
+            )
+            .unwrap();
+        }
+
+        let conn = db::open(&db).unwrap();
+        let archived = db::list_archived(&conn, Some("ns"), 10, 0).unwrap();
+        assert_eq!(archived.len(), 1, "one archive row per id: {archived:?}");
+        assert_eq!(
+            archived[0][crate::models::field_names::ARCHIVE_REASON]
+                .as_str()
+                .unwrap(),
+            crate::models::field_names::ARCHIVE_REASON_DELETE,
+            "the delete must own the archive slot, not the stale edit snapshot"
+        );
+        assert!(db::restore_archived(&conn, &id).unwrap());
+        assert_eq!(
+            db::get(&conn, &id).unwrap().expect("restored").content,
+            "v2 live at delete",
+            "a restore must return what was LIVE at delete time, not the \
+             pre-edit snapshot"
+        );
+    }
+
+    /// `--hard` is the explicit, documented opt-in to the pre-#3012
+    /// destroy-in-place behaviour: nothing lands in the archive.
+    #[test]
+    fn delete_hard_destroys_without_archiving_3012() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let id = seed_memory(&db, "ns", "gone", "unrecoverable");
+        {
+            let mut out = env.output();
+            cmd_delete(
+                &db,
+                &DeleteArgs {
+                    id: id.clone(),
+                    capability: None,
+                    capability_file: None,
+                    hard: true,
+                },
+                true,
+                Some("test-agent"),
+                &mut out,
+            )
+            .unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(v["deleted"].as_bool().unwrap(), true);
+        assert_eq!(v["archived"].as_bool().unwrap(), false, "got: {v}");
+
+        let conn = db::open(&db).unwrap();
+        assert!(db::get(&conn, &id).unwrap().is_none());
+        assert!(
+            db::list_archived(&conn, Some("ns"), 10, 0)
+                .unwrap()
+                .is_empty(),
+            "--hard must NOT archive"
+        );
+    }
+
     #[test]
     fn test_delete_by_prefix() {
         let mut env = TestEnv::fresh();
@@ -532,6 +901,8 @@ mod tests {
                 &DeleteArgs {
                     id: prefix,
                     capability: None,
+                    capability_file: None,
+                    hard: false,
                 },
                 true,
                 Some("test-agent"),
@@ -588,6 +959,8 @@ mod tests {
         }
         let standard = models::Memory {
             cid: None,
+            valid_from: None,
+            valid_until: None,
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: "_standards-gov-ns".to_string(),
@@ -627,6 +1000,8 @@ mod tests {
                 &DeleteArgs {
                     id: id.clone(),
                     capability: None,
+                    capability_file: None,
+                    hard: false,
                 },
                 true,
                 Some("bob"),
@@ -640,5 +1015,38 @@ mod tests {
         // Memory must NOT be deleted on Pending.
         let conn = db::open(&db).unwrap();
         assert!(db::get(&conn, &id).unwrap().is_some());
+    }
+
+    /// #1927-class — the argv token and the non-argv file channel are
+    /// contradictory ways to present ONE credential, so clap must refuse them
+    /// together at parse rather than silently preferring one.
+    #[test]
+    fn capability_and_capability_file_conflict_at_parse() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            args: DeleteArgs,
+        }
+        assert!(
+            TestCli::try_parse_from([
+                "x",
+                "some-id",
+                "--capability",
+                "cap1:abc",
+                "--capability-file",
+                "/tmp/cap.tok",
+            ])
+            .is_err(),
+            "--capability + --capability-file must conflict at parse"
+        );
+        let ok = TestCli::try_parse_from(["x", "some-id", "--capability-file", "/tmp/cap.tok"])
+            .expect("--capability-file alone must parse");
+        assert_eq!(
+            ok.args.capability_file.as_deref(),
+            Some(std::path::Path::new("/tmp/cap.tok"))
+        );
+        let plain = TestCli::try_parse_from(["x", "some-id"]).expect("plain parse");
+        assert!(plain.args.capability.is_none() && plain.args.capability_file.is_none());
     }
 }

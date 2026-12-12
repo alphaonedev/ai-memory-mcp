@@ -21,16 +21,33 @@
 
 #![allow(clippy::missing_panics_doc)]
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(15);
+// #2525 — the per-response bound comes from the shared elastic helper
+// (base x `AI_MEMORY_TEST_TIMING_BUDGET_MULT`, with fail-fast child-death
+// detection) instead of the fixed 15s constant this file used to carry.
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
 
 struct McpChild {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    stderr: Option<child_stdin_report::StderrCapture>,
+}
+
+impl McpChild {
+    /// Write one request line; a failed write reaps the child and fails with
+    /// its exit status and stderr (#8734).
+    fn write_line(&mut self, what: &str, line: &str) {
+        let (Some(stdin), Some(child)) = (self.stdin.as_mut(), self.child.as_mut()) else {
+            panic!("{what}: the MCP child is already closed");
+        };
+        child_stdin_report::write_line_or_report(stdin, child, self.stderr.as_ref(), what, line);
+    }
 }
 
 impl Drop for McpChild {
@@ -79,12 +96,24 @@ fn permissive_attestation_for_tests() {
     // the process lifetime, set before the caller issues any gated store.
     ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_mcp(
     db_path: &std::path::Path,
     home: Option<&std::path::Path>,
 ) -> (McpChild, mpsc::Receiver<String>) {
     permissive_attestation_for_tests();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    )
+    .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
     match home {
         Some(h) => {
             // Point the config loader at the fake HOME (and the Linux
@@ -115,17 +144,10 @@ fn spawn_mcp(
 
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            let mut s = stderr;
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-    }
+    let stderr = child
+        .stderr
+        .take()
+        .map(child_stdin_report::StderrCapture::drain);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
@@ -145,26 +167,25 @@ fn spawn_mcp(
         McpChild {
             child: Some(child),
             stdin: Some(stdin),
+            stderr,
         },
         rx,
     )
 }
 
 fn send_and_recv(
-    stdin: &mut ChildStdin,
+    stdin: &mut McpChild,
     rx: &mpsc::Receiver<String>,
     payload: &serde_json::Value,
 ) -> serde_json::Value {
     let line = serde_json::to_string(payload).unwrap();
-    writeln!(stdin, "{line}").expect("write to mcp stdin");
-    stdin.flush().expect("flush mcp stdin");
-    let resp = rx
-        .recv_timeout(READ_TIMEOUT)
-        .expect("mcp response did not arrive within READ_TIMEOUT");
+    let ctx = payload["method"].as_str().unwrap_or("<unknown method>");
+    stdin.write_line("MCP request", &line);
+    let resp = mcp_wait::recv_mcp_response(rx, ctx);
     serde_json::from_str(&resp).unwrap_or_else(|e| panic!("parse mcp response: {e}: {resp}"))
 }
 
-fn initialize(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>) {
+fn initialize(stdin: &mut McpChild, rx: &mpsc::Receiver<String>) {
     let init = send_and_recv(
         stdin,
         rx,
@@ -185,7 +206,7 @@ fn initialize(stdin: &mut ChildStdin, rx: &mpsc::Receiver<String>) {
 /// Drive a `memory_store` WITHOUT a `namespace` argument and return
 /// the namespace the response reports.
 fn store_omitting_namespace(
-    stdin: &mut ChildStdin,
+    stdin: &mut McpChild,
     rx: &mpsc::Receiver<String>,
     title: &str,
 ) -> String {
@@ -229,7 +250,7 @@ fn issue_1590_mcp_store_lands_in_configured_default_namespace() {
     let db_path = root.join("mcp.db");
 
     let (mut guard, rx) = spawn_mcp(&db_path, Some(&home));
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     let ns = store_omitting_namespace(stdin, &rx, "issue-1590-configured");
     assert_eq!(
@@ -249,7 +270,7 @@ fn issue_1590_mcp_store_without_config_defaults_to_global() {
     let db_path = root.join("mcp.db");
 
     let (mut guard, rx) = spawn_mcp(&db_path, None);
-    let stdin = guard.stdin.as_mut().unwrap();
+    let stdin = &mut guard;
     initialize(stdin, &rx);
     let ns = store_omitting_namespace(stdin, &rx, "issue-1590-unconfigured");
     assert_eq!(

@@ -1,0 +1,273 @@
+name: publish-sdk-shims
+
+# Manual-only publish for the four Direct-API SDK shim packages (issue #1390):
+#   PyPI: ai-memory-anthropic-shim, ai-memory-openai-shim
+#   npm:  @alphaone/ai-memory-anthropic-shim, @alphaone/ai-memory-openai-shim
+#
+# Auth mirrors publish-sdks.yml:
+# - PyPI: pypa/gh-action-pypi-publish via OIDC Trusted Publishing (`id-token:
+#   write`, no long-lived token). Each PyPI project must have a Trusted
+#   Publisher configured pointing at this workflow file + the `pypi-publish`
+#   environment.
+# - npm: `npm publish --provenance --access public` with `id-token: write`
+#   plus an automation token (`secrets.NPM_TOKEN`) scoped to the `npm-publish`
+#   environment.
+#
+# Every job runs inside a protected GitHub Environment so a maintainer must
+# approve each publish. There is DELIBERATELY no `push:`/tag trigger — the
+# operator dispatches this manually with the registry credentials in place.
+#
+# TEST-GATE (pre-ship 3x7): every publish job runs the package's OWN test
+# suite BEFORE the publish step — pytest for the PyPI packages, `npm test`
+# (node:test) for the npm packages — so a broken shim can NEVER publish
+# green. This is the same suite `clients-ci.yml` runs on every PR touching
+# clients/**. The TS test script needs Node >= 22.6
+# (`--experimental-strip-types`), so the npm jobs run Node 22 (NOT 20); the
+# published `dist/` output still targets the `engines` node >= 18 consumers.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (annotated, SSH-signed; must sit on this release branch, e.g. v1.0.0)."
+        required: true
+      target:
+        description: "Which shim package(s) to publish"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - pypi
+          - npm
+          - anthropic-shim-py
+          - openai-shim-py
+          - anthropic-shim-ts
+          - openai-shim-ts
+
+permissions: {}
+
+jobs:
+  ga-signoff-gate:
+    name: GA 5-standards sign-off gate (#9941)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      # #9941 2-commit Commit A -> Commit B dance (mirrors release.yml):
+      # Checkout github.sha (Commit B on release/vX.Y.Z) for trusted tooling
+      # and docs/certification/signoff-<CommitA>.json{,.sig}, verify the
+      # annotated SSH-signed tag (Commit A) and its ancestry, then enforce
+      # check_ga_signoff.py against Commit A.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Refuse a dispatch from anywhere but a release branch
+        shell: bash
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$DISPATCH_REF" in
+            refs/heads/release/*)
+              echo "dispatched from $DISPATCH_REF" ;;
+            *)
+              echo "got DISPATCH_REF='$DISPATCH_REF'" >&2
+              echo "::error::publish-sdk-shims.yml must be dispatched from a release branch (--ref release/vX.Y.Z -f tag=vX.Y.Z)"
+              exit 1 ;;
+          esac
+
+      - name: Validate tag SemVer shape
+        id: check
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.\-]+)?$ ]]; then
+            echo "invalid TAG='$TAG'" >&2
+            echo "::error::tag does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Verify annotated SSH-signed tag and ancestry (#3546, #9941)
+        id: verify
+        shell: bash
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          bash scripts/release/verify-tag.sh --repo . --tag "$TAG" --signers scripts/qc-allowlists/release-tag-signers.txt
+          SHA="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$SHA" "$DISPATCH_SHA"; then
+            echo "tagged commit $SHA is not an ancestor of dispatch branch tip $DISPATCH_SHA" >&2
+            echo "::error::tagged commit is not an ancestor of dispatch branch tip"
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce GA 5-standards sign-off gate (#9941)
+        shell: bash
+        env:
+          SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/check_ga_signoff.py --enforce --sha "$SHA"
+
+  publish-anthropic-shim-py:
+    needs: [ga-signoff-gate]
+    if: ${{ !contains(needs.ga-signoff-gate.outputs.tag, '-') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'pypi' || github.event.inputs.target == 'anthropic-shim-py') }}
+    name: publish ai-memory-anthropic-shim to PyPI
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-publish
+      url: https://pypi.org/project/ai-memory-anthropic-shim/
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.ga-signoff-gate.outputs.sha }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: test (gate the publish)
+        working-directory: clients/anthropic-shim-py
+        env:
+          AI_MEMORY_NO_CONFIG: "1"
+        run: |
+          python -I -m pip install --upgrade pip
+          python -I -m pip install -e .
+          python -I -m pip install "pytest>=8.0"
+          python -I -m pytest -q
+      - name: build wheel + sdist
+        working-directory: clients/anthropic-shim-py
+        run: |
+          python -I -m pip install --upgrade pip build
+          python -I -m build
+      - name: publish via PyPI Trusted Publisher (OIDC)
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          packages-dir: clients/anthropic-shim-py/dist
+          print-hash: true
+          # Re-runs must not fail when the version is already on PyPI —
+          # the upload is idempotent, not an error.
+          skip-existing: true
+
+  publish-openai-shim-py:
+    needs: [ga-signoff-gate]
+    if: ${{ !contains(needs.ga-signoff-gate.outputs.tag, '-') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'pypi' || github.event.inputs.target == 'openai-shim-py') }}
+    name: publish ai-memory-openai-shim to PyPI
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-publish
+      url: https://pypi.org/project/ai-memory-openai-shim/
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.ga-signoff-gate.outputs.sha }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: test (gate the publish)
+        working-directory: clients/openai-shim-py
+        env:
+          AI_MEMORY_NO_CONFIG: "1"
+        run: |
+          python -I -m pip install --upgrade pip
+          python -I -m pip install -e .
+          python -I -m pip install "pytest>=8.0"
+          python -I -m pytest -q
+      - name: build wheel + sdist
+        working-directory: clients/openai-shim-py
+        run: |
+          python -I -m pip install --upgrade pip build
+          python -I -m build
+      - name: publish via PyPI Trusted Publisher (OIDC)
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          packages-dir: clients/openai-shim-py/dist
+          print-hash: true
+          skip-existing: true
+
+  publish-anthropic-shim-ts:
+    needs: [ga-signoff-gate]
+    if: ${{ !contains(needs.ga-signoff-gate.outputs.tag, '-') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'npm' || github.event.inputs.target == 'anthropic-shim-ts') }}
+    name: publish @alphaone/ai-memory-anthropic-shim to npm
+    runs-on: ubuntu-latest
+    environment:
+      name: npm-publish
+      url: https://www.npmjs.com/package/@alphaone/ai-memory-anthropic-shim
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.ga-signoff-gate.outputs.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # >= 22.6 required by the `--experimental-strip-types` test script.
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org/"
+      - name: install + test + build
+        working-directory: clients/anthropic-shim-ts
+        run: |
+          npm ci
+          npm test
+          npm run build
+      # Auth via the npm automation token (env-scoped secret on the
+      # npm-publish environment). id-token:write still enables --provenance.
+      - name: publish to npm (token auth + provenance)
+        working-directory: clients/anthropic-shim-ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
+
+  publish-openai-shim-ts:
+    needs: [ga-signoff-gate]
+    if: ${{ !contains(needs.ga-signoff-gate.outputs.tag, '-') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'npm' || github.event.inputs.target == 'openai-shim-ts') }}
+    name: publish @alphaone/ai-memory-openai-shim to npm
+    runs-on: ubuntu-latest
+    environment:
+      name: npm-publish
+      url: https://www.npmjs.com/package/@alphaone/ai-memory-openai-shim
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.ga-signoff-gate.outputs.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # >= 22.6 required by the `--experimental-strip-types` test script.
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org/"
+      - name: install + test + build
+        working-directory: clients/openai-shim-ts
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: publish to npm (token auth + provenance)
+        working-directory: clients/openai-shim-ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public

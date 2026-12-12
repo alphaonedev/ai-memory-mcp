@@ -21,10 +21,11 @@
 //! run record.
 
 use crate::identity::keypair::AgentKeypair;
-use crate::mcp::param_names;
-use crate::models::{
-    Action, ActionState, AttestLevel, EdgeType, Routine, RoutineRun, RoutineRunState, RoutineState,
+use crate::identity::object_owner::{
+    MutationPrincipal, authorize_owner_mutation, funnel as object_funnel, owner_metadata,
 };
+use crate::mcp::param_names;
+use crate::models::{AttestLevel, Routine, RoutineRun, RoutineRunState, RoutineState};
 use serde_json::{Value, json};
 
 /// JSON response field carrying the serialized routine object (SSOT for the
@@ -50,14 +51,14 @@ pub fn handle_routine_create(conn: &rusqlite::Connection, params: &Value) -> Res
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "namespace is required".to_string())?
         .to_string();
-    let name = params
+    let mut name = params
         .get(param_names::NAME)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "name is required".to_string())?
         .to_string();
-    let template = params
+    let mut template = params
         .get(param_names::TEMPLATE)
         .cloned()
         .unwrap_or_else(|| json!({}));
@@ -68,12 +69,29 @@ pub fn handle_routine_create(conn: &rusqlite::Connection, params: &Value) -> Res
     let created_by = params
         .get(param_names::CREATED_BY)
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let metadata = params
+        .map(str::to_string);
+    let mut metadata = params
         .get(param_names::METADATA)
         .cloned()
         .unwrap_or_else(|| json!({}));
+
+    // #2998 — validate namespace + bound the name / template sizes + resolve an
+    // always-attributed actor. #2994 — screen the caller-origin credential
+    // vectors (name / template / metadata) before the direct insert.
+    crate::coordination_guard::require_namespace(&namespace)?;
+    crate::coordination_guard::require_text(
+        param_names::NAME,
+        &name,
+        crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+    )?;
+    crate::coordination_guard::require_payload_size(param_names::TEMPLATE, &template)?;
+    let created_by = crate::coordination_guard::resolve_actor(created_by.as_deref())?;
+    crate::secret_screen::screen_text_field_for_caller(&mut name).map_err(|r| r.to_string())?;
+    crate::secret_screen::screen_json_field_for_caller(&mut template).map_err(|r| r.to_string())?;
+    if !metadata.is_null() {
+        crate::secret_screen::screen_json_field_for_caller(&mut metadata)
+            .map_err(|r| r.to_string())?;
+    }
 
     let r = Routine {
         id: uuid::Uuid::new_v4().to_string(),
@@ -90,7 +108,8 @@ pub fn handle_routine_create(conn: &rusqlite::Connection, params: &Value) -> Res
         metadata,
     };
 
-    crate::routines::routine_insert(conn, &r).map_err(|e| e.to_string())?;
+    crate::routines::routine_insert(conn, &r)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("routine_insert", e))?;
 
     // #1722 — coordination observability: best-effort audit row for the
     // create, attributed to the creating agent (`created_by`, "" when
@@ -115,7 +134,9 @@ pub fn handle_routine_create(conn: &rusqlite::Connection, params: &Value) -> Res
 ///
 /// # Errors
 /// Returns an error string when `id` is missing, when no row matches the id,
-/// or on the stringified `rusqlite` update error.
+/// [`crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT`] when the resolved
+/// caller is not the routine's creator (#8774), or on the stringified
+/// `rusqlite` update error.
 pub fn handle_routine_freeze(
     conn: &rusqlite::Connection,
     params: &Value,
@@ -127,10 +148,25 @@ pub fn handle_routine_freeze(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "id is required".to_string())?;
+    // #8774 — only the routine's creator may freeze it. `created_by` is
+    // written once at create and never updated, so this read cannot race the
+    // freeze below into checking a different owner.
+    let Some(existing) = crate::routines::routine_get(conn, id)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("routine_freeze get", e))?
+    else {
+        return Err(format!("routine not found: {id}"));
+    };
+    let principal = MutationPrincipal::from_process_env();
+    authorize_owner_mutation(
+        &principal,
+        &owner_metadata(&existing.created_by),
+        &existing.id,
+        object_funnel::ROUTINE_FREEZE,
+    )?;
     let now = chrono::Utc::now().timestamp();
 
-    let frozen =
-        crate::routines::routine_freeze(conn, id, now, keypair).map_err(|e| e.to_string())?;
+    let frozen = crate::routines::routine_freeze(conn, id, now, keypair)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("routine_freeze", e))?;
     match frozen {
         None => Err(format!("routine not found: {id}")),
         Some(r) => {
@@ -156,162 +192,6 @@ pub fn handle_routine_freeze(
     }
 }
 
-/// Recursively substitute `{{key}}` placeholders inside every `Value::String`
-/// of `v` with the matching `arguments[key]`. A string value (`Value::String`)
-/// is substituted verbatim; any other JSON value is stringified via
-/// [`Value::to_string`] (so a numeric / boolean / object argument is injected as
-/// its JSON text). Unmatched placeholders are left verbatim. Non-string nodes
-/// recurse into arrays / objects; scalars pass through unchanged.
-fn substitute_placeholders(v: &Value, arguments: &serde_json::Map<String, Value>) -> Value {
-    match v {
-        Value::String(s) => {
-            let mut out = s.clone();
-            for (key, val) in arguments {
-                let needle = format!("{{{{{key}}}}}");
-                if out.contains(&needle) {
-                    let replacement = match val {
-                        Value::String(sv) => sv.clone(),
-                        other => other.to_string(),
-                    };
-                    out = out.replace(&needle, &replacement);
-                }
-            }
-            Value::String(out)
-        }
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .map(|e| substitute_placeholders(e, arguments))
-                .collect(),
-        ),
-        Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (k, val) in map {
-                out.insert(k.clone(), substitute_placeholders(val, arguments));
-            }
-            Value::Object(out)
-        }
-        other => other.clone(),
-    }
-}
-
-/// Materialise a frozen routine's `template` under a concrete `arguments`
-/// binding into first-class [`crate::actions`] rows (+ their DAG edges).
-///
-/// The template is expected to be a JSON object with an optional `"actions"`
-/// array — each element an object `{kind, title, payload?, priority?}` — and an
-/// optional `"edges"` array — each element `{from, to, type?}` where `from` /
-/// `to` are 0-based indices into the just-created actions array. Every string
-/// field of an action spec (`kind`, `title`, and string values inside
-/// `payload`) has its `{{name}}` placeholders substituted from `arguments`.
-/// Returns the created action ids in template order.
-///
-/// Every parse step is a graceful `Err(String)` — a malformed template never
-/// panics; the caller records the run as `Failed` with the returned message.
-fn materialize_template(
-    conn: &rusqlite::Connection,
-    routine: &Routine,
-    arguments: &serde_json::Map<String, Value>,
-    now: i64,
-) -> Result<Vec<String>, String> {
-    let template = routine
-        .template
-        .as_object()
-        .ok_or_else(|| "routine template must be a JSON object".to_string())?;
-
-    let mut created_ids: Vec<String> = Vec::new();
-
-    if let Some(actions_val) = template.get("actions") {
-        let actions = actions_val
-            .as_array()
-            .ok_or_else(|| "template `actions` must be an array".to_string())?;
-        for (i, spec) in actions.iter().enumerate() {
-            let spec_obj = spec
-                .as_object()
-                .ok_or_else(|| format!("template action [{i}] must be an object"))?;
-            let kind_raw = spec_obj
-                .get("kind")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("template action [{i}] is missing a string `kind`"))?;
-            let title_raw = spec_obj
-                .get("title")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("template action [{i}] is missing a string `title`"))?;
-            // Substitute placeholders in the string fields + the payload.
-            let kind =
-                match substitute_placeholders(&Value::String(kind_raw.to_string()), arguments) {
-                    Value::String(s) => s,
-                    _ => kind_raw.to_string(),
-                };
-            let title =
-                match substitute_placeholders(&Value::String(title_raw.to_string()), arguments) {
-                    Value::String(s) => s,
-                    _ => title_raw.to_string(),
-                };
-            let payload = spec_obj
-                .get("payload")
-                .map_or_else(|| json!({}), |p| substitute_placeholders(p, arguments));
-            let priority = spec_obj
-                .get("priority")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-
-            let action = Action {
-                id: uuid::Uuid::new_v4().to_string(),
-                namespace: routine.namespace.clone(),
-                kind,
-                state: ActionState::Pending,
-                title,
-                payload,
-                priority,
-                agent_id: Some(routine.created_by.clone()),
-                claimed_by: None,
-                vector_clock: json!({}),
-                metadata: json!({}),
-                created_at: now,
-                updated_at: now,
-            };
-            crate::actions::create(conn, &action).map_err(|e| e.to_string())?;
-            created_ids.push(action.id);
-        }
-    }
-
-    if let Some(edges_val) = template.get("edges") {
-        let edges = edges_val
-            .as_array()
-            .ok_or_else(|| "template `edges` must be an array".to_string())?;
-        for (i, spec) in edges.iter().enumerate() {
-            let spec_obj = spec
-                .as_object()
-                .ok_or_else(|| format!("template edge [{i}] must be an object"))?;
-            let from_idx = spec_obj
-                .get("from")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| format!("template edge [{i}] needs a numeric `from` index"))?;
-            let to_idx = spec_obj
-                .get("to")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| format!("template edge [{i}] needs a numeric `to` index"))?;
-            let from_id = created_ids
-                .get(usize::try_from(from_idx).unwrap_or(usize::MAX))
-                .ok_or_else(|| {
-                    format!("template edge [{i}] `from` index {from_idx} out of range")
-                })?;
-            let to_id = created_ids
-                .get(usize::try_from(to_idx).unwrap_or(usize::MAX))
-                .ok_or_else(|| format!("template edge [{i}] `to` index {to_idx} out of range"))?;
-            let edge_type = spec_obj
-                .get("type")
-                .and_then(Value::as_str)
-                .and_then(EdgeType::from_str)
-                .unwrap_or(EdgeType::Sibling);
-            crate::actions::add_edge(conn, from_id, to_id, edge_type, now)
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    Ok(created_ids)
-}
-
 /// MCP handler for `memory_routine_run`. Materialises a FROZEN routine under a
 /// concrete argument binding into first-class action (+ edge) rows, recording
 /// the created action ids on a `routine_runs` row.
@@ -335,17 +215,20 @@ pub fn handle_routine_run(conn: &rusqlite::Connection, params: &Value) -> Result
         .ok_or_else(|| "routine_id is required".to_string())?;
     let arguments = params
         .get(param_names::ARGUMENTS)
-        .and_then(Value::as_object)
-        .ok_or_else(|| "arguments is required (a JSON object of {{param}} -> value)".to_string())?
-        .clone();
+        .filter(|v| v.is_object())
+        .ok_or_else(|| "arguments is required (a JSON object of {{param}} -> value)".to_string())?;
+    crate::coordination_guard::require_payload_size(param_names::ARGUMENTS, arguments)?;
 
     // (1) Load the routine; it must exist AND be frozen before a run.
     let routine = crate::routines::routine_get(conn, routine_id)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("routine_get", e))?
         .ok_or_else(|| format!("routine not found: {routine_id}"))?;
     if routine.state != RoutineState::Frozen {
-        return Err("routine must be frozen before it can be run".to_string());
+        return Err(crate::routines::ROUTINE_NOT_FROZEN.to_string());
     }
+
+    let actor = crate::routines::materialization::authorize_run(&routine.created_by, None)
+        .map_err(|e| e.to_string())?;
 
     // (2) Insert the run row in the Running state before materialising.
     let now = chrono::Utc::now().timestamp();
@@ -353,31 +236,31 @@ pub fn handle_routine_run(conn: &rusqlite::Connection, params: &Value) -> Result
         id: uuid::Uuid::new_v4().to_string(),
         routine_id: routine_id.to_string(),
         namespace: routine.namespace.clone(),
-        arguments: Value::Object(arguments.clone()),
+        arguments: arguments.clone(),
         state: RoutineRunState::Running,
         created_action_ids: json!([]),
         started_at: now,
         finished_at: None,
         error: None,
-        metadata: json!({}),
+        metadata: json!({"agent_id": actor}),
     };
-    let run_id = crate::routines::run_insert(conn, &run).map_err(|e| e.to_string())?;
+    let run_id = crate::routines::run_insert(conn, &run)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("run_insert", e))?;
 
     // #1722 — coordination observability: best-effort audit row for the run,
-    // attributed to the routine's owning agent (`created_by`, "" when
-    // unspecified) since the run materialises actions under that principal.
+    // attributed to the admitted caller, also used for actions and quota.
     // Identity = routine id / run id / "run". Emitted once the run row is
     // recorded (it persists in both the failed and completed paths below).
     crate::coordination_audit::emit(
         conn,
         crate::coordination_audit::ROUTINE_RUN,
-        &routine.created_by,
+        &actor,
         &[routine_id, &run_id, "run"],
     );
 
     // (3) Materialise the template — a SINGLE match folds the success /
     // failure paths so the failed run is always recorded, never lost.
-    match materialize_template(conn, &routine, &arguments, now) {
+    match crate::routines::materialization::materialize_template(conn, &routine, arguments, now) {
         Err(err) => {
             let failed = crate::routines::run_set_state(
                 conn,
@@ -387,9 +270,9 @@ pub fn handle_routine_run(conn: &rusqlite::Connection, params: &Value) -> Result
                 None,
                 Some(&err),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_ROUTINE_RUN, e))?;
             Ok(json!({
-                (RESP_RUN): serde_json::to_value(&failed).map_err(|e| e.to_string())?,
+                (RESP_RUN): serde_json::to_value(&failed).map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_ROUTINE_RUN, e))?,
                 "error": err,
             }))
         }
@@ -403,9 +286,9 @@ pub fn handle_routine_run(conn: &rusqlite::Connection, params: &Value) -> Result
                 Some(&ids_json),
                 None,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_ROUTINE_RUN, e))?;
             Ok(json!({
-                (RESP_RUN): serde_json::to_value(&completed).map_err(|e| e.to_string())?,
+                (RESP_RUN): serde_json::to_value(&completed).map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_ROUTINE_RUN, e))?,
                 "created_action_ids": ids_json,
             }))
         }
@@ -427,7 +310,8 @@ pub fn handle_routine_status(conn: &rusqlite::Connection, params: &Value) -> Res
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "run_id is required".to_string())?;
-    let found = crate::routines::run_get(conn, run_id).map_err(|e| e.to_string())?;
+    let found = crate::routines::run_get(conn, run_id)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("run_get", e))?;
     Ok(json!({
         (RESP_RUN): match found {
             Some(r) => serde_json::to_value(&r).map_err(|e| e.to_string())?,
@@ -440,27 +324,24 @@ pub fn handle_routine_status(conn: &rusqlite::Connection, params: &Value) -> Res
 /// newest-first, optionally narrowed by `state`, capped at `limit` (default 50).
 ///
 /// # Errors
-/// Returns an error string when `namespace` is missing, or the stringified
-/// `rusqlite` error on query failure.
+/// Returns `"namespace is required"` when `namespace` is missing/blank,
+/// `"invalid state: .."` when the `state` filter names no known variant
+/// (#3171), or the stringified `rusqlite` error on query failure.
 pub fn handle_routine_list(conn: &rusqlite::Connection, params: &Value) -> Result<Value, String> {
-    let namespace = params
-        .get(param_names::NAMESPACE)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "namespace is required".to_string())?;
-    let state = params
-        .get(param_names::STATE)
-        .and_then(Value::as_str)
-        .and_then(RoutineState::from_str);
+    let namespace = crate::mcp::param_guard::require_str(params, param_names::NAMESPACE)?;
+    // #3171 — an UNKNOWN `state` used to DROP the filter and return every
+    // routine, including FROZEN ones a caller filtering for `draft` must not
+    // treat as editable. Reject the unknown discriminant instead.
+    let state =
+        crate::mcp::param_guard::optional_enum(params, param_names::STATE, RoutineState::from_str)?;
     let limit = params
         .get(param_names::LIMIT)
         .and_then(Value::as_i64)
         .unwrap_or(50);
     let limit = usize::try_from(limit).unwrap_or(50);
 
-    let routines =
-        crate::routines::routine_list(conn, namespace, state, limit).map_err(|e| e.to_string())?;
+    let routines = crate::routines::routine_list(conn, namespace, state, limit)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("routine_list", e))?;
     Ok(json!({
         "routines": serde_json::to_value(&routines).map_err(|e| e.to_string())?,
     }))
@@ -471,6 +352,9 @@ pub fn handle_routine_list(conn: &rusqlite::Connection, params: &Value) -> Resul
 use crate::mcp::registry::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+// pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
+const SITE_HANDLE_ROUTINE_RUN: &str = "handle_routine_run";
 
 /// v0.8.0 Pillar 1 (#1709) — request body for `memory_routine_create`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -513,6 +397,11 @@ pub struct RoutineRunRequest {
 
     /// Concrete `{{param}} -> value` bindings substituted into the template.
     pub arguments: Value,
+
+    /// #3171 — legacy alias for `routine_id`. Honoured but undeclared until
+    /// the tool-contract audit; prefer `routine_id`.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 /// v0.8.0 Pillar 1 (#1709) — request body for `memory_routine_status`.
@@ -520,6 +409,11 @@ pub struct RoutineRunRequest {
 #[allow(dead_code)]
 pub struct RoutineStatusRequest {
     pub run_id: String,
+
+    /// #3171 — legacy alias for `run_id`. Honoured but undeclared until the
+    /// tool-contract audit; prefer `run_id`.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 /// v0.8.0 Pillar 1 (#1709) — request body for `memory_routine_list`.
@@ -530,6 +424,7 @@ pub struct RoutineListRequest {
 
     /// Narrow to a single lifecycle state (`draft` / `frozen`) when set.
     #[serde(default)]
+    #[schemars(schema_with = "crate::mcp::schema_enum::routine_state_optional")]
     pub state: Option<String>,
 
     #[serde(default)]
@@ -721,11 +616,66 @@ mod handler_tests {
         crate::storage::open(std::path::Path::new(":memory:")).expect("open in-memory db")
     }
 
+    /// #3722 — resolve the caller as if `AI_MEMORY_AGENT_ID` were ABSENT on
+    /// THIS thread, whatever a sibling test writes into the process
+    /// environment. Every handler in this module resolves the caller
+    /// (`create` through `coordination_guard::resolve_actor`, `run` through
+    /// `authorize_run`, twice), and this module installed no isolation while
+    /// twelve sibling lib modules `set_var` that variable process-wide under
+    /// the crate lock: a mutator's window landing inside a run here made
+    /// `authorize_run` refuse `agent-a` as the foreign caller (the chain-12
+    /// gate's `agent_id mismatch: caller 'ai:cert-fed-proxy'`). The #3523
+    /// seam is thread-local, so it needs no global lock and cannot be raced.
+    fn unset_caller() -> crate::identity::test_agent_id::AgentIdOverride {
+        crate::identity::test_agent_id::AgentIdOverride::unset()
+    }
+
+    #[test]
+    fn run_guard_failures_are_atomic_and_arguments_are_bounded_3359() {
+        let _id = unset_caller();
+        let conn = fresh();
+        let created = handle_routine_create(
+            &conn,
+            &json!({
+                "namespace": "routine3359", "name": "guards", "created_by": "routine3359",
+                "template": {"actions": [
+                    {"kind": "work", "title": "first"},
+                    {"kind": "work", "title": "{{title}}"}
+                ]}
+            }),
+        )
+        .expect("create");
+        let id = created["id"].as_str().expect("id");
+        handle_routine_freeze(&conn, &json!({"id": id}), None).expect("freeze");
+        let error = handle_routine_run(
+            &conn,
+            &json!({"routine_id": id, "arguments": {"title": "x".repeat(65_536)}}),
+        )
+        .expect_err("arguments cap");
+        assert!(error.contains("arguments exceeds"), "{error}");
+        let failed = handle_routine_run(
+            &conn,
+            &json!({"routine_id": id, "arguments": {"title": ""}}),
+        )
+        .expect("failed run recorded");
+        assert_eq!(failed["run"]["state"], "failed");
+        assert_eq!(failed["run"]["created_action_ids"], json!([]));
+        let counts: (i64, i64) = conn.query_row("SELECT (SELECT count(*) FROM actions), (SELECT coalesce(sum(current_storage_bytes),0) FROM agent_quotas)", [], |row| Ok((row.get(0)?, row.get(1)?))).expect("counts");
+        assert_eq!(counts, (0, 0));
+        let allowed = handle_routine_run(
+            &conn,
+            &json!({"routine_id": id, "arguments": {"title": "second"}}),
+        )
+        .expect("run");
+        assert_eq!(allowed["run"]["state"], "completed");
+    }
+
     /// Create -> freeze (unsigned) -> run with arguments {{what}} -> assert the
     /// single materialised action's title is the SUBSTITUTED value, the run is
     /// Completed, status returns it, and list finds the routine.
     #[test]
     fn create_freeze_run_status_list_roundtrips_over_mcp() {
+        let _id = unset_caller();
         let conn = fresh();
         // Create a routine whose one action's title is a `{{what}}` placeholder.
         let created = handle_routine_create(
@@ -757,11 +707,21 @@ mod handler_tests {
             &json!({ "routine_id": routine_id, "arguments": {"what": "ship it"} }),
         )
         .expect("run ok");
+        // #3722 — the handler answers in TWO shapes: `{run, created_action_ids}`
+        // on success and `{run, error}` when materialisation failed (the run
+        // row persists as `failed` in that arm). Read the arm before reaching
+        // for a success-only key, and fail NAMING the error the daemon had
+        // ready, never with a shape panic that hides it.
+        assert_eq!(
+            ran["run"]["state"].as_str(),
+            Some("completed"),
+            "run did not complete; daemon error: {}",
+            ran["error"].as_str().unwrap_or("<no error field>")
+        );
         let action_ids = ran["created_action_ids"]
             .as_array()
-            .expect("created_action_ids array");
-        assert_eq!(action_ids.len(), 1, "one action materialised");
-        assert_eq!(ran["run"]["state"].as_str(), Some("completed"));
+            .expect("created_action_ids is present on the completed arm");
+        assert_eq!(action_ids.len(), 1, "one action materialised: {ran}");
         let run_id = ran["run"]["id"].as_str().expect("run id").to_string();
 
         // The created action's title is the SUBSTITUTED value (proves
@@ -780,8 +740,106 @@ mod handler_tests {
         // List finds the routine.
         let listed = handle_routine_list(&conn, &json!({ "namespace": "_rt" })).expect("list ok");
         let arr = listed["routines"].as_array().expect("routines array");
-        assert_eq!(arr.len(), 1);
-        assert_eq!(arr[0]["id"].as_str(), Some(routine_id.as_str()));
+        // #3722 — a SET assertion, not a count: name the routine that must be
+        // there and everything else that is, so an extra row is diagnostic.
+        let ids: Vec<&str> = arr.iter().filter_map(|r| r["id"].as_str()).collect();
+        assert!(ids.contains(&routine_id.as_str()), "listed ids: {ids:?}");
+        assert_eq!(
+            ids,
+            vec![routine_id.as_str()],
+            "unexpected extra routines listed: {ids:?}"
+        );
+    }
+
+    /// #3722 P1 — the contamination MECHANISM, pinned deterministically. With
+    /// the caller resolved as a FOREIGN principal (what a sibling test's
+    /// process-wide env-var install of the caller identity — the variable
+    /// `AI_MEMORY_AGENT_ID` holding `ai:cert-fed-proxy` — did to this thread
+    /// in the chain-12 gate), running a routine owned by `agent-a` is
+    /// refused with the exact string the gate captured — at the first
+    /// `authorize_run` (an `Err`) or, if the window opens later, in the
+    /// failure envelope (`run.state == failed`, top-level `error`). Either
+    /// arm carries the message; neither is a shape panic.
+    #[test]
+    fn run_under_a_foreign_caller_is_an_agent_id_mismatch_not_a_shape_panic_3722() {
+        let conn = fresh();
+        let routine_id = {
+            let _id = unset_caller();
+            let created = handle_routine_create(
+                &conn,
+                &json!({
+                    "namespace": "_rt3722",
+                    "name": "deploy",
+                    "template": {"actions": [{"kind": "task.do", "title": "{{what}}"}]},
+                    "parameters": ["what"],
+                    "created_by": "agent-a",
+                }),
+            )
+            .expect("create ok");
+            let id = created[param_names::ID].as_str().expect("id").to_string();
+            handle_routine_freeze(&conn, &json!({ "id": id }), None).expect("freeze ok");
+            id
+        };
+        let _foreign = crate::identity::test_agent_id::AgentIdOverride::set("ai:cert-fed-proxy");
+        let outcome = handle_routine_run(
+            &conn,
+            &json!({ "routine_id": routine_id, "arguments": {"what": "ship it"} }),
+        );
+        let message = match outcome {
+            Err(e) => e,
+            Ok(ran) => {
+                assert_eq!(ran["run"]["state"].as_str(), Some("failed"), "{ran}");
+                ran["error"]
+                    .as_str()
+                    .expect("failure arm carries error")
+                    .to_string()
+            }
+        };
+        assert!(message.contains("agent_id mismatch"), "{message}");
+        assert!(
+            message.contains(
+                "caller 'ai:cert-fed-proxy' may only run routine as itself (requested 'agent-a')"
+            ),
+            "{message}"
+        );
+    }
+
+    /// #3722 P2 — the control: the same routine, caller resolved as ABSENT
+    /// (the single-operator posture this module's tests assume), completes
+    /// with exactly one materialised action.
+    #[test]
+    fn run_with_the_caller_unset_completes_with_one_action_3722() {
+        let _id = unset_caller();
+        let conn = fresh();
+        let created = handle_routine_create(
+            &conn,
+            &json!({
+                "namespace": "_rt3722",
+                "name": "deploy",
+                "template": {"actions": [{"kind": "task.do", "title": "{{what}}"}]},
+                "parameters": ["what"],
+                "created_by": "agent-a",
+            }),
+        )
+        .expect("create ok");
+        let routine_id = created[param_names::ID].as_str().expect("id").to_string();
+        handle_routine_freeze(&conn, &json!({ "id": routine_id }), None).expect("freeze ok");
+        let ran = handle_routine_run(
+            &conn,
+            &json!({ "routine_id": routine_id, "arguments": {"what": "ship it"} }),
+        )
+        .expect("run ok");
+        assert_eq!(
+            ran["run"]["state"].as_str(),
+            Some("completed"),
+            "daemon error: {}",
+            ran["error"].as_str().unwrap_or("<none>")
+        );
+        assert_eq!(
+            ran["created_action_ids"].as_array().map(Vec::len),
+            Some(1),
+            "{ran}"
+        );
     }
 
     /// #1722 — running a frozen routine appends one `coordination.routine_run`
@@ -789,6 +847,7 @@ mod handler_tests {
     /// chain stays intact.
     #[test]
     fn run_emits_signed_events_audit_row_1722() {
+        let _id = unset_caller();
         let conn = fresh();
         let created = handle_routine_create(
             &conn,
@@ -823,12 +882,13 @@ mod handler_tests {
         assert_eq!(count, 1, "one coordination.routine_run row");
         assert_eq!(agent, "agent-a", "row attributed to the routine owner");
 
-        let report = crate::signed_events::verify_audit_trail(&conn, None).expect("verify");
+        let report = crate::signed_events::verify_audit_trail(&conn, None, None).expect("verify");
         assert!(report.chain_intact, "chain must verify; report={report:?}");
     }
 
     #[test]
     fn run_unfrozen_routine_errors() {
+        let _id = unset_caller();
         let conn = fresh();
         let created =
             handle_routine_create(&conn, &json!({ "namespace": "_rt", "name": "draft-only" }))
@@ -844,6 +904,7 @@ mod handler_tests {
 
     #[test]
     fn run_malformed_template_records_failed_run_not_panic() {
+        let _id = unset_caller();
         let conn = fresh();
         // `actions` is a string, not an array — materialisation must fail
         // gracefully and record the run as Failed (not panic, not lose the run).
@@ -874,8 +935,145 @@ mod handler_tests {
         assert!(status["run"]["error"].as_str().is_some());
     }
 
+    /// #3010 — an unrecognized top-level template key is REJECTED (atomically,
+    /// no partial materialisation) and the run is recorded as Failed, instead of
+    /// silently dropping the key and reporting completed/error:null.
+    #[test]
+    fn run_unknown_template_key_records_failed_run_3010() {
+        let _id = unset_caller();
+        let conn = fresh();
+        let created = handle_routine_create(
+            &conn,
+            &json!({
+                "namespace": "_rt",
+                "name": "steps-routine",
+                "template": { "steps": [{ "do": "x" }] },
+            }),
+        )
+        .expect("create ok");
+        let routine_id = created[param_names::ID].as_str().expect("id").to_string();
+        handle_routine_freeze(&conn, &json!({ "id": routine_id }), None).expect("freeze ok");
+
+        let ran = handle_routine_run(&conn, &json!({ "routine_id": routine_id, "arguments": {} }))
+            .expect("run returns Ok carrying the failed run");
+        assert_eq!(ran["run"]["state"].as_str(), Some("failed"));
+        assert!(
+            ran["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unrecognized template key"),
+            "the failure names the unrecognized key: {:?}",
+            ran["error"]
+        );
+        // No actions were materialised (atomic reject).
+        assert!(
+            crate::actions::list(&conn, Some("_rt"), None, 16)
+                .expect("list")
+                .is_empty(),
+            "an unrecognized-key template materialises no actions"
+        );
+    }
+
+    /// #3191 F-3 — a REJECTED edge strands NO actions. The template's `actions`
+    /// materialise first, then a self-edge is rejected. Pre-fix each
+    /// `actions::create` auto-committed, so the earlier actions were left
+    /// ORPHANED in the frontier while the run was recorded Failed. Post-fix the
+    /// whole materialisation is ONE transaction, so a rejected edge rolls the
+    /// inserted actions back — the frontier is empty.
+    #[test]
+    fn run_rejected_edge_strands_no_actions_3191() {
+        let _id = unset_caller();
+        let conn = fresh();
+        let created = handle_routine_create(
+            &conn,
+            &json!({
+                "namespace": "_rt",
+                "name": "two-then-bad-edge",
+                // Two valid actions materialise, then a self-edge (from == to)
+                // is rejected by `add_edge`.
+                "template": {
+                    "actions": [
+                        {"kind": "task.a", "title": "step-a"},
+                        {"kind": "task.b", "title": "step-b"}
+                    ],
+                    "edges": [{"from": 0, "to": 0, "type": "requires"}]
+                },
+            }),
+        )
+        .expect("create ok");
+        let routine_id = created[param_names::ID].as_str().expect("id").to_string();
+        handle_routine_freeze(&conn, &json!({ "id": routine_id }), None).expect("freeze ok");
+
+        let ran = handle_routine_run(&conn, &json!({ "routine_id": routine_id, "arguments": {} }))
+            .expect("run returns Ok carrying the failed run");
+        assert_eq!(ran["run"]["state"].as_str(), Some("failed"));
+        assert!(
+            ran["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("self-edge"),
+            "the failure names the rejected edge: {:?}",
+            ran["error"]
+        );
+        // The two already-inserted actions were rolled back — NO orphans.
+        assert!(
+            crate::actions::list(&conn, Some("_rt"), None, 16)
+                .expect("list")
+                .is_empty(),
+            "a rejected edge must strand no inserted actions (#3191 F-3)"
+        );
+    }
+
+    /// #3010 — a template that materialises ZERO actions is a distinct FAILED
+    /// outcome, not `state:completed, error:null` (the silent-no-op #2444 shape).
+    #[test]
+    fn run_zero_materialized_actions_is_failed_3010() {
+        let _id = unset_caller();
+        let conn = fresh();
+        let created = handle_routine_create(
+            &conn,
+            &json!({ "namespace": "_rt", "name": "empty", "template": { "actions": [] } }),
+        )
+        .expect("create ok");
+        let routine_id = created[param_names::ID].as_str().expect("id").to_string();
+        handle_routine_freeze(&conn, &json!({ "id": routine_id }), None).expect("freeze ok");
+
+        let ran = handle_routine_run(&conn, &json!({ "routine_id": routine_id, "arguments": {} }))
+            .expect("run returns Ok carrying the failed run");
+        assert_eq!(ran["run"]["state"].as_str(), Some("failed"));
+        assert!(
+            ran["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("zero actions"),
+            "the failure explains the zero-materialisation: {:?}",
+            ran["error"]
+        );
+    }
+
+    /// #2998 — the routine create surface validates its namespace and ALWAYS
+    /// attributes a resolved actor (an omitted `created_by` no longer stores "").
+    #[test]
+    fn create_validates_namespace_and_attributes_actor_2998() {
+        let _id = unset_caller();
+        let conn = fresh();
+        assert!(
+            handle_routine_create(&conn, &json!({ "namespace": "../x", "name": "n" })).is_err(),
+            "path-traversal namespace refused"
+        );
+        let ok = handle_routine_create(&conn, &json!({ "namespace": "_rt", "name": "n" }))
+            .expect("benign create ok");
+        assert!(
+            ok["routine"]["created_by"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "omitted created_by resolves to a non-empty ambient actor"
+        );
+    }
+
     #[test]
     fn status_absent_returns_null_run() {
+        let _id = unset_caller();
         let conn = fresh();
         let got = handle_routine_status(&conn, &json!({ "run_id": "missing" })).expect("status ok");
         assert!(got["run"].is_null());
@@ -883,6 +1081,7 @@ mod handler_tests {
 
     #[test]
     fn list_filters_by_state() {
+        let _id = unset_caller();
         let conn = fresh();
         let a = handle_routine_create(&conn, &json!({ "namespace": "_rt", "name": "a" }))
             .expect("create a");
@@ -898,4 +1097,30 @@ mod handler_tests {
             .expect("list drafts");
         assert_eq!(drafts["routines"].as_array().expect("array").len(), 1);
     }
+
+    /// #3171 — an UNKNOWN `state` filter is REFUSED. Pre-fix it dropped
+    /// the filter and returned FROZEN routines to a caller that asked
+    /// for `draft` only — routines it must not treat as editable.
+    #[test]
+    fn routine_list_refuses_unknown_state_3171() {
+        let _id = unset_caller();
+        let conn = fresh();
+        handle_routine_create(&conn, &json!({ "namespace": "_rt", "name": "a" }))
+            .expect("create a");
+        let e = handle_routine_list(&conn, &json!({ "namespace": "_rt", "state": "frozenn" }))
+            .expect_err("unknown state refused");
+        assert_eq!(e, "invalid state: frozenn");
+        let e = handle_routine_list(&conn, &json!({ "namespace": "_rt", "state": true }))
+            .expect_err("non-string state refused");
+        assert_eq!(e, "invalid state: expected a string");
+        let e = handle_routine_list(&conn, &json!({})).expect_err("ns required");
+        assert_eq!(e, "namespace is required");
+        // CONTROL: absent filter still lists everything.
+        let all = handle_routine_list(&conn, &json!({ "namespace": "_rt" })).expect("all");
+        assert_eq!(all["routines"].as_array().expect("array").len(), 1);
+    }
 }
+
+#[cfg(test)]
+#[path = "routine/freeze_3616.rs"]
+mod freeze_3616;

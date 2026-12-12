@@ -139,7 +139,7 @@ fn gap7_verbose_provenance_false_collapses_to_legacy_shape() {
     .expect("recall ok");
 
     let memories = resp["memories"].as_array().unwrap();
-    assert!(!memories.is_empty());
+    assert_ne!(memories.len(), 0);
     let row = &memories[0];
     // Substrate columns still present (they ride on Memory's serde).
     assert!(row["confidence"].is_number());
@@ -201,7 +201,7 @@ fn gap7_freshness_state_warm_for_recently_accessed_row() {
     )
     .expect("recall");
     let memories = resp["memories"].as_array().unwrap();
-    assert!(!memories.is_empty());
+    assert_ne!(memories.len(), 0);
     let fs = memories[0]["freshness_state"]
         .as_str()
         .expect("freshness_state present");
@@ -464,9 +464,10 @@ fn gap7_token_budget_guard_still_passes_post_decoration() {
         "Gap 7 regression: trimmed full-profile total {trimmed} exceeds the 11000-token ceiling"
     );
     assert!(
-        verbose <= 22_000,
-        "Gap 7 regression: verbose full-profile total {verbose} exceeds the 22000-token ceiling \
-         (raised 17K->18K->20K->22K across the v0.8.0 #1709 Pillar-1 \
-          memory_action_*/memory_lease_*/memory_routine_* tools)"
+        verbose <= ai_memory::sizes::VERBOSE_FULL_PROFILE_CEILING_TOKENS,
+        "Gap 7 regression: verbose full-profile total {verbose} exceeds the \
+         {}-token ceiling (SSOT `sizes::VERBOSE_FULL_PROFILE_CEILING_TOKENS`; \
+         last bump 2026-08-22 #3171 25K->28K for honest-docs + 26 declared properties)",
+        ai_memory::sizes::VERBOSE_FULL_PROFILE_CEILING_TOKENS
     );
 }

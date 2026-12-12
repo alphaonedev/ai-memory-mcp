@@ -77,6 +77,18 @@ pub struct StoreArgs {
     /// (validated via `validate::validate_source_span`).
     #[arg(long)]
     pub source_span: Option<String>,
+    /// #2258 / #1834 — claim-bitemporal VALID-time start (RFC3339). Records
+    /// when the fact BECAME true (backfill / future-effective), distinct from
+    /// `created_at` transaction-time. Maps to `Memory::valid_from` (validated
+    /// via `validate::validate_valid_at`). IMMUTABLE after create.
+    #[arg(long)]
+    pub valid_from: Option<String>,
+    /// #2258 / #1834 — claim-bitemporal VALID-time end bound (RFC3339,
+    /// half-open `[valid_from, valid_until)`). Maps to `Memory::valid_until`
+    /// (validated via `validate::validate_valid_at`); stays updatable via
+    /// `ai-memory update`.
+    #[arg(long)]
+    pub valid_until: Option<String>,
     /// v0.7.0 F2.3 (#1427) — QW-2 persona artefact entity binding.
     /// Required when `--kind persona`. Maps to `Memory::entity_id`.
     #[arg(long)]
@@ -92,6 +104,13 @@ pub struct StoreArgs {
     /// `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
     #[arg(long)]
     pub sign: bool,
+    /// v1.0.0 #3409 — with `--sign`, accept a `claimed` write when no bound
+    /// public key can verify the signature (the agent has a local keypair but
+    /// its public key is not bound in this store), and print a WARN naming
+    /// the missing binding. Without it, `--sign` REFUSES rather than silently
+    /// storing an unsigned row: the caller asked for a signed write.
+    #[arg(long, default_value_t = false)]
+    pub allow_claimed: bool,
     /// v1.0.0 crypto-core (#1942/#1941, spec §2.2/§2.3) — path to a JSON
     /// `write_v2` presentation envelope (certified sub-key signature over the
     /// v2 CBOR-array pre-image). When present it takes precedence over
@@ -102,8 +121,20 @@ pub struct StoreArgs {
     /// v0.9.0 G10.1 (#1827) — optional macaroon capability token
     /// (`cap1:...`) that may flip a governance Deny/Pending to Allow
     /// within its caveats. Inert unless `[capabilities].enabled`.
+    ///
+    /// SECURITY: a token passed here lands in world-readable
+    /// `/proc/<pid>/cmdline`, `ps auxww` and shell history, where any local
+    /// UID can lift and replay it within its caveats. Prefer
+    /// `--capability-file` (or `AI_MEMORY_CAPABILITY_FILE`); this flag warns
+    /// when used.
     #[arg(long)]
     pub capability: Option<String>,
+    /// Path to a `0600` file whose sole contents are the `cap1:` token — the
+    /// non-argv channel (never in `/proc/<pid>/cmdline`, never in shell
+    /// history), mirroring `--store-url`'s `AI_MEMORY_STORE_URL_FILE` (#1927).
+    /// Conflicts with `--capability`.
+    #[arg(long, conflicts_with = "capability")]
+    pub capability_file: Option<std::path::PathBuf>,
 }
 
 /// Resolve the content payload: literal `-` means read stdin via the
@@ -133,7 +164,49 @@ fn read_stdin_to_string() -> Result<String> {
 /// `store` handler. Mirrors `cmd_store` from main.rs verbatim except
 /// every emit routes through `out.stdout` / `out.stderr` instead of
 /// `println!` / `eprintln!`.
-#[allow(clippy::too_many_lines)]
+///
+/// # Errors
+///
+/// Propagates validation, attestation, substrate and I/O failures. A
+/// governance Deny exits the process; a Pending returns `Ok(())`.
+/// v1.0.0 #3409 — the ONE spelling of the command that binds an agent's local
+/// public key so `--sign` can verify as `agent_attested`. `agents bind-key`
+/// requires the agent to be registered and proves possession from the local
+/// key store (`src/cli/agents.rs`).
+#[must_use]
+pub fn bind_key_command(agent_id: &str) -> String {
+    format!(
+        "ai-memory agents register --agent-id {agent_id} --agent-type <type> && \
+         ai-memory agents bind-key --agent-id {agent_id} \
+         --pubkey \"$(ai-memory identity export-pub --agent-id {agent_id})\""
+    )
+}
+
+/// v1.0.0 #3409 — the refusal for `--sign` with no bound public key. Names
+/// the degradation the caller would otherwise get, the fix, and the
+/// deliberate override.
+#[must_use]
+pub fn sign_unbound_refusal(agent_id: &str) -> String {
+    format!(
+        "--sign: agent '{agent_id}' has a local keypair but no public key is bound in this \
+         store, so the write cannot be verified as agent_attested — it would be stored as \
+         `claimed`. Fix: {}, or pass --allow-claimed to store it as claimed on purpose (#3409)",
+        bind_key_command(agent_id)
+    )
+}
+
+/// v1.0.0 #3409 — the once-per-write WARN printed when `--allow-claimed`
+/// accepts the unverifiable signed write.
+#[must_use]
+pub fn sign_unbound_warning(agent_id: &str) -> String {
+    format!(
+        "#3409: --allow-claimed — agent '{agent_id}' has no bound public key in this store; \
+         the --sign write is stored as `claimed` (unverified). Bind the key with {} to store \
+         agent_attested writes.",
+        bind_key_command(agent_id)
+    )
+}
+
 pub fn run(
     db_path: &Path,
     args: StoreArgs,
@@ -142,11 +215,39 @@ pub fn run(
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    run_with_curator(db_path, args, json_out, app_config, cli_agent_id, out, None)
+}
+
+/// v1.0.0 #3402 — visible-for-test entry point. Production goes through
+/// [`run`], which passes `atomiser_override = None` so the curator is
+/// resolved lazily (and never at all for a namespace that did not opt
+/// in); the unit tests inject a deterministic mock so the CLI-vs-MCP
+/// parity assertions never need a live LLM. Mirrors the
+/// `curator_override` seam `cli::commands::atomise::run_with_curator`
+/// has carried since v0.7.0.
+///
+/// # Errors
+///
+/// See [`run`].
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) fn run_with_curator(
+    db_path: &Path,
+    args: StoreArgs,
+    json_out: bool,
+    app_config: &config::AppConfig,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+    atomiser_override: Option<&std::sync::Arc<crate::atomisation::Atomiser>>,
+) -> Result<()> {
+    // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
+    let db_path = crate::cli::backup::refuse_pg_store(db_path, "store", out)?;
+    let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let resolved_ttl = app_config.effective_ttl();
-    let _ = db::gc_if_needed(&conn, app_config.effective_archive_on_gc());
-    let tier = Tier::from_str(&args.tier)
-        .ok_or_else(|| anyhow::anyhow!("invalid tier: {} (use short, mid, long)", args.tier))?;
+    crate::cli::helpers::opportunistic_gc(&conn, app_config.effective_archive_on_gc());
+    // v1.0.0 #3130 — already fail-closed; routed through the shared
+    // `Tier::parse_strict` so the refusal wording is single-sourced.
+    let tier = Tier::parse_strict(&args.tier).map_err(|e| anyhow::anyhow!(e))?;
     // #1590 — explicit --namespace > configured [storage].default_namespace
     // > git remote > cwd basename > "global" (see `cli::helpers`).
     let namespace = crate::cli::helpers::resolve_namespace(args.namespace);
@@ -164,6 +265,9 @@ pub fn run(
     validate::validate_title(&args.title)?;
     validate::validate_content(&content)?;
     validate::validate_namespace(&namespace)?;
+    // #2357 (W1A4-08) — CLI store validates inline; consult the R22 reserved
+    // write-namespace refusal so the CLI surface matches HTTP `validate_create`.
+    validate::reject_reserved_write_namespace(&namespace)?;
     validate::validate_source(&args.source)?;
     validate::validate_tags(&tags)?;
     validate::validate_priority(args.priority)?;
@@ -171,7 +275,13 @@ pub fn run(
     validate::validate_expires_at(args.expires_at.as_deref())?;
     validate::validate_ttl_secs(args.ttl_secs)?;
 
-    let now = Utc::now();
+    // #3422 — mint the row's timestamps at MICROSECOND precision, the one
+    // rendering both storage backends round-trip byte-for-byte. `--sign`
+    // commits to `created_at` as TEXT and postgres `TIMESTAMPTZ` cannot store
+    // chrono's nanoseconds, so a nanosecond-precision stamp yields a signature
+    // that can never be re-derived once the row federates to a postgres peer
+    // (`identity::attest::sign_memory_write` now refuses to mint one).
+    let now = crate::storage::truncate_to_microseconds(Utc::now());
     let expires_at = args.expires_at.or_else(|| {
         args.ttl_secs
             .or(resolved_ttl.ttl_for_tier(&tier))
@@ -244,8 +354,32 @@ pub fn run(
         }
     };
 
+    // #2258 / #1834 — caller-supplied claim-bitemporal VALID-time bounds.
+    // Validated as RFC3339 up front (a non-RFC3339 bound would silently
+    // mis-filter at `valid_at` recall time). `valid_from` is stamped at create
+    // and preserved immutably on upsert by the persist layer; `valid_until`
+    // stays updatable via `ai-memory update`.
+    let valid_from = match args.valid_from.as_deref() {
+        None => None,
+        Some(s) => {
+            validate::validate_valid_at(s)
+                .map_err(|e| anyhow::anyhow!("invalid --valid-from: {e}"))?;
+            Some(s.to_string())
+        }
+    };
+    let valid_until = match args.valid_until.as_deref() {
+        None => None,
+        Some(s) => {
+            validate::validate_valid_at(s)
+                .map_err(|e| anyhow::anyhow!("invalid --valid-until: {e}"))?;
+            Some(s.to_string())
+        }
+    };
+
     let mut mem = models::Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+        valid_from,
+        valid_until,
         id: uuid::Uuid::new_v4().to_string(),
         tier,
         namespace,
@@ -311,6 +445,30 @@ pub fn run(
             let kp = identity::keypair::load(&agent_id, &dir).map_err(|e| {
                 anyhow::anyhow!("--sign requires a local keypair for agent '{agent_id}': {e:#}")
             })?;
+            // v1.0.0 #3409 — the caller asked for a SIGNED write. A local
+            // keypair whose public half is not bound in this store can never
+            // verify, so the permissive gate would silently land the row as
+            // `claimed` with exit 0. Refuse up front (naming the fix) unless
+            // the operator states `--allow-claimed`; a bound key that differs
+            // from the local one is named too (the gate would reject it as
+            // forged, but the cause is a rotated/mismatched binding).
+            let bound = db::agent_pubkey(&conn, &agent_id)?;
+            match bound.as_deref() {
+                None if args.allow_claimed => {
+                    let warn = sign_unbound_warning(&agent_id);
+                    tracing::warn!("{warn}");
+                    writeln!(out.stderr, "ai-memory: WARN {warn}")?;
+                }
+                None => anyhow::bail!("{}", sign_unbound_refusal(&agent_id)),
+                Some(b) if b != kp.public_base64() => anyhow::bail!(
+                    "--sign: the public key bound in this store for agent '{agent_id}' does not \
+                     match the local keypair, so the signature would be rejected as forged. Fix: \
+                     rotate the binding with `ai-memory identity succeed`, or bind the current \
+                     key with `{}` (#3409)",
+                    bind_key_command(&agent_id)
+                ),
+                Some(_) => {}
+            }
             // #1801→#1954 item 4 — redact to storage form BEFORE signing so the
             // signed envelope commits to the persisted bytes (`db::insert`
             // re-redacts idempotently). Without this a `redact`-mode secret
@@ -326,22 +484,39 @@ pub fn run(
         // `claimed` unless the operator forces strict with
         // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`. `--sign` still upgrades to
         // `agent_attested`; a forged signature is rejected regardless.
-        if args.sign
-            || identity::attest::require_agent_attestation_for(identity::attest::WriteSurface::Cli)
+        // #3018 — stamp `attest_level` UNCONDITIONALLY (not only when
+        // `--sign`/strict), so the permissive path lands an explicit
+        // `attest_level="claimed"` and an attestation census
+        // (`metadata.attest_level='claimed'`) is truthful. `stamp_attestation_sync`
+        // resolves the require flag internally: permissive unsigned → `claimed`;
+        // global-strict unsigned → refuse; a valid `--sign` signature →
+        // `agent_attested`.
+        let level = identity::attest::stamp_attestation_sync(
+            &conn,
+            &mut mem,
+            &agent_id,
+            signature.as_deref(),
+            identity::attest::WriteSurface::Cli,
+        )?;
+        // v1.0.0 #3409 — belt and braces: `--sign` without `--allow-claimed`
+        // never lands anything below `agent_attested`, whatever the gate's
+        // permissive default resolved to.
+        if args.sign && !args.allow_claimed && level != identity::verify::AttestLevel::AgentAttested
         {
-            identity::attest::stamp_attestation_sync(
-                &conn,
-                &mut mem,
-                &agent_id,
-                signature.as_deref(),
-                identity::attest::WriteSurface::Cli,
-            )?;
+            anyhow::bail!("{}", sign_unbound_refusal(&agent_id));
         }
-        // #1801→#1954 item 2 — sender EMIT: persist the author's detached
-        // signature into `metadata.write_signature` so it propagates verbatim
-        // across every federation relay hop. Self-authored + non-clobbering.
-        if let Some(sig) = signature.as_deref() {
+        // #1801→#1954 item 2 + #9510 — persist the author's detached signature
+        // ONLY when attestation reached `agent_attested`; a `claimed` row
+        // (e.g. `--sign --allow-claimed` with no bound key) stores no signature.
+        if level == identity::verify::AttestLevel::AgentAttested
+            && let Some(sig) = signature.as_deref()
+        {
+            if let Some(obj) = mem.metadata.as_object_mut() {
+                obj.remove(models::field_names::WRITE_SIGNATURE);
+            }
             identity::attest::persist_write_signature(&mut mem, sig);
+        } else if let Some(obj) = mem.metadata.as_object_mut() {
+            obj.remove(models::field_names::WRITE_SIGNATURE);
         }
     }
 
@@ -351,12 +526,22 @@ pub fn run(
     {
         use models::GovernedAction;
         let payload = serde_json::to_value(&mem).unwrap_or_default();
-        // v0.9.0 G10.1 (#1827) — edge-parse the optional `--capability`
-        // token ONCE; inert unless `[capabilities].enabled`.
-        let capability = crate::governance::capability::parse_presented_token(
+        // v0.9.0 G10.1 (#1827) — edge-parse the optional capability token
+        // ONCE; inert unless `[capabilities].enabled`. Resolved through the
+        // NON-argv channels first (`--capability-file` /
+        // `AI_MEMORY_CAPABILITY_FILE`, a 0600 file) so the macaroon need
+        // never sit in `/proc/<pid>/cmdline`; `--capability` still works and
+        // warns. A named-but-unreadable/lax-mode file is a hard error, never
+        // a silent downgrade to "no token".
+        let presented_capability = crate::governance::capability::resolve_capability(
             args.capability.as_deref(),
+            args.capability_file.as_deref(),
+        )?;
+        let capability = crate::governance::capability::parse_presented_token(
+            presented_capability.as_deref(),
             &agent_id,
-        );
+        )
+        .map_err(|rej| anyhow::anyhow!(crate::governance::capability::edge_reject_message(&rej)))?;
         match enforce_governance(
             &conn,
             GovernedAction::Store,
@@ -378,36 +563,133 @@ pub fn run(
             }
         }
     }
+    // #3712 — CLI is operator-as-actor: trust-all (`None`), like every CLI
+    // read lane.
     let contradictions =
-        db::find_contradictions(&conn, &mem.title, &mem.namespace).unwrap_or_default();
+        db::find_contradictions(&conn, &mem.title, &mem.namespace, None).unwrap_or_default();
     let actual_id = db::insert(&conn, &mem)?;
 
     // PR-5 (issue #487): security audit trail. No-op when disabled.
-    crate::audit::emit(crate::audit::EventBuilder::new(
-        crate::audit::AuditAction::Store,
-        crate::audit::actor(
-            agent_id.clone(),
-            cli_agent_id.map_or(crate::audit::synthesis_sources::DEFAULT_FALLBACK, |_| {
-                crate::audit::synthesis_sources::EXPLICIT
-            }),
-            args.scope.clone(),
-        ),
-        crate::audit::target_memory(
-            actual_id.clone(),
-            mem.namespace.clone(),
-            Some(mem.title.clone()),
-            Some(mem.tier.to_string()),
-            args.scope.clone(),
-        ),
-    ));
+    // Built once so both arms share the same actor (the write already
+    // happened; the trail must not go silent on a failed read-back).
+    let store_actor = crate::audit::actor(
+        agent_id.clone(),
+        cli_agent_id.map_or(crate::audit::synthesis_sources::DEFAULT_FALLBACK, |_| {
+            crate::audit::synthesis_sources::EXPLICIT
+        }),
+        args.scope.clone(),
+    );
+
+    // #3025 — re-read the persisted row so the response (AND the audit
+    // target) reflects what the DB ACTUALLY stored, never the
+    // requested-but-not-persisted values. On a `(title, namespace)`
+    // upsert `db::insert` merges onto the existing row: tier stays
+    // monotonic-max (a `--tier short` upsert over a `long` row stays
+    // `long`), `version` bumps, and `expires_at` follows the persisted
+    // tier — so echoing `mem` would report a downgrade / expiry /
+    // version that never happened (the #2444 reports-success-doing-
+    // nothing / honesty class). FAIL CLOSED on a failed read-back —
+    // see `read_back_persisted`. MCP precedent:
+    // `src/mcp/tools/store/mod.rs` `echo_tier`.
+    //
+    // Audit is emitted in BOTH arms: Allow + persisted target on
+    // success; Error + `verification_failed` + requested target on
+    // the fail-closed path (the row is already committed; PR-5
+    // forbids a silent write).
+    let persisted = match read_back_persisted(&conn, &actual_id) {
+        Ok(p) => {
+            crate::audit::emit(crate::audit::EventBuilder::new(
+                crate::audit::AuditAction::Store,
+                store_actor,
+                crate::audit::target_memory(
+                    actual_id.clone(),
+                    p.namespace.clone(),
+                    Some(p.title.clone()),
+                    Some(p.tier.to_string()),
+                    args.scope.clone(),
+                ),
+            ));
+            p
+        }
+        Err(e) => {
+            crate::audit::emit(
+                crate::audit::EventBuilder::new(
+                    crate::audit::AuditAction::Store,
+                    store_actor,
+                    crate::audit::target_memory(
+                        actual_id.clone(),
+                        mem.namespace.clone(),
+                        Some(mem.title.clone()),
+                        Some(mem.tier.to_string()),
+                        args.scope.clone(),
+                    ),
+                )
+                .error(format!("verification_failed: {e}")),
+            );
+            return Err(e);
+        }
+    };
     let filtered: Vec<&String> = contradictions
         .iter()
         .filter(|c| c.id != mem.id && c.id != actual_id)
         .map(|c| &c.id)
         .collect();
+
+    // v1.0.0 #3403 — subscription/webhook fan-out for a CLI-originated
+    // store. Pre-fix no CLI write verb dispatched anything, so every
+    // subscriber was structurally blind to CLI writes while seeing the
+    // byte-identical MCP write. Same shared funnel the MCP twin calls
+    // (`crate::write_events`), fired on the PERSISTED namespace + the
+    // resolved agent, and placed BEFORE the atomisation pass so the two
+    // surfaces emit in the same order.
+    crate::write_events::store(
+        &conn,
+        db_path,
+        &actual_id,
+        &persisted.namespace,
+        Some(&agent_id),
+    );
+
+    // v1.0.0 #3402 — POST-INSERT namespace-policy funnel.
+    //
+    // Pre-fix this handler called `db::insert` and stopped, so a
+    // namespace standard's `auto_atomise` half was silently dropped on
+    // the CLI while its ACL half (the `enforce_governance` gate above)
+    // WAS enforced — one policy meaning two different things depending
+    // on which surface the operator used. The CLI is now a CALLER of the
+    // SAME `hooks::pre_store::run_auto_atomise` funnel the MCP twin
+    // calls (`src/mcp/tools/store/mod.rs`); only the wiring (how a
+    // one-shot process gets a curator and drains a deferred job) is
+    // surface-specific, and it lives in `cli::post_store`.
+    //
+    // Ordering: this runs AFTER the #3025 read-back on purpose. A
+    // synchronous atomise pass ARCHIVES the parent row, so verifying the
+    // durable write FIRST keeps that fail-closed read-back meaningful
+    // instead of tripping on the row the policy legitimately archived.
+    // The echoed values therefore describe the row exactly as it was
+    // persisted, which is what #3025 promises.
+    //
+    // The policy is resolved against the PERSISTED namespace (the DB's
+    // truth), never the requested one.
+    // #4043 — optional feature knob (auto-atomise): an unreadable policy leaves it OFF.
+    let ns_policy = db::resolve_governance_policy_for_optional_feature(&conn, &persisted.namespace);
+    let atomise_disposition = crate::cli::post_store::run_auto_atomise_for_cli(
+        &conn,
+        db_path,
+        &persisted,
+        &actual_id,
+        &agent_id,
+        &ns_policy,
+        app_config,
+        atomiser_override,
+    );
+
     if json_out {
-        let mut j = serde_json::to_value(&mem)?;
+        // #3025 — serialize the PERSISTED row so tier/version/expiry are the
+        // DB's truth. Unconditional: an unverified write never reaches here.
+        let mut j = serde_json::to_value(&persisted)?;
         j["id"] = serde_json::json!(actual_id);
+        crate::write_receipt::WriteDurability::sqlite(&conn)?.attach(&mut j)?;
         let filtered: Vec<&String> = contradictions
             .iter()
             .filter(|c| c.id != actual_id)
@@ -416,13 +698,31 @@ pub fn run(
         if !filtered.is_empty() {
             j["potential_contradictions"] = serde_json::json!(filtered);
         }
+        // #3402 — the SAME `atomise_mode` / `atomise_outcome` envelope
+        // keys the MCP twin emits, produced by the SAME merge helper, so
+        // a scripting caller reads one contract on both surfaces.
+        atomise_disposition.merge_into_response(&mut j);
         writeln!(out.stdout, "{}", serde_json::to_string(&j)?)?;
     } else {
+        // #3025 — echo the PERSISTED tier/namespace, not the requested ones.
+        let tier = &persisted.tier;
+        let namespace = persisted.namespace.as_str();
+        let durability = crate::write_receipt::WriteDurability::sqlite(&conn)?;
         writeln!(
             out.stdout,
-            "stored: {} [{}] (ns={})",
-            actual_id, mem.tier, mem.namespace
+            "stored: {actual_id} [{tier}] (ns={namespace}) {durability}"
         )?;
+        // #3402 — an operator whose namespace standard asked for
+        // atomisation is told what actually happened. Silent only when
+        // the namespace never opted in, so no existing output changes.
+        if atomise_disposition.mode_configured != crate::models::AutoAtomiseMode::Off {
+            writeln!(
+                out.stderr,
+                "auto_atomise: mode={} outcome={}",
+                atomise_disposition.mode_ran.as_str(),
+                atomise_disposition.outcome
+            )?;
+        }
         if !filtered.is_empty() {
             writeln!(
                 out.stderr,
@@ -432,6 +732,41 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+/// #3025 — read back the row `db::insert` just committed, so the response can
+/// report what the DB ACTUALLY stored rather than what the caller requested.
+///
+/// Lives BELOW `run` so `#[allow(clippy::too_many_lines)]` and `run`'s
+/// doc-comment attach to `run` (not this helper).
+///
+/// **Fails closed (ERRORS-19).** The guarantee this fix exists to make is
+/// "the response reports the STORED values, not the requested ones". A
+/// verification read that fails and then falls back to echoing the REQUESTED
+/// values breaks exactly that guarantee on the error path, and does it
+/// invisibly: the caller cannot tell a verified echo from an unverified one,
+/// which is the same reports-success-doing-nothing class (#2444) the fix was
+/// written to close. So both failure modes are errors:
+///
+/// * `Err` — the read itself failed (transient / IO).
+/// * `Ok(None)` — an INVARIANT VIOLATION: `db::insert` returned this id, so the
+///   row must be readable. Never a silent fallback.
+///
+/// Both messages state that the WRITE ALREADY HAPPENED and name the id, so an
+/// operator reading the failure knows the row exists and only its verification
+/// failed — the exit code must not be read as "nothing was stored".
+fn read_back_persisted(conn: &rusqlite::Connection, actual_id: &str) -> Result<models::Memory> {
+    match db::get(conn, actual_id) {
+        Ok(Some(persisted)) => Ok(persisted),
+        Ok(None) => anyhow::bail!(
+            "memory {actual_id} WAS STORED, but the read-back that verifies what was persisted \
+             found no such row; refusing to report the requested values as if they were stored"
+        ),
+        Err(e) => anyhow::bail!(
+            "memory {actual_id} WAS STORED, but the read-back that verifies what was persisted \
+             failed: {e}; refusing to report the requested values as if they were stored"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -457,10 +792,14 @@ mod tests {
             citations: None,
             source_uri: None,
             source_span: None,
+            valid_from: None,
+            valid_until: None,
             entity_id: None,
             sign: false,
+            allow_claimed: false,
             write_v2: None,
             capability: None,
+            capability_file: None,
         }
     }
 
@@ -493,6 +832,24 @@ mod tests {
         assert!(stdout.contains("ns=test-ns"));
     }
 
+    /// #2357 (W1A4-08) — CLI store into the write-reserved
+    /// `_peer_head_entanglement` namespace is refused (parity with the
+    /// HTTP `validate_create` funnel).
+    #[test]
+    fn test_store_rejects_reserved_namespace_2357() {
+        let _lock = locked_env();
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let cfg = config::AppConfig::default();
+        let mut args = default_args();
+        args.namespace =
+            Some(crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE.to_string());
+        let mut out = env.output();
+        let err = run(&db, args, false, &cfg, Some("test-agent"), &mut out)
+            .expect_err("reserved namespace must be refused");
+        assert!(err.to_string().contains("reserved"), "got: {err}");
+    }
+
     #[test]
     fn test_store_json_output() {
         let _lock = locked_env();
@@ -510,6 +867,61 @@ mod tests {
         assert_eq!(v["title"].as_str().unwrap(), "test title");
         assert_eq!(v["tier"].as_str().unwrap(), Tier::Mid.as_str());
         assert_eq!(v["namespace"].as_str().unwrap(), "test-ns");
+    }
+
+    /// #3025 — on a `(title, namespace)` upsert the CLI `store --json`
+    /// response MUST report the PERSISTED row (tier/version/expiry), never the
+    /// requested-but-not-persisted values. A `--tier short` upsert over a
+    /// `long` row stays `long` and bumps `version`; pre-fix the response
+    /// echoed the requested `short`/`version:1`, lying about a downgrade that
+    /// never happened.
+    #[test]
+    fn test_store_upsert_json_reports_persisted_not_requested_3025() {
+        let _lock = locked_env();
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let cfg = config::AppConfig::default();
+
+        // First store: a long-tier row.
+        let mut first = default_args();
+        first.title = "upsert-3025".to_string();
+        first.tier = Tier::Long.as_str().to_string();
+        {
+            let mut out = env.output();
+            run(&db, first, true, &cfg, Some("test-agent"), &mut out).unwrap();
+        }
+        let first_json: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(first_json["tier"].as_str().unwrap(), Tier::Long.as_str());
+
+        // Upsert the SAME (title, namespace) requesting `short`. The DB keeps
+        // `long` (tier monotonicity) and bumps `version`.
+        env.stdout.clear();
+        let mut second = default_args();
+        second.title = "upsert-3025".to_string();
+        second.tier = Tier::Short.as_str().to_string();
+        second.content = "updated content".to_string();
+        {
+            let mut out = env.output();
+            run(&db, second, true, &cfg, Some("test-agent"), &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        // Response reflects the PERSISTED row, not the requested `short`.
+        assert_eq!(
+            v["tier"].as_str().unwrap(),
+            Tier::Long.as_str(),
+            "response must echo the persisted tier, got: {v}"
+        );
+        assert_ne!(v["tier"].as_str().unwrap(), Tier::Short.as_str());
+        // The persisted upsert bumped `version` past the create-time 1.
+        assert!(
+            v["version"].as_u64().unwrap() >= 2,
+            "persisted version must have bumped on upsert, got: {v}"
+        );
+        // Both stores addressed the same row.
+        assert_eq!(
+            v["id"].as_str().unwrap(),
+            first_json["id"].as_str().unwrap()
+        );
     }
 
     #[test]
@@ -860,11 +1272,31 @@ mod tests {
         }
     }
 
+    /// #9730 — point `AI_MEMORY_KEY_DIR` at `dir` for one test, robustly.
+    ///
+    /// The process-wide key-dir sandbox binds `AI_MEMORY_KEY_DIR` to itself on
+    /// its FIRST `install()`, overwriting whatever a test set earlier. Under
+    /// `cargo test` a sibling had already triggered that; under nextest (one
+    /// process per test) the first `default_key_dir()` call inside `run` did,
+    /// redirecting the signing load to the sandbox where the test's key is
+    /// absent. Install the sandbox FIRST (idempotent), then set the override,
+    /// so the test's own value is the one that stays in force. The caller
+    /// holds [`locked_env`]. Every sign test goes through this helper; the
+    /// structural guard `tests/key_dir_bind_guard_9730.rs` pins this helper and
+    /// each of its call sites by name (#9730, #9786).
+    fn bind_key_dir(dir: &std::path::Path) -> EnvVarGuard {
+        let _ = crate::identity::test_key_dir::install();
+        EnvVarGuard::set("AI_MEMORY_KEY_DIR", dir.as_os_str())
+    }
+
     #[test]
     fn test_store_sign_with_bound_key_stamps_agent_attested() {
         let _lock = locked_env();
-        let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
+        let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear): clearing would open a strict
         // required-default window that leaks into concurrent unsigned
         // store tests in this parallel lib-test binary.
@@ -884,7 +1316,7 @@ mod tests {
         {
             let conn = db::open(&db).unwrap();
             db::register_agent(&conn, "test-agent", "ai:claude-opus-4.7", &[]).unwrap();
-            db::bind_agent_pubkey(&conn, "test-agent", &kp.public_base64()).unwrap();
+            db::bind_agent_pubkey_with_keypair(&conn, "test-agent", &kp).unwrap();
         }
 
         let cfg = config::AppConfig::default();
@@ -901,12 +1333,153 @@ mod tests {
         );
     }
 
+    /// #3409 — a local keypair whose public key is NOT bound in the store
+    /// used to land `claimed` with `Ok(())`: the caller asked for a signed
+    /// write and got an unsigned one. Now `--sign` REFUSES, names the bind
+    /// command and the deliberate override, and inserts nothing. On the
+    /// pre-fix head this test FAILS at `unwrap_err()` (the run succeeds).
+    #[test]
+    fn store_sign_without_bound_key_refuses_3409() {
+        let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
+        let _kd = bind_key_dir(key_dir.path());
+        let _req = EnvVarGuard::set(
+            "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
+            std::ffi::OsStr::new("0"),
+        );
+        let kp = crate::identity::keypair::generate("ai:signer-3409").unwrap();
+        crate::identity::keypair::save(&kp, key_dir.path()).unwrap();
+
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        // Registered (so a bind WOULD be possible) but never bound.
+        {
+            let conn = db::open(&db).unwrap();
+            db::register_agent(&conn, "ai:signer-3409", "ai:test", &[]).unwrap();
+        }
+        let cfg = config::AppConfig::default();
+        let mut args = default_args();
+        args.sign = true;
+        let err = {
+            let mut out = env.output();
+            run(&db, args, true, &cfg, Some("ai:signer-3409"), &mut out).unwrap_err()
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("#3409"), "got: {msg}");
+        assert!(msg.contains("no public key is bound"), "got: {msg}");
+        assert!(
+            msg.contains("agents bind-key --agent-id ai:signer-3409"),
+            "got: {msg}"
+        );
+        assert!(msg.contains("--allow-claimed"), "got: {msg}");
+        let conn = db::open(&db).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE namespace = 'test-ns'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "a refused --sign write must insert nothing");
+    }
+
+    /// #3409 — the deliberate override: `--allow-claimed` stores the row as
+    /// `claimed` and says so on stderr.
+    #[test]
+    fn store_sign_with_allow_claimed_stores_claimed_and_warns_3409() {
+        let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
+        let _kd = bind_key_dir(key_dir.path());
+        let _req = EnvVarGuard::set(
+            "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
+            std::ffi::OsStr::new("0"),
+        );
+        let kp = crate::identity::keypair::generate("ai:signer-3409").unwrap();
+        crate::identity::keypair::save(&kp, key_dir.path()).unwrap();
+
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let cfg = config::AppConfig::default();
+        let mut args = default_args();
+        args.sign = true;
+        args.allow_claimed = true;
+        {
+            let mut out = env.output();
+            run(&db, args, true, &cfg, Some("ai:signer-3409"), &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(v["metadata"]["attest_level"].as_str().unwrap(), "claimed");
+        let stderr = env.stderr_str();
+        assert!(stderr.contains("#3409"), "stderr: {stderr}");
+        assert!(stderr.contains("stored as `claimed`"), "stderr: {stderr}");
+        assert!(stderr.contains("agents bind-key"), "stderr: {stderr}");
+    }
+
+    /// #3409 — positive control: a bound key still lands `agent_attested`
+    /// with no override and no WARN.
+    #[test]
+    fn store_sign_with_bound_key_is_agent_attested_3409() {
+        let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
+        let _kd = bind_key_dir(key_dir.path());
+        let _req = EnvVarGuard::set(
+            "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
+            std::ffi::OsStr::new("0"),
+        );
+        let kp = crate::identity::keypair::generate("ai:signer-3409").unwrap();
+        crate::identity::keypair::save(&kp, key_dir.path()).unwrap();
+
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        {
+            let conn = db::open(&db).unwrap();
+            db::register_agent(&conn, "ai:signer-3409", "ai:test", &[]).unwrap();
+            db::bind_agent_pubkey_with_keypair(&conn, "ai:signer-3409", &kp).unwrap();
+        }
+        let cfg = config::AppConfig::default();
+        let mut args = default_args();
+        args.sign = true;
+        {
+            let mut out = env.output();
+            run(&db, args, true, &cfg, Some("ai:signer-3409"), &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(
+            v["metadata"]["attest_level"].as_str().unwrap(),
+            "agent_attested"
+        );
+        assert!(!env.stderr_str().contains("#3409"));
+    }
+
+    /// #3409 — the refusal and the WARN name a real, complete command.
+    #[test]
+    fn sign_refusal_names_the_bind_command_3409() {
+        let cmd = bind_key_command("ai:x");
+        assert!(cmd.contains("ai-memory agents register --agent-id ai:x"));
+        assert!(cmd.contains("ai-memory agents bind-key --agent-id ai:x"));
+        assert!(cmd.contains("ai-memory identity export-pub --agent-id ai:x"));
+        assert!(sign_unbound_refusal("ai:x").contains(&cmd));
+        assert!(sign_unbound_warning("ai:x").contains(&cmd));
+    }
+
     #[test]
     fn test_store_sign_without_local_keypair_errors() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         // Empty key dir — no `<agent_id>.priv` to load.
-        let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
+        let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear); see the sibling test above.
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
@@ -947,6 +1520,9 @@ mod tests {
     #[test]
     fn env_var_guard_restores_previous_value_on_drop() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         let prior = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("AI_MEMORY_KEY_DIR", prior.path().as_os_str()) };
         {
@@ -963,5 +1539,430 @@ mod tests {
             Some(prior.path().as_os_str())
         );
         unsafe { std::env::remove_var("AI_MEMORY_KEY_DIR") };
+    }
+
+    /// #3025 (fail-closed half) — the read-back that verifies what was
+    /// persisted must ERROR when the row cannot be read, never fall back to
+    /// echoing the REQUESTED values. The fallback was the original shape and
+    /// it broke the fix's own contract on the error path: the caller could not
+    /// distinguish a verified echo from an unverified one, which is the very
+    /// reports-success-doing-nothing class (#2444) #3025 exists to close.
+    ///
+    /// `Ok(None)` is the invariant-violation arm: `db::insert` returned the id,
+    /// so the row must be readable. The happy path (this helper returning the
+    /// PERSISTED row) is the positive control in
+    /// `test_store_upsert_json_reports_persisted_not_requested_3025`, which
+    /// drives `run()` end-to-end through this gate — so the two tests below
+    /// cannot pass by rejecting everything.
+    #[test]
+    fn read_back_persisted_errors_when_row_is_missing_3025() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+
+        let err = read_back_persisted(&conn, "no-such-id-3025")
+            .expect_err("a missing row must be an error, never a silent fallback");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("no-such-id-3025"),
+            "the error must name the id so the operator can find the row: {msg}"
+        );
+        assert!(
+            msg.contains("WAS STORED"),
+            "the error must say the write already happened, so a non-zero exit \
+             is not misread as 'nothing was stored': {msg}"
+        );
+    }
+
+    /// The `Err` arm of the same gate: a read-back that FAILS (here: the
+    /// `memories` table dropped out from under the reader, standing in for a
+    /// transient/IO failure) is an error too, carrying the same
+    /// write-already-happened wording and the id.
+    #[test]
+    fn read_back_persisted_errors_when_read_fails_3025() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+        let conn = db::open(tmp.path()).unwrap();
+        conn.execute_batch("DROP TABLE memories;")
+            .expect("drop table to force a read failure");
+
+        let err = read_back_persisted(&conn, "id-read-fails-3025")
+            .expect_err("a failed read-back must be an error, never a silent fallback");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("id-read-fails-3025") && msg.contains("WAS STORED"),
+            "the error must name the id and say the write already happened: {msg}"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // #3402 — CLI store honours the namespace `auto_atomise` policy
+    //
+    // Pre-fix `run` called `db::insert` and stopped: the ACL half of a
+    // namespace standard WAS enforced on this surface while its
+    // post-insert half was silently dropped, so the SAME policy meant
+    // two different things depending on whether the operator used the
+    // CLI or MCP. These tests pin BOTH directions — the opted-OUT path
+    // must stay inert (no curator, no atoms, no output change) and the
+    // opted-IN path must produce byte-identical atoms and disposition
+    // tokens to the MCP twin.
+    // -----------------------------------------------------------------
+
+    use crate::atomisation::curator::{Atom, Curator, CuratorError};
+    use crate::atomisation::{Atomiser, AtomiserConfig};
+    use crate::config::FeatureTier;
+    use crate::hooks::pre_store::auto_atomise as atomise_hook;
+    use crate::models::{
+        ApproverType, AtomisationPolicy, AutoAtomiseMode, CorePolicy, GovernanceLevel,
+        GovernancePolicy,
+    };
+    use std::sync::Arc;
+
+    /// Deterministic stand-in for the LLM curator: always two atoms, no
+    /// network, no tokens. Lets the parity assertions below name an EXACT
+    /// atom count instead of hedging on a live model's output.
+    struct TwoAtoms;
+    impl Curator for TwoAtoms {
+        fn decompose(
+            &self,
+            _body: &str,
+            _max_atom_tokens: u32,
+            _max_retries: u32,
+        ) -> std::result::Result<Vec<Atom>, CuratorError> {
+            Ok(vec![
+                Atom {
+                    text: "first atomic proposition".into(),
+                },
+                Atom {
+                    text: "second atomic proposition".into(),
+                },
+            ])
+        }
+    }
+
+    fn two_atom_atomiser() -> Arc<Atomiser> {
+        Arc::new(Atomiser::new(
+            Box::new(TwoAtoms),
+            None,
+            AtomiserConfig::default(),
+            FeatureTier::Smart,
+        ))
+    }
+
+    /// Seed `ns`'s namespace standard with an `auto_atomise` policy —
+    /// the same shape `ai-memory namespace set-standard` writes and the
+    /// same one `db::resolve_governance_policy` walks.
+    fn seed_atomise_policy(conn: &rusqlite::Connection, ns: &str, mode: Option<AutoAtomiseMode>) {
+        let policy = GovernancePolicy {
+            core: CorePolicy {
+                write: GovernanceLevel::Any,
+                promote: GovernanceLevel::Any,
+                delete: GovernanceLevel::Owner,
+                approver: ApproverType::Human,
+                inherit: true,
+                max_reflection_depth: None,
+                required_scope: None,
+            },
+            atomisation: AtomisationPolicy {
+                auto_atomise: Some(true),
+                auto_atomise_threshold_cl100k: Some(50),
+                auto_atomise_max_atom_tokens: Some(20),
+                auto_atomise_max_retries: None,
+                auto_atomise_mode: mode,
+            },
+            ..Default::default()
+        };
+        let now = Utc::now().to_rfc3339();
+        let std_mem = models::Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Long,
+            namespace: ns.to_string(),
+            title: format!("__standard_{ns}"),
+            content: "standard".into(),
+            created_at: now.clone(),
+            updated_at: now,
+            metadata: serde_json::json!({
+                "agent_id": "ai:test",
+                "governance": serde_json::to_value(&policy).unwrap(),
+            }),
+            ..Default::default()
+        };
+        let std_id = db::insert(conn, &std_mem).unwrap();
+        db::set_namespace_standard(conn, ns, &std_id, None).unwrap();
+    }
+
+    /// Comfortably over the seeded 50-token threshold.
+    fn over_threshold_body() -> String {
+        "proposition token padding here. ".repeat(400)
+    }
+
+    fn atom_count(conn: &rusqlite::Connection, source_id: &str) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE atom_of = ?1",
+            rusqlite::params![source_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    }
+
+    /// Store one memory through the CLI handler with an injected curator
+    /// and return the parsed `--json` envelope.
+    fn cli_store_json(
+        db: &Path,
+        env: &mut crate::cli::test_utils::TestEnv,
+        ns: &str,
+        title: &str,
+        content: &str,
+        atomiser: &Arc<Atomiser>,
+    ) -> serde_json::Value {
+        let cfg = config::AppConfig::default();
+        let mut args = default_args();
+        args.namespace = Some(ns.to_string());
+        args.title = title.to_string();
+        args.content = content.to_string();
+        {
+            let mut out = env.output();
+            run_with_curator(
+                db,
+                args,
+                true,
+                &cfg,
+                Some("test-agent"),
+                &mut out,
+                Some(atomiser),
+            )
+            .expect("cli store must succeed");
+        }
+        serde_json::from_str(env.stdout_str().trim()).expect("cli store must emit JSON")
+    }
+
+    /// ALLOWED path, `synchronous` mode: the CLI now produces the atoms
+    /// the MCP twin has always produced for the same namespace standard.
+    #[test]
+    fn cli_store_atomises_on_a_synchronous_auto_atomise_namespace_3402() {
+        let _lock = locked_env();
+        let mut env = crate::cli::test_utils::TestEnv::fresh();
+        let db = env.db_path.clone();
+        {
+            let conn = db::open(&db).unwrap();
+            seed_atomise_policy(&conn, "sync-ns-3402", Some(AutoAtomiseMode::Synchronous));
+        }
+        let atomiser = two_atom_atomiser();
+        let j = cli_store_json(
+            &db,
+            &mut env,
+            "sync-ns-3402",
+            "cli sync title",
+            &over_threshold_body(),
+            &atomiser,
+        );
+        let id = j["id"].as_str().expect("id").to_string();
+        assert_eq!(j[atomise_hook::FIELD_ATOMISE_MODE], "synchronous");
+        assert_eq!(
+            j[atomise_hook::FIELD_ATOMISE_OUTCOME],
+            atomise_hook::OUTCOME_ATOMISED
+        );
+        let conn = db::open(&db).unwrap();
+        assert_eq!(
+            atom_count(&conn, &id),
+            2,
+            "the CLI must land the curator's atoms, not silently drop the policy"
+        );
+    }
+
+    /// ALLOWED path, `deferred` mode (what a bare `auto_atomise = true`
+    /// resolves to). A one-shot process has no daemon to defer to, so the
+    /// CLI runs the SAME bounded worker in-process and joins it — pre-fix
+    /// this namespace shape produced nothing at all on the CLI.
+    #[test]
+    fn cli_store_drains_deferred_auto_atomise_in_process_3402() {
+        let _lock = locked_env();
+        let mut env = crate::cli::test_utils::TestEnv::fresh();
+        let db = env.db_path.clone();
+        {
+            let conn = db::open(&db).unwrap();
+            seed_atomise_policy(&conn, "defer-ns-3402", None);
+        }
+        let atomiser = two_atom_atomiser();
+        let j = cli_store_json(
+            &db,
+            &mut env,
+            "defer-ns-3402",
+            "cli deferred title",
+            &over_threshold_body(),
+            &atomiser,
+        );
+        let id = j["id"].as_str().expect("id").to_string();
+        assert_eq!(j[atomise_hook::FIELD_ATOMISE_MODE], "deferred");
+        assert_eq!(
+            j[atomise_hook::FIELD_ATOMISE_OUTCOME],
+            atomise_hook::OUTCOME_QUEUED
+        );
+        let conn = db::open(&db).unwrap();
+        assert_eq!(
+            atom_count(&conn, &id),
+            2,
+            "the join must await the in-process drain, not race the process exit"
+        );
+    }
+
+    /// DENIED (opted-out) path: a namespace with no `auto_atomise`
+    /// standard stays exactly as inert as before — `off` /
+    /// `skipped_policy_disabled`, no atoms, and no new stderr line on the
+    /// human-readable output.
+    #[test]
+    fn cli_store_without_the_policy_stays_inert_3402() {
+        let _lock = locked_env();
+        let mut env = crate::cli::test_utils::TestEnv::fresh();
+        let db = env.db_path.clone();
+        let atomiser = two_atom_atomiser();
+        let j = cli_store_json(
+            &db,
+            &mut env,
+            "plain-ns-3402",
+            "cli plain title",
+            &over_threshold_body(),
+            &atomiser,
+        );
+        let id = j["id"].as_str().expect("id").to_string();
+        assert_eq!(j[atomise_hook::FIELD_ATOMISE_MODE], "off");
+        assert_eq!(
+            j[atomise_hook::FIELD_ATOMISE_OUTCOME],
+            atomise_hook::OUTCOME_SKIPPED_POLICY_DISABLED
+        );
+        let conn = db::open(&db).unwrap();
+        assert_eq!(
+            atom_count(&conn, &id),
+            0,
+            "an opted-out namespace must never be atomised"
+        );
+    }
+
+    /// The opted-out human-readable path emits NO `auto_atomise:` note,
+    /// so the pre-#3402 CLI output is byte-identical for every namespace
+    /// that never asked for atomisation.
+    #[test]
+    fn cli_store_text_output_is_unchanged_without_the_policy_3402() {
+        let _lock = locked_env();
+        let mut env = crate::cli::test_utils::TestEnv::fresh();
+        let db = env.db_path.clone();
+        let cfg = config::AppConfig::default();
+        let atomiser = two_atom_atomiser();
+        {
+            let mut out = env.output();
+            run_with_curator(
+                &db,
+                default_args(),
+                false,
+                &cfg,
+                Some("test-agent"),
+                &mut out,
+                Some(&atomiser),
+            )
+            .unwrap();
+        }
+        assert!(env.stdout_str().starts_with("stored: "));
+        assert!(
+            !env.stderr_str().contains("auto_atomise:"),
+            "an opted-out namespace must not gain a new stderr line"
+        );
+    }
+
+    /// The opted-in human-readable path DOES tell the operator what the
+    /// policy did — atomisation archives the source row, so a silent
+    /// `stored: <id>` would leave them hunting for it.
+    #[test]
+    fn cli_store_text_output_reports_the_atomise_outcome_3402() {
+        let _lock = locked_env();
+        let mut env = crate::cli::test_utils::TestEnv::fresh();
+        let db = env.db_path.clone();
+        {
+            let conn = db::open(&db).unwrap();
+            seed_atomise_policy(&conn, "note-ns-3402", Some(AutoAtomiseMode::Synchronous));
+        }
+        let cfg = config::AppConfig::default();
+        let atomiser = two_atom_atomiser();
+        let mut args = default_args();
+        args.namespace = Some("note-ns-3402".to_string());
+        args.content = over_threshold_body();
+        {
+            let mut out = env.output();
+            run_with_curator(
+                &db,
+                args,
+                false,
+                &cfg,
+                Some("test-agent"),
+                &mut out,
+                Some(&atomiser),
+            )
+            .unwrap();
+        }
+        let stderr = env.stderr_str().to_string();
+        assert!(
+            stderr.contains("auto_atomise: mode=synchronous")
+                && stderr.contains(atomise_hook::OUTCOME_ATOMISED),
+            "got: {stderr}"
+        );
+    }
+
+    /// The 1:1 parity assertion the issue asks for: the SAME namespace
+    /// standard, the SAME body, one store through the CLI funnel and one
+    /// through the MCP twin — same atom count, same disposition tokens.
+    /// This is what "one store funnel" has to mean observationally.
+    #[test]
+    fn cli_and_mcp_store_agree_on_an_auto_atomise_namespace_3402() {
+        let _lock = locked_env();
+        let mut env = crate::cli::test_utils::TestEnv::fresh();
+        let db = env.db_path.clone();
+        {
+            let conn = db::open(&db).unwrap();
+            seed_atomise_policy(&conn, "parity-ns-3402", Some(AutoAtomiseMode::Synchronous));
+        }
+        let atomiser = two_atom_atomiser();
+        let body = over_threshold_body();
+
+        let cli = cli_store_json(
+            &db,
+            &mut env,
+            "parity-ns-3402",
+            "parity cli",
+            &body,
+            &atomiser,
+        );
+
+        let cfg = config::AppConfig::default();
+        let conn = db::open(&db).unwrap();
+        let mcp = crate::mcp::tools::handle_store_with_atomise_for_tests(
+            &conn,
+            &db,
+            &serde_json::json!({
+                "title": "parity mcp",
+                "content": body,
+                "namespace": "parity-ns-3402",
+            }),
+            None,
+            None,
+            None,
+            &cfg.effective_ttl(),
+            false,
+            None,
+            None,
+            crate::hooks::pre_store::AtomiseWiring::new(Some(&atomiser), None),
+        )
+        .expect("mcp store must succeed");
+
+        assert_eq!(
+            cli[atomise_hook::FIELD_ATOMISE_MODE],
+            mcp[atomise_hook::FIELD_ATOMISE_MODE],
+            "the two surfaces must report the same mode for one policy"
+        );
+        assert_eq!(
+            cli[atomise_hook::FIELD_ATOMISE_OUTCOME],
+            mcp[atomise_hook::FIELD_ATOMISE_OUTCOME],
+            "the two surfaces must report the same outcome for one policy"
+        );
+        let cli_id = cli["id"].as_str().expect("cli id");
+        let mcp_id = mcp["id"].as_str().expect("mcp id");
+        assert_eq!(atom_count(&conn, cli_id), atom_count(&conn, mcp_id));
+        assert_eq!(atom_count(&conn, cli_id), 2);
     }
 }

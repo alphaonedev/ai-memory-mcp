@@ -91,6 +91,8 @@ async fn raw_pool() -> Option<sqlx::PgPool> {
 fn mem(id: &str, ns: &str, title: &str, content: &str, created_at: &str) -> Memory {
     Memory {
         cid: None,
+        valid_from: None,
+        valid_until: None,
         id: id.to_string(),
         tier: Tier::Mid,
         namespace: ns.to_string(),
@@ -132,6 +134,8 @@ fn link(src: &str, tgt: &str, relation: MemoryLinkRelation, created_at: &str) ->
         valid_from: Some(created_at.to_string()),
         valid_until: None,
         attest_level: None,
+        source_cid: None,
+        target_cid: None,
     }
 }
 

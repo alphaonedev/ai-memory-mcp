@@ -69,7 +69,7 @@ async fn pg_router(url: &str) -> axum::Router {
         family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
         storage_backend: StorageBackend::Postgres,
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -78,17 +78,30 @@ async fn pg_router(url: &str) -> axum::Router {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec!["ai:cov3-pg".to_string()]),
         rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     ai_memory::build_router(api_key_state, app_state)
 }
@@ -212,6 +225,70 @@ pg_test!(pg_entity_register_and_by_alias, url, {
     )
     .await;
     assert_eq!(s2, StatusCode::OK);
+});
+
+pg_test!(entity_get_by_alias_hides_private_on_pg, url, {
+    // #3232 — pg by_alias treated SAL `get` NotFound (invisible) as
+    // visible via `.ok().is_none_or(...)`. A private entity owned by
+    // another tenant must return found:false, never disclose id/name.
+    let r = pg_router(&url).await;
+    let ns = uniq_ns();
+    let run = &uuid::Uuid::new_v4().to_string()[..8];
+    let alias = format!("priv-alias-{run}");
+    let owner = "ai:owner-3232";
+    let stranger = "ai:stranger-3232";
+    let register = Request::builder()
+        .method("POST")
+        .uri("/api/v1/entities")
+        .header("content-type", "application/json")
+        .header("x-agent-id", owner)
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "canonical_name": format!("Private Entity {run}"),
+                "namespace": ns,
+                "aliases": [alias.clone()],
+                "agent_id": owner,
+                "metadata": {"scope": "private", "agent_id": owner},
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = decode(&r, register).await;
+    assert!(
+        status.is_success(),
+        "register private entity status={status} body={body}"
+    );
+
+    let uri = format!("/api/v1/entities/by_alias?alias={alias}&namespace={ns}");
+    let stranger_req = Request::builder()
+        .method("GET")
+        .uri(&uri)
+        .header("x-agent-id", stranger)
+        .body(Body::empty())
+        .unwrap();
+    let (s_stranger, b_stranger) = decode(&r, stranger_req).await;
+    assert_eq!(s_stranger, StatusCode::OK, "body={b_stranger}");
+    assert_eq!(
+        b_stranger["found"], false,
+        "stranger must not see private entity; body={b_stranger}"
+    );
+    assert!(
+        b_stranger["entity_id"].is_null(),
+        "entity_id must be masked; body={b_stranger}"
+    );
+
+    let owner_req = Request::builder()
+        .method("GET")
+        .uri(&uri)
+        .header("x-agent-id", owner)
+        .body(Body::empty())
+        .unwrap();
+    let (s_owner, b_owner) = decode(&r, owner_req).await;
+    assert_eq!(s_owner, StatusCode::OK, "body={b_owner}");
+    assert_eq!(
+        b_owner["found"], true,
+        "owner must still resolve the alias; body={b_owner}"
+    );
 });
 
 pg_test!(pg_entity_register_invalid_name_is_400, url, {

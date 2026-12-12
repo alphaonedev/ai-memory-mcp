@@ -25,6 +25,18 @@
 //! production spawn without either routing it through the chokepoint or
 //! tripping the gate.
 //!
+//! Since #10176 a second, compiler-resolved gate covers the same entry
+//! points: `clippy.toml` lists both chokepoints, the std and tokio
+//! `Command::new`, the `assert_cmd` constructors and the libc process-start
+//! functions under `disallowed-methods`, and `src/lib.rs` re-denies that
+//! lint. A call through any alias, re-export or macro is therefore a clippy
+//! error in the code the clippy jobs compile, unless its item carries an
+//! `#[expect(clippy::disallowed_methods, reason = "...")]` that is an exact
+//! row of `tests/test_child_spawner_isolation_10176.rs`. That gate does not
+//! see a second call inside an item that already carries the expectation,
+//! code outside the compiled targets and features, or a process started by
+//! a dependency or by a program not built from this repository.
+//!
 //! # Wired production spawn sites (#1937 acceptance item 1)
 //!
 //! | Site | Program | Caller const |
@@ -34,6 +46,7 @@
 //! | `cli::wrap::build_command_for_strategy` | wrapped agent | [`CALLER_CLI_WRAP_AGENT`] |
 //! | `hooks::executor` exec path | hook command | [`CALLER_HOOK_EXEC`] |
 //! | `hooks::executor` daemon path | hook command | [`CALLER_HOOK_DAEMON`] |
+//! | `cli::wake_listen::run_exec_hook` | `/bin/sh -c <hook>` | [`CALLER_CLI_WAKE_LISTEN_HOOK`] |
 //!
 //! # Keyless-context handling (#1937 design guidance, M-PANIC-IS-STOP)
 //!
@@ -99,6 +112,15 @@ pub const CALLER_HOOK_EXEC: &str = "hooks::executor::exec_fire";
 /// Caller slug for the long-lived daemon-mode hook-command spawn in
 /// `crate::hooks::executor` (`DaemonExecutor`).
 pub const CALLER_HOOK_DAEMON: &str = "hooks::executor::daemon_connect";
+
+/// Caller slug for the `ai-memory wake-listen --exec` hook spawn in
+/// `crate::cli::wake_listen::run_exec_hook` (#3470).
+///
+/// Distinct from [`CALLER_HOOK_EXEC`] on purpose: that one is the governance
+/// hook chain, this one is an operator-supplied wake notifier, and an auditor
+/// reading a spawn row must be able to tell which authority launched a shell
+/// without decoding argv.
+pub const CALLER_CLI_WAKE_LISTEN_HOOK: &str = "cli::wake_listen::run_exec_hook";
 
 /// Field separator for the canonical spawn-audit pre-image. A single ASCII
 /// `|` mirrors the [`crate::egress::emit_inference_egress_refusal`] pre-image
@@ -230,9 +252,15 @@ pub fn emit_spawn_audit_best_effort(argv0: &str, caller: &str) {
 /// best-effort signed `process.spawn_audited` row for `program` + `caller`,
 /// then returns a fresh `std::process::Command::new(program)` for the caller
 /// to configure (args / env / stdio) and spawn. Every production
-/// `std::process::Command` launch MUST route through here — the CI gate
-/// forbids a raw `Command::new` in production code outside this module.
+/// `std::process::Command` launch MUST route through here: a raw
+/// `Command::new` elsewhere is a clippy `disallowed_methods` error unless its
+/// item carries a reasoned expectation pinned as a #10176 allowlist row (see
+/// the module docs for what that gate does not see).
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#1937 audited spawn chokepoint: the production std Command constructor; the program is a caller argument (#10176 gate row)"
+)]
 pub fn audited_command<S: AsRef<OsStr>>(program: S, caller: &str) -> std::process::Command {
     emit_spawn_audit_best_effort(&argv0_lossy(program.as_ref()), caller);
     std::process::Command::new(program)
@@ -245,6 +273,10 @@ pub fn audited_command<S: AsRef<OsStr>>(program: S, caller: &str) -> std::proces
 /// transient-errno retry ladder, so the audit row is emitted exactly once per
 /// logical spawn (not per retry).
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#1937 audited spawn chokepoint: the production tokio Command constructor; the program is a caller argument (#10176 gate row)"
+)]
 pub fn audited_tokio_command<S: AsRef<OsStr>>(program: S, caller: &str) -> tokio::process::Command {
     // M4 / rust `M-BLOCKING-IN-ASYNC` / `async-spawn-blocking` (#2007): the
     // best-effort emit opens a sqlite connection via `crate::db::open` — the full
@@ -317,6 +349,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "builds an audited Command for the system tool true and never spawns it; pins the #1937 chokepoint (#10176 gate row)"
+    )]
     fn audited_command_returns_a_usable_command() {
         // The chokepoint returns a configurable Command even with no audit
         // target seeded; the spawn must never be blocked by the audit.
@@ -327,6 +363,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "builds an audited tokio Command for the system tool true and never spawns it; pins the #1937 chokepoint (#10176 gate row)"
+    )]
     async fn tokio_chokepoint_returns_usable_command_off_reactor() {
         // #2007 — inside a tokio runtime the audit emit is routed onto the
         // blocking pool (the `Handle::try_current().Ok` arm), so the chokepoint
@@ -365,7 +405,7 @@ mod tests {
         assert_eq!(count, 1, "exactly one process.spawn_audited row expected");
         // The row is a first-class member of the chain — verify_audit_trail
         // walks it and reports a clean, intact chain.
-        let report = crate::signed_events::verify_audit_trail(&conn, None).expect("verify");
+        let report = crate::signed_events::verify_audit_trail(&conn, None, None).expect("verify");
         assert!(report.chain_intact, "chain must be intact: {report:?}");
         assert_eq!(
             report.total_events, 1,

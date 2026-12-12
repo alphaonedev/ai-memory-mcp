@@ -44,10 +44,15 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use ai_memory::governance::audit as witness;
 use ai_memory::models::ConditionType;
 use ai_memory::signed_events::{
-    CauseBinding, SignedEvent, TruncationCheck, WitnessCheck, append_signed_event,
-    force_emit_audit_head_witness, payload_hash, verify_audit_trail,
+    CauseBinding, HeadHashCheck, SignedEvent, TruncationCheck, WitnessCheck, append_signed_event,
+    canonical_chain_bytes, force_emit_audit_head_witness, payload_hash,
+    try_force_emit_audit_head_witness, verify_audit_trail,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
+
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 /// Process-global serialisation for the witness ENV + throttle static.
 fn env_lock() -> &'static Mutex<()> {
@@ -67,11 +72,15 @@ fn fresh_dir(label: &str) -> tempfile::TempDir {
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".local-runs")
         .join("issue-1822-witness");
-    std::fs::create_dir_all(&root).ok();
-    tempfile::Builder::new()
+    // #7241 (G4): create the fixture directories owner-only, whatever the host
+    // umask, so the key-dir guard (#3198) sees 0700 and not 0775.
+    key_dir_sandbox::mkdir_0700(&root);
+    let dir = tempfile::Builder::new()
         .prefix(&format!("{label}-"))
         .tempdir_in(&root)
-        .expect("tempdir under .local-runs")
+        .expect("tempdir under .local-runs");
+    key_dir_sandbox::mkdir_0700(dir.path());
+    dir
 }
 
 fn open_db(dir: &std::path::Path) -> (PathBuf, Connection) {
@@ -158,7 +167,7 @@ fn row_only_delete_is_caught_by_witness_but_not_the_old_oracle() {
     drop(conn);
 
     let conn = ai_memory::db::open(&path).expect("reopen");
-    let report = verify_audit_trail(&conn, None).expect("verify");
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
     // The OLD oracle still reads clean: no gap, chain contiguous.
     assert!(
         report.chain_intact && report.sequence_gaps.is_empty(),
@@ -184,11 +193,14 @@ fn row_only_delete_is_caught_by_witness_but_not_the_old_oracle() {
     let args = ai_memory::cli::verify_audit_trail::VerifyAuditTrailArgs {
         since: None,
         json: false,
+        store_url: None,
+        audit_pubkey: None,
     };
     let mut so = Vec::<u8>::new();
     let mut se = Vec::<u8>::new();
     let mut out = ai_memory::cli::CliOutput::from_std(&mut so, &mut se);
-    let code = ai_memory::cli::verify_audit_trail::run(&path, &args, &mut out).expect("cli run");
+    let code =
+        ai_memory::cli::verify_audit_trail::run(&path, &args, None, &mut out).expect("cli run");
     assert_eq!(code, 1, "CLI must exit 1 on a witnessed truncation");
 
     clear_witness_env();
@@ -222,7 +234,7 @@ fn delete_both_under_require_flips_unknown_to_dirty() {
     std::fs::remove_file(kdir.path().join(witness::HEAD_ANCHOR_LOG_FILENAME)).ok();
 
     // Without require-mode: no witness anchor ⇒ Unknown ⇒ withheld (clean).
-    let report = verify_audit_trail(&conn, None).expect("verify permissive");
+    let report = verify_audit_trail(&conn, None, None).expect("verify permissive");
     assert_eq!(
         report.witness,
         WitnessCheck::Unknown,
@@ -237,7 +249,7 @@ fn delete_both_under_require_flips_unknown_to_dirty() {
     unsafe {
         std::env::set_var(witness::REQUIRE_WITNESS_ENV, "1");
     }
-    let report = verify_audit_trail(&conn, None).expect("verify required");
+    let report = verify_audit_trail(&conn, None, None).expect("verify required");
     assert_eq!(
         report.witness,
         WitnessCheck::Missing,
@@ -286,6 +298,7 @@ fn head_resigned_under_daemon_key_is_forged_by_the_pin() {
     let forged = witness::build_signed_witness_checkpoint(
         &forged_dual,
         None,
+        None,
         chrono::Utc::now().timestamp() + 10, // ensure it is the "latest"
         &daemon_kp,
     )
@@ -298,7 +311,7 @@ fn head_resigned_under_daemon_key_is_forged_by_the_pin() {
     );
     ai_memory::checkpoints::insert(&conn, &forged).expect("insert forged cp");
 
-    let report = verify_audit_trail(&conn, None).expect("verify");
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
     assert!(
         matches!(report.witness, WitnessCheck::Forged { .. }),
         "the K1 pin must reject the wrong-key anchor as Forged (NOT NotDetected); \
@@ -329,7 +342,7 @@ fn memory_revisions_tail_truncation_is_caught() {
     conn.execute("DELETE FROM memory_revisions WHERE sequence IN (2, 3)", [])
         .expect("truncate memory_revisions tail");
 
-    let report = verify_audit_trail(&conn, None).expect("verify");
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
     assert_eq!(
         report.witness,
         WitnessCheck::Detected {
@@ -357,7 +370,7 @@ fn unknown_withholds_without_require_mode() {
     // A clean chain with NO witness anchor ever emitted.
     append_rows(&conn, 4);
 
-    let report = verify_audit_trail(&conn, None).expect("verify");
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
     assert_eq!(
         report.witness,
         WitnessCheck::Unknown,
@@ -434,7 +447,8 @@ fn run_shutdown_flush(db: &ai_memory::handlers::Db) {
         .enable_all()
         .build()
         .expect("tokio runtime")
-        .block_on(ai_memory::daemon_runtime::shutdown_witness_flush_and_checkpoint(db));
+        .block_on(ai_memory::daemon_runtime::shutdown_witness_flush_and_checkpoint(db))
+        .unwrap();
 }
 
 #[test]
@@ -508,15 +522,65 @@ fn daemon_shutdown_path_wires_the_witness_flush() {
     ))
     .expect("read daemon_runtime.rs");
     assert!(
-        src.contains("shutdown_witness_flush_and_checkpoint(&checkpoint_state)"),
+        src.contains("shutdown_witness_flush_and_checkpoint(&certification_state)"),
         "serve()'s post-quiesce shutdown block must call \
          shutdown_witness_flush_and_checkpoint"
     );
     assert!(
-        src.contains("force_emit_audit_head_witness(&lock.0)"),
+        src.contains("try_force_emit_audit_head_witness(&lock.0)"),
         "the shutdown flush helper must force-emit the audit-head witness \
          before the final WAL checkpoint"
     );
+}
+
+#[test]
+fn strict_shutdown_witness_rejects_corrupt_enrolled_custody() {
+    let _g = lock();
+    let kdir = fresh_dir("strict-corrupt-keys");
+    let ddir = fresh_dir("strict-corrupt-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+    append_rows(&conn, 1);
+
+    std::fs::write(
+        kdir.path()
+            .join(format!("{}.priv", witness::WITNESS_KEY_LABEL)),
+        b"corrupt",
+    )
+    .expect("corrupt enrolled witness private key");
+
+    let error = try_force_emit_audit_head_witness(&conn)
+        .expect_err("strict shutdown certification must reject corrupt custody");
+    assert!(
+        error
+            .to_string()
+            .contains("custody is enrolled but unloadable"),
+        "unexpected error: {error:#}"
+    );
+    clear_witness_env();
+}
+
+#[test]
+fn strict_shutdown_witness_propagates_anchor_append_failure() {
+    let _g = lock();
+    let kdir = fresh_dir("strict-anchor-keys");
+    let ddir = fresh_dir("strict-anchor-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+    append_rows(&conn, 1);
+
+    // A directory at the log path deterministically makes OpenOptions fail,
+    // including when tests run with elevated filesystem privileges.
+    std::fs::create_dir(kdir.path().join(witness::HEAD_ANCHOR_LOG_FILENAME))
+        .expect("install anchor-path fault");
+
+    let error = try_force_emit_audit_head_witness(&conn)
+        .expect_err("strict shutdown certification must propagate anchor failure");
+    assert!(
+        error.to_string().contains("open head-anchor log"),
+        "unexpected error: {error:#}"
+    );
+    clear_witness_env();
 }
 
 // ── (g) grep-guard: the pg append chokepoint references the emitters ──
@@ -528,10 +592,35 @@ fn pg_append_chokepoint_references_witness_and_watermark_emitters() {
         "/src/store/postgres.rs"
     ))
     .expect("read postgres.rs");
-    // The pg chokepoint must wire the #1850 watermark (item 7) ...
+    // The pg chokepoint must wire the #1850 watermark (item 7) ... #7241: it
+    // builds a pending anchor in the tx, and the commit helper records it
+    // only AFTER the COMMIT succeeds (never for a rolled-back append).
     assert!(
-        src.contains("maybe_record_audit_watermark"),
-        "pg chokepoint must call maybe_record_audit_watermark (item 7 parity)"
+        src.contains("PendingAuditAnchor::watermark("),
+        "pg chokepoint must build the watermark anchor (item 7 parity)"
+    );
+    let commit_helper = src
+        .split("pub(crate) async fn pg_commit_and_emit(")
+        .nth(1)
+        .expect("pg_commit_and_emit must exist (#7241)");
+    let commit_at = commit_helper
+        .find("tx.commit().await?")
+        .expect("helper commits");
+    let emit_at = commit_helper
+        .find("anchor.emit_after_commit()")
+        .expect("helper emits the anchor");
+    assert!(
+        commit_at < emit_at,
+        "the watermark anchor must be recorded only after the COMMIT (#7241)"
+    );
+    let audit_src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/governance/audit.rs"
+    ))
+    .expect("read audit.rs");
+    assert!(
+        audit_src.contains("maybe_record_audit_watermark(w.head_sequence"),
+        "the post-commit emit must reach maybe_record_audit_watermark (item 7 parity)"
     );
     // ... and the #1822 dual-chain witness emitter (item 6).
     assert!(
@@ -586,6 +675,14 @@ mod postgres_parity {
         let id = uuid::Uuid::new_v4().to_string();
         let agent = format!("ai:1822-{}", uuid::Uuid::new_v4());
         let ts = chrono::Utc::now();
+        // ISOLATION-SAFETY: `sequence` is UNIQUE and the shared postgres DB
+        // accumulates audit rows across the whole suite, so a hardcoded
+        // `sequence = 1` collides. Compute the next free sequence from the head.
+        let base_seq: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM signed_events")
+                .fetch_one(pg.pool())
+                .await
+                .expect("read signed_events head");
         sqlx::query(
             "INSERT INTO signed_events \
                 (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
@@ -600,7 +697,7 @@ mod postgres_parity {
         .bind("unsigned")
         .bind(ts)
         .bind(ai_memory::signed_events::ZERO_HASH.to_vec())
-        .bind(1_i64)
+        .bind(base_seq + 1)
         .bind(Option::<Vec<u8>>::None)
         .execute(pg.pool())
         .await
@@ -613,7 +710,7 @@ mod postgres_parity {
             revisions_head_sequence: 0,
             revisions_head_hash: "00".to_string(),
         };
-        let cp = witness::build_signed_witness_checkpoint(&dual, None, ts.timestamp(), &kp)
+        let cp = witness::build_signed_witness_checkpoint(&dual, None, None, ts.timestamp(), &kp)
             .expect("build cp");
         sqlx::query(
             "INSERT INTO checkpoints \
@@ -642,7 +739,7 @@ mod postgres_parity {
         .await
         .expect("insert pg witness cp");
 
-        let report = pg.verify_audit_trail(None).await.expect("pg verify");
+        let report = pg.verify_audit_trail(None, None).await.expect("pg verify");
         assert!(
             matches!(report.witness, WitnessCheck::Detected { .. }),
             "pg verify twin must surface the witness Detected verdict (K3); report={report:?}"
@@ -662,4 +759,424 @@ mod postgres_parity {
             .ok();
         clear_witness_env();
     }
+
+    /// v1.0.0 #2203 F2 (CWE-354) — the pg head-hash test the gap that hid the
+    /// bug LACKED. The pg append chokepoint anchors the head hash from the
+    /// in-memory NANOSECOND `Utc::now()`, while the verifier recomputes from the
+    /// MICRO-precision `TIMESTAMPTZ` readback — before the fix the two differed on
+    /// nearly every row → a FALSE `HeadHashCheck::Mismatch` on a CLEAN pg chain.
+    /// This drives the REAL pg append path (`emit_spawn_audit` → nanosecond ts),
+    /// forces a REAL off-table watermark, and asserts the clean chain reads
+    /// `NotDetected`; a real same-length rewrite of the anchored (head) row then
+    /// reads `Mismatch` (#2202, at the anchored sequence). No enrolled witness —
+    /// the forensic-watermark lane is the #1873 headline.
+    #[tokio::test]
+    #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — live postgres"]
+    async fn pg_head_hash_clean_chain_not_detected_and_rewrite_mismatch() {
+        let Some(pg) = live_pg().await else {
+            return;
+        };
+        // #2843 test-isolation: the lan-parity Pass-2 suite serializes every
+        // live-pg test binary against the SHARED `ai_memory_test` DB. Sibling
+        // #1831 G17 M-of-N recovery tests seed `agent_lineage` rows for
+        // `ai:rec-*` agents with no matching signed_events witness, so a stale
+        // residue makes `verify_audit_trail` correctly return
+        // `lineage: Forged` — which is NOT what this head-hash test exercises.
+        // Clear the lineage table so the clean-chain precondition is
+        // order-independent (agent_lineage is NOT part of the signed_events
+        // hash chain, so this never perturbs the head-hash / truncation /
+        // chain-intact axes under test). Fresh-DB runs start empty → no-op.
+        sqlx::query("DELETE FROM agent_lineage")
+            .execute(pg.pool())
+            .await
+            .ok();
+        let fdir = fresh_dir("pg-hh-forensic");
+        // Live forensic sink so `maybe_record_audit_watermark` writes and
+        // `last_audit_watermark` reads (process-global; torn down at the end).
+        witness::init(fdir.path(), None).expect("forensic init");
+
+        let base_seq: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM signed_events")
+                .fetch_one(pg.pool())
+                .await
+                .expect("read base head");
+
+        // Drive the REAL pg append path until a watermark is anchored. Each
+        // `emit_spawn_audit` stamps `Utc::now()` (nanoseconds) — the exact F2 skew
+        // surface — and appends through `pg_append_signed_event_with_chain`.
+        // #7115: derive the scoped genesis DB identity with GENESIS_ROW_SQL and
+        // db_id_from_genesis_parts so `last_audit_watermark` matches the stamped
+        // watermark instead of filtering it out under `None`.
+        let mut anchored: Option<i64> = None;
+        for i in 0..300 {
+            pg.emit_spawn_audit(&format!("argv0-{i}"), "1822-f2-headhash")
+                .await;
+            let genesis: Option<(String, String, Vec<u8>)> =
+                sqlx::query_as(ai_memory::signed_events::GENESIS_ROW_SQL)
+                    .fetch_optional(pg.pool())
+                    .await
+                    .expect("read pg genesis row");
+            let db_id = genesis.map(|(gid, gagent, gpayload)| {
+                ai_memory::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload)
+            });
+            if let Some((seq, _)) = witness::last_audit_watermark(db_id.as_deref()) {
+                anchored = Some(seq); // fired on the just-appended head → anchored == head
+                break;
+            }
+        }
+        let anchored = anchored.unwrap_or_else(|| {
+            witness::shutdown();
+            panic!(
+                "#7115: no db_id-scoped audit watermark fired within 300 pg appends \
+                 (refusing to silently pass without running head-hash assertions)"
+            );
+        });
+
+        // CLEAN chain: the anchored row survives intact → the micros-readback
+        // recompute MATCHES the anchor (also micros, post-#2203) → NotDetected.
+        let report = pg
+            .verify_audit_trail(None, None)
+            .await
+            .expect("pg verify clean");
+        assert_eq!(
+            report.head_hash,
+            HeadHashCheck::NotDetected,
+            "a CLEAN pg chain must read NotDetected — the #2203 anchor/recompute precision \
+             skew (nanos vs micros) is fixed; report={report:?}"
+        );
+        // #2843: assert on the axes THIS test exercises (head-hash clean +
+        // no truncation + intact chain + no sequence gaps) rather than a
+        // blanket `is_clean()`. The lineage/role_separation/rollback axes are
+        // seeded by unrelated concerns on the shared parity DB and are not what
+        // `pg_head_hash_clean_chain` is testing (#1822/#2202/#2203).
+        assert_eq!(
+            report.truncation,
+            TruncationCheck::NotDetected,
+            "a CLEAN pg chain must read no truncation; report={report:?}"
+        );
+        assert!(
+            report.chain_intact,
+            "a CLEAN pg chain must stay intact; report={report:?}"
+        );
+        assert!(
+            report.sequence_gaps.is_empty(),
+            "a CLEAN pg chain must have no sequence gaps; report={report:?}"
+        );
+
+        // SAME-LENGTH rewrite of the anchored (head) row → the at-anchored-seq
+        // recompute differs from the anchor → Mismatch (#2202 on pg).
+        sqlx::query("UPDATE signed_events SET payload_hash = $1 WHERE sequence = $2")
+            .bind(vec![0x11u8; 32])
+            .bind(anchored)
+            .execute(pg.pool())
+            .await
+            .expect("rewrite anchored row");
+        let report2 = pg
+            .verify_audit_trail(None, None)
+            .await
+            .expect("pg verify rewritten");
+        match &report2.head_hash {
+            HeadHashCheck::Mismatch { chain, .. } => assert_eq!(chain, "signed_events"),
+            other => {
+                panic!("expected pg head_hash Mismatch after rewrite, got {other:?}; {report2:?}")
+            }
+        }
+        assert!(
+            !report2.is_clean(),
+            "rewrite must dirty; report={report2:?}"
+        );
+
+        // Cleanup: delete our tail rows (removes the tamper + the appended rows),
+        // and tear down the process-global forensic sink so no watermark leaks.
+        sqlx::query("DELETE FROM signed_events WHERE sequence > $1")
+            .bind(base_seq)
+            .execute(pg.pool())
+            .await
+            .ok();
+        witness::shutdown();
+    }
+}
+
+// ── (#1873) witness-anchor head-hash lane: SAME-LENGTH suffix rewrite ──
+// The witness checkpoint records the REAL head hashes of BOTH chains, so a
+// same-length rewrite (equal row count, recomputed prev_hash) of either head
+// row — which the seq-only WitnessCheck cannot see — is caught by the
+// #1873 head-hash anchor folded into `report.head_hash`.
+
+#[test]
+fn witness_signed_events_same_length_rewrite_is_head_hash_mismatch() {
+    let _g = lock();
+    let kdir = fresh_dir("h-keys");
+    let ddir = fresh_dir("h-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+
+    append_rows(&conn, 5);
+    for i in 0..3 {
+        append_rev_leaf(&conn, &format!("mem-{i}"));
+    }
+    force_emit_audit_head_witness(&conn); // binds the REAL signed + mem heads
+
+    // Baseline: both heads match their witnessed hashes.
+    let clean = verify_audit_trail(&conn, None, None).expect("verify clean");
+    assert_eq!(
+        clean.head_hash,
+        HeadHashCheck::NotDetected,
+        "clean={clean:?}"
+    );
+    assert!(clean.is_clean(), "clean={clean:?}");
+
+    // SAME-LENGTH rewrite of the signed_events head row (row count + sequences
+    // unchanged; nothing links from the head → chain walk + seq-only witness
+    // stay clean; only the head-hash anchor catches it).
+    conn.execute(
+        "UPDATE signed_events SET payload_hash = ?1 \
+         WHERE sequence = (SELECT MAX(sequence) FROM signed_events)",
+        params![vec![0xEEu8; 32]],
+    )
+    .expect("rewrite signed head in place");
+
+    let report = verify_audit_trail(&conn, None, None).expect("verify rewritten");
+    assert!(report.chain_intact, "report={report:?}");
+    assert_eq!(
+        report.witness,
+        WitnessCheck::NotDetected,
+        "report={report:?}"
+    );
+    match &report.head_hash {
+        HeadHashCheck::Mismatch { chain, .. } => assert_eq!(chain, "signed_events"),
+        other => panic!("expected signed_events head-hash Mismatch, got {other:?}; {report:?}"),
+    }
+    assert!(
+        !report.is_clean(),
+        "same-length rewrite must dirty; report={report:?}"
+    );
+
+    clear_witness_env();
+}
+
+#[test]
+fn witness_memory_revisions_same_length_rewrite_is_head_hash_mismatch() {
+    let _g = lock();
+    let kdir = fresh_dir("i-keys");
+    let ddir = fresh_dir("i-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+
+    append_rows(&conn, 3);
+    for i in 0..4 {
+        append_rev_leaf(&conn, &format!("mem-{i}"));
+    }
+    force_emit_audit_head_witness(&conn); // binds the REAL signed + mem heads
+
+    let clean = verify_audit_trail(&conn, None, None).expect("verify clean");
+    assert_eq!(
+        clean.head_hash,
+        HeadHashCheck::NotDetected,
+        "clean={clean:?}"
+    );
+
+    // SAME-LENGTH rewrite of the memory_revisions head row: flip a field the
+    // canonical revision bytes commit (`namespace`) at MAX(sequence).
+    conn.execute(
+        "UPDATE memory_revisions SET namespace = 'tampered' \
+         WHERE sequence = (SELECT MAX(sequence) FROM memory_revisions)",
+        [],
+    )
+    .expect("rewrite memory_revisions head in place");
+
+    let report = verify_audit_trail(&conn, None, None).expect("verify rewritten");
+    match &report.head_hash {
+        HeadHashCheck::Mismatch { chain, .. } => assert_eq!(chain, "memory_revisions"),
+        other => {
+            panic!("expected memory_revisions head-hash Mismatch, got {other:?}; {report:?}")
+        }
+    }
+    assert!(
+        !report.is_clean(),
+        "a memory_revisions same-length rewrite must dirty; report={report:?}"
+    );
+
+    clear_witness_env();
+}
+
+// ── (#2202) witness head-hash lane: rewrite BELOW the head after appends ──
+// The #1873 residual-1 the equal-sequence gate missed also applies to the
+// witness lane: after the witness binds head W the daemon appends more rows, so
+// db_head > W and the equal-sequence gate never consults the witnessed head
+// hash. The at-anchored-sequence compare (#2202) catches it. The witness
+// anchor is consumed through the K1 pin + signature gate (#2203 F3), which the
+// enrolled+force-emitted checkpoint satisfies.
+
+/// Recompute + write `signed_events` row `seq`'s `prev_hash` from its
+/// predecessor's canonical bytes (the faithful whole-suffix-rewrite step that
+/// keeps the chain walk intact so only the head-hash anchor convicts).
+fn relink_prev_hash(conn: &Connection, seq: i64) {
+    let prev_hash: Vec<u8> = conn
+        .query_row(
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, sequence, cause_hash \
+             FROM signed_events WHERE sequence = ?1",
+            params![seq - 1],
+            |row| {
+                let ev = SignedEvent {
+                    id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    event_type: row.get(2)?,
+                    payload_hash: row.get(3)?,
+                    signature: row.get(4)?,
+                    attest_level: row.get(5)?,
+                    timestamp: row.get(6)?,
+                    sequence: row.get(7)?,
+                    cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
+                    prev_hash: Vec::new(),
+                };
+                let mut h = Sha256::new();
+                h.update(canonical_chain_bytes(&ev));
+                Ok(h.finalize().to_vec())
+            },
+        )
+        .expect("read predecessor row");
+    conn.execute(
+        "UPDATE signed_events SET prev_hash = ?1 WHERE sequence = ?2",
+        params![prev_hash, seq],
+    )
+    .expect("relink prev_hash");
+}
+
+/// (PASSIVE) — witness binds signed head W (=5); the daemon appends 3 rows
+/// (`db_head` = 8 > W); a same-length whole-suffix rewrite then spans row W. The
+/// equal-sequence gate skips the witnessed hash (8 != 5) → clean; the
+/// at-anchored-seq compare recomputes row W and convicts.
+#[test]
+fn witness_signed_events_rewrite_below_head_after_appends_is_head_hash_mismatch() {
+    let _g = lock();
+    let kdir = fresh_dir("j-keys");
+    let ddir = fresh_dir("j-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+
+    append_rows(&conn, 5);
+    for i in 0..3 {
+        append_rev_leaf(&conn, &format!("mem-{i}"));
+    }
+    force_emit_audit_head_witness(&conn); // binds signed head = 5
+    let anchored = 5i64;
+    // Daemon appends 3 more signed rows AFTER the witness → db_head = 8.
+    append_rows(&conn, 3);
+
+    // Baseline: the witnessed row (5) is intact → MATCHES its witnessed hash
+    // even though the head (8) has moved past it (the #2202 at-anchored-seq
+    // compare; the equal-sequence gate returned Unknown here).
+    let base = verify_audit_trail(&conn, None, None).expect("verify baseline");
+    assert_eq!(base.head_sequence, 8, "base={base:?}");
+    assert_eq!(base.head_hash, HeadHashCheck::NotDetected, "base={base:?}");
+    assert!(base.is_clean(), "base={base:?}");
+
+    // SAME-LENGTH rewrite of the WITNESSED signed_events row + relink.
+    conn.execute(
+        "UPDATE signed_events SET payload_hash = ?1 WHERE sequence = ?2",
+        params![vec![0xEEu8; 32], anchored],
+    )
+    .expect("rewrite witnessed row payload in place");
+    relink_prev_hash(&conn, anchored + 1);
+
+    let report = verify_audit_trail(&conn, None, None).expect("verify rewritten");
+    assert!(report.chain_intact, "report={report:?}");
+    assert_eq!(
+        report.witness,
+        WitnessCheck::NotDetected,
+        "db_head (8) >= witnessed (5) → the seq-only witness reads clean; report={report:?}"
+    );
+    match &report.head_hash {
+        HeadHashCheck::Mismatch { chain, .. } => assert_eq!(chain, "signed_events"),
+        other => panic!("expected signed_events head-hash Mismatch, got {other:?}; {report:?}"),
+    }
+    assert!(!report.is_clean(), "report={report:?}");
+
+    clear_witness_env();
+}
+
+/// (ACTIVE) — even at head == witnessed W, rewrite row W and append ONE linked
+/// row → head = W+1, so the equal-sequence gate withholds. The at-anchored-seq
+/// compare convicts.
+#[test]
+fn witness_signed_events_rewrite_then_append_one_row_is_head_hash_mismatch() {
+    let _g = lock();
+    let kdir = fresh_dir("l-keys");
+    let ddir = fresh_dir("l-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+
+    append_rows(&conn, 5);
+    force_emit_audit_head_witness(&conn); // binds signed head = 5, head == W
+    let anchored = 5i64;
+
+    conn.execute(
+        "UPDATE signed_events SET payload_hash = ?1 WHERE sequence = ?2",
+        params![vec![0xDDu8; 32], anchored],
+    )
+    .expect("rewrite witnessed head row in place");
+    append_row(&conn, b"attacker-appended-linked-row"); // head → 6
+
+    let report = verify_audit_trail(&conn, None, None).expect("verify");
+    assert_eq!(report.head_sequence, anchored + 1, "report={report:?}");
+    assert!(report.chain_intact, "report={report:?}");
+    assert_eq!(
+        report.witness,
+        WitnessCheck::NotDetected,
+        "report={report:?}"
+    );
+    match &report.head_hash {
+        HeadHashCheck::Mismatch { chain, .. } => assert_eq!(chain, "signed_events"),
+        other => panic!("expected signed_events head-hash Mismatch, got {other:?}; {report:?}"),
+    }
+    assert!(!report.is_clean(), "report={report:?}");
+
+    clear_witness_env();
+}
+
+/// (PASSIVE, revisions lane) — witness binds `memory_revisions` head W (=4); more
+/// revision leaves are appended (rev `db_head` = 7 > W); a same-length rewrite of
+/// the witnessed revision row is caught only at the anchored sequence.
+#[test]
+fn witness_memory_revisions_rewrite_below_head_after_appends_is_head_hash_mismatch() {
+    let _g = lock();
+    let kdir = fresh_dir("m-keys");
+    let ddir = fresh_dir("m-db");
+    let _kp = enrol_witness(kdir.path());
+    let (_path, conn) = open_db(ddir.path());
+
+    append_rows(&conn, 3);
+    for i in 0..4 {
+        append_rev_leaf(&conn, &format!("mem-{i}"));
+    }
+    force_emit_audit_head_witness(&conn); // binds memory_revisions head = 4
+    let anchored_rev = 4i64;
+    // Append 3 more revision leaves AFTER the witness → rev db_head = 7.
+    for i in 4..7 {
+        append_rev_leaf(&conn, &format!("mem-{i}"));
+    }
+
+    let base = verify_audit_trail(&conn, None, None).expect("verify baseline");
+    assert_eq!(base.head_hash, HeadHashCheck::NotDetected, "base={base:?}");
+
+    // SAME-LENGTH rewrite of the WITNESSED memory_revisions row (flip a field
+    // its canonical bytes commit — `namespace`).
+    conn.execute(
+        "UPDATE memory_revisions SET namespace = 'tampered' WHERE sequence = ?1",
+        params![anchored_rev],
+    )
+    .expect("rewrite witnessed memory_revisions row in place");
+
+    let report = verify_audit_trail(&conn, None, None).expect("verify rewritten");
+    match &report.head_hash {
+        HeadHashCheck::Mismatch { chain, .. } => assert_eq!(chain, "memory_revisions"),
+        other => {
+            panic!("expected memory_revisions head-hash Mismatch, got {other:?}; {report:?}")
+        }
+    }
+    assert!(!report.is_clean(), "report={report:?}");
+
+    clear_witness_env();
 }

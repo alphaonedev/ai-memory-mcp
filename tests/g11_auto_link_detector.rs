@@ -18,6 +18,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 
 /// Build the reference detector binary and return the absolute
 /// path to it.
@@ -44,6 +46,10 @@ fn detector_bin() -> &'static PathBuf {
     BIN.get_or_init(build_detector_once)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn build_detector_once() -> PathBuf {
     let manifest_path = std::env::current_dir()
         .expect("cwd")
@@ -65,10 +71,8 @@ fn build_detector_once() -> PathBuf {
         .join(".local-runs")
         .join("g11-auto-link-detector");
     std::fs::create_dir_all(&scratch_root).ok();
-    let target_dir = scratch_root.join(format!(
-        "ai-memory-auto-link-detector-target-{}",
-        std::process::id()
-    ));
+    // #7259 — one stable dir, not one per process (nextest = process per test).
+    let target_dir = scratch_root.join("ai-memory-auto-link-detector-target");
 
     let status = Command::new("cargo")
         .args([
@@ -90,20 +94,18 @@ fn build_detector_once() -> PathBuf {
 
 /// Pipe `envelope` to the detector in one-shot mode and return
 /// the parsed decision JSON.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the auto-link-detector helper binary built from this repo by this test (child env isolation: #10183)"
+)]
 fn run_once(bin: &Path, envelope: &Value) -> Value {
-    use std::io::Write;
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn detector");
-    {
-        let stdin = child.stdin.as_mut().expect("stdin");
-        stdin
-            .write_all(envelope.to_string().as_bytes())
-            .expect("write envelope");
-    }
+    child_stdin_report::write_open(&mut child, "envelope", envelope.to_string().as_bytes());
     let output = child.wait_with_output().expect("wait detector");
     assert!(
         output.status.success(),

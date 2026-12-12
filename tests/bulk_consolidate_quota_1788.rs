@@ -12,14 +12,16 @@
 //! #1788 describes). The postgres-wide non-enforcement is the distinct,
 //! broader #1795.
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -37,9 +39,9 @@ fn permissive_attestation_for_tests() {
     // the process lifetime, set before the caller issues any gated store.
     ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
 }
-fn build_test_router() -> (axum::Router, std::path::PathBuf, NamedTempFile) {
+fn build_test_router() -> (axum::Router, std::path::PathBuf, SidecarTempFile) {
     permissive_attestation_for_tests();
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -66,7 +68,7 @@ fn build_test_router() -> (axum::Router, std::path::PathBuf, NamedTempFile) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -75,17 +77,30 @@ fn build_test_router() -> (axum::Router, std::path::PathBuf, NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, db_path, f)
@@ -167,10 +182,13 @@ async fn bulk_create_enforces_daily_quota_partial_fill_1788() {
         ))
         .unwrap();
     let resp = router.clone().oneshot(req).await.unwrap();
+    // #2588 — a PARTIAL fill is not an unqualified success. Pre-#2588 this
+    // asserted 200, which is the #2444/#2490 false-success shape: 3 of 8 rows
+    // landed and a client checking only the status saw "OK".
     assert_eq!(
         resp.status(),
-        StatusCode::OK,
-        "bulk returns 200 with created/errors"
+        StatusCode::MULTI_STATUS,
+        "bulk partial fill returns 207, not 200"
     );
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -185,6 +203,23 @@ async fn bulk_create_enforces_daily_quota_partial_fill_1788() {
         v["errors"].as_array().map(Vec::len),
         Some(5),
         "#1788: the 5 over-cap rows are rejected into errors[]: {v}"
+    );
+    // #2588 — the quota rejection is now TYPED, not the opaque "internal
+    // error" that hid 31,000 dropped rows behind an HTTP 200.
+    assert_eq!(
+        v["errors"][0]["code"], "QUOTA_EXCEEDED",
+        "#2588: quota rejections classify as QUOTA_EXCEEDED: {v}"
+    );
+    // #2551 — the reconciliation identity a fleet loader asserts on.
+    assert_eq!(v["sent"], 8, "{v}");
+    assert_eq!(
+        v["created"].as_u64().unwrap()
+            + v["updated"].as_u64().unwrap()
+            + v["deduped"].as_u64().unwrap()
+            + v["rejected"].as_u64().unwrap()
+            + v["pending"].as_array().unwrap().len() as u64,
+        8,
+        "#2551: created+updated+deduped+rejected+pending == sent: {v}"
     );
     assert_eq!(
         quota_count(&db_path, agent_id),

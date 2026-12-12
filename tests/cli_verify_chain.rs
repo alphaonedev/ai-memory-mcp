@@ -35,8 +35,16 @@ use tempfile::TempDir;
 // ─────────────────────────────────────────────────────────────────────
 
 /// Build the `ai-memory --db <path>` command with `AI_MEMORY_NO_CONFIG=1`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory_cmd(db_path: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db_path.to_str().unwrap()]);
     cmd
@@ -91,6 +99,7 @@ fn insert_signed_reflects_on(
         dst_id: target_id,
         relation: "reflects_on",
         observed_by: Some(&keypair.agent_id),
+        created_at: Some(&now),
         valid_from: Some(&now),
         valid_until: None,
     };

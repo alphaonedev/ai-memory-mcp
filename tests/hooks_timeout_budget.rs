@@ -46,6 +46,8 @@ use tempfile::TempDir;
 fn write_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     let path = dir.path().join(name);
     {
         let mut f = std::fs::File::create(&path).expect("create script");
@@ -59,6 +61,8 @@ fn write_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
 }
 
 fn cfg_for(command: PathBuf, event: HookEvent, timeout_ms: u32) -> HookConfig {
+    let _ =
+        ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_action| Ok(())));
     HookConfig {
         event,
         command,
@@ -176,17 +180,10 @@ fn index_class_deadline_is_1_second_via_public_api() {
     assert_eq!(class_deadline(EventClass::Index), Duration::from_secs(1));
 }
 
-#[test]
-fn transcript_class_deadline_is_5_seconds_via_public_api() {
-    assert_eq!(
-        event_class(HookEvent::PreTranscriptStore),
-        EventClass::Transcript
-    );
-    assert_eq!(
-        class_deadline(EventClass::Transcript),
-        Duration::from_secs(5)
-    );
-}
+// #2758 — `transcript_class_deadline_is_5_seconds_via_public_api` was
+// REMOVED with the `EventClass::Transcript` class: its only inhabitants were
+// the never-fired pre_/post_transcript_store events (no production
+// transcript-write path).
 
 // ---------------------------------------------------------------------------
 // L0.7-4 Tier C — chain.fire real-executor coverage

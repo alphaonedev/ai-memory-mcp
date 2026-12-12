@@ -39,7 +39,7 @@
 //!    `recall()` output is byte-identical before/after the sweep runs
 //!    (the key honesty guarantee — SHADOW mode, zero ranking change).
 
-use ai_memory::confidence::calibrate::calibrate_from_shadow;
+use ai_memory::confidence::calibrate::{CalibrationAudience, calibrate_from_shadow};
 use ai_memory::confidence::decay::decayed;
 use ai_memory::confidence::shadow::{backfill_recall_outcomes, observations_since, observe};
 use ai_memory::confidence::{DEFAULT_HALF_LIFE_DAYS, DeriveContext, derive};
@@ -257,7 +257,8 @@ fn calibration_produces_per_source_baselines_from_shadow() {
     observe(&conn, &m2.id, "ns", "user", 0.95, 0.65, &s, None).unwrap();
     observe(&conn, &m3.id, "ns", FIXTURE_SOURCE, 0.95, 0.30, &s, None).unwrap();
 
-    let report = calibrate_from_shadow(&conn, 30, Utc::now()).expect("calibrate");
+    let report = calibrate_from_shadow(&conn, 30, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate");
     assert_eq!(report.total_observations, 3);
     assert_eq!(report.baselines.len(), 2);
     let user = report
@@ -416,6 +417,7 @@ fn form_5_fields_round_trip_through_storage_layer() {
         None,
         None,
         None,
+        None, // #1834 valid_at (no as-of)
     )
     .expect("list");
     let back = rows.into_iter().find(|m| m.id == id).expect("found");
@@ -502,8 +504,13 @@ fn mcp_handler_calibrate_confidence_returns_baselines_envelope() {
     // It's `pub(super)`, so we exercise it through the public registry
     // wrapper: the same dispatch surface a real MCP client hits via
     // stdio JSON-RPC. The `report` envelope is identical.
-    let report = ai_memory::confidence::calibrate::calibrate_from_shadow(&conn, 30, Utc::now())
-        .expect("calibrate");
+    let report = ai_memory::confidence::calibrate::calibrate_from_shadow(
+        &conn,
+        30,
+        Utc::now(),
+        &CalibrationAudience::admin(),
+    )
+    .expect("calibrate");
 
     // Envelope shape: every documented field is present and typed.
     assert_eq!(report.window_days, 30);
@@ -741,7 +748,8 @@ fn calibrate_with_days_1_returns_single_day_window() {
     )
     .expect("backdate stale");
 
-    let report = calibrate_from_shadow(&conn, 1, Utc::now()).expect("calibrate");
+    let report = calibrate_from_shadow(&conn, 1, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate");
     assert_eq!(report.window_days, 1, "window_days echoes the input");
     assert_eq!(
         report.total_observations, 1,
@@ -778,7 +786,8 @@ fn calibrate_with_days_3650_clamps_at_max() {
     )
     .expect("insert old observation");
 
-    let report = calibrate_from_shadow(&conn, 3650, Utc::now()).expect("calibrate");
+    let report = calibrate_from_shadow(&conn, 3650, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate");
     assert_eq!(
         report.window_days, 3650,
         "window_days is echoed verbatim (no clamp)",
@@ -795,7 +804,8 @@ fn calibrate_with_days_3650_clamps_at_max() {
     // Sanity: the same observation falls OUT of a tighter window so the
     // assertion above genuinely exercises the wide-window code path
     // (rather than tautologically passing because the SQL ignores days).
-    let tight = calibrate_from_shadow(&conn, 30, Utc::now()).expect("calibrate tight");
+    let tight = calibrate_from_shadow(&conn, 30, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate tight");
     assert_eq!(
         tight.total_observations, 0,
         "9-year-old observation must fall outside a 30-day window",
@@ -817,7 +827,8 @@ fn calibrate_with_days_0_rejects_or_returns_empty() {
     // A real observation stamped a few seconds ago.
     observe(&conn, &m.id, "ns-cov16-zero", "user", 0.9, 0.55, &s, None).expect("observe");
 
-    let report = calibrate_from_shadow(&conn, 0, Utc::now()).expect("calibrate days=0");
+    let report = calibrate_from_shadow(&conn, 0, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate days=0");
     assert_eq!(report.window_days, 0, "window_days echoes the input");
     assert_eq!(
         report.total_observations, 0,
@@ -956,6 +967,123 @@ fn sweep_backfills_recall_outcome_from_ledger_1706() {
     );
 }
 
+/// v1.0.0 §11.5 (#1707) — the calibrate sweep reports the consume-vs-access
+/// divergence evidence the #1707 conditional gate requires. A consumed
+/// candidate with a high `access_count` and an unconsumed sibling with a low
+/// one must surface as `consume_access_divergence` with the per-bucket means
+/// (the collinearity tell), observe-only — `recall()` is untouched.
+#[test]
+fn divergence_stat_reports_consume_vs_access_1707() {
+    let (_tmp, conn) = fresh_db();
+    let consumed_mem = fixture_memory("ns-1707", "consumed-candidate");
+    let unconsumed_mem = fixture_memory("ns-1707", "unconsumed-candidate");
+    let consumer = fixture_memory("ns-1707", "consumer");
+    db::insert(&conn, &consumed_mem).expect("insert consumed");
+    db::insert(&conn, &unconsumed_mem).expect("insert unconsumed");
+    db::insert(&conn, &consumer).expect("insert consumer");
+
+    // Known access_counts: consumed row is high-access, unconsumed is low —
+    // the collinearity scenario the gate tests for.
+    conn.execute(
+        "UPDATE memories SET access_count = ?1 WHERE id = ?2",
+        rusqlite::params![50_i64, consumed_mem.id],
+    )
+    .expect("set consumed access_count");
+    conn.execute(
+        "UPDATE memories SET access_count = ?1 WHERE id = ?2",
+        rusqlite::params![4_i64, unconsumed_mem.id],
+    )
+    .expect("set unconsumed access_count");
+
+    let s = ConfidenceSignals::default();
+    observe(
+        &conn,
+        &consumed_mem.id,
+        "ns-1707",
+        "user",
+        0.9,
+        0.5,
+        &s,
+        None,
+    )
+    .expect("observe c");
+    observe(
+        &conn,
+        &unconsumed_mem.id,
+        "ns-1707",
+        "user",
+        0.9,
+        0.5,
+        &s,
+        None,
+    )
+    .expect("observe u");
+
+    observations::record_recall(
+        &conn,
+        "r-1707",
+        &[
+            Candidate {
+                memory_id: &consumed_mem.id,
+                retriever: "hybrid",
+                rank: 1,
+                score: 0.9,
+            },
+            Candidate {
+                memory_id: &unconsumed_mem.id,
+                retriever: "hybrid",
+                rank: 2,
+                score: 0.8,
+            },
+        ],
+    )
+    .expect("record_recall");
+    observations::mark_consumed(&conn, "r-1707", &[consumed_mem.id.as_str()], &consumer.id)
+        .expect("mark_consumed");
+
+    // The sweep backfills recall_outcome then computes the divergence.
+    let report = calibrate_from_shadow(&conn, 30, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate");
+    let baseline = report
+        .baselines
+        .iter()
+        .find(|b| b.namespace == "ns-1707" && b.source == "user")
+        .expect("ns-1707/user baseline");
+    let div = baseline
+        .consume_access_divergence
+        .as_ref()
+        .expect("divergence present when rows are judged");
+    assert_eq!(div.consumed_count, 1);
+    assert_eq!(div.unconsumed_count, 1);
+    assert!((div.mean_access_consumed.expect("consumed mean") - 50.0).abs() < 1e-6);
+    assert!((div.mean_access_unconsumed.expect("unconsumed mean") - 4.0).abs() < 1e-6);
+    // Collinearity tell: consumed rows carry systematically higher access.
+    assert!(div.mean_access_consumed.unwrap() > div.mean_access_unconsumed.unwrap());
+}
+
+/// v1.0.0 §11.5 (#1707) — cold-start / no-ledger honesty: when no shadow row
+/// has a correlated ledger entry, the divergence stat is `None` (not a
+/// misleading zero), mirroring `consumption_utility`.
+#[test]
+fn divergence_stat_none_without_ledger_correlation_1707() {
+    let (_tmp, conn) = fresh_db();
+    let m = fixture_memory("ns-1707b", "u-1");
+    db::insert(&conn, &m).expect("ins");
+    let s = ConfidenceSignals::default();
+    // Observed but never recalled/consumed ⇒ recall_outcome stays NULL.
+    observe(&conn, &m.id, "ns-1707b", "user", 0.9, 0.5, &s, None).expect("observe");
+
+    let report = calibrate_from_shadow(&conn, 30, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate");
+    let baseline = report
+        .baselines
+        .iter()
+        .find(|b| b.namespace == "ns-1707b")
+        .expect("baseline");
+    assert!(baseline.consume_access_divergence.is_none());
+    assert!(baseline.consumption_utility.is_none());
+}
+
 /// #1706 item 4 — on a DB where the `recall_observations` ledger is
 /// absent, the sweep skips the consumption-utility backfill with a WARN
 /// and does not error. Exercised through the public
@@ -968,7 +1096,10 @@ fn calibrate_from_shadow_skips_gracefully_when_ledger_table_absent_1706() {
     let path = dir.path().join("no-ledger.db");
     let conn = rusqlite::Connection::open(&path).expect("open bare conn");
     conn.execute_batch(
-        "CREATE TABLE memories (id TEXT PRIMARY KEY);
+        // `access_count` is a core `memories` column in every real deployment
+        // (the #1707 divergence JOIN reads it); the bare fixture carries it so
+        // it stays representative while still omitting `recall_observations`.
+        "CREATE TABLE memories (id TEXT PRIMARY KEY, access_count INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE confidence_shadow_observations (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              memory_id TEXT NOT NULL,
@@ -993,7 +1124,7 @@ fn calibrate_from_shadow_skips_gracefully_when_ledger_table_absent_1706() {
     )
     .expect("seed shadow row directly (no `source` column on this bare schema)");
 
-    let report = calibrate_from_shadow(&conn, 30, Utc::now())
+    let report = calibrate_from_shadow(&conn, 30, Utc::now(), &CalibrationAudience::admin())
         .expect("sweep must not error when the ledger table is absent");
     assert_eq!(report.total_observations, 1);
     assert_eq!(
@@ -1067,6 +1198,7 @@ fn recall_output_byte_identical_around_1706_shadow_sweep() {
             false,
             None,
             None,
+            None, // #1834 valid_at
         )
         .expect("recall")
         .0
@@ -1086,7 +1218,8 @@ fn recall_output_byte_identical_around_1706_shadow_sweep() {
     // The #1706 offline sweep under test: backfill recall_outcome +
     // compute consumption_utility. Writes ONLY into
     // confidence_shadow_observations — never `memories` / `memories_fts`.
-    let report = calibrate_from_shadow(&conn, 30, Utc::now()).expect("calibrate");
+    let report = calibrate_from_shadow(&conn, 30, Utc::now(), &CalibrationAudience::admin())
+        .expect("calibrate");
     assert!(
         report
             .baselines

@@ -23,6 +23,7 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::doc_markdown)]
 
+use common::tmp_retain;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
@@ -67,9 +68,9 @@ fn index_exists(conn: &Connection, index_name: &str) -> bool {
 
 /// Open a fresh sqlite DB through `db::open` (which applies the full
 /// migration ladder). Returns the `Connection` plus the holding
-/// `NamedTempFile` so the file outlives the connection.
-fn fresh_db_via_open() -> (Connection, tempfile::NamedTempFile) {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+/// `SidecarTempFile` so the file outlives the connection.
+fn fresh_db_via_open() -> (Connection, crate::tmp_retain::SidecarTempFile) {
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(tmp.path()).expect("db::open applies migrations");
     (conn, tmp)
 }
@@ -168,7 +169,7 @@ fn test_migration_v36_idempotent() {
     // Re-opening the same DB file runs migrate() a second time. The
     // fast-path early-return at the top of migrate() should short-
     // circuit because version >= CURRENT_SCHEMA_VERSION.
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn1 = ai_memory::db::open(tmp.path()).expect("first open");
     let v1: i64 = conn1
         .query_row(
@@ -219,7 +220,7 @@ fn test_migration_v36_preserves_existing_data() {
     // WITHOUT touching the new columns reproduces that exact
     // scenario on a fresh DB; the columns default to NULL and the
     // row count stays stable across replay.
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(tmp.path()).expect("first open");
 
     for i in 0..100 {
@@ -375,11 +376,11 @@ fn test_relation_derives_from_check_constraint() {
 // Capabilities endpoint — extends s75 pattern.
 // -------------------------------------------------------------------
 
-fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
+fn build_sqlite_app_state() -> (AppState, crate::tmp_retain::SidecarTempFile) {
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
     let path = std::path::PathBuf::from(":memory:");
     let db: Db = Arc::new(Mutex::new((conn, path, ResolvedTtl::default(), true)));
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
     let store: Arc<dyn MemoryStore> =
         Arc::new(SqliteStore::open(tmp.path()).expect("open SqliteStore"));
     let state = AppState {
@@ -398,7 +399,7 @@ fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
         store,
         #[cfg(not(feature = "sal"))]
         _phantom: std::marker::PhantomData,
-        llm: Arc::new(None),
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -408,13 +409,21 @@ fn build_sqlite_app_state() -> (AppState, tempfile::NamedTempFile) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     (state, tmp)
 }
@@ -426,6 +435,11 @@ async fn test_capabilities_db_schema_version_reports_36() {
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let (app_state, _tmp) = build_sqlite_app_state();
 
@@ -442,19 +456,14 @@ async fn test_capabilities_db_schema_version_reports_36() {
         .await
     });
 
-    let mut ready = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(resp) = reqwest::get(&format!("http://{addr}/api/v1/health")).await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            ready = true;
-            break;
-        }
-    }
-    assert!(ready, "WT-1-A: in-process HTTP daemon never bound");
+    // v1.0.0 #3140 — was a bare `reqwest::get` inside a `for _ in 0..50` loop:
+    // an unbounded probe against a daemon that accepts and then stalls parks
+    // the test forever, because the loop counts iterations, not wall-clock.
+    common::wait_for_http_ready(&addr, common::IN_PROCESS_READY_TIMEOUT)
+        .await
+        .expect("WT-1-A: in-process HTTP daemon never bound");
 
-    let client = reqwest::Client::new();
+    let client = common::bounded_test_client();
     let caps: Value = client
         .get(format!("http://{addr}/api/v1/capabilities"))
         .send()
@@ -483,12 +492,20 @@ async fn test_capabilities_db_schema_version_reports_36() {
     );
 
     shutdown.notify_one();
-    let _ = handle.await;
+    // v1.0.0 #3140 — bounded join (mirrors `tests/serve_postgres_smoke.rs`): an
+    // unbounded `handle.await` parks the test for the whole job cap if the
+    // daemon never observes the notify.
+    let joined = tokio::time::timeout(common::DAEMON_SHUTDOWN_TIMEOUT, handle).await;
+    assert!(
+        joined.is_ok(),
+        "daemon task did not terminate within {:?} of shutdown notify (WT-1-A, #3140)",
+        common::DAEMON_SHUTDOWN_TIMEOUT
+    );
 }
 
 /// v0.7.0 #1112 — v49 archive-column-carry migration idempotency pin.
 ///
-/// Per CLAUDE.md §Architecture: v49 added 14 nullable columns to
+/// Per `docs/reference/ARCHITECTURE_REFERENCE.md` §Architecture: v49 added 14 nullable columns to
 /// `archived_memories` (`reflection_depth`, `atomised_into`,
 /// `atom_of`, `memory_kind`, `entity_id`, `persona_version`,
 /// `citations`, `source_uri`, `source_span`, `confidence_source`,
@@ -509,7 +526,7 @@ async fn test_capabilities_db_schema_version_reports_36() {
 /// unconditionally would fail this pin.
 #[test]
 fn v49_migration_idempotent_on_replay_1112() {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn1 = ai_memory::db::open(tmp.path()).expect("first open");
     let v1: i64 = conn1
         .query_row(

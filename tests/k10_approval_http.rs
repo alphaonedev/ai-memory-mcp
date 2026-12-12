@@ -26,13 +26,15 @@ use ai_memory::config::set_active_hooks_hmac_secret;
 use ai_memory::models::ConfidenceSource;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+#[cfg(feature = "sal")]
+use common::tmp_retain;
 use serde_json::json;
 use std::sync::Mutex;
 use tower::ServiceExt as _;
 
 // v0.7.0 refactor PR-5 (#793) — shared K10 HMAC fixture lives in
 // `tests/common/mod.rs`. The legacy in-file `sign()` helper below
-// (which still binds the K7-shape `<ts>.POST.<pending_id>.<body>`
+// (which binds the #8495 layout-v2 `<ts>.POST.<n>:<pending_id>@<m>:<approver>.<body>`
 // canonical) is preserved as a facade that delegates to the common
 // helper so this file's call-sites do not churn.
 mod common;
@@ -66,9 +68,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     // backing file is harmless.
     #[cfg(feature = "sal")]
     let store: std::sync::Arc<dyn ai_memory::store::MemoryStore> = {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile for SqliteStore");
+        let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile for SqliteStore");
         let p = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        tmp_retain::retain(tmp);
         std::sync::Arc::new(
             ai_memory::store::sqlite::SqliteStore::open(&p).expect("open SqliteStore"),
         )
@@ -87,7 +89,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
         #[cfg(feature = "sal")]
         store,
-        llm: std::sync::Arc::new(None),
+        llm: std::sync::Arc::new(ai_memory::reload::SwappableLlm::new(None)),
         auto_tag_model: std::sync::Arc::new(None),
         llm_call_timeout: std::time::Duration::from_secs(30),
         replay_cache: std::sync::Arc::new(ai_memory::identity::replay::ReplayCache::default()),
@@ -97,17 +99,30 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
             ai_memory::identity::replay::FederationNonceCache::default(),
         ),
         autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),
         rule_cache: std::sync::Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(ai_memory::config::ResolvedModels::default()),
+        resolved_models: std::sync::Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ai_memory::handlers::ApiKeyState {
         key: None,
         mtls_enforced: false,
+        enrolled_agent_keys: std::sync::Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
+        identity_mode: ai_memory::config::HttpIdentityMode::default(),
+        ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
     (router, db)
@@ -180,7 +195,10 @@ fn sign(secret: &str, timestamp: &str, pending_id: &str, body: &str) -> String {
     let key_hash = common::sha256_hex(secret);
     // P1 (#628 agent-4): canonical request now binds method + pending_id
     // so a captured signature can't be redirected to a different row.
-    let canonical = format!("{timestamp}.POST.{pending_id}.{body}");
+    // #8495 layout v2: the approver ("operator-1", the only decider these
+    // tests send) is inside the signed subject.
+    let subject = ai_memory::handlers::agent_api_key::approval_subject(pending_id, "operator-1");
+    let canonical = format!("{timestamp}.POST.{subject}.{body}");
     let sig = common::hmac_sha256_hex(&key_hash, &canonical);
     format!("sha256={sig}")
 }
@@ -303,6 +321,87 @@ async fn http_approve_with_wrong_signature_returns_401() {
         resp.status(),
         StatusCode::UNAUTHORIZED,
         "expected 401 when signature does not match the configured secret"
+    );
+    set_active_hooks_hmac_secret(None);
+}
+
+#[tokio::test]
+async fn http_approve_forever_is_refused_nothing_recorded_3394() {
+    let _g = K10_HTTP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_active_hooks_hmac_secret(Some("k10-test-secret".to_string()));
+    ai_memory::approvals::clear_synthetic_rules_for_test();
+    let (router, db) = build_router_with_db();
+    let pending_id = seed_pending_row_via_db(&db, "scratch-forever", "alice").await;
+
+    let body = json!({"decision": "approve", "remember": "forever"}).to_string();
+    let timestamp = chrono::Utc::now().timestamp().to_string();
+    let sig = sign("k10-test-secret", &timestamp, &pending_id, &body);
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/approvals/{pending_id}"))
+        .header("content-type", "application/json")
+        .header("x-ai-memory-timestamp", &timestamp)
+        .header("x-ai-memory-signature", sig)
+        .header("x-agent-id", "operator-1")
+        .body(Body::from(body))
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body={v}");
+    assert_eq!(
+        v["error"],
+        json!(ai_memory::errors::msg::REMEMBER_FOREVER_UNHONOURABLE)
+    );
+
+    let lock = db.lock().await;
+    let row = ai_memory::db::get_pending_action(&lock.0, &pending_id)
+        .expect("read")
+        .expect("row present");
+    assert_eq!(row.status, "pending");
+    assert_eq!(
+        ai_memory::approvals::list_synthetic_rules(),
+        [] as [ai_memory::approvals::SyntheticPermissionRule; 0]
+    );
+    set_active_hooks_hmac_secret(None);
+}
+
+#[tokio::test]
+async fn http_approve_session_records_rule_3394() {
+    let _g = K10_HTTP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_active_hooks_hmac_secret(Some("k10-test-secret".to_string()));
+    ai_memory::approvals::clear_synthetic_rules_for_test();
+    let (router, db) = build_router_with_db();
+    let pending_id = seed_pending_row_via_db(&db, "scratch-session", "alice").await;
+
+    let body = json!({"decision": "approve", "remember": "session"}).to_string();
+    let timestamp = chrono::Utc::now().timestamp().to_string();
+    let sig = sign("k10-test-secret", &timestamp, &pending_id, &body);
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/approvals/{pending_id}"))
+        .header("content-type", "application/json")
+        .header("x-ai-memory-timestamp", &timestamp)
+        .header("x-ai-memory-signature", sig)
+        .header("x-agent-id", "operator-1")
+        .body(Body::from(body))
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    assert_eq!(status, StatusCode::OK, "body={v}");
+    assert_eq!(v["approved"], json!(true));
+    assert_eq!(v["remember"], json!("session"));
+    let snap = ai_memory::approvals::list_synthetic_rules();
+    assert!(
+        snap.iter().any(|r| r.namespace == "scratch-session"),
+        "session must record a synthetic rule; got {snap:?}"
     );
     set_active_hooks_hmac_secret(None);
 }

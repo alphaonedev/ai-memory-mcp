@@ -56,6 +56,41 @@ pub struct VerifyAuditTrailArgs {
     /// human-readable summary.
     #[arg(long)]
     pub json: bool,
+
+    /// v1.0.0 pg-parity PR-B — verify the audit chain against a
+    /// POSTGRES store instead of the local sqlite `--db`. Accepts a
+    /// `postgres://…` DSN (a `sqlite:///path` is also honored, opening
+    /// that file rather than `--db`). When present, the exact `serve` /
+    /// `curator` `--store-url` precedent applies: the non-argv
+    /// `AI_MEMORY_STORE_URL_FILE` (a `0600` file, #1927) and
+    /// `AI_MEMORY_STORE_URL` channels take precedence over this
+    /// world-readable argv value. The exit-code + verdict contract is
+    /// identical to the sqlite path (dirty → exit 1; the `K1`/`K2`
+    /// require-mode flags such as `AI_MEMORY_REQUIRE_WITNESS` are still
+    /// honored). Postgres requires a binary built with
+    /// `--features sal-postgres`.
+    #[arg(long, value_name = "URL")]
+    pub store_url: Option<String>,
+
+    /// v1.0.0 L4 (PR-3) — out-of-band AUDIT pin: the daemon audit key's PUBLIC
+    /// verifying key as url-safe-no-pad base64 (32 raw bytes). When enrolled,
+    /// every walked `signed_events` row must positively verify against this key
+    /// (or the recorder pin); an unverifiable / stripped / DOWNGRADED row makes
+    /// the report DIRTY (exit 1). Highest precedence over the
+    /// `AI_MEMORY_AUDIT_PUBKEY` env var; NO on-disk fallback (a `.pub` beside the
+    /// key an attacker already owns is not a trust anchor). Unset = the pin is
+    /// unenrolled and signature coverage is INFORMATIONAL only (byte-identical
+    /// legacy — rotated / restored / federated nodes do not regress). The value
+    /// is resolved to a key in the binary's SYNCHRONOUS pre-runtime phase and
+    /// threaded as a parameter — never re-published to the environment.
+    ///
+    /// Limitation (#3354 / #3479): a chain that ran unsigned before its key
+    /// was provisioned keeps that unsigned prefix; enrolling the pin then
+    /// convicts those rows, and provisioning the key does not clear the past.
+    /// v1.0.0 has no supported in-product remedy — the pin is for chains
+    /// signed from their first row (which #3354 makes every fresh store).
+    #[arg(long, value_name = "BASE64")]
+    pub audit_pubkey: Option<String>,
 }
 
 /// Run the audit-trail verifier. Returns the desired process exit
@@ -65,14 +100,40 @@ pub struct VerifyAuditTrailArgs {
 ///
 /// Returns the underlying `rusqlite`, serializer, or formatter error
 /// if the DB open, chain walk, or report rendering fails.
-pub fn run(db_path: &Path, args: &VerifyAuditTrailArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+pub fn run(
+    db_path: &Path,
+    args: &VerifyAuditTrailArgs,
+    audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let conn =
         crate::db::open(db_path).with_context(|| format!("open db at {}", db_path.display()))?;
-    let report = crate::signed_events::verify_audit_trail(&conn, args.since.as_deref())
-        .context("verify_audit_trail over signed_events")?;
+    let report =
+        crate::signed_events::verify_audit_trail(&conn, args.since.as_deref(), audit_pubkey)
+            .context("verify_audit_trail over signed_events")?;
+    render(&report, args.json, out)
+}
+
+/// Render an already-computed [`crate::signed_events::AuditTrailReport`]
+/// to `out` and return the process exit code (0 clean, 1 dirty). Split
+/// out of [`run`] (v1.0.0 pg-parity PR-B) so the postgres `--store-url`
+/// path ([`crate::store::postgres::PostgresStore::verify_audit_trail`]),
+/// which produces the SAME report shape via the SAME shared verdict fns
+/// (GATE K3 parity), renders BYTE-FOR-BYTE identically to the sqlite
+/// path — the exit-code + output contract is defined once, here.
+///
+/// # Errors
+///
+/// Returns the serializer or formatter error if the JSON serialization
+/// or report write fails.
+pub fn render(
+    report: &crate::signed_events::AuditTrailReport,
+    json: bool,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let clean = report.is_clean();
 
-    if args.json {
+    if json {
         let json = serde_json::to_string_pretty(&report).context("serialize audit-trail report")?;
         writeln!(out.stdout, "{json}").context(CTX_WRITE_AUDIT_REPORT)?;
     } else if clean {
@@ -105,6 +166,41 @@ pub fn run(db_path: &Path, args: &VerifyAuditTrailArgs, out: &mut CliOutput<'_>)
                 "  tail truncation detected: off-table anchor head={anchored_head} \
                  but in-DB head={db_head} ({} trailing row(s) removed)",
                 anchored_head - db_head,
+            )
+            .context(CTX_WRITE_AUDIT_REPORT)?;
+        }
+        // #1873 (CWE-354) — surface a same-length suffix rewrite the seq-only
+        // truncation check misses (head-row canonical hash != anchored hash at
+        // equal sequence). Unknown/NotDetected are silent (withhold / clean).
+        if let crate::signed_events::HeadHashCheck::Mismatch { chain, detail } = &report.head_hash {
+            writeln!(
+                out.stdout,
+                "  audit-head HASH mismatch on {chain} (same-length suffix rewrite): {detail}",
+            )
+            .context(CTX_WRITE_AUDIT_REPORT)?;
+        }
+        // v1.0.0 L4 (PR-3) — surface an audit-pin signature-coverage failure.
+        // Only `Unverified` (an audit pin IS enrolled and some walked row did
+        // not positively verify) is dirty; Unenforced/Verified are silent.
+        if let crate::signed_events::SignatureCheck::Unverified {
+            checked,
+            unverified,
+        } = report.signature_check
+        {
+            writeln!(
+                out.stdout,
+                "  audit-signature coverage FAIL (AI_MEMORY_AUDIT_PUBKEY pin enrolled): \
+                 {unverified} of {checked} walked row(s) did not verify against the pin \
+                 (stripped / downgraded / forged / skip-class row)",
+            )
+            .context(CTX_WRITE_AUDIT_REPORT)?;
+            // #3354 / #3479 — the limitation an operator enabling the pin reads
+            // HERE, not only in a changelog: rows written before a key existed
+            // are unsigned and stay unsigned.
+            writeln!(
+                out.stdout,
+                "  note: {}",
+                crate::governance::audit::UNSIGNED_PREFIX_LIMITATION
             )
             .context(CTX_WRITE_AUDIT_REPORT)?;
         }
@@ -208,7 +304,8 @@ pub fn run(db_path: &Path, args: &VerifyAuditTrailArgs, out: &mut CliOutput<'_>)
             )
             .context(CTX_WRITE_AUDIT_REPORT)?,
             crate::signed_events::RollbackCheck::Unknown
-            | crate::signed_events::RollbackCheck::NotDetected => {}
+            | crate::signed_events::RollbackCheck::NotDetected
+            | crate::signed_events::RollbackCheck::NotApplicable => {}
         }
         // #1822 G5b — surface a require-mode cause-binding coverage failure.
         if let crate::signed_events::CauseBinding::Detected { rows_without_cause } =
@@ -231,6 +328,17 @@ pub fn run(db_path: &Path, args: &VerifyAuditTrailArgs, out: &mut CliOutput<'_>)
             }
         }
     }
+    // #10105 — agent-signed rows are linkage-checked but their signatures are
+    // not verified by this walk; say so whatever the verdict.
+    if !json && report.agent_signed_rows_not_verified > 0 {
+        writeln!(
+            out.stdout,
+            "  note: {} agent-signed row(s) NOT verified by this walk (chain linkage \
+             checked; the signature is owned by its domain verifier)",
+            report.agent_signed_rows_not_verified,
+        )
+        .context(CTX_WRITE_AUDIT_REPORT)?;
+    }
 
     Ok(i32::from(!clean))
 }
@@ -238,6 +346,7 @@ pub fn run(db_path: &Path, args: &VerifyAuditTrailArgs, out: &mut CliOutput<'_>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::audit::witness_isolation_10117::IsolatedWitnessCustody;
     use crate::signed_events::{SignedEvent, append_signed_event, payload_hash};
 
     fn fixture_event(payload: &[u8]) -> SignedEvent {
@@ -265,15 +374,20 @@ mod tests {
 
     #[test]
     fn empty_db_exits_zero_intact() {
+        // #10117 / #10119 - `run` reads the witness custody (head-anchor high
+        // water); the armed fixture owns `key_dir_env_lock()` and hides host default.
+        let _custody = IsolatedWitnessCustody::arm();
         let (_dir, path) = temp_db();
         let args = VerifyAuditTrailArgs {
             since: None,
             json: true,
+            store_url: None,
+            audit_pubkey: None,
         };
         let mut buf_out = Vec::<u8>::new();
         let mut buf_err = Vec::<u8>::new();
         let mut out = CliOutput::from_std(&mut buf_out, &mut buf_err);
-        let code = run(&path, &args, &mut out).expect("run");
+        let code = run(&path, &args, None, &mut out).expect("run");
         assert_eq!(code, 0, "empty chain is trivially clean");
         let s = String::from_utf8(buf_out).expect("utf-8");
         assert!(s.contains("\"chain_intact\": true"), "got: {s}");
@@ -282,6 +396,9 @@ mod tests {
 
     #[test]
     fn clean_chain_exits_zero_text() {
+        // #10117 / #10119 - `run` reads the witness custody (head-anchor high
+        // water); the armed fixture owns `key_dir_env_lock()` and hides host default.
+        let _custody = IsolatedWitnessCustody::arm();
         let (_dir, path) = temp_db();
         {
             let conn = crate::db::open(&path).expect("open");
@@ -293,15 +410,65 @@ mod tests {
         let args = VerifyAuditTrailArgs {
             since: None,
             json: false,
+            store_url: None,
+            audit_pubkey: None,
         };
         let mut buf_out = Vec::<u8>::new();
         let mut buf_err = Vec::<u8>::new();
         let mut out = CliOutput::from_std(&mut buf_out, &mut buf_err);
-        let code = run(&path, &args, &mut out).expect("run");
+        let code = run(&path, &args, None, &mut out).expect("run");
         assert_eq!(code, 0, "3-row clean chain is clean; got code={code}");
         let s = String::from_utf8(buf_out).expect("utf-8");
         assert!(s.contains("OK"), "got: {s}");
         assert!(s.contains("3 event(s) checked"), "got: {s}");
+    }
+
+    /// #3354 / #3479 — an unsigned prefix under an enrolled pin is the
+    /// require-mode limitation, and the operator reads it HERE: the coverage
+    /// FAIL is followed by the one sentence naming that provisioning a key
+    /// does not clear the past and that v1.0.0 has no in-product remedy.
+    /// The rows are unsigned (`attest_level = unsigned`, no signature), so
+    /// with a pin enrolled `verify_audit_trail` reports `Unverified` and the
+    /// verb exits 1 — which is the RED half of the same pin: without the
+    /// note the operator would see only "stripped / downgraded / forged".
+    #[test]
+    fn unsigned_prefix_under_pin_prints_the_limitation_note_3354() {
+        // #10117 / #10119 - `run` reads the witness custody (head-anchor high
+        // water); the armed fixture owns `key_dir_env_lock()` and hides host default.
+        let _custody = IsolatedWitnessCustody::arm();
+        let (_dir, path) = temp_db();
+        {
+            let conn = crate::db::open(&path).expect("open");
+            for i in 0..2 {
+                append_signed_event(&conn, &fixture_event(format!("pre-key-{i}").as_bytes()))
+                    .expect("append");
+            }
+        }
+        let pin = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng).verifying_key();
+        let args = VerifyAuditTrailArgs {
+            since: None,
+            json: false,
+            store_url: None,
+            audit_pubkey: None,
+        };
+        let mut buf_out = Vec::<u8>::new();
+        let mut buf_err = Vec::<u8>::new();
+        let mut out = CliOutput::from_std(&mut buf_out, &mut buf_err);
+        let code = run(&path, &args, Some(&pin), &mut out).expect("run");
+        assert_eq!(code, 1, "an unsigned prefix under a pin is dirty");
+        let s = String::from_utf8(buf_out).expect("utf-8");
+        assert!(
+            s.contains("audit-signature coverage FAIL"),
+            "the coverage FAIL line renders: {s}"
+        );
+        assert!(
+            s.contains(crate::governance::audit::UNSIGNED_PREFIX_LIMITATION),
+            "the #3479 limitation is printed beside the FAIL, where the operator reads it: {s}"
+        );
+        assert!(
+            s.contains("#3479"),
+            "the note names the issue that carries the remedy: {s}"
+        );
     }
 
     // Note: tamper / gap exit-code-1 paths require an `UPDATE` /
