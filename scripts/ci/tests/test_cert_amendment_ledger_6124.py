@@ -1609,8 +1609,19 @@ class OptionBRegion(LedgerCase):
             ok, out = cert.check_change(HARNESS_ROOT, RELEASE_SHA, "HEAD")
         else:
             # #10719: after squashed promotion onto main, merge-base(RELEASE_SHA, HEAD) predates
-            # CERT_REL. Re-parent HEAD's exact tree onto RELEASE_SHA inside the scratch clone so
-            # both the fail-closed check and the D-3 amendment pass judge HEAD against RELEASE_SHA.
+            # CERT_REL. On shallow CI clones (--depth=1 replay fetch), git clone --shared omits
+            # unreferenced fetched commits, so bring RELEASE_SHA into scratch from HARNESS_ROOT
+            # before re-parenting HEAD's exact tree onto RELEASE_SHA.
+            has_rel = subprocess.run(
+                ["git", "-C", str(scratch), "cat-file", "-e", RELEASE_SHA + "^{commit}"],
+                capture_output=True, check=False,
+            )
+            if has_rel.returncode != 0:
+                subprocess.run(
+                    ["git", "-C", str(scratch), "fetch", "-q", "--no-tags", "--depth=1",
+                     str(HARNESS_ROOT), RELEASE_SHA],
+                    check=True, capture_output=True,
+                )
             reparented = subprocess.check_output(
                 ["git", "-C", str(scratch), "-c", "commit.gpgsign=false",
                  "-c", "user.name=Test", "-c", "user.email=amendment-test@localhost",
@@ -1619,7 +1630,7 @@ class OptionBRegion(LedgerCase):
                 text=True,
             ).strip()
             subprocess.run(["git", "-C", str(scratch), "update-ref", "--no-deref", "HEAD", reparented],
-                           check=True)
+                           check=True, capture_output=True)
             ok, out = cert.check_change(scratch, RELEASE_SHA, "HEAD")
         self.assertFalse(ok, out)
         self.assertTrue(
