@@ -96,9 +96,7 @@ The canonical CI matrix is in
 | Phone | iOS Simulator | aarch64 (Apple Silicon Mac) | `aarch64-apple-ios-sim` | Build + runtime test GREEN (mobile-runtime workflow) |
 | Phone | iOS Simulator | x86_64 (Intel Mac) | `x86_64-apple-ios` | Build pipeline GREEN; Intel runner image is on its EOL path so runtime arm not run in CI |
 | Phone | Android | aarch64 (`arm64-v8a`) | `aarch64-linux-android` | Build pipeline GREEN; cdylib bundled in `.aar`-compatible archive |
-| Phone | Android | armv7 (`armeabi-v7a`) | `armv7-linux-androideabi` | Build pipeline GREEN; cdylib bundled (older devices, ~5%) |
 | Phone | Android | x86_64 (emulator) | `x86_64-linux-android` | Build + runtime test GREEN on KVM-accelerated emulator |
-| Phone | Android | i686 (legacy emulator) | `i686-linux-android` | Build pipeline GREEN |
 | IoT | Linux | aarch64 (Pi 4 / 5, Rock 5, Jetson Nano / Orin Nano) | `aarch64-unknown-linux-gnu` | Same prebuilt as desktop Linux ARM64 |
 | IoT | Linux | armv7 (Pi Zero 2 W, older Pi) | `armv7-unknown-linux-gnueabihf` | Build-from-source today; prebuilt on the roadmap (not in the v1.0.0 `release.yml` matrix) |
 | IoT | Linux | riscv64 (VisionFive 2, BeagleV) | `riscv64gc-unknown-linux-gnu` | Build-from-source today; no prebuilt artifact |
@@ -622,7 +620,7 @@ Every release tag publishes (under
   — desktop / server / Pi / Mac binaries
 - `ai-memory-ios.xcframework.tar.gz` — iOS xcframework (3 slices)
 - `ai-memory-android.tar.gz` — Android `.aar`-shaped archive
-  with 4 ABIs under `jniLibs/<abi>/`
+  with 2 64-bit ABIs (`arm64-v8a`, `x86_64`) under `jniLibs/<abi>/`
 
 The mobile artifacts are produced by `.github/workflows/release.yml`
 jobs `mobile-ios` and `mobile-android`, each with a per-asset

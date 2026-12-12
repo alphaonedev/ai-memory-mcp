@@ -42,7 +42,7 @@ The `release.yml` workflow produces two mobile artifacts per tag:
 | Artifact | Layout | Slices | Signed? |
 |---|---|---|---|
 | `ai-memory-ios.xcframework.tar.gz` | Apple xcframework | device arm64, simulator arm64, simulator x86_64 | **No** — link-time signing is consumer's job |
-| `ai-memory-android.tar.gz` | `jniLibs/<abi>/libai_memory.so` | arm64-v8a, armeabi-v7a, x86_64, x86 | **No** — APK / AAB signing is consumer's job |
+| `ai-memory-android.tar.gz` | `jniLibs/<abi>/libai_memory.so` | arm64-v8a, x86_64 | **No** — APK / AAB signing is consumer's job |
 
 Both artifacts pass cross-compile (Layer 1 — `cargo check` per-target
 on every PR + push) and runtime tests on the iOS Simulator + Android

@@ -159,7 +159,7 @@ footer a{color:var(--muted)}
   <table class="cmp">
     <thead><tr><th>Posture</th><th>Where it runs</th><th>CPU / RAM / GPU floor</th><th>LLM source</th><th>Cost shape</th></tr></thead>
     <tbody>
-      <tr><td><strong>1a. Cellphone / tablet</strong></td><td>iOS (arm64) + Android (arm64-v8a, armeabi-v7a, x86, x86_64) &mdash; in-app embed via FFI</td><td>1 core / 256 MB / none</td><td>Cloud (xAI / OpenAI / Anthropic / Gemini)</td><td>Vendor-metered</td></tr>
+      <tr><td><strong>1a. Cellphone / tablet</strong></td><td>iOS (arm64) + Android (arm64-v8a, x86_64) &mdash; in-app embed via FFI</td><td>1 core / 256 MB / none</td><td>Cloud (xAI / OpenAI / Anthropic / Gemini)</td><td>Vendor-metered</td></tr>
       <tr><td><strong>1b. Laptop / workstation</strong></td><td>macOS arm64/x64, Linux arm64/x64, Windows x64</td><td>2 core / 4 GB / optional</td><td>Local Ollama or cloud</td><td>$0 local / vendor-metered cloud</td></tr>
       <tr><td><strong>2. CPU-only cloud VPS</strong></td><td>Any $5/mo VPS (Linode, Hetzner, DigitalOcean droplet)</td><td>1 vCPU / 1 GB / none</td><td>Cloud LLM only (no local inference floor)</td><td>~$5/mo host + LLM-metered</td></tr>
       <tr><td><strong>3. CPU-only container (Plan C)</strong></td><td>GHCR Docker image, K8s, ECS, Cloud Run</td><td>1 vCPU / 512 MB / none</td><td>Cloud LLM (env-injected)</td><td>Container-metered + LLM-metered</td></tr>
