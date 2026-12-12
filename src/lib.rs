@@ -1127,6 +1127,7 @@ pub mod transcripts;
 pub mod transit_encryption;
 // v1.0.0 #3709 item 1 — zero-config TLS: local CA + server certificate
 // generated into the key directory on first boot, renewed automatically.
+pub mod loopback_key_bootstrap;
 /// #4356 — the ancestor-owner gate on the first bind of a namespace standard.
 pub mod ns_standard_ancestor;
 /// #8758 — the `(namespace, owner, scope)` partition autonomous passes group by.

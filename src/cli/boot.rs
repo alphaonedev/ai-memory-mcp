@@ -733,7 +733,39 @@ pub fn run(
         return Ok(());
     }
 
-    let (mems, used_namespace) = fetch_boot_memories(&conn, &namespace, overfetch_limit(limit))?;
+    // #9645 — map query/fetch errors cleanly to the existing warn-DB-unavailable
+    // header and exit 0 (honouring `--quiet` and `--no-header`), matching the
+    // open-failure path so a runtime DB query error never wedges an agent's
+    // first turn.
+    let (mems, used_namespace) =
+        match fetch_boot_memories(&conn, &namespace, overfetch_limit(limit)) {
+            Ok(res) => res,
+            Err(e) => {
+                if args.quiet {
+                    return Ok(());
+                }
+                writeln!(
+                    out.stderr,
+                    "ai-memory boot: db query failed at {}: {e}",
+                    db_path.display()
+                )?;
+                if !args.no_header {
+                    let manifest = BootManifest::build(
+                        BootStatus::WarnDbUnavailable,
+                        &namespace,
+                        0,
+                        db_path,
+                        app_config,
+                        schema_version,
+                        total_memories,
+                        start.elapsed().as_millis(),
+                        schema_supported,
+                    );
+                    emit_status_header(out, &manifest, format)?;
+                }
+                return Ok(());
+            }
+        };
     let mems = clamp_clustered(cluster_payload(mems, limit, None), args.budget_tokens);
     let fell_back = !mems.is_empty() && used_namespace.is_empty();
 

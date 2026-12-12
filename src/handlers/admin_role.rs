@@ -162,34 +162,49 @@ pub async fn require_key_bound_admin(
     agent_id: &str,
     gate: &PrincipalGate,
 ) -> Result<(), Response> {
-    // #3418 single-snapshot rule (REVIEW-8587-code-r1 L1): ONE registry view
-    // feeds both the auth level and the emptiness check below.
-    let snapshot = app.enrolled_agent_keys.snapshot();
+    // #3418 / #8588 single-snapshot rule: ONE atomic registry view feeds the
+    // auth level, the load-state check, and the emptiness check below.
+    let (snapshot, load_state) = app.enrolled_agent_keys.snapshot_with_state();
     let level =
         crate::handlers::identity_binding::resolve_auth_level_in(&snapshot, headers, caller);
     let mut header_trust_admits = false;
     let mut reason = CLAIMED_ADMIN_REASON;
     if !level.is_key_bound() && admin_header_trust_enabled() {
-        // #8574: the opt-in admits ONLY the arm where the registry is empty,
-        // and that is confirmed by an authoritative store read, never by the
-        // in-memory snapshot alone (a failed boot load installs an empty
-        // snapshot, and a CLI or peer-daemon enrollment is not in it until a
-        // refresh). A store error is an unknown state and refuses (fail closed).
-        reason = HEADER_TRUST_REFUSED_REASON;
-        if snapshot.is_empty() {
-            match crate::handlers::agent_api_key::load_enrolled(app).await {
-                Ok(rows) if rows.is_empty() => header_trust_admits = true,
-                // The store holds a key the snapshot has not seen: refuse.
-                Ok(_) => {}
-                Err(e) => {
-                    // Unknown registry state: refuse, and record the true
-                    // reason (not "enrolled") on the signed deny row.
-                    reason = HEADER_TRUST_UNREADABLE_REASON;
-                    tracing::warn!(
-                        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        error = %e,
-                        "{ENV_ADMIN_HEADER_TRUST}: enrolled-key registry read failed; credential route refused (#8574)"
-                    );
+        // #8588 (CBC-04 exhaustive match): a failed boot load is UNKNOWN, never
+        // "known empty", so it MUST refuse fail-closed until an authoritative
+        // refresh transitions the registry to `Loaded`.
+        match load_state {
+            crate::handlers::identity_binding::RegistryLoadState::LoadFailed => {
+                reason = HEADER_TRUST_UNREADABLE_REASON;
+                tracing::warn!(
+                    target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
+                    "{ENV_ADMIN_HEADER_TRUST}: enrolled-key registry boot load failed and has \
+                     not yet refreshed; credential route refused (#8588)"
+                );
+            }
+            crate::handlers::identity_binding::RegistryLoadState::Loaded => {
+                // #8574: the opt-in admits ONLY the arm where the registry is
+                // known empty, confirmed by an authoritative store read, never
+                // by the in-memory snapshot alone (a CLI or peer-daemon
+                // enrollment is not in it until a refresh). A store error is an
+                // unknown state and refuses (fail closed).
+                reason = HEADER_TRUST_REFUSED_REASON;
+                if snapshot.is_empty() {
+                    match crate::handlers::agent_api_key::load_enrolled(app).await {
+                        Ok(rows) if rows.is_empty() => header_trust_admits = true,
+                        // The store holds a key the snapshot has not seen: refuse.
+                        Ok(_) => {}
+                        Err(e) => {
+                            // Unknown registry state: refuse, and record the true
+                            // reason (not "enrolled") on the signed deny row.
+                            reason = HEADER_TRUST_UNREADABLE_REASON;
+                            tracing::warn!(
+                                target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
+                                error = %e,
+                                "{ENV_ADMIN_HEADER_TRUST}: enrolled-key registry read failed; credential route refused (#8574)"
+                            );
+                        }
+                    }
                 }
             }
         }

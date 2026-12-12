@@ -83,6 +83,14 @@ v1.0.0 flips the federation-receive and federation-transport lanes to fail-close
 - **The curator daemon reads across all tenants** (`bypass_visibility`, admin-class) to perform background maintenance (reflect/consolidate/decay). Treat curator credentials as root-equivalent; it is C8-allowlist-gated in CI but is a privileged in-process actor.
 - **Namespace governance is allow-on-silence (#1569)**: a namespace with no configured standard defaults to `write/promote: Any`. `enforce` permissions mode does nothing until you install rules / namespace standards. Configure explicit standards for production / multi-tenant namespaces.
 
+## Keyless loopback threat model (#7251)
+
+By default, `ai-memory serve` binds `127.0.0.1` over TLS without a configured `api_key`. Keyless non-loopback binds (`0.0.0.0`, `::`, LAN IPs) are **refused at boot** (`api_key_bind_guard`, exit 75), and `AI_MEMORY_REQUIRE_API_KEY=1` refuses keyless binds on every address including loopback.
+
+- **First-boot bootstrap key (`#7251`, prerequisite for `#2046`).** On the first keyless loopback boot, the daemon atomically generates a 256-bit random API key into `<key_dir>/loopback-api-key` (`O_CREAT | O_EXCL | O_NOFOLLOW`, mode `0600`, owner-only), prints it **once** to stderr, and emits a WARN announcing that **`v1.1.0` flips API-key authentication ON by default** even on loopback (`#2046`). Subsequent boots reuse the existing file (refusing symlinks or non-regular files) and **never log or print the key again**. Explicit `api_key` in `config.toml` and non-loopback refusals are unchanged.
+- **Local-process attacker.** While keyless loopback remains active in `v1.0.x`, **any local process on the same host** that can connect to `127.0.0.1:<port>` (including other local UIDs or unisolated containers sharing `--network=host`) can invoke privileged HTTP endpoints without a bearer key; reverse proxies or `socat` forwarders that present loopback to the daemon expose that keyless surface off-host. `/approve` and `/reject` remain HMAC-gated regardless. For any shared host or off-host exposure, configure top-level `api_key` in `config.toml`, set `AI_MEMORY_REQUIRE_API_KEY=1`, and enroll per-agent API keys (`#2044`).
+- **Cross-origin browser requests denied.** The HTTP router mounts a restrictive default `CorsLayer::new()` (`src/lib.rs`) with **no allowed origins** (no `Access-Control-Allow-Origin` header, no wildcard CORS) and serves TLS on every bind (`#3705`), so cross-origin browser scripts cannot read responses or pass CORS preflight checks for JSON/authenticated requests against the loopback daemon.
+
 ## Wake-hub / rust-a2a sidecar threat model (#3578)
 
 The wake hub is a same-host, content-free hint plane. It is **not** an authority over ai-memory data: the hub process never opens the store, never sees a memory body, and never becomes a write principal. Can an agent use the sidecar to bypass ai-memory's controls? Four exposures, with the control for each:
