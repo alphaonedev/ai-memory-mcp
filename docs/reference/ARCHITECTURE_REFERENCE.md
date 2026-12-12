@@ -95,7 +95,7 @@ The lib target (`crate-type = ["rlib", "staticlib", "cdylib"]`) cross-compiles f
 | Layer | Workflow | What it does |
 |---|---|---|
 | 1 — cross-compile | `.github/workflows/ci.yml` job `mobile-cross-compile` | `cargo check --target {aarch64-apple-ios,aarch64-linux-android} --no-default-features --features sqlite-bundled --lib` on every PR + push. Catches ~80% of mobile bit-rot risk. |
-| 2 — release artifacts | `.github/workflows/release.yml` jobs `mobile-ios` + `mobile-android` | Produces `ai-memory-ios.xcframework.tar.gz` (3 slices: device + sim arm64 + sim x86_64) and `ai-memory-android.tar.gz` (4 ABIs in `jniLibs/<abi>/` layout). |
+| 2 — release artifacts | `.github/workflows/release.yml` jobs `mobile-ios` + `mobile-android` | Produces `ai-memory-ios.xcframework.tar.gz` (3 slices: device + sim arm64 + sim x86_64) and `ai-memory-android.tar.gz` (2 64-bit ABIs in `jniLibs/<abi>/` layout). |
 | 3 — runtime tests | `.github/workflows/mobile-runtime.yml` | Scoped ~50-test subset on the iOS Simulator (`macos-latest`) + Android emulator (`ubuntu-latest` + KVM) on `release/**` push. Tests under `tests/mobile/` cover sandboxing, FTS5+WAL on device sqlite, HNSW CPU recall, embedder CPU path, LLM TLS handshake. |
 
 Selection rationale + CI cost rationale: `tests/mobile/README.md`. The `mobile-runtime` workflow is cost-capped (~$10/month at v0.7.0 release cadence vs. the $50-150 ceiling the spec set) by gating Android to `release/**` push + manual dispatch only.
