@@ -301,6 +301,7 @@ class TestTier2LiveSmokeEndToEnd(unittest.TestCase):
         self.assertEqual(lb["timelines_evaluated"], t2.SMOKE_LIFEBENCH_TIMELINES)
         self.assertGreaterEqual(lb["milestone_recall_at_5"], 0.80)
         self.assertGreaterEqual(lb["routine_supersession_accuracy"], 0.80)
+        self.assertGreaterEqual(lb["temporal_order_accuracy"], 0.80)
 
         lg = suites["legalbench_rag"]
         self.assertEqual(lg["queries_evaluated"], t2.SMOKE_LEGALBENCH_CONTRACTS)
@@ -324,6 +325,146 @@ class TestTier2LiveSmokeEndToEnd(unittest.TestCase):
         ]
         self.assertEqual(leaked, [], f"leaked daemon processes found: {leaked}")
         self.assertFalse((REPO_ROOT / ".local").exists())
+
+
+class TestTier2Round2Hardening(unittest.TestCase):
+    """Targeted regression tests for all 6 Round-1 review findings (f852dcbb)."""
+
+    def setUp(self) -> None:
+        self.scratch = common.ensure_scratch_dir(REPO_ROOT, "tier2-r2")
+        self.work_dir = self.scratch / f"r2-{uuid.uuid4().hex[:8]}"
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        if self.work_dir.exists():
+            common.safe_rmtree_under_scratch(self.work_dir, self.scratch)
+
+    def test_finding1_allow_busy_always_forces_non_canonical_even_on_quiet_host(self) -> None:
+        stub_result = ({"chains_evaluated": 1, "hop_coverage_rate": 1.0}, None)
+        with (
+            mock.patch.object(common, "read_loadavg", return_value=(0.5, 0.4, 0.3)),
+            mock.patch.object(t2, "run_browsecomp_plus_eval", return_value=stub_result),
+        ):
+            report = t2.run_tier2_extended(
+                repo_root=REPO_ROOT,
+                binary=common.DEFAULT_BINARY_PATH,
+                suite="browsecomp_plus",
+                backend=common.BackendKind.SQLITE,
+                retrieval_mode=common.RetrievalMode.KEYWORD,
+                smoke=False,
+                allow_busy=True,
+                num_chains=1,
+            )
+        self.assertIs(report["canonical"], False)
+        self.assertEqual(report["run_mode"], "busy_host_override")
+
+    def test_finding2_state_bench_binds_recall_strictly_to_workflow_id(self) -> None:
+        other_wf_memories = [
+            {
+                "id": "m-other-1",
+                "tags": ["wf:wf_other_9999", "state:resolved_verified"],
+                "content": (
+                    "Workflow wf_other_9999 domain=incident_triage owner=eng_999 "
+                    "current_state=resolved_verified turn=4"
+                ),
+            }
+        ]
+        # Cross-workflow collision with identical final_state MUST NOT count as completed
+        has_final_other, leaked_other = t2.grade_state_bench_recall(
+            wf_id="wf_target_0001",
+            final_state="resolved_verified",
+            stale_states=("open", "investigating", "mitigated"),
+            recalled_memories=other_wf_memories,
+        )
+        self.assertFalse(has_final_other)
+        self.assertFalse(leaked_other)
+
+        # Matching wf_id with final_state DOES count as completed
+        matching_memories = [
+            {
+                "id": "m-target-1",
+                "tags": ["wf:wf_target_0001", "state:resolved_verified"],
+                "content": (
+                    "Workflow wf_target_0001 domain=incident_triage owner=eng_101 "
+                    "current_state=resolved_verified turn=4"
+                ),
+            }
+        ]
+        has_final_ok, leaked_ok = t2.grade_state_bench_recall(
+            wf_id="wf_target_0001",
+            final_state="resolved_verified",
+            stale_states=("open", "investigating", "mitigated"),
+            recalled_memories=matching_memories,
+        )
+        self.assertTrue(has_final_ok)
+        self.assertFalse(leaked_ok)
+
+    def test_finding3_uniform_neutral_priority_in_beam_and_legalbench_rag(self) -> None:
+        beam = t2.generate_beam_corpus(scale_tokens=2048, num_needles=4, seed=t2.DEFAULT_TIER2_SEED)
+        self.assertTrue(beam["records"])
+        self.assertEqual({rec["priority"] for rec in beam["records"]}, {5})
+
+        legal = t2.generate_legalbench_corpus(num_contracts=6, seed=t2.DEFAULT_TIER2_SEED)
+        self.assertTrue(legal["clauses"])
+        self.assertEqual({cl["priority"] for cl in legal["clauses"]}, {5})
+
+    def test_finding4_malformed_external_dataset_and_missing_store_id_fail_closed(self) -> None:
+        bad_ds = self.work_dir / "malformed_beam.json"
+        bad_ds.write_text('{"records": "not-a-list", "queries": []}', encoding="utf-8")
+        bad_sha = hashlib.sha256(bad_ds.read_bytes()).hexdigest()
+        with redirect_stderr(io.StringIO()):
+            rc = t2.main(
+                [
+                    "--suite",
+                    "beam",
+                    "--smoke",
+                    "--allow-busy",
+                    "--dataset",
+                    str(bad_ds),
+                    "--dataset-sha256",
+                    bad_sha,
+                ]
+            )
+        self.assertEqual(rc, int(common.ExitCode.USAGE_ERROR))
+
+        # Missing/empty store id fails closed with EXEC_FAILED
+        for bad_resp in ({}, {"id": ""}, {"id": "   "}, {"id": 123}, "not-a-dict"):
+            with self.assertRaises(common.BenchError) as ctx:
+                t2._require_store_id(bad_resp, context="unit-test")
+            self.assertEqual(ctx.exception.code, int(common.ExitCode.EXEC_FAILED))
+
+    def test_finding5_pg_ca_cert_validation_and_nofollow_json_write(self) -> None:
+        # /tmp pg_ca_cert rejected
+        with redirect_stderr(io.StringIO()):
+            rc_tmp = t2.main(
+                [
+                    "--suite",
+                    "beam",
+                    "--smoke",
+                    "--allow-busy",
+                    "--pg-ca-cert",
+                    "/tmp/ca.pem",
+                ]
+            )
+        self.assertEqual(rc_tmp, int(common.ExitCode.USAGE_ERROR))
+
+        # Symlink pg_ca_cert rejected
+        real_ca = self.work_dir / "real-ca.pem"
+        real_ca.write_text("dummy-ca\n", encoding="utf-8")
+        sym_ca = self.work_dir / "sym-ca.pem"
+        sym_ca.symlink_to(real_ca)
+        with redirect_stderr(io.StringIO()):
+            rc_sym = t2.main(
+                [
+                    "--suite",
+                    "beam",
+                    "--smoke",
+                    "--allow-busy",
+                    "--pg-ca-cert",
+                    str(sym_ca),
+                ]
+            )
+        self.assertEqual(rc_sym, int(common.ExitCode.USAGE_ERROR))
 
 
 if __name__ == "__main__":

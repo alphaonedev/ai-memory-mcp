@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import re
 import resource
@@ -72,6 +73,7 @@ SMOKE_LEGALBENCH_CONTRACTS = 8
 
 DEFAULT_BROWSECOMP_CHAINS = 30
 SMOKE_BROWSECOMP_CHAINS = 6
+NEUTRAL_PRIORITY = 5
 
 _HOME_PATH_RE = re.compile(r"(?:/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+)")
 _BOOL_STRINGS = frozenset({"true", "false"})
@@ -131,12 +133,68 @@ def _validate_disk_input_path(path: Path, *, label: str) -> Path:
 
 
 def _write_strict_json(path: Path, payload: Mapping[str, Any], *, label: str) -> Path:
-    """Write strict RFC-8259 JSON (`allow_nan=False`) to a validated disk-backed path."""
+    """Write strict RFC-8259 JSON (`allow_nan=False`) atomically refusing symlinks (`O_NOFOLLOW`)."""
     target = _validate_disk_output_path(path, label=label)
     target.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(payload, indent=2, sort_keys=False, allow_nan=False) + "\n"
-    target.write_text(rendered, encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(target), flags, 0o644)
+    except OSError as exc:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing unsafe {label} output path ({_sanitize_text(target.name)}): {exc}",
+        ) from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(rendered)
     return target
+
+
+def _require_mapping_list(
+    container: Mapping[str, Any],
+    key: str,
+    *,
+    required_keys: Sequence[str],
+    suite_name: str,
+) -> list[Mapping[str, Any]]:
+    """Validate that `container[key]` is a non-empty list of mappings with required keys."""
+    raw = container.get(key)
+    if not isinstance(raw, list) or not raw:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"{suite_name} dataset field {key!r} must be a non-empty list",
+        )
+    validated: list[Mapping[str, Any]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"{suite_name} dataset {key}[{idx}] must be an object, got {type(item).__name__}",
+            )
+        missing = [rk for rk in required_keys if rk not in item]
+        if missing:
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"{suite_name} dataset {key}[{idx}] missing required keys: {', '.join(missing)}",
+            )
+        validated.append(item)
+    return validated
+
+
+def _require_store_id(resp: Any, *, context: str) -> str:
+    """Fail closed if `POST /api/v1/memories` omits a non-empty memory `id`."""
+    if not isinstance(resp, Mapping):
+        raise common.BenchError(
+            common.ExitCode.EXEC_FAILED,
+            f"{context}: store response must be a JSON object",
+        )
+    mid = resp.get("id")
+    if not isinstance(mid, str) or not mid.strip():
+        raise common.BenchError(
+            common.ExitCode.EXEC_FAILED,
+            f"{context}: store response omitted memory id",
+        )
+    return mid.strip()
 
 
 def _load_verified_dataset(dataset_path: Path, dataset_sha256: str | None) -> tuple[dict[str, Any], str, str]:
@@ -356,7 +414,7 @@ def generate_beam_corpus(
                     "title": title,
                     "content": content,
                     "tags": [f"needle:{needle_id}", "kind:beam_needle"],
-                    "priority": 7,
+                    "priority": NEUTRAL_PRIORITY,
                     "tokens": toks,
                 }
             )
@@ -384,7 +442,7 @@ def generate_beam_corpus(
                     "title": title,
                     "content": content,
                     "tags": [f"haystack:{chunk_idx:05d}", "kind:beam_filler"],
-                    "priority": 3,
+                    "priority": NEUTRAL_PRIORITY,
                     "tokens": toks,
                 }
             )
@@ -424,12 +482,12 @@ def run_beam_eval(
         if dataset is not None
         else generate_beam_corpus(scale_tokens=scale_tokens, num_needles=num_needles, seed=seed)
     )
-    records = list(corpus.get("records", []))
-    queries = list(corpus.get("queries", []))
-    if not records or not queries:
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR, "BEAM corpus must contain non-empty records and queries"
-        )
+    records = _require_mapping_list(
+        corpus, "records", required_keys=("title", "content"), suite_name="BEAM"
+    )
+    queries = _require_mapping_list(
+        corpus, "queries", required_keys=("needle_id", "query"), suite_name="BEAM"
+    )
     raw_actual = corpus.get("actual_tokens")
     if raw_actual is not None:
         actual_tokens = require_positive_int(raw_actual, name="actual_tokens", min_val=1)
@@ -443,17 +501,27 @@ def run_beam_eval(
         ns = f"tier2_beam_{scale_tokens}"
         t0 = time.perf_counter()
         with daemon.client() as client:
-            for rec in records:
+            for idx, rec in enumerate(records):
                 prio = require_positive_int(
-                    rec.get("priority", 5), name="record.priority", min_val=1, max_val=10
+                    rec.get("priority", NEUTRAL_PRIORITY),
+                    name="record.priority",
+                    min_val=1,
+                    max_val=10,
                 )
-                client.store(
+                raw_tags = rec.get("tags", [])
+                if not isinstance(raw_tags, list):
+                    raise common.BenchError(
+                        common.ExitCode.USAGE_ERROR,
+                        f"BEAM records[{idx}].tags must be a list",
+                    )
+                resp = client.store(
                     title=str(rec["title"]),
                     content=str(rec["content"]),
                     namespace=ns,
-                    tags=list(rec.get("tags", [])),
+                    tags=[str(t) for t in raw_tags],
                     priority=prio,
                 )
+                _require_store_id(resp, context=f"BEAM store records[{idx}]")
             ingest_wall = max(1e-6, time.perf_counter() - t0)
             peak_daemon_rss = _read_daemon_peak_rss_mib(daemon)
 
@@ -551,6 +619,33 @@ def generate_state_bench_workflows(
     return {"benchmark": "state_bench", "seed": seed, "workflows": workflows}
 
 
+def _memory_belongs_to_workflow(mem: Mapping[str, Any], wf_id: str) -> bool:
+    """Return True iff `mem` is explicitly bound to workflow `wf_id` by tag or content."""
+    if common.extract_tag_value(dict(mem), "wf:") == wf_id:
+        return True
+    if common.extract_tag_value(dict(mem), "wf_cp:") == wf_id:
+        return True
+    return wf_id in str(mem.get("content", ""))
+
+
+def grade_state_bench_recall(
+    *,
+    wf_id: str,
+    final_state: str,
+    stale_states: Sequence[str],
+    recalled_memories: Sequence[Mapping[str, Any]],
+) -> tuple[bool, bool]:
+    """Grade top-3 recalled memories strictly bound to `wf_id`: `(has_final, leaked_stale)`."""
+    wf_mems = [m for m in recalled_memories[:3] if _memory_belongs_to_workflow(m, wf_id)]
+    wf_contents = [str(m.get("content", "")) for m in wf_mems]
+    has_final = any(final_state in txt for txt in wf_contents)
+    leaked_stale = any(
+        any(f"state={st}" in txt or f"current_state={st}" in txt for st in stale_states)
+        for txt in wf_contents
+    )
+    return has_final, leaked_stale
+
+
 def run_state_bench_eval(
     *,
     binary: str,
@@ -569,11 +664,31 @@ def run_state_bench_eval(
         if dataset is not None
         else generate_state_bench_workflows(num_workflows=num_workflows, seed=seed)
     )
-    workflows = list(data.get("workflows", []))
-    if not workflows:
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR, "STATE-Bench dataset must contain at least one workflow"
-        )
+    workflows = _require_mapping_list(
+        data,
+        "workflows",
+        required_keys=(
+            "workflow_id",
+            "domain",
+            "owner",
+            "transitions",
+            "stale_states",
+            "final_state",
+            "query",
+        ),
+        suite_name="STATE-Bench",
+    )
+    for idx, wf in enumerate(workflows):
+        if not isinstance(wf["transitions"], list) or not wf["transitions"]:
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"STATE-Bench workflows[{idx}].transitions must be a non-empty list",
+            )
+        if not isinstance(wf["stale_states"], list):
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"STATE-Bench workflows[{idx}].stale_states must be a list",
+            )
 
     def _exec(daemon: common.AiMemoryDaemon) -> dict[str, Any]:
         ns = "tier2_state_bench"
@@ -598,14 +713,10 @@ def run_state_bench_eval(
                     content=f"Workflow {wf_id} domain={domain} owner={owner} state={transitions[0]}",
                     namespace=ns,
                     tags=[f"wf:{wf_id}", f"state:{transitions[0]}"],
-                    priority=6,
+                    priority=NEUTRAL_PRIORITY,
                 )
                 turn_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-                mem_id = str(created.get("id") or "")
-                if not mem_id:
-                    raise common.BenchError(
-                        common.ExitCode.EXEC_FAILED, f"STATE-Bench store omitted id for {wf_id}"
-                    )
+                mem_id = _require_store_id(created, context=f"STATE-Bench store {wf_id}")
 
                 # Intermediate & final state transitions via PUT /api/v1/memories/{id}
                 for step_idx, next_state in enumerate(transitions[1:], start=2):
@@ -623,7 +734,7 @@ def run_state_bench_eval(
                             f"state:{next_state}",
                             "state_phase:final" if is_final else "state_phase:active",
                         ],
-                        priority=9 if is_final else 6,
+                        priority=NEUTRAL_PRIORITY,
                     )
                     turn_latencies_ms.append((time.perf_counter() - t_upd) * 1000.0)
 
@@ -637,11 +748,10 @@ def run_state_bench_eval(
                     ),
                     namespace=ns,
                     tags=[f"wf_cp:{wf_id}", f"state:{final_state}"],
-                    priority=7,
+                    priority=NEUTRAL_PRIORITY,
                 )
-                cp_id = str(cp_mem.get("id") or "")
-                if cp_id:
-                    client.link(cp_id, mem_id, relation="related_to")
+                cp_id = _require_store_id(cp_mem, context=f"STATE-Bench checkpoint store {wf_id}")
+                client.link(cp_id, mem_id, relation="related_to")
                 turn_latencies_ms.append((time.perf_counter() - t_cp) * 1000.0)
 
                 # Deterministic final-state assertion (zero LLM judge)
@@ -665,11 +775,11 @@ def run_state_bench_eval(
                 recalled = client.recall(str(wf["query"]), namespace=ns, limit=5)
                 turn_latencies_ms.append((time.perf_counter() - t_rec) * 1000.0)
                 mems = common.extract_recalled_memories(recalled)
-                top_contents = [str(m.get("content", "")) for m in mems[:3]]
-                has_final = any(final_state in txt for txt in top_contents)
-                leaked_stale = any(
-                    any(f"state={st}" in txt or f"current_state={st}" in txt for st in stale_states)
-                    for txt in top_contents
+                has_final, leaked_stale = grade_state_bench_recall(
+                    wf_id=wf_id,
+                    final_state=final_state,
+                    stale_states=stale_states,
+                    recalled_memories=mems,
                 )
                 if leaked_stale:
                     stale_leaks += 1
@@ -781,10 +891,26 @@ def run_lifebench_eval(
         if dataset is not None
         else generate_lifebench_timelines(num_timelines=num_timelines, seed=seed)
     )
-    timelines = list(data.get("timelines", []))
-    if not timelines:
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR, "LifeBench dataset must contain at least one timeline"
+    timelines = _require_mapping_list(
+        data,
+        "timelines",
+        required_keys=(
+            "person_id",
+            "milestones",
+            "old_routine",
+            "new_routine",
+            "milestone_query",
+            "target_milestone_id",
+            "routine_query",
+        ),
+        suite_name="LifeBench",
+    )
+    for idx, tl in enumerate(timelines):
+        _require_mapping_list(
+            tl,
+            "milestones",
+            required_keys=("event_id", "valid_from", "title", "content"),
+            suite_name=f"LifeBench timelines[{idx}]",
         )
 
     def _exec(daemon: common.AiMemoryDaemon) -> dict[str, Any]:
@@ -810,16 +936,15 @@ def run_lifebench_eval(
                         content=str(ms["content"]),
                         namespace=ns,
                         tags=[f"ev:{ev_id}", f"valid_from:{ms['valid_from']}"],
-                        priority=7,
+                        priority=NEUTRAL_PRIORITY,
                         metadata={
                             "valid_from": ms["valid_from"],
                             "valid_until": ms.get("valid_until"),
                         },
                     )
-                    mid = str(resp.get("id") or "")
-                    if mid:
-                        ev_to_mem[ev_id] = mid
-                        mem_to_ev[mid] = ev_id
+                    mid = _require_store_id(resp, context=f"LifeBench milestone store {ev_id}")
+                    ev_to_mem[ev_id] = mid
+                    mem_to_ev[mid] = ev_id
 
                 # Link anchor milestone chronologically to subsequent milestones
                 if len(ordered_ev_ids) >= 3:
@@ -835,20 +960,19 @@ def run_lifebench_eval(
                     content=f"[2024-04-01] {person} weekly routine: {tl['old_routine']}",
                     namespace=ns,
                     tags=[f"routine:{person}", "routine_state:initial"],
-                    priority=6,
+                    priority=NEUTRAL_PRIORITY,
                 )
-                r_mid = str(r_created.get("id") or "")
-                if r_mid:
-                    client.update(
-                        r_mid,
-                        title=f"{person} current weekly personal routine",
-                        content=(
-                            f"[2026-03-01] {person} current weekly personal routine: "
-                            f"{tl['new_routine']}"
-                        ),
-                        tags=[f"routine:{person}", "routine_state:current"],
-                        priority=9,
-                    )
+                r_mid = _require_store_id(r_created, context=f"LifeBench routine store {person}")
+                client.update(
+                    r_mid,
+                    title=f"{person} current weekly personal routine",
+                    content=(
+                        f"[2026-03-01] {person} current weekly personal routine: "
+                        f"{tl['new_routine']}"
+                    ),
+                    tags=[f"routine:{person}", "routine_state:current"],
+                    priority=NEUTRAL_PRIORITY,
+                )
 
                 # 1) Longitudinal milestone recall
                 t0 = time.perf_counter()
@@ -971,6 +1095,7 @@ def generate_legalbench_corpus(
             {
                 "clause_id": gold_cid,
                 "is_distractor": False,
+                "priority": NEUTRAL_PRIORITY,
                 "title": f"{contract_code} {section_hdr} ({counterparty})",
                 "content": (
                     f"Master Services Agreement {contract_code} with {counterparty}: "
@@ -984,6 +1109,7 @@ def generate_legalbench_corpus(
             {
                 "clause_id": dist_cid,
                 "is_distractor": True,
+                "priority": NEUTRAL_PRIORITY,
                 "title": f"{contract_code} Appendix Z Boilerplate Definitions",
                 "content": (
                     f"General definitions appendix referencing {counterparty} standard terms, "
@@ -1022,12 +1148,18 @@ def run_legalbench_rag_eval(
         if dataset is not None
         else generate_legalbench_corpus(num_contracts=num_contracts, seed=seed)
     )
-    clauses = list(data.get("clauses", []))
-    queries = list(data.get("queries", []))
-    if not clauses or not queries:
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR, "LegalBench-RAG dataset must contain clauses and queries"
-        )
+    clauses = _require_mapping_list(
+        data,
+        "clauses",
+        required_keys=("clause_id", "title", "content"),
+        suite_name="LegalBench-RAG",
+    )
+    queries = _require_mapping_list(
+        data,
+        "queries",
+        required_keys=("query", "gold_clause_id", "distractor_clause_id"),
+        suite_name="LegalBench-RAG",
+    )
 
     def _exec(daemon: common.AiMemoryDaemon) -> dict[str, Any]:
         ns = "tier2_legalbench_rag"
@@ -1038,7 +1170,7 @@ def run_legalbench_rag_eval(
 
         with daemon.client() as client:
             for cl in clauses:
-                client.store(
+                resp = client.store(
                     title=str(cl["title"]),
                     content=str(cl["content"]),
                     namespace=ns,
@@ -1046,8 +1178,9 @@ def run_legalbench_rag_eval(
                         f"clause:{cl['clause_id']}",
                         "role:distractor" if cl.get("is_distractor") else "role:operative",
                     ],
-                    priority=4 if cl.get("is_distractor") else 8,
+                    priority=NEUTRAL_PRIORITY,
                 )
+                _require_store_id(resp, context=f"LegalBench-RAG clause store {cl['clause_id']}")
 
             for q in queries:
                 t0 = time.perf_counter()
@@ -1177,11 +1310,31 @@ def run_browsecomp_plus_eval(
         if dataset is not None
         else generate_browsecomp_chains(num_chains=num_chains, seed=seed)
     )
-    chains = list(data.get("chains", []))
-    if not chains:
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR, "BrowseComp-Plus dataset must contain at least one chain"
+    chains = _require_mapping_list(
+        data,
+        "chains",
+        required_keys=(
+            "chain_id",
+            "docs",
+            "seed_doc_id",
+            "target_doc_id",
+            "expected_hops",
+            "hop1_query",
+        ),
+        suite_name="BrowseComp-Plus",
+    )
+    for idx, ch in enumerate(chains):
+        _require_mapping_list(
+            ch,
+            "docs",
+            required_keys=("doc_id", "title", "content"),
+            suite_name=f"BrowseComp-Plus chains[{idx}]",
         )
+        if not isinstance(ch["expected_hops"], list) or not ch["expected_hops"]:
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"BrowseComp-Plus chains[{idx}].expected_hops must be a non-empty list",
+            )
 
     def _exec(daemon: common.AiMemoryDaemon) -> dict[str, Any]:
         ns = "tier2_browsecomp_plus"
@@ -1201,12 +1354,11 @@ def run_browsecomp_plus_eval(
                         content=str(doc["content"]),
                         namespace=ns,
                         tags=[f"doc:{did}", f"chain:{ch['chain_id']}"],
-                        priority=7,
+                        priority=NEUTRAL_PRIORITY,
                     )
-                    mid = str(resp.get("id") or "")
-                    if mid:
-                        doc_to_mem[did] = mid
-                        mem_to_doc[mid] = did
+                    mid = _require_store_id(resp, context=f"BrowseComp-Plus doc store {did}")
+                    doc_to_mem[did] = mid
+                    mem_to_doc[mid] = did
 
                 hops = [str(h) for h in ch["expected_hops"]]
                 for src_d, tgt_d in zip(hops, hops[1:]):
@@ -1372,6 +1524,8 @@ def run_tier2_extended(
 
     if pg_url_file is not None:
         _validate_disk_input_path(pg_url_file, label="pg_url_file")
+    if pg_ca_cert is not None:
+        _validate_disk_input_path(Path(pg_ca_cert), label="pg_ca_cert")
 
     # Fail-closed host resource + quiet-host gates BEFORE spawning any daemon.
     resources = common.check_host_resources(
@@ -1464,11 +1618,15 @@ def run_tier2_extended(
             pg_version = pg_v
         suite_results[s_name] = res
 
-    is_canonical = bool(quiet_gate["canonical_timing_valid"] and not smoke)
+    is_canonical = bool(quiet_gate["canonical_timing_valid"] and not smoke and not allow_busy)
     run_mode = (
         "smoke_non_canonical"
         if smoke
-        else ("canonical_quiet_host" if quiet_gate["canonical_timing_valid"] else "busy_host_override")
+        else (
+            "busy_host_override"
+            if (allow_busy or not quiet_gate["canonical_timing_valid"])
+            else "canonical_quiet_host"
+        )
     )
     manifest = common.collect_manifest(
         repo_root,
