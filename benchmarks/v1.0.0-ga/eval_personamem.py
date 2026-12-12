@@ -62,7 +62,7 @@ TRAIT_SLOTS: tuple[tuple[str, tuple[str, str, str]], ...] = (
     ),
     (
         "database_preference",
-        ("SQLite embedded only", "PostgreSQL 18 standalone", "PostgreSQL 19 with AGE and pgvector"),
+        ("SQLite embedded only", "SQLite WAL encrypted on NVMe", "PostgreSQL 19.0 with AGE and pgvector"),
     ),
 )
 

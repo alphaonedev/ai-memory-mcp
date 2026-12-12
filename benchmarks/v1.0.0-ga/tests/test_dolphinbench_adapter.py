@@ -953,39 +953,30 @@ class TestDolphinBenchRound2Hardening(unittest.TestCase):
         # 4) _resolve_endpoint_and_key: no doubled /chat/completions + host-matched API key
         oa_tok = "unit-oa-sentinel-only"
         or_tok = "unit-or-sentinel-only"
-        with mock.patch.dict(
-            os.environ,
-            {
-                "OPENAI_API_KEY": oa_tok,
-                "OPENROUTER_API_KEY": or_tok,
-                "OPENAI_BASE_URL": "https://api.openai.com/v1/chat/completions",
-            },
-            clear=False,
+        for base_url in (
+            "https://api.openai.com/v1",
+            "https://api.openai.com/v1/",
+            "https://api.openai.com/v1/chat/completions",
+            "https://api.openai.com/v1/chat/completions/",
         ):
-            cli_oa = db_adapter.OpenAICompatibleLlmClient(
-                model_id="gpt-4o-mini",
-                endpoint_url="https://api.openai.com/v1/chat/completions",
-            )
-            url_oa, key_oa = cli_oa._resolve_endpoint_and_key()
-            self.assertEqual(url_oa, "https://api.openai.com/v1/chat/completions")
-            self.assertEqual(key_oa, oa_tok)
-
-        with mock.patch.dict(
-            os.environ,
-            {
-                "OPENAI_API_KEY": oa_tok,
-                "OPENROUTER_API_KEY": or_tok,
-                "OPENAI_BASE_URL": "https://api.openai.com/v1",
-            },
-            clear=False,
-        ):
-            cli_oa2 = db_adapter.OpenAICompatibleLlmClient(
-                model_id="gpt-4o-mini",
-                endpoint_url="https://api.openai.com/v1/chat/completions",
-            )
-            url_oa2, key_oa2 = cli_oa2._resolve_endpoint_and_key()
-            self.assertEqual(url_oa2, "https://api.openai.com/v1/chat/completions")
-            self.assertEqual(key_oa2, oa_tok)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "OPENAI_API_KEY": oa_tok,
+                    "OPENROUTER_API_KEY": or_tok,
+                    "OPENAI_BASE_URL": base_url,
+                },
+                clear=False,
+            ):
+                # Omit endpoint_url so DEFAULT_ENDPOINT_URL triggers OPENAI_BASE_URL override path.
+                cli_oa = db_adapter.OpenAICompatibleLlmClient(model_id="gpt-4o-mini")
+                url_oa, key_oa = cli_oa._resolve_endpoint_and_key()
+                self.assertEqual(
+                    url_oa,
+                    "https://api.openai.com/v1/chat/completions",
+                    f"unexpected resolved URL for OPENAI_BASE_URL={base_url!r}",
+                )
+                self.assertEqual(key_oa, oa_tok)
 
         with mock.patch.dict(
             os.environ,
