@@ -2,14 +2,66 @@
 
 > **Document classification:** Public-facing strategic roadmap. This is the **canonical, singular roadmap**.
 >
-> **Date:** 2026-09-18 (release-line revision: records the 2026-09-09 operator freeze ruling in §9.8 and opens the §11.8 v1.0.x and §11.9 v1.1.0 lines). Prior revisions — 2026-05-25 (moonshot-aligned), 2026-05-21 (ROADMAP2.md retirement) and 2026-04-29 (charter-set reconciliation) — are preserved historically via git but are subsumed by this revision.
+> **Date:** 2026-12-12 (post-GA v1.1.0 formulation: records v1.0.0 GA shipment on `main`, delineates the `v1.0.1 (Patch 1)` stop-bleed line in #10719 from the 6-wave `v1.1.0` program in #10357 and #10717, grounded in an 8-agent CodeGraph codebase audit of 2,220 files / 83,365 nodes / 252,461 edges and a full census of 846 open issues). Prior revisions -- 2026-09-18 (freeze ruling), 2026-05-25 (moonshot-aligned), 2026-05-21 (ROADMAP2.md retirement) and 2026-04-29 (charter-set reconciliation) -- are preserved historically below and via git.
 >
 > **Supersedes:** all prior ROADMAP revisions. Where they conflict, this document wins.
 >
-> **Anchor document:** [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md) — the strategic anchor from which §0–§6 of this roadmap derive. The synthesis is the North Star; this document is the implementation plan that derives from it. If a future revision of the synthesis changes the anchor, this roadmap must be revised to match. The synthesis is the constraint; the roadmap is the consequence.
+> **Anchor document:** [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md) -- the strategic anchor from which §0-§6 of this roadmap derive. The synthesis is the North Star; this document is the implementation plan that derives from it. If a future revision of the synthesis changes the anchor, this roadmap must be revised to match. The synthesis is the constraint; the roadmap is the consequence.
 >
-> **License:** Apache 2.0 — permanent, non-revocable, non-relicenseable.
-> **Current release:** v1.0.0 (schema v109 on `release/v1.0.0` and on the rehearsal branch `rehearsal/audit-wip`, 106 MCP tools at `--profile full`; this header follows the promotion, not the rehearsal), the *defaults stop lying* GA — the version stamp is `Cargo.toml`'s; **no `v1.0.0*` tag is cut yet**, so the newest PUBLISHED tag is **v0.10.0** (released 2026-07-12, schema v80 — the `warn-carrier` release: deprecation WARNs only ahead of the v1.0.0 secure-default flips, with zero default flips, zero schema change and zero behavior change for any correctly-configured deployment; #1972 under the #1940 v1.0.0 epic). v0.10.0 supersedes v0.9.0 (schema v78, 101 MCP tools), a security-hardening and code-review release, which supersedes v0.8.1 (patch release, 2026-06-29) and v0.8.0 (GA, released 2026-06-25; `distributed-coordination`). The prior v0.7.1 patch line (surface area identical to v0.7.0) is itemized in §11.3.1.
+> **License:** Apache 2.0 -- permanent, non-revocable, non-relicenseable.
+> **Current release:** v1.0.0 GA SHIPPED 2026-12-12 (schema v109 on `release/v1.0.0` and promoted to `main` via #10711, 106 MCP tools at `--profile full`, 7 core tools, 111 HTTP routes across 97 paths, 99/101 CLI subcommands, 22 HookEvents, 31 `asi-hard` pinned knobs, 25 Enterprise Federation posture checks, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7). Historical pre-GA release notes for v0.10.0 (2026-07-12, schema v80), v0.9.0 (schema v78), v0.8.1/v0.8.0, and v0.7.1 are preserved in §11.1-§11.6.
+
+---
+
+## Executive Forward Roadmap (v1.0.0 GA -> v1.0.1 Patch 1 -> v1.1.0)
+
+This executive blueprint sits above the historical strategy and audit archive (§0-§27) so operators, enterprise teams, and autonomous AI agents can read the complete post-GA release plan in two minutes. Every scope line below was reconciled on 2026-12-12 against the live CodeGraph index (`2,220` files, `83,365` nodes, `252,461` edges) and all `846` open non-PR issues (`823` milestoned `v1.1.0`, `17` milestoned `v1.0.1 (Patch 1)`, `5` unmilestoned, `1` `v1.0.0 GA`).
+
+### Shipped v1.0.0 GA Baseline (2026-12-12)
+
+- **Surface & Schema:** `schema v109` across SQLite and PostgreSQL 19.0 (`pgvector 0.8.7` + Apache AGE `1.7.0`), `106` MCP tools (`--profile full`; `7` at `--profile core`), `111` HTTP route registrations (`97` unique paths; `84` PG-supported, `13` fail-closed HTTP `501`), `99` default / `101` SAL CLI subcommands, `22` `HookEvent`s, Google A2A 1.0 sync binding, Batman-Active Mode Forms 1-7, and 16/16 Boid anti-poisoning defenses (#10646).
+- **Posture & Honesty:** `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`31/31` pinned knobs), `25/25` `ai-memory doctor --posture enterprise-federation` boot-refusal gate, live release channels (GitHub Release, crates.io, Homebrew, GHCR, PyPI core + Anthropic shim, npm core + shims). **v1.0.0 GA is production-supported inside its published operational bounds and is NOT yet formally G1-G8 certified** (formal certification and independent Wave-3 assessment land in v1.1.0 Wave 5).
+
+### Clean Delineation: v1.0.1 (Patch 1) vs. v1.1.0
+
+| Dimension | `v1.0.1 (Patch 1)` -- Tracker: [#10719](https://github.com/alphaonedev/ai-memory-mcp/issues/10719) | `v1.1.0` -- Umbrella: [#10357](https://github.com/alphaonedev/ai-memory-mcp/issues/10357) / Field Audit: [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) |
+|---|---|---|
+| **Charter** | Surgical security stop-bleeds, data-integrity parity fixes, packaging/install fixes, and CI gate hygiene. | Modularization, full PG 19 & MCP parity, PQC & long-horizon ops, measured Batman/RSI, A2A 1.0 streaming, and formal G1-G8 certification. |
+| **Schema / Risk** | Zero schema migrations (stays on `schema v109`); zero giant-file refactors; zero new features. | Planned modularization (#7265), SAL trait expansion (#2803), Rust `1.100.1` (#10424), and evidence-gated cognitive improvements (`docs/ROADMAP-v110.md`). |
+| **Core Scope** | 13 `patch-1-p0` security/integrity defects (#10142, #10178, #10182, #8261, #8588, #9220, #9605, #9708, #9362, #10358, #9611, #9487, #9654), `AI_MEMORY_MTLS_AGENT_BINDING=enforce` pin in `asi-hard`, DLQ/watermark/forwarding reliability (#9624, #9623, #9600, #9630, #9253, #9554, #9555, #9645, #9868), 64-bit-only Android (#10708), atomic `install apply` (#10355), keyless loopback boot (#7251), install/case study (#7252, #7253), branch/CI hygiene (#3786, #3737, #9723, `check_cert_expiry.py` `cell_o`). | 5 sequenced waves below covering all remaining `823` open `v1.1.0` issues, `w1`-`w11` in `docs/ROADMAP-v110.md`, and formal G1-G8 certification + independent Wave-3 assessor ballot. |
+
+### 6-Wave Execution Blueprint (CodeGraph-Verified Dependencies & Exit Gates)
+
+- **Wave 0 -- `v1.0.1 (Patch 1)` Stop-Bleed Release ([#10719](https://github.com/alphaonedev/ai-memory-mcp/issues/10719), §11.8):**
+  - *Work:* All 13 `patch-1-p0` security/data-integrity defects (3 sealed-row leaks, 6 visibility/auth/secret-screen bypasses, 4 durable-key/store-integrity hazards), `AI_MEMORY_MTLS_AGENT_BINDING=enforce` pinned in `src/security_profile.rs` `KNOBS` (CodeGraph blast radius: 38 impacted symbols; 89 callers on `mtls_agent_binding::mode`), push-DLQ/watermark/signed-forwarding fixes (#9624, #9623, #9600, #9630, #9253, #9554, #9555), 64-bit-only Android (#10708), atomic `install apply` (#10355), keyless loopback boot (#7251), and `check_cert_expiry.py` `cell_o` + `#9723` CI hygiene.
+  - *Exit Gate:* 13/13 `patch-1-p0` regression tests pass on SQLite + PG 19; `check_cert_expiry.py --self-test` + `check-docs-vs-ssot.sh` + all 4 required `main` matrix legs green; zero schema change.
+
+- **Wave 1 -- Structural Foundation, Giant-File Modularization & PG 19 Full Parity (P0):**
+  - *Why Wave 1 Must Lead (CodeGraph Finding):* `src/store/postgres.rs` (42.3k LoC) and `src/storage/mod.rs` (35.1k LoC) currently exceed CodeGraph's parser ceiling (`0 symbols` indexed), and `src/mcp/mod.rs` (17.6k LoC) passes 25 positional arguments into `handle_request` with 114 `mcp_foreign_err` call sites across 61 files. Splitting these files first restores full static call-graph visibility and eliminates merge bottlenecks before heavy v1.1 work.
+  - *Work:* Split giant files (#7265; zero-cycle lint #7263) and ship typed `McpToolError` (#3753); close the final 13 PG 19 HTTP `501` paths (#2803 / `F4`); port Batman Form 2 atomisation onto SAL `MemoryStore` (`F5`); ship native PG MCP (`106`-tool parity) + first-party `ai-memory mcp-proxy` (`api_key_file`, progressive disclosure `F6` / #9922) + PG `signed_events` re-anchor twin (#2217); add PG 19 / AGE 1.7.0 / `SCRAM-SHA-256-PLUS` pre-flight guards, `embedding_dim` metadata parity, and `#8259` corpus-dim refusal (`F7`); close SQLite-to-PG parity/decode/lock bugs (#9603, #9477, #9501-#9503, #10371, #10398, #10416, #10417, #10430, #9679); fix PG 64-agent recall concurrency (#3335), boot advisory lock (#2631), and coordination-plane TTL retention (#3011, hard prereq for G5 soak).
+  - *Exit Gate:* Zero `0 symbols` Rust files in `src/store/` and `src/storage/` (every module `<3,000` LoC); `EXPECTED_FULLY_501_PATHS == 0`; `106/106` MCP tools pass SQLite + PG parity with typed `McpToolError`; `#3011` steady-state row bounds proven across all 6 coordination tables; `#3335` 64-agent recall non-regressive vs. 16-agent baseline and `#2631` boot lock `<90s`.
+
+- **Wave 2 -- Security, Post-Quantum Crypto-Agility & Long-Horizon Operations (P0/P1):**
+  - *Work:* Close durable-write residuals (#10359, #10361, #10362, #10328, #10336), audit-chain fork/verify hardening (#9607, #9164-#9166, #9480, #9644, #10072), export taxonomy screens (#9702, #9703), offload signer binding (#10127), and unknown `AI_MEMORY_*` fail-loud (#8258); ship automated witness-signed `head-anchor.log` compaction (`F11` / #10126 / #10418), bounded `federation_nonce_claims` retention (`F12` / #9246 / #9247), first-class `push_dlq` quarantine drain CLI/API (`F13`), turnkey `25/25` `federation init` + bidirectional `doctor --probe-peers` + self-service mTLS PoP (`F14` / #9938), and macOS witness/config path unification (`F10`); land PostgreSQL RLS second isolation plane (#2647), `AuthLevel::SignatureAttested` (#9346), default-on API key (#2046 atop #7251), ALL-role key rotation/revocation follow-ups (#10073, #10166, #10175, #10153, #10152), HSM/multi-host 4-role custody (`F15`), and the 4-phase Post-Quantum Cryptography program (#10521: Phase 0 CBOM + Apache-2.0/`aws-lc-rs` ruling -> Phase 1 hybrid/CNSA-2 TLS -> Phase 2 at-rest v3 + SQLCipher rekey #8367/#8368 -> Phase 3 `MlDsa87` + PG `#2217` re-anchor; strict C45 claims discipline).
+  - *Exit Gate:* Zero protected-row, visibility, or export leaks across SQLite + PG (RLS negative bypass test green); witness log stays bounded O(1) across 10k rotations; `federation_nonce_claims` O(active_window) across 72h soak; `federation init` + `--probe-peers` scores `25/25` and fails closed on asymmetric firewall injection; #10521 Phase 0 ruling + CBOM gate green before any PQC claim.
+
+- **Wave 3 -- Cognitive Substrate, Batman-Active Mode & Measured Recursive Self-Improvement (P1/P2):**
+  - *Work:* Hardening ships directly on test pins: reconcile `F8` per `#9923` (`run_mcp_server` already installs `GOVERNANCE_PRE_ACTION`; fix docs, suppress CLI stderr `#3347`, expose active-rule count on `/capabilities` `#3032`, ship `ai-memory install hooks` for host `PreToolUse`), fail-loud service-manager curator LLM-key check (`F9`), type-safe `DestructiveSeam` confidence floor (#3948 / #3950), store-path classify seam (#3854), `ReflectionPass` `used[j]` rollback (#3153) and paged candidates (#8685). Experiment-first items stay default-OFF until real-grade benchmark runs prove net gains: `w5` MemTrapBench harness + `w1`-`w4`/`w6` applicability & belief-distortion advisories, `F1`-`F3` (task-outcome co-recall clustering, empirical post-promotion skill grading, automated PR review-token & calibration telemetry), batched provider-agnostic decision requests (#4135 / #4136 TypeSafe Jev or Google Decision 1), `w8` remaining polish (`supports` relation, `doctor --swarm`), `w9` consolidation/LoCoMo suite (#8458), `#9332` high-leverage recall/trust candidates (#7254, #3349, #4350, #9050), and `#3949`/`#4418` RSI guardrails.
+  - *Exit Gate:* Hardening gates pass (clean hook stdout/stderr `#3347`, compile-time `DestructiveSeam` floor `#3948`, zero curator LLM-key silent stalls); zero experimental defaults flip until `evidence_grade: "real"` runs on `#6043` / `w5` MemTrapBench / `w8` SWARM-BENCH prove net gain with zero Brier/ECE or integrity regression.
+
+- **Wave 4 -- Google A2A 1.0 Evolution, Wake Plane, DX, SDK & Enterprise Operability (P1/P2):**
+  - *Work:* A2A SSE streaming (`SendStreamingMessage` / `SubscribeToTask` reusing `InboxSseStream`) + Ed25519-signed Extended Agent Cards via `a2a::canonical_bytes` (`F16`) + recipient-side `_inbox/<recipient>` delivery (#9345); stateless workers on persistent shared memory (`F17` / #10707); wake-plane hardening (#9639 write deadline, #9640 control-char screening, #9622 fd budget) + 128/256-agent acceptance (#3473) + live 2-host wake dogfood (#3630); TOON golden conformance across Rust/Python/TS SDKs (#3805, #7225); `config plan/apply/rollback` (#3716, #9784); OTLP export (#3800); session `checkpoint-on-idle` (#5452); enterprise OIDC/SSO (#7257) & offline-verifiable entitlements (#3701); `src/ffi/` (planned) C-ABI v1 (`F18`); plus evaluated non-blocking research tiers (#6089 EmbeddingGemma 2, #8223 LanceDB, #8329 DeepMind economics of intelligence).
+  - *Exit Gate:* A2A streaming & signed card conformance suite green with zero cross-tenant leakage; 128/256-agent wake-hub acceptance `<50ms` p95; TOON golden vectors pass Rust/Python/TS CI; `config plan/apply/rollback` atomic round-trip & OTLP collector smoke tests green; 64-bit mobile C-ABI ASan/leak-free.
+
+- **Wave 5 -- Formal G1-G8 Certification, Benchmarks, Rust `1.100.1` & Independent Assessment (P0 Release Gate):**
+  - *Work:* Reopen/deliver all G1-G8 certification carriers: `#3798` (`binary_sha256` + `source_commit` on `/api/v1/capabilities` and bundle `envelope_ref` validator), G1 surface inventory (#3558), G2/G3 continuity & mission suite (#3559, #3564), G4 CONFIG-2 & E3 negative set (#3563, #3560), G5 24h/72h soak + hard-reset VM (#3561, gated on `#3011`), G6 reproducible build + 4 negative release fixtures (#3799), G8 PG 19 cert re-issue (#3556, #3501, #9950); V-series falsifiable experiments (#3567-#3574 including differential relational-vs-AGE #3573); `#6043` full-spectrum benchmark & `#4413` DolphinBench; Rust `1.98 -> 1.100.1` toolchain migration (#10424, frozen before G6/G8); 3-wave burn-down of tooling/test-hygiene trackers (#7222-#7227, 423 items); and at least one independent Wave-3 assessor ballot dropping the `VENDOR SELF-CERTIFIED` label.
+  - *Exit Gate:* Bundle validator enforces `binary_sha256` and `envelope_ref`; G1-G8 evidence bundles signed on PG 19 + Rust `1.100.1`; independent Wave-3 ballot published; zero P0/P1 defects open across `#7222`-#7227; 43/43 release qualification contexts green.
+
+### Hard Cutline & Scope-Discipline Rules (v1.1.0)
+
+- **CANNOT SLIP (slip the release date, never cut):** Wave 0 `v1.0.1` 13 `patch-1-p0` fixes; Wave 1 modularization (#7265), PG 19 `501` parity (#2803), PG re-anchor (#2217), and `#3011` coordination retention; Wave 2 `w10` identity/tenancy/erasure proofs + `F11` witness compaction + `F12` bounded nonce claims; Wave 3 `w5` MemTrapBench harness; Wave 5 G1-G8 certification + `#3798` artifact binding + independent Wave-3 assessor ballot.
+- **MAY SLIP cleanly to `v1.1.x` / `v1.2.0` if schedule compresses:** Mobile C-ABI (`F18`), A2A SSE / stateless collective personas (`F16`, #10707), HSM/KMS custody (`F15`, keeping interface/docs), OIDC/SSO (#7257), licensing/entitlements (#3701), experiment-gated RSI co-recall clustering (`F1`-`F3`), PQC Phases 2-3 if Phase 0 license ruling blocks `aws-lc-rs`, and any `w1`-`w4`/`w8`/`w9` default flips (strictly gated on real-grade measurement).
+- **PERMANENT GUARDRAILS:** Zero unmeasured downstream-benefit claims (`w7`), zero LLM calls on the recall hot path, zero default ranking flips without shadow proof, and zero internal L3 RQGM optimizer (`scripts/check-l3-boundary.sh`).
 
 ---
 
@@ -1012,16 +1064,11 @@ Forever. Including:
 - **AGI/ASI primitives** — substrate evolution to absorb whatever cognitive artifacts higher-capability entities produce, while preserving the seven properties.
 
 
-### 11.8 v1.0.x — post-GA maintenance
+### 11.8 v1.0.1 (Patch 1) — post-GA maintenance & P0 stop-bleeds
 
-**Strengthens §2.2 (coherent — the data-integrity item at the top of this list) + fleet manageability.**
+**Strengthens §2.2 (coherent) + §2.5 (attested) + fleet manageability. Master Tracker: [#10719](https://github.com/alphaonedev/ai-memory-mcp/issues/10719).**
 
-> **What this line is.** The work that was ruled outside the v1.0.0 freeze line on 2026-09-09 (§9.8) but is not
-> certification work: defects, sweeps and CI hygiene that land on the patch line after GA. It is ordered by cost
-> to an operator, not by effort. Items here are *deferred*, never dropped — each has an open carrier issue,
-> verified open at the 2026-09-18 revision.
-> #3152 (one commit per logical update) was on this line and is no longer: the 2026-09-26 GA-freeze audit
-> (#3969) pulled it into v1.0.0 and it ships there.
+> **2026-12-12 CodeGraph & Open-Issues Reconciliation:** Items #3717, #3777, #3796, #3702, #3725, and #3200 from the original 2026-09-18 list below were verified `CLOSED/COMPLETED` on `v1.0.0` (remaining multi-role key rotation follow-ups #10073/#10166/#10175/#10153/#10152 live in v1.1.0 Wave 2). The active `v1.0.1 (Patch 1)` scope is consolidated in **[#10719](https://github.com/alphaonedev/ai-memory-mcp/issues/10719)**: all 13 `patch-1-p0` security/data-integrity stop-bleeds (#10142, #10178, #10182, #8261, #8588, #9220, #9605, #9708, #9362, #10358, #9611, #9487, #9654), pinning `AI_MEMORY_MTLS_AGENT_BINDING=enforce` in `asi-hard`, sync/DLQ/signed-forwarding fixes (#9624, #9623, #9600, #9630, #9253, #9554, #9555, #9645, #9868), dropping 32-bit Android ABIs (#10708), atomic `install apply` (#10355), keyless loopback auto-key (#7251), install/case study (#7252, #7253), branch hygiene (#3786), `test-keydir-mode-gate` (#3737), and CI fixes (`check_cert_expiry.py` `cell_o`, `#9723`). Zero schema migrations; stays on `schema v109`. The historical 2026-09-18 items 1-7 are retained below for audit provenance.
 
 1. **[#3717](https://github.com/alphaonedev/ai-memory-mcp/issues/3717) — “make ALL encryption manageable … rotation and tested recovery for every role.”**
    Stages S2–S4: key rotation for the non-identity roles. *Cost to an operator:* 11 of the 12 key roles have no
@@ -1058,6 +1105,19 @@ Forever. Including:
    *Cost to an operator:* an operator who writes `AI_MEMORY_REQUIRE_TLS=yes` — valid in the documented project
    grammar — gets a daemon with no TLS mandate and no warning. The required-context lockstep owed once
    [#3769](https://github.com/alphaonedev/ai-memory-mcp/issues/3769) promotes is tracked with this item.
+
+8. **[#10708](https://github.com/alphaonedev/ai-memory-mcp/issues/10708) — drop legacy 32-bit Android ABIs (`armv7-linux-androideabi`, `i686-linux-android`) from `release.yml`.**
+   Ship 64-bit `arm64-v8a` + `x86_64` only on `mobile-android` (promoted from
+   [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709), tracked in
+   [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717)). *Cost to an operator:* obsolete 32-bit
+   targets add release-pipeline build surface and toolchain fragility for architectures no modern Android fleet
+   deploys.
+
+9. **[#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) — pin `AI_MEMORY_MTLS_AGENT_BINDING=enforce` inside `asi-hard` (`src/security_profile.rs`).**
+   Mirror `AI_MEMORY_FED_CERT_PEER_BINDING=enforce` inside the `asi-hard` pinned-knob table so cert-to-agent
+   binding cannot be left unset on cert-authenticated listeners under hardened posture (promoted from
+   [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709)). *Cost to an operator:* forgetting one
+   env var leaves `X-Agent-Id` unbound to the leaf client certificate fingerprint even when `asi-hard` is armed.
 
 ### 11.9 v1.1.0 — the certification release
 
@@ -1178,6 +1238,39 @@ experiment behind it.
   *Cost until done:* the multi-tenant federation posture cannot be called production-ready while a caller can
   claim another agent's identity, a tenant can read another tenant's pending rows, or the PostgreSQL tier
   behaves differently from SQLite on a shipped surface.
+
+**Field-report & 40-agent AI NHI audit promotions ([#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709) → [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717), workstream w11 in [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md))**
+
+Promoted from the post-GA live cross-OS Enterprise Federation (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7`), Full Profile (`106` tools), Batman-Active Mode (Forms 1–7), and Recursive Self-Improvement audit (five panels, 40 independent AI NHI reviews on [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709), including the Enterprise Federation + Batman Mode addendum [`#10709#issuecomment-7652171061`](https://github.com/alphaonedev/ai-memory-mcp/issues/10709#issuecomment-7652171061); tracked in [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) under umbrella [#10357](https://github.com/alphaonedev/ai-memory-mcp/issues/10357)):
+
+- **Recursive self-refinement & empirical self-improvement loop** (`#10709` Comment 4, Agent 16; `F1`–`F3` in `#10717`):
+  1. *True co-recall clustering in `ReflectionPass`* (`src/curator/reflection_pass.rs`): replace keyword-overlap and recency proxies with a task-outcome co-recall graph recording which memories were actually recalled together during resolved tasks (experiment-gated, default-OFF until measured).
+  2. *Empirical post-promotion skill impact grading* (`src/mcp/tools/skill_promote.rs`): extend `memory_skill_promote_from_reflection` beyond structural/depth validation to track post-promotion downstream defect-rate, review-round, and execution-speed deltas per promoted skill, flagging or retiring skills that do not improve outcomes.
+  3. *Automated review-token & weekly-audit cost attribution*: wire automated per-PR review-token spend attribution and tie `memory_calibrate_confidence` reports to empirical outcome telemetry rather than manual weekly diagnosis alone.
+  *Cost until done:* reflection synthesis relies on lexical/recency heuristics, promoted skills carry structural provenance without measured downstream impact, and weekly self-improvement audits remain partially manual.
+- **PostgreSQL 19 full-surface, data-tier & Batman-Active parity** (`#2803`, `#2217`, `F4`–`F7` in `#10717`):
+  1. *Close the remaining `13` fail-closed HTTP `501` paths (`14` handlers) on PostgreSQL 19* ([#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803)): port `POST /api/v1/share`, `memory_check_agent_action`, `memory_rule_list`, `memory_subscription_dlq_list`, `memory_subscription_replay`, and all `8` `/api/v1/skill/*` endpoints onto SAL.
+  2. *PostgreSQL-native Batman Form 2 atomisation* (re-home prior `#8255` under `#10717`): port the `rusqlite::Connection`-bound atomiser onto the SAL `MemoryStore` trait so PG 19 federation daemons run Form 2 atomisation natively rather than reporting `skipped_backend_unsupported`.
+  3. *Unified native PostgreSQL MCP (`106`-tool parity) + first-party `ai-memory mcp-proxy` (`api_key_file` & progressive disclosure) + PG crypto-agility re-anchor twin* ([#2217](https://github.com/alphaonedev/ai-memory-mcp/issues/2217), `#10717`): remove the dual-surface MCP split (local SQLite full-profile MCP vs. 11-tool Python HTTP proxy to PG 19), bring `core` + `memory_smart_load` progressive disclosure to federated surfaces to prevent 106-tool selection noise, and add the PG `signed_events` re-anchor ceremony twin.
+  4. *PG 19 / Apache AGE 1.7.0 / `SCRAM-SHA-256-PLUS` pre-flight guards & metadata parity*: pre-flight reject Ed25519 TLS certs on PG legs in `doctor`/`tls init` (enforcing ECDSA P-256/RSA-SHA256 for channel binding), guard `public` preceding `ag_catalog` on `search_path`, track stock AGE 1.7.0 PG 19 packaging, and populate PG `memories.embedding_dim` whenever `embedding` is stored.
+  *Cost until done:* operators running full Batman Mode with federated PostgreSQL 19 must maintain a dual-surface MCP configuration, navigate PG/AGE PKI sharp edges manually, and accept `501` / `skipped_backend_unsupported` boundaries on un-ported paths.
+- **Batman-Active Mode enforcement & service-manager ergonomics** (`F8`-`F10` in `#10717`):
+  1. *Form 7 stdio MCP reconciliation & `ai-memory install hooks`* (re-scoped per CodeGraph `#9923`): `run_mcp_server` (`src/mcp/mod.rs`) already installs `GOVERNANCE_PRE_ACTION` on stdio MCP; update stale `docs/batman-active-mode.md`, suppress non-interactive CLI config stderr (`#3347`), surface active-rule count on `/api/v1/capabilities` (`#3032`), enforce fail-closed `check_governed()`, and ship `ai-memory install hooks` (`PreToolUse` -> `ai-memory rules check`) for Antigravity CLI, Claude Code, and Codex host harnesses.
+  2. *Service-managed curator loud LLM-key health check (`launchd`/`systemd`)*: surface unwired LLM credentials (`key_source=error`) loudly at curator boot and in `ai-memory doctor` so background curators that do not inherit login-shell exports never silently tag `0` rows (steering to mode-`0400` `[llm].api_key_file`).
+  3. *Unified cross-OS witness/config path resolution & guided `config migrate` (macOS parity)*: eliminate the macOS `~/.config/ai-memory/` vs. `~/Library/Application Support/ai-memory/` split that triggers `rollback-check refuse-open` under `asi-hard` when `AI_MEMORY_WITNESS_KEY_DIR` is not explicitly set, and clean up shadowed/legacy v1 config warnings via `doctor --fix`.
+  *Cost until done:* Form 7 host-harness enforcement requires manual hooks, CLI stderr breaks automated hook runners, service-managed curators can stall silently on missing shell exports, and macOS `asi-hard` setups require explicit cross-path env wiring.
+- **Long-horizon federation durability, PKI onboarding, witness compaction & key custody** (`F11`–`F15` in `#10717`):
+  1. *Automated witness-signed `head-anchor.log` compaction* (`#10384` follow-up): compact signed witness checkpoints so `#10384`'s fail-closed `4 MiB` / `8,192`-line open-time scan cap never becomes a long-uptime boot cliff.
+  2. *Bounded `federation_nonce_claims` retention (`v108`)*: add timestamp-bounded nonce records or safe pruning of retired/revoked `key_fp` partitions after CA rotation to keep B-tree size and WAL amplification flat across multi-year fleets.
+  3. *First-class `push_dlq` quarantine drain & alerting CLI/API*: replace manual SQL recovery for quarantined `federation_push_dlq` rows after `MAX_REPLAY_ATTEMPTS` with an operator-safe inspect/requeue/drain workflow paired with `federation_push_dlq_depth` alerting.
+  4. *Turnkey `25/25` Enterprise Federation provisioner + active `--probe-peers` & self-service mTLS PoP onboarding*: ship `ai-memory federation init` and `doctor --posture enterprise-federation --probe-peers` to catch partial `22/25` posture wiring and asymmetric cross-node firewalls before cutover, add self-service mTLS-authenticated agent PoP pubkey binding (removing the admin-role requirement for routine enrollment), and surface `metadata.why_trace` ergonomics on write tools.
+  5. *Hardware-backed / isolated multi-host custody for 4-role separation & launcher drift guard*: support HSM/YubiKey/KMS or isolated-host signers for Witness, Judge, Recorder, and Stopper keys so single-host root compromise cannot collapse role separation, plus scheduled `doctor --posture` launcher-drift checks.
+  *Cost until done:* multi-year fleets accumulate unbounded witness/nonce logs, recover quarantined DLQ rows by hand, discover asymmetric peer firewalls only after `push_dlq` alerts fire, and rely on single-host OS permissions for 4-role key isolation.
+- **Google A2A 1.0 evolution, stateless fleets & mobile C-ABI** ([#10707](https://github.com/alphaonedev/ai-memory-mcp/issues/10707), `F16`–`F18` in `#10717`):
+  1. *A2A SSE streaming & Ed25519-signed Extended Agent Cards*: implement `SendStreamingMessage` and `SubscribeToTask` atop `/api/v1/inbox/stream` plus signed `GetExtendedAgentCard` via `a2a::canonical_bytes` (replacing `-32004` sync-only stubs without introducing webhook SSRF risk).
+  2. *Stateless workers on persistent shared memory* ([#10707](https://github.com/alphaonedev/ai-memory-mcp/issues/10707)): collective persona aggregation, explicit agent lifecycle markers, and attestation-by-default ergonomics for ephemeral worker fleets.
+  3. *Expanded mobile C-ABI bindings* (follow-up to `#1976`): grow the mobile C-ABI surface beyond `ai_memory_version()` once core v1.1 parity stabilizes.
+  *Cost until done:* cross-vendor A2A remains synchronous-only with unsigned cards, ephemeral worker fleets lack collective-persona lifecycle markers, and mobile embeds stay version-probe only.
 
 ---
 
