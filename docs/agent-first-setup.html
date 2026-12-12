@@ -84,7 +84,7 @@ th{background:var(--accent-soft);font-weight:700}
     </div>
     <div class="card">
       <h3>Track 2 &mdash; Enterprise Federation + Full Security + Batman</h3>
-      <p><b>For:</b> Multi-agent clusters, swarms, hives, cross-host fleets. Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, <code>asi-hard</code> (<code>31/31</code> knobs), <code>25/25</code> posture gate, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, and dual-surface <code>106</code>-tool MCP.</p>
+      <p><b>For:</b> Multi-agent clusters, swarms, hives, cross-host fleets. Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, <code>asi-hard</code> (<code>32/32</code> knobs), <code>25/25</code> posture gate, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, and dual-surface <code>106</code>-tool MCP.</p>
       <p><a href="#track-2">Jump to Track 2 commands &rarr;</a></p>
     </div>
   </div>
@@ -193,7 +193,7 @@ ai-memory doctor --posture enterprise-federation --json</code></pre>
   <h3>4. End-to-End Verification Matrix</h3>
   <table>
     <tr><th>Check</th><th>Expected Result</th></tr>
-    <tr><td><code>ai-memory doctor --posture enterprise-federation --json</code></td><td>Exit <code>0</code>, <code>25/25 PASS</code>, <code>31/31</code> <code>asi-hard</code> knobs</td></tr>
+    <tr><td><code>ai-memory doctor --posture enterprise-federation --json</code></td><td>Exit <code>0</code>, <code>25/25 PASS</code>, <code>32/32</code> <code>asi-hard</code> knobs</td></tr>
     <tr><td><code>GET /api/v1/health</code> &amp; <code>GET /.well-known/agent-card.json</code></td><td><code>HTTP 200</code>, <code>embedder_ready: true</code>, <code>federation_enabled: true</code></td></tr>
     <tr><td>Signed vs. unsigned <code>POST /api/v1/memories</code></td><td>Signed: <code>201</code> + BLAKE3 <code>cid</code>; Unsigned: <code>403 ATTESTATION_FAILED</code></td></tr>
     <tr><td><code>POST /api/v1/kg/query</code></td><td><code>HTTP 200</code> (Apache AGE <code>memory_graph</code>)</td></tr>

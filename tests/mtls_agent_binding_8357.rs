@@ -676,17 +676,28 @@ async fn unmapped_cert_with_bound_agents_key_refused_under_enforce_8555() {
     assert_eq!(memory_rows(&db), 0);
 }
 
-// Review r1 (sec F4): an explicit warn / enforce with no map is a
-// configuration error, not a warning; unset or off with no map boots.
+// Review r1 (sec F4) + #10719 boot-brick guard: on an mTLS listener
+// (`--mtls-allowlist` configured), `warn` / `enforce` with no map refuses
+// boot; on a non-mTLS listener (`allowlist = None`), `warn` / `enforce` with
+// no map is INERT (warns rather than bricking standalone `asi-hard` daemons).
+// Unset or `off` with no map boots in both cases.
 #[test]
 fn explicit_mode_without_map_refuses_boot_8357() {
     let allowlist: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_A)]);
     for mode in ["enforce", "warn", " Enforce "] {
-        for allow in [None, Some(&allowlist)] {
-            let err = resolve_boot(Some(mode), None, allow)
-                .expect_err("an explicit posture with no map must refuse boot");
-            assert!(err.to_string().contains("refusing to boot"), "{err:#}");
-        }
+        let err = resolve_boot(Some(mode), None, Some(&allowlist))
+            .expect_err("an mTLS listener with enforce/warn and no map must refuse boot");
+        assert!(err.to_string().contains("refusing to boot"), "{err:#}");
+
+        let inert = resolve_boot(Some(mode), None, None)
+            .expect("a non-mTLS listener with enforce/warn and no map must remain inert");
+        assert!(inert.table.is_none());
+        assert!(!inert.audit_no_map);
+        assert!(
+            inert.warnings.iter().any(|w| w.contains("INERT")),
+            "expected INERT warning for non-mTLS {mode:?}: {:?}",
+            inert.warnings
+        );
     }
     assert!(resolve_boot(Some("off"), None, Some(&allowlist)).is_ok());
     assert!(resolve_boot(None, None, Some(&allowlist)).is_ok());
@@ -831,4 +842,54 @@ async fn acceptor_resolves_presenting_cert_to_mapped_agent_8357() {
         .expect("a binding extension is installed when a table is active");
     assert_eq!(binding.agent_id(), Some(MAPPED));
     assert_eq!(binding.mode(), AgentBindingMode::Enforce);
+}
+
+// Boot-brick guard when `asi-hard` pins `AI_MEMORY_MTLS_AGENT_BINDING=enforce`:
+// - Without `--mtls-allowlist` (`allowlist = None`), `enforce` (or `warn`) with
+//   no map MUST NOT brick boot (it is inert, mirroring `FED_CERT_PEER_BINDING`).
+// - With `--mtls-allowlist` (`allowlist = Some`), `enforce` without a binding
+//   map MUST FAIL CLOSED at boot, and succeeds with a valid binding map.
+#[test]
+fn asi_hard_non_mtls_boot_does_not_brick_while_mtls_without_map_fails_closed() {
+    let allowlist: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_A)]);
+
+    // 1. Non-mTLS (`allowlist = None`) + enforce/warn + no map -> boots (inert), never bricks.
+    for mode in ["enforce", "warn", " Enforce "] {
+        let outcome = resolve_boot(Some(mode), None, None)
+            .unwrap_or_else(|e| panic!("non-mTLS {mode:?} without map must NOT brick boot: {e:#}"));
+        assert!(outcome.table.is_none(), "no map -> no active table");
+        assert!(
+            !outcome.audit_no_map,
+            "non-mTLS listener must not emit mTLS no-map audit row"
+        );
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("INERT") && w.contains("--mtls-allowlist")),
+            "non-mTLS inert posture must emit clear warning: {:?}",
+            outcome.warnings
+        );
+    }
+
+    // 2. mTLS (`allowlist = Some`) + enforce/warn + no map -> FAILS CLOSED.
+    for mode in ["enforce", "warn", " Enforce "] {
+        let err = resolve_boot(Some(mode), None, Some(&allowlist))
+            .expect_err("mTLS listener with enforce/warn and no binding map must fail closed");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("refusing to boot")
+                && msg.contains("AI_MEMORY_MTLS_AGENT_BINDING")
+                && msg.contains("AI_MEMORY_MTLS_AGENT_BINDING_MAP"),
+            "refusal must name both knobs and refusing to boot: {msg}"
+        );
+    }
+
+    // 3. mTLS (`allowlist = Some`) + enforce + valid map -> SUCCEEDS with active table.
+    let ok = resolve_boot(Some("enforce"), Some(one_entry_map()), Some(&allowlist))
+        .expect("mTLS + enforce + valid map must boot");
+    assert_eq!(ok.mode, AgentBindingMode::Enforce);
+    assert!(ok.table.is_some());
+    assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+    assert!(!ok.audit_no_map);
 }

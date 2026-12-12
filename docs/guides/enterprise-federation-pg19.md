@@ -28,7 +28,7 @@ This is the complete, source-verified operator runbook for standing up a certifi
 7. [Hardened `config.toml` and `EnvironmentFile`](#7-hardened-configtoml-and-environmentfile)
 8. [Running `ai-memory serve` (Quorum) and `ai-memory sync-daemon`](#8-running-ai-memory-serve-quorum-and-ai-memory-sync-daemon)
 9. [Achieving 25/25 `ai-memory doctor --posture enterprise-federation` PASS](#9-achieving-2525-ai-memory-doctor---posture-enterprise-federation-pass)
-10. [Reference: All 31 `asi-hard` Pinned Knobs](#10-reference-all-31-asi-hard-pinned-knobs)
+10. [Reference: All 32 `asi-hard` Pinned Knobs](#10-reference-all-32-asi-hard-pinned-knobs)
 11. [Fleet Anti-Poisoning, Cross-Node Incident Containment & Cost Telemetry](#11-fleet-anti-poisoning-cross-node-incident-containment--cost-telemetry)
 
 ---
@@ -46,7 +46,7 @@ An Enterprise Federation node enforces defense-in-depth across every hop and tru
 | **Daemon HTTP / Federation transport** | rustls HTTPS (`--tls-cert`/`--tls-key`; plaintext HTTP refused), client mTLS fingerprint allowlist (`--mtls-allowlist`), `AI_MEMORY_FED_CERT_PEER_BINDING=enforce`, outbound peer server-cert SHA-256 pinning (`AI_MEMORY_FED_PEER_FINGERPRINTS`) |
 | **Federation application auth** | Zero-touch CA-signed Ed25519 peer credentials scoped to `AI_MEMORY_FED_TRUST_DOMAIN`, per-message Ed25519 signatures, anti-replay nonces, per-object write/signal/transition/checkpoint signatures, policy freshness |
 | **Namespace confinement** | Closed inbound `AI_MEMORY_FED_PEER_ATTESTATION` map + closed outbound `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` map (bare `"**"` forbidden on both) |
-| **Governance & audit** | `AI_MEMORY_SECURITY_PROFILE=asi-hard` (31 pinned knobs), `[permissions].mode = "enforce"`, append-only signed audit spine, separate witness & three-key role separation, boot-refusal gate (`AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`) |
+| **Governance & audit** | `AI_MEMORY_SECURITY_PROFILE=asi-hard` (32 pinned knobs), `[permissions].mode = "enforce"`, append-only signed audit spine, separate witness & three-key role separation, boot-refusal gate (`AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`) |
 | **Swarm defense & telemetry** | `[swarm_guard]` 4 LLM-free circuit-breaker sensors, signed `SignedRewindIntent` / `SignedFleetRecordStop` (`--freeze-reads --fleet`), `[corroboration]` multi-writer distinct-model gate, `[decision]` + PG `conserve_contradiction_pg`, pull-sync quarantine + inbound ancestor taint guard + peer-reputation quarantine, per-DISTINCT-reader trust weighting, `256`-hop lineage + atomic subtree decontamination, live cost API/CLI + `8` Prometheus gauges |
 
 ---
@@ -474,7 +474,7 @@ ai-memory verify-audit-trail
 | # | Control Label | Exact Pass Condition | Remediation if FAIL |
 |---:|---|---|---|
 | 1 | `AI_MEMORY_SECURITY_PROFILE` | Resolves to `asi-hard`. | Set `AI_MEMORY_SECURITY_PROFILE=asi-hard`. |
-| 2 | `asi-hard pinned knobs` | `asi-hard` engaged **AND** all **31** knobs in `security_profile::KNOBS` meet or exceed their hard floor (fails non-vacuously under `standard`). | Remove any below-floor override (see Section 10). |
+| 2 | `asi-hard pinned knobs` | `asi-hard` engaged **AND** all **32** knobs in `security_profile::KNOBS` meet or exceed their hard floor (fails non-vacuously under `standard`). | Remove any below-floor override (see Section 10). |
 | 3 | `AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT` | `require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled()`. | Unset or set `AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT=1` **and** unset `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS`. |
 | 4 | `AI_MEMORY_FED_REQUIRE_SIG` | Per-message Ed25519 signature gate active (default-on). | Unset or set `AI_MEMORY_FED_REQUIRE_SIG=1`. |
 | 5 | `AI_MEMORY_FED_REQUIRE_NONCE` | Per-message anti-replay nonce gate active (default-on). | Unset or set `AI_MEMORY_FED_REQUIRE_NONCE=1`. |
@@ -501,9 +501,9 @@ ai-memory verify-audit-trail
 
 ---
 
-## 10. Reference: All 31 `asi-hard` Pinned Knobs
+## 10. Reference: All 32 `asi-hard` Pinned Knobs
 
-Setting `AI_MEMORY_SECURITY_PROFILE=asi-hard` automatically pins all **31** knobs below (`src/security_profile.rs`) at pre-runtime boot and **refuses to start** if any environment variable tries to weaken a knob below its hard floor. It also forces `[governance].require_operator_pubkey = true` and requires valid `AI_MEMORY_FED_PEER_ATTESTATION` whenever outbound peers or inbound bindings are configured.
+Setting `AI_MEMORY_SECURITY_PROFILE=asi-hard` automatically pins all **32** knobs below (`src/security_profile.rs`) at pre-runtime boot and **refuses to start** if any environment variable tries to weaken a knob below its hard floor. It also forces `[governance].require_operator_pubkey = true` and requires valid `AI_MEMORY_FED_PEER_ATTESTATION` whenever outbound peers or inbound bindings are configured.
 
 | # | Environment Variable | Hard Floor |
 |---:|---|---|
@@ -538,6 +538,7 @@ Setting `AI_MEMORY_SECURITY_PROFILE=asi-hard` automatically pins all **31** knob
 | 29 | `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` | *(unset / non-truthy)* |
 | 30 | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset / non-truthy)* |
 | 31 | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` |
+| 32 | `AI_MEMORY_MTLS_AGENT_BINDING` | `enforce` |
 
 ---
 

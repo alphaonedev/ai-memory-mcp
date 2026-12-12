@@ -240,7 +240,7 @@ section.alt{background:var(--bg2)}
         <a href="./singleton-mcp-sqlite.html">Singleton Local-First MCP<span>Rust + SQLite single binary, 7 core / 106 full tools</span></a>
         <a href="./configuration.html">config.toml Reference<span>Complete v1.0.0 GA config (31 sections, 194 leaves)</span></a>
         <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle<span>Zero-touch at-rest &amp; 3-leg TLS in-transit sealing</span></a>
-        <a href="./batman-mode.html">Batman Mode Security<span>Active defense, 31 ASI-Hard knobs &amp; 25 EF checks</span></a>
+        <a href="./batman-mode.html">Batman Mode Security<span>Active defense, 32 ASI-Hard knobs &amp; 25 EF checks</span></a>
         <a href="./at-a-glance.html">At-a-Glance Atlas<span>Full v1.0.0 architecture &amp; documentation map</span></a>
         <a href="./audience/developer.html">Developer Documentation<span>MCP, HTTP API (111 routes / 97 paths) &amp; CLI</span></a>
       </div>
@@ -332,7 +332,7 @@ section.alt{background:var(--bg2)}
     <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-08 &middot; <code>246fec10e</code>)</span>
     <span><b>v1.0.0 GA:</b> <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><b>PUBLISHED</b></a> (<code>a1d2e418b</code> &middot; <b>92.47%</b> cov)</span>
     <span><b>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</b></span>
-    <span><b>31</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
+    <span><b>32</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
     <span>Rust <b>1.99.1</b></span>
   </div>
 </div></div>
@@ -477,7 +477,7 @@ section.alt{background:var(--bg2)}
     <div class="feat"><div class="fn">ACCOUNTABILITY</div><h3>Attested audit trail</h3><p><b>Ed25519 cryptographic attestation</b> + a forensic trail of every memory: who, what, when, and under what authority.</p></div>
     <div class="feat"><div class="fn">OBJECTIVITY</div><h3>Reflection AI</h3><p>Backend <b>"reflection" AI</b> curates memories across frontier models — agents escape a single model's echo chamber.</p></div>
     <div class="feat"><div class="fn">CONTEXT</div><h3>A graph of memory</h3><p>Not a flat log — an <b>Apache AGE / SQLite graph</b> with 9 typed link relations connecting everything agents learn.</p></div>
-    <div class="feat"><div class="fn">CONTROL</div><h3>Operator guardrails</h3><p><b>Security controls and 31 ASI-Hard knobs</b> set by the operator that agents can <b>never bypass</b> (<a href="./configuration.html">config.toml</a>).</p></div>
+    <div class="feat"><div class="fn">CONTROL</div><h3>Operator guardrails</h3><p><b>Security controls and 32 ASI-Hard knobs</b> set by the operator that agents can <b>never bypass</b> (<a href="./configuration.html">config.toml</a>).</p></div>
     <div class="feat" style="border-color:color-mix(in srgb,var(--teal) 40%,var(--line))"><div class="fn" style="color:var(--teal-ink)">SCALE</div><h3>One agent &rarr; a hive</h3><p>The same Rust substrate serves a <a href="./singleton-mcp-sqlite.html">singleton endpoint</a> or a <a href="./enterprise-federation-pg19.html">PostgreSQL 19 federated hive</a>.</p></div>
   </div>
 </div></section>
@@ -501,7 +501,7 @@ section.alt{background:var(--bg2)}
     <p><b>Why it matters:</b> it makes memory <b>non-repudiable and tamper-evident</b>. No agent — or intruder — can forge, backdate, or silently alter a memory without breaking the cryptographic chain. That is the difference between "the log says so" and "we can <b>prove</b> it."</p>
   </div>
   <div class="grid">
-    <div class="feat"><div class="fn">HARDENED POSTURE</div><h3>Batman mode</h3><p>Active defense-in-depth posture with 31 ASI-Hard knobs for high-assurance federated deployments (<a href="./batman-mode.html">Batman Mode Guide</a>).</p></div>
+    <div class="feat"><div class="fn">HARDENED POSTURE</div><h3>Batman mode</h3><p>Active defense-in-depth posture with 32 ASI-Hard knobs for high-assurance federated deployments (<a href="./batman-mode.html">Batman Mode Guide</a>).</p></div>
     <div class="feat"><div class="fn">MCP HARDENING</div><h3>NSA-guidance-aligned MCP controls</h3><p>Security controls on the agent-facing MCP interface aligned to NSA hardening guidance — locked down, not open by default (<a href="./compliance/nsa-csi-mcp.html">Control Matrix</a>).</p></div>
     <div class="feat"><div class="fn">CONFIDENTIALITY</div><h3>Zero-touch encryption at rest</h3><p>Machine-verified envelope sealing and zero-touch key lifecycle management — refuse-on-missing-key, never silent plaintext (<a href="./crypto-key-lifecycle.html">Crypto Guide</a>).</p></div>
     <div class="feat"><div class="fn">NON-REPUDIATION</div><h3>Cryptographic attestation</h3><p>Every memory signed and sealed into the append-only chain — provable, tamper-evident provenance.</p></div>

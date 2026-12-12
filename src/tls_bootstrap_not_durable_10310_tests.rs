@@ -48,21 +48,15 @@ fn ca_key_report_10310(dir: &Path) -> NotDurableReport {
     report
 }
 
-/// The later error: replacing `path`, which is a directory.
-/// POSIX `unlink(2)` returns `EISDIR` (21) on Linux and `EPERM` (1) on macOS/BSD.
-fn replacing_dir_10310(path: &Path) -> String {
-    #[cfg(target_os = "macos")]
-    {
-        format!("replacing {} (#3709): {EISDIR_TEXT_10330}", path.display())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        format!(
-            "replacing {} (#3709): {}",
-            path.display(),
-            std::io::Error::from_raw_os_error(libc::EISDIR)
-        )
-    }
+/// The later error: atomically renaming over `path`, which is a directory.
+/// POSIX `rename(2)` of a regular file over a directory returns `EISDIR` on
+/// both Linux and macOS (#10358).
+fn replacing_dir_10310(path: &Path, mode: u32) -> String {
+    format!(
+        "writing {} with mode {mode:o} (#3709): {}",
+        path.display(),
+        std::io::Error::from_raw_os_error(libc::EISDIR)
+    )
 }
 
 /// Run a first boot with `blocker` (a file name under `tls/`) made a
@@ -96,7 +90,7 @@ fn ca_cert_failure_keeps_ca_key_report_10310() {
         format!(
             "{WRITTEN_BEFORE_10310}: {}: {}",
             ca_key_report_10310(&dir),
-            replacing_dir_10310(&dir.join(LOCAL_CA_CERT_FILE))
+            replacing_dir_10310(&dir.join(LOCAL_CA_CERT_FILE), MODE_PUBLIC)
         )
     );
     assert!(dir.join(LOCAL_CA_KEY_FILE).is_file(), "the CA key is kept");
@@ -118,7 +112,7 @@ fn leaf_failure_keeps_ca_report_10310() {
         format!(
             "{WRITTEN_BEFORE_10310}: {}: {}",
             ca_key_report_10310(&dir),
-            replacing_dir_10310(&dir.join(SERVER_KEY_FILE))
+            replacing_dir_10310(&dir.join(SERVER_KEY_FILE), MODE_PRIVATE)
         )
     );
     for file in [LOCAL_CA_KEY_FILE, LOCAL_CA_CERT_FILE] {
@@ -136,11 +130,15 @@ fn leaf_failure_keeps_ca_report_10310() {
 #[test]
 fn durable_files_leave_later_error_unchanged_10310() {
     let _reset = SeamReset;
-    for blocker in [LOCAL_CA_CERT_FILE, SERVER_KEY_FILE, SERVER_CERT_FILE] {
+    for (blocker, mode) in [
+        (LOCAL_CA_CERT_FILE, MODE_PUBLIC),
+        (SERVER_KEY_FILE, MODE_PRIVATE),
+        (SERVER_CERT_FILE, MODE_PUBLIC),
+    ] {
         let (_tmp, dir, err) = first_boot_blocked_10310(blocker, false);
         assert_eq!(
             format!("{err:#}"),
-            replacing_dir_10310(&dir.join(blocker)),
+            replacing_dir_10310(&dir.join(blocker), mode),
             "blocker {blocker}"
         );
     }
@@ -158,11 +156,8 @@ const TARGET_10330: &str = "security.transit";
 const RELOAD_OUTER_10330: &str = "the listener refused the pair";
 /// The root cause under it: `EACCES`, rendered by `std::io::Error`.
 const RELOAD_ROOT_10330: &str = "Permission denied (os error 13)";
-/// The rendered root cause of unlinking a TLS file name that is a directory:
-/// POSIX `unlink(2)` returns `EISDIR` (21) on Linux and `EPERM` (1) on macOS/BSD.
-#[cfg(target_os = "macos")]
-const EISDIR_TEXT_10330: &str = "Operation not permitted (os error 1)";
-#[cfg(not(target_os = "macos"))]
+/// The rendered root cause of atomically renaming a file over a directory:
+/// POSIX `rename(2)` returns `EISDIR` (21) on both Linux and macOS (#10358).
 const EISDIR_TEXT_10330: &str = "Is a directory (os error 21)";
 
 /// A reload error with one cause under it.
@@ -285,10 +280,64 @@ async fn renewal_tick_failed_logs_whole_chain_10330() {
         error_line_10330(
             &message,
             &format!(
-                "{WRITTEN_BEFORE_10310}: {}: replacing {} (#3709): {EISDIR_TEXT_10330}",
+                "{WRITTEN_BEFORE_10310}: {}: writing {} with mode {MODE_PUBLIC:o} (#3709): {EISDIR_TEXT_10330}",
                 ca_key_report_10310(&dir),
                 dir.join(LOCAL_CA_CERT_FILE).display()
             )
         )
     );
+}
+
+/// #10358 — `write_mode` must never unlink an existing TLS private key before
+/// its replacement is staged, fsynced, and atomically renamed into place. A
+/// mid-rewrite failure (`FileSync` or `Rename`) must leave the existing key
+/// present, byte-identical, and still mode 0600 on disk.
+#[test]
+fn write_mode_failure_preserves_existing_key_10358() {
+    const OLD_KEY: &[u8] =
+        b"-----BEGIN PRIVATE KEY-----\nOLD-KEY-10358\n-----END PRIVATE KEY-----\n";
+    const NEW_KEY: &[u8] =
+        b"-----BEGIN PRIVATE KEY-----\nNEW-KEY-10358\n-----END PRIVATE KEY-----\n";
+    let _reset = SeamReset;
+    for (step, errno) in [
+        (seam::Step::FileSync, libc::EIO),
+        (seam::Step::Rename, libc::ENOSPC),
+    ] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let key_path = tmp.path().join(SERVER_KEY_FILE);
+        let mut init_report = NotDurableReport::new();
+        write_private(&key_path, OLD_KEY, &mut init_report).expect("seed initial key");
+        init_report.finish().expect("initial key durable");
+
+        seam::reset();
+        seam::inject_step_errno(step, errno);
+        let mut report = NotDurableReport::new();
+        let err = write_private(&key_path, NEW_KEY, &mut report)
+            .expect_err("injected mid-rewrite failure must error");
+        seam::reset();
+
+        assert!(
+            format!("{err:#}").contains(&key_path.display().to_string()),
+            "{step:?}: error must name the target path: {err:#}"
+        );
+        assert!(
+            key_path.exists(),
+            "{step:?}: existing TLS private key must NOT be deleted on rewrite failure"
+        );
+        assert_eq!(
+            std::fs::read(&key_path).expect("existing key readable"),
+            OLD_KEY,
+            "{step:?}: existing TLS private key must remain byte-identical"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&key_path)
+                .expect("stat key")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, MODE_PRIVATE, "{step:?}: key mode must stay 0600");
+        }
+    }
 }

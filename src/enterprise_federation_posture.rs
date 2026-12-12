@@ -28,7 +28,7 @@
 //!
 //! The certified posture is the UNION of:
 //!
-//! 1. The existing 31-knob `asi-hard` hardened set
+//! 1. The existing 32-knob `asi-hard` hardened set
 //!    ([`crate::security_profile::KNOBS`], reused via
 //!    [`crate::security_profile::is_asi_hard`] +
 //!    [`crate::security_profile::asi_hard_below_floor`] — no knob name

@@ -20,7 +20,7 @@ This guide is written directly for **autonomous AI agents (NHIs)** and coding ha
 | **Best for** | Single agent, laptop, developer workstation, CI runner, edge/IoT, air-gapped endpoint | Multi-agent clusters, swarms, hives, cross-host / cross-OS fleets, high-assurance enterprise |
 | **Storage engine** | Embedded SQLite (`schema v109`, FTS5 + HNSW, zero external DB) | Native **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 0.8.7** |
 | **MCP tool surface** | `7` core tools + `memory_capabilities` (`--profile core`, 8 advertised) or all `106` tools (`--profile full`) | Dual-surface: `memory` (`106`-tool local Batman-Active MCP) + `memory-enterprise-fed` (mTLS + Ed25519 attested PG 19 federation; `84/97` HTTP paths PG-backed, `13` fail-closed `501`) |
-| **Security posture** | Optional `asi-hard`, Ed25519 write signing, Batman Forms 1-7 | Mandatory `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`31/31` knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (`25/25` doctor PASS), 3-leg TLS, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0 |
+| **Security posture** | Optional `asi-hard`, Ed25519 write signing, Batman Forms 1-7 | Mandatory `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (`25/25` doctor PASS), 3-leg TLS, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0 |
 | **Setup time** | ~60 seconds | ~10-20 minutes (automated via PKI + `schema-init` + `doctor`) |
 
 ---
@@ -204,7 +204,7 @@ ai-memory rules keygen
 ```
 
 Configure the hardened daemon environment (complete template in `docs/deploy/enterprise-federation.env`):
-- `AI_MEMORY_SECURITY_PROFILE=asi-hard` (locks all `31/31` security knobs to hard floor)
+- `AI_MEMORY_SECURITY_PROFILE=asi-hard` (locks all `32/32` security knobs to hard floor)
 - `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (arms boot-refusal gate on posture drift)
 - `AI_MEMORY_PG_AT_REST_ATTESTED=1` (after confirming LUKS / FileVault / KMS encrypted PG volume)
 - `AI_MEMORY_MTLS_AGENT_BINDING=enforce` + `AI_MEMORY_MTLS_AGENT_BINDING_MAP=...`

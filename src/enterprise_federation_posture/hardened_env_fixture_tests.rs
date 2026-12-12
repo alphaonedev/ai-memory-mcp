@@ -540,6 +540,7 @@ mod tests {
             Expect::Redundant(10131),
         ),
         ("AI_MEMORY_REQUIRE_FORENSIC_SINK", Expect::Redundant(10131)),
+        ("AI_MEMORY_MTLS_AGENT_BINDING", Expect::Redundant(10131)),
         // Row 20 also counts the on-disk operator key (`enrolled_approver_keys`).
         (
             "AI_MEMORY_APPROVER_PUBKEYS",
@@ -572,9 +573,9 @@ mod tests {
     }
 
     /// Rows of [`KNOB_TABLE`], written out (9 load-bearing by removal, 5
-    /// default-strict, 1 shadowed, 25 redundant, 1 sqlcipher): never computed
+    /// default-strict, 1 shadowed, 26 redundant, 1 sqlcipher): never computed
     /// from the fixture.
-    const KNOB_TABLE_ROWS: usize = 42;
+    const KNOB_TABLE_ROWS: usize = 43;
 
     fn table_names(table: &[(&'static str, Expect)]) -> Vec<&'static str> {
         table.iter().map(|(n, _)| *n).collect()

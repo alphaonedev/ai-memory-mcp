@@ -170,7 +170,7 @@ tr:last-child td{border-bottom:none}
       <div class="card vital">
         <span class="num">Big 5 &middot; 05 &middot; PASS</span>
         <h3>Hardened Mode Passes</h3>
-        <p><code>ai-memory doctor --posture enterprise-federation</code> returns <strong>25/25 PASS</strong> (<code>rc=0</code>) on BOTH Linux x86_64 and macOS arm64 across 31 <code>asi-hard</code> knobs, <code>sslmode=verify-full</code>, mTLS + cert-to-agent binding, 4-role separation, and Batman Forms 1&ndash;7.</p>
+        <p><code>ai-memory doctor --posture enterprise-federation</code> returns <strong>25/25 PASS</strong> (<code>rc=0</code>) on BOTH Linux x86_64 and macOS arm64 across 32 <code>asi-hard</code> knobs, <code>sslmode=verify-full</code>, mTLS + cert-to-agent binding, 4-role separation, and Batman Forms 1&ndash;7.</p>
       </div>
     </div>
 
@@ -323,7 +323,7 @@ tr:last-child td{border-bottom:none}
           <tr>
             <td><strong>5. Hardened Enterprise Federation Tier</strong></td>
             <td>Single-node bottlenecks, unverified security posture, split-brain drift</td>
-            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>, <strong>97/111</strong> HTTP routes (<strong>84/97</strong> unique paths) PG-supported (13 explicitly fail-closed <code>501</code>), <strong>31</strong> <code>asi-hard</code> knobs, <strong>&sect;7 Certified <code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong> (PR <code>#10698</code>, bound to <code>246fec10efa9</code>, <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12), W-of-N quorum + durable DLQ.</td>
+            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>, <strong>97/111</strong> HTTP routes (<strong>84/97</strong> unique paths) PG-supported (13 explicitly fail-closed <code>501</code>), <strong>32</strong> <code>asi-hard</code> knobs, <strong>&sect;7 Certified <code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong> (PR <code>#10698</code>, bound to <code>246fec10efa9</code>, <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12), W-of-N quorum + durable DLQ.</td>
             <td><span class="badge-ok">Verified</span></td>
           </tr>
           <tr>

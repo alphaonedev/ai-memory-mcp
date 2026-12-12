@@ -84,6 +84,7 @@
 //! | `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the store-url file lax-perms hatch is refused — a group/world-readable `AI_MEMORY_STORE_URL_FILE` is never silently accepted (#1927/#3813) |
 //! | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the per-agent api-key file lax-perms hatch is refused — a group/world-readable `AI_MEMORY_AGENT_API_KEY_FILE` is never silently accepted (#3781/#3813); the MCP forwarder's read of the same file (#9367) never honours the hatch |
 //! | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` | a forensic log whose chain tail cannot be established refuses boot instead of running without the forensic sink (#4199) |
+//! | `AI_MEMORY_MTLS_AGENT_BINDING` | `enforce` | mTLS client-certificate↔agent binding is `enforce`; `off`/`warn` refuse boot. Fails closed on mTLS listeners (`--mtls-allowlist`) without `AI_MEMORY_MTLS_AGENT_BINDING_MAP`; inert on non-mTLS listeners so standalone `asi-hard` daemons do not brick (#8357 / #10719) |
 //!
 //! In addition, `asi-hard` forces the config-backed governance knob
 //! `[governance].require_operator_pubkey` to `true` (see
@@ -343,6 +344,17 @@ fn lax_perms_hatch_meets_floor(v: &str) -> bool {
     !is_truthy(v)
 }
 
+/// #8357 / #10719 — `AI_MEMORY_MTLS_AGENT_BINDING` floor: only a token the live
+/// parser ([`crate::mtls_agent_binding::AgentBindingMode::resolve`]) resolves
+/// to [`crate::mtls_agent_binding::AgentBindingMode::Enforce`] meets it. `off`,
+/// `warn`, empty, and unknown tokens refuse `asi-hard` boot.
+fn mtls_agent_binding_meets_floor(v: &str) -> bool {
+    matches!(
+        crate::mtls_agent_binding::AgentBindingMode::resolve(Some(v), true),
+        Ok(crate::mtls_agent_binding::AgentBindingMode::Enforce)
+    )
+}
+
 /// The pinned-knob table. SSOT for the module docs table above and the
 /// [`pinned_knobs`] accessor; the `asi_hard_pins_documented_set` test pins
 /// the two in agreement.
@@ -570,6 +582,16 @@ const KNOBS: &[KnobSpec] = &[
         hard_value: "1",
         meets_floor: is_truthy,
     },
+    // #8357 / #10719 — mTLS client-certificate-to-agent binding posture.
+    // Pins `AI_MEMORY_MTLS_AGENT_BINDING=enforce` so an mTLS listener under
+    // `asi-hard` cannot disable or weaken certificate-to-agent binding;
+    // non-mTLS listeners (no `--mtls-allowlist`) treat it as INERT at boot so
+    // standalone `asi-hard` daemons are never bricked.
+    KnobSpec {
+        env: crate::mtls_agent_binding::MTLS_AGENT_BINDING_ENV,
+        hard_value: "enforce",
+        meets_floor: mtls_agent_binding_meets_floor,
+    },
 ];
 
 /// The number of env knobs `asi-hard` pins — ONE named SSOT for a count that
@@ -621,7 +643,7 @@ pub fn pinned_knobs() -> Vec<(&'static str, &'static str)> {
 /// [`enforce_at_boot`], which may only run in the synchronous
 /// pre-runtime phase of `fn main()` (#2386), this is safe to call from
 /// any live process (e.g. `ai-memory doctor --posture
-/// enterprise-federation`, which reuses this as ONE SSOT for the 31
+/// enterprise-federation`, which reuses this as ONE SSOT for the 32
 /// `asi-hard` pinned knobs rather than re-deriving the KNOBS table).
 ///
 /// Returns `(env, current_value, hard_value)` triples.
@@ -1629,7 +1651,7 @@ mod tests {
             return;
         }
         // v1.0.0 §5.3 cutline ruling — `enterprise_federation_posture`
-        // reuses this accessor as the SSOT for the 31-knob asi-hard set
+        // reuses this accessor as the SSOT for the 32-knob asi-hard set
         // rather than re-deriving KNOBS; pin its own read-only contract
         // directly (in addition to the exhaustive coverage the
         // `enterprise_federation_posture::tests` module gives it
@@ -1654,5 +1676,75 @@ mod tests {
         // Read-only: the call itself must never engage/pin the posture.
         assert!(std::env::var(ENV_SECURITY_PROFILE).is_err());
         assert!(!is_asi_hard());
+    }
+
+    /// `asi-hard` pins `AI_MEMORY_MTLS_AGENT_BINDING=enforce` (`KNOBS` 31 -> 32)
+    /// and refuses any loosening or invalid token (`off`, `warn`, `""`, `enforc`).
+    #[test]
+    fn asi_hard_pins_mtls_agent_binding_enforce_and_refuses_downgrade() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "security_profile::tests::asi_hard_pins_mtls_agent_binding_enforce_and_refuses_downgrade",
+        ) {
+            return;
+        }
+        use crate::mtls_agent_binding::{AgentBindingMode, MTLS_AGENT_BINDING_ENV};
+
+        assert_eq!(
+            PINNED_KNOB_COUNT, 32,
+            "KNOBS must hold 32 entries after pinning AI_MEMORY_MTLS_AGENT_BINDING"
+        );
+        assert!(
+            pinned_knobs()
+                .iter()
+                .any(|(e, v)| *e == MTLS_AGENT_BINDING_ENV && *v == "enforce"),
+            "asi-hard must pin AI_MEMORY_MTLS_AGENT_BINDING=enforce"
+        );
+
+        // Unset -> pinned to enforce.
+        {
+            let _g = env_lock();
+            unsafe {
+                clear_all();
+                std::env::set_var(ENV_SECURITY_PROFILE, "asi-hard");
+            }
+            let _cleanup = KnobsGuard;
+            let (posture, reports) = enforce_at_boot().expect("asi-hard pins unset knob");
+            assert_eq!(posture, SecurityPosture::AsiHard);
+            assert!(
+                reports.iter().any(|r| {
+                    r.env == MTLS_AGENT_BINDING_ENV
+                        && r.effective == "enforce"
+                        && r.action == PinAction::PinnedFromUnset
+                }),
+                "MTLS_AGENT_BINDING must be pinned from unset"
+            );
+            let raw = std::env::var(MTLS_AGENT_BINDING_ENV).expect("pinned in env");
+            assert_eq!(
+                AgentBindingMode::resolve(Some(&raw), true).expect("live parse"),
+                AgentBindingMode::Enforce
+            );
+        }
+
+        // Explicit downgrades & typos must refuse boot and appear in asi_hard_below_floor.
+        for bad in ["off", "warn", "WARN", "", "enforc"] {
+            let _g = env_lock();
+            unsafe {
+                clear_all();
+                std::env::set_var(ENV_SECURITY_PROFILE, "asi-hard");
+                std::env::set_var(MTLS_AGENT_BINDING_ENV, bad);
+            }
+            let _cleanup = KnobsGuard;
+            let err = enforce_at_boot().unwrap_err();
+            let msg = format!("{err}");
+            assert!(
+                msg.contains("asi-hard") && msg.contains(MTLS_AGENT_BINDING_ENV),
+                "refusal for {bad:?} must name posture and knob: {msg}"
+            );
+            let below = asi_hard_below_floor();
+            assert!(
+                below.iter().any(|(e, _, _)| *e == MTLS_AGENT_BINDING_ENV),
+                "asi_hard_below_floor must report {bad:?}"
+            );
+        }
     }
 }

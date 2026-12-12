@@ -23,9 +23,9 @@ This guide is the operator reference for **data-at-rest** and **data-in-transit*
 |---|---|---|---|---|
 | `singleton` (default) | `standard` (default) | **FLOOR: required** (zero-config local CA allowed) | `off` (default; opt-in) | Single operator, local MCP stdio / loopback daemon, SQLite |
 | `team` | `standard` (default) | **FLOOR: required** (enterprise PKI required) | `off` (default; opt-in) | Multi-agent host or LAN behind HTTP daemon, SQLite or PostgreSQL |
-| `production` | **FLOOR: `asi-hard`** (31 pinned knobs) | **FLOOR: required** (enterprise PKI required) | **FLOOR: required** (pending escrow `#3717`) | Single-tenant hardened node, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |
-| `federated` | **FLOOR: `asi-hard`** (31 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node peer mesh, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |
-| `hive` | **FLOOR: `asi-hard`** (31 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node provisioned fleet (derives identical requirements to `federated` in v1.0.0) |
+| `production` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI required) | **FLOOR: required** (pending escrow `#3717`) | Single-tenant hardened node, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |
+| `federated` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node peer mesh, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |
+| `hive` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node provisioned fleet (derives identical requirements to `federated` in v1.0.0) |
 
 Every node's key directory holds up to **six typed key roles** observed and managed in deterministic plan order by `ai-memory keys status` and `ai-memory keys init` (`src/keys/roles.rs`):
 

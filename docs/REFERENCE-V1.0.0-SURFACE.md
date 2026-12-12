@@ -50,7 +50,7 @@ Companion v1.0.0 GA documentation:
 | `LifecycleState` Variants | **`8`** states (`Open`, `Active`, `Blocked`, `Done`, `Abandoned`, `Tombstoned`, `Quarantined`, `Contaminated`) | `src/models/memory.rs` |
 | `HookEvent` Variants | **`22`** hook lifecycle events (`10` wired in production / `12` unwired notify/post; `9` eligible required pre-hooks) | `src/hooks/events.rs`, `src/hooks/enforce.rs` |
 | At-Rest Envelope Versions | `0x01` (legacy), `0x02` (per-agent HKDF+AAD), `0x03` (per-record DEK, crypto-erasable), `0x04` (erased tombstone), `0x05` (E2E scope envelope, crypto-erasable) | `src/encryption/mod.rs`, `src/encryption/scope.rs` |
-| `asi-hard` Pinned Security Knobs | **`31`** knobs (`KNOBS` array) | `src/security_profile.rs` |
+| `asi-hard` Pinned Security Knobs | **`32`** knobs (`KNOBS` array) | `src/security_profile.rs` |
 | `doctor --posture enterprise-federation` | **`25`** checks (`ENTERPRISE_FEDERATION_CHECK_COUNT = 25`; returns `0` iff all `25` pass, else `2`) | `src/enterprise_federation_posture.rs` |
 | §7 Enterprise-Federation Live Re-Certification (`#10698`) | **`STATUS=LIVE as of 2026-12-08`**, bound to `246fec10efa98ecbf7564f24898e310aedb015bc` (`25/25` posture `2/2/1/0`, `196/196` + `65/65` PG `PASS`, `15/15` removal `PROVEN`, live PG `19.0` bootstrap `PASS`, `MANIFEST.sha256` `12/12`) | `docs/compliance/evidence/cert-246fec10e/` |
 | Record-Stop Quarantine Parity (`#10675`) | Canonical sanitized **`503 RECORD_STOPPED`** envelope on both SQLite and PostgreSQL quarantine handlers | `src/handlers/quarantine.rs` |
@@ -621,7 +621,7 @@ Source: `src/hooks/events.rs`, `src/hooks/enforce.rs`. `PreRecall`, `PreSearch`,
 - **Recall Purity & Search Stack:** Recall never writes synchronously to `memories`; observations append to `recall_observations` and fold asynchronously via `access_fold`. Search pairs FTS5 (SQLite) / `tsv` GIN (PostgreSQL) with local Candle MiniLM-L6-v2 (`384`-dim) or Ollama/API embeddings, pure-Rust HNSW on SQLite, and **pgvector `0.8.7`** on PostgreSQL.
 - **Google A2A 1.0 & Content-Free Wake Plane:** `POST /api/v1/a2a` + `GET /.well-known/agent-card.json` backed by durable `a2a_tasks` on both SQLite and PostgreSQL; same-host content-free UDS wake plane (`ai-memory wake-hub` + `ai-memory wake-listen`, max 256-byte `WakeMeta` hint, zero message bodies) plus SSE `GET /api/v1/inbox/stream`.
 - **Portability v1 (L1 / L2 / L3):** Export fidelity is computed via in-export re-verification (never hardcoded): **L1** data round-trip, **L2** byte-preserved signature verification without re-signing, and **L3** adding `governance_rules` + public trust anchors (private keys are never exported).
-- **Hardened Posture & Enterprise Federation Controls:** For all **31** `asi-hard` pinned knobs and all **25** `ai-memory doctor --posture enterprise-federation` checks, see the [Enterprise Federation Deployment Guide](guides/enterprise-federation-pg19.md).
+- **Hardened Posture & Enterprise Federation Controls:** For all **32** `asi-hard` pinned knobs and all **25** `ai-memory doctor --posture enterprise-federation` checks, see the [Enterprise Federation Deployment Guide](guides/enterprise-federation-pg19.md).
 
 ---
 
