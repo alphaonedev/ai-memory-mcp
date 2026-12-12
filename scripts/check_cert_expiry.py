@@ -72,8 +72,9 @@ RANGE RESOLUTION.
   workflow_dispatch / other / empty
                    CERT_EXPIRY_BASE[/HEAD] override if set (outside CI only;
                    refused under GitHub Actions, #5970); else (local
-                   convenience) merge-base with @{upstream} or
-                   origin/release/v1.0.0; else N/A-skip.
+                   convenience) merge-base with @{upstream}, origin/main, or
+                   origin/release/v1.0.0 (preferring the first ref whose
+                   merge-base carries CERT_DOC); else N/A-skip.
   GitHub Actions   (GITHUB_ACTIONS set, #5970) the event payload range is
                    authoritative: CERT_EXPIRY_BASE / CERT_EXPIRY_HEAD set in
                    the environment are refused (rc 1), as is an empty event
@@ -1839,6 +1840,27 @@ def resolve_live_base(repo, base_ref):
     return git_text(repo, "rev-parse", "--verify", "--end-of-options", tracking + "^{commit}")
 
 
+LOCAL_BASE_REFS = ("@{upstream}", "origin/main", "origin/release/v1.0.0")
+
+
+def resolve_local_base(repo, candidates=LOCAL_BASE_REFS, head="HEAD"):
+    """Pick the first candidate base ref whose merge-base with `head` carries CERT_DOC,
+    falling back to the first candidate that resolves to a commit, or None (#10719).
+    Prefers @{upstream} / origin/main over stale release branches whose merge-base
+    predates CERT_DOC after a squashed promotion."""
+    fallback = None
+    for ref in candidates:
+        if not is_commit(repo, ref):
+            continue
+        sha = git_text(repo, "rev-parse", "--verify", "--end-of-options", ref)
+        if fallback is None:
+            fallback = sha
+        mb = resolve_merge_base(repo, sha, head)
+        if mb is not None and read_blob(repo, mb, CERT_DOC) is not None:
+            return sha
+    return fallback
+
+
 def resolve_range(repo, env):
     """(base, head, tip) for the change under test. tip is the commit that
     (B)/(C) are judged at (None = judge at head). Raises Skip / GateError."""
@@ -1901,13 +1923,14 @@ def resolve_range(repo, env):
                 "GITHUB_EVENT_NAME is empty in a CI run; the event payload is the "
                 "only range source under GitHub Actions (fail-closed)"
             )
-        # Local convenience: standard PR-shaped range vs the tracking branch or
-        # origin/release/v1.0.0. Never invent a range against the pinned SHA.
-        for ref in ("@{upstream}", "origin/release/v1.0.0"):
-            if is_commit(repo, ref):
-                return git_text(repo, "rev-parse", "--verify", "--end-of-options", ref), "HEAD", None
+        # Local convenience: standard PR-shaped range vs the tracking branch,
+        # origin/main, or origin/release/v1.0.0 (preferring a base whose merge-base
+        # carries CERT_DOC). Never invent a range against the pinned SHA.
+        local_base = resolve_local_base(repo)
+        if local_base is not None:
+            return local_base, "HEAD", None
         raise Skip(
-            "no CERT_EXPIRY_BASE, no @{upstream}, no origin/release/v1.0.0; skip"
+            "no CERT_EXPIRY_BASE, no @{upstream}, no origin/main, no origin/release/v1.0.0; skip"
         )
     raise Skip(f"event '{event}' has no PR/push range; skip")
 

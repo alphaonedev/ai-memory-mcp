@@ -2028,15 +2028,41 @@ class TestStrictLoaderPins8187(unittest.TestCase):
         table = RUNS_ON_EXEMPT
         self.assertEqual(sorted(table), [("ci.yml", "mobile-cross-compile"),
                                          ("clients-ci.yml", "sdk-typescript-native-platforms"),
+                                         ("coverage.yml", "per-module-thresholds"),
                                          ("release.yml", "release"),
+                                         ("rust-cache-warm.yml", "coverage"),
                                          ("session-boot-lifetime.yml", "lifetime-tests")])
+        self_hosted = set(self_hosted_rows())
         for key, (reason, pinned, label_sets) in table.items():
-            self.assertTrue(reason and pinned.startswith("${{"), key)
+            self.assertTrue(reason, key)
+            if isinstance(pinned, tuple):
+                self.assertTrue(pinned and all(isinstance(label, str) and ty.EXPRESSION not in label for label in pinned), key)
+                self.assertIs(label_sets == frozenset({pinned}), True, key)
+            else:
+                self.assertTrue(pinned.startswith("${{"), key)
             for labels in label_sets:
-                if key[1] != "lifetime-tests":
+                if key not in self_hosted:
                     self.assertTrue(all(ty.HOSTED_LABEL.match(label) for label in labels), (key, labels))
         self.assertEqual(count_of(repo_problems(ROOT, self.pins)), 0)
         self.assertFalse(hasattr(ty, "MATRIX_REF"), "the matrix lookup branch is deleted")
+
+    def test_literal_self_hosted_exempt_rows_fail_closed_on_drift_10719(self):
+        for name, job in (("coverage.yml", "per-module-thresholds"), ("rust-cache-warm.yml", "coverage")):
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            reordered = text.replace("[self-hosted, Linux, X64, fed]", "[self-hosted, Linux, fed, X64]", 1)
+            self.assertIs(reordered != text, True)
+            with self.subTest(workflow=name, mutant="reordered-labels"):
+                problems = repo_problems(self.tree(replace={name: reordered}), self.pins)
+                self.assertTrue(any(name in p and (job in p or re.search(job_re(job), p)) for p in problems),
+                                "%d problem lines" % len(problems))
+            step_added = add_step(text, job, ["      - run: echo unexpected"])
+            with self.subTest(workflow=name, mutant="step-added"):
+                problems = repo_problems(self.tree(replace={name: step_added}), self.pins)
+                self.assertTrue(any(name in p and job in p and "step" in p for p in problems),
+                                "%d problem lines" % len(problems))
+        other = "name: o\non: push\njobs:\n  j:\n    runs-on: [self-hosted, Linux, X64, fed]\n    steps:\n      - run: echo hi\n"
+        problems = repo_problems(self.tree(extra={".github/workflows/other-fed.yml": other}), self.pins)
+        self.assertTrue(any("other-fed.yml" in p and "j" in p for p in problems), "%d problem lines" % len(problems))
 
     def test_a_step_added_to_the_pinned_exempt_job_is_caught_8187_f20(self):
         name = "session-boot-lifetime.yml"
@@ -2073,13 +2099,20 @@ class TestStrictLoaderPins8187(unittest.TestCase):
                 self.assertTrue(not (any("bash -x" in p or "./hook" in p for p in problems)))
 
     def test_the_exempt_pin_section_carries_the_workflow_keys_8187_f21(self):
-        entry = self.pins[EXEMPT]["session-boot-lifetime.yml"]
-        data, _ = ty.parse_workflow((WORKFLOWS / "session-boot-lifetime.yml").read_text(encoding="utf-8"))
-        assert_same(self, sorted(entry["workflow_keys"]), sorted(k for k in data if k != "jobs"),
-                    "session-boot-lifetime.yml workflow key list")
-        assert_same(self, entry["workflow_keys"], ty.build_pins(data)["workflow_keys"],
-                    "session-boot-lifetime.yml workflow key pin")
-        assert_same(self, sorted(entry["jobs"]), ["lifetime-tests"], "session-boot-lifetime.yml exempt job set")
+        expected_exempt = {
+            "coverage.yml": ["per-module-thresholds"],
+            "rust-cache-warm.yml": ["coverage"],
+            "session-boot-lifetime.yml": ["lifetime-tests"],
+        }
+        assert_same(self, sorted(self.pins[EXEMPT]), sorted(expected_exempt), "exempt workflow list")
+        for wf, expected_jobs in expected_exempt.items():
+            entry = self.pins[EXEMPT][wf]
+            data, _ = ty.parse_workflow((WORKFLOWS / wf).read_text(encoding="utf-8"))
+            assert_same(self, sorted(entry["workflow_keys"]), sorted(k for k in data if k != "jobs"),
+                        f"{wf} workflow key list")
+            assert_same(self, entry["workflow_keys"], ty.build_pins(data)["workflow_keys"],
+                        f"{wf} workflow key pin")
+            assert_same(self, sorted(entry["jobs"]), expected_jobs, f"{wf} exempt job set")
 
     def test_the_pin_loader_and_module_docstrings_name_every_section_8187_f23(self):
         keys = json.loads(JOB_PINS_FILE.read_text(encoding="utf-8")).keys()
@@ -3119,7 +3152,11 @@ def canary_repo_scenario(run, shape_name, shape):
         run.observe(shape_name, "fail-repo-marker-pins", mod.repo_problems, root, marked, expect="fail")
         for workflow, job in mod.self_hosted_rows():
             exempt = ty_mod.load_lenient((mod.WORKFLOWS / workflow).read_text(encoding="utf-8"))
-            ty.lookup(exempt["jobs"], job)["strategy"]["matrix"] = {run.name("matrix-key", "key", shape_name, shape): "scalar"}
+            job_entry = ty.lookup(exempt["jobs"], job)
+            if isinstance(job_entry.get("strategy"), dict) and "matrix" in job_entry["strategy"]:
+                job_entry["strategy"]["matrix"] = {run.name("matrix-key", "key", shape_name, shape): "scalar"}
+            else:
+                job_entry["runs-on"] = [run.name("runner-label", "value", shape_name, shape)]
             (target / workflow).write_text(canary_dump(exempt), encoding="utf-8")
         run.observe(shape_name, "fail-repo-marker-matrix", mod.repo_problems, root, run.pins, expect="fail")
 
