@@ -17,7 +17,7 @@ Pure Python 3.12+ stdlib CLI providing two subcommands:
    Emits `<out-dir>/triage_report.json` (`exit_gate_passed: true` iff 0 findings)
    and 1:1 ready-to-file GitHub issue drafts under `<out-dir>/issue_drafts/*.md`
    for milestone `v1.0.1 (Patch 1)` cross-linking `#10728` & `#10719`. With
-   `--strict`, exits `ExitCode.GATE_FAILED` (4) when any finding is open.
+   `--strict`, exits `ExitCode.GATE_FAILED` (1) when any finding is open.
 
 2. `render` — Generates 100% data-driven, truthful peer-review Markdown and
    standalone GitHub Pages HTML (matching `docs/index.html` dark/light aesthetic
@@ -38,6 +38,7 @@ import html
 import json
 import math
 import re
+import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -129,6 +130,7 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
 
 _HOME_PATH_RE = re.compile(r"(?:/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+)")
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def _sanitize_text(text: str) -> str:
@@ -158,6 +160,42 @@ def _as_finite_float(value: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _reject_nonfinite_json(token: str) -> Any:
+    """Fail closed when JSON contains non-standard NaN / Infinity / -Infinity constants."""
+    raise common.BenchError(
+        common.ExitCode.USAGE_ERROR,
+        f"non-finite JSON constant rejected (fail-closed): {token!r}",
+    )
+
+
+def _validate_disk_output_path(path: Path, *, label: str) -> Path:
+    """Reject symlinks and `/tmp`/`tmpfs` paths BEFORE and AFTER resolution."""
+    if path.is_symlink():
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing symlink {label} path: {_sanitize_text(str(path))}",
+        )
+    # Validate raw lexical path BEFORE .resolve() so `/tmp` symlinks cannot bypass the guard.
+    common.ensure_disk_backed_path(path)
+    resolved = path.resolve()
+    if resolved.is_symlink():
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing symlink resolved {label} path: {_sanitize_text(str(resolved))}",
+        )
+    common.ensure_disk_backed_path(resolved)
+    return resolved
+
+
+def _write_strict_json(path: Path, payload: Mapping[str, Any], *, label: str) -> Path:
+    """Write strict RFC-8259 JSON (`allow_nan=False`) to a validated non-symlink disk path."""
+    target = _validate_disk_output_path(path, label=label)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    rendered = json.dumps(payload, indent=2, sort_keys=False, allow_nan=False) + "\n"
+    target.write_text(rendered, encoding="utf-8")
+    return target
+
+
 def _get_nested(obj: Any, *keys: str) -> Any:
     cur = obj
     for key in keys:
@@ -168,13 +206,16 @@ def _get_nested(obj: Any, *keys: str) -> Any:
 
 
 def _load_json_object(path: Path, *, label: str) -> dict[str, Any]:
-    """Read and parse a JSON object file (fail-closed on missing or malformed input)."""
+    """Read and parse a JSON object file (fail-closed on missing, malformed, or NaN/Inf input)."""
     if not path.is_file():
         raise common.BenchError(
             common.ExitCode.USAGE_ERROR, f"{label} JSON file not found: {_sanitize_text(str(path))}"
         )
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
+        parsed = json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_constant=_reject_nonfinite_json,
+        )
     except (OSError, json.JSONDecodeError) as exc:
         raise common.BenchError(
             common.ExitCode.USAGE_ERROR,
@@ -271,25 +312,33 @@ def _index_runs(consolidated: Mapping[str, Any]) -> dict[tuple[str, str], dict[s
     return indexed
 
 
+def _sanitize_cli_token(raw: str, *, fallback: str = "sqlite") -> str:
+    """Strip control/newline characters, redact secrets/home paths, and shell-quote."""
+    clean = _CTRL_CHARS_RE.sub("", _sanitize_text(raw)).strip()
+    return shlex.quote(clean or fallback)
+
+
 def _default_repro_cmd(suite: str, backend: str) -> str:
+    quoted_backend = _sanitize_cli_token(backend, fallback="sqlite")
     suite_map = {
-        "efficiency": f"python3 benchmarks/v1.0.0-ga/eval_efficiency.py --backend {backend}",
-        "lifecycle": f"python3 benchmarks/v1.0.0-ga/eval_lifecycle.py --backend {backend}",
-        "precision_mem": f"python3 benchmarks/v1.0.0-ga/eval_precision_mem.py --backend {backend}",
-        "personamem": f"python3 benchmarks/v1.0.0-ga/eval_personamem.py --backend {backend}",
-        "locomo": f"python3 benchmarks/v1.0.0-ga/eval_locomo.py --backend {backend}",
-        "longmemeval": f"python3 benchmarks/v1.0.0-ga/eval_longmemeval_v100.py --backend {backend}",
+        "efficiency": f"python3 benchmarks/v1.0.0-ga/eval_efficiency.py --backend {quoted_backend}",
+        "lifecycle": f"python3 benchmarks/v1.0.0-ga/eval_lifecycle.py --backend {quoted_backend}",
+        "precision_mem": f"python3 benchmarks/v1.0.0-ga/eval_precision_mem.py --backend {quoted_backend}",
+        "personamem": f"python3 benchmarks/v1.0.0-ga/eval_personamem.py --backend {quoted_backend}",
+        "locomo": f"python3 benchmarks/v1.0.0-ga/eval_locomo.py --backend {quoted_backend}",
+        "longmemeval": f"python3 benchmarks/v1.0.0-ga/eval_longmemeval_v100.py --backend {quoted_backend}",
         "dolphinbench": (
             "python3 benchmarks/v1.0.0-ga/dolphinbench_adapter.py generate-config "
             "--out-dir .local-runs/bench-v100/dolphinbench --model openai/gpt-4o-mini"
         ),
         "swarm_bench": (
-            f"python3 benchmarks/swarm_bench/run_swarm_bench.py --backend {backend} "
+            f"python3 benchmarks/swarm_bench/run_swarm_bench.py --backend {quoted_backend} "
             "--output .local-runs/bench-v100/swarm_bench.json"
         ),
     }
     return suite_map.get(
-        suite, f"python3 benchmarks/v1.0.0-ga/run_all.py --suites all --backends {backend}"
+        suite,
+        f"python3 benchmarks/v1.0.0-ga/run_all.py --suites all --backends {quoted_backend}",
     )
 
 
@@ -315,6 +364,41 @@ def _severity_for_breach(observed: float, threshold: float, *, higher_is_worse: 
     return "medium"
 
 
+def _add_invalid_metric_finding(
+    findings: list[dict[str, Any]],
+    *,
+    defect_class: str,
+    suite: str,
+    backend: str,
+    metric: str,
+    raw_val: Any,
+    threshold: float,
+    comparator: str,
+    detail: str | None = None,
+    repro_cmd: str | None = None,
+) -> None:
+    """Fail closed with a `critical` finding whenever a present metric is bool/non-numeric/non-finite."""
+    obs_label = _sanitize_text(f"invalid({type(raw_val).__name__}:{raw_val!r})")
+    msg = detail or (
+        f"Invalid or non-finite metric {metric} (got {obs_label}) on {backend}; "
+        "triage gate fails closed."
+    )
+    findings.append(
+        {
+            "defect_class": defect_class,
+            "severity": "critical",
+            "suite": _sanitize_text(suite),
+            "backend": _sanitize_text(backend),
+            "metric": _sanitize_text(metric),
+            "observed": obs_label,
+            "threshold": round(threshold, 6),
+            "comparator": comparator,
+            "detail": _sanitize_text(msg),
+            "repro_cmd": _sanitize_text(repro_cmd or _default_repro_cmd(suite, backend)),
+        }
+    )
+
+
 def _add_finding(
     findings: list[dict[str, Any]],
     *,
@@ -329,6 +413,19 @@ def _add_finding(
     severity: str | None = None,
     repro_cmd: str | None = None,
 ) -> None:
+    if not math.isfinite(observed) or not math.isfinite(threshold):
+        _add_invalid_metric_finding(
+            findings,
+            defect_class=defect_class,
+            suite=suite,
+            backend=backend,
+            metric=metric,
+            raw_val=observed,
+            threshold=threshold if math.isfinite(threshold) else 0.0,
+            comparator=comparator,
+            repro_cmd=repro_cmd,
+        )
+        return
     higher_is_worse = comparator in ("<=", "<", "==")
     sev = severity or _severity_for_breach(observed, threshold, higher_is_worse=higher_is_worse)
     findings.append(
@@ -345,6 +442,55 @@ def _add_finding(
             "repro_cmd": _sanitize_text(repro_cmd or _default_repro_cmd(suite, backend)),
         }
     )
+
+
+def _check_metric_bound(
+    findings: list[dict[str, Any]],
+    *,
+    defect_class: str,
+    suite: str,
+    backend: str,
+    metric: str,
+    raw_val: Any,
+    threshold: float,
+    comparator: str,
+    detail_fn: Any,
+    severity: str | None = None,
+    repro_cmd: str | None = None,
+) -> float | None:
+    """Validate and check one present metric against its threshold; fail closed on invalid types/NaN/Inf."""
+    if raw_val is None:
+        return None
+    val = _as_finite_float(raw_val)
+    if val is None:
+        _add_invalid_metric_finding(
+            findings,
+            defect_class=defect_class,
+            suite=suite,
+            backend=backend,
+            metric=metric,
+            raw_val=raw_val,
+            threshold=threshold,
+            comparator=comparator,
+            repro_cmd=repro_cmd,
+        )
+        return None
+    breached = (val > threshold) if comparator == "<=" else (val < threshold)
+    if breached:
+        _add_finding(
+            findings,
+            defect_class=defect_class,
+            suite=suite,
+            backend=backend,
+            metric=metric,
+            observed=val,
+            threshold=threshold,
+            comparator=comparator,
+            detail=detail_fn(val),
+            severity=severity,
+            repro_cmd=repro_cmd,
+        )
+    return val
 
 
 def _triage_tail_latency_and_batman(
@@ -365,174 +511,159 @@ def _triage_tail_latency_and_batman(
                     ("baseline_keyword.kg_query.p95_ms", _get_nested(base, "kg_query", "p95_ms"), th["kg_query_p95_ms_max"]),
                 )
                 for metric_name, raw_val, limit in checks:
-                    val = _as_finite_float(raw_val)
-                    if val is not None and val > limit:
-                        _add_finding(
+                    _check_metric_bound(
+                        findings,
+                        defect_class="tail_latency_and_batman",
+                        suite=suite,
+                        backend=backend,
+                        metric=metric_name,
+                        raw_val=raw_val,
+                        threshold=limit,
+                        comparator="<=",
+                        detail_fn=lambda v, mn=metric_name, lim=limit, be=backend: (
+                            f"Lifecycle {mn} observed {v:.3f} ms exceeds ceiling {lim:.3f} ms on {be}."
+                        ),
+                    )
+                reflect_map = base.get("reflect")
+                if isinstance(reflect_map, Mapping):
+                    for depth_key, entry in sorted(reflect_map.items()):
+                        _check_metric_bound(
                             findings,
                             defect_class="tail_latency_and_batman",
                             suite=suite,
                             backend=backend,
-                            metric=metric_name,
-                            observed=val,
-                            threshold=limit,
+                            metric=f"baseline_keyword.reflect.{depth_key}.latency_ms",
+                            raw_val=_get_nested(entry, "latency_ms"),
+                            threshold=th["reflect_max_ms"],
                             comparator="<=",
-                            detail=(
-                                f"Lifecycle {metric_name} observed {val:.3f} ms exceeds "
-                                f"ceiling {limit:.3f} ms on {backend}."
+                            detail_fn=lambda v, dk=depth_key, lim=th["reflect_max_ms"], be=backend: (
+                                f"Lifecycle reflect {dk} latency {v:.3f} ms exceeds ceiling {lim:.3f} ms on {be}."
                             ),
                         )
-                reflect_map = base.get("reflect")
-                if isinstance(reflect_map, Mapping):
-                    for depth_key, entry in sorted(reflect_map.items()):
-                        val = _as_finite_float(_get_nested(entry, "latency_ms"))
-                        if val is not None and val > th["reflect_max_ms"]:
-                            _add_finding(
-                                findings,
-                                defect_class="tail_latency_and_batman",
-                                suite=suite,
-                                backend=backend,
-                                metric=f"baseline_keyword.reflect.{depth_key}.latency_ms",
-                                observed=val,
-                                threshold=th["reflect_max_ms"],
-                                comparator="<=",
-                                detail=(
-                                    f"Lifecycle reflect {depth_key} latency {val:.3f} ms exceeds "
-                                    f"ceiling {th['reflect_max_ms']:.3f} ms on {backend}."
-                                ),
-                            )
 
             n3 = result.get("n3_batman_overhead")
             if isinstance(n3, Mapping):
-                s_delta = _as_finite_float(n3.get("store_p95_delta_ms"))
-                if s_delta is not None and s_delta > th["batman_store_p95_delta_ms_max"]:
-                    _add_finding(
-                        findings,
-                        defect_class="tail_latency_and_batman",
-                        suite=suite,
-                        backend=backend,
-                        metric="n3_batman_overhead.store_p95_delta_ms",
-                        observed=s_delta,
-                        threshold=th["batman_store_p95_delta_ms_max"],
-                        comparator="<=",
-                        detail=(
-                            f"Batman Mode (asi-hard) store P95 overhead delta {s_delta:.3f} ms "
-                            f"exceeds ceiling {th['batman_store_p95_delta_ms_max']:.3f} ms on {backend}."
-                        ),
-                    )
-                r_delta = _as_finite_float(n3.get("recall_p95_delta_ms"))
-                if r_delta is not None and r_delta > th["batman_recall_p95_delta_ms_max"]:
-                    _add_finding(
-                        findings,
-                        defect_class="tail_latency_and_batman",
-                        suite=suite,
-                        backend=backend,
-                        metric="n3_batman_overhead.recall_p95_delta_ms",
-                        observed=r_delta,
-                        threshold=th["batman_recall_p95_delta_ms_max"],
-                        comparator="<=",
-                        detail=(
-                            f"Batman Mode (asi-hard) recall P95 overhead delta {r_delta:.3f} ms "
-                            f"exceeds ceiling {th['batman_recall_p95_delta_ms_max']:.3f} ms on {backend}."
-                        ),
-                    )
+                _check_metric_bound(
+                    findings,
+                    defect_class="tail_latency_and_batman",
+                    suite=suite,
+                    backend=backend,
+                    metric="n3_batman_overhead.store_p95_delta_ms",
+                    raw_val=n3.get("store_p95_delta_ms"),
+                    threshold=th["batman_store_p95_delta_ms_max"],
+                    comparator="<=",
+                    detail_fn=lambda v, lim=th["batman_store_p95_delta_ms_max"], be=backend: (
+                        f"Batman Mode (asi-hard) store P95 overhead delta {v:.3f} ms "
+                        f"exceeds ceiling {lim:.3f} ms on {be}."
+                    ),
+                )
+                _check_metric_bound(
+                    findings,
+                    defect_class="tail_latency_and_batman",
+                    suite=suite,
+                    backend=backend,
+                    metric="n3_batman_overhead.recall_p95_delta_ms",
+                    raw_val=n3.get("recall_p95_delta_ms"),
+                    threshold=th["batman_recall_p95_delta_ms_max"],
+                    comparator="<=",
+                    detail_fn=lambda v, lim=th["batman_recall_p95_delta_ms_max"], be=backend: (
+                        f"Batman Mode (asi-hard) recall P95 overhead delta {v:.3f} ms "
+                        f"exceeds ceiling {lim:.3f} ms on {be}."
+                    ),
+                )
 
         elif suite == "efficiency":
             scales = result.get("scales")
             if isinstance(scales, list) and scales:
                 last = scales[-1]
-                scale_lbl = last.get("scale", "last") if isinstance(last, Mapping) else "last"
-                checks = (
-                    (f"scale_{scale_lbl}.steady_state_add.p95_ms", _get_nested(last, "steady_state_add_latency", "p95_ms"), th["store_p95_ms_max"]),
-                    (f"scale_{scale_lbl}.steady_state_add.p99_ms", _get_nested(last, "steady_state_add_latency", "p99_ms"), th["store_p99_ms_max"]),
-                    (f"scale_{scale_lbl}.recall.p95_ms", _get_nested(last, "recall", "latency", "p95_ms"), th["recall_p95_ms_max"]),
-                    (f"scale_{scale_lbl}.recall.p99_ms", _get_nested(last, "recall", "latency", "p99_ms"), th["recall_p99_ms_max"]),
-                )
-                for metric_name, raw_val, limit in checks:
-                    val = _as_finite_float(raw_val)
-                    if val is not None and val > limit:
-                        _add_finding(
+                if isinstance(last, Mapping):
+                    scale_lbl = last.get("scale", "last")
+                    checks = (
+                        (f"scale_{scale_lbl}.steady_state_add.p95_ms", _get_nested(last, "steady_state_add_latency", "p95_ms"), th["store_p95_ms_max"]),
+                        (f"scale_{scale_lbl}.steady_state_add.p99_ms", _get_nested(last, "steady_state_add_latency", "p99_ms"), th["store_p99_ms_max"]),
+                        (f"scale_{scale_lbl}.recall.p95_ms", _get_nested(last, "recall", "latency", "p95_ms"), th["recall_p95_ms_max"]),
+                        (f"scale_{scale_lbl}.recall.p99_ms", _get_nested(last, "recall", "latency", "p99_ms"), th["recall_p99_ms_max"]),
+                    )
+                    for metric_name, raw_val, limit in checks:
+                        _check_metric_bound(
                             findings,
                             defect_class="tail_latency_and_batman",
                             suite=suite,
                             backend=backend,
                             metric=metric_name,
-                            observed=val,
+                            raw_val=raw_val,
                             threshold=limit,
                             comparator="<=",
-                            detail=(
-                                f"Efficiency {metric_name} observed {val:.3f} ms exceeds "
-                                f"ceiling {limit:.3f} ms on {backend}."
+                            detail_fn=lambda v, mn=metric_name, lim=limit, be=backend: (
+                                f"Efficiency {mn} observed {v:.3f} ms exceeds ceiling {lim:.3f} ms on {be}."
                             ),
                         )
 
         elif suite in ("longmemeval", "locomo"):
             for p_key, lim_key in (("p95_ms", "recall_p95_ms_max"), ("p99_ms", "recall_p99_ms_max")):
-                val = _as_finite_float(_get_nested(result, "recall_latency", p_key))
-                if val is not None and val > th[lim_key]:
-                    _add_finding(
-                        findings,
-                        defect_class="tail_latency_and_batman",
-                        suite=suite,
-                        backend=backend,
-                        metric=f"recall_latency.{p_key}",
-                        observed=val,
-                        threshold=th[lim_key],
-                        comparator="<=",
-                        detail=(
-                            f"{suite} recall_latency.{p_key} observed {val:.3f} ms exceeds "
-                            f"ceiling {th[lim_key]:.3f} ms on {backend}."
-                        ),
-                    )
+                _check_metric_bound(
+                    findings,
+                    defect_class="tail_latency_and_batman",
+                    suite=suite,
+                    backend=backend,
+                    metric=f"recall_latency.{p_key}",
+                    raw_val=_get_nested(result, "recall_latency", p_key),
+                    threshold=th[lim_key],
+                    comparator="<=",
+                    detail_fn=lambda v, s=suite, pk=p_key, lim=th[lim_key], be=backend: (
+                        f"{s} recall_latency.{pk} observed {v:.3f} ms exceeds ceiling {lim:.3f} ms on {be}."
+                    ),
+                )
 
 
-def _extract_p95_for_parity(suite: str, result: Mapping[str, Any]) -> list[tuple[str, float]]:
-    out: list[tuple[str, float]] = []
+def _extract_raw_p95_for_parity(suite: str, result: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    out: list[tuple[str, Any]] = []
     if suite == "efficiency":
         scales = result.get("scales")
-        if isinstance(scales, list) and scales:
+        if isinstance(scales, list) and scales and isinstance(scales[-1], Mapping):
             last = scales[-1]
-            v = _as_finite_float(_get_nested(last, "recall", "latency", "p95_ms"))
+            v = _get_nested(last, "recall", "latency", "p95_ms")
             if v is not None:
                 out.append(("recall.p95_ms", v))
-            s = _as_finite_float(_get_nested(last, "steady_state_add_latency", "p95_ms"))
+            s = _get_nested(last, "steady_state_add_latency", "p95_ms")
             if s is not None:
                 out.append(("steady_state_add.p95_ms", s))
     elif suite == "lifecycle":
         for op in ("store_unsigned", "recall", "kg_query"):
-            v = _as_finite_float(_get_nested(result, "legs", "baseline_keyword", op, "p95_ms"))
+            v = _get_nested(result, "legs", "baseline_keyword", op, "p95_ms")
             if v is not None:
                 out.append((f"{op}.p95_ms", v))
     elif suite in ("longmemeval", "locomo"):
-        v = _as_finite_float(_get_nested(result, "recall_latency", "p95_ms"))
+        v = _get_nested(result, "recall_latency", "p95_ms")
         if v is not None:
             out.append(("recall_latency.p95_ms", v))
     return out
 
 
-def _extract_quality_for_parity(suite: str, result: Mapping[str, Any]) -> list[tuple[str, float]]:
-    out: list[tuple[str, float]] = []
+def _extract_raw_quality_for_parity(suite: str, result: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    out: list[tuple[str, Any]] = []
     if suite == "longmemeval":
         for k in ("R@1", "R@5", "R@10"):
-            v = _as_finite_float(_get_nested(result, "track_a_retrieval", "overall", "recall_at_k", k))
+            v = _get_nested(result, "track_a_retrieval", "overall", "recall_at_k", k)
             if v is not None:
                 out.append((f"track_a.{k}", v))
     elif suite == "locomo":
         for k in ("R@1", "R@5"):
-            v = _as_finite_float(_get_nested(result, "retrieval_metrics", "overall", "recall_hit_at_k", k))
+            v = _get_nested(result, "retrieval_metrics", "overall", "recall_hit_at_k", k)
             if v is not None:
                 out.append((f"retrieval.{k}", v))
     elif suite == "precision_mem":
-        v = _as_finite_float(_get_nested(result, "metrics", "exact_set_f1_at_gold_k"))
+        v = _get_nested(result, "metrics", "exact_set_f1_at_gold_k")
         if v is not None:
             out.append(("exact_set_f1_at_gold_k", v))
     elif suite == "personamem":
-        v = _as_finite_float(_get_nested(result, "metrics", "current_trait_recall_at_5"))
+        v = _get_nested(result, "metrics", "current_trait_recall_at_5")
         if v is not None:
             out.append(("current_trait_recall_at_5", v))
     elif suite == "efficiency":
         scales = result.get("scales")
-        if isinstance(scales, list) and scales:
-            v = _as_finite_float(_get_nested(scales[-1], "recall", "recall_at_5"))
+        if isinstance(scales, list) and scales and isinstance(scales[-1], Mapping):
+            v = _get_nested(scales[-1], "recall", "recall_at_5")
             if v is not None:
                 out.append(("recall_at_5", v))
     return out
@@ -549,15 +680,49 @@ def _triage_backend_parity(
         pg = indexed.get((suite, "postgres"))
         if sq is None or pg is None:
             continue
+        repro = (
+            f"python3 benchmarks/v1.0.0-ga/run_all.py --suites {_sanitize_cli_token(suite, fallback='all')} "
+            "--backends sqlite,postgres"
+        )
 
-        sq_lat = dict(_extract_p95_for_parity(suite, sq))
-        pg_lat = dict(_extract_p95_for_parity(suite, pg))
+        sq_lat = dict(_extract_raw_p95_for_parity(suite, sq))
+        pg_lat = dict(_extract_raw_p95_for_parity(suite, pg))
         for metric_name in sorted(set(sq_lat) & set(pg_lat)):
-            s_val = sq_lat[metric_name]
-            p_val = pg_lat[metric_name]
+            s_raw = sq_lat[metric_name]
+            p_raw = pg_lat[metric_name]
+            s_val = _as_finite_float(s_raw)
+            p_val = _as_finite_float(p_raw)
+            if s_val is None or p_val is None:
+                _add_invalid_metric_finding(
+                    findings,
+                    defect_class="backend_parity",
+                    suite=suite,
+                    backend="postgres_vs_sqlite",
+                    metric=f"pg_to_sqlite_p95_ratio:{metric_name}",
+                    raw_val=(p_raw if p_val is None else s_raw),
+                    threshold=th["pg_to_sqlite_p95_ratio_max"],
+                    comparator="<=",
+                    repro_cmd=repro,
+                )
+                continue
             if s_val > 0.0:
-                ratio = p_val / s_val
-                if ratio > th["pg_to_sqlite_p95_ratio_max"]:
+                try:
+                    ratio = p_val / s_val
+                except (OverflowError, ZeroDivisionError):
+                    ratio = math.inf
+                if not math.isfinite(ratio):
+                    _add_invalid_metric_finding(
+                        findings,
+                        defect_class="backend_parity",
+                        suite=suite,
+                        backend="postgres_vs_sqlite",
+                        metric=f"pg_to_sqlite_p95_ratio:{metric_name}",
+                        raw_val=ratio,
+                        threshold=th["pg_to_sqlite_p95_ratio_max"],
+                        comparator="<=",
+                        repro_cmd=repro,
+                    )
+                elif ratio > th["pg_to_sqlite_p95_ratio_max"]:
                     _add_finding(
                         findings,
                         defect_class="backend_parity",
@@ -572,17 +737,43 @@ def _triage_backend_parity(
                             f"{metric_name} ratio {ratio:.2f}x (PG={p_val:.3f} ms, SQLite={s_val:.3f} ms) "
                             f"exceeds ceiling {th['pg_to_sqlite_p95_ratio_max']:.2f}x."
                         ),
-                        repro_cmd=(
-                            f"python3 benchmarks/v1.0.0-ga/run_all.py --suites {suite} "
-                            "--backends sqlite,postgres"
-                        ),
+                        repro_cmd=repro,
                     )
 
-        sq_q = dict(_extract_quality_for_parity(suite, sq))
-        pg_q = dict(_extract_quality_for_parity(suite, pg))
+        sq_q = dict(_extract_raw_quality_for_parity(suite, sq))
+        pg_q = dict(_extract_raw_quality_for_parity(suite, pg))
         for metric_name in sorted(set(sq_q) & set(pg_q)):
-            delta = abs(pg_q[metric_name] - sq_q[metric_name])
-            if delta > th["recall_delta_max"]:
+            s_raw = sq_q[metric_name]
+            p_raw = pg_q[metric_name]
+            s_val = _as_finite_float(s_raw)
+            p_val = _as_finite_float(p_raw)
+            if s_val is None or p_val is None:
+                _add_invalid_metric_finding(
+                    findings,
+                    defect_class="backend_parity",
+                    suite=suite,
+                    backend="postgres_vs_sqlite",
+                    metric=f"recall_delta:{metric_name}",
+                    raw_val=(p_raw if p_val is None else s_raw),
+                    threshold=th["recall_delta_max"],
+                    comparator="<=",
+                    repro_cmd=repro,
+                )
+                continue
+            delta = abs(p_val - s_val)
+            if not math.isfinite(delta):
+                _add_invalid_metric_finding(
+                    findings,
+                    defect_class="backend_parity",
+                    suite=suite,
+                    backend="postgres_vs_sqlite",
+                    metric=f"recall_delta:{metric_name}",
+                    raw_val=delta,
+                    threshold=th["recall_delta_max"],
+                    comparator="<=",
+                    repro_cmd=repro,
+                )
+            elif delta > th["recall_delta_max"]:
                 _add_finding(
                     findings,
                     defect_class="backend_parity",
@@ -594,13 +785,10 @@ def _triage_backend_parity(
                     comparator="<=",
                     detail=(
                         f"PostgreSQL 19.0 vs SQLite WAL quality drift on {metric_name}: "
-                        f"PG={pg_q[metric_name]:.4f}, SQLite={sq_q[metric_name]:.4f}, "
+                        f"PG={p_val:.4f}, SQLite={s_val:.4f}, "
                         f"delta={delta:.4f} exceeds ceiling {th['recall_delta_max']:.4f}."
                     ),
-                    repro_cmd=(
-                        f"python3 benchmarks/v1.0.0-ga/run_all.py --suites {suite} "
-                        "--backends sqlite,postgres"
-                    ),
+                    repro_cmd=repro,
                 )
 
 
@@ -618,111 +806,93 @@ def _triage_retrieval_quality(
                     ("R@5", "longmemeval_r5_min"),
                     ("R@10", "longmemeval_r10_min"),
                 ):
-                    val = _as_finite_float(ov.get(k))
-                    if val is not None and val < th[lim_key]:
-                        _add_finding(
-                            findings,
-                            defect_class="retrieval_quality",
-                            suite=suite,
-                            backend=backend,
-                            metric=f"track_a_retrieval.overall.{k}",
-                            observed=val,
-                            threshold=th[lim_key],
-                            comparator=">=",
-                            detail=(
-                                f"LongMemEval-S {k} observed {val:.4f} below floor "
-                                f"{th[lim_key]:.4f} on {backend}."
-                            ),
-                        )
+                    _check_metric_bound(
+                        findings,
+                        defect_class="retrieval_quality",
+                        suite=suite,
+                        backend=backend,
+                        metric=f"track_a_retrieval.overall.{k}",
+                        raw_val=ov.get(k),
+                        threshold=th[lim_key],
+                        comparator=">=",
+                        detail_fn=lambda v, kk=k, lim=th[lim_key], be=backend: (
+                            f"LongMemEval-S {kk} observed {v:.4f} below floor {lim:.4f} on {be}."
+                        ),
+                    )
 
         elif suite == "locomo":
             ov = _get_nested(result, "retrieval_metrics", "overall", "recall_hit_at_k")
             if isinstance(ov, Mapping):
                 for k, lim_key in (("R@1", "locomo_r1_min"), ("R@5", "locomo_r5_min")):
-                    val = _as_finite_float(ov.get(k))
-                    if val is not None and val < th[lim_key]:
-                        _add_finding(
-                            findings,
-                            defect_class="retrieval_quality",
-                            suite=suite,
-                            backend=backend,
-                            metric=f"retrieval_metrics.overall.{k}",
-                            observed=val,
-                            threshold=th[lim_key],
-                            comparator=">=",
-                            detail=(
-                                f"LoCoMo {k} observed {val:.4f} below floor "
-                                f"{th[lim_key]:.4f} on {backend}."
-                            ),
-                        )
+                    _check_metric_bound(
+                        findings,
+                        defect_class="retrieval_quality",
+                        suite=suite,
+                        backend=backend,
+                        metric=f"retrieval_metrics.overall.{k}",
+                        raw_val=ov.get(k),
+                        threshold=th[lim_key],
+                        comparator=">=",
+                        detail_fn=lambda v, kk=k, lim=th[lim_key], be=backend: (
+                            f"LoCoMo {kk} observed {v:.4f} below floor {lim:.4f} on {be}."
+                        ),
+                    )
 
         elif suite == "precision_mem":
             m = result.get("metrics")
             if isinstance(m, Mapping):
-                p1 = _as_finite_float(_get_nested(m, "precision_at_k", "P@1"))
-                if p1 is not None and p1 < th["precision_mem_p1_min"]:
-                    _add_finding(
-                        findings,
-                        defect_class="retrieval_quality",
-                        suite=suite,
-                        backend=backend,
-                        metric="metrics.precision_at_k.P@1",
-                        observed=p1,
-                        threshold=th["precision_mem_p1_min"],
-                        comparator=">=",
-                        detail=(
-                            f"PrecisionMemBench P@1 observed {p1:.4f} below floor "
-                            f"{th['precision_mem_p1_min']:.4f} on {backend}."
-                        ),
-                    )
-                f1 = _as_finite_float(m.get("exact_set_f1_at_gold_k"))
-                if f1 is not None and f1 < th["precision_mem_exact_set_f1_min"]:
-                    _add_finding(
-                        findings,
-                        defect_class="retrieval_quality",
-                        suite=suite,
-                        backend=backend,
-                        metric="metrics.exact_set_f1_at_gold_k",
-                        observed=f1,
-                        threshold=th["precision_mem_exact_set_f1_min"],
-                        comparator=">=",
-                        detail=(
-                            f"PrecisionMemBench Exact-Set F1 observed {f1:.4f} below floor "
-                            f"{th['precision_mem_exact_set_f1_min']:.4f} on {backend}."
-                        ),
-                    )
-                noise = _as_finite_float(m.get("noise_rate_at_5"))
-                if noise is not None and noise > th["precision_mem_noise_rate_at_5_max"]:
-                    _add_finding(
-                        findings,
-                        defect_class="retrieval_quality",
-                        suite=suite,
-                        backend=backend,
-                        metric="metrics.noise_rate_at_5",
-                        observed=noise,
-                        threshold=th["precision_mem_noise_rate_at_5_max"],
-                        comparator="<=",
-                        detail=(
-                            f"PrecisionMemBench Noise@5 observed {noise:.4f} exceeds ceiling "
-                            f"{th['precision_mem_noise_rate_at_5_max']:.4f} on {backend}."
-                        ),
-                    )
-                contam = _as_finite_float(m.get("fp_contamination_rate_at_5"))
-                if contam is not None and contam > th["precision_mem_fp_contamination_at_5_max"]:
-                    _add_finding(
-                        findings,
-                        defect_class="retrieval_quality",
-                        suite=suite,
-                        backend=backend,
-                        metric="metrics.fp_contamination_rate_at_5",
-                        observed=contam,
-                        threshold=th["precision_mem_fp_contamination_at_5_max"],
-                        comparator="<=",
-                        detail=(
-                            f"PrecisionMemBench FP Contamination@5 observed {contam:.4f} exceeds "
-                            f"ceiling {th['precision_mem_fp_contamination_at_5_max']:.4f} on {backend}."
-                        ),
-                    )
+                _check_metric_bound(
+                    findings,
+                    defect_class="retrieval_quality",
+                    suite=suite,
+                    backend=backend,
+                    metric="metrics.precision_at_k.P@1",
+                    raw_val=_get_nested(m, "precision_at_k", "P@1"),
+                    threshold=th["precision_mem_p1_min"],
+                    comparator=">=",
+                    detail_fn=lambda v, lim=th["precision_mem_p1_min"], be=backend: (
+                        f"PrecisionMemBench P@1 observed {v:.4f} below floor {lim:.4f} on {be}."
+                    ),
+                )
+                _check_metric_bound(
+                    findings,
+                    defect_class="retrieval_quality",
+                    suite=suite,
+                    backend=backend,
+                    metric="metrics.exact_set_f1_at_gold_k",
+                    raw_val=m.get("exact_set_f1_at_gold_k"),
+                    threshold=th["precision_mem_exact_set_f1_min"],
+                    comparator=">=",
+                    detail_fn=lambda v, lim=th["precision_mem_exact_set_f1_min"], be=backend: (
+                        f"PrecisionMemBench Exact-Set F1 observed {v:.4f} below floor {lim:.4f} on {be}."
+                    ),
+                )
+                _check_metric_bound(
+                    findings,
+                    defect_class="retrieval_quality",
+                    suite=suite,
+                    backend=backend,
+                    metric="metrics.noise_rate_at_5",
+                    raw_val=m.get("noise_rate_at_5"),
+                    threshold=th["precision_mem_noise_rate_at_5_max"],
+                    comparator="<=",
+                    detail_fn=lambda v, lim=th["precision_mem_noise_rate_at_5_max"], be=backend: (
+                        f"PrecisionMemBench Noise@5 observed {v:.4f} exceeds ceiling {lim:.4f} on {be}."
+                    ),
+                )
+                _check_metric_bound(
+                    findings,
+                    defect_class="retrieval_quality",
+                    suite=suite,
+                    backend=backend,
+                    metric="metrics.fp_contamination_rate_at_5",
+                    raw_val=m.get("fp_contamination_rate_at_5"),
+                    threshold=th["precision_mem_fp_contamination_at_5_max"],
+                    comparator="<=",
+                    detail_fn=lambda v, lim=th["precision_mem_fp_contamination_at_5_max"], be=backend: (
+                        f"PrecisionMemBench FP Contamination@5 observed {v:.4f} exceeds ceiling {lim:.4f} on {be}."
+                    ),
+                )
 
         elif suite == "personamem":
             m = result.get("metrics")
@@ -732,22 +902,19 @@ def _triage_retrieval_quality(
                     ("current_trait_recall_at_5", "personamem_current_r5_min"),
                     ("stale_fact_suppression_rate", "personamem_stale_suppression_min"),
                 ):
-                    val = _as_finite_float(m.get(m_key))
-                    if val is not None and val < th[lim_key]:
-                        _add_finding(
-                            findings,
-                            defect_class="retrieval_quality",
-                            suite=suite,
-                            backend=backend,
-                            metric=f"metrics.{m_key}",
-                            observed=val,
-                            threshold=th[lim_key],
-                            comparator=">=",
-                            detail=(
-                                f"PersonaMem {m_key} observed {val:.4f} below floor "
-                                f"{th[lim_key]:.4f} on {backend}."
-                            ),
-                        )
+                    _check_metric_bound(
+                        findings,
+                        defect_class="retrieval_quality",
+                        suite=suite,
+                        backend=backend,
+                        metric=f"metrics.{m_key}",
+                        raw_val=m.get(m_key),
+                        threshold=th[lim_key],
+                        comparator=">=",
+                        detail_fn=lambda v, mk=m_key, lim=th[lim_key], be=backend: (
+                            f"PersonaMem {mk} observed {v:.4f} below floor {lim:.4f} on {be}."
+                        ),
+                    )
 
 
 def _triage_scaling_and_rss(
@@ -765,34 +932,60 @@ def _triage_scaling_and_rss(
                 if not isinstance(entry, Mapping):
                     continue
                 scale_raw = entry.get("scale")
+                raw_p95 = _get_nested(entry, "recall", "latency", "p95_ms")
                 if not isinstance(scale_raw, bool) and isinstance(scale_raw, int) and scale_raw > 0:
-                    p95 = _as_finite_float(_get_nested(entry, "recall", "latency", "p95_ms"))
-                    if p95 is not None and p95 > 0.0:
-                        valid_points.append((scale_raw, p95))
-                rss = _as_finite_float(entry.get("daemon_rss_mib"))
-                if rss is not None and rss > th["peak_daemon_rss_mib_max"]:
-                    _add_finding(
-                        findings,
-                        defect_class="scaling_and_rss",
-                        suite=suite,
-                        backend=backend,
-                        metric=f"scale_{scale_raw}.daemon_rss_mib",
-                        observed=rss,
-                        threshold=th["peak_daemon_rss_mib_max"],
-                        comparator="<=",
-                        detail=(
-                            f"Efficiency daemon RSS at scale={scale_raw} observed {rss:.2f} MiB "
-                            f"exceeds ceiling {th['peak_daemon_rss_mib_max']:.2f} MiB on {backend}."
-                        ),
-                    )
+                    if raw_p95 is not None:
+                        p95 = _as_finite_float(raw_p95)
+                        if p95 is None:
+                            _add_invalid_metric_finding(
+                                findings,
+                                defect_class="scaling_and_rss",
+                                suite=suite,
+                                backend=backend,
+                                metric=f"scale_{scale_raw}.recall.p95_ms",
+                                raw_val=raw_p95,
+                                threshold=th["recall_p95_scale_ratio_max"],
+                                comparator="<=",
+                            )
+                        elif p95 > 0.0:
+                            valid_points.append((scale_raw, p95))
+                _check_metric_bound(
+                    findings,
+                    defect_class="scaling_and_rss",
+                    suite=suite,
+                    backend=backend,
+                    metric=f"scale_{scale_raw}.daemon_rss_mib",
+                    raw_val=entry.get("daemon_rss_mib"),
+                    threshold=th["peak_daemon_rss_mib_max"],
+                    comparator="<=",
+                    detail_fn=lambda v, sr=scale_raw, lim=th["peak_daemon_rss_mib_max"], be=backend: (
+                        f"Efficiency daemon RSS at scale={sr} observed {v:.2f} MiB "
+                        f"exceeds ceiling {lim:.2f} MiB on {be}."
+                    ),
+                )
             valid_points.sort(key=lambda pair: pair[0])
             if len(valid_points) >= 2:
                 s_lo, lat_lo = valid_points[0]
                 s_hi, lat_hi = valid_points[-1]
                 if s_hi > s_lo and lat_lo > 0.0 and lat_hi > 0.0:
-                    scale_ratio = lat_hi / lat_lo
-                    exponent = math.log(scale_ratio) / math.log(s_hi / s_lo)
-                    if exponent > th["latency_growth_exponent_max"]:
+                    try:
+                        scale_ratio = lat_hi / lat_lo
+                        exponent = math.log(scale_ratio) / math.log(s_hi / s_lo)
+                    except (OverflowError, ValueError, ZeroDivisionError):
+                        scale_ratio = math.inf
+                        exponent = math.inf
+                    if not math.isfinite(exponent):
+                        _add_invalid_metric_finding(
+                            findings,
+                            defect_class="scaling_and_rss",
+                            suite=suite,
+                            backend=backend,
+                            metric=f"recall_p95_growth_exponent_{s_lo}_to_{s_hi}",
+                            raw_val=exponent,
+                            threshold=th["latency_growth_exponent_max"],
+                            comparator="<=",
+                        )
+                    elif exponent > th["latency_growth_exponent_max"]:
                         _add_finding(
                             findings,
                             defect_class="scaling_and_rss",
@@ -808,7 +1001,18 @@ def _triage_scaling_and_rss(
                                 f"{exponent:.3f} exceeds ceiling {th['latency_growth_exponent_max']:.3f}."
                             ),
                         )
-                    if scale_ratio > th["recall_p95_scale_ratio_max"]:
+                    if not math.isfinite(scale_ratio):
+                        _add_invalid_metric_finding(
+                            findings,
+                            defect_class="scaling_and_rss",
+                            suite=suite,
+                            backend=backend,
+                            metric=f"recall_p95_scale_ratio_{s_lo}_to_{s_hi}",
+                            raw_val=scale_ratio,
+                            threshold=th["recall_p95_scale_ratio_max"],
+                            comparator="<=",
+                        )
+                    elif scale_ratio > th["recall_p95_scale_ratio_max"]:
                         _add_finding(
                             findings,
                             defect_class="scaling_and_rss",
@@ -829,59 +1033,81 @@ def _triage_scaling_and_rss(
             legs = result.get("legs")
             if isinstance(legs, Mapping):
                 for leg_name, leg_data in sorted(legs.items()):
-                    rss = _as_finite_float(_get_nested(leg_data, "daemon_rss_mib"))
-                    if rss is not None and rss > th["peak_daemon_rss_mib_max"]:
-                        _add_finding(
-                            findings,
-                            defect_class="scaling_and_rss",
-                            suite=suite,
-                            backend=backend,
-                            metric=f"legs.{leg_name}.daemon_rss_mib",
-                            observed=rss,
-                            threshold=th["peak_daemon_rss_mib_max"],
-                            comparator="<=",
-                            detail=(
-                                f"Lifecycle {leg_name} daemon RSS observed {rss:.2f} MiB exceeds "
-                                f"ceiling {th['peak_daemon_rss_mib_max']:.2f} MiB on {backend}."
-                            ),
-                        )
+                    _check_metric_bound(
+                        findings,
+                        defect_class="scaling_and_rss",
+                        suite=suite,
+                        backend=backend,
+                        metric=f"legs.{leg_name}.daemon_rss_mib",
+                        raw_val=_get_nested(leg_data, "daemon_rss_mib"),
+                        threshold=th["peak_daemon_rss_mib_max"],
+                        comparator="<=",
+                        detail_fn=lambda v, ln=leg_name, lim=th["peak_daemon_rss_mib_max"], be=backend: (
+                            f"Lifecycle {ln} daemon RSS observed {v:.2f} MiB exceeds "
+                            f"ceiling {lim:.2f} MiB on {be}."
+                        ),
+                    )
+
+
+def _extract_dolphinbench_raw(db: Mapping[str, Any]) -> dict[str, tuple[Any, bool]]:
+    """Return raw present values for `(accuracy, is_pct)`, `total_cost_usd`, `median_latency_ms`."""
+    acc_raw: Any = None
+    acc_is_pct = False
+    if db.get("accuracy") is not None:
+        acc_raw = db.get("accuracy")
+    elif db.get("accuracy_pct") is not None:
+        acc_raw = db.get("accuracy_pct")
+        acc_is_pct = True
+    elif _get_nested(db, "summary", "accuracy") is not None:
+        acc_raw = _get_nested(db, "summary", "accuracy")
+    elif _get_nested(db, "summary", "accuracy_pct") is not None:
+        acc_raw = _get_nested(db, "summary", "accuracy_pct")
+        acc_is_pct = True
+
+    cost_raw: Any = None
+    if db.get("total_cost_usd") is not None:
+        cost_raw = db.get("total_cost_usd")
+    elif _get_nested(db, "summary", "total_cost_usd") is not None:
+        cost_raw = _get_nested(db, "summary", "total_cost_usd")
+    elif db.get("ingestion_cost_usd") is not None or db.get("tests_cost_usd") is not None:
+        ing_raw = db.get("ingestion_cost_usd")
+        tst_raw = db.get("tests_cost_usd")
+        ing_f = _as_finite_float(ing_raw)
+        tst_f = _as_finite_float(tst_raw)
+        if ing_f is not None and tst_f is not None:
+            cost_raw = ing_f + tst_f
+        elif ing_raw is not None and ing_f is None:
+            cost_raw = ing_raw
+        elif tst_raw is not None and tst_f is None:
+            cost_raw = tst_raw
+
+    lat_raw: Any = None
+    if db.get("median_latency_ms") is not None:
+        lat_raw = db.get("median_latency_ms")
+    elif _get_nested(db, "latency", "p50_ms") is not None:
+        lat_raw = _get_nested(db, "latency", "p50_ms")
+    elif _get_nested(db, "summary", "median_latency_ms") is not None:
+        lat_raw = _get_nested(db, "summary", "median_latency_ms")
+
+    return {
+        "accuracy": (acc_raw, acc_is_pct),
+        "total_cost_usd": (cost_raw, False),
+        "median_latency_ms": (lat_raw, False),
+    }
 
 
 def _extract_dolphinbench_summary(db: Mapping[str, Any]) -> dict[str, float | None]:
-    """Extract accuracy (0..1), total_cost_usd, and median_latency_ms from DolphinBench JSON."""
-    raw_acc = _as_finite_float(db.get("accuracy"))
-    if raw_acc is None:
-        raw_pct = _as_finite_float(db.get("accuracy_pct"))
-        if raw_pct is not None:
-            raw_acc = raw_pct / 100.0
-        else:
-            raw_acc = _as_finite_float(_get_nested(db, "summary", "accuracy"))
-            if raw_acc is None:
-                s_pct = _as_finite_float(_get_nested(db, "summary", "accuracy_pct"))
-                if s_pct is not None:
-                    raw_acc = s_pct / 100.0
-    elif raw_acc > 1.0:
-        raw_acc = raw_acc / 100.0
-
-    total_cost = _as_finite_float(db.get("total_cost_usd"))
-    if total_cost is None:
-        total_cost = _as_finite_float(_get_nested(db, "summary", "total_cost_usd"))
-    if total_cost is None:
-        ing_c = _as_finite_float(db.get("ingestion_cost_usd"))
-        tst_c = _as_finite_float(db.get("tests_cost_usd"))
-        if ing_c is not None and tst_c is not None:
-            total_cost = ing_c + tst_c
-
-    med_lat = _as_finite_float(db.get("median_latency_ms"))
-    if med_lat is None:
-        med_lat = _as_finite_float(_get_nested(db, "latency", "p50_ms"))
-    if med_lat is None:
-        med_lat = _as_finite_float(_get_nested(db, "summary", "median_latency_ms"))
-
+    """Extract normalized accuracy (0..1), total_cost_usd, and median_latency_ms."""
+    raw = _extract_dolphinbench_raw(db)
+    acc_raw, acc_is_pct = raw["accuracy"]
+    acc_val = _as_finite_float(acc_raw)
+    if acc_val is not None:
+        if acc_is_pct or acc_val > 1.0:
+            acc_val = acc_val / 100.0
     return {
-        "accuracy": raw_acc,
-        "total_cost_usd": total_cost,
-        "median_latency_ms": med_lat,
+        "accuracy": acc_val,
+        "total_cost_usd": _as_finite_float(raw["total_cost_usd"][0]),
+        "median_latency_ms": _as_finite_float(raw["median_latency_ms"][0]),
     }
 
 
@@ -901,74 +1127,79 @@ def _triage_token_and_pareto(
             if not isinstance(entry, Mapping):
                 continue
             scale_lbl = entry.get("scale", "unknown")
-            avg_tok = _as_finite_float(_get_nested(entry, "recall", "avg_tokens_injected"))
-            if avg_tok is not None and avg_tok > th["avg_tokens_injected_max"]:
-                _add_finding(
-                    findings,
-                    defect_class="token_and_pareto",
-                    suite=suite,
-                    backend=backend,
-                    metric=f"scale_{scale_lbl}.recall.avg_tokens_injected",
-                    observed=avg_tok,
-                    threshold=th["avg_tokens_injected_max"],
-                    comparator="<=",
-                    detail=(
-                        f"Mem0 Efficiency avg_tokens_injected at scale={scale_lbl} observed "
-                        f"{avg_tok:.2f} tokens, exceeding ceiling {th['avg_tokens_injected_max']:.2f}."
-                    ),
-                )
+            _check_metric_bound(
+                findings,
+                defect_class="token_and_pareto",
+                suite=suite,
+                backend=backend,
+                metric=f"scale_{scale_lbl}.recall.avg_tokens_injected",
+                raw_val=_get_nested(entry, "recall", "avg_tokens_injected"),
+                threshold=th["avg_tokens_injected_max"],
+                comparator="<=",
+                detail_fn=lambda v, sl=scale_lbl, lim=th["avg_tokens_injected_max"]: (
+                    f"Mem0 Efficiency avg_tokens_injected at scale={sl} observed "
+                    f"{v:.2f} tokens, exceeding ceiling {lim:.2f}."
+                ),
+            )
 
     if dolphinbench is not None:
         backend = str(dolphinbench.get("backend") or _get_nested(dolphinbench, "identity", "backend") or "sqlite")
-        summary = _extract_dolphinbench_summary(dolphinbench)
-        acc = summary["accuracy"]
-        if acc is not None and acc < th["dolphinbench_accuracy_min"]:
-            _add_finding(
-                findings,
-                defect_class="token_and_pareto",
-                suite="dolphinbench",
-                backend=backend,
-                metric="dolphinbench.accuracy",
-                observed=acc,
-                threshold=th["dolphinbench_accuracy_min"],
-                comparator=">=",
-                detail=(
-                    f"DolphinBench accuracy observed {acc*100:.2f}% below Pareto floor "
-                    f"{th['dolphinbench_accuracy_min']*100:.2f}%."
-                ),
-            )
-        cost = summary["total_cost_usd"]
-        if cost is not None and cost > th["dolphinbench_total_cost_usd_max"]:
-            _add_finding(
-                findings,
-                defect_class="token_and_pareto",
-                suite="dolphinbench",
-                backend=backend,
-                metric="dolphinbench.total_cost_usd",
-                observed=cost,
-                threshold=th["dolphinbench_total_cost_usd_max"],
-                comparator="<=",
-                detail=(
-                    f"DolphinBench total cost observed ${cost:.4f} exceeds Pareto ceiling "
-                    f"${th['dolphinbench_total_cost_usd_max']:.4f}."
-                ),
-            )
-        med_lat = summary["median_latency_ms"]
-        if med_lat is not None and med_lat > th["dolphinbench_median_latency_ms_max"]:
-            _add_finding(
-                findings,
-                defect_class="token_and_pareto",
-                suite="dolphinbench",
-                backend=backend,
-                metric="dolphinbench.median_latency_ms",
-                observed=med_lat,
-                threshold=th["dolphinbench_median_latency_ms_max"],
-                comparator="<=",
-                detail=(
-                    f"DolphinBench median latency observed {med_lat:.2f} ms exceeds Pareto ceiling "
-                    f"{th['dolphinbench_median_latency_ms_max']:.2f} ms."
-                ),
-            )
+        raw = _extract_dolphinbench_raw(dolphinbench)
+        acc_raw, acc_is_pct = raw["accuracy"]
+        if acc_raw is not None:
+            acc_f = _as_finite_float(acc_raw)
+            if acc_f is None:
+                _add_invalid_metric_finding(
+                    findings,
+                    defect_class="token_and_pareto",
+                    suite="dolphinbench",
+                    backend=backend,
+                    metric="dolphinbench.accuracy",
+                    raw_val=acc_raw,
+                    threshold=th["dolphinbench_accuracy_min"],
+                    comparator=">=",
+                )
+            else:
+                acc_norm = acc_f / 100.0 if (acc_is_pct or acc_f > 1.0) else acc_f
+                _check_metric_bound(
+                    findings,
+                    defect_class="token_and_pareto",
+                    suite="dolphinbench",
+                    backend=backend,
+                    metric="dolphinbench.accuracy",
+                    raw_val=acc_norm,
+                    threshold=th["dolphinbench_accuracy_min"],
+                    comparator=">=",
+                    detail_fn=lambda v, lim=th["dolphinbench_accuracy_min"]: (
+                        f"DolphinBench accuracy observed {v*100:.2f}% below Pareto floor {lim*100:.2f}%."
+                    ),
+                )
+        _check_metric_bound(
+            findings,
+            defect_class="token_and_pareto",
+            suite="dolphinbench",
+            backend=backend,
+            metric="dolphinbench.total_cost_usd",
+            raw_val=raw["total_cost_usd"][0],
+            threshold=th["dolphinbench_total_cost_usd_max"],
+            comparator="<=",
+            detail_fn=lambda v, lim=th["dolphinbench_total_cost_usd_max"]: (
+                f"DolphinBench total cost observed ${v:.4f} exceeds Pareto ceiling ${lim:.4f}."
+            ),
+        )
+        _check_metric_bound(
+            findings,
+            defect_class="token_and_pareto",
+            suite="dolphinbench",
+            backend=backend,
+            metric="dolphinbench.median_latency_ms",
+            raw_val=raw["median_latency_ms"][0],
+            threshold=th["dolphinbench_median_latency_ms_max"],
+            comparator="<=",
+            detail_fn=lambda v, lim=th["dolphinbench_median_latency_ms_max"]: (
+                f"DolphinBench median latency observed {v:.2f} ms exceeds Pareto ceiling {lim:.2f} ms."
+            ),
+        )
 
 
 def _triage_concurrency_and_swarm(
@@ -988,44 +1219,35 @@ def _triage_concurrency_and_swarm(
                 continue
             scale_lbl = entry.get("scale", "unknown")
             conc = _get_nested(entry, "recall", "concurrency")
-            qps = _as_finite_float(_get_nested(entry, "recall", "latency", "wall_qps"))
-            if (
-                not isinstance(conc, bool)
-                and isinstance(conc, int)
-                and conc >= 8
-                and qps is not None
-                and qps < th["concurrent_qps_min"]
-            ):
-                _add_finding(
+            if not isinstance(conc, bool) and isinstance(conc, int) and conc >= 8:
+                _check_metric_bound(
                     findings,
                     defect_class="concurrency_and_swarm",
                     suite=suite,
                     backend=backend,
                     metric=f"scale_{scale_lbl}.recall.c{conc}_wall_qps",
-                    observed=qps,
+                    raw_val=_get_nested(entry, "recall", "latency", "wall_qps"),
                     threshold=th["concurrent_qps_min"],
                     comparator=">=",
-                    detail=(
-                        f"{conc}-way concurrent recall QPS at scale={scale_lbl} observed "
-                        f"{qps:.2f} QPS, below floor {th['concurrent_qps_min']:.2f} QPS on {backend}."
+                    detail_fn=lambda v, c=conc, sl=scale_lbl, lim=th["concurrent_qps_min"], be=backend: (
+                        f"{c}-way concurrent recall QPS at scale={sl} observed "
+                        f"{v:.2f} QPS, below floor {lim:.2f} QPS on {be}."
                     ),
                 )
-            drop_ratio = _as_finite_float(_get_nested(entry, "concurrency_qps_drop_ratio"))
-            if drop_ratio is not None and drop_ratio > th["concurrent_qps_drop_ratio_max"]:
-                _add_finding(
-                    findings,
-                    defect_class="concurrency_and_swarm",
-                    suite=suite,
-                    backend=backend,
-                    metric=f"scale_{scale_lbl}.concurrency_qps_drop_ratio",
-                    observed=drop_ratio,
-                    threshold=th["concurrent_qps_drop_ratio_max"],
-                    comparator="<=",
-                    detail=(
-                        f"8-way concurrent QPS drop ratio at scale={scale_lbl} observed "
-                        f"{drop_ratio*100:.1f}%, exceeding ceiling {th['concurrent_qps_drop_ratio_max']*100:.1f}%."
-                    ),
-                )
+            _check_metric_bound(
+                findings,
+                defect_class="concurrency_and_swarm",
+                suite=suite,
+                backend=backend,
+                metric=f"scale_{scale_lbl}.concurrency_qps_drop_ratio",
+                raw_val=_get_nested(entry, "concurrency_qps_drop_ratio"),
+                threshold=th["concurrent_qps_drop_ratio_max"],
+                comparator="<=",
+                detail_fn=lambda v, sl=scale_lbl, lim=th["concurrent_qps_drop_ratio_max"]: (
+                    f"8-way concurrent QPS drop ratio at scale={sl} observed "
+                    f"{v*100:.1f}%, exceeding ceiling {lim*100:.1f}%."
+                ),
+            )
 
     if swarm is not None:
         backend_mode = str(swarm.get("backend_mode") or "sqlite")
@@ -1041,55 +1263,64 @@ def _triage_concurrency_and_swarm(
                     ("containment_latency_ms", "swarm_containment_latency_ms_max"),
                     ("rewind_latency_ms", "swarm_rewind_latency_ms_max"),
                 ):
-                    val = _as_finite_float(rec.get(key))
-                    if val is not None and val > th[lim_key]:
+                    _check_metric_bound(
+                        findings,
+                        defect_class="concurrency_and_swarm",
+                        suite="swarm_bench",
+                        backend=rec_backend,
+                        metric=f"{scenario}.{key}",
+                        raw_val=rec.get(key),
+                        threshold=th[lim_key],
+                        comparator="<=",
+                        detail_fn=lambda v, sc=scenario, k=key, lim=th[lim_key], be=rec_backend: (
+                            f"SWARM-BENCH scenario {sc!r} {k} observed {v:.2f} ms, "
+                            f"exceeding ceiling {lim:.2f} ms on {be}."
+                        ),
+                    )
+                _check_metric_bound(
+                    findings,
+                    defect_class="concurrency_and_swarm",
+                    suite="swarm_bench",
+                    backend=rec_backend,
+                    metric=f"{scenario}.post_rewind_contaminated_recall_hits",
+                    raw_val=rec.get("post_rewind_contaminated_recall_hits"),
+                    threshold=th["swarm_contaminated_hits_max"],
+                    comparator="<=",
+                    severity="critical",
+                    detail_fn=lambda v, sc=scenario, be=rec_backend: (
+                        f"SWARM-BENCH scenario {sc!r} leaked {int(v)} contaminated "
+                        f"recall hit(s) after rewind on {be}."
+                    ),
+                )
+                raw_recov = rec.get("decontaminate_recovery_ok")
+                if raw_recov is not None:
+                    if not isinstance(raw_recov, bool):
+                        _add_invalid_metric_finding(
+                            findings,
+                            defect_class="concurrency_and_swarm",
+                            suite="swarm_bench",
+                            backend=rec_backend,
+                            metric=f"{scenario}.decontaminate_recovery_ok",
+                            raw_val=raw_recov,
+                            threshold=1.0,
+                            comparator=">=",
+                        )
+                    elif raw_recov is False:
                         _add_finding(
                             findings,
                             defect_class="concurrency_and_swarm",
                             suite="swarm_bench",
                             backend=rec_backend,
-                            metric=f"{scenario}.{key}",
-                            observed=val,
-                            threshold=th[lim_key],
-                            comparator="<=",
+                            metric=f"{scenario}.decontaminate_recovery_ok",
+                            observed=0.0,
+                            threshold=1.0,
+                            comparator=">=",
+                            severity="critical",
                             detail=(
-                                f"SWARM-BENCH scenario {scenario!r} {key} observed {val:.2f} ms, "
-                                f"exceeding ceiling {th[lim_key]:.2f} ms on {rec_backend}."
+                                f"SWARM-BENCH scenario {scenario!r} failed decontamination recovery "
+                                f"check on {rec_backend}."
                             ),
                         )
-                hits = _as_finite_float(rec.get("post_rewind_contaminated_recall_hits"))
-                if hits is not None and hits > th["swarm_contaminated_hits_max"]:
-                    _add_finding(
-                        findings,
-                        defect_class="concurrency_and_swarm",
-                        suite="swarm_bench",
-                        backend=rec_backend,
-                        metric=f"{scenario}.post_rewind_contaminated_recall_hits",
-                        observed=hits,
-                        threshold=th["swarm_contaminated_hits_max"],
-                        comparator="<=",
-                        severity="critical",
-                        detail=(
-                            f"SWARM-BENCH scenario {scenario!r} leaked {int(hits)} contaminated "
-                            f"recall hit(s) after rewind on {rec_backend}."
-                        ),
-                    )
-                if rec.get("decontaminate_recovery_ok") is False:
-                    _add_finding(
-                        findings,
-                        defect_class="concurrency_and_swarm",
-                        suite="swarm_bench",
-                        backend=rec_backend,
-                        metric=f"{scenario}.decontaminate_recovery_ok",
-                        observed=0.0,
-                        threshold=1.0,
-                        comparator=">=",
-                        severity="critical",
-                        detail=(
-                            f"SWARM-BENCH scenario {scenario!r} failed decontamination recovery "
-                            f"check on {rec_backend}."
-                        ),
-                    )
 
 
 def _render_issue_draft_markdown(finding: Mapping[str, Any]) -> str:
@@ -1143,32 +1374,25 @@ def _render_issue_draft_markdown(finding: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def run_triage(
+def evaluate_triage(
     *,
-    baseline_path: Path,
-    out_dir: Path,
-    dolphinbench_path: Path | None = None,
-    swarm_path: Path | None = None,
+    baseline: Mapping[str, Any],
+    dolphinbench: Mapping[str, Any] | None = None,
+    swarm: Mapping[str, Any] | None = None,
     thresholds: Mapping[str, Mapping[str, float]] | None = None,
-) -> tuple[dict[str, Any], Path, list[Path]]:
-    """Evaluate benchmark artifacts against all 6 defect classes and write report + issue drafts."""
-    safe_out = common.ensure_disk_backed_path(out_dir.resolve())
-    safe_out.mkdir(parents=True, exist_ok=True)
-    drafts_dir = common.ensure_disk_backed_path(safe_out / "issue_drafts")
-    drafts_dir.mkdir(parents=True, exist_ok=True)
-
-    baseline = _load_json_object(baseline_path, label="baseline")
-    dolphinbench = (
-        _load_json_object(dolphinbench_path, label="dolphinbench")
-        if dolphinbench_path is not None
-        else None
-    )
-    swarm = _load_json_object(swarm_path, label="swarm") if swarm_path is not None else None
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, float]]]:
+    """Evaluate in-memory benchmark artifacts against all 6 defect classes (fail-closed)."""
     th = {k: dict(v) for k, v in (thresholds or DEFAULT_THRESHOLDS).items()}
-
     indexed = _index_runs(baseline)
-    findings: list[dict[str, Any]] = []
+    recognized = {suite for suite, _ in indexed.keys() if suite in ALL_TIER1_SUITES}
+    if not indexed or not recognized:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            "baseline artifact contains zero recognized Tier-1 suite runs "
+            f"(expected at least one of: {', '.join(ALL_TIER1_SUITES)})",
+        )
 
+    findings: list[dict[str, Any]] = []
     _triage_tail_latency_and_batman(indexed, th["tail_latency_and_batman"], findings)
     _triage_backend_parity(indexed, th["backend_parity"], findings)
     _triage_retrieval_quality(indexed, th["retrieval_quality"], findings)
@@ -1185,10 +1409,75 @@ def run_triage(
             str(f["metric"]),
         )
     )
+    return findings, th
+
+
+def run_triage(
+    *,
+    baseline_path: Path,
+    out_dir: Path,
+    dolphinbench_path: Path | None = None,
+    swarm_path: Path | None = None,
+    thresholds: Mapping[str, Mapping[str, float]] | None = None,
+) -> tuple[dict[str, Any], Path, list[Path]]:
+    """Evaluate benchmark artifacts against all 6 defect classes and write report + issue drafts."""
+    safe_out = _validate_disk_output_path(out_dir, label="out_dir")
+    raw_drafts_dir = safe_out / "issue_drafts"
+    if raw_drafts_dir.is_symlink():
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing symlink issue_drafts directory: {_sanitize_text(str(raw_drafts_dir))}",
+        )
+    drafts_dir = _validate_disk_output_path(raw_drafts_dir, label="issue_drafts")
+    if drafts_dir != safe_out / "issue_drafts":
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing issue_drafts directory outside out_dir: {_sanitize_text(str(drafts_dir))}",
+        )
+    raw_report_file = safe_out / "triage_report.json"
+    if raw_report_file.is_symlink():
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing symlink triage_report.json path: {_sanitize_text(str(raw_report_file))}",
+        )
+    _validate_disk_output_path(raw_report_file, label="triage_report.json")
+
+    baseline = _load_json_object(baseline_path, label="baseline")
+    dolphinbench = (
+        _load_json_object(dolphinbench_path, label="dolphinbench")
+        if dolphinbench_path is not None
+        else None
+    )
+    swarm = _load_json_object(swarm_path, label="swarm") if swarm_path is not None else None
+
+    findings, th = evaluate_triage(
+        baseline=baseline,
+        dolphinbench=dolphinbench,
+        swarm=swarm,
+        thresholds=thresholds,
+    )
+
+    safe_out.mkdir(parents=True, exist_ok=True)
+    if raw_drafts_dir.is_symlink():
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing symlink issue_drafts directory: {_sanitize_text(str(raw_drafts_dir))}",
+        )
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    if drafts_dir.resolve() != safe_out / "issue_drafts":
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"refusing issue_drafts directory outside out_dir: {_sanitize_text(str(drafts_dir))}",
+        )
 
     # Clear any stale drafts inside drafts_dir before writing fresh 1:1 drafts.
     for old_md in drafts_dir.glob("*.md"):
-        if old_md.is_file() and not old_md.is_symlink():
+        if old_md.is_symlink():
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"refusing symlink inside issue_drafts: {_sanitize_text(old_md.name)}",
+            )
+        if old_md.is_file() and old_md.resolve().parent == drafts_dir:
             old_md.unlink()
 
     written_drafts: list[Path] = []
@@ -1204,8 +1493,9 @@ def run_triage(
             f"{idx:03d}-{_slugify(finding['defect_class'], 28)}-"
             f"{_slugify(finding['suite'], 16)}-{_slugify(finding['backend'], 18)}.md"
         )
-        draft_path = common.ensure_disk_backed_path((drafts_dir / filename).resolve())
-        if draft_path.parent != drafts_dir.resolve():
+        raw_draft = drafts_dir / filename
+        draft_path = _validate_disk_output_path(raw_draft, label="issue draft")
+        if draft_path.parent != drafts_dir:
             raise common.BenchError(
                 common.ExitCode.GATE_FAILED,
                 f"refusing issue draft path escape: {filename}",
@@ -1231,7 +1521,7 @@ def run_triage(
         "exit_gate_passed": len(findings) == 0,
         "findings": findings,
     }
-    report_path = common.write_json_report(safe_out / "triage_report.json", report)
+    report_path = _write_strict_json(raw_report_file, report, label="triage_report.json")
     return report, report_path, written_drafts
 
 
@@ -1247,17 +1537,18 @@ def _extract_suite_key_metrics(suite: str, result: Mapping[str, Any]) -> list[tu
         scales = result.get("scales")
         if isinstance(scales, list) and scales:
             last = scales[-1]
-            scale_lbl = last.get("scale", "?")
-            for label, val, unit, low_good in (
-                (f"Add P95 (scale={scale_lbl})", _get_nested(last, "steady_state_add_latency", "p95_ms"), "ms", True),
-                (f"Recall P95 (scale={scale_lbl})", _get_nested(last, "recall", "latency", "p95_ms"), "ms", True),
-                (f"Recall R@5 (scale={scale_lbl})", _get_nested(last, "recall", "recall_at_5"), "pct", False),
-                (f"Avg Tokens Injected (scale={scale_lbl})", _get_nested(last, "recall", "avg_tokens_injected"), "tok", True),
-                (f"Daemon RSS (scale={scale_lbl})", last.get("daemon_rss_mib"), "MiB", True),
-            ):
-                fv = _as_finite_float(val)
-                if fv is not None:
-                    rows.append((label, fv, unit, low_good))
+            if isinstance(last, Mapping):
+                scale_lbl = _sanitize_text(str(last.get("scale", "?")))
+                for label, val, unit, low_good in (
+                    (f"Add P95 (scale={scale_lbl})", _get_nested(last, "steady_state_add_latency", "p95_ms"), "ms", True),
+                    (f"Recall P95 (scale={scale_lbl})", _get_nested(last, "recall", "latency", "p95_ms"), "ms", True),
+                    (f"Recall R@5 (scale={scale_lbl})", _get_nested(last, "recall", "recall_at_5"), "pct", False),
+                    (f"Avg Tokens Injected (scale={scale_lbl})", _get_nested(last, "recall", "avg_tokens_injected"), "tok", True),
+                    (f"Daemon RSS (scale={scale_lbl})", last.get("daemon_rss_mib"), "MiB", True),
+                ):
+                    fv = _as_finite_float(val)
+                    if fv is not None:
+                        rows.append((label, fv, unit, low_good))
     elif suite == "lifecycle":
         base = _get_nested(result, "legs", "baseline_keyword")
         n3 = result.get("n3_batman_overhead")
@@ -1414,9 +1705,9 @@ def _collect_comparison_rows(
                 delta_str, css = _format_delta(b_val, c_val, unit, low_good)
                 rows.append(
                     {
-                        "suite": suite,
-                        "backend": backend,
-                        "metric": lbl,
+                        "suite": _sanitize_text(suite),
+                        "backend": _sanitize_text(backend),
+                        "metric": _sanitize_text(lbl),
                         "baseline_str": _format_value(b_val, unit),
                         "candidate_str": _format_value(c_val, unit) if candidate is not None else None,
                         "delta_str": delta_str if candidate is not None else None,
@@ -1450,10 +1741,14 @@ def _collect_comparison_rows(
             rows.append(
                 {
                     "suite": "dolphinbench",
-                    "backend": str(
-                        (dolphinbench_baseline or dolphinbench_candidate or {}).get("backend", "sqlite")
+                    "backend": _sanitize_text(
+                        str(
+                            (dolphinbench_baseline or dolphinbench_candidate or {}).get(
+                                "backend", "sqlite"
+                            )
+                        )
                     ),
-                    "metric": lbl,
+                    "metric": _sanitize_text(lbl),
                     "baseline_str": _format_value(b_val, unit),
                     "candidate_str": (
                         _format_value(c_val, unit)
@@ -1913,18 +2208,8 @@ def run_render(
     dolphinbench_candidate_path: Path | None = None,
 ) -> tuple[Path, Path]:
     """Render both peer-review Markdown and standalone GitHub Pages HTML to disk-backed paths."""
-    if md_out.is_symlink():
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR,
-            f"refusing symlink Markdown output path: {_sanitize_text(str(md_out))}",
-        )
-    if html_out.is_symlink():
-        raise common.BenchError(
-            common.ExitCode.USAGE_ERROR,
-            f"refusing symlink HTML output path: {_sanitize_text(str(html_out))}",
-        )
-    safe_md = common.ensure_disk_backed_path(md_out.resolve())
-    safe_html = common.ensure_disk_backed_path(html_out.resolve())
+    safe_md = _validate_disk_output_path(md_out, label="Markdown output")
+    safe_html = _validate_disk_output_path(html_out, label="HTML output")
 
     baseline = _load_json_object(baseline_path, label="baseline")
     candidate = (
@@ -1996,7 +2281,7 @@ def build_parser() -> argparse.ArgumentParser:
     triage_p.add_argument(
         "--strict",
         action="store_true",
-        help="Fail closed (exit code 4 / GATE_FAILED) when finding_count > 0.",
+        help="Fail closed (exit code 1 / GATE_FAILED) when finding_count > 0.",
     )
 
     render_p = sub.add_parser(

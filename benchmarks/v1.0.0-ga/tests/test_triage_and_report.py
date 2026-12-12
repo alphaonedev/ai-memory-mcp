@@ -333,7 +333,7 @@ class TestTriageAndReportEngine(unittest.TestCase):
             )
         self.assertEqual(rc_nonstrict, int(common.ExitCode.OK))
 
-        # Strict mode MUST return ExitCode.GATE_FAILED (4)
+        # Strict mode MUST return ExitCode.GATE_FAILED (1)
         with redirect_stdout(io.StringIO()):
             rc_strict = tar.main(
                 [
@@ -350,6 +350,7 @@ class TestTriageAndReportEngine(unittest.TestCase):
                 ]
             )
         self.assertEqual(rc_strict, int(common.ExitCode.GATE_FAILED))
+        self.assertEqual(rc_strict, 1)
 
         report = json.loads((out_dir / "triage_report.json").read_text(encoding="utf-8"))
         self.assertFalse(report["exit_gate_passed"])
@@ -395,6 +396,14 @@ class TestTriageAndReportEngine(unittest.TestCase):
         rep = json.loads((out_dir / "triage_report.json").read_text(encoding="utf-8"))
         self.assertTrue(
             any(f["metric"] == "baseline_keyword.store_unsigned.p95_ms" for f in rep["findings"])
+        )
+        # Bool metric p99_ms=True MUST also produce a critical finding (never silently skipped)
+        self.assertTrue(
+            any(
+                f["metric"] == "baseline_keyword.store_unsigned.p99_ms"
+                and f["severity"] == "critical"
+                for f in rep["findings"]
+            )
         )
 
         # Invalid threshold file with bool or unknown key fails closed with USAGE_ERROR
@@ -551,6 +560,256 @@ class TestTriageAndReportEngine(unittest.TestCase):
                 ]
             )
         self.assertEqual(rc_html, int(common.ExitCode.USAGE_ERROR))
+
+    def test_finding1_nonfinite_json_and_in_memory_nan_inf_bool_fail_closed(self) -> None:
+        # 1) Raw JSON containing NaN / Infinity / -Infinity rejected at load time (USAGE_ERROR)
+        for token in ("NaN", "Infinity", "-Infinity"):
+            bad_json = self.work_dir / f"nonfinite_{token.replace('-', 'neg')}.json"
+            bad_json.write_text(
+                '{"runs": [{"suite": "lifecycle", "backend": "sqlite", "result": '
+                '{"legs": {"baseline_keyword": {"store_unsigned": {"p95_ms": ' + token + "}}}}}]}",
+                encoding="utf-8",
+            )
+            with redirect_stderr(io.StringIO()):
+                rc = tar.main(
+                    [
+                        "triage",
+                        "--baseline",
+                        str(bad_json),
+                        "--out-dir",
+                        str(self.work_dir / "out-nonfinite"),
+                        "--strict",
+                    ]
+                )
+            self.assertEqual(rc, int(common.ExitCode.USAGE_ERROR), f"token {token} was not rejected")
+
+        # 2) In-memory NaN / +inf / -inf / True / False metrics on BOTH upper and lower bounds fail closed
+        for bad_val in (float("nan"), float("inf"), float("-inf"), True, False):
+            # Upper-bounded latency metric
+            art_upper = _make_healthy_run_all()
+            lc = [r for r in art_upper["runs"] if r["suite"] == "lifecycle"][0]["result"]
+            lc["legs"]["baseline_keyword"]["store_unsigned"]["p99_ms"] = bad_val
+            findings_u, _ = tar.evaluate_triage(baseline=art_upper)
+            self.assertTrue(
+                any(
+                    f["metric"] == "baseline_keyword.store_unsigned.p99_ms"
+                    and f["severity"] == "critical"
+                    for f in findings_u
+                ),
+                f"upper-bounded invalid metric {bad_val!r} bypassed triage",
+            )
+
+            # Lower-bounded retrieval quality metric
+            art_lower = _make_healthy_run_all()
+            lme = [
+                r
+                for r in art_lower["runs"]
+                if r["suite"] == "longmemeval" and r["backend"] == "sqlite"
+            ][0]["result"]
+            lme["track_a_retrieval"]["overall"]["recall_at_k"]["R@5"] = bad_val
+            findings_l, _ = tar.evaluate_triage(baseline=art_lower)
+            self.assertTrue(
+                any(
+                    f["metric"] == "track_a_retrieval.overall.R@5"
+                    and f["severity"] == "critical"
+                    for f in findings_l
+                ),
+                f"lower-bounded invalid metric {bad_val!r} bypassed triage",
+            )
+
+        # 3) End-to-end strict CLI fails with GATE_FAILED (1) when bool metrics are present
+        bool_art = _make_healthy_run_all()
+        lc = [r for r in bool_art["runs"] if r["suite"] == "lifecycle"][0]["result"]
+        lc["legs"]["baseline_keyword"]["store_unsigned"]["p99_ms"] = True
+        lme = [
+            r for r in bool_art["runs"] if r["suite"] == "longmemeval" and r["backend"] == "sqlite"
+        ][0]["result"]
+        lme["track_a_retrieval"]["overall"]["recall_at_k"]["R@5"] = False
+        bool_p = self._write_json("bool_strict.json", bool_art)
+        out_bool = self.work_dir / "out-bool-strict"
+        with redirect_stdout(io.StringIO()):
+            rc_bool = tar.main(
+                ["triage", "--baseline", str(bool_p), "--out-dir", str(out_bool), "--strict"]
+            )
+        self.assertEqual(rc_bool, int(common.ExitCode.GATE_FAILED))
+        rep_bool = json.loads((out_bool / "triage_report.json").read_text(encoding="utf-8"))
+        self.assertFalse(rep_bool["exit_gate_passed"])
+        self.assertGreaterEqual(rep_bool["finding_count"], 2)
+
+    def test_finding2_symlink_protection_for_triage_and_render_outputs(self) -> None:
+        base_p = self._write_json("sym_base.json", _make_healthy_run_all())
+
+        # 1) Symlinked out_dir refused
+        real_out = self.work_dir / "real_out"
+        real_out.mkdir(parents=True, exist_ok=True)
+        sym_out = self.work_dir / "sym_out"
+        sym_out.symlink_to(real_out)
+        with redirect_stderr(io.StringIO()):
+            rc_sym_out = tar.main(["triage", "--baseline", str(base_p), "--out-dir", str(sym_out)])
+        self.assertEqual(rc_sym_out, int(common.ExitCode.USAGE_ERROR))
+
+        # 2) Symlinked issue_drafts refused and victim *.md inside target dir NEVER deleted
+        victim_dir = self.work_dir / "victim_dir"
+        victim_dir.mkdir(parents=True, exist_ok=True)
+        victim_md = victim_dir / "precious.md"
+        victim_md.write_text("DO NOT DELETE\n", encoding="utf-8")
+
+        out_with_sym_drafts = self.work_dir / "out_sym_drafts"
+        out_with_sym_drafts.mkdir(parents=True, exist_ok=True)
+        (out_with_sym_drafts / "issue_drafts").symlink_to(victim_dir)
+        with redirect_stderr(io.StringIO()):
+            rc_sym_drafts = tar.main(
+                ["triage", "--baseline", str(base_p), "--out-dir", str(out_with_sym_drafts)]
+            )
+        self.assertEqual(rc_sym_drafts, int(common.ExitCode.USAGE_ERROR))
+        self.assertTrue(victim_md.is_file(), "symlink target .md file was deleted!")
+        self.assertEqual(victim_md.read_text(encoding="utf-8"), "DO NOT DELETE\n")
+
+        # 3) Symlinked triage_report.json refused and target untouched
+        victim_json = self.work_dir / "victim.json"
+        victim_json.write_text('{"keep": true}\n', encoding="utf-8")
+        out_sym_rep = self.work_dir / "out_sym_rep"
+        out_sym_rep.mkdir(parents=True, exist_ok=True)
+        (out_sym_rep / "triage_report.json").symlink_to(victim_json)
+        with redirect_stderr(io.StringIO()):
+            rc_sym_rep = tar.main(
+                ["triage", "--baseline", str(base_p), "--out-dir", str(out_sym_rep)]
+            )
+        self.assertEqual(rc_sym_rep, int(common.ExitCode.USAGE_ERROR))
+        self.assertEqual(victim_json.read_text(encoding="utf-8"), '{"keep": true}\n')
+
+        # 4) Symlinked md_out and html_out refused
+        victim_doc = self.work_dir / "victim_doc.txt"
+        victim_doc.write_text("keep\n", encoding="utf-8")
+        sym_md = self.work_dir / "sym.md"
+        sym_md.symlink_to(victim_doc)
+        with redirect_stderr(io.StringIO()):
+            rc_md = tar.main(
+                [
+                    "render",
+                    "--baseline",
+                    str(base_p),
+                    "--md-out",
+                    str(sym_md),
+                    "--html-out",
+                    str(self.work_dir / "ok.html"),
+                ]
+            )
+        self.assertEqual(rc_md, int(common.ExitCode.USAGE_ERROR))
+        self.assertEqual(victim_doc.read_text(encoding="utf-8"), "keep\n")
+
+        sym_html = self.work_dir / "sym.html"
+        sym_html.symlink_to(victim_doc)
+        with redirect_stderr(io.StringIO()):
+            rc_html = tar.main(
+                [
+                    "render",
+                    "--baseline",
+                    str(base_p),
+                    "--md-out",
+                    str(self.work_dir / "ok.md"),
+                    "--html-out",
+                    str(sym_html),
+                ]
+            )
+        self.assertEqual(rc_html, int(common.ExitCode.USAGE_ERROR))
+        self.assertEqual(victim_doc.read_text(encoding="utf-8"), "keep\n")
+
+    def test_finding3_empty_or_unrecognized_baseline_fails_closed(self) -> None:
+        for name, payload in (
+            ("empty_obj.json", {}),
+            ("empty_runs.json", {"runs": []}),
+            (
+                "unknown_suite.json",
+                {"runs": [{"suite": "not_a_real_suite", "backend": "sqlite", "result": {}}]},
+            ),
+        ):
+            p = self._write_json(name, payload)
+            with redirect_stderr(io.StringIO()):
+                rc = tar.main(
+                    [
+                        "triage",
+                        "--baseline",
+                        str(p),
+                        "--out-dir",
+                        str(self.work_dir / f"out-{name}"),
+                        "--strict",
+                    ]
+                )
+            self.assertEqual(
+                rc, int(common.ExitCode.USAGE_ERROR), f"{name} unexpectedly succeeded"
+            )
+
+    def test_finding5_resilience_summary_accuracy_and_output_sanitization(self) -> None:
+        # 5a: scales=["not-a-dict"] must not crash _extract_suite_key_metrics / render
+        weird_base = _make_healthy_run_all(canonical=True, include_postgres=False)
+        eff_run = [r for r in weird_base["runs"] if r["suite"] == "efficiency"][0]
+        eff_run["result"]["scales"] = ["not-a-dict"]
+        # 5c: /home/ path and shell metachars/newline in backend
+        lme_run = [r for r in weird_base["runs"] if r["suite"] == "longmemeval"][0]
+        lme_run["backend"] = "/home/alice/sqlite\n; echo pwned"
+        lme_run["result"]["recall_latency"]["p95_ms"] = 120.0  # force finding for repro_cmd check
+
+        # 5b: summary.accuracy = 85.0 normalizes to 0.85 (passes >= 0.70, renders 85.00%)
+        db_pct = {
+            "backend": "/home/bob/sqlite",
+            "summary": {"accuracy": 85.0, "total_cost_usd": 3.0, "median_latency_ms": 900.0},
+        }
+        summary = tar._extract_dolphinbench_summary(db_pct)
+        self.assertAlmostEqual(summary["accuracy"] or 0.0, 0.85, places=6)
+
+        base_p = self._write_json("r2_edge.json", weird_base)
+        db_p = self._write_json("r2_db.json", db_pct)
+
+        # Triage check: summary.accuracy=85.0 passes, repro_cmd has no raw newline & quotes backend
+        out_t = self.work_dir / "triage-edge"
+        with redirect_stdout(io.StringIO()):
+            rc_t = tar.main(
+                [
+                    "triage",
+                    "--baseline",
+                    str(base_p),
+                    "--dolphinbench",
+                    str(db_p),
+                    "--out-dir",
+                    str(out_t),
+                ]
+            )
+        self.assertEqual(rc_t, int(common.ExitCode.OK))
+        rep = json.loads((out_t / "triage_report.json").read_text(encoding="utf-8"))
+        self.assertFalse(any(f["suite"] == "dolphinbench" for f in rep["findings"]))
+        lme_findings = [f for f in rep["findings"] if f["suite"] == "longmemeval"]
+        self.assertTrue(lme_findings)
+        repro_cmd = lme_findings[0]["repro_cmd"]
+        self.assertNotIn("\n", repro_cmd)
+        self.assertNotIn("/home/", repro_cmd)
+        self.assertIn("'<redacted-home>/sqlite; echo pwned'", repro_cmd)
+
+        # Render check: no AttributeError on scales=["not-a-dict"], 85.00% rendered, zero /home/
+        md_out = self.work_dir / "edge.md"
+        html_out = self.work_dir / "edge.html"
+        with redirect_stdout(io.StringIO()):
+            rc_r = tar.main(
+                [
+                    "render",
+                    "--baseline",
+                    str(base_p),
+                    "--dolphinbench-baseline",
+                    str(db_p),
+                    "--md-out",
+                    str(md_out),
+                    "--html-out",
+                    str(html_out),
+                ]
+            )
+        self.assertEqual(rc_r, int(common.ExitCode.OK))
+        html_text = html_out.read_text(encoding="utf-8")
+        md_text = md_out.read_text(encoding="utf-8")
+        self.assertIn("85.00%", html_text)
+        self.assertNotIn("8500.00%", html_text)
+        self.assertNotIn("/home/", html_text)
+        self.assertNotIn("/home/", md_text)
+        self.assertIn("&lt;redacted-home&gt;", html_text)
 
 
 if __name__ == "__main__":
