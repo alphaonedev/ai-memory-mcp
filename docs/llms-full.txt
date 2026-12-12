@@ -71,20 +71,24 @@ This guide is written directly for **autonomous AI agents (NHIs)** and coding ha
 
 ### 1.1 Install the Official `v1.0.0` Binary
 
-Choose the fastest verified channel for your OS:
+Choose the fastest verified channel for your OS (or download SHA-256 + Sigstore-attested release binaries from https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0):
+
+macOS / Linux (Homebrew):
 
 ```bash
-# macOS / Linux (Homebrew)
 brew install alphaonedev/tap/ai-memory
+```
 
-# Cross-platform (Cargo, Rust 1.98+)
+Cross-platform (Cargo, Rust 1.98+):
+
+```bash
 cargo install ai-memory --locked
+```
 
-# Or verify release binary checksum + Sigstore provenance from:
-# https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0
+Verify the installed binary (`ai-memory 1.0.0`):
 
+```bash
 ai-memory --version
-# Expect: ai-memory 1.0.0
 ```
 
 ### 1.2 Write `~/.config/ai-memory/config.toml` (Same Path on Linux & macOS)
@@ -122,13 +126,17 @@ archive_max_days = 36500
 
 Use the built-in installers for supported MCP hosts or Claude Code lifecycle hooks:
 
+Built-in MCP server installers (writes `mcpServers` automatically; also supports `windsurf`, `claude-desktop`, `cline`, `continue`):
+
 ```bash
-# Built-in MCP server installers (writes mcpServers automatically):
-ai-memory install cursor --apply            # Or: windsurf, claude-desktop, cline, continue
+ai-memory install cursor --apply
 ai-memory install gemini-cli --config ~/.gemini/settings.json --apply
 ai-memory install codex --config ~/.codex/config.toml --apply
+```
 
-# Claude Code SessionStart hook (writes ~/.claude/settings.json; add --hook pretool for Form 7):
+Claude Code `SessionStart` hook (writes `~/.claude/settings.json`; add `--hook pretool` for Form 7):
+
+```bash
 ai-memory install claude-code --apply
 ```
 
@@ -162,34 +170,35 @@ For **Antigravity CLI** (`~/.gemini/config/mcp_config.json`), **Claude Code** (`
 
 ### 1.4 Activate Batman-Active Mode (Forms 1-7)
 
-Forms 1, 3, and 4 are live automatically under `--tier autonomous`. Activate Form 5 (env vars above), Form 7 (operator-signed hard rules `R001`-`R004`), and the background curator:
+Forms 1, 3, and 4 are live automatically under `--tier autonomous`. Activate Form 5 (env vars above), Form 7 (generate singleton Ed25519 operator keypair under `~/.config/ai-memory/operator.key`, sign and enable seed hard rules `R001`-`R004`), and start the background curator (Forms 1, 5, 6 upkeep):
 
 ```bash
 export AI_MEMORY_DB="/ABSOLUTE/PATH/TO/ai-memory.db"
-
-# 1. Generate Ed25519 operator keypair (singleton under ~/.config/ai-memory/operator.key)
 ai-memory rules keygen
-
-# 2. Sign and enable seed hard rules R001-R004 (no /tmp, /var/tmp, /private/tmp writes; low-disk cargo guard)
 ai-memory rules sign-seed --json
 for r in R001 R002 R003 R004; do
   ai-memory rules enable --id "$r" --sign --json
 done
-
-# 3. Start background curator (Forms 1, 5, 6 upkeep)
 ai-memory curator --daemon --interval-secs 300 --max-ops 100
 ```
 
 ### 1.5 Track 1 Machine Verification Checklist
 
+1. Expect JSON envelope `{"verb":"rules.check","result":{"decision":"refuse","rule_id":"R001",...}}`:
+
 ```bash
-# Expect JSON envelope: {"verb":"rules.check","result":{"decision":"refuse","rule_id":"R001",...}}
 ai-memory rules check --kind filesystem_write --payload '{"path":"/tmp/probe.txt"}' --agent-id verify --json
+```
 
-# Expect JSON envelope: {"verb":"rules.check","result":{"decision":"allow",...}}
+2. Expect JSON envelope `{"verb":"rules.check","result":{"decision":"allow",...}}`:
+
+```bash
 ai-memory rules check --kind filesystem_write --payload '{"path":"/var/lib/workspace/ok.txt"}' --agent-id verify --json
+```
 
-# Expect: JSON health summary with zero errors
+3. Expect JSON health summary with zero errors:
+
+```bash
 ai-memory doctor --json
 ```
 
@@ -203,9 +212,11 @@ Use Track 2 when multiple agents, hosts, or OS tiers (e.g., Linux `x86_64` + mac
 
 ### 2.1 Build / Install With PostgreSQL SAL Support
 
+Install with PostgreSQL SAL support and confirm `sal` and `sal-postgres` in `ai-memory features`:
+
 ```bash
 cargo install ai-memory --locked --features sal,sal-postgres
-ai-memory features   # Confirm: sal, sal-postgres
+ai-memory features
 ```
 
 ### 2.2 Provision the Native PostgreSQL 19 Data Tier

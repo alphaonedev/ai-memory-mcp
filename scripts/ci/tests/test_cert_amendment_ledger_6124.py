@@ -1599,17 +1599,44 @@ class OptionBRegion(LedgerCase):
         # while keeping HEAD's ledger, #6427 detects AI_MEMORY_FED_PEER_FINGERPRINTS &
         # AI_MEMORY_FED_REQUIRE_WRITE_SIG, and once a dated rule-B record names them, the real
         # RELEASE_SHA pre-marker region passes with RELEASE_PASS (D-3 end-to-end).
-        ok, out = cert.check_change(HARNESS_ROOT, RELEASE_SHA, "HEAD")
-        self.assertFalse(ok, out)
-        self.assertTrue(
-            "pre-marker region" in out or "amendment ledger" in out,
-            out,
-        )
         SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
         scratch = Path(tempfile.mkdtemp(prefix="d3-real-6427.", dir=str(SCRATCH_ROOT)))
         self.addCleanup(shutil.rmtree, str(scratch), True)
         subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(HARNESS_ROOT), str(scratch)],
                        check=True)
+        mb = cert.resolve_merge_base(HARNESS_ROOT, RELEASE_SHA, "HEAD")
+        if mb is not None and cert.read_blob(HARNESS_ROOT, mb, CERT_REL) is not None:
+            ok, out = cert.check_change(HARNESS_ROOT, RELEASE_SHA, "HEAD")
+        else:
+            # #10719: after squashed promotion onto main, merge-base(RELEASE_SHA, HEAD) predates
+            # CERT_REL. On shallow CI clones (--depth=1 replay fetch), git clone --shared omits
+            # unreferenced fetched commits, so bring RELEASE_SHA into scratch from HARNESS_ROOT
+            # before re-parenting HEAD's exact tree onto RELEASE_SHA.
+            has_rel = subprocess.run(
+                ["git", "-C", str(scratch), "cat-file", "-e", RELEASE_SHA + "^{commit}"],
+                capture_output=True, check=False,
+            )
+            if has_rel.returncode != 0:
+                subprocess.run(
+                    ["git", "-C", str(scratch), "fetch", "-q", "--no-tags", "--depth=1",
+                     str(HARNESS_ROOT), RELEASE_SHA],
+                    check=True, capture_output=True,
+                )
+            reparented = subprocess.check_output(
+                ["git", "-C", str(scratch), "-c", "commit.gpgsign=false",
+                 "-c", "user.name=Test", "-c", "user.email=amendment-test@localhost",
+                 "commit-tree", "HEAD^{tree}", "-p", RELEASE_SHA,
+                 "-m", "d3 head tree on RELEASE_SHA"],
+                text=True,
+            ).strip()
+            subprocess.run(["git", "-C", str(scratch), "update-ref", "--no-deref", "HEAD", reparented],
+                           check=True, capture_output=True)
+            ok, out = cert.check_change(scratch, RELEASE_SHA, "HEAD")
+        self.assertFalse(ok, out)
+        self.assertTrue(
+            "pre-marker region" in out or "amendment ledger" in out,
+            out,
+        )
         subprocess.run(["git", "-C", str(scratch), "read-tree", "HEAD"], check=True)
         subprocess.run(["git", "-C", str(scratch), "checkout", "-q", "HEAD", "--", CERT_REL], check=True)
         doc_path = scratch / CERT_REL
