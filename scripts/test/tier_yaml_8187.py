@@ -506,14 +506,15 @@ def runs_on_labels(job):
     return labels or None
 
 
-# (workflow, job) -> (reason, the exact ``runs-on`` string, the set of label tuples the matrix may imply).  The key is
-# the pair, never the job name alone.  Rows read from the real files: session-boot-lifetime.yml (lifetime-tests) lists
-# `os: ubuntu-latest / runner: '["ubuntu-latest"]'` and `os: macos-fed / runner: '["self-hosted","macos-fed"]'`;
-# ci.yml (mobile-cross-compile) lists `os: macos-latest` and `os: ubuntu-latest`; release.yml (release) lists
-# `os: ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel` and `macos-latest`.  lifetime-tests is the only row that
-# may name a self-hosted tuple: the macOS fleet runner holds the at-rest tier URL file like linux-fed does, so that
-# job and its workflow are pinned in the exempt_jobs section of tier_export_job_pins_8187.json (F20, F21): the exempt
-# job and every workflow-level key except ``jobs`` of its workflow; the residual is #6181.
+# (workflow, job) -> (reason, the exact ``runs-on`` string or literal label tuple, the set of label tuples the job may
+# imply).  The key is the pair, never the job name alone.  Rows read from the real files: session-boot-lifetime.yml
+# (lifetime-tests) lists `os: ubuntu-latest / runner: '["ubuntu-latest"]'` and `os: macos-fed / runner:
+# '["self-hosted","macos-fed"]'`; ci.yml (mobile-cross-compile) lists `os: macos-latest` and `os: ubuntu-latest`;
+# release.yml (release) lists `os: ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15-intel` and `macos-latest`;
+# coverage.yml (per-module-thresholds) and rust-cache-warm.yml (coverage) use `[self-hosted, Linux, X64, fed]`.
+# Every row that may name a self-hosted tuple (lifetime-tests, coverage.yml::per-module-thresholds,
+# rust-cache-warm.yml::coverage) is pinned in the exempt_jobs section of tier_export_job_pins_8187.json (F20, F21):
+# the exempt job and every workflow-level key except ``jobs`` of its workflow; the residual is #6181.
 RUNS_ON_EXEMPT = {
     ("session-boot-lifetime.yml", "lifetime-tests"): (
         "matrix leg on GitHub-hosted Ubuntu and macOS images; no tier credential",
@@ -534,6 +535,16 @@ RUNS_ON_EXEMPT = {
         "release builds on GitHub-hosted images",
         "${{ matrix.os }}",
         frozenset({("ubuntu-latest",), ("ubuntu-24.04-arm",), ("macos-15-intel",), ("macos-latest",)}),
+    ),
+    ("coverage.yml", "per-module-thresholds"): (
+        "per-module llvm-cov coverage job on self-hosted fed runner; no tier credential (#10719)",
+        ("self-hosted", "Linux", "X64", "fed"),
+        frozenset({("self-hosted", "Linux", "X64", "fed")}),
+    ),
+    ("rust-cache-warm.yml", "coverage"): (
+        "coverage Rust cache warm job on self-hosted fed runner; no tier credential (#10719)",
+        ("self-hosted", "Linux", "X64", "fed"),
+        frozenset({("self-hosted", "Linux", "X64", "fed")}),
     ),
 }
 # the matrix field each pinned ``runs-on`` string reads, and whether its values are JSON label lists
@@ -603,11 +614,24 @@ def label_tuples(values, as_json):
 def exemption_problem(row, job):
     """Why a job no longer fits its ``RUNS_ON_EXEMPT`` row, or None.
 
-    ``runs-on`` must equal the pinned string exactly, the matrix must pass the strict parse, and the label tuples the
-    matrix implies must EQUAL the row's set (a missing, extra or reordered label set is a problem).
+    For a matrix row (``pinned`` is a string), ``runs-on`` must equal the pinned string exactly, the matrix must pass
+    the strict parse, and the label tuples the matrix implies must EQUAL the row's set (a missing, extra or reordered
+    label set is a problem).  For a literal-label row (``pinned`` is a tuple of label strings), ``runs-on`` must be a
+    plain list of strings equal to ``list(pinned)`` and ``frozenset({pinned})`` must EQUAL the row's set.
     """
     reason, pinned, expected = row
-    if not isinstance(job, dict) or job.get("runs-on") != pinned:
+    if not isinstance(job, dict):
+        return "runs-on is not the pinned string"
+    if isinstance(pinned, tuple):
+        raw = job.get("runs-on")
+        if (not isinstance(raw, list) or not raw
+                or any(not isinstance(item, str) or EXPRESSION in item for item in raw)
+                or tuple(raw) != pinned):
+            return "runs-on is not the pinned label tuple"
+        if frozenset({tuple(raw)}) != expected:
+            return "the label sets differ from the pinned sets"
+        return None
+    if job.get("runs-on") != pinned:
         return "runs-on is not the pinned string"
     form = RUNS_ON_FORMS.get(pinned)
     if form is None:
