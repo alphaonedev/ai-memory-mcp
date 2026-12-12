@@ -14468,15 +14468,16 @@ impl PostgresStore {
         // NULL, byte-identical to the legacy row shape. The cids are NOT in
         // the Ed25519 `SignableLink` preimage (COND 2 — advisory columns,
         // not attested claims).
-        // #10386 + #8890 + #9487 — when a restored link carries a source_cid
-        // or target_cid, verify it against the present endpoint's stored
-        // `memories.cid` or `archived_memories.cid` on `tx`: a mismatch (or a
-        // present row with NULL cid) refuses the link fail-closed rather than
-        // storing an unchecked unsigned mirror over local truth. A matching
-        // carried cid is kept whatever `lineage_dag_enabled()` says; an
-        // endpoint absent from both tables preserves the carried cid for
-        // tombstone resilience. An uncarried cid backfills from `memories.cid`
-        // on `tx` when the DAG is on, else NULL.
+        // #10386 + #8890 + #9487 — `link_internal_in_tx` writes exclusively to
+        // live `memory_links` after the `memories` FK pre-flight above (which
+        // already refuses absent/archived endpoints with `InvalidInput`). When
+        // a restored link carries a `source_cid` or `target_cid`, verify it
+        // against the live endpoint's stored `memories.cid` on `tx`: a mismatch
+        // (or a live row with NULL `cid`) refuses the link fail-closed rather
+        // than storing an unchecked unsigned mirror over local truth. A
+        // matching carried cid is kept whatever `lineage_dag_enabled()` says;
+        // an uncarried cid backfills from `memories.cid` on `tx` when the DAG
+        // is on, else NULL.
         let (carried_source_cid, carried_target_cid) = match write {
             PgLinkWrite::Restore(..) => (link.source_cid.clone(), link.target_cid.clone()),
             PgLinkWrite::Sign(_) => (None, None),
@@ -14484,21 +14485,11 @@ impl PostgresStore {
         let source_cid = match carried_source_cid {
             Some(cid) => {
                 let stored: Option<Option<String>> =
-                    match sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
                         .bind(&link.source_id)
                         .fetch_optional(&mut **tx)
                         .await
-                        .map_err(|e| to_store_err("read source cid", e))?
-                    {
-                        Some(v) => Some(v),
-                        None => sqlx::query_scalar::<_, Option<String>>(
-                            "SELECT cid FROM archived_memories WHERE id = $1",
-                        )
-                        .bind(&link.source_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(|e| to_store_err("read archived source cid", e))?,
-                    };
+                        .map_err(|e| to_store_err("read source cid", e))?;
                 match stored {
                     None => Some(cid),
                     Some(Some(ref s)) if s == &cid => Some(cid),
@@ -14526,21 +14517,11 @@ impl PostgresStore {
         let target_cid = match carried_target_cid {
             Some(cid) => {
                 let stored: Option<Option<String>> =
-                    match sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
                         .bind(&link.target_id)
                         .fetch_optional(&mut **tx)
                         .await
-                        .map_err(|e| to_store_err("read target cid", e))?
-                    {
-                        Some(v) => Some(v),
-                        None => sqlx::query_scalar::<_, Option<String>>(
-                            "SELECT cid FROM archived_memories WHERE id = $1",
-                        )
-                        .bind(&link.target_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(|e| to_store_err("read archived target cid", e))?,
-                    };
+                        .map_err(|e| to_store_err("read target cid", e))?;
                 match stored {
                     None => Some(cid),
                     Some(Some(ref s)) if s == &cid => Some(cid),

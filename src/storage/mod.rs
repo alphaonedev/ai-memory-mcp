@@ -9109,21 +9109,32 @@ pub fn find_synthesis_candidates(
 /// Result of probing `memories.cid` / `archived_memories.cid` for an endpoint
 /// id (#9487): distinguishes a truly absent/tombstoned endpoint row (absent
 /// from both tables) from a present row whose `cid` column may be `Some(cid)`
-/// or `None` (pre-v74 legacy NULL or same-bundle imported archive row #2385).
+/// or `None` (pre-v74 legacy NULL on a live `memories` row). For an
+/// `archived_memories` row whose `cid` is `NULL` (pre-v90 or same-bundle
+/// `#2385` import), [`read_memory_cid_presence`] recomputes the canonical
+/// genesis CID locally via [`restored_cid_stamp`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StoredMemoryCid {
     /// No row with `id` exists in `memories` or `archived_memories`.
     Absent,
     /// A row with `id` exists in `memories` or `archived_memories`, carrying
-    /// this `cid` (or `None`).
+    /// this authoritative `cid` (or `None` for a live row with NULL `cid`).
     Present(Option<String>),
 }
 
 /// #9487 — read a memory's schema-v74/v90 content-id together with whether the
 /// row exists in `memories` or `archived_memories`, so portability link
 /// restore fails closed whenever a bundle-carried mirror cid disagrees with
-/// any present live or archived endpoint's stored cid, while preserving
+/// any present live or archived endpoint's authoritative cid, while preserving
 /// carried cids only when the endpoint is absent from both tables.
+///
+/// Live `memories` rows with `cid IS NULL` return `Present(None)` (fail-closed
+/// against any carried CID). `archived_memories` rows with `cid IS NULL`
+/// (e.g. `#2385` same-bundle imports, which deliberately leave
+/// `archived_memories.cid = NULL` so remote-asserted CIDs are never stored
+/// unverified) recompute the canonical genesis CID locally from the stored
+/// archived row fields via [`restored_cid_stamp`] so honest `export --full` ->
+/// `import` round-trips succeed while forged CIDs still fail closed.
 pub(crate) fn read_memory_cid_presence(conn: &Connection, id: &str) -> Result<StoredMemoryCid> {
     use rusqlite::OptionalExtension;
     let row = conn
@@ -9143,10 +9154,15 @@ pub(crate) fn read_memory_cid_presence(conn: &Connection, id: &str) -> Result<St
         )
         .optional()
         .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?;
-    Ok(match archived_row {
-        Some(cid) => StoredMemoryCid::Present(cid),
-        None => StoredMemoryCid::Absent,
-    })
+    match archived_row {
+        Some(Some(cid)) => Ok(StoredMemoryCid::Present(Some(cid))),
+        Some(None) => {
+            let candidate = load_archived_as_memory(conn, id)?;
+            let stamp = restored_cid_stamp(conn, id, &candidate)?;
+            Ok(StoredMemoryCid::Present(Some(stamp.cid)))
+        }
+        None => Ok(StoredMemoryCid::Absent),
+    }
 }
 
 /// v0.9.0 G13-mem (#1859) — read a memory's schema-v74 content-id

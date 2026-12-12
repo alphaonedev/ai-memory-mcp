@@ -466,7 +466,8 @@ fn archived_endpoint_presence_rejects_forged_cid_and_restore_never_launders_9487
         .expect("matching archived source_cid with absent target must succeed");
 
     // (b) Same-bundle archived endpoint (`archived_memories.cid IS NULL` per #2385)
-    //     rejects a forged `archived_memory_links.source_cid`.
+    //     recomputes the canonical genesis CID locally: rejects a forged
+    //     `archived_memory_links.source_cid` AND accepts the honest matching CID.
     let dst_same_bundle = open_mem_db();
     let mut env_same_bundle = base_env.clone();
     env_same_bundle.memories.clear();
@@ -505,11 +506,32 @@ fn archived_endpoint_presence_rejects_forged_cid_and_restore_never_launders_9487
     );
     let err =
         import::import_full_envelope(&dst_same_bundle, &env_same_bundle, &default_import_opts())
-            .expect_err("same-bundle archived endpoint (NULL cid) must reject carried source_cid");
+            .expect_err("same-bundle archived endpoint must reject forged source_cid");
     assert!(
         format!("{err:#}")
             .contains("bundle source_cid does not match the present source memory's stored cid"),
         "expected exact source_cid mismatch refusal, got: {err:#}"
+    );
+    // Honest matching CID succeeds via local genesis recomputation while keeping
+    // `archived_memories.cid IS NULL` per #2385.
+    env_same_bundle.archived_memory_links[0].source_cid = Some(child_cid.clone());
+    let dst_same_bundle_ok = open_mem_db();
+    import::import_full_envelope(
+        &dst_same_bundle_ok,
+        &env_same_bundle,
+        &default_import_opts(),
+    )
+    .expect("same-bundle archived endpoint with honest source_cid must succeed");
+    let archived_cid_col: Option<String> = dst_same_bundle_ok
+        .query_row(
+            "SELECT cid FROM archived_memories WHERE id = ?1",
+            params![CHILD],
+            |r| r.get(0),
+        )
+        .expect("read archived_memories.cid");
+    assert_eq!(
+        archived_cid_col, None,
+        "#2385: imported archived_memories.cid must stay NULL"
     );
 
     // (c) Truly absent endpoints (in neither `memories` nor `archived_memories`)
@@ -573,6 +595,121 @@ fn archived_endpoint_presence_rejects_forged_cid_and_restore_never_launders_9487
         live_tgt_cid.as_deref(),
         Some(real_parent_cid.as_str()),
         "#9487 R2: restore_links_for_memory must not launder tampered target_cid"
+    );
+
+    ai_memory::config::set_lineage_dag(false);
+}
+
+/// #9487 R3 — full `export --full` (`build_full_envelope`) -> `import_full_envelope`
+/// round-trip of an archived linked memory with `lineage_dag_enabled() == true`:
+/// - Positive: an honest exported bundle succeeds (recomputing the archived
+///   endpoint's canonical genesis CID locally while keeping `archived_memories.cid`
+///   NULL per `#2385`), and preserves exact `(source_cid, target_cid)` on
+///   `archived_memory_links`.
+/// - Negative: mutating either `source_cid` or `target_cid` on the exported
+///   archived link fails closed with exact `LINK_*_CID_MISMATCH`.
+#[test]
+fn export_full_import_roundtrip_archived_linked_memory_with_dag_on_9487() {
+    let _g = flag_guard();
+    ai_memory::config::set_lineage_dag(true);
+
+    let src = open_mem_db();
+    db::insert(
+        &src,
+        &make_mem(PARENT, "parent-claim", "2026-01-01T00:00:00Z"),
+    )
+    .expect("insert parent");
+    db::insert(
+        &src,
+        &make_mem(CHILD, "child-reflection", "2026-02-01T00:00:00Z"),
+    )
+    .expect("insert child");
+    db::create_link(&src, CHILD, PARENT, "derived_from").expect("create link");
+    let expected_child_cid = cid_of(&src, CHILD).expect("child cid");
+    let expected_parent_cid = cid_of(&src, PARENT).expect("parent cid");
+    assert!(
+        db::archive_memory(&src, CHILD, Some("manual")).expect("archive child"),
+        "child must archive cleanly"
+    );
+
+    let raw_env = emit::build_full_envelope(&src, "src-r3", "2026-07-18T00:00:00Z")
+        .expect("build_full_envelope");
+    let wire_json = serde_json::to_string(&raw_env).expect("serialize full envelope");
+    let honest_env: emit::ExportEnvelope =
+        serde_json::from_str(&wire_json).expect("deserialize full envelope");
+    assert_eq!(
+        honest_env.archived_memories.len(),
+        1,
+        "exported bundle must carry the archived child"
+    );
+    assert_eq!(
+        honest_env.archived_memory_links.len(),
+        1,
+        "exported bundle must carry the archived link"
+    );
+
+    // Positive: honest round-trip succeeds with DAG enabled.
+    let dst_honest = open_mem_db();
+    import::import_full_envelope(&dst_honest, &honest_env, &default_import_opts())
+        .expect("honest export --full -> import of archived linked memory must succeed");
+
+    let archived_cid_col: Option<String> = dst_honest
+        .query_row(
+            "SELECT cid FROM archived_memories WHERE id = ?1",
+            params![CHILD],
+            |r| r.get(0),
+        )
+        .expect("read imported archived_memories.cid");
+    assert_eq!(
+        archived_cid_col, None,
+        "#2385: imported archived_memories.cid must remain NULL"
+    );
+
+    let (imported_src_cid, imported_tgt_cid): (Option<String>, Option<String>) = dst_honest
+        .query_row(
+            "SELECT source_cid, target_cid FROM archived_memory_links \
+             WHERE source_id = ?1 AND target_id = ?2",
+            params![CHILD, PARENT],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("read imported archived_memory_links cids");
+    assert_eq!(
+        imported_src_cid.as_deref(),
+        Some(expected_child_cid.as_str()),
+        "#9487 R3: honest archived source_cid must survive full round-trip"
+    );
+    assert_eq!(
+        imported_tgt_cid.as_deref(),
+        Some(expected_parent_cid.as_str()),
+        "#9487 R3: honest archived target_cid must survive full round-trip"
+    );
+
+    // Negative 1: forged archived source_cid is refused fail-closed.
+    let mut forged_src_env = honest_env.clone();
+    forged_src_env.archived_memory_links[0].source_cid =
+        Some("bafy-forged-roundtrip-source-9487".to_string());
+    let dst_forged_src = open_mem_db();
+    let err =
+        import::import_full_envelope(&dst_forged_src, &forged_src_env, &default_import_opts())
+            .expect_err("forged archived source_cid must fail closed");
+    assert!(
+        format!("{err:#}")
+            .contains("bundle source_cid does not match the present source memory's stored cid"),
+        "expected exact source_cid mismatch refusal, got: {err:#}"
+    );
+
+    // Negative 2: forged archived target_cid is refused fail-closed.
+    let mut forged_tgt_env = honest_env;
+    forged_tgt_env.archived_memory_links[0].target_cid =
+        Some("bafy-forged-roundtrip-target-9487".to_string());
+    let dst_forged_tgt = open_mem_db();
+    let err =
+        import::import_full_envelope(&dst_forged_tgt, &forged_tgt_env, &default_import_opts())
+            .expect_err("forged archived target_cid must fail closed");
+    assert!(
+        format!("{err:#}")
+            .contains("bundle target_cid does not match the present target memory's stored cid"),
+        "expected exact target_cid mismatch refusal, got: {err:#}"
     );
 
     ai_memory::config::set_lineage_dag(false);

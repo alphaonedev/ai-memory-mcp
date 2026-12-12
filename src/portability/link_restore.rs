@@ -555,12 +555,15 @@ enum CidResolution {
 }
 
 /// Resolve one endpoint's lineage-mirror CID (#2215 / #10386 / #9487):
-/// - If the bundle carries a CID: probe `memories.cid` then `archived_memories.cid`.
+/// - If the bundle carries a CID: probe `memories.cid` then `archived_memories.cid`
+///   (for an `archived_memories` row with `cid IS NULL` per `#2385`,
+///   `read_memory_cid_presence` recomputes its canonical genesis CID locally
+///   via `restored_cid_stamp`).
 ///   - Endpoint row ABSENT from both tables -> preserve the carried CID (tombstone resilience).
 ///   - Endpoint row PRESENT and `stored == Some(carried)` -> accept `Some(stored)`
 ///     (even when `lineage_dag_enabled()` is false).
-///   - Endpoint row PRESENT and `stored != Some(carried)` (differs or NULL) ->
-///     fail closed with `CidResolution::Mismatch`.
+///   - Endpoint row PRESENT and `stored != Some(carried)` (differs, or live row
+///     with `memories.cid IS NULL`) -> fail closed with `CidResolution::Mismatch`.
 /// - If the bundle carries no CID:
 ///   - On `LinkTable::Archived` -> `None`.
 ///   - On `LinkTable::Live` -> backfill from `memories.cid` when the DAG is on;
