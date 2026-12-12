@@ -237,6 +237,11 @@ def validate_non_tmp_path(path: Path) -> Path:
     return path
 
 
+def ensure_disk_backed_path(path: Path | str) -> Path:
+    """Validate that `path` is disk-backed (not under /tmp or any tmpfs)."""
+    return validate_non_tmp_path(Path(path))
+
+
 def ensure_scratch_dir(repo_root: Path, subdir: str | None = None) -> Path:
     """Create and return a verified disk-backed scratch directory under .local-runs/."""
     base = validate_non_tmp_path(repo_root.resolve() / DEFAULT_SCRATCH_RELPATH)
