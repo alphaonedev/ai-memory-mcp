@@ -810,13 +810,11 @@ jobs:
   #   - drop the unpacked directory into its `src/main/jniLibs/`, OR
   #   - consume the `.aar` published in the follow-up Maven artifact.
   #
-  # Four ABIs match the Android Architectures the v0.7.0 Posture-1a
-  # row supports:
+  # Two 64-bit ABIs match the Android Architectures Posture-1a supports
+  # (32-bit Android ABIs dropped in #10708):
   #
   #   * `aarch64-linux-android`        → arm64-v8a   (modern devices)
-  #   * `armv7-linux-androideabi`      → armeabi-v7a (older devices, ~5%)
   #   * `x86_64-linux-android`         → x86_64      (emulator on x64)
-  #   * `i686-linux-android`           → x86         (legacy emulators)
   #
   # The Android NDK clang toolchain is pointed at via CC_*/AR_* env
   # vars so the rusqlite bundled SQLite C blob links against the
@@ -845,7 +843,7 @@ jobs:
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: 1.99.1
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -858,7 +856,7 @@ jobs:
           ndk-version: r26d
           add-to-path: false
 
-      - name: Configure NDK toolchain envs (all 4 ABIs)
+      - name: Configure NDK toolchain envs (64-bit ABIs)
         shell: bash
         env:
           NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -873,18 +871,10 @@ jobs:
             echo "CXX_aarch64_linux_android=$TC/aarch64-linux-android24-clang++"
             echo "AR_aarch64_linux_android=$TC/llvm-ar"
             echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TC/aarch64-linux-android24-clang"
-            echo "CC_armv7_linux_androideabi=$TC/armv7a-linux-androideabi24-clang"
-            echo "CXX_armv7_linux_androideabi=$TC/armv7a-linux-androideabi24-clang++"
-            echo "AR_armv7_linux_androideabi=$TC/llvm-ar"
-            echo "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=$TC/armv7a-linux-androideabi24-clang"
             echo "CC_x86_64_linux_android=$TC/x86_64-linux-android24-clang"
             echo "CXX_x86_64_linux_android=$TC/x86_64-linux-android24-clang++"
             echo "AR_x86_64_linux_android=$TC/llvm-ar"
             echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$TC/x86_64-linux-android24-clang"
-            echo "CC_i686_linux_android=$TC/i686-linux-android24-clang"
-            echo "CXX_i686_linux_android=$TC/i686-linux-android24-clang++"
-            echo "AR_i686_linux_android=$TC/llvm-ar"
-            echo "CARGO_TARGET_I686_LINUX_ANDROID_LINKER=$TC/i686-linux-android24-clang"
           } >> "$GITHUB_ENV"
 
       - name: Build .so for each ABI
@@ -892,12 +882,10 @@ jobs:
           set -euo pipefail
           declare -A ABI_OF=(
             [aarch64-linux-android]=arm64-v8a
-            [armv7-linux-androideabi]=armeabi-v7a
             [x86_64-linux-android]=x86_64
-            [i686-linux-android]=x86
           )
           mkdir -p dist/aar/jniLibs
-          for TARGET in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
+          for TARGET in aarch64-linux-android x86_64-linux-android; do
             ABI="${ABI_OF[$TARGET]}"
             echo "::group::cargo build --target $TARGET ($ABI)"
             cargo build --locked --release --target "$TARGET" --no-default-features --features sqlite-bundled --lib
@@ -922,12 +910,10 @@ jobs:
               src/main/jniLibs/
 
           Or unpack into a Gradle module's `src/main/jniLibs/` (the
-          standard AGP layout). Four ABIs are bundled:
+          standard AGP layout). Two 64-bit ABIs are bundled:
 
           - `arm64-v8a/libai_memory.so`   — modern devices
-          - `armeabi-v7a/libai_memory.so` — older devices
           - `x86_64/libai_memory.so`      — emulator on x64
-          - `x86/libai_memory.so`         — legacy emulators
 
           The C-callable FFI surface itself lands in a v0.7.x follow-up
           (#1068 Layer 2 wrap-up); v0.7.0 ships the BUILD pipeline +
