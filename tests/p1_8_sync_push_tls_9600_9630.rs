@@ -248,6 +248,155 @@ async fn push_window_holds_watermark_on_2xx_with_skipped_or_unsupported_9600() {
     }
 }
 
+#[derive(Clone)]
+struct RawReplyPeer {
+    batches: Arc<Mutex<Vec<Vec<String>>>>,
+    raw_reply: Arc<Mutex<String>>,
+}
+
+async fn mock_raw_push(
+    State(peer): State<RawReplyPeer>,
+    axum::extract::Json(body): axum::extract::Json<serde_json::Value>,
+) -> (StatusCode, String) {
+    let mut batch = Vec::new();
+    if let Some(mems) = body.get("memories").and_then(serde_json::Value::as_array) {
+        for m in mems {
+            if let Some(id) = m.get("id").and_then(serde_json::Value::as_str) {
+                batch.push(id.to_string());
+            }
+        }
+    }
+    peer.batches.lock().await.push(batch);
+    let reply = peer.raw_reply.lock().await.clone();
+    (StatusCode::OK, reply)
+}
+
+async fn spawn_raw_peer(initial_reply: &str) -> (String, RawReplyPeer) {
+    let state = RawReplyPeer {
+        batches: Arc::new(Mutex::new(Vec::new())),
+        raw_reply: Arc::new(Mutex::new(initial_reply.to_string())),
+    };
+    let app = Router::new()
+        .route("/api/v1/sync/push", post(mock_raw_push))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), state)
+}
+
+/// #9600 Round-2 fail-closed (`V2-9996 C-2`): a `200 OK` push response with an
+/// empty body, non-JSON/HTML body, truncated JSON, or non-object JSON (`null`,
+/// `[]`, `true`) MUST hold BOTH `last_pushed_at` AND `TIE_CURSORS` so the next
+/// cycle replays the exact same first page rather than silently advancing.
+#[tokio::test]
+async fn push_window_holds_watermark_and_tie_cursor_on_unparseable_or_non_object_2xx_9600() {
+    let t1 = "2026-06-04T09:00:00+00:00";
+    let cases = [
+        ("empty", ""),
+        ("html", "<html><body>200 OK</body></html>"),
+        ("truncated_json", "{\"applied\":0,\"skipped\":1"),
+        ("json_null", "null"),
+        ("json_array", "[]"),
+        ("json_bool", "true"),
+    ];
+
+    let client = reqwest::Client::new();
+    let scope = PeerOutboundScope::all_explicit();
+
+    for (label, bad_body) in cases {
+        let (_tmp, db_path) = fresh_db(&format!("9600-bad-{label}"));
+        {
+            let conn = db::open(&db_path).expect("open");
+            // 3-row tie group at t1 with batch_size = 2 exercises BOTH
+            // `last_pushed_at` and `TIE_CURSORS` on page 1.
+            seed_row_at(&conn, "b-01", "tie-1", t1);
+            seed_row_at(&conn, "b-02", "tie-2", t1);
+            seed_row_at(&conn, "b-03", "tie-3", t1);
+        }
+        let (peer_url, peer) = spawn_raw_peer(bad_body).await;
+        let peer_key = format!("peer-bad-{label}-9600");
+
+        // Cycle 1: 200 OK with unparseable or non-object body -> fail closed.
+        let sent_bad = push_window(
+            &client,
+            &db_path,
+            "ai:sync-sender",
+            &peer_url,
+            &peer_key,
+            None,
+            2,
+            &scope,
+        )
+        .await
+        .expect("push_window returns Ok(0) on unparseable/non-object 2xx");
+        assert_eq!(
+            sent_bad, 0,
+            "#9600 ({label}): unparseable/non-object 2xx must return Ok(0)"
+        );
+
+        let conn = db::open(&db_path).expect("reopen");
+        assert_eq!(
+            db::sync_state_last_pushed(&conn, "ai:sync-sender", &peer_key),
+            None,
+            "#9600 ({label}): last_pushed_at must stay held"
+        );
+
+        // Switch peer to a minimal valid JSON object `{}` (must be accepted).
+        *peer.raw_reply.lock().await = "{}".to_string();
+
+        // Cycle 2: because TIE_CURSORS stayed held, page 1 MUST be re-sent
+        // verbatim (`["b-01", "b-02"]`), NOT skipped to `["b-03"]`.
+        let sent_retry = push_window(
+            &client,
+            &db_path,
+            "ai:sync-sender",
+            &peer_url,
+            &peer_key,
+            None,
+            2,
+            &scope,
+        )
+        .await
+        .expect("cycle 2 ok");
+        assert_eq!(sent_retry, 2, "#9600 ({label}): retry must resend page 1");
+
+        // Cycle 3: drains the remaining tie row `["b-03"]` and advances durable watermark.
+        let sent_tail = push_window(
+            &client,
+            &db_path,
+            "ai:sync-sender",
+            &peer_url,
+            &peer_key,
+            None,
+            2,
+            &scope,
+        )
+        .await
+        .expect("cycle 3 ok");
+        assert_eq!(sent_tail, 1, "#9600 ({label}): tail page must send b-03");
+
+        let batches = peer.batches.lock().await.clone();
+        assert_eq!(
+            batches,
+            vec![
+                vec!["b-01".to_string(), "b-02".to_string()],
+                vec!["b-01".to_string(), "b-02".to_string()],
+                vec!["b-03".to_string()],
+            ],
+            "#9600 ({label}): TIE_CURSORS must stay held on bad 2xx so page 1 replays intact"
+        );
+        let conn = db::open(&db_path).expect("reopen after drain");
+        assert_eq!(
+            db::sync_state_last_pushed(&conn, "ai:sync-sender", &peer_key).as_deref(),
+            Some(t1),
+            "#9600 ({label}): valid minimal object `{{}}` must advance durable watermark once drained"
+        );
+    }
+}
+
 /// #9630: `require_sync_tls_pins(None)` returns a typed error and NEVER panics,
 /// and production `build_sync_client` + `tls::two_whitespace_fields` carry zero
 /// `.expect(...)` calls.

@@ -333,21 +333,34 @@ pub async fn push_window(
     // #9600 — inspect the 2xx body with the shared non-ack classifier before
     // advancing the push watermark: a receiver that returned 200 with
     // `skipped > 0` or `unsupported_on_postgres > 0` did not apply the whole
-    // page, so advancing would silently drop those rows.
+    // page, and an unparseable or non-object 2xx body (V2-9996 C-2) is no
+    // proof of application either — never advance `last_pushed_at` or
+    // `TIE_CURSORS` on it.
     let resp_bytes =
         super::capped_body::read_body_capped(resp, super::capped_body::push_response_cap())
             .await
             .map_err(|e| anyhow::anyhow!("sync-daemon: push response body: {e}"))?;
-    if let Ok(json_body) = serde_json::from_slice::<serde_json::Value>(&resp_bytes)
-        && let Some(reason) = super::sync::success_report_non_ack_reason(&json_body)
-    {
-        tracing::warn!(
-            peer = %peer_key,
-            %status,
-            %reason,
-            "sync-daemon: peer answered 2xx with non-ack report; holding push watermark (#9600)"
-        );
-        return Ok(0);
+    match serde_json::from_slice::<serde_json::Value>(&resp_bytes) {
+        Ok(json_body) if json_body.is_object() => {
+            if let Some(reason) = super::sync::success_report_non_ack_reason(&json_body) {
+                tracing::warn!(
+                    peer = %peer_key,
+                    %status,
+                    %reason,
+                    "sync-daemon: peer answered 2xx with non-ack report; holding push watermark (#9600)"
+                );
+                return Ok(0);
+            }
+        }
+        Ok(_) | Err(_) => {
+            tracing::warn!(
+                peer = %peer_key,
+                %status,
+                body_len = resp_bytes.len(),
+                "sync-daemon: peer answered 2xx with unparseable or non-object JSON body; holding push watermark (#9600)"
+            );
+            return Ok(0);
+        }
     }
     let sent = scoped
         .body()

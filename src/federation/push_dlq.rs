@@ -1958,11 +1958,15 @@ impl FederationDlqSink for SqliteDlqSink {
                     // failure for the same memory), the delete body
                     // SUPERSEDES: the erasure is the newer intent and
                     // replaying a superseded store would resurrect a row the
-                    // origin erased. `attempt_count` is NOT bumped (an
-                    // erasure is not a delivery failure) and `failed_at` is
-                    // NOT refreshed, so an older pending row keeps its place
-                    // in the `ORDER BY failed_at ASC` drain queue instead of
-                    // being starved by fresh erasures.
+                    // origin erased. #9623: reset quarantined rows (`>= 1`)
+                    // back to `0` so the erasure is eligible for take, while
+                    // toggling an already-`0` row (`0 -> 1`) so any in-flight
+                    // worker holding `expected_attempt_count = 0` fails its
+                    // `mark_dlq_row_replayed` CAS instead of retiring the
+                    // newer deletion. `failed_at` is NOT refreshed, so an older
+                    // pending row keeps its place in the `ORDER BY failed_at
+                    // ASC` drain queue instead of being starved by fresh
+                    // erasures.
                     conn.execute(
                         "INSERT INTO federation_push_dlq \
                              (memory_id, peer_id, payload_json, attempt_count, last_error, \
@@ -1970,7 +1974,7 @@ impl FederationDlqSink for SqliteDlqSink {
                          VALUES (?1, ?2, ?3, 0, ?4, ?5) \
                          ON CONFLICT(memory_id, peer_id) WHERE replayed_at IS NULL \
                          DO UPDATE SET \
-                           attempt_count = 0, \
+                           attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
                            last_error    = excluded.last_error, \
                            payload_json  = excluded.payload_json",
                         rusqlite::params![
@@ -2432,7 +2436,7 @@ impl FederationDlqSink for PostgresDlqSink {
                      VALUES ($1, $2, $3::jsonb, 0, $4) \
                      ON CONFLICT (memory_id, peer_id) WHERE replayed_at IS NULL \
                      DO UPDATE SET \
-                       attempt_count = 0, \
+                       attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
                        last_error    = EXCLUDED.last_error, \
                        payload_json  = EXCLUDED.payload_json",
                 )

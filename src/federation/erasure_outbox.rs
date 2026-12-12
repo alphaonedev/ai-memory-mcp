@@ -457,16 +457,17 @@ fn enqueue_unchecked(conn: &Connection, memory_id: &str, namespace: &str, surfac
     let payload = queued_payload(memory_id, namespace).to_string();
     // ON CONFLICT mirrors `push_dlq`'s enqueue: two erasures of the same
     // id coalesce onto ONE pending row rather than stacking duplicates.
-    // `attempt_count` is deliberately NOT bumped on conflict — a sentinel
-    // is never POSTed, so burning its attempt budget would quarantine a
-    // perfectly valid erasure that simply got requested twice.
+    // #9623: a quarantined sentinel resets back to `1`, while an active
+    // `attempt_count = 1` sentinel toggles `1 -> 2` (and `2 -> 1` on a third
+    // call) so a repeat erasure never burns the quarantine budget yet ALWAYS
+    // changes `attempt_count` to invalidate any in-flight sentinel-clear CAS.
     let last_error = format!("{QUEUED_LAST_ERROR} (surface: {surface})");
     let res = conn.execute(
         "INSERT INTO federation_push_dlq \
              (memory_id, peer_id, payload_json, attempt_count, last_error, failed_at) \
          VALUES (?1, ?2, ?3, 1, ?4, ?5) \
          ON CONFLICT(memory_id, peer_id) WHERE replayed_at IS NULL \
-         DO UPDATE SET attempt_count = 1, \
+         DO UPDATE SET attempt_count = CASE WHEN federation_push_dlq.attempt_count = 1 THEN 2 ELSE 1 END, \
                        last_error = excluded.last_error, \
                        payload_json = excluded.payload_json, \
                        failed_at = excluded.failed_at",
@@ -650,9 +651,23 @@ mod tests {
             .unwrap();
         assert_eq!(peer_id, ALL_PEERS_SENTINEL_PEER_ID);
         assert_eq!(
-            attempts, 1,
-            "a sentinel is never POSTed, so a repeat erasure must not burn its \
+            attempts, 2,
+            "a repeat erasure must toggle 1 -> 2 to preserve CAS without burning the \
              quarantine budget"
+        );
+        // A third repeat toggles back 2 -> 1 (bounded oscillation, never quarantines).
+        assert!(enqueue_erasure(&conn, "m-1", "team/a", "mcp:memory_forget"));
+        let attempts_after_third: i32 = conn
+            .query_row(
+                "SELECT attempt_count FROM federation_push_dlq \
+                 WHERE memory_id = 'm-1' AND replayed_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            attempts_after_third, 1,
+            "sentinel conflict must oscillate 1 <-> 2 and never burn quarantine budget"
         );
         let body: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(body["deletions"], serde_json::json!(["m-1"]));

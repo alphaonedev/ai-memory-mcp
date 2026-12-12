@@ -75,6 +75,50 @@ async fn signed_store_screen_mode_signer_off_daemon_redact_refuses_without_secre
         "#9555: refusal must name both modes, got: {err_msg}"
     );
 
+    // Spoofed `X-AI-Memory-Secret-Screen-Mode: redact` header when the caller
+    // cryptographically signed unredacted bytes must clamp reported signer_mode
+    // to `off`, never producing a misleading `signer (redact) and daemon (redact)`.
+    let spoof_resp = client
+        .post(format!("{base_url}/api/v1/memories"))
+        .header(ai_memory::HEADER_AGENT_ID, fx::AGENT_ID)
+        .header(fx::HEADER_SECRET_SCREEN_MODE, "redact")
+        .json(&json!({
+            "namespace": "team/sec",
+            "title": "token-doc",
+            "content": raw_content,
+            "signature": sig,
+            "created_at": ts,
+        }))
+        .send()
+        .await
+        .expect("spoofed header post");
+    let spoof_status = spoof_resp.status();
+    let spoof_raw = spoof_resp.text().await.expect("spoof raw");
+    assert_eq!(spoof_status, reqwest::StatusCode::FORBIDDEN);
+    assert!(
+        !spoof_raw.contains(&secret),
+        "#9555 spoofed header: refusal MUST NOT leak secret text"
+    );
+    let spoof_body: Value = serde_json::from_str(&spoof_raw).expect("spoof json");
+    assert_eq!(
+        spoof_body["code"].as_str(),
+        Some("SECRET_SCREEN_MODE_MISMATCH")
+    );
+    assert_eq!(
+        spoof_body["signer_secret_screen_mode"].as_str(),
+        Some("off"),
+        "#9555 defense-in-depth: spoofed redact header must clamp signer_mode to off, got {spoof_body}"
+    );
+    assert_eq!(
+        spoof_body["daemon_secret_screen_mode"].as_str(),
+        Some("redact")
+    );
+    let spoof_err = spoof_body["error"].as_str().unwrap_or("");
+    assert!(
+        spoof_err.contains("signer (off)") && spoof_err.contains("daemon (redact)"),
+        "#9555 defense-in-depth: error must report signer (off) and daemon (redact), got: {spoof_err}"
+    );
+
     // Forged signature must still fail with ATTESTATION_FAILED (not mode mismatch).
     let forged_sig = base64::engine::general_purpose::STANDARD.encode([0x42u8; 64]);
     let forged_resp = client

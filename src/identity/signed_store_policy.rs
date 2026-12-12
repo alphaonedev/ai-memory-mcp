@@ -131,6 +131,21 @@ pub enum SignedAttestOutcome {
     Failed(anyhow::Error),
 }
 
+/// Clamp the reported signer mode when cryptographic verification over
+/// `raw_mem` has already proved the caller signed unredacted bytes on a
+/// stricter daemon: a spoofed `X-AI-Memory-Secret-Screen-Mode` header at or
+/// above `daemon_mode` cannot produce a misleading equal-mode refusal.
+#[must_use]
+const fn clamp_unredacted_signer_mode(
+    signer_mode: Option<SecretScreenMode>,
+    daemon_mode: SecretScreenMode,
+) -> SecretScreenMode {
+    match signer_mode {
+        Some(sm) if sm.strictness() < daemon_mode.strictness() => sm,
+        _ => SecretScreenMode::Off,
+    }
+}
+
 /// #9555 — SQLite signed-store verification with secret-screen mode
 /// reconciliation. Mutates `mem` to the verified storage form on
 /// [`SignedAttestOutcome::Verified`].
@@ -180,7 +195,7 @@ pub fn verify_signed_store_sync(
                 )
             {
                 return SignedAttestOutcome::ScreenModeMismatch {
-                    signer_mode: signer_mode.unwrap_or(SecretScreenMode::Off),
+                    signer_mode: clamp_unredacted_signer_mode(signer_mode, daemon_mode),
                     daemon_mode,
                 };
             }
@@ -246,7 +261,7 @@ pub async fn verify_signed_store_async(
                 )
             {
                 return SignedAttestOutcome::ScreenModeMismatch {
-                    signer_mode: signer_mode.unwrap_or(SecretScreenMode::Off),
+                    signer_mode: clamp_unredacted_signer_mode(signer_mode, daemon_mode),
                     daemon_mode,
                 };
             }
