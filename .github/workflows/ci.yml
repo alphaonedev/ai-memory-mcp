@@ -2221,7 +2221,7 @@ jobs:
       - name: Restore HuggingFace models (#9509)
         if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         id: hf_restore
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.HF_HOME }}/hub
           key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
@@ -3936,7 +3936,7 @@ jobs:
 
       - name: Restore HuggingFace models (#9509)
         id: hf_restore
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.HF_HOME }}/hub
           key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
