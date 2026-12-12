@@ -336,6 +336,24 @@ def verify_dataset_sha256(path: Path, expected_sha256: str) -> str:
     return actual
 
 
+def _probe_subprocess_env() -> dict[str, str]:
+    """Build minimal env for read-only CLI probes without creating `./.local` in cwd."""
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "AI_MEMORY_NO_CONFIG": "1",
+    }
+    home = os.environ.get("HOME")
+    if home:
+        env["HOME"] = home
+    xdg_state = os.environ.get("XDG_STATE_HOME")
+    if xdg_state:
+        env["XDG_STATE_HOME"] = xdg_state
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir:
+        env["TMPDIR"] = tmpdir
+    return env
+
+
 def _capture_first_line(cmd: list[str], cwd: Path | None = None) -> str:
     """Run a quick read-only command and return its first stdout line or 'unknown'."""
     try:
@@ -346,10 +364,7 @@ def _capture_first_line(cmd: list[str], cwd: Path | None = None) -> str:
             text=True,
             timeout=10,
             check=False,
-            env={
-                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-                "AI_MEMORY_NO_CONFIG": "1",
-            },
+            env=_probe_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return "unknown"
@@ -368,10 +383,7 @@ def _read_binary_features(binary: str) -> list[str]:
             text=True,
             timeout=10,
             check=False,
-            env={
-                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-                "AI_MEMORY_NO_CONFIG": "1",
-            },
+            env=_probe_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return []

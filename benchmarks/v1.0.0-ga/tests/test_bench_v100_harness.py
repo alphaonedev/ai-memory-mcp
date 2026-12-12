@@ -737,6 +737,10 @@ class TestLiveAiMemorySmoke(unittest.TestCase):
             self.assertIn("## Scope & Non-Applicable Benchmarks", md_text)
             for name in ("ATM-Bench", "ViDoRe V3", "MIRACL-Vision"):
                 self.assertIn(name, md_text)
+            self.assertFalse(
+                (REPO_ROOT / ".local").exists(),
+                "benchmark execution must never create untracked .local/ in repo root",
+            )
         finally:
             if out_dir.exists():
                 common.safe_rmtree_under_scratch(out_dir, scratch)
