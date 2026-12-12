@@ -1129,7 +1129,7 @@ async fn native_pg_export_reflection_sealed_and_visibility_matrix_10142() {
         }
     }
 
-    // Close handles before dropping `env` so `DROP SCHEMA ... CASCADE` never blocks.
+    // Close handles before dropping `env` so ephemeral schema teardown never blocks.
     drop(router);
     drop(store);
     pool.close().await;
