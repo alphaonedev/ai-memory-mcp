@@ -73,11 +73,12 @@ layout: doc
    the source tree. The submitted AUR slot is `ai-memory` (operator
    ownership; upstream submission tracked in #804).
 
-   **Docker:**
+   **Docker (official GHCR image — full `--features sal,sal-postgres`, `106` MCP tools, `asi-hard` & Batman Forms 1-7):**
    ```bash
-   docker build -t ai-memory https://github.com/alphaonedev/ai-memory-mcp.git
-   docker run -p 9077:9077 -v data:/data ai-memory
+   docker pull ghcr.io/alphaonedev/ai-memory:1.0.0
+   docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.0 features
    ```
+   The container runs non-root (`USER aimem`), drains cleanly on `SIGTERM` (`docker stop -t 90`), and is Sigstore-attested (`gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.0 --repo alphaonedev/ai-memory-mcp`). It does not bundle PostgreSQL 19 inside the app image (pair with `deploy/docker-1461/Dockerfile.pg-age-vector` & `deploy/docker-1461/docker-compose.yml`) and activates `asi-hard` / Enterprise Federation / Batman-Active posture via mounted keys/certs + env (`docs/deploy/enterprise-federation.env`). See [Docker Deployment Guide](docker-deployment.html) ([Markdown](guides/docker-deployment.md)) for Track 1 stdio MCP (`docker run -i`) and Track 2 Enterprise Federation examples.
 
    **From source (requires Rust + C compiler):**
    ```bash
@@ -280,10 +281,10 @@ sudo mv ai-memory /usr/local/bin/
   ```
 
 
-- **Docker**: A `Dockerfile` is included in the repository root. Build and run:
+- **Docker**: The official GHCR image (`ghcr.io/alphaonedev/ai-memory:1.0.0`) and repository `Dockerfile` build the full release feature set (`--features sal,sal-postgres` + `sqlite-bundled`, pure-Rust `sqlx` on `rustls`, non-root `USER aimem`, `STOPSIGNAL SIGTERM` with 90s drain `docker stop -t 90`). For full Track 1 stdio MCP (`mcp --tier autonomous --profile full`) and Track 2 Enterprise Federation (`asi-hard` + Batman-Active Mode + companion `deploy/docker-1461/Dockerfile.pg-age-vector`) examples, see [Docker Deployment Guide](docker-deployment.html) ([Markdown](guides/docker-deployment.md)). To build from a local checkout:
   ```bash
   docker build -t ai-memory .
-  docker run --rm -v ai-memory-data:/data ai-memory --db /data/ai-memory.db serve
+  docker run --rm ai-memory features
   ```
 
 ## Network Requirements
