@@ -112,7 +112,7 @@ sudo dnf install ai-memory</code></pre>
     <li><strong>macOS</strong> x86_64, arm64 (12+)</li>
     <li><strong>Windows</strong> x86_64</li>
     <li><strong>iOS</strong> aarch64 (cross-compile gate, #1068; <code>aarch64-apple-ios</code> + simulator slices via <code>ai-memory-ios.xcframework.tar.gz</code>)</li>
-    <li><strong>Android</strong> aarch64, armv7, x86, x86_64 (cross-compile gate, #1068; <code>jniLibs/&lt;abi&gt;/</code> layout via <code>ai-memory-android.tar.gz</code>)</li>
+    <li><strong>Android</strong> aarch64, x86_64 (cross-compile gate, #1068; <code>jniLibs/&lt;abi&gt;/</code> layout via <code>ai-memory-android.tar.gz</code>)</li>
   </ul>
   <p>Mobile coverage is layered: every PR + push exercises <code>cargo check --target {aarch64-apple-ios,aarch64-linux-android}</code> (~80% bit-rot coverage), <code>release/**</code> push triggers iOS Simulator + Android emulator runtime tests on the scoped ~50-test mobile subset (FTS5+WAL, HNSW CPU recall, embedder CPU path, LLM TLS handshake). Details: <a href="../v0.7.0/release-notes.html">release-notes.md</a> + <code>tests/mobile/README.md</code> in the repo.</p>
 </section>
@@ -124,7 +124,7 @@ sudo dnf install ai-memory</code></pre>
   <table class="cmp" style="font-size:.86rem">
     <thead><tr><th>#</th><th>Posture</th><th>CPU / RAM / GPU floor</th><th>LLM source</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td>1a</td><td>Cellphone / tablet</td><td>1 core / 256 MB / none</td><td>Cloud (xAI, OpenAI, Anthropic, Gemini)</td><td>iOS arm64 + Android arm64 / armv7 / x86 / x86_64; in-app FFI embed (#1068)</td></tr>
+      <tr><td>1a</td><td>Cellphone / tablet</td><td>1 core / 256 MB / none</td><td>Cloud (xAI, OpenAI, Anthropic, Gemini)</td><td>iOS arm64 + Android arm64 / x86_64; in-app FFI embed (#1068)</td></tr>
       <tr><td>1b</td><td>Laptop / workstation</td><td>2 core / 4 GB / optional</td><td>Ollama local OR cloud</td><td>macOS arm64/x64, Linux arm64/x64, Win x64</td></tr>
       <tr><td>2</td><td>CPU-only cloud VPS ($5/mo)</td><td>1 vCPU / 1 GB / none</td><td>Cloud only</td><td>Linode / Hetzner / DO droplet</td></tr>
       <tr><td>3</td><td>CPU-only container (Plan C)</td><td>1 vCPU / 512 MB / none</td><td>Cloud (env-injected)</td><td>GHCR Docker, K8s, ECS, Cloud Run</td></tr>

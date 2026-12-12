@@ -456,7 +456,7 @@ cargo install ai-memory --features sqlcipher</pre>
       </div>
       <div class="channel">
         <div class="cname">🤖 Android jniLibs</div>
-        <div class="csub">#1068 · 4 ABIs in jniLibs/&lt;abi&gt;/ layout</div>
+        <div class="csub">#1068 · 2 64-bit ABIs in jniLibs/&lt;abi&gt;/ layout</div>
 <pre>gh release download --pattern ai-memory-android.tar.gz</pre>
       </div>
     </div>
@@ -513,7 +513,7 @@ cargo install ai-memory --features sqlcipher</pre>
         <li>Triggers on tags matching <code>v*</code> via <code>workflow_dispatch</code> (operator-gated)</li>
         <li>Depends on <code>check</code> passing first — broken tags don't ship</li>
         <li>Builds 4 server platform targets in parallel (Linux x64/arm64, macOS x64/arm64)</li>
-        <li>Plus 2 mobile artifacts (#1068): iOS xcframework (3 slices) + Android jniLibs tarball (4 ABIs)</li>
+        <li>Plus 2 mobile artifacts (#1068): iOS xcframework (3 slices) + Android jniLibs tarball (2 64-bit ABIs)</li>
         <li>Packages tar.gz / .deb / .rpm + <code>ai-memory-ios.xcframework.tar.gz</code> + <code>ai-memory-android.tar.gz</code></li>
         <li>Publishes to GitHub Releases, then fans out to crates.io / Homebrew / .deb / COPR / GHCR</li>
         <li>Pre-release tags (containing <code>-</code>) skip Homebrew + crates.io (RC binaries only)</li>
