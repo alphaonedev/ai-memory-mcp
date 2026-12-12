@@ -22,25 +22,26 @@
 //! peer matching the namespace allowlist, regardless of whether the
 //! row content was intended for that peer to see.
 //!
-//! Post-#978 the substrate runs every row through
-//! `crate::visibility::is_visible_to_caller`, with ONE named
-//! operator-explicit escape hatch: `metadata.federation_share == true`.
-//! Operators migrating legacy peers stamp the flag on rows that
-//! SHOULD federate; everything else default-denies.
+//! Post-#978 / #8261 the substrate runs every row through
+//! `crate::visibility::is_readable_on_query`, with NO private-visibility
+//! bypass: #8261 removed both the former `metadata.federation_share == true`
+//! short-circuit and the `AI_MEMORY_FED_SYNC_TRUST_PEER=1` visibility skip.
+//! Everything not readable by the pulling peer default-denies.
 //!
-//! The existing `AI_MEMORY_FED_SYNC_TRUST_PEER=1` full-dump escape
-//! hatch (`scope_status: "legacy_bypass"`) keeps working for legacy
-//! peers that demand the pre-#978 wire shape — covered by
-//! `g_issue_239_sync_scope::case_3_no_allowlist_with_bypass_is_full_dump`.
+//! `AI_MEMORY_FED_SYNC_TRUST_PEER=1` remains a zero-config namespace-allowlist
+//! compatibility knob (`scope_status: "legacy_bypass"`) when no allowlist is
+//! configured — covered by
+//! `g_issue_239_sync_scope::case_3_no_allowlist_with_bypass_is_full_dump` —
+//! while private-row visibility stays enforced on every arm.
 //!
-//! This file pins the new semantics specifically:
+//! This file pins the visibility semantics specifically:
 //!
 //! 1. Legacy row (no scope + no agent_id + no federation_share flag)
 //!    in an allowlisted namespace → EXCLUDED from response (the leak
 //!    surface this issue closes).
-//! 2. Legacy row + `federation_share=true` → INCLUDED (operator opt-in).
-//! 3. `federation_share=true` is strict-bool — `"true"` (string) or
-//!    `1` (int) do NOT bypass; only the literal JSON `true`.
+//! 2. Legacy row + `federation_share=true` → EXCLUDED (#8261 removed the
+//!    former operator escape hatch; `is_readable_on_query` is non-bypassable).
+//! 3. Non-boolean `federation_share` (`"true"` string or `1` int) → EXCLUDED.
 //! 4. Owner-signed scope=private row + peer caller==owner → INCLUDED.
 //! 5. Inbox-target row + peer caller==target_agent_id → INCLUDED.
 //! 6. Scope=shared row → INCLUDED (post-#948 canonical shareable shape).

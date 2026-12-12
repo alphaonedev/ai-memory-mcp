@@ -237,14 +237,17 @@ fn screen_once(content: &str) -> (Vec<&'static str>, String) {
         redacted = after;
     }
 
-    // 4. JWT: three base64url segments separated by dots, each long enough.
-    if let Some(after) = redact_jwts(&redacted, &mut kinds) {
+    // 4. #8855 credential forms: URL userinfo password, password
+    //    assignment, Slack token, Stripe live key (single-pass scans).
+    //    Runs before `redact_jwts` so Slack/Stripe tokens placed inside
+    //    fake 3-segment `eyJ...` runs are recorded in `kinds` before
+    //    `redact_jwts` masks dotted runs (#9362).
+    if let Some(after) = credential_forms::redact_credential_forms(&redacted, &mut kinds) {
         redacted = after;
     }
 
-    // 5. #8855 credential forms: URL userinfo password, password
-    //    assignment, Slack token, Stripe live key (single-pass scans).
-    if let Some(after) = credential_forms::redact_credential_forms(&redacted, &mut kinds) {
+    // 5. JWT: three base64url segments separated by dots, each long enough.
+    if let Some(after) = redact_jwts(&redacted, &mut kinds) {
         redacted = after;
     }
 
@@ -609,6 +612,7 @@ const JWT_MIN_SEGMENT_LEN: usize = 8;
 /// base64url (`[A-Za-z0-9_-]`) segments each ≥ 8 chars. Shared by the
 /// attestation-leaf carve-out ([`carveout_string_is_attestation_leaf`], #9362 /
 /// Wave-2 B1); [`redact_jwts`] applies the same shape through [`jwt_shape`].
+#[must_use]
 fn looks_like_jwt(token: &str) -> bool {
     if !token.starts_with(JWT_HEADER_MARKER) {
         return false;
@@ -960,14 +964,19 @@ pub const METADATA_SCREEN_CARVE_OUT_KEYS: &[&str] = &[
 pub const METADATA_SCREEN_ATTESTATION_B64_KEYS: &[&str] = &["attestation_b64"];
 
 /// #9362 — exact closed subset of allowlisted keys that may legitimately carry
-/// a compact JWS (`eyJ...`) attestation token. All other allowlisted keys only
+/// a compact JWS (`eyJ...`) attestation token. All other allowlisted keys
+/// (including Ed25519 signature fields like `write_signature`, `signature`,
+/// `host_signature_b64`, which carry raw base64/hex signatures, not JWTs) only
 /// pass when [`screen`] reports [`ScreenOutcome::Clean`].
-const ATTESTATION_JWT_CARVE_OUT_KEYS: &[&str] = &[
-    "attestation_b64",
-    "write_signature",
-    "signature",
-    "host_signature_b64",
-];
+const ATTESTATION_JWT_CARVE_OUT_KEYS: &[&str] = &["attestation_b64"];
+
+/// #9362 — maximum base64url byte length accepted for segment 1 (JOSE header)
+/// of an allowlisted attestation JWT leaf (decodes to ≤ 3 KiB, strictly ≤ 4 KiB).
+const ATTESTATION_JWT_MAX_HEADER_B64_LEN: usize = 4096;
+
+/// #9362 — maximum base64url byte length accepted for segment 2 (JWT payload)
+/// of an allowlisted attestation JWT leaf (decodes to ≤ 48 KiB, strictly ≤ 64 KiB).
+const ATTESTATION_JWT_MAX_PAYLOAD_B64_LEN: usize = 65_536;
 
 /// True iff `key` is on the exact closed attestation carve-out allowlist
 /// ([`METADATA_SCREEN_CARVE_OUT_KEYS`] or [`METADATA_SCREEN_ATTESTATION_B64_KEYS`]).
@@ -1002,9 +1011,10 @@ fn screen_value_leaves(val: &serde_json::Value) -> Result<(), SecretRefusal> {
 }
 
 /// Mode-aware caller-screen recursion mirroring [`redact_value_leaves_noting`]:
-/// only flat leaf string values under an exact closed-allowlist key matching
-/// [`carveout_string_is_attestation_leaf`] are exempted; any object/array
-/// subtree under a carved-out key switches to [`CarveOutMode::ScreenAll`].
+/// only TOP-LEVEL flat leaf string values under an exact closed-allowlist key
+/// matching [`carveout_string_is_attestation_leaf`] are exempted; every child
+/// descent into a nested object or array unconditionally switches to
+/// [`CarveOutMode::ScreenAll`].
 fn screen_value_leaves_with_mode(
     val: &serde_json::Value,
     mode: CarveOutMode,
@@ -1027,18 +1037,13 @@ fn screen_value_leaves_with_mode(
                 if exempt {
                     continue;
                 }
-                let child_mode = if mode == CarveOutMode::AttestationLeaves && carved {
-                    CarveOutMode::ScreenAll
-                } else {
-                    mode
-                };
-                screen_value_leaves_with_mode(v, child_mode)?;
+                screen_value_leaves_with_mode(v, CarveOutMode::ScreenAll)?;
             }
             Ok(())
         }
         serde_json::Value::Array(arr) => {
             for v in arr {
-                screen_value_leaves_with_mode(v, mode)?;
+                screen_value_leaves_with_mode(v, CarveOutMode::ScreenAll)?;
             }
             Ok(())
         }
@@ -1065,31 +1070,112 @@ pub fn redact_metadata_values(meta: &serde_json::Value) -> Option<serde_json::Va
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CarveOutMode {
     /// Closed-allowlist attestation leaf exemption (#9362 / #3299 / Wave-2 B1):
-    /// flat STRING leaves under an exact allowlisted key are preserved ONLY
-    /// when [`carveout_string_is_attestation_leaf`] holds (a strict base64url
-    /// compact JWS on a JWT-eligible key with no other secret kinds, or a
-    /// detector-clean non-PEM string). Credential-shaped strings, arbitrary
-    /// `*_b64` caller keys, and nested OBJECT/ARRAY subtrees are NEVER
-    /// exempted; object/array subtrees under a carved-out key recurse with
-    /// [`Self::ScreenAll`].
+    /// strictly TOP-LEVEL flat STRING leaves under an exact allowlisted key are
+    /// preserved ONLY when [`carveout_string_is_attestation_leaf`] holds (a
+    /// validated compact JWS on `attestation_b64` with clean decoded JOSE
+    /// header + payload and no other secret kinds, or a detector-clean non-PEM
+    /// string). Credential-shaped strings, arbitrary `*_b64` caller keys, and
+    /// nested OBJECT/ARRAY subtrees under ANY key are NEVER exempted; every
+    /// descent into a child value switches to [`Self::ScreenAll`].
     AttestationLeaves,
     /// Coordination receive path (#3269): the allowlist is DISABLED — every
     /// string leaf is screened and every subtree recursed, regardless of key
     /// name. Used on the coordination receive path (signal `body` /
     /// `reference_ids`, checkpoint `condition` / `metadata`, pending action
     /// `payload`), where attestation lives in dedicated columns, and inside
-    /// any object/array subtree nested under a carved-out key.
+    /// every nested object/array subtree.
     ScreenAll,
+}
+
+/// #9362 — mode-independent recursive cleanliness check over a decoded JSON
+/// value (JOSE header or JWT payload) so JSON-escaped credentials inside
+/// decoded string leaves or keys cannot bypass [`screen`].
+#[must_use]
+fn value_leaves_screen_clean(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => screen(s) == ScreenOutcome::Clean,
+        serde_json::Value::Object(map) => map
+            .iter()
+            .all(|(k, v)| screen(k) == ScreenOutcome::Clean && value_leaves_screen_clean(v)),
+        serde_json::Value::Array(arr) => arr.iter().all(value_leaves_screen_clean),
+        _ => true,
+    }
+}
+
+/// #9362 — validates segments 1 and 2 of a compact JWS (`looks_like_jwt`
+/// already confirmed 3 base64url segments):
+/// - segment 1 (bounded `<= ATTESTATION_JWT_MAX_HEADER_B64_LEN`) base64url-
+///   decodes to a UTF-8 JSON object with a non-empty string `"alg"` claim and
+///   screens `ScreenOutcome::Clean`;
+/// - segment 2 (bounded `<= ATTESTATION_JWT_MAX_PAYLOAD_B64_LEN`) base64url-
+///   decodes to a UTF-8 JSON object whose raw decoded text and JSON leaves
+///   screen `ScreenOutcome::Clean`.
+#[must_use]
+fn attestation_jwt_segments_valid(token: &str) -> bool {
+    use base64::Engine as _;
+
+    let mut parts = token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(_sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if header_b64.len() > ATTESTATION_JWT_MAX_HEADER_B64_LEN
+        || payload_b64.len() > ATTESTATION_JWT_MAX_PAYLOAD_B64_LEN
+    {
+        return false;
+    }
+
+    let Ok(header_bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(header_b64)
+    else {
+        return false;
+    };
+    let Ok(header_str) = std::str::from_utf8(&header_bytes) else {
+        return false;
+    };
+    let Ok(header_val) = serde_json::from_str::<serde_json::Value>(header_str) else {
+        return false;
+    };
+    let Some(header_obj) = header_val.as_object() else {
+        return false;
+    };
+    let has_non_empty_alg = header_obj
+        .get("alg")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|alg| !alg.trim().is_empty());
+    if !has_non_empty_alg
+        || screen(header_str) != ScreenOutcome::Clean
+        || !value_leaves_screen_clean(&header_val)
+    {
+        return false;
+    }
+
+    let Ok(payload_bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload_b64)
+    else {
+        return false;
+    };
+    let Ok(payload_str) = std::str::from_utf8(&payload_bytes) else {
+        return false;
+    };
+    let Ok(payload_val) = serde_json::from_str::<serde_json::Value>(payload_str) else {
+        return false;
+    };
+    payload_val.is_object()
+        && screen(payload_str) == ScreenOutcome::Clean
+        && value_leaves_screen_clean(&payload_val)
 }
 
 /// #9362 / Wave-2 B1 — a flat STRING leaf under an exact closed-allowlist key
 /// is preserved iff it carries no `-----BEGIN` marker AND either:
 /// - [`screen`] reports [`ScreenOutcome::Clean`] (e.g. a bare-base64 Ed25519
 ///   signature/pubkey or clean agent id), OR
-/// - `key` is in [`ATTESTATION_JWT_CARVE_OUT_KEYS`], the trimmed value is a
-///   strict base64url compact JWS ([`looks_like_jwt`]), and every detector hit
-///   is solely [`KIND_JWT`] (so a credential smuggled inside or beside a JWT
-///   is never preserved).
+/// - `key` is in [`ATTESTATION_JWT_CARVE_OUT_KEYS`] (`"attestation_b64"`), the
+///   trimmed value is a strict base64url compact JWS ([`looks_like_jwt`]),
+///   every detector hit is solely [`KIND_JWT`], and
+///   [`attestation_jwt_segments_valid`] proves segments 1 and 2 decode to clean
+///   JSON objects (blocking both segment-1 gluing and base64url secret
+///   smuggling).
+#[must_use]
 fn carveout_string_is_attestation_leaf(key: &str, s: &str) -> bool {
     let t = s.trim();
     if t.contains(PEM_BEGIN_MARKER) {
@@ -1101,6 +1187,7 @@ fn carveout_string_is_attestation_leaf(key: &str, s: &str) -> bool {
             ATTESTATION_JWT_CARVE_OUT_KEYS.contains(&key)
                 && looks_like_jwt(t)
                 && kinds.iter().all(|k| *k == KIND_JWT)
+                && attestation_jwt_segments_valid(t)
         }
     }
 }
@@ -1151,12 +1238,8 @@ fn redact_value_leaves_noting(
                     out.insert(k.clone(), v.clone());
                     continue;
                 }
-                let child_mode = if mode == CarveOutMode::AttestationLeaves && carved {
-                    CarveOutMode::ScreenAll
-                } else {
-                    mode
-                };
-                if let Some(red) = redact_value_leaves_noting(v, child_mode, residual) {
+                if let Some(red) = redact_value_leaves_noting(v, CarveOutMode::ScreenAll, residual)
+                {
                     changed = true;
                     out.insert(k.clone(), red);
                 } else {
@@ -1169,7 +1252,8 @@ fn redact_value_leaves_noting(
             let mut changed = false;
             let mut out = Vec::with_capacity(arr.len());
             for v in arr {
-                if let Some(red) = redact_value_leaves_noting(v, mode, residual) {
+                if let Some(red) = redact_value_leaves_noting(v, CarveOutMode::ScreenAll, residual)
+                {
                     changed = true;
                     out.push(red);
                 } else {

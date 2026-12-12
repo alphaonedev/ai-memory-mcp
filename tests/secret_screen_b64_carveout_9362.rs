@@ -20,6 +20,7 @@ use ai_memory::secret_screen::{
     set_screen_mode,
 };
 use ai_memory::validate;
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,38 @@ fn synthetic_github_pat() -> String {
 
 fn synthetic_openai_key() -> String {
     ["sk-proj-", "AbCdEf0123456789AbCdEf0123456789"].concat()
+}
+
+fn synthetic_xai_key() -> String {
+    ["xai-", "AbCdEf0123456789AbCdEf0123456789"].concat()
+}
+
+fn synthetic_slack_bot_token() -> String {
+    [
+        "xoxb-",
+        "1234567890",
+        "-1234567890-",
+        "AbCdEfGhIjKlMnOpQrSt",
+    ]
+    .concat()
+}
+
+fn synthetic_slack_app_token() -> String {
+    [
+        "xapp-",
+        "1-A0123456789-",
+        "1234567890123-",
+        "0123456789abcdef0123",
+    ]
+    .concat()
+}
+
+fn synthetic_stripe_live_key() -> String {
+    ["sk_live_", "0123456789AbCdEfGhIjKlMnOpQr"].concat()
+}
+
+fn synthetic_stripe_restricted_key() -> String {
+    ["rk_live_", "0123456789AbCdEfGhIjKlMnOpQr"].concat()
 }
 
 fn synthetic_openrouter_key() -> String {
@@ -321,10 +354,13 @@ fn allowlisted_keys_still_refuse_and_redact_non_attestation_and_nested_shapes_93
         "aws_access_key_id",
     );
 
-    // Non-JWT allowlisted keys (e.g. `host_pubkey_b64`, `agent_id`, `model_family`)
-    // MUST NOT exempt a JWT.
+    // Non-JWT allowlisted keys (including Ed25519 signature fields) MUST NOT
+    // exempt a JWT; only `attestation_b64` may carry a compact JWS.
     let jwt = synthetic_jwt();
     for non_jwt_key in [
+        "write_signature",
+        "signature",
+        "host_signature_b64",
         "host_pubkey_b64",
         "agent_pubkey",
         "agent_id",
@@ -336,6 +372,203 @@ fn allowlisted_keys_still_refuse_and_redact_non_attestation_and_nested_shapes_93
             &jwt,
             "jwt",
         );
+    }
+}
+
+/// #9362 Round-2 Security #1: Slack (`xoxb-...`, `xapp-...`) and Stripe
+/// (`sk_live_...`, `rk_live_...`) keys embedded in segment 2 or segment 3 of a
+/// fake 3-segment JWT under `attestation_b64` MUST be detected (recording their
+/// specific credential kind before `redact_jwts`), refused, and redacted.
+#[test]
+fn slack_and_stripe_keys_inside_fake_jwt_are_refused_and_redacted_9362() {
+    set_screen_mode(SecretScreenMode::Refuse);
+    let header = "eyJhbGciOiJFZERTQSJ9";
+    let clean_payload = "eyJzdWIiOiJhaTp0ZXN0IiwiaWF0IjoxNzAwMDAwMDAwfQ";
+    let clean_sig = "aGVsbG8td29ybGQtc2lnbmF0dXJl";
+
+    let cases = [
+        ("slack_xoxb", synthetic_slack_bot_token(), "slack_token"),
+        ("slack_xapp", synthetic_slack_app_token(), "slack_token"),
+        (
+            "stripe_sk_live",
+            synthetic_stripe_live_key(),
+            "stripe_live_key",
+        ),
+        (
+            "stripe_rk_live",
+            synthetic_stripe_restricted_key(),
+            "stripe_live_key",
+        ),
+    ];
+
+    for (name, secret, expected_kind) in cases {
+        let seg2_fake = format!("{header}.{secret}.{clean_sig}");
+        assert_refused_and_redacted(
+            &format!("fake_jwt_seg2/{name}"),
+            &json!({ "attestation_b64": seg2_fake }),
+            &secret,
+            expected_kind,
+        );
+
+        let seg3_fake = format!("{header}.{clean_payload}.{secret}");
+        assert_refused_and_redacted(
+            &format!("fake_jwt_seg3/{name}"),
+            &json!({ "attestation_b64": seg3_fake }),
+            &secret,
+            expected_kind,
+        );
+    }
+}
+
+/// #9362 Round-2 Security #2: Segment-1 glued credentials, malformed/unvalidated
+/// JOSE headers, and base64url-encoded secrets smuggled inside a syntactically
+/// valid JWT header or payload under `attestation_b64` MUST be refused and
+/// redacted.
+#[test]
+fn segment1_glued_and_b64_payload_smuggled_jwts_are_refused_and_redacted_9362() {
+    set_screen_mode(SecretScreenMode::Refuse);
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let valid_header = b64.encode(r#"{"alg":"EdDSA"}"#);
+    let valid_payload = b64.encode(r#"{"sub":"ai:test","iat":1700000000}"#);
+    let valid_sig = "aGVsbG8td29ybGQtc2lnbmF0dXJl";
+
+    // 1. Segment-1 glued AWS/GitHub/OpenAI/xAI keys (`eyJxxxxx<secret>.aaaaaaaaaa.bbbbbbbbbb`).
+    let glued_cases = [
+        ("aws", synthetic_aws_key()),
+        ("github", synthetic_github_pat()),
+        ("openai", synthetic_openai_key()),
+        ("xai", synthetic_xai_key()),
+    ];
+    for (name, secret) in glued_cases {
+        let glued = format!("eyJxxxxx{secret}.aaaaaaaaaa.bbbbbbbbbb");
+        assert_refused_and_redacted(
+            &format!("seg1_glued/{name}"),
+            &json!({ "attestation_b64": glued }),
+            &secret,
+            "jwt",
+        );
+    }
+
+    // 2. Syntactically valid JWT whose base64url-decoded payload carries a secret
+    //    (AWS key, GitHub PAT, OpenAI key, password assignment, Slack, Stripe).
+    let payload_smuggle_cases = [
+        (
+            "payload_aws",
+            format!(r#"{{"sub":"ai:test","k":"{}"}}"#, synthetic_aws_key()),
+        ),
+        (
+            "payload_github",
+            format!(r#"{{"sub":"ai:test","k":"{}"}}"#, synthetic_github_pat()),
+        ),
+        (
+            "payload_openai",
+            format!(r#"{{"sub":"ai:test","k":"{}"}}"#, synthetic_openai_key()),
+        ),
+        (
+            "payload_slack",
+            format!(
+                r#"{{"sub":"ai:test","k":"{}"}}"#,
+                synthetic_slack_bot_token()
+            ),
+        ),
+        (
+            "payload_stripe",
+            format!(
+                r#"{{"sub":"ai:test","k":"{}"}}"#,
+                synthetic_stripe_live_key()
+            ),
+        ),
+        (
+            "payload_password",
+            r#"{"sub":"ai:test","password":"SuperSecretValue123!"}"#.to_string(),
+        ),
+        (
+            "payload_json_escaped_aws",
+            r#"{"sub":"ai:test","k":"AKIA\u0049OSFODNN7EXAMPLE"}"#.to_string(),
+        ),
+    ];
+    for (name, payload_json) in payload_smuggle_cases {
+        let encoded_payload = b64.encode(payload_json.as_bytes());
+        let smuggled_jwt = format!("{valid_header}.{encoded_payload}.{valid_sig}");
+        assert_refused_and_redacted(
+            name,
+            &json!({ "attestation_b64": smuggled_jwt }),
+            &encoded_payload,
+            "jwt",
+        );
+    }
+
+    // 3. Valid JOSE header carrying a smuggled secret in an extra claim.
+    let secret_header = b64.encode(format!(
+        r#"{{"alg":"EdDSA","kid":"{}"}}"#,
+        synthetic_aws_key()
+    ));
+    let secret_header_jwt = format!("{secret_header}.{valid_payload}.{valid_sig}");
+    assert_refused_and_redacted(
+        "header_smuggled_aws",
+        &json!({ "attestation_b64": secret_header_jwt }),
+        &secret_header,
+        "jwt",
+    );
+
+    // 4. Invalid JOSE headers (missing `alg`, empty `alg`, non-JSON) and
+    //    non-object JSON payload must fail closed.
+    let missing_alg_header = b64.encode(r#"{"typ":"JWT"}"#);
+    let empty_alg_header = b64.encode(r#"{"alg":"   "}"#);
+    let array_payload = b64.encode(r#"["not","an","object"]"#);
+    for (name, fake_jwt) in [
+        (
+            "missing_alg",
+            format!("{missing_alg_header}.{valid_payload}.{valid_sig}"),
+        ),
+        (
+            "empty_alg",
+            format!("{empty_alg_header}.{valid_payload}.{valid_sig}"),
+        ),
+        (
+            "non_object_payload",
+            format!("{valid_header}.{array_payload}.{valid_sig}"),
+        ),
+    ] {
+        assert_refused_and_redacted(
+            name,
+            &json!({ "attestation_b64": fake_jwt }),
+            &fake_jwt,
+            "jwt",
+        );
+    }
+}
+
+/// #9362 Round-2 Security #3 & Code #2: `CarveOutMode::AttestationLeaves`
+/// applies STRICTLY to top-level flat metadata string leaves. Nested objects
+/// and arrays under non-carved keys MUST descend with `ScreenAll`, refusing and
+/// redacting even a syntactically valid clean JWT.
+#[test]
+fn nested_objects_and_arrays_under_non_carved_keys_never_inherit_carveout_9362() {
+    set_screen_mode(SecretScreenMode::Refuse);
+    let jwt = synthetic_jwt();
+
+    let nested_cases = [
+        (
+            "nested_obj_notes",
+            json!({ "notes": { "attestation_b64": jwt } }),
+        ),
+        (
+            "nested_arr_items_attestation",
+            json!({ "items": [{ "attestation_b64": jwt }] }),
+        ),
+        (
+            "nested_arr_items_write_sig",
+            json!({ "items": [{ "write_signature": jwt }] }),
+        ),
+        (
+            "deeply_nested_attestation",
+            json!({ "outer": { "inner": [{ "attestation_b64": jwt }] } }),
+        ),
+    ];
+
+    for (label, meta) in nested_cases {
+        assert_refused_and_redacted(label, &meta, &jwt, "jwt");
     }
 }
 
