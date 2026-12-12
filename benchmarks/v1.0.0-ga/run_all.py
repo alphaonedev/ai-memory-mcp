@@ -283,6 +283,7 @@ def run_all_suites(
                         num_topics=4 if smoke else eval_precision_mem.DEFAULT_NUM_TOPICS,
                         gold_per_topic=2,
                         distractors_per_topic=2 if smoke else eval_precision_mem.DEFAULT_DISTRACTORS_PER_TOPIC,
+                        allow_busy=effective_allow_busy,
                         pg_url_file=pg_url_file,
                         pg_ca_cert=pg_ca_cert,
                     )
@@ -296,6 +297,7 @@ def run_all_suites(
                         num_personas=2 if smoke else eval_personamem.DEFAULT_NUM_PERSONAS,
                         traits_per_persona=2 if smoke else eval_personamem.DEFAULT_TRAITS_PER_PERSONA,
                         filler_turns_per_persona=2 if smoke else eval_personamem.DEFAULT_FILLER_TURNS,
+                        allow_busy=effective_allow_busy,
                         pg_url_file=pg_url_file,
                         pg_ca_cert=pg_ca_cert,
                     )
@@ -309,6 +311,7 @@ def run_all_suites(
                         dataset_sha256=locomo_sha256,
                         synthetic_dialogues=2 if smoke else eval_locomo.DEFAULT_SYNTHETIC_DIALOGUES,
                         seed=seed,
+                        allow_busy=effective_allow_busy,
                         pg_url_file=pg_url_file,
                         pg_ca_cert=pg_ca_cert,
                     )
@@ -322,6 +325,7 @@ def run_all_suites(
                         dataset_sha256=longmemeval_sha256,
                         synthetic_questions=3 if smoke else eval_longmemeval_v100.DEFAULT_SYNTHETIC_QUESTIONS,
                         seed=seed,
+                        allow_busy=effective_allow_busy,
                         pg_url_file=pg_url_file,
                         pg_ca_cert=pg_ca_cert,
                     )
@@ -345,9 +349,11 @@ def run_all_suites(
         if smoke
         else ("canonical_quiet_host" if quiet_gate["canonical_timing_valid"] else "busy_host_override")
     )
+    is_canonical = bool(quiet_gate["canonical_timing_valid"] and not smoke)
     consolidated: dict[str, Any] = {
         "schema_version": common.SCHEMA_VERSION,
         "suite": "ai-memory-v1.0.0-ga-tier1",
+        "canonical": is_canonical,
         "run_mode": run_mode,
         "manifest": manifest,
         "runs": runs,

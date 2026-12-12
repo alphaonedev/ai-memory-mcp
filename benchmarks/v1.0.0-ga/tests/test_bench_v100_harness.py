@@ -3,15 +3,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Comprehensive unittest suite for the ai-memory v1.0.0 GA Tier-1 benchmark suite.
 
+Invocation:
+    python3 benchmarks/v1.0.0-ga/tests/test_bench_v100_harness.py -v
+    python3 -m unittest discover -s benchmarks/v1.0.0-ga/tests -v
+
 Covers:
-1. Pure IR, latency, percentile, token-estimation, and grading math.
-2. Quiet-host gate (load1 < 2.0 fail-closed + --allow-busy override).
-3. Disk/RAM preflight checks, zero-/tmp path guard, and secret redaction.
-4. Streaming SHA-256 dataset verifier (pass, mismatch, bad hex, symlink, missing).
-5. Ephemeral PostgreSQL URL safety and forbidden shared-DB refusal.
-6. Deterministic pinned-64-bit-seed PrecisionMemBench, PersonaMem, LoCoMo,
+1. Pure IR, latency, percentile, deterministic stdlib token-estimation, and grading math.
+2. Quiet-host gate (load1 < 2.0 fail-closed + --allow-busy override + top-level canonical bool).
+3. Disk/RAM preflight checks, zero-/tmp path guard, secret redaction, and home-path sanitization.
+4. CWE-214 PG store URL 0600-file handoff (never on argv) + BaseException cleanup + DROP WITH (FORCE).
+5. Hybrid+rerank config generation and fail-closed /api/v1/capabilities verification.
+6. Lifecycle strict_attestation 403 fail-closed guard, PG unsupported status, and efficiency bounds.
+7. Streaming SHA-256 dataset verifier (pass, mismatch, bad hex, symlink, missing).
+8. Deterministic pinned-64-bit-seed PrecisionMemBench, PersonaMem, LoCoMo,
    LongMemEval, and Efficiency generators.
-7. End-to-end live smoke test exercising all 6 Tier-1 suites + Native N3 Batman
+9. End-to-end live smoke test exercising all 6 Tier-1 suites + Native N3 Batman
    mode against `/usr/local/bin/ai-memory` v1.0.0 on ephemeral SQLite under
    `<repo>/.local-runs/bench-v100/`.
 """
@@ -22,8 +28,10 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 import unittest
+from unittest import mock
 import uuid
 from pathlib import Path
 
@@ -141,6 +149,15 @@ class TestMetricsMath(unittest.TestCase):
             eval_longmemeval_v100.normalize_lme_category("temporal-reasoning"),
             "temporal-reasoning",
         )
+
+    def test_estimate_tokens_defaults_to_stdlib_deterministic(self) -> None:
+        tok0, name0 = common.estimate_tokens("")
+        self.assertEqual(tok0, 0)
+        self.assertEqual(name0, "stdlib_word_1.33x")
+        tok1, name1 = common.estimate_tokens("alpha beta gamma delta")
+        self.assertGreater(tok1, 0)
+        self.assertEqual(name1, "stdlib_word_1.33x")
+        self.assertEqual(common.estimate_tokens("alpha beta gamma delta"), (tok1, name1))
 
 
 class TestHostGatesAndSecurity(unittest.TestCase):
@@ -272,6 +289,265 @@ class TestHostGatesAndSecurity(unittest.TestCase):
         self.assertEqual(ctx_drop.exception.code, int(common.ExitCode.USAGE_ERROR))
         self.assertIn("refusing to drop non-ephemeral database", ctx_drop.exception.message)
 
+    def test_daemon_store_url_uses_0600_file_not_argv(self) -> None:
+        scratch = common.ensure_scratch_dir(REPO_ROOT, "unit-store-url-file")
+        captured: dict[str, object] = {}
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+        fake_proc.returncode = 0
+
+        def _fake_popen(cmd, env=None, stdout=None, stderr=None):
+            captured["cmd"] = list(cmd)
+            captured["env"] = dict(env or {})
+            url_path = Path(captured["env"]["AI_MEMORY_STORE_URL_FILE"])
+            captured["url_file_exists_during_spawn"] = url_path.is_file()
+            captured["url_file_mode"] = stat.S_IMODE(url_path.stat().st_mode)
+            captured["url_file_text"] = url_path.read_text(encoding="utf-8").strip()
+            return fake_proc
+
+        fake_client = mock.MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.health.return_value = {"status": "ok"}
+
+        dsn = "postgresql://bench_user:superSecretPass@127.0.0.1:5433/ai_memory_bench_v100_0000000001_deadbeef"
+        with (
+            mock.patch.object(
+                common.AiMemoryDaemon,
+                "_init_tls",
+                return_value=(Path("/dev/null"), Path("/dev/null"), Path("/dev/null")),
+            ),
+            mock.patch("subprocess.Popen", side_effect=_fake_popen),
+            mock.patch.object(common.AiMemoryDaemon, "client", return_value=fake_client),
+        ):
+            with common.AiMemoryDaemon(
+                binary=common.DEFAULT_BINARY_PATH,
+                scratch_root=scratch,
+                tier="keyword",
+                store_url=dsn,
+            ) as daemon:
+                url_file = daemon.store_url_file
+                self.assertIsNotNone(url_file)
+                self.assertTrue(url_file.is_file())
+                work_dir = daemon.work_dir
+
+        self.assertNotIn("--store-url", captured["cmd"])
+        self.assertTrue(all("superSecretPass" not in str(arg) for arg in captured["cmd"]))
+        self.assertTrue(captured["url_file_exists_during_spawn"])
+        self.assertEqual(captured["url_file_mode"], 0o600)
+        self.assertEqual(captured["url_file_text"], dsn)
+        self.assertIsNotNone(work_dir)
+        self.assertFalse(work_dir.exists())
+
+    def test_daemon_enter_cleans_workdir_on_interrupt(self) -> None:
+        scratch = common.ensure_scratch_dir(REPO_ROOT, "unit-daemon-cleanup")
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+
+        daemon = common.AiMemoryDaemon(
+            binary=common.DEFAULT_BINARY_PATH,
+            scratch_root=scratch,
+            tier="keyword",
+            db_path=scratch / "dummy.db",
+        )
+        with (
+            mock.patch.object(
+                common.AiMemoryDaemon,
+                "_init_tls",
+                return_value=(Path("/dev/null"), Path("/dev/null"), Path("/dev/null")),
+            ),
+            mock.patch("subprocess.Popen", return_value=fake_proc),
+            mock.patch.object(
+                common.AiMemoryDaemon, "client", side_effect=KeyboardInterrupt("simulated interrupt")
+            ),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                daemon.__enter__()
+
+        self.assertIsNotNone(daemon.work_dir)
+        self.assertFalse(daemon.work_dir.exists())
+        fake_proc.send_signal.assert_called_once()
+
+    def test_ephemeral_pg_db_drops_with_force_on_interrupt(self) -> None:
+        executed_sql: list[tuple[str, str]] = []
+
+        def _fake_run_psql(env, database, sql):
+            executed_sql.append((database, sql))
+            if "CREATE EXTENSION" in sql:
+                raise KeyboardInterrupt("simulated ctrl-c")
+            return ""
+
+        pg_ctx = common.EphemeralPostgresDb()
+        with (
+            mock.patch.object(
+                common,
+                "load_pg_base_url",
+                return_value="postgresql://u:p@127.0.0.1:5433/postgres?sslmode=verify-full",
+            ),
+            mock.patch.object(common, "_run_psql", side_effect=_fake_run_psql),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                pg_ctx.__enter__()
+
+        self.assertTrue(any("CREATE DATABASE" in sql for _, sql in executed_sql))
+        self.assertTrue(
+            any("DROP DATABASE IF EXISTS" in sql and "WITH (FORCE)" in sql for _, sql in executed_sql)
+        )
+
+    def test_reranker_config_toml_and_capability_fail_closed(self) -> None:
+        kw_cfg = common.render_daemon_config_toml("keyword", enable_reranker=False)
+        self.assertIn('tier = "keyword"', kw_cfg)
+        self.assertNotIn("[reranker]", kw_cfg)
+
+        rr_cfg = common.render_daemon_config_toml("semantic", enable_reranker=True)
+        self.assertIn('tier = "semantic"', rr_cfg)
+        self.assertIn("[reranker]\nenabled = true", rr_cfg)
+
+        # Valid active neural reranker passes
+        common.verify_reranker_capability(
+            {"features": {"reranker_active": "neural", "cross_encoder_reranking": True}}
+        )
+
+        # Inactive, degraded fallback, missing features, or false flag all fail closed
+        for bad_caps in (
+            {"features": {"reranker_active": "off", "cross_encoder_reranking": False}},
+            {"features": {"reranker_active": "lexical_fallback", "cross_encoder_reranking": False}},
+            {"features": {"reranker_active": "neural", "cross_encoder_reranking": False}},
+            {},
+            "not-a-dict",
+        ):
+            with self.assertRaises(common.BenchError) as ctx:
+                common.verify_reranker_capability(bad_caps)
+            self.assertEqual(ctx.exception.code, int(common.ExitCode.GATE_FAILED))
+            self.assertIn("hybrid+rerank requested", ctx.exception.message)
+
+    def test_lifecycle_strict_attestation_fails_closed_if_unsigned_not_403(self) -> None:
+        fake_client = mock.MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.store.return_value = {"id": "unexpected-accepted-write"}
+
+        fake_daemon = mock.MagicMock()
+        fake_daemon.client.return_value = fake_client
+        fake_daemon.db_path = None
+        fake_daemon.key_dir = None
+        fake_daemon.work_dir = None
+
+        with self.assertRaises(common.BenchError) as ctx:
+            eval_lifecycle._run_core_primitives(
+                fake_daemon,
+                binary=common.DEFAULT_BINARY_PATH,
+                iterations=3,
+                attest_sign_bin=None,
+                namespace="lc_test",
+                label="batman_asi_hard",
+                strict_attestation=True,
+            )
+        self.assertEqual(ctx.exception.code, int(common.ExitCode.GATE_FAILED))
+        self.assertIn("was not refused with HTTP 403", ctx.exception.message)
+
+    def test_lifecycle_pg_reports_explicit_unsupported_attest_status(self) -> None:
+        fake_client = mock.MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.store.return_value = {"id": "mem-1"}
+        fake_client.recall.return_value = {"memories": []}
+        fake_client.reflect.return_value = {"id": "ref-1"}
+
+        fake_daemon = mock.MagicMock()
+        fake_daemon.client.return_value = fake_client
+        fake_daemon.db_path = None  # Postgres backend
+        fake_daemon.key_dir = Path("/dev/null")
+        fake_daemon.work_dir = Path("/dev/null")
+        fake_daemon.rss_kib.return_value = 10240
+
+        res = eval_lifecycle._run_core_primitives(
+            fake_daemon,
+            binary=common.DEFAULT_BINARY_PATH,
+            iterations=3,
+            attest_sign_bin=Path("/usr/local/bin/attest_sign_ts.py"),
+            namespace="lc_pg",
+            label="pg_test",
+            strict_attestation=False,
+        )
+        self.assertEqual(
+            res["store_attested"]["status"],
+            "skipped_postgres_provisioning_unsupported",
+        )
+
+    def test_sanitize_binary_path_and_efficiency_positive_bounds(self) -> None:
+        self.assertEqual(
+            common.sanitize_binary_path_for_report("/home/alice/.local/bin/ai-memory"),
+            "ai-memory",
+        )
+        self.assertEqual(
+            common.sanitize_binary_path_for_report("/Users/bob/bin/ai-memory"),
+            "ai-memory",
+        )
+        self.assertEqual(
+            common.sanitize_binary_path_for_report("/usr/local/bin/ai-memory"),
+            "/usr/local/bin/ai-memory",
+        )
+
+        # Finding #8: positive-bound validation in eval_efficiency
+        self.assertEqual(
+            eval_efficiency.main(["--queries", "0", "--allow-busy"]),
+            int(common.ExitCode.USAGE_ERROR),
+        )
+        for bad_kw in (
+            {"query_count": 0},
+            {"add_sample_count": 0},
+            {"budget_tokens": 0},
+            {"recall_limit": 0},
+            {"concurrency": 0},
+        ):
+            with self.assertRaises(common.BenchError) as ctx:
+                eval_efficiency.run_efficiency_eval(
+                    repo_root=REPO_ROOT,
+                    binary=common.DEFAULT_BINARY_PATH,
+                    backend=common.BackendKind.SQLITE,
+                    retrieval_mode=common.RetrievalMode.KEYWORD,
+                    scales=[10],
+                    allow_busy=True,
+                    **bad_kw,
+                )
+            self.assertEqual(ctx.exception.code, int(common.ExitCode.USAGE_ERROR))
+            self.assertIn("must be a positive integer", ctx.exception.message)
+
+    def test_all_evals_refuse_busy_host_without_allow_busy(self) -> None:
+        with mock.patch.object(common, "read_loadavg", return_value=(9.5, 8.0, 7.0)):
+            for fn in (
+                lambda: eval_precision_mem.run_precision_mem_eval(
+                    repo_root=REPO_ROOT,
+                    binary=common.DEFAULT_BINARY_PATH,
+                    backend=common.BackendKind.SQLITE,
+                    retrieval_mode=common.RetrievalMode.KEYWORD,
+                    allow_busy=False,
+                ),
+                lambda: eval_personamem.run_personamem_eval(
+                    repo_root=REPO_ROOT,
+                    binary=common.DEFAULT_BINARY_PATH,
+                    backend=common.BackendKind.SQLITE,
+                    retrieval_mode=common.RetrievalMode.KEYWORD,
+                    allow_busy=False,
+                ),
+                lambda: eval_locomo.run_locomo_eval(
+                    repo_root=REPO_ROOT,
+                    binary=common.DEFAULT_BINARY_PATH,
+                    backend=common.BackendKind.SQLITE,
+                    retrieval_mode=common.RetrievalMode.KEYWORD,
+                    allow_busy=False,
+                ),
+                lambda: eval_longmemeval_v100.run_longmemeval_v100(
+                    repo_root=REPO_ROOT,
+                    binary=common.DEFAULT_BINARY_PATH,
+                    backend=common.BackendKind.SQLITE,
+                    retrieval_mode=common.RetrievalMode.KEYWORD,
+                    allow_busy=False,
+                ),
+            ):
+                with self.assertRaises(common.BenchError) as ctx:
+                    fn()
+                self.assertEqual(ctx.exception.code, int(common.ExitCode.GATE_FAILED))
+                self.assertIn("quiet-host gate refused latency run", ctx.exception.message)
+
 
 class TestSha256VerifierAndGenerators(unittest.TestCase):
     """Verify SHA-256 checksum enforcement and 64-bit deterministic generators."""
@@ -397,18 +673,29 @@ class TestLiveAiMemorySmoke(unittest.TestCase):
             self.assertEqual(len(consolidated["runs"]), len(run_all.ALL_SUITES))
 
             # Verify parsed JSON round-trip & required fields across every suite
-            reloaded = json.loads(json_path.read_text(encoding="utf-8"))
+            raw_json_text = json_path.read_text(encoding="utf-8")
+            self.assertNotIn("/home/", raw_json_text)
+            self.assertNotIn("/Users/", raw_json_text)
+            reloaded = json.loads(raw_json_text)
+            self.assertIs(reloaded["canonical"], False)
             by_suite = {row["suite"]: row["result"] for row in reloaded["runs"]}
             self.assertEqual(set(by_suite.keys()), set(run_all.ALL_SUITES))
+            for suite_name, suite_res in by_suite.items():
+                self.assertIn("canonical", suite_res, f"missing canonical bool on {suite_name}")
+                self.assertIsInstance(suite_res["canonical"], bool)
 
             # 1) Efficiency
             eff = by_suite["efficiency"]
             self.assertEqual(len(eff["scales"]), 1)
             self.assertGreater(eff["scales"][0]["recall"]["recall_at_5"], 0.0)
             self.assertGreater(eff["scales"][0]["recall"]["avg_tokens_injected"], 0.0)
+            self.assertEqual(eff["scales"][0]["recall"]["tokenizer"], "stdlib_word_1.33x")
 
             # 2) Lifecycle + N3 Batman overhead
             lc = by_suite["lifecycle"]
+            self.assertIn("attest_sign_configured", lc["config"])
+            self.assertIn("attest_sign_name", lc["config"])
+            self.assertNotIn("attest_sign_bin", lc["config"])
             base_leg = lc["legs"]["baseline_keyword"]
             self.assertGreater(base_leg["store_unsigned"]["count"], 0)
             self.assertGreater(base_leg["recall"]["count"], 0)
@@ -417,6 +704,11 @@ class TestLiveAiMemorySmoke(unittest.TestCase):
             self.assertTrue(base_leg["backup_restore"]["restored_stats_ok"])
             self.assertIsNotNone(lc["n3_batman_overhead"])
             self.assertIn("batman_asi_hard", lc["legs"])
+            if lc["config"]["attest_sign_configured"]:
+                self.assertIs(lc["legs"]["batman_asi_hard"]["unsigned_write_refused_403"], True)
+                self.assertIs(lc["n3_batman_overhead"]["unsigned_write_refused_403"], True)
+                self.assertGreater(lc["legs"]["batman_asi_hard"]["store_attested"]["count"], 0)
+                self.assertIn("p50_ms", lc["legs"]["batman_asi_hard"]["store_attested"])
 
             # 3) PrecisionMemBench
             pm = by_suite["precision_mem"]

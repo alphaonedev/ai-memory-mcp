@@ -232,12 +232,30 @@ def run_efficiency_eval(
     pg_ca_cert: str | None = None,
 ) -> dict[str, Any]:
     """Execute Mem0 Efficiency Evals across all requested corpus scales."""
+    for name, val in (
+        ("query_count", query_count),
+        ("add_sample_count", add_sample_count),
+        ("budget_tokens", budget_tokens),
+        ("recall_limit", recall_limit),
+        ("concurrency", concurrency),
+    ):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"{name} must be a positive integer (>= 1), got {val!r}",
+            )
+    if not scales:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            "scales must contain at least one positive integer",
+        )
     resources = common.check_host_resources(
         require_pg_vol=(backend is common.BackendKind.POSTGRES)
     )
     quiet_gate = common.check_quiet_host(allow_busy=allow_busy)
     scratch = common.ensure_scratch_dir(repo_root, "efficiency")
     tier = retrieval_mode.config_tier()
+    enable_reranker = retrieval_mode is common.RetrievalMode.HYBRID_RERANK
 
     scale_results: list[dict[str, Any]] = []
     pg_version: str | None = None
@@ -300,6 +318,7 @@ def run_efficiency_eval(
                     binary=binary,
                     scratch_root=scratch,
                     tier=tier,
+                    enable_reranker=enable_reranker,
                     db_path=db_path,
                 ) as daemon:
                     scale_results.append(_execute_on_daemon(daemon))
@@ -312,6 +331,7 @@ def run_efficiency_eval(
                     binary=binary,
                     scratch_root=scratch,
                     tier=tier,
+                    enable_reranker=enable_reranker,
                     store_url=pg_db.store_url,
                 ) as daemon:
                     scale_results.append(_execute_on_daemon(daemon))
@@ -328,6 +348,7 @@ def run_efficiency_eval(
     )
     return {
         "benchmark": BENCHMARK_ID,
+        "canonical": bool(quiet_gate["canonical_timing_valid"]),
         "scoring_mode": "deterministic_zero_llm_judge",
         "manifest": manifest,
         "config": {

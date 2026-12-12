@@ -321,6 +321,7 @@ def run_locomo_eval(
     dataset_sha256: str | None = None,
     synthetic_dialogues: int = DEFAULT_SYNTHETIC_DIALOGUES,
     seed: int = DEFAULT_LOCOMO_SEED,
+    allow_busy: bool = False,
     pg_url_file: Path | None = None,
     pg_ca_cert: str | None = None,
 ) -> dict[str, Any]:
@@ -328,8 +329,10 @@ def run_locomo_eval(
     resources = common.check_host_resources(
         require_pg_vol=(backend is common.BackendKind.POSTGRES)
     )
+    quiet_gate = common.check_quiet_host(allow_busy=allow_busy)
     scratch = common.ensure_scratch_dir(repo_root, "locomo")
     tier = retrieval_mode.config_tier()
+    enable_reranker = retrieval_mode is common.RetrievalMode.HYBRID_RERANK
 
     verified_sha256: str | None = None
     if dataset_path is not None:
@@ -341,12 +344,12 @@ def run_locomo_eval(
         verified_sha256 = common.verify_dataset_sha256(dataset_path, dataset_sha256)
         raw = json.loads(dataset_path.read_text(encoding="utf-8"))
         dialogues = _normalize_official_locomo(raw)
-        dataset_source = str(dataset_path)
+        dataset_name = dataset_path.name
     else:
         dialogues = generate_synthetic_locomo_dataset(
             num_dialogues=synthetic_dialogues, seed=seed
         )
-        dataset_source = f"synthetic_seed_0x{seed:016x}"
+        dataset_name = f"synthetic_seed_0x{seed:016x}"
 
     pg_version: str | None = None
     max_k = max(DEFAULT_K_VALUES)
@@ -455,7 +458,11 @@ def run_locomo_eval(
     if backend is common.BackendKind.SQLITE:
         with common.EphemeralSqliteDb(scratch, "locomo") as db_path:
             with common.AiMemoryDaemon(
-                binary=binary, scratch_root=scratch, tier=tier, db_path=db_path
+                binary=binary,
+                scratch_root=scratch,
+                tier=tier,
+                enable_reranker=enable_reranker,
+                db_path=db_path,
             ) as daemon:
                 retrieval_metrics, latency = _run_on_daemon(daemon)
     else:
@@ -464,7 +471,11 @@ def run_locomo_eval(
         ) as pg_db:
             pg_version = pg_db.pg_version
             with common.AiMemoryDaemon(
-                binary=binary, scratch_root=scratch, tier=tier, store_url=pg_db.store_url
+                binary=binary,
+                scratch_root=scratch,
+                tier=tier,
+                enable_reranker=enable_reranker,
+                store_url=pg_db.store_url,
             ) as daemon:
                 retrieval_metrics, latency = _run_on_daemon(daemon)
 
@@ -475,15 +486,17 @@ def run_locomo_eval(
         tier=retrieval_mode.value,
         seed=seed if dataset_path is None else None,
         pg_version=pg_version,
+        quiet_gate=quiet_gate,
         resources=resources,
         extra={
-            "dataset_source": dataset_source,
+            "dataset_name": dataset_name,
             "dataset_sha256": verified_sha256,
             "dialogues_evaluated": len(dialogues),
         },
     )
     return {
         "benchmark": BENCHMARK_ID,
+        "canonical": bool(quiet_gate["canonical_timing_valid"]),
         "scoring_mode": "deterministic_zero_llm_judge_retrieval_strictly_separate_from_qa",
         "manifest": manifest,
         "retrieval_metrics": retrieval_metrics,
@@ -512,6 +525,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset-sha256", default=None)
     parser.add_argument("--synthetic-dialogues", type=int, default=DEFAULT_SYNTHETIC_DIALOGUES)
     parser.add_argument("--seed", default=hex(DEFAULT_LOCOMO_SEED))
+    parser.add_argument(
+        "--allow-busy",
+        action="store_true",
+        help="Override quiet-host load1 < 2.0 gate for non-canonical smoke tests only.",
+    )
     parser.add_argument("--pg-url-file", default=None)
     parser.add_argument("--pg-ca-cert", default=None)
     parser.add_argument("--output", default=None)
@@ -530,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
             dataset_sha256=args.dataset_sha256,
             synthetic_dialogues=args.synthetic_dialogues,
             seed=common.parse_seed64(args.seed),
+            allow_busy=args.allow_busy,
             pg_url_file=Path(args.pg_url_file) if args.pg_url_file else None,
             pg_ca_cert=args.pg_ca_cert,
         )

@@ -244,6 +244,7 @@ def run_longmemeval_v100(
     per_turn: bool = False,
     synthetic_questions: int = DEFAULT_SYNTHETIC_QUESTIONS,
     seed: int = DEFAULT_LONGMEMEVAL_SEED,
+    allow_busy: bool = False,
     pg_url_file: Path | None = None,
     pg_ca_cert: str | None = None,
 ) -> dict[str, Any]:
@@ -251,8 +252,10 @@ def run_longmemeval_v100(
     resources = common.check_host_resources(
         require_pg_vol=(backend is common.BackendKind.POSTGRES)
     )
+    quiet_gate = common.check_quiet_host(allow_busy=allow_busy)
     scratch = common.ensure_scratch_dir(repo_root, "longmemeval")
     tier = retrieval_mode.config_tier()
+    enable_reranker = retrieval_mode is common.RetrievalMode.HYBRID_RERANK
 
     verified_sha256: str | None = None
     if dataset_path is not None:
@@ -264,12 +267,12 @@ def run_longmemeval_v100(
         dataset, verified_sha256 = load_verified_longmemeval(
             dataset_path, dataset_sha256, max_questions=max_questions
         )
-        dataset_source = str(dataset_path)
+        dataset_name = dataset_path.name
     else:
         dataset = generate_synthetic_longmemeval(
             num_questions=synthetic_questions, seed=seed
         )
-        dataset_source = f"synthetic_seed_0x{seed:016x}"
+        dataset_name = f"synthetic_seed_0x{seed:016x}"
 
     pg_version: str | None = None
     max_k = max(DEFAULT_K_VALUES)
@@ -315,7 +318,11 @@ def run_longmemeval_v100(
     if backend is common.BackendKind.SQLITE:
         with common.EphemeralSqliteDb(scratch, "longmemeval") as db_path:
             with common.AiMemoryDaemon(
-                binary=binary, scratch_root=scratch, tier=tier, db_path=db_path
+                binary=binary,
+                scratch_root=scratch,
+                tier=tier,
+                enable_reranker=enable_reranker,
+                db_path=db_path,
             ) as daemon:
                 metrics, latency, wall_secs = _run_on_daemon(daemon)
     else:
@@ -324,7 +331,11 @@ def run_longmemeval_v100(
         ) as pg_db:
             pg_version = pg_db.pg_version
             with common.AiMemoryDaemon(
-                binary=binary, scratch_root=scratch, tier=tier, store_url=pg_db.store_url
+                binary=binary,
+                scratch_root=scratch,
+                tier=tier,
+                enable_reranker=enable_reranker,
+                store_url=pg_db.store_url,
             ) as daemon:
                 metrics, latency, wall_secs = _run_on_daemon(daemon)
 
@@ -335,9 +346,10 @@ def run_longmemeval_v100(
         tier=retrieval_mode.value,
         seed=seed if dataset_path is None else None,
         pg_version=pg_version,
+        quiet_gate=quiet_gate,
         resources=resources,
         extra={
-            "dataset_source": dataset_source,
+            "dataset_name": dataset_name,
             "dataset_sha256": verified_sha256,
             "per_turn": per_turn,
             "transport": "persistent_https_rest",
@@ -345,6 +357,7 @@ def run_longmemeval_v100(
     )
     return {
         "benchmark": BENCHMARK_ID,
+        "canonical": bool(quiet_gate["canonical_timing_valid"]),
         "scoring_mode": "track_a_deterministic_zero_llm_judge",
         "manifest": manifest,
         "track_a_retrieval": metrics,
@@ -377,6 +390,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--per-turn", action="store_true")
     parser.add_argument("--synthetic-questions", type=int, default=DEFAULT_SYNTHETIC_QUESTIONS)
     parser.add_argument("--seed", default=hex(DEFAULT_LONGMEMEVAL_SEED))
+    parser.add_argument(
+        "--allow-busy",
+        action="store_true",
+        help="Override quiet-host load1 < 2.0 gate for non-canonical smoke tests only.",
+    )
     parser.add_argument("--pg-url-file", default=None)
     parser.add_argument("--pg-ca-cert", default=None)
     parser.add_argument("--output", default=None)
@@ -397,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             per_turn=args.per_turn,
             synthetic_questions=args.synthetic_questions,
             seed=common.parse_seed64(args.seed),
+            allow_busy=args.allow_busy,
             pg_url_file=Path(args.pg_url_file) if args.pg_url_file else None,
             pg_ca_cert=args.pg_ca_cert,
         )

@@ -553,6 +553,14 @@ def check_host_resources(
     }
 
 
+def sanitize_binary_path_for_report(binary: str) -> str:
+    """Avoid leaking operator home directories (/home/<user>, /Users/<user>) in JSON reports."""
+    norm = os.path.normpath(binary)
+    if norm.startswith(("/home/", "/Users/")):
+        return Path(norm).name
+    return norm
+
+
 def collect_manifest(
     repo_root: Path,
     binary: str,
@@ -573,7 +581,7 @@ def collect_manifest(
         "suite_version": BENCHMARK_SUITE_VERSION,
         "generated_at_utc": utc_now_iso(),
         "git_sha": _capture_first_line(["git", "rev-parse", "HEAD"], cwd=repo_root),
-        "binary_path": binary,
+        "binary_path": sanitize_binary_path_for_report(binary),
         "binary_version": _capture_first_line([binary, "--version"]),
         "binary_features": _read_binary_features(binary),
         "rustc_version": _capture_first_line(["rustc", "--version"], cwd=repo_root),
@@ -703,19 +711,13 @@ def _run_psql(env: dict[str, str], database: str, sql: str) -> str:
 
 
 def drop_ephemeral_pg_db(env: dict[str, str], db_name: str) -> None:
-    """Terminate active sessions and drop an ephemeral benchmark database."""
+    """Atomically terminate active sessions and drop an ephemeral benchmark database."""
     if not db_name.startswith(f"{EPHEMERAL_PG_PREFIX}_") or not SAFE_PG_IDENT_RE.match(db_name):
         raise BenchError(
             ExitCode.USAGE_ERROR,
             f"refusing to drop non-ephemeral database: {db_name!r}",
         )
-    _run_psql(
-        env,
-        "postgres",
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        f"WHERE datname = '{db_name}' AND pid <> pg_backend_pid();",
-    )
-    _run_psql(env, "postgres", f'DROP DATABASE IF EXISTS "{db_name}";')
+    _run_psql(env, "postgres", f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE);')
 
 
 class EphemeralSqliteDb:
@@ -762,6 +764,7 @@ class EphemeralPostgresDb:
         base_url = load_pg_base_url(self._pg_url_file)
         self._psql_env = psql_env_from_url(base_url, self._pg_ca_cert)
         db_name = make_ephemeral_pg_name()
+        ephemeral_url = replace_pg_url_database(base_url, db_name)
         _run_psql(self._psql_env, "postgres", f'CREATE DATABASE "{db_name}"')
         try:
             _run_psql(
@@ -770,11 +773,11 @@ class EphemeralPostgresDb:
                 "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS vector;",
             )
             self.pg_version = _run_psql(self._psql_env, db_name, "SHOW server_version;")
-        except Exception:
+        except BaseException:
             drop_ephemeral_pg_db(self._psql_env, db_name)
             raise
         self.db_name = db_name
-        self.store_url = replace_pg_url_database(base_url, db_name)
+        self.store_url = ephemeral_url
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -973,6 +976,9 @@ class AiMemoryHttpClient:
 
     def health(self) -> dict[str, Any]:
         return self.request("GET", "/api/v1/health")
+
+    def capabilities(self) -> dict[str, Any]:
+        return self.request("GET", "/api/v1/capabilities")
 
     def stats(self) -> dict[str, Any]:
         return self.request("GET", "/api/v1/stats")
@@ -1207,6 +1213,48 @@ class AiMemoryHttpClient:
         )
 
 
+def render_daemon_config_toml(tier: str, *, enable_reranker: bool = False) -> str:
+    """Render minimal isolated config.toml for `ai-memory serve`."""
+    lines = [f'tier = "{tier}"']
+    if enable_reranker:
+        lines.extend(["", "[reranker]", "enabled = true"])
+    return "\n".join(lines) + "\n"
+
+
+def verify_reranker_capability(caps: Any) -> None:
+    """Fail closed if hybrid+rerank was requested but /api/v1/capabilities shows reranker inactive."""
+    if not isinstance(caps, dict):
+        raise BenchError(
+            ExitCode.GATE_FAILED,
+            "hybrid+rerank requested but /api/v1/capabilities returned non-object response",
+        )
+    features = caps.get("features")
+    if not isinstance(features, dict):
+        raise BenchError(
+            ExitCode.GATE_FAILED,
+            "hybrid+rerank requested but /api/v1/capabilities omitted 'features' block",
+        )
+    reranker_active = features.get("reranker_active")
+    cross_encoder = features.get("cross_encoder_reranking")
+    if reranker_active != "neural" or cross_encoder is not True:
+        raise BenchError(
+            ExitCode.GATE_FAILED,
+            "hybrid+rerank requested but /api/v1/capabilities reported inactive/degraded reranker: "
+            f"reranker_active={reranker_active!r}, cross_encoder_reranking={cross_encoder!r}",
+        )
+
+
+def _write_secret_file_0600(path: Path, content: str) -> Path:
+    """Create a secret file atomically with mode 0600 (never world/group-readable)."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(fd, 0o600)
+        os.write(fd, content.encode("utf-8"))
+    finally:
+        os.close(fd)
+    return path
+
+
 class AiMemoryDaemon:
     """Context manager launching an isolated HTTPS `ai-memory serve` daemon."""
 
@@ -1216,6 +1264,7 @@ class AiMemoryDaemon:
         binary: str,
         scratch_root: Path,
         tier: str = "keyword",
+        enable_reranker: bool = False,
         db_path: Path | None = None,
         store_url: str | None = None,
         security_profile: str | None = None,
@@ -1231,6 +1280,7 @@ class AiMemoryDaemon:
         self.binary = resolve_binary(binary)
         self._scratch_root = validate_non_tmp_path(scratch_root)
         self.tier = tier
+        self.enable_reranker = enable_reranker
         self.db_path = validate_non_tmp_path(db_path) if db_path is not None else None
         self.store_url = store_url
         self.security_profile = security_profile
@@ -1240,6 +1290,7 @@ class AiMemoryDaemon:
 
         self.work_dir: Path | None = None
         self.key_dir: Path | None = None
+        self.store_url_file: Path | None = None
         self.ca_cert_path: Path | None = None
         self.port: int | None = None
         self.base_url: str | None = None
@@ -1314,58 +1365,85 @@ class AiMemoryDaemon:
     def __enter__(self) -> AiMemoryDaemon:
         run_id = f"daemon-{int(time.time())}-{uuid.uuid4().hex[:8]}"
         work_dir = validate_non_tmp_path(self._scratch_root / run_id)
-        key_dir = work_dir / "keys"
-        xdg_config = work_dir / "xdg_config"
-        cfg_dir = xdg_config / "ai-memory"
-        key_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(key_dir, 0o700)
-        cfg_dir.mkdir(parents=True, exist_ok=True)
+        work_dir.mkdir(parents=True, exist_ok=True)
         self.work_dir = work_dir
-        self.key_dir = key_dir
 
-        (cfg_dir / "config.toml").write_text(
-            f'tier = "{self.tier}"\n',
-            encoding="utf-8",
-        )
-        env = self._build_env(work_dir, key_dir, xdg_config)
-        ca_cert, cert_path, key_path = self._init_tls(key_dir, env)
-        self.ca_cert_path = ca_cert
+        try:
+            key_dir = work_dir / "keys"
+            xdg_config = work_dir / "xdg_config"
+            cfg_dir = xdg_config / "ai-memory"
+            key_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(key_dir, 0o700)
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            self.key_dir = key_dir
 
-        port = pick_free_loopback_port()
-        self.port = port
-        self.base_url = f"https://{DAEMON_HOST}:{port}"
+            (cfg_dir / "config.toml").write_text(
+                render_daemon_config_toml(self.tier, enable_reranker=self.enable_reranker),
+                encoding="utf-8",
+            )
+            env = self._build_env(work_dir, key_dir, xdg_config)
+            ca_cert, cert_path, key_path = self._init_tls(key_dir, env)
+            self.ca_cert_path = ca_cert
 
-        cmd = [
-            self.binary,
-            "serve",
-            "--host",
-            DAEMON_HOST,
-            "--port",
-            str(port),
-            "--tls-cert",
-            str(cert_path),
-            "--tls-key",
-            str(key_path),
-        ]
-        if self.db_path is not None:
-            cmd.extend(["--db", str(self.db_path)])
-        else:
-            assert self.store_url is not None
-            cmd.extend(["--store-url", self.store_url])
+            port = pick_free_loopback_port()
+            self.port = port
+            self.base_url = f"https://{DAEMON_HOST}:{port}"
 
-        log_path = work_dir / "daemon.log"
-        self._log_file = log_path.open("wb")
-        self._proc = subprocess.Popen(
-            cmd,
-            env=env,
-            stdout=self._log_file,
-            stderr=subprocess.STDOUT,
-        )
+            cmd = [
+                self.binary,
+                "serve",
+                "--host",
+                DAEMON_HOST,
+                "--port",
+                str(port),
+                "--tls-cert",
+                str(cert_path),
+                "--tls-key",
+                str(key_path),
+            ]
+            if self.db_path is not None:
+                cmd.extend(["--db", str(self.db_path)])
+            else:
+                assert self.store_url is not None
+                # CWE-214 / #1927: never place PG DSN credentials on process argv.
+                url_file = _write_secret_file_0600(key_dir / "store.url", self.store_url + "\n")
+                self.store_url_file = url_file
+                env["AI_MEMORY_STORE_URL_FILE"] = str(url_file)
 
-        deadline = time.monotonic() + DAEMON_BOOT_TIMEOUT_SECS
-        last_err = "daemon did not answer health check"
-        while time.monotonic() < deadline:
-            if self._proc.poll() is not None:
+            log_path = work_dir / "daemon.log"
+            self._log_file = log_path.open("wb")
+            self._proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+            )
+
+            deadline = time.monotonic() + DAEMON_BOOT_TIMEOUT_SECS
+            last_err = "daemon did not answer health check"
+            healthy = False
+            while time.monotonic() < deadline:
+                if self._proc.poll() is not None:
+                    self._cleanup_process()
+                    tail = ""
+                    if log_path.is_file():
+                        tail = redact_secrets(
+                            log_path.read_text(encoding="utf-8", errors="replace")[-600:]
+                        )
+                    raise BenchError(
+                        ExitCode.EXEC_FAILED,
+                        f"ai-memory serve exited early (rc={self._proc.returncode}): {tail}",
+                    )
+                try:
+                    with self.client(timeout_secs=2.0) as cli:
+                        cli.health()
+                    healthy = True
+                    break
+                except BenchError as exc:
+                    last_err = exc.message
+                    time.sleep(DAEMON_HEALTH_POLL_SECS)
+
+            if not healthy:
                 self._cleanup_process()
                 tail = ""
                 if log_path.is_file():
@@ -1374,25 +1452,21 @@ class AiMemoryDaemon:
                     )
                 raise BenchError(
                     ExitCode.EXEC_FAILED,
-                    f"ai-memory serve exited early (rc={self._proc.returncode}): {tail}",
+                    f"ai-memory serve failed to become healthy within {DAEMON_BOOT_TIMEOUT_SECS}s: "
+                    f"{last_err}; log tail: {tail}",
                 )
-            try:
-                with self.client(timeout_secs=2.0) as cli:
-                    cli.health()
-                return self
-            except BenchError as exc:
-                last_err = exc.message
-                time.sleep(DAEMON_HEALTH_POLL_SECS)
 
-        self._cleanup_process()
-        tail = ""
-        if log_path.is_file():
-            tail = redact_secrets(log_path.read_text(encoding="utf-8", errors="replace")[-600:])
-        raise BenchError(
-            ExitCode.EXEC_FAILED,
-            f"ai-memory serve failed to become healthy within {DAEMON_BOOT_TIMEOUT_SECS}s: "
-            f"{last_err}; log tail: {tail}",
-        )
+            if self.enable_reranker:
+                with self.client(timeout_secs=10.0) as cli:
+                    caps = cli.capabilities()
+                verify_reranker_capability(caps)
+
+            return self
+        except BaseException:
+            self._cleanup_process()
+            if not self._keep_workdir and self.work_dir is not None:
+                safe_rmtree_under_scratch(self.work_dir, self._scratch_root)
+            raise
 
     def _cleanup_process(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -1495,18 +1569,20 @@ def latency_summary(latencies_ms: Sequence[float]) -> dict[str, Any]:
     }
 
 
-def estimate_tokens(text: str) -> tuple[int, str]:
-    """Count tokens using cl100k_base if tiktoken is installed, else deterministic stdlib."""
+def estimate_tokens(text: str, *, use_tiktoken: bool = False) -> tuple[int, str]:
+    """Count tokens deterministically with stdlib by default (optional tiktoken opt-in)."""
     if not text:
         return 0, "stdlib_word_1.33x"
-    try:
-        import tiktoken  # type: ignore[import-not-found]
+    if use_tiktoken:
+        try:
+            import tiktoken  # type: ignore[import-not-found]
 
-        enc = tiktoken.get_encoding("cl100k_base")
-        return len(enc.encode(text)), "tiktoken_cl100k_base"
-    except Exception:
-        words = WORD_TOKEN_RE.findall(text)
-        return max(1, int(math.ceil(len(words) * TOKEN_WORDS_TO_SUBWORD_RATIO))), "stdlib_word_1.33x"
+            enc = tiktoken.get_encoding("cl100k_base")
+            return len(enc.encode(text)), "tiktoken_cl100k_base"
+        except Exception:
+            pass
+    words = WORD_TOKEN_RE.findall(text)
+    return max(1, int(math.ceil(len(words) * TOKEN_WORDS_TO_SUBWORD_RATIO))), "stdlib_word_1.33x"
 
 
 def dedup_preserve_order(items: Sequence[str]) -> list[str]:

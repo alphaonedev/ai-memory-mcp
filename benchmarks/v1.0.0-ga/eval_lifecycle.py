@@ -304,6 +304,7 @@ def _run_core_primitives(
         # 1) store_unsigned (or verify strict 403 refusal under Batman/attested posture)
         if strict_attestation:
             unsigned_refused_403 = False
+            observed_status: int | None = None
             try:
                 client.store(
                     title=f"Lifecycle {label} unsigned probe",
@@ -314,8 +315,15 @@ def _run_core_primitives(
                     signed=False,
                 )
             except common.HttpApiError as exc:
+                observed_status = exc.status
                 unsigned_refused_403 = exc.status == 403
-            results["unsigned_write_refused_403"] = unsigned_refused_403
+            if not unsigned_refused_403:
+                raise common.BenchError(
+                    common.ExitCode.GATE_FAILED,
+                    f"strict_attestation leg '{label}' failed closed: unsigned POST /api/v1/memories "
+                    f"was not refused with HTTP 403 (observed status={observed_status!r})",
+                )
+            results["unsigned_write_refused_403"] = True
         else:
             unsigned_ms: list[float] = []
             for idx in range(iterations):
@@ -389,6 +397,11 @@ def _run_core_primitives(
                         attested_summary["mean_ms"] - results["store_unsigned"]["mean_ms"], 3
                     ),
                 }
+        elif attest_sign_bin is not None and daemon.db_path is None:
+            results["store_attested"] = {
+                "status": "skipped_postgres_provisioning_unsupported",
+                "note": "ai-memory CLI `agents register` / `bind-key` is SQLite-only; Postgres attested provisioning requires out-of-band key binding",
+            }
         else:
             results["store_attested"] = {
                 "status": "skipped_no_attest_sign_bin",
@@ -602,15 +615,35 @@ def run_lifecycle_eval(
         )
         base_store = legs["baseline_keyword"]["store_unsigned"]
         hard_leg = legs["batman_asi_hard"]
-        hard_store = (
-            hard_leg["store_attested"]
-            if strict_batman and "p50_ms" in hard_leg.get("store_attested", {})
-            else hard_leg["store_unsigned"]
-        )
+        if strict_batman:
+            attested_hard = hard_leg.get("store_attested")
+            if not isinstance(attested_hard, dict) or "p50_ms" not in attested_hard:
+                raise common.BenchError(
+                    common.ExitCode.EXEC_FAILED,
+                    "batman_asi_hard strict leg produced no attested latency summary: "
+                    f"{attested_hard!r}",
+                )
+            hard_store = attested_hard
+        else:
+            unsigned_hard = hard_leg.get("store_unsigned")
+            if not isinstance(unsigned_hard, dict) or "p50_ms" not in unsigned_hard:
+                raise common.BenchError(
+                    common.ExitCode.EXEC_FAILED,
+                    f"batman_asi_hard leg produced no unsigned latency summary: {unsigned_hard!r}",
+                )
+            hard_store = unsigned_hard
         base_recall = legs["baseline_keyword"]["recall"]
         hard_recall = hard_leg["recall"]
         batman_overhead = {
-            "batman_store_mode": "ed25519_attested_asi_hard" if strict_batman else "unsigned_asi_hard",
+            "batman_store_mode": (
+                "ed25519_attested_asi_hard"
+                if strict_batman
+                else (
+                    "unsigned_asi_hard_pg_attest_skipped"
+                    if backend is common.BackendKind.POSTGRES
+                    else "unsigned_asi_hard"
+                )
+            ),
             "unsigned_write_refused_403": hard_leg.get("unsigned_write_refused_403"),
             "store_p50_delta_ms": round(hard_store["p50_ms"] - base_store["p50_ms"], 3),
             "store_p95_delta_ms": round(hard_store["p95_ms"] - base_store["p95_ms"], 3),
@@ -632,13 +665,15 @@ def run_lifecycle_eval(
     )
     return {
         "benchmark": BENCHMARK_ID,
+        "canonical": bool(quiet_gate["canonical_timing_valid"]),
         "scoring_mode": "deterministic_zero_llm_judge",
         "manifest": manifest,
         "config": {
             "iterations": iterations,
             "include_hybrid": include_hybrid,
             "include_batman": include_batman,
-            "attest_sign_bin": str(signer) if signer is not None else None,
+            "attest_sign_configured": signer is not None,
+            "attest_sign_name": signer.name if signer is not None else None,
         },
         "legs": legs,
         "n3_batman_overhead": batman_overhead,

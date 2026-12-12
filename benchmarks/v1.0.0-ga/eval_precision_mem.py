@@ -247,6 +247,7 @@ def run_precision_mem_eval(
     distractors_per_topic: int = DEFAULT_DISTRACTORS_PER_TOPIC,
     dataset_path: Path | None = None,
     dataset_sha256: str | None = None,
+    allow_busy: bool = False,
     pg_url_file: Path | None = None,
     pg_ca_cert: str | None = None,
 ) -> dict[str, Any]:
@@ -254,8 +255,10 @@ def run_precision_mem_eval(
     resources = common.check_host_resources(
         require_pg_vol=(backend is common.BackendKind.POSTGRES)
     )
+    quiet_gate = common.check_quiet_host(allow_busy=allow_busy)
     scratch = common.ensure_scratch_dir(repo_root, "precision-mem")
     tier = retrieval_mode.config_tier()
+    enable_reranker = retrieval_mode is common.RetrievalMode.HYBRID_RERANK
 
     verified_sha256: str | None = None
     if dataset_path is not None:
@@ -265,7 +268,7 @@ def run_precision_mem_eval(
                 "--dataset requires --dataset-sha256 for fail-closed provenance",
             )
         dataset, verified_sha256 = load_verified_precision_dataset(dataset_path, dataset_sha256)
-        dataset_source = str(dataset_path)
+        dataset_name = dataset_path.name
     else:
         dataset = generate_precision_dataset(
             num_topics=num_topics,
@@ -273,7 +276,7 @@ def run_precision_mem_eval(
             distractors_per_topic=distractors_per_topic,
             seed=seed,
         )
-        dataset_source = f"synthetic_seed_0x{seed:016x}"
+        dataset_name = f"synthetic_seed_0x{seed:016x}"
 
     namespace = "precision_mem_v100"
     pg_version: str | None = None
@@ -320,7 +323,11 @@ def run_precision_mem_eval(
     if backend is common.BackendKind.SQLITE:
         with common.EphemeralSqliteDb(scratch, "precision") as db_path:
             with common.AiMemoryDaemon(
-                binary=binary, scratch_root=scratch, tier=tier, db_path=db_path
+                binary=binary,
+                scratch_root=scratch,
+                tier=tier,
+                enable_reranker=enable_reranker,
+                db_path=db_path,
             ) as daemon:
                 metrics, latency = _run_on_daemon(daemon)
     else:
@@ -329,7 +336,11 @@ def run_precision_mem_eval(
         ) as pg_db:
             pg_version = pg_db.pg_version
             with common.AiMemoryDaemon(
-                binary=binary, scratch_root=scratch, tier=tier, store_url=pg_db.store_url
+                binary=binary,
+                scratch_root=scratch,
+                tier=tier,
+                enable_reranker=enable_reranker,
+                store_url=pg_db.store_url,
             ) as daemon:
                 metrics, latency = _run_on_daemon(daemon)
 
@@ -340,15 +351,17 @@ def run_precision_mem_eval(
         tier=retrieval_mode.value,
         seed=seed if dataset_path is None else None,
         pg_version=pg_version,
+        quiet_gate=quiet_gate,
         resources=resources,
         extra={
-            "dataset_source": dataset_source,
+            "dataset_name": dataset_name,
             "dataset_sha256": verified_sha256,
             "corpus_beliefs": len(dataset["beliefs"]),
         },
     )
     return {
         "benchmark": BENCHMARK_ID,
+        "canonical": bool(quiet_gate["canonical_timing_valid"]),
         "scoring_mode": "deterministic_zero_llm_judge_exact_belief_id_set",
         "manifest": manifest,
         "metrics": metrics,
@@ -378,6 +391,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--distractors-per-topic", type=int, default=DEFAULT_DISTRACTORS_PER_TOPIC)
     parser.add_argument("--dataset", default=None)
     parser.add_argument("--dataset-sha256", default=None)
+    parser.add_argument(
+        "--allow-busy",
+        action="store_true",
+        help="Override quiet-host load1 < 2.0 gate for non-canonical smoke tests only.",
+    )
     parser.add_argument("--pg-url-file", default=None)
     parser.add_argument("--pg-ca-cert", default=None)
     parser.add_argument("--output", default=None)
@@ -398,6 +416,7 @@ def main(argv: list[str] | None = None) -> int:
             distractors_per_topic=args.distractors_per_topic,
             dataset_path=Path(args.dataset) if args.dataset else None,
             dataset_sha256=args.dataset_sha256,
+            allow_busy=args.allow_busy,
             pg_url_file=Path(args.pg_url_file) if args.pg_url_file else None,
             pg_ca_cert=args.pg_ca_cert,
         )
