@@ -310,7 +310,10 @@ fn row(id: &str, ns: &str, at: &str) -> Memory {
         content: "pull-path outbound scope row".to_string(),
         created_at: at.to_string(),
         updated_at: at.to_string(),
-        metadata: json!({"federation_share": true, "agent_id": SEED_AGENT}),
+        // #8261 — private-row visibility is non-bypassable; outbound-scope
+        // fixture rows use explicit `scope=shared` so the outbound namespace
+        // gate is what decides projection.
+        metadata: json!({"scope": "shared", "federation_share": true, "agent_id": SEED_AGENT}),
         ..Default::default()
     }
 }

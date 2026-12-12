@@ -260,8 +260,10 @@ async fn legacy_unauthored_row_excluded_978() {
     );
 }
 
-/// 2. Legacy row + `federation_share = true` opt-in MUST be projected.
-///    Operator-explicit consent overrides the default-deny.
+/// 2. #8261 supersedes the former #978 `federation_share=true` bypass:
+///    private-row visibility (`is_readable_on_query`) is non-bypassable, so
+///    a scope-absent (private-by-default) legacy row stamped with
+///    `federation_share = true` MUST still be excluded for a non-owner peer.
 #[tokio::test]
 async fn federation_share_opt_in_projects_legacy_row_978() {
     let _env_guard = ENV_LOCK.lock().await;
@@ -283,8 +285,12 @@ async fn federation_share_opt_in_projects_legacy_row_978() {
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
-        1,
-        "operator-explicit federation_share=true MUST opt the legacy row into projection. Got: {body:?}",
+        0,
+        "#8261: federation_share=true MUST NOT bypass private visibility on a scope-absent legacy row. Got: {body:?}",
+    );
+    assert_eq!(
+        body["excluded_for_scope_private"], 1,
+        "#8261: visibility gate must exclude the private-by-default row even with federation_share=true",
     );
 }
 

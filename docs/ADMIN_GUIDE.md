@@ -1677,57 +1677,23 @@ Since #2448 the accept-any posture is **refused by default**: the flag alone no 
 
 **For untrusted networks, ALWAYS use mTLS in both directions AND pin peer server certs.** Set `--client-cert` + `--client-key` on the daemon, `--mtls-allowlist` on the peer's `serve`, and `AI_MEMORY_FED_PEER_FINGERPRINTS` on both.
 
-#### Any valid mTLS peer can dump the full database (issue #239)
+#### Peer namespace scope and private-row visibility on `/sync/since` (issues #239, #948, #8261)
 
-> **OPERATOR ADVISORY — mTLS certificates are full trust anchors.**
-> A compromised peer cert grants access to **every memory in the
-> database**. The sync substrate's threat model trusts the cert and
-> stops there. There is no per-memory authorization layer behind it.
+> **This section previously stated that any valid mTLS peer can paginate the entire database including other agents' `scope: private` memories. That is no longer true — do not re-introduce the old claim.**
 
-`GET /api/v1/sync/since?since=<old-ts>` (or omit `since` to start from
-the epoch) paginates the **entire database**, including:
+`GET /api/v1/sync/since` is **default-deny by namespace and non-bypassable on private-row visibility**:
 
-- `scope: private` memories from other agents' namespaces
-- Memories that `/recall` would have filtered for visibility
-- Memories with `agent_id` belonging to other principals
-- Operator-signed governance rules (the `governance_rules` table is
-  exposed for federation parity)
-- Reflection chains and persona artifacts
-
-This is **documented and intentional** — the trust boundary IS the
-mTLS cert. Sync endpoints deliberately bypass the per-memory
-visibility filtering used by `/recall` because federation needs the
-full row to merge correctly (CRDT-style). The implication is the
-operator must treat every entry on the `--mtls-allowlist` as a
-full-database read principal.
+1. **Per-peer namespace allowlist (`AI_MEMORY_FED_PEER_ATTESTATION`).** Each enrolled peer is mapped to `allowed_namespaces` (for `/sync/since`) and `allowed_sender_agent_ids` (for `/sync/push`). A peer with no scope row receives an empty page (`scope_status: "no_allowlist_default_deny"`) unless the node has **no** configured allowlist and the operator sets the legacy migration knob `AI_MEMORY_FED_SYNC_TRUST_PEER=1` (which the enterprise posture check flags as a weakening and `AI_MEMORY_FED_PEER_ATTESTATION` overrides once configured).
+2. **Outbound peer scope (`AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`).** The serving node additionally enforces the authenticated peer's outbound namespace scope before reading the store.
+3. **Non-bypassable private-row visibility (`is_readable_on_query`, #8261).** Every candidate memory projected by `/sync/since` (on both the `since` and `after_seq` paths, and on both SQLite and PostgreSQL) is filtered through `is_readable_on_query` against the resolved federation caller. A `scope: private` memory (or an absent-scope private-by-default memory) owned by another agent is **never** projected to a non-owner / non-inbox-target peer — neither `metadata.federation_share = true` nor `AI_MEMORY_FED_SYNC_TRUST_PEER=1` bypasses private visibility. Legitimate `scope: shared` and `scope: collective` rows, rows owned by the pulling peer, and inbox rows addressed via `target_agent_id` project cleanly within the peer's allowed namespaces.
 
 **Required operator discipline:**
 
-1. **Allowlist only peers you fully trust at the database level.**
-   Treat each fingerprint as "this principal can read everything".
-   Do not allowlist peers operated by other tenants, other security
-   zones, or other regulatory contexts.
-2. **Compromise model: a peer cert leak == full DB leak.** Plan for
-   cert rotation if a peer host is compromised. SHA-256 fingerprints
-   are easy to rotate (`openssl x509 -outform DER | sha256sum` →
-   replace the line in the allowlist file → SIGHUP `serve`).
-3. **Per-host cert separation.** Issue a distinct client cert per
-   peer host (not a wildcard CA-signed cert that any host could
-   reissue from). This narrows the blast radius of a single host
-   compromise to that host's fingerprint.
-4. **Audit the allowlist on every deployment.** The fingerprint set
-   is the security perimeter — review it the same way you'd review a
-   firewall rule.
-5. **Cross-tenant separation requires separate databases.** If two
-   tenants need isolated memory but want federation within each
-   tenant, run two `ai-memory serve` processes on different ports
-   with non-overlapping `--mtls-allowlist` files. The sync substrate
-   does not enforce namespace-level tenancy across mTLS peers.
+1. **Enroll explicit per-peer namespace allowlists** in `AI_MEMORY_FED_PEER_ATTESTATION` and `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`; leave `AI_MEMORY_FED_SYNC_TRUST_PEER` unset in production.
+2. **Per-host cert separation and rotation.** Issue a distinct client cert per peer host and bind fingerprints to peer ids via `AI_MEMORY_FED_CERT_PEER_BINDING_MAP` (`enforce` mode).
+3. **Cross-tenant separation.** For strict tenant isolation across shared/collective rows, run separate `ai-memory serve` instances with non-overlapping `--mtls-allowlist` and `AI_MEMORY_FED_PEER_ATTESTATION` configurations.
 
-**Shipped peer scope and sender controls.** `AI_MEMORY_FED_PEER_ATTESTATION`
-maps peer ids to `allowed_namespaces` for `/sync/since` and
-`allowed_sender_agent_ids` for `/sync/push`. Issues
-[#238](https://github.com/alphaonedev/ai-memory-mcp/issues/238) and
+Issues [#238](https://github.com/alphaonedev/ai-memory-mcp/issues/238) and
 [#717](https://github.com/alphaonedev/ai-memory-mcp/issues/717) are closed;
 their v0.7 substrate disposition cites [PR #716](https://github.com/alphaonedev/ai-memory-mcp/pull/716).
 That closure does not mean certificate SAN extraction shipped.
