@@ -14,6 +14,9 @@
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
+use ai_memory::approvals::{
+    SyntheticPermissionRule, clear_synthetic_rules_for_test, record_synthetic_rule,
+};
 use ai_memory::db;
 use ai_memory::governance::{
     PermissionRule, RuleDecision, clear_active_permission_rules_for_test,
@@ -281,6 +284,56 @@ fn kg_invalidate_orphan_edge_with_active_k9_rules_refuses_9708() {
     clear_active_permission_rules_for_test();
 
     let err = res.expect_err("orphan edge must refuse when K9 permission rules are active");
+    assert_eq!(err, ai_memory::errors::msg::SOURCE_MEMORY_NOT_FOUND);
+    assert_eq!(
+        link_valid_until(&conn, ABSENT_SOURCE_ID, &tgt_id),
+        None,
+        "edge valid_until must remain untouched"
+    );
+}
+
+/// #9708 Security R2: when K10 synthetic deny rules are active (even with
+/// `AI_MEMORY_AGENT_ID` unset and `active_permission_rules()` empty), an orphan
+/// edge must still refuse fail-closed with `SOURCE_MEMORY_NOT_FOUND` instead of
+/// folding into `DEFAULT_NAMESPACE`.
+#[test]
+fn kg_invalidate_orphan_edge_with_active_k10_synthetic_rule_refuses_9708() {
+    struct ClearSyntheticOnDrop;
+    impl Drop for ClearSyntheticOnDrop {
+        fn drop(&mut self) {
+            clear_synthetic_rules_for_test();
+        }
+    }
+
+    let _lock = lock_env();
+    let _agent = AgentIdEnvGuard::set(None);
+    clear_active_permission_rules_for_test();
+    clear_synthetic_rules_for_test();
+    let _synth_guard = ClearSyntheticOnDrop;
+
+    record_synthetic_rule(SyntheticPermissionRule {
+        action_type: "link".to_string(),
+        namespace: NS_SECRET.to_string(),
+        agent_id: None,
+        decision: "deny".to_string(),
+        recorded_at: chrono::Utc::now().to_rfc3339(),
+    });
+    assert!(
+        ai_memory::permissions::active_permission_rules().is_empty(),
+        "precondition: static K9 permission rules must be empty"
+    );
+
+    let conn = fresh_conn();
+    let tgt_id = seed_memory(&conn, NS_SECRET, VICTIM, "k10-tgt");
+    seed_orphan_edge(&conn, ABSENT_SOURCE_ID, &tgt_id);
+
+    let params = json!({
+        "source_id": ABSENT_SOURCE_ID,
+        "target_id": tgt_id,
+        "relation": RELATION,
+    });
+    let err = handle_kg_invalidate(&conn, Path::new(":memory:"), &params)
+        .expect_err("orphan edge must refuse when a K10 synthetic rule is active");
     assert_eq!(err, ai_memory::errors::msg::SOURCE_MEMORY_NOT_FOUND);
     assert_eq!(
         link_valid_until(&conn, ABSENT_SOURCE_ID, &tgt_id),

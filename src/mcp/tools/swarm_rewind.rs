@@ -128,6 +128,16 @@ pub(crate) fn checkpoint_root_not_found(to: &str) -> String {
     format!("swarm_rewind: checkpoint {to} root memory not found")
 }
 
+/// Render a missing resolved root using ONLY the caller-supplied `to` token
+/// (#3713 stored-reference discipline: never echo a stored checkpoint `root_id`).
+fn resolved_target_not_found(to: &str, target_kind: &str) -> String {
+    if target_kind == TARGET_KIND_CHECKPOINT {
+        checkpoint_root_not_found(to)
+    } else {
+        target_not_found(to)
+    }
+}
+
 fn resolve_rewind_target(
     conn: &rusqlite::Connection,
     to: &str,
@@ -271,7 +281,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
             ))
         })?
         else {
-            return Err(SwarmRewindError(target_not_found(&root_id)));
+            return Err(SwarmRewindError(resolved_target_not_found(to, target_kind)));
         };
         let agent_id = crate::identity::resolve_governance_subject(
             params[param_names::AGENT_ID].as_str(),
@@ -320,7 +330,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
         let Some(root) = db::get_any(conn, &root_id)
             .map_err(|e| SwarmRewindError(crate::mcp::error_text::mcp_foreign_err("get", e)))?
         else {
-            return Err(SwarmRewindError(target_not_found(&root_id)));
+            return Err(SwarmRewindError(resolved_target_not_found(to, target_kind)));
         };
         if !crate::visibility::caller_owns_for_mutation(
             &root,

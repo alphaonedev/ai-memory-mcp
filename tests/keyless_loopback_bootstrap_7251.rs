@@ -164,8 +164,12 @@ fn keyless_loopback_mints_0600_key_once_and_never_relogs_7251() {
         "first keyless loopback boot must print the minted key once; log:\n{log1}"
     );
     assert!(
-        log1.contains("v1.1.0"),
-        "first keyless loopback boot must WARN that v1.1.0 flips auth-on-by-default; log:\n{log1}"
+        log1.contains("NOT yet enforced in v1.0.x"),
+        "first keyless loopback boot banner must clarify the key is not yet enforced in v1.0.x; log:\n{log1}"
+    );
+    assert!(
+        log1.contains("v1.1.0") && log1.contains("copy this key into top-level"),
+        "first keyless loopback boot must WARN that v1.1.0 flips auth-on-by-default with adoption guidance; log:\n{log1}"
     );
 
     // Boot 2: subsequent keyless loopback boot must NEVER re-log the key.

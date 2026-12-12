@@ -108,14 +108,17 @@ pub fn handle_kg_invalidate(
     // A failed read is ALWAYS returned as a sanitized error (never folded into
     // `DEFAULT_NAMESPACE`). An absent source row (orphan edge) refuses
     // fail-closed with `SOURCE_MEMORY_NOT_FOUND` (matching the HTTP twin in
-    // `src/handlers/kg.rs`) whenever an enforced caller is active OR K9
-    // permission rules are active, so neither the K9 namespace scope nor the
-    // #1778 owner gate can ever be bypassed by an orphan edge.
+    // `src/handlers/kg.rs`) whenever an enforced caller is active OR K9/K10
+    // permission rules (static or synthetic) are active, so neither the K9/K10
+    // namespace scope nor the #1778 owner gate can ever be bypassed by an
+    // orphan edge.
     let enforced_caller = crate::identity::resolve_read_visibility_caller();
     let source_mem = db::get_any(conn, source_id)
         .map_err(|e| crate::mcp::error_text::mcp_foreign_err("kg_invalidate source lookup", e))?;
     if source_mem.is_none()
-        && (enforced_caller.is_some() || !crate::permissions::active_permission_rules().is_empty())
+        && (enforced_caller.is_some()
+            || !crate::permissions::active_permission_rules().is_empty()
+            || !crate::approvals::list_synthetic_rules().is_empty())
     {
         return Err(crate::errors::msg::SOURCE_MEMORY_NOT_FOUND.into());
     }
