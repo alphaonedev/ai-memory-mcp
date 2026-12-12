@@ -511,21 +511,24 @@ fn live_report_counts_and_names_in_bundle_order_10388() {
     assert_eq!(genuine.attest_level.as_deref(), Some(SELF_SIGNED));
 }
 
-/// #10386: the carried cids are restored byte for byte with the lineage DAG
-/// OFF (the pre-fix lane bound NULL).
+/// #10386 / #9487: matching carried cids are restored byte for byte with the
+/// lineage DAG OFF (the pre-#10386 lane bound NULL), while a mismatched
+/// carried cid for a present endpoint is refused (#9487).
 #[test]
 fn live_carried_cids_restored_with_dag_off_10386() {
     let _dag = dag(false);
     let (conn, _) = fresh_db("cid-off");
     let (s, d) = (uuid(7, 1), uuid(7, 2));
     seed_endpoints(&conn, &[&s, &d]);
+    let s_cid = memory_cid(&conn, &s).expect("source cid");
+    let d_cid = memory_cid(&conn, &d).expect("target cid");
     let mut link = live_link(&s, &d, "ai:cid-observer-10386", None, None);
-    link.source_cid = Some(CARRIED_SOURCE_CID.into());
-    link.target_cid = Some(CARRIED_TARGET_CID.into());
+    link.source_cid = Some(s_cid.clone());
+    link.target_cid = Some(d_cid.clone());
     import_full_envelope(&conn, &envelope(vec![link], Vec::new()), &opts()).expect("import lands");
     let row = link_row(&conn, "memory_links", &s, &d).expect("row landed");
-    assert_eq!(row.source_cid.as_deref(), Some(CARRIED_SOURCE_CID));
-    assert_eq!(row.target_cid.as_deref(), Some(CARRIED_TARGET_CID));
+    assert_eq!(row.source_cid.as_deref(), Some(s_cid.as_str()));
+    assert_eq!(row.target_cid.as_deref(), Some(d_cid.as_str()));
     assert_eq!(
         row.attest_level.as_deref(),
         Some(UNSIGNED),
@@ -533,17 +536,33 @@ fn live_carried_cids_restored_with_dag_off_10386() {
     );
 }
 
-/// #10386: with the DAG ON the carried cid beats the one derived from the
-/// destination endpoint, and an uncarried cid is still derived.
+/// #10386 / #9487: with the DAG ON a mismatched carried cid for a present
+/// endpoint fails closed (never overriding local truth), a matching carried
+/// cid lands, and an uncarried cid is still derived.
 #[test]
 fn live_carried_cid_beats_derived_with_dag_on_10386() {
     let _dag = dag(true);
     let (conn, _) = fresh_db("cid-on");
     let (s, d, e) = (uuid(8, 1), uuid(8, 2), uuid(8, 3));
     seed_endpoints(&conn, &[&s, &d, &e]);
+    let s_cid = memory_cid(&conn, &s).expect("source cid");
+    let d_cid = memory_cid(&conn, &d).expect("target cid");
+
+    // Mismatched carried cid for a present endpoint is refused (#9487).
+    let mut forged = live_link(&s, &d, "ai:cid-observer-10386", None, None);
+    forged.source_cid = Some(CARRIED_SOURCE_CID.into());
+    forged.target_cid = Some(CARRIED_TARGET_CID.into());
+    let err = import_full_envelope(&conn, &envelope(vec![forged], Vec::new()), &opts())
+        .expect_err("#9487: mismatched carried cid for present endpoint must fail closed");
+    assert!(
+        format!("{err:#}").contains(ai_memory::portability::link_restore::LINK_SOURCE_CID_MISMATCH),
+        "unexpected error: {err:#}"
+    );
+
+    // Matching carried cid lands and uncarried cid still derives from endpoint.
     let mut carried = live_link(&s, &d, "ai:cid-observer-10386", None, None);
-    carried.source_cid = Some(CARRIED_SOURCE_CID.into());
-    carried.target_cid = Some(CARRIED_TARGET_CID.into());
+    carried.source_cid = Some(s_cid.clone());
+    carried.target_cid = Some(d_cid.clone());
     let derived = live_link(&s, &e, "ai:cid-observer-10386", None, None);
     import_full_envelope(
         &conn,
@@ -552,10 +571,10 @@ fn live_carried_cid_beats_derived_with_dag_on_10386() {
     )
     .expect("import lands");
     let row = link_row(&conn, "memory_links", &s, &d).expect("carried row");
-    assert_eq!(row.source_cid.as_deref(), Some(CARRIED_SOURCE_CID));
-    assert_eq!(row.target_cid.as_deref(), Some(CARRIED_TARGET_CID));
+    assert_eq!(row.source_cid.as_deref(), Some(s_cid.as_str()));
+    assert_eq!(row.target_cid.as_deref(), Some(d_cid.as_str()));
     let back = link_row(&conn, "memory_links", &s, &e).expect("derived row");
-    assert_eq!(back.source_cid, memory_cid(&conn, &s));
+    assert_eq!(back.source_cid, Some(s_cid));
     assert_eq!(back.target_cid, memory_cid(&conn, &e));
 }
 

@@ -16,12 +16,16 @@ src/cli/reown.rs:actor
 # CLI admin lane (same structural credential gate as `quarantine` and `reown`;
 # `actor` is the resolved CLI principal recorded as the signed rewind issuer).
 src/cli/commands/swarm_rewind.rs:actor
+# #9220 — `src/cli/curator.rs` sweep read (`store_backed_consolidation_sweep`)
+# uses `for_agent(AI_CURATOR)`. Remaining `for_admin(AI_CURATOR)` sites are the
+# operator-invoked CLI admin verbs `--prune-reports` and `--rollback`.
 src/cli/curator.rs:AI_CURATOR
 src/cli/stop.rs:AI_OPERATOR
+# #8758 / #9220 — `ConsolidationPass` never calls `store.list`; its admin ctx is
+# used only for substrate-maintenance writes (`consolidate`, `_curator/rollback`
+# write-ahead, Stage-6 rollback) over caller-supplied, partition-checked clusters.
 src/curator/compaction.rs:CONSOLIDATOR_AGENT_ID
-src/curator/decorrelation_probe.rs:agent_id
 src/curator/reflection_pass.rs:agent_id
-src/curator/transcript_classify_pass.rs:agent_id
 # FBL-22 (#2342) — postgres serve maintenance loop (spawn_postgres_maintenance_
 # loop_if_enabled): the periodic archive_purge must cover EVERY owner's stale
 # archives, mirroring the sqlite loop's unscoped db::auto_purge_archive. The

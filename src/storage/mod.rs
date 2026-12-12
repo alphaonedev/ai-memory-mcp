@@ -9099,19 +9099,44 @@ pub fn find_synthesis_candidates(
 // at the module root above for `db::LINK_CYCLE_ERR_PREFIX` path
 // stability.
 
+/// Result of probing `memories.cid` for an endpoint id (#9487): distinguishes
+/// an absent endpoint row (tombstone-resilience) from a present row whose
+/// `cid` column may be `Some(cid)` or `None` (pre-v74 legacy NULL).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoredMemoryCid {
+    /// No row with `id` exists in `memories`.
+    Absent,
+    /// A row with `id` exists in `memories`, carrying this `cid` (or `None`).
+    Present(Option<String>),
+}
+
+/// #9487 — read a memory's schema-v74 content-id (`memories.cid`) together
+/// with whether the row exists at all, so portability link restore can fail
+/// closed when a bundle-carried mirror cid disagrees with a present endpoint's
+/// stored cid while preserving carried cids only when the endpoint is absent.
+pub(crate) fn read_memory_cid_presence(conn: &Connection, id: &str) -> Result<StoredMemoryCid> {
+    use rusqlite::OptionalExtension;
+    let row = conn
+        .query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?;
+    Ok(match row {
+        Some(cid) => StoredMemoryCid::Present(cid),
+        None => StoredMemoryCid::Absent,
+    })
+}
+
 /// v0.9.0 G13-mem (#1859) — read a memory's schema-v74 content-id
 /// (`memories.cid`), or `None` when the row is absent or carries no cid
 /// (legacy NULL). A schema older than v74 is a named `Err` (#9435). Used to stamp the lineage-DAG `source_cid` /
 /// `target_cid` mirror columns on link write.
 pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    let cid = conn.query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
-        r.get::<_, Option<String>>(0)
-    });
-    let cid = cid.optional();
-    Ok(cid
-        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?
-        .flatten())
+    Ok(match read_memory_cid_presence(conn, id)? {
+        StoredMemoryCid::Present(cid) => cid,
+        StoredMemoryCid::Absent => None,
+    })
 }
 
 /// v0.9.0 G13-mem (#1859) — is a would-be lineage edge FORWARD (i.e. does

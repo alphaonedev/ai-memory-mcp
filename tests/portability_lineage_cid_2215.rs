@@ -234,3 +234,169 @@ fn legacy_bundle_without_dag_leaves_null() {
     // Restore the default OFF posture for any subsequent test acquiring the lock.
     ai_memory::config::set_lineage_dag(false);
 }
+
+/// #9487 — a bundle carrying a `source_cid` that disagrees with the present
+/// source endpoint's stored `memories.cid` MUST fail closed (both DAG on and
+/// DAG off) and write zero link rows.
+#[test]
+fn mismatched_source_cid_for_present_endpoint_is_rejected_9487() {
+    let _g = flag_guard();
+    for dag_on in [true, false] {
+        ai_memory::config::set_lineage_dag(true);
+        let src = open_mem_db();
+        let (mut parsed, _child_cid, _parent_cid) = seed_linked_pair(&src);
+        for l in &mut parsed.links {
+            l.source_cid = Some("bafy-forged-source-9487".to_string());
+        }
+
+        ai_memory::config::set_lineage_dag(dag_on);
+        let dst = open_mem_db();
+        let err = import::import_full_envelope(&dst, &parsed, &default_import_opts())
+            .expect_err("mismatched source_cid must fail closed");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("bundle source_cid does not match the present source memory's stored cid"),
+            "dag_on={dag_on}: expected exact source_cid mismatch refusal, got: {msg}"
+        );
+        let count: i64 = dst
+            .query_row("SELECT COUNT(*) FROM memory_links", [], |r| r.get(0))
+            .expect("count memory_links");
+        assert_eq!(count, 0, "dag_on={dag_on}: no link row may land on refusal");
+    }
+    ai_memory::config::set_lineage_dag(false);
+}
+
+/// #9487 — a bundle carrying a `target_cid` that disagrees with the present
+/// target endpoint's stored `memories.cid` MUST fail closed (both DAG on and
+/// DAG off) and write zero link rows.
+#[test]
+fn mismatched_target_cid_for_present_endpoint_is_rejected_9487() {
+    let _g = flag_guard();
+    for dag_on in [true, false] {
+        ai_memory::config::set_lineage_dag(true);
+        let src = open_mem_db();
+        let (mut parsed, _child_cid, _parent_cid) = seed_linked_pair(&src);
+        for l in &mut parsed.links {
+            l.target_cid = Some("bafy-forged-target-9487".to_string());
+        }
+
+        ai_memory::config::set_lineage_dag(dag_on);
+        let dst = open_mem_db();
+        let err = import::import_full_envelope(&dst, &parsed, &default_import_opts())
+            .expect_err("mismatched target_cid must fail closed");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("bundle target_cid does not match the present target memory's stored cid"),
+            "dag_on={dag_on}: expected exact target_cid mismatch refusal, got: {msg}"
+        );
+        let count: i64 = dst
+            .query_row("SELECT COUNT(*) FROM memory_links", [], |r| r.get(0))
+            .expect("count memory_links");
+        assert_eq!(count, 0, "dag_on={dag_on}: no link row may land on refusal");
+    }
+    ai_memory::config::set_lineage_dag(false);
+}
+
+/// #9487 — if a present endpoint row in `memories` has `cid IS NULL` (unstamped
+/// legacy row), a bundle-carried unsigned mirror CID still disagrees with local
+/// truth and MUST fail closed rather than attaching an unverified CID.
+#[test]
+fn present_endpoint_with_null_cid_rejects_carried_cid_9487() {
+    let _g = flag_guard();
+    ai_memory::config::set_lineage_dag(true);
+    let src = open_mem_db();
+    let (mut parsed, _child_cid, _parent_cid) = seed_linked_pair(&src);
+    // Keep only the links in the bundle; pre-seed endpoints in dst with cid = NULL.
+    parsed.memories.clear();
+
+    let dst = open_mem_db();
+    db::insert(
+        &dst,
+        &make_mem(PARENT, "parent-claim", "2026-01-01T00:00:00Z"),
+    )
+    .expect("seed parent");
+    db::insert(
+        &dst,
+        &make_mem(CHILD, "child-reflection", "2026-02-01T00:00:00Z"),
+    )
+    .expect("seed child");
+    dst.execute(
+        "UPDATE memories SET cid = NULL WHERE id = ?1",
+        params![CHILD],
+    )
+    .expect("null child cid");
+
+    let err = import::import_full_envelope(&dst, &parsed, &default_import_opts())
+        .expect_err("present endpoint with NULL cid must refuse carried source_cid");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("bundle source_cid does not match the present source memory's stored cid"),
+        "expected exact source_cid mismatch refusal, got: {msg}"
+    );
+    ai_memory::config::set_lineage_dag(false);
+}
+
+/// #9487 — tombstone-resilience case: when an endpoint row is ABSENT from
+/// `memories` (e.g., an `archived_memory_links` snapshot after erasure or
+/// archival), the bundle-carried `source_cid` / `target_cid` IS preserved;
+/// when an endpoint IS present in `memories` with a differing CID, even an
+/// `archived_memory_links` row fails closed.
+#[test]
+fn absent_endpoint_tombstone_resilience_preserves_bundle_cid_9487() {
+    let _g = flag_guard();
+    ai_memory::config::set_lineage_dag(true);
+
+    let src = open_mem_db();
+    let (mut parsed, child_cid, parent_cid) = seed_linked_pair(&src);
+    // Clear live memories/links and place an archived link whose endpoints are ABSENT.
+    parsed.memories.clear();
+    parsed.links.clear();
+    parsed
+        .archived_memory_links
+        .push(ai_memory::portability::dto::ArchivedMemoryLinkDto {
+            source_id: CHILD.to_string(),
+            target_id: PARENT.to_string(),
+            relation: "derived_from".to_string(),
+            created_at: "2026-02-01T00:00:00Z".to_string(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            archived_at: "2026-03-01T00:00:00Z".to_string(),
+            source_cid: Some(child_cid.clone()),
+            target_cid: Some(parent_cid.clone()),
+        });
+
+    // (a) Both endpoints absent -> bundle CIDs preserved verbatim.
+    let dst_absent = open_mem_db();
+    import::import_full_envelope(&dst_absent, &parsed, &default_import_opts())
+        .expect("absent-endpoint archived link must succeed");
+    let (asc, atc): (Option<String>, Option<String>) = dst_absent
+        .query_row(
+            "SELECT source_cid, target_cid FROM archived_memory_links \
+             WHERE source_id = ?1 AND target_id = ?2",
+            params![CHILD, PARENT],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("read archived link cids");
+    assert_eq!(asc.as_deref(), Some(child_cid.as_str()));
+    assert_eq!(atc.as_deref(), Some(parent_cid.as_str()));
+
+    // (b) Target endpoint PRESENT with a different CID -> fails closed!
+    let dst_present = open_mem_db();
+    db::insert(
+        &dst_present,
+        &make_mem(PARENT, "different-parent-content", "2026-01-01T00:00:00Z"),
+    )
+    .expect("seed differing parent");
+    let err = import::import_full_envelope(&dst_present, &parsed, &default_import_opts())
+        .expect_err("archived link with mismatched present target cid must fail closed");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("bundle target_cid does not match the present target memory's stored cid"),
+        "expected exact target_cid mismatch refusal, got: {msg}"
+    );
+
+    ai_memory::config::set_lineage_dag(false);
+}
