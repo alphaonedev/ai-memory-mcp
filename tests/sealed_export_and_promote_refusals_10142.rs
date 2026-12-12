@@ -21,6 +21,9 @@ use ai_memory::identity::test_agent_id::AgentIdOverride;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 #[cfg(feature = "sal")]
 use ai_memory::store::MemoryStore;
+#[cfg(feature = "sal-postgres")]
+#[path = "common/postgres_env.rs"]
+mod postgres_env;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -762,4 +765,373 @@ async fn http_store_backed_export_reflection_returns_409_on_sealed_members_10142
                 .contains("plain reflection body 10142")
         );
     }
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn seed_pg_pair(
+    store: &ai_memory::store::postgres::PostgresStore,
+    pool: &sqlx::PgPool,
+    label: &str,
+    run: &str,
+    rfl_spec: MemberSpec,
+    src_spec: MemberSpec,
+) -> (String, String) {
+    use ai_memory::models::{MemoryLink, MemoryLinkRelation};
+    use ai_memory::store::CallerContext;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let src_id = uuid::Uuid::new_v4().to_string();
+    let rfl_id = uuid::Uuid::new_v4().to_string();
+    let src = Memory {
+        id: src_id.clone(),
+        namespace: SEALED_NS_10142.to_string(),
+        tier: Tier::Long,
+        memory_kind: MemoryKind::Observation,
+        title: format!("pg-src-{label}-{run}"),
+        content: if src_spec.sealed {
+            SEALED_CANARY.to_string()
+        } else {
+            format!("pg plain source {label}")
+        },
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        metadata: metadata_for(src_spec.seen),
+        ..Default::default()
+    };
+    let rfl = Memory {
+        id: rfl_id.clone(),
+        namespace: SEALED_NS_10142.to_string(),
+        tier: Tier::Mid,
+        memory_kind: MemoryKind::Reflection,
+        title: format!("pg-rfl-{label}-{run}"),
+        content: if rfl_spec.sealed {
+            SEALED_CANARY.to_string()
+        } else {
+            format!("pg plain reflection {label}")
+        },
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        metadata: metadata_for(rfl_spec.seen),
+        reflection_depth: 1,
+        ..Default::default()
+    };
+    let alice_ctx = CallerContext::for_agent(ALICE);
+    store.store(&alice_ctx, &src).await.expect("store PG src");
+    store.store(&alice_ctx, &rfl).await.expect("store PG rfl");
+    let link = MemoryLink {
+        source_id: rfl_id.clone(),
+        target_id: src_id.clone(),
+        relation: MemoryLinkRelation::ReflectsOn,
+        created_at: now,
+        signature: None,
+        observed_by: Some(ALICE.to_string()),
+        valid_from: None,
+        valid_until: None,
+        attest_level: None,
+        source_cid: None,
+        target_cid: None,
+    };
+    store.link(&alice_ctx, &link).await.expect("link PG pair");
+
+    for (id, spec) in [(&rfl_id, rfl_spec), (&src_id, src_spec)] {
+        if spec.sealed {
+            let res = sqlx::query(
+                "UPDATE memories SET content = '', encrypted_envelope = $1 WHERE id = $2",
+            )
+            .bind(seal_canary_for_alice())
+            .bind(id)
+            .execute(pool)
+            .await
+            .expect("seal PG memory row");
+            assert_eq!(res.rows_affected(), 1, "sealed one PG row for {label}");
+        }
+    }
+    (rfl_id, src_id)
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn assert_pg_export_sealed_409(
+    router: &axum::Router,
+    memory_id: &str,
+    expected_sealed_id: &str,
+    format: &str,
+    label: &str,
+) {
+    for caller in [ALICE, ADMIN] {
+        let (status, body) = post_json(
+            router,
+            caller,
+            EXPORT_PATH,
+            json!({"memory_id": memory_id, "format": format}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{label} ({caller}): {body}");
+        assert_eq!(
+            body["code"],
+            json!(ai_memory::errors::error_codes::SEALED_EXPORT_REFUSED)
+        );
+        assert_eq!(
+            body["error"],
+            json!(expected_sealed_refusal(expected_sealed_id))
+        );
+        assert_no_canary(&body.to_string(), label);
+    }
+}
+
+/// #10142 (live PostgreSQL `PostgresStore::load_reflection_for_export` + HTTP
+/// `POST /api/v1/memory_export_reflection` PG arm) — verifies every refusal and
+/// happy-path cell against a real `PostgresStore` inside an isolated schema:
+/// - visible sealed reflection (`409 SEALED_EXPORT_REFUSED`, canary absent, never decrypted)
+/// - visible sealed `reflects_on` source (`409 SEALED_EXPORT_REFUSED` naming source id, canary absent)
+/// - hidden sealed reflection & hidden sealed `reflects_on` source (`400 reflection not found`, zero oracle)
+/// - tombstoned reflection & quarantined `reflects_on` source (`400 reflection not found`)
+/// - non-reflection observation (`400 memory is not a reflection`)
+/// - unsealed reflection + source happy path (`200 OK`, `md` & `json`)
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn native_pg_export_reflection_sealed_and_visibility_matrix_10142() {
+    use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{CallerContext, StoreError};
+
+    let Some(env) = postgres_env::PostgresTestEnv::new("sealed_export_10142").await else {
+        eprintln!(
+            "skip: native_pg_export_reflection_sealed_and_visibility_matrix_10142 requires AI_MEMORY_TEST_POSTGRES_URL"
+        );
+        return;
+    };
+    let url = env.url().to_owned();
+    let store = Arc::new(
+        PostgresStore::connect(&url)
+            .await
+            .expect("connect PostgresStore"),
+    );
+    let pool = sqlx::PgPool::connect(&url)
+        .await
+        .expect("connect direct PgPool for sealing/lifecycle setup");
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let scratch_dir = tempfile::tempdir().expect("scratch sqlite dir");
+    let dummy_path = scratch_dir.path().join("unused.db");
+    let (router, _sidecar) =
+        build_test_router(&dummy_path, StorageBackend::Postgres, Some(store.clone()));
+
+    // 1. Visible sealed reflection -> direct StoreError::SealedExportRefused + HTTP 409;
+    //    hidden sealed reflection -> StoreError::NotFound + HTTP 400 (zero oracle).
+    {
+        let (rfl_id, _src_id) = seed_pg_pair(
+            &store,
+            &pool,
+            "sealed-rfl",
+            &run,
+            member(Seen::ByAliceOnly, true),
+            member(Seen::ByAll, false),
+        )
+        .await;
+        // Prove the sealed fixture genuinely decrypts on direct `store.get` for ALICE.
+        let decrypted = store
+            .get(&CallerContext::for_agent(ALICE), &rfl_id)
+            .await
+            .expect("fixture envelope must be decryptable on direct get");
+        assert_eq!(decrypted.content, SEALED_CANARY);
+
+        // Direct trait call refuses before decrypt.
+        let err = store
+            .load_reflection_for_export(&CallerContext::for_agent(ALICE), &rfl_id)
+            .await
+            .expect_err("PG load_reflection_for_export must refuse sealed reflection");
+        assert!(
+            matches!(
+                &err,
+                StoreError::SealedExportRefused(r)
+                    if r.table == ai_memory::export_sealed::tables::MEMORIES
+                        && r.count == 1
+                        && r.first_id == rfl_id
+            ),
+            "unexpected PG error: {err:?}"
+        );
+        assert_no_canary(&err.to_string(), "pg trait sealed reflection");
+
+        assert_pg_export_sealed_409(&router, &rfl_id, &rfl_id, "md", "pg http sealed reflection")
+            .await;
+
+        // Hidden sealed reflection for BOB -> NotFound / 400 reflection not found.
+        let bob_err = store
+            .load_reflection_for_export(&CallerContext::for_agent(BOB), &rfl_id)
+            .await
+            .expect_err("bob must not see private sealed reflection");
+        assert!(
+            matches!(&bob_err, StoreError::NotFound { id } if id == &rfl_id),
+            "expected NotFound for hidden sealed rfl, got {bob_err:?}"
+        );
+        let (status, body) = post_json(
+            &router,
+            BOB,
+            EXPORT_PATH,
+            json!({"memory_id": rfl_id, "format": "md"}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "pg hidden sealed rfl: {body}"
+        );
+        assert_eq!(body["error"], json!(expected_not_found(&rfl_id)));
+        assert_no_canary(&body.to_string(), "pg http hidden sealed reflection");
+    }
+
+    // 2. Visible sealed reflects_on source -> 409 naming source_id;
+    //    hidden sealed reflects_on source -> 400 reflection not found.
+    {
+        let (rfl_id, src_id) = seed_pg_pair(
+            &store,
+            &pool,
+            "sealed-src",
+            &run,
+            member(Seen::ByAll, false),
+            member(Seen::ByAliceOnly, true),
+        )
+        .await;
+        let err = store
+            .load_reflection_for_export(&CallerContext::for_agent(ALICE), &rfl_id)
+            .await
+            .expect_err("PG load_reflection_for_export must refuse sealed source");
+        assert!(
+            matches!(
+                &err,
+                StoreError::SealedExportRefused(r)
+                    if r.table == ai_memory::export_sealed::tables::MEMORIES
+                        && r.count == 1
+                        && r.first_id == src_id
+            ),
+            "unexpected PG source error: {err:?}"
+        );
+        assert_no_canary(&err.to_string(), "pg trait sealed source");
+
+        assert_pg_export_sealed_409(&router, &rfl_id, &src_id, "json", "pg http sealed source")
+            .await;
+
+        let (status, body) = post_json(
+            &router,
+            BOB,
+            EXPORT_PATH,
+            json!({"memory_id": rfl_id, "format": "md"}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "pg hidden sealed src: {body}"
+        );
+        assert_eq!(body["error"], json!(expected_not_found(&rfl_id)));
+        assert_no_canary(&body.to_string(), "pg http hidden sealed source");
+    }
+
+    // 3. Tombstoned reflection and quarantined reflects_on source -> 400 reflection not found.
+    {
+        let (tomb_rfl_id, _) = seed_pg_pair(
+            &store,
+            &pool,
+            "tombstoned-rfl",
+            &run,
+            member(Seen::ByAll, false),
+            member(Seen::ByAll, false),
+        )
+        .await;
+        sqlx::query("UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = $1")
+            .bind(&tomb_rfl_id)
+            .execute(&pool)
+            .await
+            .expect("tombstone PG reflection");
+        let (status, body) = post_json(
+            &router,
+            ALICE,
+            EXPORT_PATH,
+            json!({"memory_id": tomb_rfl_id, "format": "md"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "pg tombstoned rfl: {body}");
+        assert_eq!(body["error"], json!(expected_not_found(&tomb_rfl_id)));
+
+        let (quar_rfl_id, quar_src_id) = seed_pg_pair(
+            &store,
+            &pool,
+            "quarantined-src",
+            &run,
+            member(Seen::ByAll, false),
+            member(Seen::ByAll, false),
+        )
+        .await;
+        sqlx::query("UPDATE memories SET lifecycle_state = 'quarantined' WHERE id = $1")
+            .bind(&quar_src_id)
+            .execute(&pool)
+            .await
+            .expect("quarantine PG source");
+        let (status, body) = post_json(
+            &router,
+            ALICE,
+            EXPORT_PATH,
+            json!({"memory_id": quar_rfl_id, "format": "md"}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "pg quarantined src: {body}"
+        );
+        assert_eq!(body["error"], json!(expected_not_found(&quar_rfl_id)));
+    }
+
+    // 4. Non-reflection observation -> 400 memory is not a reflection;
+    //    unsealed reflection + source -> 200 OK (md & json).
+    {
+        let (rfl_id, src_id) = seed_pg_pair(
+            &store,
+            &pool,
+            "plain-happy",
+            &run,
+            member(Seen::ByAll, false),
+            member(Seen::ByAll, false),
+        )
+        .await;
+        let (status, body) = post_json(
+            &router,
+            ALICE,
+            EXPORT_PATH,
+            json!({"memory_id": src_id, "format": "md"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "pg non-reflection: {body}");
+        assert_eq!(
+            body["error"],
+            json!(format!("memory is not a reflection: {src_id}"))
+        );
+
+        for format in ["md", "json"] {
+            let (status, body) = post_json(
+                &router,
+                ALICE,
+                EXPORT_PATH,
+                json!({"memory_id": rfl_id, "format": format}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "pg plain happy ({format}): {body}");
+            assert!(
+                body["content"]
+                    .as_str()
+                    .expect("pg content string")
+                    .contains("pg plain reflection plain-happy")
+            );
+            assert!(
+                body["suggested_filename"]
+                    .as_str()
+                    .expect("suggested_filename")
+                    .ends_with(&format!(".{format}"))
+            );
+        }
+    }
+
+    // Close handles before dropping `env` so `DROP SCHEMA ... CASCADE` never blocks.
+    drop(router);
+    drop(store);
+    pool.close().await;
+    drop(env);
 }

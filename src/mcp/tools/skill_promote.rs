@@ -1202,4 +1202,251 @@ mod tests {
             assert_eq!(skill_table_counts(&conn), (0, 0));
         }
     }
+
+    /// #10178 / #10182 (R2 Finding 1a) — pre-commit unsealed hide (`scope=private`
+    /// for another owner) or non-recall-visible lifecycle (`tombstoned` /
+    /// `quarantined`) WITHOUT bumping `updated_at`/`version` MUST refuse inside
+    /// `BEGIN IMMEDIATE` with typed `ReflectionNotFound(reflection_id)` and `(0, 0)`
+    /// skill/resource rows.
+    #[test]
+    fn toctou_pre_commit_unsealed_hide_or_lifecycle_change_refuses_not_found_10182() {
+        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+        enum HideMutation {
+            ScopePrivateOtherOwner,
+            TombstoneReflection,
+            QuarantineSource,
+        }
+        for (label, kind) in [
+            (
+                "unsealed source hidden via private scope without version bump",
+                HideMutation::ScopePrivateOtherOwner,
+            ),
+            (
+                "unsealed reflection tombstoned without version bump",
+                HideMutation::TombstoneReflection,
+            ),
+            (
+                "unsealed source quarantined without version bump",
+                HideMutation::QuarantineSource,
+            ),
+        ] {
+            let (conn, _dir) = open_db();
+            let obs_id = insert_observation(&conn, "source", "ns");
+            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+            conn.execute(
+                "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
+                rusqlite::params![
+                    r#"{"agent_id":"ai:alice","scope":"collective"}"#,
+                    &obs_id,
+                    &refl_id,
+                ],
+            )
+            .expect("seed collective metadata");
+            let params = sjson!({
+                "reflection_id": refl_id,
+                "skill_name": "toctou-unsealed-hide",
+                "skill_description": "Must refuse unsealed hide.",
+            });
+            let err = super::handle_skill_promote_for_caller_with_hooks(
+                &conn,
+                &params,
+                None,
+                "ai:bob",
+                Some("ai:bob"),
+                &crate::identity::object_owner::MutationPrincipal::Unbound,
+                |c, member_id, reflection_id, read_caller| {
+                    super::read_and_recheck_unsealed_default(
+                        c,
+                        member_id,
+                        reflection_id,
+                        read_caller,
+                    )
+                },
+                |c| {
+                    match kind {
+                        HideMutation::ScopePrivateOtherOwner => {
+                            c.execute(
+                                "UPDATE memories SET metadata = ?1 WHERE id = ?2",
+                                rusqlite::params![
+                                    r#"{"agent_id":"ai:alice","scope":"private"}"#,
+                                    &obs_id,
+                                ],
+                            )?;
+                        }
+                        HideMutation::TombstoneReflection => {
+                            c.execute(
+                                "UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = ?1",
+                                rusqlite::params![&refl_id],
+                            )?;
+                        }
+                        HideMutation::QuarantineSource => {
+                            c.execute(
+                                "UPDATE memories SET lifecycle_state = 'quarantined' WHERE id = ?1",
+                                rusqlite::params![&obs_id],
+                            )?;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .expect_err(label);
+            assert!(
+                err.downcast_ref::<crate::errors::ReflectionNotFound>()
+                    .is_some(),
+                "{label}: must carry typed ReflectionNotFound root: {err:#}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("reflection not found: {refl_id}"),
+                "{label}"
+            );
+            assert_eq!(skill_table_counts(&conn), (0, 0), "{label}");
+        }
+    }
+
+    /// #10178 / #10182 (R2 Finding 1b) — newly linking a hidden unsealed
+    /// `reflects_on` source before commit MUST refuse with typed
+    /// `ReflectionNotFound(reflection_id)` (byte-identical to a newly linked
+    /// hidden sealed source, zero oracle) and `(0, 0)` skill/resource rows.
+    #[test]
+    fn toctou_pre_commit_newly_linked_hidden_unsealed_source_matches_sealed_10182() {
+        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+        let mut messages = Vec::new();
+        for seal_extra in [false, true] {
+            let (conn, _dir) = open_db();
+            let obs_id = insert_observation(&conn, "source-1", "ns");
+            let hidden_src = insert_observation(&conn, "source-2-hidden", "ns");
+            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+            conn.execute(
+                "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
+                rusqlite::params![
+                    r#"{"agent_id":"ai:alice","scope":"collective"}"#,
+                    &obs_id,
+                    &refl_id,
+                ],
+            )
+            .expect("seed collective metadata");
+            conn.execute(
+                "UPDATE memories SET metadata = ?1 WHERE id = ?2",
+                rusqlite::params![r#"{"agent_id":"ai:alice","scope":"private"}"#, &hidden_src],
+            )
+            .expect("mark extra source private");
+            if seal_extra {
+                conn.execute(
+                    "UPDATE memories SET content = '', encrypted_envelope = ?1 WHERE id = ?2",
+                    rusqlite::params![vec![7_u8, 8, 9], &hidden_src],
+                )
+                .expect("seal hidden source");
+            }
+            let params = sjson!({
+                "reflection_id": refl_id,
+                "skill_name": "toctou-hidden-edge",
+                "skill_description": "Must refuse newly linked hidden source.",
+            });
+            let err = super::handle_skill_promote_for_caller_with_hooks(
+                &conn,
+                &params,
+                None,
+                "ai:bob",
+                Some("ai:bob"),
+                &crate::identity::object_owner::MutationPrincipal::Unbound,
+                |c, member_id, reflection_id, read_caller| {
+                    super::read_and_recheck_unsealed_default(
+                        c,
+                        member_id,
+                        reflection_id,
+                        read_caller,
+                    )
+                },
+                |c| {
+                    c.execute(
+                        "INSERT INTO memory_links (source_id, target_id, relation, created_at, attest_level) \
+                         VALUES (?1, ?2, 'reflects_on', ?3, 'unsigned')",
+                        rusqlite::params![&refl_id, &hidden_src, chrono::Utc::now().to_rfc3339()],
+                    )?;
+                    Ok(())
+                },
+            )
+            .expect_err("newly linked hidden source must refuse");
+            assert!(
+                err.downcast_ref::<crate::errors::ReflectionNotFound>()
+                    .is_some(),
+                "seal_extra={seal_extra}: must carry typed ReflectionNotFound root: {err:#}"
+            );
+            assert_eq!(err.to_string(), format!("reflection not found: {refl_id}"));
+            assert_eq!(skill_table_counts(&conn), (0, 0));
+            messages.push(err.to_string().replace(&refl_id, "<REFL_ID>"));
+        }
+        assert_eq!(
+            messages[0], messages[1],
+            "hidden unsealed and hidden sealed newly-linked sources must be byte-identical"
+        );
+    }
+
+    /// #10178 / #10182 (R2 Finding 1c) — pre-commit in-place scope narrowing
+    /// (`collective` -> `private` for the owner, preserving `updated_at`/`version`
+    /// and staying readable by the owner) MUST refuse with exact
+    /// `row_version_mismatch_msg` (because `RowVersion` binds normalized
+    /// metadata) and leave `(0, 0)` skill/resource rows.
+    #[test]
+    fn toctou_pre_commit_scope_narrowing_without_version_bump_refuses_10182() {
+        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+        for narrow_source in [false, true] {
+            let (conn, _dir) = open_db();
+            let obs_id = insert_observation(&conn, "source", "ns");
+            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+            conn.execute(
+                "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
+                rusqlite::params![
+                    r#"{"agent_id":"ai:alice","scope":"collective"}"#,
+                    &obs_id,
+                    &refl_id,
+                ],
+            )
+            .expect("seed collective metadata");
+            let victim_id = if narrow_source {
+                obs_id.clone()
+            } else {
+                refl_id.clone()
+            };
+            let params = sjson!({
+                "reflection_id": refl_id,
+                "skill_name": "toctou-narrow-scope",
+                "skill_description": "Must refuse in-place scope narrowing.",
+            });
+            let err = super::handle_skill_promote_for_caller_with_hooks(
+                &conn,
+                &params,
+                None,
+                "ai:alice",
+                Some("ai:alice"),
+                &crate::identity::object_owner::MutationPrincipal::Unbound,
+                |c, member_id, reflection_id, read_caller| {
+                    super::read_and_recheck_unsealed_default(
+                        c,
+                        member_id,
+                        reflection_id,
+                        read_caller,
+                    )
+                },
+                |c| {
+                    // In-place metadata narrowing WITHOUT bumping updated_at or version.
+                    c.execute(
+                        "UPDATE memories SET metadata = ?1 WHERE id = ?2",
+                        rusqlite::params![
+                            r#"{"agent_id":"ai:alice","scope":"private"}"#,
+                            &victim_id,
+                        ],
+                    )?;
+                    Ok(())
+                },
+            )
+            .expect_err("in-place scope narrowing must refuse");
+            assert_eq!(
+                err.to_string(),
+                super::super::export_reflection::row_version_mismatch_msg(&victim_id)
+            );
+            assert_eq!(skill_table_counts(&conn), (0, 0));
+        }
+    }
 }
