@@ -51,6 +51,14 @@ pub mod error_codes {
     /// and the write is unsigned / the agent has no bound key. The MCP
     /// store path surfaces the same condition as a plain error string.
     pub const ATTESTATION_FAILED: &str = "ATTESTATION_FAILED";
+    /// #9554 — a signed write requested `on_conflict=version` on an existing
+    /// `(title, namespace)` slot where renaming the title would invalidate the
+    /// caller's Ed25519 write signature (409 CONFLICT).
+    pub const SIGNED_CONFLICT_RENAME_REFUSED: &str = "SIGNED_CONFLICT_RENAME_REFUSED";
+    /// #9555 — a signed write failed closed because the signing process ran a
+    /// less-strict `AI_MEMORY_SECRET_SCREEN_MODE` than the daemon (403 FORBIDDEN,
+    /// naming both modes with zero secret bytes).
+    pub const SECRET_SCREEN_MODE_MISMATCH: &str = "SECRET_SCREEN_MODE_MISMATCH";
     /// #2550 — a create-family write whose caller-supplied `agent_id` /
     /// `metadata.agent_id` disagrees with the authenticated principal (403).
     /// Pre-#2550 the single-create surface returned this refusal untyped and

@@ -818,9 +818,9 @@ pub(crate) fn two_whitespace_fields<'a>(
     lineno: usize,
 ) -> Result<(&'a str, &'a str)> {
     let mut parts = line.split_whitespace();
-    let first = parts
-        .next()
-        .expect("non-empty line has at least one whitespace-delimited field");
+    let Some(first) = parts.next() else {
+        anyhow::bail!("{label} line {lineno}: expected {grammar}, got empty line");
+    };
     let Some(second) = parts.next() else {
         anyhow::bail!("{label} line {lineno}: expected {grammar}, got only `{first}`");
     };
@@ -2316,6 +2316,16 @@ mod tests {
     /// #2448 — the accept-ANY arm is fail-closed at the mode selector, so no
     /// caller can resolve it while server verification is required. The
     /// refusal must name the SECURE remedies before the escape hatch.
+    #[test]
+    fn two_whitespace_fields_returns_err_on_empty_line_9630() {
+        let err = two_whitespace_fields("   \t  ", "pins", "`<host> <fp>`", 7)
+            .expect_err("#9630: empty/whitespace line must return typed Err, never panic");
+        assert!(
+            err.to_string().contains("got empty line"),
+            "unexpected error: {err}"
+        );
+    }
+
     #[test]
     fn select_sync_tls_mode_refuses_accept_any_when_verify_required_2448() {
         let err = select_sync_tls_mode(true, false, true)

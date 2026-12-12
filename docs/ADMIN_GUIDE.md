@@ -1174,6 +1174,23 @@ pre-v0.9 permissive posture (unsigned → `claimed`); any other value falls
 through to the required default, so a typo fails closed. Agent registration
 itself landed earlier as Task 1.3.
 
+- **Signed writes and `on_conflict=version` (#9554):** `title` is part of the
+  signed `SignableWrite` envelope. When a signed store specifies
+  `on_conflict=version` and the title already exists (requiring a server-side
+  rename), the server refuses with `409 SIGNED_CONFLICT_RENAME_REFUSED` naming
+  `on_conflict=version` rather than verifying over a renamed title or
+  persisting an invalid `metadata.write_signature`. Retry with a unique title
+  or `on_conflict=merge`.
+- **Signed writes across mismatched secret-screen modes (#9555):** Forwarded
+  stores carry the signer's active `AI_MEMORY_SECRET_SCREEN_MODE` via the
+  `X-AI-Memory-Secret-Screen-Mode` header. When the signer's screening is at
+  least as strict as the daemon's (e.g., signer `redact`, daemon `off`), the
+  daemon accepts and stores the verified redacted copy as `agent_attested`.
+  When the signer is less strict than the daemon (e.g., signer `off`, daemon
+  `redact` or `refuse`) and secret screening alters or rejects the payload, the
+  daemon fails closed with `403 SECRET_SCREEN_MODE_MISMATCH` naming both modes
+  without echoing any secret text.
+
 ### Resolution precedence
 
 **CLI and MCP (process-scoped):**

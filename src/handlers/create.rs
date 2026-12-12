@@ -1199,6 +1199,22 @@ async fn create_memory_postgres(
         },
         OnConflictMode::Merge => body.title.clone(),
     };
+    // #9554 — `SignableWrite` commits to `title`. When a caller-signed write
+    // specifies `on_conflict=version` onto an existing title that requires a
+    // server-side rename, refuse explicitly naming `on_conflict=version`
+    // instead of verifying over the renamed title (opaque 403) or persisting
+    // a broken `write_signature`.
+    let has_presented_sig = body
+        .signature
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if on_conflict_mode == OnConflictMode::Version
+        && has_presented_sig
+        && resolved_title != body.title
+    {
+        return crate::identity::signed_store_policy::signed_version_conflict_response();
+    }
     // #2550 — THE shared create-funnel projection. Pre-#2550 this was a
     // hand-maintained struct literal duplicated across four write funnels;
     // the two `bulk_create` copies had already drifted (no `kind_provenance`
@@ -1253,23 +1269,38 @@ async fn create_memory_postgres(
                 }
             };
             mem.created_at = signed_created_at.to_string();
-            // #1801→#1954 item 4 — redact to storage form BEFORE the gate
-            // verifies (and before EMIT) so the signed bytes equal the
-            // persisted bytes; the SAL store re-redacts idempotently.
-            crate::identity::attest::redact_before_sign(&mut mem);
-            // #1985 — HTTP direct-write is the network surface (HttpDirect):
-            // required by default.
-            let attest_level = match crate::identity::attest::stamp_attestation_async(
+            // #1801→#1954 item 4 + #9555 — redact and verify with secret-screen
+            // mode reconciliation (accepting a stricter signer's redacted bytes
+            // when the daemon is `off`, and failing closed naming both modes
+            // with zero secret bytes when the signer was less strict).
+            let signer_screen_mode =
+                crate::identity::signed_store_policy::parse_signer_screen_mode(headers);
+            let attest_level = match crate::identity::signed_store_policy::verify_signed_store_async(
                 app.store.as_ref(),
                 &mut mem,
                 agent_id,
-                Some(&sig_bytes),
+                &sig_bytes,
                 crate::identity::attest::WriteSurface::HttpDirect,
+                signer_screen_mode,
             )
             .await
             {
-                Ok(level) => level,
-                Err(e) => {
+                crate::identity::signed_store_policy::SignedAttestOutcome::Verified(level) => level,
+                crate::identity::signed_store_policy::SignedAttestOutcome::ScreenModeMismatch {
+                    signer_mode,
+                    daemon_mode,
+                } => {
+                    tracing::warn!(
+                        signer_mode = signer_mode.as_str(),
+                        daemon_mode = daemon_mode.as_str(),
+                        "attestation failed: secret_screen_mode mismatch (signed async path)"
+                    );
+                    return crate::identity::signed_store_policy::screen_mode_mismatch_response(
+                        signer_mode,
+                        daemon_mode,
+                    );
+                }
+                crate::identity::signed_store_policy::SignedAttestOutcome::Failed(e) => {
                     tracing::warn!(error = %e, "attestation failed (signed path)");
                     return (
                         StatusCode::FORBIDDEN,
@@ -1681,6 +1712,29 @@ async fn create_memory_write(
 ) -> impl IntoResponse {
     // Input validation (cheapest gate first).
     if let Err(e) = validate::RequestValidator::validate_create(&body) {
+        // #9555 — when a signed write arrives from a process advertising a
+        // less-strict secret-screen mode and the daemon's `Refuse` screen
+        // rejects it, return a typed 403 naming both modes with zero secret text.
+        let has_sig = body
+            .signature
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let daemon_mode = crate::secret_screen::screen_mode();
+        if has_sig
+            && daemon_mode == crate::secret_screen::SecretScreenMode::Refuse
+            && let Some(signer_mode) =
+                crate::identity::signed_store_policy::parse_signer_screen_mode(&headers)
+            && signer_mode.strictness() < daemon_mode.strictness()
+            && crate::secret_screen::screen_for_caller(body.title.trim())
+                .and_then(|()| crate::secret_screen::screen_for_caller(&body.content))
+                .is_err()
+        {
+            return crate::identity::signed_store_policy::screen_mode_mismatch_response(
+                signer_mode,
+                daemon_mode,
+            );
+        }
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": e.to_string()})),
@@ -1869,6 +1923,18 @@ async fn create_memory_write_admitted(
             Ok(t) => t,
             Err(resp) => return resp,
         };
+    // #9554 — sqlite twin of the signed `on_conflict=version` rename guard.
+    let has_presented_sig = body
+        .signature
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if on_conflict_mode == crate::mcp::tools::OnConflictMode::Version
+        && has_presented_sig
+        && resolved_title != body.title
+    {
+        return crate::identity::signed_store_policy::signed_version_conflict_response();
+    }
 
     // #2587 — `body.tags.clone()` verbatim; auto-tags are no longer
     // merged in before the durable insert (see the comment near the top
@@ -1924,21 +1990,34 @@ async fn create_memory_write_admitted(
                 }
             };
             mem.created_at = signed_created_at.to_string();
-            // #1801→#1954 item 4 — redact to storage form BEFORE the gate
-            // verifies (and before EMIT) so the signed bytes equal the
-            // persisted bytes; `db::insert` re-redacts idempotently.
-            crate::identity::attest::redact_before_sign(&mut mem);
-            // #1985 — HTTP direct-write is the network surface (HttpDirect):
-            // required by default.
-            let attest_level = match crate::identity::attest::stamp_attestation_sync(
+            // #1801→#1954 item 4 + #9555 — sqlite twin of signed verification
+            // with secret-screen mode reconciliation.
+            let signer_screen_mode =
+                crate::identity::signed_store_policy::parse_signer_screen_mode(&headers);
+            let attest_level = match crate::identity::signed_store_policy::verify_signed_store_sync(
                 &lock.0,
                 &mut mem,
                 &agent_id,
-                Some(&sig_bytes),
+                &sig_bytes,
                 crate::identity::attest::WriteSurface::HttpDirect,
+                signer_screen_mode,
             ) {
-                Ok(level) => level,
-                Err(e) => {
+                crate::identity::signed_store_policy::SignedAttestOutcome::Verified(level) => level,
+                crate::identity::signed_store_policy::SignedAttestOutcome::ScreenModeMismatch {
+                    signer_mode,
+                    daemon_mode,
+                } => {
+                    tracing::warn!(
+                        signer_mode = signer_mode.as_str(),
+                        daemon_mode = daemon_mode.as_str(),
+                        "attestation failed: secret_screen_mode mismatch (sync signed path)"
+                    );
+                    return crate::identity::signed_store_policy::screen_mode_mismatch_response(
+                        signer_mode,
+                        daemon_mode,
+                    );
+                }
+                crate::identity::signed_store_policy::SignedAttestOutcome::Failed(e) => {
                     tracing::warn!(error = %e, "attestation failed (sync signed path)");
                     return (
                         StatusCode::FORBIDDEN,

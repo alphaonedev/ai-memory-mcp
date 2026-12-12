@@ -88,6 +88,107 @@ fn advance_rescan(key: &str, latest: Option<&str>) {
     table.insert(key.to_string(), next);
 }
 
+/// #9600 — in-process composite `(updated_at, id)` tie-group continuation
+/// cursor for a full push page cut mid-tie-group. Durable `sync_state.last_pushed_at`
+/// only advances to timestamps proven completely drained (strictly below a
+/// truncated boundary, or the final timestamp of a short page), so a restart
+/// replays the boundary tie group idempotently while steady-state cycles drain
+/// tie groups larger than `batch_size` without skipping rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TieCursor {
+    updated_at: String,
+    after_id: String,
+}
+
+/// Active boundary tie-group cursors keyed by `(rescan_key, lane)`. Bounded by
+/// at most two entries per configured peer (normal + rescan).
+static TIE_CURSORS: Mutex<BTreeMap<String, TieCursor>> = Mutex::new(BTreeMap::new());
+
+fn tie_cursor_key(key: &str, rescanning: bool) -> String {
+    if rescanning {
+        format!("{key}\u{0}rescan")
+    } else {
+        key.to_string()
+    }
+}
+
+fn read_tie_cursor(cursor_key: &str) -> Option<TieCursor> {
+    let table = TIE_CURSORS.lock().unwrap_or_else(PoisonError::into_inner);
+    table.get(cursor_key).cloned()
+}
+
+fn write_tie_cursor(cursor_key: &str, next: Option<TieCursor>) {
+    let mut table = TIE_CURSORS.lock().unwrap_or_else(PoisonError::into_inner);
+    match next {
+        Some(cursor) => {
+            table.insert(cursor_key.to_string(), cursor);
+        }
+        None => {
+            table.remove(cursor_key);
+        }
+    }
+}
+
+/// #9600 — compute the tie-safe durable watermark advance and the next
+/// in-memory `(updated_at, id)` tie cursor for a non-empty push page.
+fn compute_page_advance(
+    outgoing: &[crate::models::Memory],
+    raw_count: usize,
+    batch_size: usize,
+    active_tie: Option<&TieCursor>,
+) -> (Option<String>, Option<TieCursor>) {
+    let Some(last) = outgoing.last() else {
+        return (None, active_tie.cloned());
+    };
+    if raw_count < batch_size {
+        // Short page: SQL LIMIT did not truncate a boundary tie group, so
+        // every row up through `last.updated_at` is included.
+        return (Some(last.updated_at.clone()), None);
+    }
+    // Full page: may have cut mid-tie-group at `last.updated_at`. Durable
+    // watermark advances only to a timestamp strictly older than the boundary;
+    // the composite cursor resumes within `last.updated_at` after `last.id`.
+    let older_ts = outgoing
+        .iter()
+        .rev()
+        .find(|m| m.updated_at != last.updated_at)
+        .map(|m| m.updated_at.clone())
+        .or_else(|| {
+            active_tie
+                .filter(|tc| tc.updated_at < last.updated_at)
+                .map(|tc| tc.updated_at.clone())
+        });
+    let next_tie = Some(TieCursor {
+        updated_at: last.updated_at.clone(),
+        after_id: last.id.clone(),
+    });
+    (older_ts, next_tie)
+}
+
+fn commit_page_advance(
+    db_path: &Path,
+    local_agent_id: &str,
+    peer_key: &str,
+    rescan_key: &str,
+    cursor_key: &str,
+    rescanning: bool,
+    stored: Option<&str>,
+    safe_durable_ts: Option<&str>,
+    next_tie: Option<TieCursor>,
+) -> Result<()> {
+    if let Some(at) = safe_durable_ts {
+        if !rescanning || stored.is_none_or(|s| at >= s) {
+            let conn = db::open(db_path)?;
+            db::sync_state_record_push(&conn, local_agent_id, peer_key, at)?;
+        }
+        if rescanning {
+            advance_rescan(rescan_key, Some(at));
+        }
+    }
+    write_tie_cursor(cursor_key, next_tie);
+    Ok(())
+}
+
 /// One push window to `peer_url`. Returns the number of memories sent; an
 /// outbound refusal sends nothing and is `Ok(0)`.
 ///
@@ -111,18 +212,41 @@ pub async fn push_window(
         let conn = db::open(db_path)?;
         db::sync_state_last_pushed(&conn, local_agent_id, peer_key)
     };
-    let (since, rescanning) = read_cursor(&key, scope, stored);
-    let outgoing = {
-        let conn = db::open(db_path)?;
-        db::memories_updated_since(&conn, since.as_deref(), batch_size)?
+    let (since, rescanning) = read_cursor(&key, scope, stored.clone());
+    let cursor_key = tie_cursor_key(&key, rescanning);
+    let active_tie = read_tie_cursor(&cursor_key);
+    let (query_since, query_after_id) = match active_tie.as_ref() {
+        Some(tc) => (Some(tc.updated_at.as_str()), Some(tc.after_id.as_str())),
+        None => (since.as_deref(), None),
     };
-    let latest_pushed = outgoing.last().map(|m| m.updated_at.clone());
+    let (outgoing, raw_count) = {
+        let conn = db::open(db_path)?;
+        db::memories_updated_since_cursor_counted(&conn, query_since, query_after_id, batch_size)?
+    };
     if outgoing.is_empty() {
-        if rescanning {
-            advance_rescan(&key, None);
+        if raw_count == 0 {
+            if let Some(tc) = active_tie.as_ref() {
+                // Active tie group is now proven completely drained (0 further
+                // rows at/after `(tc.updated_at, tc.after_id)`).
+                commit_page_advance(
+                    db_path,
+                    local_agent_id,
+                    peer_key,
+                    &key,
+                    &cursor_key,
+                    rescanning,
+                    stored.as_deref(),
+                    Some(tc.updated_at.as_str()),
+                    None,
+                )?;
+            } else if rescanning {
+                advance_rescan(&key, None);
+            }
         }
         return Ok(0);
     }
+    let (safe_durable_ts, next_tie) =
+        compute_page_advance(&outgoing, raw_count, batch_size, active_tie.as_ref());
 
     let body = serde_json::json!({
         (field_names::SENDER_AGENT_ID): local_agent_id,
@@ -135,14 +259,18 @@ pub async fn push_window(
         Ok(scoped) => scoped,
         Err(refusal) => {
             outbound_scope::note_refusal_public(&peer_id, SYNC_DAEMON_PUSH_LANE, &refusal);
-            if refusal == OutboundRefusal::NothingInScope
-                && let Some(at) = latest_pushed.as_deref()
-            {
-                let conn = db::open(db_path)?;
-                db::sync_state_record_push(&conn, local_agent_id, peer_key, at)?;
-                if rescanning {
-                    advance_rescan(&key, Some(at));
-                }
+            if refusal == OutboundRefusal::NothingInScope {
+                commit_page_advance(
+                    db_path,
+                    local_agent_id,
+                    peer_key,
+                    &key,
+                    &cursor_key,
+                    rescanning,
+                    stored.as_deref(),
+                    safe_durable_ts.as_deref(),
+                    next_tie,
+                )?;
             }
             tracing::info!(
                 "sync-daemon: peer={peer_key} pushed=0 ({})",
@@ -198,21 +326,45 @@ pub async fn push_window(
             crate::url_display::network_failure(&e)
         )
     })?;
-    if !resp.status().is_success() {
-        anyhow::bail!("sync-daemon: push status {}", resp.status());
+    let status = resp.status();
+    if !status.is_success() {
+        anyhow::bail!("sync-daemon: push status {status}");
+    }
+    // #9600 — inspect the 2xx body with the shared non-ack classifier before
+    // advancing the push watermark: a receiver that returned 200 with
+    // `skipped > 0` or `unsupported_on_postgres > 0` did not apply the whole
+    // page, so advancing would silently drop those rows.
+    let resp_bytes =
+        super::capped_body::read_body_capped(resp, super::capped_body::push_response_cap())
+            .await
+            .map_err(|e| anyhow::anyhow!("sync-daemon: push response body: {e}"))?;
+    if let Ok(json_body) = serde_json::from_slice::<serde_json::Value>(&resp_bytes)
+        && let Some(reason) = super::sync::success_report_non_ack_reason(&json_body)
+    {
+        tracing::warn!(
+            peer = %peer_key,
+            %status,
+            %reason,
+            "sync-daemon: peer answered 2xx with non-ack report; holding push watermark (#9600)"
+        );
+        return Ok(0);
     }
     let sent = scoped
         .body()
         .get("memories")
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
-    if let Some(at) = latest_pushed.as_deref() {
-        let conn = db::open(db_path)?;
-        db::sync_state_record_push(&conn, local_agent_id, peer_key, at)?;
-        if rescanning {
-            advance_rescan(&key, Some(at));
-        }
-    }
+    commit_page_advance(
+        db_path,
+        local_agent_id,
+        peer_key,
+        &key,
+        &cursor_key,
+        rescanning,
+        stored.as_deref(),
+        safe_durable_ts.as_deref(),
+        next_tie,
+    )?;
     Ok(sent)
 }
 

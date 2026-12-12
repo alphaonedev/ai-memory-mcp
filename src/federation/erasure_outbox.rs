@@ -466,8 +466,10 @@ fn enqueue_unchecked(conn: &Connection, memory_id: &str, namespace: &str, surfac
              (memory_id, peer_id, payload_json, attempt_count, last_error, failed_at) \
          VALUES (?1, ?2, ?3, 1, ?4, ?5) \
          ON CONFLICT(memory_id, peer_id) WHERE replayed_at IS NULL \
-         DO UPDATE SET last_error = excluded.last_error, \
-                       payload_json = excluded.payload_json",
+         DO UPDATE SET attempt_count = 1, \
+                       last_error = excluded.last_error, \
+                       payload_json = excluded.payload_json, \
+                       failed_at = excluded.failed_at",
         rusqlite::params![
             memory_id,
             ALL_PEERS_SENTINEL_PEER_ID,

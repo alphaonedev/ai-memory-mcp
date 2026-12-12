@@ -965,6 +965,20 @@ pub async fn run_daemon(
     .await
 }
 
+/// #9630 (ERRORS-06) — unwrap the loaded pin set for [`tls::SyncTlsMode::Pinning`]
+/// as a typed error instead of panicking via `.expect(...)`.
+///
+/// # Errors
+/// Returns an error when `pins` is `None`.
+pub fn require_sync_tls_pins(
+    pins: Option<tls::PinnedFingerprints>,
+) -> Result<tls::PinnedFingerprints> {
+    let Some(pins) = pins else {
+        anyhow::bail!("sync-daemon: TLS pinning mode selected without a loaded pin set");
+    };
+    Ok(pins)
+}
+
 /// #2448 — the sync-daemon's outbound TLS client, extracted from
 /// [`run_daemon`] so the TLS posture is constructible (and therefore
 /// assertable end-to-end against a real handshake) without entering the
@@ -1022,10 +1036,11 @@ pub async fn build_sync_client(args: &SyncDaemonArgs) -> Result<reqwest::Client>
         tls::server_verify_required(),
     )? {
         tls::SyncTlsMode::Pinning => {
-            // #1678/#1794 — per-host server-cert pinning, fail-closed for
+            // #1678/#1794/#9630 — per-host server-cert pinning, fail-closed for
             // unpinned hosts, carrying the optional mTLS client identity.
+            let pins = require_sync_tls_pins(pins)?;
             let pinning_config = tls::build_rustls_pinning_client_config(
-                pins.expect("pins present in Pinning mode"),
+                pins,
                 args.client_cert.as_deref(),
                 args.client_key.as_deref(),
             )?;

@@ -21941,6 +21941,21 @@ pub fn memories_updated_since_counted(
     since: Option<&str>,
     limit: usize,
 ) -> Result<(Vec<Memory>, usize)> {
+    memories_updated_since_cursor_counted(conn, since, None, limit)
+}
+
+/// #9600 — composite `(updated_at, id)` cursor sibling of
+/// [`memories_updated_since_counted`]. Orders deterministically by
+/// `updated_at ASC, id ASC` and, when `after_id` is `Some` alongside
+/// `since = Some(ts)`, continues within the boundary tie group via the
+/// sargable predicate `updated_at >= ?1 AND (updated_at > ?1 OR id > ?2)`
+/// so a tie group spanning `limit` drains completely without skipping rows.
+pub fn memories_updated_since_cursor_counted(
+    conn: &Connection,
+    since: Option<&str>,
+    after_id: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<Memory>, usize)> {
     // #1028 (HIGH, 2026-05-21) — REVERTED 2026-05-21 via QC pass-2.
     // The first-pass fix added a SAL-level
     // `COALESCE(scope, 'private') <> 'private'` filter here on the
@@ -22035,19 +22050,27 @@ pub fn memories_updated_since_counted(
     // catch-up outbound path (honest caveat: quarantined rows black-hole
     // until dequarantine). No alias in the projection → unqualified column.
     let lifecycle_vis = crate::models::lifecycle_visible_clause("");
-    let rows = match since {
-        None => {
+    let rows = match (since, after_id) {
+        (None, _) => {
             let mut stmt = conn.prepare(&format!(
-                "{base} WHERE 1=1 {lifecycle_vis} ORDER BY updated_at ASC LIMIT ?1"
+                "{base} WHERE 1=1 {lifecycle_vis} ORDER BY updated_at ASC, id ASC LIMIT ?1"
             ))?;
             stmt.query_map(params![limit], row_to_memory_scan)?
                 .collect::<rusqlite::Result<Vec<_>>>()
         }
-        Some(s) => {
+        (Some(s), None) => {
             let mut stmt = conn.prepare(&format!(
-                "{base} WHERE updated_at > ?1 {lifecycle_vis} ORDER BY updated_at ASC LIMIT ?2"
+                "{base} WHERE updated_at > ?1 {lifecycle_vis} ORDER BY updated_at ASC, id ASC LIMIT ?2"
             ))?;
             stmt.query_map(params![s, limit], row_to_memory_scan)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        }
+        (Some(s), Some(id)) => {
+            let mut stmt = conn.prepare(&format!(
+                "{base} WHERE updated_at >= ?1 AND (updated_at > ?1 OR id > ?2) {lifecycle_vis} \
+                 ORDER BY updated_at ASC, id ASC LIMIT ?3"
+            ))?;
+            stmt.query_map(params![s, id, limit], row_to_memory_scan)?
                 .collect::<rusqlite::Result<Vec<_>>>()
         }
     };
