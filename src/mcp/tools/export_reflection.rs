@@ -248,13 +248,59 @@ fn render_verified_reflection(
     }))
 }
 
+/// Load a reflection and its outbound `reflects_on` edges inside ONE SQLite
+/// read snapshot, proving the reflection and every source through
+/// [`sealed_recheck::read_and_recheck_unsealed_member`] (#10142).
+#[cfg(feature = "sal")]
+pub(crate) fn load_reflection_bundle_sqlite(
+    conn: &rusqlite::Connection,
+    memory_id: &str,
+    caller: Option<&str>,
+) -> anyhow::Result<(
+    crate::models::Memory,
+    Vec<export_reflections::ReflectsOnEdge>,
+)> {
+    let (reflection, edges) =
+        crate::governance::policy_version::with_read_snapshot(conn, |snap_conn| {
+            let reflection = sealed_recheck::read_and_recheck_unsealed_member(
+                snap_conn,
+                memory_id,
+                memory_id,
+                caller,
+                read_reflection_member,
+            )?;
+            if !matches!(reflection.as_memory().memory_kind, MemoryKind::Reflection) {
+                return Err(crate::errors::refusal(format!(
+                    "memory is not a reflection: {memory_id}"
+                )));
+            }
+            let edges = collect_outbound_reflects_on(snap_conn, memory_id)
+                .context("reading reflects_on links")?;
+            for edge in &edges {
+                let _verified_source = sealed_recheck::read_and_recheck_unsealed_member(
+                    snap_conn,
+                    &edge.target_id,
+                    memory_id,
+                    caller,
+                    read_reflection_member,
+                )?;
+            }
+            Ok((reflection, edges))
+        })?;
+    Ok((reflection.into_memory(), edges))
+}
+
 /// Admit a reflection or source without disclosing which member was hidden/missing.
+///
+/// Private to `export_reflection`: every production caller outside this module
+/// MUST enter through [`sealed_recheck::read_and_recheck_unsealed_member`] so
+/// sealed rows can never be decrypted or materialized (#10178, #10182, CBC-03).
 ///
 /// # Errors
 ///
 /// Returns `ReflectionNotFound` if the row is absent or unreadable by `caller`,
 /// or a storage error if reading the substrate fails.
-pub(crate) fn read_reflection_member(
+fn read_reflection_member(
     conn: &rusqlite::Connection,
     member_id: &str,
     reflection_id: &str,
@@ -357,13 +403,15 @@ fn sealed_export_refusal(id: &str) -> anyhow::Error {
 }
 
 /// Private visibility boundary: [`RecheckedRow`] holds a private `Memory` and
-/// can ONLY be constructed by [`read_and_recheck_unsealed_member`], making it
-/// unrepresentable for a caller to export a row that skipped either the
-/// pre-read classification, the fresh post-read re-check, or the identity and
-/// row-version binding (#10082, #10180, #10181, CBC-03/05).
-mod sealed_recheck {
+/// its verified [`RowVersion`], and can ONLY be constructed by
+/// [`read_and_recheck_unsealed_member`], making it unrepresentable for a caller
+/// to export or promote a row that skipped either the pre-read classification,
+/// the fresh post-read re-check, or the identity and row-version binding
+/// (#10082, #10178, #10180, #10181, #10182, CBC-03/05).
+pub(super) mod sealed_recheck {
     use super::{
-        RowClassification, RowVersion, classify_visible_sealed_state, sealed_export_refusal,
+        RowClassification, RowVersion, classify_visible_sealed_state, read_reflection_member,
+        sealed_export_refusal,
     };
 
     /// A memory row proven to have passed pre-read visibility+sealed
@@ -371,22 +419,103 @@ mod sealed_recheck {
     /// identity binding, and identical `RowVersion` across all three steps
     /// (#10082, #10180, #10181).
     #[must_use]
-    pub(super) struct RecheckedRow {
+    pub(in crate::mcp) struct RecheckedRow {
         memory: crate::models::Memory,
+        version: RowVersion,
     }
 
     impl RecheckedRow {
         #[must_use]
-        pub(super) fn as_memory(&self) -> &crate::models::Memory {
+        pub(in crate::mcp) fn as_memory(&self) -> &crate::models::Memory {
             &self.memory
         }
+
+        #[cfg(feature = "sal")]
+        #[must_use]
+        pub(super) fn into_memory(self) -> crate::models::Memory {
+            self.memory
+        }
+
+        /// Re-verify inside a caller-held write transaction (`BEGIN IMMEDIATE`)
+        /// that this row is STILL visible, unsealed, and at the exact same
+        /// [`RowVersion`] proven during the read snapshot (#10178, #10182).
+        ///
+        /// # Errors
+        ///
+        /// Returns `SealedExportRefused` if the row was sealed, `ReflectionNotFound`
+        /// if it vanished or became hidden, or `row_version_mismatch_msg` if its
+        /// unsealed state changed between the read snapshot and the write lock.
+        pub(in crate::mcp) fn verify_unchanged_unsealed(
+            &self,
+            conn: &rusqlite::Connection,
+            reflection_id: &str,
+            caller: Option<&str>,
+        ) -> anyhow::Result<()> {
+            let current = match classify_visible_sealed_state(
+                conn,
+                &self.memory.id,
+                reflection_id,
+                caller,
+            )? {
+                RowClassification::Sealed => return Err(sealed_export_refusal(&self.memory.id)),
+                RowClassification::Absent => {
+                    return Err(anyhow::Error::new(crate::errors::ReflectionNotFound::new(
+                        reflection_id,
+                    )));
+                }
+                RowClassification::Unsealed(version) => version,
+            };
+            if current != self.version {
+                return Err(crate::errors::refusal(super::row_version_mismatch_msg(
+                    &self.memory.id,
+                )));
+            }
+            Ok(())
+        }
+    }
+
+    /// Re-verify a member id that was newly linked after the read snapshot:
+    /// refuses immediately with `SealedExportRefused` if sealed,
+    /// `ReflectionNotFound` if hidden/absent, or `row_version_mismatch_msg`
+    /// otherwise (#10178, #10182).
+    pub(in crate::mcp) fn classify_member_for_recheck(
+        conn: &rusqlite::Connection,
+        member_id: &str,
+        reflection_id: &str,
+        caller: Option<&str>,
+    ) -> anyhow::Result<()> {
+        match classify_visible_sealed_state(conn, member_id, reflection_id, caller)? {
+            RowClassification::Sealed => Err(sealed_export_refusal(member_id)),
+            RowClassification::Absent => Err(anyhow::Error::new(
+                crate::errors::ReflectionNotFound::new(reflection_id),
+            )),
+            RowClassification::Unsealed(_) => Ok(()),
+        }
+    }
+
+    /// Standard production entry point for sibling tools (`skill_promote`):
+    /// runs [`read_and_recheck_unsealed_member`] with the private substrate
+    /// reader so callers never touch raw `db::get` (#10178, #10182).
+    pub(in crate::mcp) fn read_and_recheck_unsealed_default(
+        conn: &rusqlite::Connection,
+        member_id: &str,
+        reflection_id: &str,
+        caller: Option<&str>,
+    ) -> anyhow::Result<RecheckedRow> {
+        read_and_recheck_unsealed_member(
+            conn,
+            member_id,
+            reflection_id,
+            caller,
+            read_reflection_member,
+        )
     }
 
     /// Execute pre-read sealed classification, invoke the caller-supplied
     /// `read_member`, run a fresh post-read sealed re-check, and verify
     /// `memory.id == member_id` plus identical [`RowVersion`] across all three
     /// steps inside the caller's read snapshot (#10082, #10180, #10181).
-    pub(super) fn read_and_recheck_unsealed_member<F>(
+    pub(in crate::mcp) fn read_and_recheck_unsealed_member<F>(
         conn: &rusqlite::Connection,
         member_id: &str,
         reflection_id: &str,
@@ -443,7 +572,10 @@ mod sealed_recheck {
                 member_id,
             )));
         }
-        Ok(RecheckedRow { memory })
+        Ok(RecheckedRow {
+            memory,
+            version: pre_version,
+        })
     }
 }
 

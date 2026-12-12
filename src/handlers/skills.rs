@@ -500,6 +500,12 @@ pub async fn skill_promote_route(
     ) {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => {
+            // #10142 / #10178 / #10182 — a sealed-at-rest reflection or
+            // `reflects_on` source refuses with typed 409 `SEALED_EXPORT_REFUSED`,
+            // matching every other sealed export boundary (`refusal_response`).
+            if let Some(refused) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>() {
+                return crate::export_sealed::refusal_response(refused);
+            }
             // #3707 / #6115 - the chain may carry a store or driver `Display`
             // (SQL fragments, paths); the caller gets the class text below.
             // #6131 F5 - `mcp_foreign_err` below owns the ONE operator log
@@ -524,10 +530,16 @@ fn promote_error_message(e: anyhow::Error) -> String {
     crate::mcp::error_text::mcp_foreign_err("skill_promote_route", e)
 }
 
-/// #4622 - HTTP status for a failed skill-promote: 404 only when the chain
-/// carries the typed `ReflectionNotFound` root, never by matching error text.
+/// #4622 / #10142 - HTTP status for a failed skill-promote: 409 when the chain
+/// carries `SealedExportRefused`, 404 when it carries `ReflectionNotFound`, and
+/// 400 otherwise — always by typed root, never by matching error text.
 fn promote_error_status(e: &anyhow::Error) -> StatusCode {
-    if e.downcast_ref::<crate::errors::ReflectionNotFound>()
+    if e.downcast_ref::<crate::export_sealed::SealedExportRefused>()
+        .is_some()
+    {
+        StatusCode::CONFLICT
+    } else if e
+        .downcast_ref::<crate::errors::ReflectionNotFound>()
         .is_some()
     {
         StatusCode::NOT_FOUND
@@ -933,6 +945,26 @@ mod promote_status_4622_tests {
         let mapped = MemoryError::from(anyhow::Error::new(ReflectionNotFound::new("z")));
         assert!(matches!(&mapped, MemoryError::Refused(m) if m == "reflection not found: z"));
         assert_eq!(mapped.code(), "REFUSED");
+    }
+
+    /// #10142 / #10178 / #10182 — `SealedExportRefused` (bare or wrapped in
+    /// anyhow context) maps to `409 Conflict` by typed root, never `400`, and
+    /// preserves the exact `SEALED_EXPORT_REFUSED` wire text with zero leak.
+    #[test]
+    fn issue_10142_sealed_export_refused_maps_to_409_conflict_and_exact_text() {
+        let sealed = crate::export_sealed::SealedExportRefused {
+            table: crate::export_sealed::tables::MEMORIES,
+            count: 1,
+            first_id: "mem-sealed-10142".to_string(),
+        };
+        let expected_text = sealed.to_string();
+        let bare = anyhow::Error::new(sealed.clone());
+        assert_eq!(promote_error_status(&bare), StatusCode::CONFLICT);
+        assert_eq!(promote_error_message(bare), expected_text);
+
+        let wrapped = anyhow::Error::new(sealed).context("outer promote context");
+        assert_eq!(promote_error_status(&wrapped), StatusCode::CONFLICT);
+        assert_eq!(promote_error_message(wrapped), expected_text);
     }
 }
 

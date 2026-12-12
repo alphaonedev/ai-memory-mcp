@@ -2152,6 +2152,47 @@ impl MemoryStore for SqliteStore {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(box_err)
     }
 
+    async fn load_reflection_for_export(
+        &self,
+        ctx: &CallerContext,
+        memory_id: &str,
+    ) -> StoreResult<crate::store::ReflectionExportBundle> {
+        let conn = self.state.lock().await;
+        let read_caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal());
+        match crate::mcp::load_reflection_bundle_sqlite(&conn, memory_id, read_caller) {
+            Ok((reflection, edges)) => Ok(crate::store::ReflectionExportBundle {
+                reflection,
+                edges: edges
+                    .into_iter()
+                    .map(|e| crate::store::OutboundReflectsOn {
+                        target_id: e.target_id,
+                        attest_level: e.attest_level,
+                        created_at: e.created_at,
+                    })
+                    .collect(),
+            }),
+            Err(e) => {
+                if let Some(refused) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>()
+                {
+                    return Err(StoreError::SealedExportRefused(refused.clone()));
+                }
+                if e.downcast_ref::<crate::errors::ReflectionNotFound>()
+                    .is_some()
+                {
+                    return Err(StoreError::NotFound {
+                        id: memory_id.to_string(),
+                    });
+                }
+                if let Some(own) = e.downcast_ref::<crate::errors::OwnText>() {
+                    return Err(StoreError::InvalidInput {
+                        detail: own.to_string(),
+                    });
+                }
+                Err(box_err(e))
+            }
+        }
+    }
+
     async fn replay_transcript_union(
         &self,
         memory_id: &str,

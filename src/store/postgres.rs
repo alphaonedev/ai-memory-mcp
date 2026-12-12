@@ -30049,6 +30049,20 @@ impl MemoryStore for PostgresStore {
         Ok(out)
     }
 
+    async fn load_reflection_for_export(
+        &self,
+        ctx: &CallerContext,
+        memory_id: &str,
+    ) -> StoreResult<crate::store::ReflectionExportBundle> {
+        crate::store::postgres_parity::load_reflection_for_export(
+            &self.pool,
+            ctx,
+            memory_id,
+            Self::row_to_memory,
+        )
+        .await
+    }
+
     async fn replay_transcript_union(
         &self,
         memory_id: &str,
