@@ -38,7 +38,7 @@ use sqlx::{PgPool, Row};
 
 use crate::models::{Memory, MemoryKind, MemoryLinkRelation, field_names};
 use crate::store::postgres::{
-    MEMORY_READ_COLUMNS, PgSignedEventInsert, READ_ATTEST_LEVEL, READ_CREATED_AT,
+    MEMORY_READ_COLUMNS, PgSignedEventInsert, READ_ATTEST_LEVEL, READ_CREATED_AT, READ_TARGET_ID,
     pg_append_signed_event_with_chain_in_tx, pg_purge_dlq_dedup_in_tx, to_store_err,
 };
 use crate::store::{
@@ -321,8 +321,9 @@ pub(crate) async fn load_reflection_for_export(
     )
     .await?;
     if !matches!(reflection.memory_kind, MemoryKind::Reflection) {
+        const NOT_A_REFLECTION_PREFIX: &str = "memory is not a reflection: ";
         return Err(StoreError::InvalidInput {
-            detail: format!("memory is not a reflection: {memory_id}"),
+            detail: format!("{NOT_A_REFLECTION_PREFIX}{memory_id}"),
         });
     }
 
@@ -348,7 +349,7 @@ pub(crate) async fn load_reflection_for_export(
         edges.push(OutboundReflectsOn {
             target_id: row
                 .try_get("target_id")
-                .map_err(|e| to_store_err("read target_id", e))?,
+                .map_err(|e| to_store_err(READ_TARGET_ID, e))?,
             attest_level: row
                 .try_get(field_names::ATTEST_LEVEL)
                 .map_err(|e| to_store_err(READ_ATTEST_LEVEL, e))?,
