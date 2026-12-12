@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
 import dataclasses
 import http.client
 import inspect
@@ -38,6 +39,7 @@ import subprocess
 import sys
 import urllib.parse
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -65,9 +67,11 @@ CLI_TIMEOUT_SECS = 60.0
 VALID_PHASES = frozenset({"ingestion", "tests"})
 SAFE_PERSONA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SAFE_BASENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SAFE_ENTITY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
 ALLOWED_LINK_RELATIONS = frozenset(
     {"related_to", "supersedes", "contradicts", "derived_from", "reflects_on"}
 )
+WIRE_MESSAGE_KEYS = frozenset({"role", "content", "tool_calls", "tool_call_id", "name"})
 
 MEMORY_WRITE_TOOLS = frozenset({"memory_store", "memory_update", "memory_link"})
 MEMORY_READ_TOOLS = frozenset({"memory_recall", "memory_kg_query", "memory_persona"})
@@ -144,15 +148,121 @@ def _validate_phase(phase: str) -> str:
     return clean
 
 
-def _extract_endpoint_host(url: str) -> str:
-    """Return ONLY the hostname of an endpoint URL (no credentials, path, or query)."""
-    parsed = urllib.parse.urlsplit(url.strip())
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+def _validate_endpoint_url(url: str) -> tuple[str, str]:
+    """Strictly validate an HTTPS endpoint URL: reject http://, userinfo, query, fragment, controls."""
+    if not isinstance(url, str) or not url:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR, "LLM endpoint URL must be a non-empty string"
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in " \t\r\n" for ch in url):
         raise common.BenchError(
             common.ExitCode.USAGE_ERROR,
-            f"invalid LLM endpoint URL: {common.redact_secrets(url)}",
+            "LLM endpoint URL must not contain whitespace or control characters",
         )
-    return parsed.hostname
+    if "?" in url or "#" in url:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"LLM endpoint URL must not contain query parameters or fragments: {common.redact_secrets(url)}",
+        )
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"LLM endpoint URL must use https:// with a valid host: {common.redact_secrets(url)}",
+        )
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"LLM endpoint URL must not contain embedded credentials: {common.redact_secrets(url)}",
+        )
+    if parsed.query or parsed.fragment:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"LLM endpoint URL must not contain query or fragment: {common.redact_secrets(url)}",
+        )
+    return url, parsed.hostname
+
+
+def _extract_endpoint_host(url: str) -> str:
+    """Return ONLY the hostname of a validated HTTPS endpoint URL."""
+    _, host = _validate_endpoint_url(url)
+    return host
+
+
+def _validate_entity_id(raw: Any) -> str:
+    """Strictly validate persona entity_id against CLI flag injection (CWE-88)."""
+    if not isinstance(raw, str) or not raw:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR, "entity_id must be a non-empty string"
+        )
+    if raw.startswith("-"):
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"entity_id must not start with '-': {raw!r}",
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in raw):
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            "entity_id must not contain whitespace or control characters",
+        )
+    if not SAFE_ENTITY_ID_RE.match(raw):
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"entity_id contains disallowed characters: {raw!r}",
+        )
+    return raw
+
+
+def _validate_model_id(raw: Any) -> str:
+    """Reject empty model identifiers or control/newline characters (CWE-74)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR, "model identifier must be a non-empty string"
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            "model identifier must not contain control or newline characters",
+        )
+    return raw.strip()
+
+
+def _sanitize_wire_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Copy messages keeping only OpenAI wire fields (stripping internal `usage`, etc.)."""
+    sanitized: list[dict[str, Any]] = []
+    for msg in messages:
+        clean = {k: v for k, v in msg.items() if k in WIRE_MESSAGE_KEYS}
+        sanitized.append(clean)
+    return sanitized
+
+
+def _parse_bounded_int(
+    raw: Any, *, default: int, min_val: int, max_val: int, field_name: str
+) -> int:
+    """Parse an integer tool argument, rejecting booleans, non-ints, and out-of-range values."""
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"{field_name} must be an integer in {min_val}..={max_val}, got {raw!r}",
+        )
+    if raw < min_val or raw > max_val:
+        raise common.BenchError(
+            common.ExitCode.USAGE_ERROR,
+            f"{field_name} out of range {min_val}..={max_val}, got {raw}",
+        )
+    return raw
+
+
+def _atexit_close_harness(ref: weakref.ReferenceType[AiMemoryDolphinBenchHarness]) -> None:
+    """Best-effort cleanup hook for non-context-manager callers."""
+    harness = ref()
+    if harness is not None:
+        try:
+            harness.close()
+        except Exception:
+            pass
 
 
 def _req_attr(request: Any, key: str, default: Any = None) -> Any:
@@ -298,8 +408,9 @@ class OpenAICompatibleLlmClient:
         temperature: float = DEFAULT_TEMPERATURE,
         timeout_secs: float = DEFAULT_LLM_TIMEOUT_SECS,
     ) -> None:
+        clean_url, _ = _validate_endpoint_url(endpoint_url)
         self.model_id = model_id
-        self.endpoint_url = endpoint_url
+        self.endpoint_url = clean_url
         self.temperature = temperature
         self.timeout_secs = timeout_secs
 
@@ -307,23 +418,28 @@ class OpenAICompatibleLlmClient:
         base_override = os.environ.get("OPENAI_BASE_URL", "").strip()
         url = self.endpoint_url
         if base_override and self.endpoint_url == DEFAULT_ENDPOINT_URL:
-            url = base_override.rstrip("/") + "/chat/completions"
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise common.BenchError(
-                common.ExitCode.USAGE_ERROR,
-                f"LLM endpoint must be https://, got {common.redact_secrets(url)}",
-            )
-        api_key = (
-            os.environ.get("OPENROUTER_API_KEY", "").strip()
-            or os.environ.get("OPENAI_API_KEY", "").strip()
-        )
+            clean_base, _ = _validate_endpoint_url(base_override)
+            stripped = clean_base.rstrip("/")
+            if stripped.endswith("/chat/completions"):
+                url = stripped
+            else:
+                url = stripped + "/chat/completions"
+        clean_url, host = _validate_endpoint_url(url)
+        host_lower = host.lower()
+        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        if host_lower == "api.openai.com" or host_lower.endswith(".openai.com"):
+            api_key = openai_key or openrouter_key
+        elif host_lower == "openrouter.ai" or host_lower.endswith(".openrouter.ai"):
+            api_key = openrouter_key or openai_key
+        else:
+            api_key = openrouter_key or openai_key
         if not api_key:
             raise common.BenchError(
                 common.ExitCode.USAGE_ERROR,
                 "live LLM call requires OPENROUTER_API_KEY or OPENAI_API_KEY in environment",
             )
-        return url, api_key
+        return clean_url, api_key
 
     def complete(
         self,
@@ -335,13 +451,11 @@ class OpenAICompatibleLlmClient:
         parsed = urllib.parse.urlsplit(url)
         assert parsed.hostname is not None
         path = parsed.path or "/v1/chat/completions"
-        if parsed.query:
-            path = f"{path}?{parsed.query}"
 
         payload: dict[str, Any] = {
             "model": self.model_id,
             "temperature": self.temperature,
-            "messages": messages,
+            "messages": _sanitize_wire_messages(messages),
         }
         if tools:
             payload["tools"] = tools
@@ -399,16 +513,41 @@ class OpenAICompatibleLlmClient:
                 common.ExitCode.GATE_FAILED,
                 "LLM response omitted required usage token counts (fail-closed)",
             )
-        in_tok = usage.get("input_tokens", usage.get("prompt_tokens"))
-        out_tok = usage.get("output_tokens", usage.get("completion_tokens"))
-        if not isinstance(in_tok, int) or not isinstance(out_tok, int) or in_tok < 0 or out_tok < 0:
+        in_tok = (
+            usage["input_tokens"]
+            if usage.get("input_tokens") is not None
+            else usage.get("prompt_tokens")
+        )
+        out_tok = (
+            usage["output_tokens"]
+            if usage.get("output_tokens") is not None
+            else usage.get("completion_tokens")
+        )
+        if (
+            isinstance(in_tok, bool)
+            or isinstance(out_tok, bool)
+            or not isinstance(in_tok, int)
+            or not isinstance(out_tok, int)
+            or in_tok < 0
+            or out_tok < 0
+        ):
             raise common.BenchError(
                 common.ExitCode.GATE_FAILED,
                 f"LLM response returned invalid usage tokens: {usage!r}",
             )
         api_cost: float | None = None
         raw_cost = usage.get("cost")
-        if isinstance(raw_cost, (int, float)) and math.isfinite(float(raw_cost)) and raw_cost >= 0:
+        if raw_cost is not None:
+            if (
+                isinstance(raw_cost, bool)
+                or not isinstance(raw_cost, (int, float))
+                or not math.isfinite(float(raw_cost))
+                or float(raw_cost) < 0.0
+            ):
+                raise common.BenchError(
+                    common.ExitCode.GATE_FAILED,
+                    f"LLM response returned invalid usage cost: {raw_cost!r}",
+                )
             api_cost = float(raw_cost)
 
         raw_tcs = msg.get("tool_calls") or []
@@ -452,8 +591,25 @@ def compute_turn_cost_usd(
     rate_table: Mapping[str, Mapping[str, float]],
 ) -> tuple[float | None, str]:
     """Compute exact USD cost for one LLM turn; never silently default unknown models to 0.0."""
+    if (
+        isinstance(input_tokens, bool)
+        or isinstance(output_tokens, bool)
+        or not isinstance(input_tokens, int)
+        or not isinstance(output_tokens, int)
+        or input_tokens < 0
+        or output_tokens < 0
+    ):
+        raise common.BenchError(
+            common.ExitCode.GATE_FAILED,
+            f"invalid token counts: input_tokens={input_tokens!r}, output_tokens={output_tokens!r}",
+        )
     if api_cost_usd is not None:
-        if not math.isfinite(api_cost_usd) or api_cost_usd < 0.0:
+        if (
+            isinstance(api_cost_usd, bool)
+            or not isinstance(api_cost_usd, (int, float))
+            or not math.isfinite(float(api_cost_usd))
+            or float(api_cost_usd) < 0.0
+        ):
             raise common.BenchError(
                 common.ExitCode.GATE_FAILED, f"invalid API-reported cost: {api_cost_usd!r}"
             )
@@ -464,12 +620,14 @@ def compute_turn_cost_usd(
         in_rate = rates.get("input_per_1m_usd")
         out_rate = rates.get("output_per_1m_usd")
         if (
-            isinstance(in_rate, (int, float))
+            not isinstance(in_rate, bool)
+            and not isinstance(out_rate, bool)
+            and isinstance(in_rate, (int, float))
             and isinstance(out_rate, (int, float))
             and math.isfinite(float(in_rate))
             and math.isfinite(float(out_rate))
-            and in_rate >= 0.0
-            and out_rate >= 0.0
+            and float(in_rate) >= 0.0
+            and float(out_rate) >= 0.0
         ):
             cost = (input_tokens * float(in_rate) + output_tokens * float(out_rate)) / 1_000_000.0
             return round(cost, 8), "rate_table"
@@ -496,16 +654,28 @@ class AiMemoryDolphinBenchHarness:
             str(opts.get("retrieval_mode", "keyword")).lower()
         )
         self._batman_mode = bool(opts.get("batman_mode", False))
-        self._model_id = str(opts.get("model") or DEFAULT_MODEL_ID)
-        self._endpoint_url = str(opts.get("endpoint_url") or DEFAULT_ENDPOINT_URL)
-        self._endpoint_host = _extract_endpoint_host(self._endpoint_url)
-        self._temperature = float(opts.get("temperature", DEFAULT_TEMPERATURE))
-        self._max_tool_rounds = int(opts.get("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS))
-        if self._max_tool_rounds < 1:
+        self._model_id = _validate_model_id(opts.get("model") or DEFAULT_MODEL_ID)
+        self._endpoint_url, self._endpoint_host = _validate_endpoint_url(
+            str(opts.get("endpoint_url") or DEFAULT_ENDPOINT_URL)
+        )
+        raw_temp = opts.get("temperature", DEFAULT_TEMPERATURE)
+        if (
+            isinstance(raw_temp, bool)
+            or not isinstance(raw_temp, (int, float))
+            or not math.isfinite(float(raw_temp))
+        ):
             raise common.BenchError(
                 common.ExitCode.USAGE_ERROR,
-                f"max_tool_rounds must be >= 1, got {self._max_tool_rounds}",
+                f"temperature must be a finite number, got {raw_temp!r}",
             )
+        self._temperature = float(raw_temp)
+        raw_rounds = opts.get("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS)
+        if isinstance(raw_rounds, bool) or not isinstance(raw_rounds, int) or raw_rounds < 1:
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"max_tool_rounds must be an integer >= 1, got {raw_rounds!r}",
+            )
+        self._max_tool_rounds = raw_rounds
 
         self._pg_url_file = Path(str(opts["pg_url_file"])) if opts.get("pg_url_file") else None
         if self._pg_url_file is not None:
@@ -519,14 +689,31 @@ class AiMemoryDolphinBenchHarness:
         if isinstance(custom_rates, Mapping):
             for model_key, rate_map in custom_rates.items():
                 if isinstance(rate_map, Mapping):
+                    in_r = rate_map.get("input_per_1m_usd")
+                    out_r = rate_map.get("output_per_1m_usd")
+                    if (
+                        isinstance(in_r, bool)
+                        or isinstance(out_r, bool)
+                        or not isinstance(in_r, (int, float))
+                        or not isinstance(out_r, (int, float))
+                        or not math.isfinite(float(in_r))
+                        or not math.isfinite(float(out_r))
+                        or float(in_r) < 0.0
+                        or float(out_r) < 0.0
+                    ):
+                        raise common.BenchError(
+                            common.ExitCode.USAGE_ERROR,
+                            f"invalid token_rates entry for {model_key!r}: {rate_map!r}",
+                        )
                     self._rate_table[str(model_key)] = {
-                        "input_per_1m_usd": float(rate_map["input_per_1m_usd"]),
-                        "output_per_1m_usd": float(rate_map["output_per_1m_usd"]),
+                        "input_per_1m_usd": float(in_r),
+                        "output_per_1m_usd": float(out_r),
                     }
 
         self._llm_client: Any = opts.get("llm_client")
         self._active_daemons: dict[str, common.AiMemoryDaemon] = {}
         self._active_pg_dbs: dict[str, common.EphemeralPostgresDb] = {}
+        atexit.register(_atexit_close_harness, weakref.ref(self))
 
     def _stores_dir(self) -> Path:
         return common.ensure_disk_backed_path(self.work_dir / "stores")
@@ -658,11 +845,17 @@ class AiMemoryDolphinBenchHarness:
     def close(self) -> None:
         """Stop all active daemons and drop any ephemeral Postgres databases."""
         for persona in list(self._active_daemons.keys()):
-            self.close_persona(persona)
+            try:
+                self.close_persona(persona)
+            except Exception:
+                pass
         for persona in list(self._active_pg_dbs.keys()):
             pg_db = self._active_pg_dbs.pop(persona, None)
             if pg_db is not None:
-                pg_db.__exit__(None, None, None)
+                try:
+                    pg_db.__exit__(None, None, None)
+                except Exception:
+                    pass
 
     def __enter__(self) -> AiMemoryDolphinBenchHarness:
         return self
@@ -890,6 +1083,12 @@ class AiMemoryDolphinBenchHarness:
                 common.ExitCode.GATE_FAILED,
                 f"checkpoint persona mismatch: expected {p!r}, got {checkpoint.get('persona')!r}",
             )
+        if checkpoint.get("backend") != self._backend.value:
+            raise common.BenchError(
+                common.ExitCode.GATE_FAILED,
+                f"checkpoint backend mismatch: expected {self._backend.value!r}, "
+                f"got {checkpoint.get('backend')!r}",
+            )
         filename = checkpoint.get("snapshot_filename")
         expected_sha = checkpoint.get("snapshot_sha256")
         if not isinstance(filename, str) or not SAFE_BASENAME_RE.match(filename):
@@ -897,10 +1096,13 @@ class AiMemoryDolphinBenchHarness:
                 common.ExitCode.GATE_FAILED,
                 f"invalid checkpoint snapshot_filename: {filename!r}",
             )
-        if not isinstance(expected_sha, str):
+        if not isinstance(expected_sha, str) or not common.SHA256_HEX_RE.match(
+            expected_sha.strip()
+        ):
             raise common.BenchError(
                 common.ExitCode.GATE_FAILED,
-                f"checkpoint missing snapshot_sha256 for persona {p!r}",
+                f"checkpoint has missing or malformed snapshot_sha256 for persona {p!r}: "
+                f"{expected_sha!r}",
             )
 
         cp_dir = self._checkpoint_dir_for(p).resolve()
@@ -927,9 +1129,9 @@ class AiMemoryDolphinBenchHarness:
             )
 
         # Fail-closed SHA-256 verification (raises ExitCode.GATE_FAILED on mismatch).
-        common.verify_dataset_sha256(snapshot_path, expected_sha)
+        common.verify_dataset_sha256(snapshot_path, expected_sha.strip())
 
-        if checkpoint.get("backend", "sqlite") == "sqlite":
+        if self._backend is common.BackendKind.SQLITE:
             verify_scratch = common.ensure_disk_backed_path(
                 self._scratch_dir() / f"verify-{p}-{uuid.uuid4().hex[:8]}"
             )
@@ -1055,107 +1257,183 @@ class AiMemoryDolphinBenchHarness:
     ) -> dict[str, Any]:
         """Dispatch one `memory_*` tool call with strict read-only enforcement in `tests`."""
         ns = f"dolphinbench_{persona}"
-        if phase == "tests" and name in MEMORY_WRITE_TOOLS:
+        if phase == "tests" and name not in MEMORY_READ_TOOLS:
             return {
                 "refused": True,
                 "error": "READ_ONLY_TESTS_PHASE",
                 "detail": f"tool {name!r} is blocked during read-only 'tests' phase",
             }
 
-        match name:
-            case "memory_store":
-                title = str(arguments.get("title", "")).strip()
-                content = str(arguments.get("content", "")).strip()
-                if not title or not content:
-                    return {"error": "memory_store requires non-empty title and content"}
-                tags = arguments.get("tags")
-                clean_tags = [str(t) for t in tags] if isinstance(tags, list) else []
-                if f"persona:{persona}" not in clean_tags:
-                    clean_tags.append(f"persona:{persona}")
-                priority = int(arguments.get("priority", 5))
-                return client.store(
-                    title=title,
-                    content=content,
-                    namespace=ns,
-                    tags=clean_tags,
-                    priority=priority,
-                )
-            case "memory_update":
-                mid = str(arguments.get("id", "")).strip()
-                if not mid:
-                    return {"error": "memory_update requires non-empty id"}
-                return client.update(
-                    mid,
-                    title=arguments.get("title"),
-                    content=arguments.get("content"),
-                    tags=arguments.get("tags"),
-                    priority=arguments.get("priority"),
-                )
-            case "memory_link":
-                src = str(arguments.get("source_id", "")).strip()
-                tgt = str(arguments.get("target_id", "")).strip()
-                rel = str(arguments.get("relation", "related_to")).strip()
-                if rel not in ALLOWED_LINK_RELATIONS:
-                    return {"error": f"invalid link relation: {rel!r}"}
-                return client.link(src, tgt, relation=rel)
-            case "memory_recall":
-                context = str(arguments.get("context") or arguments.get("query") or "").strip()
-                if not context:
-                    return {"error": "memory_recall requires non-empty context"}
-                limit = int(arguments.get("limit", 10))
-                return client.recall(context, namespace=ns, limit=limit)
-            case "memory_kg_query":
-                src = str(arguments.get("source_id", "")).strip()
-                if not src:
-                    return {"error": "memory_kg_query requires non-empty source_id"}
-                return client.kg_query(
-                    src,
-                    max_depth=int(arguments.get("max_depth", 3)),
-                    namespace=ns,
-                    limit=int(arguments.get("limit", 20)),
-                )
-            case "memory_persona":
-                entity_id = str(arguments.get("entity_id") or persona).strip()
-                # Attempt CLI persona lookup if SQLite path is available, falling back to recall
-                if db_path_for_persona_cli is not None and db_path_for_persona_cli.is_file():
-                    cli_scratch = common.ensure_disk_backed_path(
-                        self._scratch_dir() / f"persona-cli-{uuid.uuid4().hex[:8]}"
+        try:
+            match name:
+                case "memory_store":
+                    title = str(arguments.get("title", "")).strip()
+                    content = str(arguments.get("content", "")).strip()
+                    if not title or not content:
+                        return {"error": "memory_store requires non-empty title and content"}
+                    tags = arguments.get("tags")
+                    clean_tags = [str(t) for t in tags] if isinstance(tags, list) else []
+                    if f"persona:{persona}" not in clean_tags:
+                        clean_tags.append(f"persona:{persona}")
+                    priority = _parse_bounded_int(
+                        arguments.get("priority"),
+                        default=5,
+                        min_val=1,
+                        max_val=10,
+                        field_name="priority",
                     )
-                    cli_scratch.mkdir(parents=True, exist_ok=True)
-                    try:
-                        env = self._isolated_cli_env(cli_scratch)
-                        proc = subprocess.run(
-                            [
-                                common.resolve_binary(self._binary),
-                                "--db",
-                                str(db_path_for_persona_cli),
-                                "persona",
-                                "--namespace",
-                                ns,
-                                "--json",
-                                entity_id,
-                            ],
-                            env=env,
-                            capture_output=True,
-                            text=True,
-                            timeout=CLI_TIMEOUT_SECS,
-                            check=False,
+                    return client.store(
+                        title=title,
+                        content=content,
+                        namespace=ns,
+                        tags=clean_tags,
+                        priority=priority,
+                    )
+                case "memory_update":
+                    mid = str(arguments.get("id", "")).strip()
+                    if not mid:
+                        return {"error": "memory_update requires non-empty id"}
+                    raw_prio = arguments.get("priority")
+                    priority = (
+                        _parse_bounded_int(
+                            raw_prio,
+                            default=5,
+                            min_val=1,
+                            max_val=10,
+                            field_name="priority",
                         )
-                        if proc.returncode == 0 and proc.stdout.strip():
-                            for line in reversed(proc.stdout.splitlines()):
-                                s = line.strip()
-                                if s.startswith("{"):
-                                    return json.loads(s)
-                    finally:
-                        common.safe_rmtree_under_scratch(cli_scratch, self._scratch_dir())
-                recalled = client.recall(f"{entity_id} persona preferences traits", namespace=ns, limit=10)
-                return {
-                    "entity_id": entity_id,
-                    "source": "recall_fallback",
-                    "memories": common.extract_recalled_memories(recalled),
-                }
-            case _:
-                return {"error": f"unknown memory tool: {name!r}"}
+                        if raw_prio is not None
+                        else None
+                    )
+                    return client.update(
+                        mid,
+                        title=arguments.get("title"),
+                        content=arguments.get("content"),
+                        tags=arguments.get("tags"),
+                        priority=priority,
+                    )
+                case "memory_link":
+                    src = str(arguments.get("source_id", "")).strip()
+                    tgt = str(arguments.get("target_id", "")).strip()
+                    if not src or not tgt:
+                        return {"error": "memory_link requires non-empty source_id and target_id"}
+                    rel = str(arguments.get("relation", "related_to")).strip()
+                    if rel not in ALLOWED_LINK_RELATIONS:
+                        return {"error": f"invalid link relation: {rel!r}"}
+                    return client.link(src, tgt, relation=rel)
+                case "memory_recall":
+                    context = str(arguments.get("context") or arguments.get("query") or "").strip()
+                    if not context:
+                        return {"error": "memory_recall requires non-empty context"}
+                    limit = _parse_bounded_int(
+                        arguments.get("limit"),
+                        default=10,
+                        min_val=1,
+                        max_val=50,
+                        field_name="limit",
+                    )
+                    return client.recall(context, namespace=ns, limit=limit)
+                case "memory_kg_query":
+                    src = str(arguments.get("source_id", "")).strip()
+                    if not src:
+                        return {"error": "memory_kg_query requires non-empty source_id"}
+                    max_depth = _parse_bounded_int(
+                        arguments.get("max_depth"),
+                        default=3,
+                        min_val=1,
+                        max_val=5,
+                        field_name="max_depth",
+                    )
+                    limit = _parse_bounded_int(
+                        arguments.get("limit"),
+                        default=20,
+                        min_val=1,
+                        max_val=50,
+                        field_name="limit",
+                    )
+                    return client.kg_query(
+                        src,
+                        max_depth=max_depth,
+                        namespace=ns,
+                        limit=limit,
+                    )
+                case "memory_persona":
+                    raw_entity = (
+                        persona if arguments.get("entity_id") is None else arguments.get("entity_id")
+                    )
+                    try:
+                        entity_id = _validate_entity_id(raw_entity)
+                    except common.BenchError as exc:
+                        return {
+                            "error": "INVALID_ENTITY_ID",
+                            "detail": exc.message,
+                        }
+                    # Attempt CLI persona lookup if SQLite path is available, falling back to recall
+                    if db_path_for_persona_cli is not None and db_path_for_persona_cli.is_file():
+                        cli_scratch = common.ensure_disk_backed_path(
+                            self._scratch_dir() / f"persona-cli-{uuid.uuid4().hex[:8]}"
+                        )
+                        cli_scratch.mkdir(parents=True, exist_ok=True)
+                        try:
+                            env = self._isolated_cli_env(cli_scratch)
+                            proc = subprocess.run(
+                                [
+                                    common.resolve_binary(self._binary),
+                                    "--db",
+                                    str(db_path_for_persona_cli),
+                                    "persona",
+                                    "--namespace",
+                                    ns,
+                                    "--json",
+                                    "--",
+                                    entity_id,
+                                ],
+                                env=env,
+                                capture_output=True,
+                                text=True,
+                                timeout=CLI_TIMEOUT_SECS,
+                                check=False,
+                            )
+                            if proc.returncode == 0 and proc.stdout.strip():
+                                for line in reversed(proc.stdout.splitlines()):
+                                    s = line.strip()
+                                    if s.startswith("{"):
+                                        try:
+                                            parsed_cli = json.loads(s)
+                                        except json.JSONDecodeError as exc:
+                                            return {
+                                                "error": "INVALID_PERSONA_CLI_JSON",
+                                                "detail": f"ai-memory persona returned malformed JSON: {exc}",
+                                            }
+                                        if not isinstance(parsed_cli, dict):
+                                            return {
+                                                "error": "INVALID_PERSONA_CLI_JSON",
+                                                "detail": "ai-memory persona returned non-object JSON",
+                                            }
+                                        return parsed_cli
+                        finally:
+                            common.safe_rmtree_under_scratch(cli_scratch, self._scratch_dir())
+                    recalled = client.recall(
+                        f"{entity_id} persona preferences traits", namespace=ns, limit=10
+                    )
+                    return {
+                        "entity_id": entity_id,
+                        "source": "recall_fallback",
+                        "memories": common.extract_recalled_memories(recalled),
+                    }
+                case _:
+                    return {"error": f"unknown memory tool: {name!r}"}
+        except common.HttpApiError as exc:
+            return {
+                "error": "HTTP_API_ERROR",
+                "status": exc.status,
+                "detail": common.redact_secrets(exc.message),
+            }
+        except common.BenchError as exc:
+            return {
+                "error": "TOOL_ERROR",
+                "detail": common.redact_secrets(exc.message),
+            }
 
     async def _invoke_call_app(
         self, call_app: Callable[..., Any], name: str, arguments: dict[str, Any]
@@ -1186,46 +1464,48 @@ class AiMemoryDolphinBenchHarness:
         ephemeral_test_daemon: common.AiMemoryDaemon | None = None
         verified_checkpoint: dict[str, Any] | None = None
         db_for_cli: Path | None = None
-
-        if phase == "ingestion":
-            daemon = self._ensure_ingestion_daemon(persona)
-            if self._backend is common.BackendKind.SQLITE:
-                db_for_cli = self._persona_db_path(persona)
-        else:
-            # CRITICAL DolphinBench rule: verify frozen checkpoint FIRST, never mutate it.
-            verified_checkpoint = _req_attr(request, "checkpoint") or self._load_checkpoint_file(
-                persona
-            )
-            self.verify_checkpoint(persona, verified_checkpoint)
-            if self._backend is not common.BackendKind.SQLITE:
-                raise common.BenchError(
-                    common.ExitCode.EXEC_FAILED,
-                    "read-only tests-phase snapshot replay on Postgres requires pg_restore clone support",
-                )
-            snapshot_src = (
-                self._checkpoint_dir_for(persona) / str(verified_checkpoint["snapshot_filename"])
-            )
-            ephemeral_test_dir = common.ensure_disk_backed_path(
-                self._scratch_dir() / f"test-ro-{persona}-{uuid.uuid4().hex[:8]}"
-            )
-            ephemeral_test_dir.mkdir(parents=True, exist_ok=True)
-            ephemeral_db = ephemeral_test_dir / "frozen_copy.db"
-            shutil.copy2(snapshot_src, ephemeral_db)
-            db_for_cli = ephemeral_db
-
-            ephemeral_test_daemon = common.AiMemoryDaemon(
-                binary=common.resolve_binary(self._binary),
-                scratch_root=self._scratch_dir(),
-                tier=self._retrieval_mode.config_tier(),
-                enable_reranker=(self._retrieval_mode is common.RetrievalMode.HYBRID_RERANK),
-                db_path=ephemeral_db,
-                security_profile="asi-hard" if self._batman_mode else None,
-                require_attestation=False,
-            )
-            ephemeral_test_daemon.__enter__()
-            daemon = ephemeral_test_daemon
+        succeeded = False
 
         try:
+            if phase == "ingestion":
+                daemon = self._ensure_ingestion_daemon(persona)
+                if self._backend is common.BackendKind.SQLITE:
+                    db_for_cli = self._persona_db_path(persona)
+            else:
+                # CRITICAL DolphinBench rule: verify frozen checkpoint FIRST, never mutate it.
+                verified_checkpoint = _req_attr(
+                    request, "checkpoint"
+                ) or self._load_checkpoint_file(persona)
+                self.verify_checkpoint(persona, verified_checkpoint)
+                if self._backend is not common.BackendKind.SQLITE:
+                    raise common.BenchError(
+                        common.ExitCode.EXEC_FAILED,
+                        "read-only tests-phase snapshot replay on Postgres requires pg_restore clone support",
+                    )
+                snapshot_src = (
+                    self._checkpoint_dir_for(persona)
+                    / str(verified_checkpoint["snapshot_filename"])
+                )
+                ephemeral_test_dir = common.ensure_disk_backed_path(
+                    self._scratch_dir() / f"test-ro-{persona}-{uuid.uuid4().hex[:8]}"
+                )
+                ephemeral_test_dir.mkdir(parents=True, exist_ok=True)
+                ephemeral_db = ephemeral_test_dir / "frozen_copy.db"
+                shutil.copy2(snapshot_src, ephemeral_db)
+                db_for_cli = ephemeral_db
+
+                ephemeral_test_daemon = common.AiMemoryDaemon(
+                    binary=common.resolve_binary(self._binary),
+                    scratch_root=self._scratch_dir(),
+                    tier=self._retrieval_mode.config_tier(),
+                    enable_reranker=(self._retrieval_mode is common.RetrievalMode.HYBRID_RERANK),
+                    db_path=ephemeral_db,
+                    security_profile="asi-hard" if self._batman_mode else None,
+                    require_attestation=False,
+                )
+                ephemeral_test_daemon.__enter__()
+                daemon = ephemeral_test_daemon
+
             system_prompt = SYSTEM_PROMPT_INGESTION if phase == "ingestion" else SYSTEM_PROMPT_TESTS
             combined_tools = list(tools) + memory_tool_schemas(read_only=(phase == "tests"))
             messages: list[dict[str, Any]] = [
@@ -1286,7 +1566,7 @@ class AiMemoryDolphinBenchHarness:
                         else:
                             parsed_args = {}
 
-                        if fn_name in ALL_MEMORY_TOOLS:
+                        if fn_name.startswith("memory_"):
                             tool_out = self._execute_memory_tool(
                                 name=fn_name,
                                 arguments=parsed_args,
@@ -1327,15 +1607,26 @@ class AiMemoryDolphinBenchHarness:
                 "temperature": self._temperature,
                 "read_only_write_blocks": write_blocked_count,
             }
+            succeeded = True
             return InteractionRecord(settings=settings, messages=messages)
         finally:
+            cleanup_errors: list[BaseException] = []
             if ephemeral_test_daemon is not None:
-                ephemeral_test_daemon.__exit__(None, None, None)
+                try:
+                    ephemeral_test_daemon.__exit__(None, None, None)
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
             if ephemeral_test_dir is not None and ephemeral_test_dir.exists():
-                common.safe_rmtree_under_scratch(ephemeral_test_dir, self._scratch_dir())
-            if verified_checkpoint is not None:
-                # Prove frozen snapshot remained byte-identical after test execution.
-                self.verify_checkpoint(persona, verified_checkpoint)
+                try:
+                    common.safe_rmtree_under_scratch(ephemeral_test_dir, self._scratch_dir())
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+            if succeeded:
+                if verified_checkpoint is not None:
+                    # Prove frozen snapshot remained byte-identical after test execution.
+                    self.verify_checkpoint(persona, verified_checkpoint)
+                if cleanup_errors:
+                    raise cleanup_errors[0]
 
     def run_interaction(
         self,
@@ -1375,13 +1666,14 @@ def generate_run_yaml(
     endpoint_url: str = DEFAULT_ENDPOINT_URL,
 ) -> tuple[Path, str]:
     """Emit a ready-to-run disk-backed DolphinBench `run.yaml` with zero `/tmp` paths."""
+    clean_model = _validate_model_id(model)
+    clean_endpoint_url, endpoint_host = _validate_endpoint_url(endpoint_url)
     target_dir = common.ensure_disk_backed_path(out_dir.resolve())
     target_dir.mkdir(parents=True, exist_ok=True)
     work_dir = common.ensure_disk_backed_path(target_dir / "work")
     output_dir = common.ensure_disk_backed_path(target_dir / "results")
     state_dir = common.ensure_disk_backed_path(target_dir / "state")
     log_dir = common.ensure_disk_backed_path(target_dir / "logs")
-    endpoint_host = _extract_endpoint_host(endpoint_url)
 
     yaml_text = "\n".join(
         [
@@ -1389,19 +1681,19 @@ def generate_run_yaml(
             "# Disk-backed paths only (zero /tmp or tmpfs). Set OPENROUTER_API_KEY or",
             "# OPENAI_API_KEY in the runtime environment before launching DolphinBench.",
             "driver:",
-            "  class: benchmarks/v1.0.0-ga/dolphinbench_adapter.py:AiMemoryDolphinBenchHarness",
-            f"  work_dir: {work_dir}",
-            f"  output_dir: {output_dir}",
-            f"  state_path: {state_dir}",
-            f"  log_path: {log_dir}",
+            f"  class: {json.dumps('benchmarks/v1.0.0-ga/dolphinbench_adapter.py:AiMemoryDolphinBenchHarness')}",
+            f"  work_dir: {json.dumps(str(work_dir))}",
+            f"  output_dir: {json.dumps(str(output_dir))}",
+            f"  state_path: {json.dumps(str(state_dir))}",
+            f"  log_path: {json.dumps(str(log_dir))}",
             "  options:",
-            f"    binary: {common.DEFAULT_BINARY_PATH}",
-            f"    backend: {backend.value}",
-            f"    retrieval_mode: {retrieval_mode.value}",
+            f"    binary: {json.dumps(common.DEFAULT_BINARY_PATH)}",
+            f"    backend: {json.dumps(backend.value)}",
+            f"    retrieval_mode: {json.dumps(retrieval_mode.value)}",
             f"    batman_mode: {'true' if batman_mode else 'false'}",
-            f"    model: {model}",
-            f"    endpoint_url: {endpoint_url}",
-            f"    endpoint_host: {endpoint_host}",
+            f"    model: {json.dumps(clean_model)}",
+            f"    endpoint_url: {json.dumps(clean_endpoint_url)}",
+            f"    endpoint_host: {json.dumps(endpoint_host)}",
             f"    temperature: {DEFAULT_TEMPERATURE}",
             f"    max_tool_rounds: {DEFAULT_MAX_TOOL_ROUNDS}",
             "",
