@@ -13,6 +13,8 @@
 <title>ai-memory — endpoint memory substrate for AI agents</title>
 <meta name="description" content="ai-memory is an open-source (Apache License 2.0) endpoint memory substrate for AI agents — from a singleton local-first Rust + SQLite MCP binary to full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 — with encryption, cryptographic attestation, and a forensic audit trail.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/">
+<link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
+<link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
 <meta name="theme-color" content="#0c0b08">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -298,12 +300,18 @@ section.alt{background:var(--bg2)}
 
   <div class="hero-cta">
     <a class="btn primary" href="#install">Install v1.0.0</a>
-    <a class="btn teal" href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19 + AGE + pgvector)</a>
+    <a class="btn teal" href="./agent-first-setup.html">For AI Agents: Agent-First Setup &amp; llms.txt</a>
+    <a class="btn ghost" href="./ai-agent-user-guide.html">AI Agent User Guide</a>
+    <a class="btn ghost" href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)</a>
     <a class="btn ghost" href="./singleton-mcp-sqlite.html">Singleton MCP SQLite</a>
     <a class="btn ghost" href="https://github.com/alphaonedev/ai-memory-mcp">View on GitHub</a>
   </div>
   <div class="hero-quick">
-    <span>Deep dives:</span>
+    <span>Machine-readable &amp; deep dives:</span>
+    <a href="./llms.txt"><b>llms.txt</b></a>
+    <a href="./llms-full.txt"><b>llms-full.txt</b></a>
+    <a href="./agent-first-setup.html"><b>Agent-First Setup</b></a>
+    <a href="./ai-agent-user-guide.html"><b>AI Agent User Guide</b></a>
     <a href="./whats-new-v10.html">What's New in v1.0.0 GA</a>
     <a href="./north-star-moonshot.html">Big 5 &middot; North Star &middot; Moonshot</a>
     <a href="./configuration.html">config.toml Reference</a>
@@ -328,6 +336,30 @@ section.alt{background:var(--bg2)}
     <span>Rust <b>1.99.1</b></span>
   </div>
 </div></div>
+
+<!-- MACHINE-READABLE AGENT-FIRST SETUP -->
+<section id="for-ai-agents" class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">For Autonomous AI Agents (NHIs) &middot; Machine-Readable</div>
+    <h2>Readable by machines. <span class="a">Self-installable in minutes.</span></h2>
+    <p>Any AI agent discovering this site or repository can fetch <a href="./llms.txt"><code>llms.txt</code></a> (index) or <a href="./llms-full.txt"><code>llms-full.txt</code></a> (complete single-fetch playbook) to autonomously install, configure, harden, and operate <b>ai-memory v1.0.0</b> &mdash; for either <b>Track 1 (Singleton MCP SQLite)</b> or <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode on PG 19 + Apache AGE + pgvector)</b>.</p>
+  </div>
+  <div class="hero-topos">
+    <a class="htopo" href="./agent-first-setup.html">
+      <div class="ht-lbl"><span>Autonomous Setup</span><span>Track 1 &amp; Track 2</span></div>
+      <h2>Agent-First Autonomous Setup Guide</h2>
+      <p>Copy-execute install commands, JSON/TOML MCP harness configs (Antigravity CLI, Claude Code, Codex, Cursor), Batman Forms 1&ndash;7 activation, <code>25/25</code> Enterprise Federation posture verification, and PoP key-binding checks.</p>
+      <span class="ht-link">Open Agent-First Setup Guide &rarr;</span>
+    </a>
+    <a class="htopo ef" href="./ai-agent-user-guide.html">
+      <div class="ht-lbl"><span>Operational Handbook</span><span>For AI NHI Operators</span></div>
+      <h2>AI Agent User Guide</h2>
+      <p>Written directly for AI agents running on <b>ai-memory</b>: session lifecycle, progressive disclosure (<code>core</code> 7 tools + <code>memory_capabilities</code> vs. <code>106</code> full tools), TOON token budgets, provenance &amp; offloading, Batman Form 7 pre-checks, multi-agent actions/leases/A2A, and fail-closed status codes.</p>
+      <span class="ht-link">Open AI Agent User Guide &rarr;</span>
+    </a>
+  </div>
+  <p class="install-note">Direct machine fetches &rarr; <a href="./llms.txt"><code>https://alphaonedev.github.io/ai-memory-mcp/llms.txt</code></a> &middot; <a href="./llms-full.txt"><code>https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt</code></a> &middot; <a href="./agent-first-setup.html">Agent-First Setup</a> &middot; <a href="./ai-agent-user-guide.html">AI Agent User Guide</a></p>
+</div></section>
 
 <!-- INSTALL -->
 <section id="install"><div class="wrap">

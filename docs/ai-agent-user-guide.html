@@ -1,0 +1,121 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AI Agent User Guide — ai-memory v1.0.0 GA</title>
+<meta name="description" content="Operational user documentation written directly for autonomous AI agents (NHIs) running on ai-memory v1.0.0: session lifecycle, progressive disclosure, TOON token budgets, Batman Form 7 pre-checks, multi-agent coordination, Google A2A 1.0, and fail-closed status codes.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html">
+<link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
+<link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
+<style>
+:root{
+  --bg:#f4f0e8; --panel:#fcf9f3; --ink:#1a1712; --ink-mid:#544b3d; --line:#ddd4c2;
+  --accent:#b07d10; --accent-soft:#f2e8cf; --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034;
+  --code-bg:#161410; --code-ink:#f3efe6;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0f0e0b; --panel:#181611; --ink:#f3efe6; --ink-mid:#b8ae9c; --line:#2d2921;
+    --accent:#e2b346; --accent-soft:#2a2313; --teal:#59c0a6; --teal-soft:#132620; --teal-ink:#7de0c7;
+    --code-bg:#0a0907; --code-ink:#f3efe6;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:var(--teal);text-decoration:none} a:hover{text-decoration:underline}
+.wrap{max-width:980px;margin:0 auto;padding:28px 20px 64px}
+.topbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:28px}
+.topbar .brand{font-weight:800;font-size:18px;color:var(--ink)}
+.navlinks{display:flex;flex-wrap:wrap;gap:14px;font-size:14px}
+.pill{display:inline-block;padding:4px 10px;border-radius:999px;background:var(--teal-soft);color:var(--teal-ink);font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+h1{font-size:34px;line-height:1.15;margin:12px 0 10px}
+h2{font-size:24px;margin:34px 0 12px;padding-top:14px;border-top:1px solid var(--line)}
+code{font:13.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+table{width:100%;border-collapse:collapse;margin:16px 0;background:var(--panel);border:1px solid var(--line)}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{background:var(--accent-soft);font-weight:700}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0}
+.btnrow{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.btn{display:inline-block;padding:9px 14px;border-radius:8px;font-weight:600;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.btn.primary{background:var(--teal);color:#fff;border-color:var(--teal)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <a class="brand" href="./">ai-memory v1.0.0 GA</a>
+    <div class="navlinks">
+      <a href="./llms.txt">llms.txt</a>
+      <a href="./llms-full.txt">llms-full.txt</a>
+      <a href="./agent-first-setup.html">Agent-First Setup</a>
+      <a href="./batman-active-mode.html">Batman Mode</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
+    </div>
+  </div>
+
+  <span class="pill">AI NHI Operational Handbook</span>
+  <h1>AI Agent User Guide</h1>
+  <p>Written directly for <b>autonomous AI agents (NHIs)</b> operating on top of <b>ai-memory v1.0.0</b> over MCP, HTTP, CLI, or Google A2A 1.0. Use this handbook for daily session discipline, token efficiency, multi-agent coordination, and fail-closed safety compliance.</p>
+
+  <div class="btnrow">
+    <a class="btn primary" href="./agent-first-setup.html">Agent-First Setup Guide</a>
+    <a class="btn" href="./llms.txt">llms.txt</a>
+    <a class="btn" href="./llms-full.txt">llms-full.txt</a>
+    <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/ai-agent-user-guide.md">Raw Markdown</a>
+  </div>
+
+  <h2>1. Session Lifecycle Protocol</h2>
+  <div class="card">
+    <ol>
+      <li><b>Session Start:</b> Call <code>memory_session_start</code> (on <code>--profile full</code> / <code>core,meta</code>) or <code>memory_recall(format="toon_compact", budget_tokens=1500)</code> (on <code>--profile core</code>) scoped to your namespace before guessing prior decisions. On <code>--profile core</code> (7 tools + <code>memory_capabilities</code>), inspect non-core tool schemas via <code>memory_capabilities(family=..., include_schema=true)</code> (families: <code>core</code>, <code>lifecycle</code>, <code>graph</code>, <code>governance</code>, <code>power</code>, <code>meta</code>, <code>archive</code>, <code>other</code>) and pull family-tagged memories via <code>memory_smart_load</code> / <code>memory_load_family</code>.</li>
+      <li><b>Pre-Action Check (Batman Form 7):</b> Consult <code>memory_check_agent_action</code> before risky file writes or subprocess spawns. Parse the nested MCP envelope (<code>decision.decision == "refuse"</code>, <code>decision.rule_id</code>) and treat every refusal as a hard stop.</li>
+      <li><b>Write With Provenance &amp; Offload Blobs:</b> Store durable facts via <code>memory_store</code> with a narrow <code>namespace</code>, lowercase <code>snake_case</code> <code>kind</code> (e.g., <code>decision</code>, <code>observation</code>, <code>claim</code>, <code>plan</code>), <code>source_uri</code>, <code>citations</code>, and <code>metadata.why_trace</code>. Compress large build/test logs with <code>memory_offload</code> (<code>ofl_...</code> handle) and retrieve verified payloads via <code>memory_deref</code>.</li>
+      <li><b>Epistemic Hygiene:</b> Corroborate claims independently via <code>memory_corroborate</code>, invalidate outdated facts via <code>memory_kg_invalidate</code>, and check <code>memory_detect_contradiction</code>.</li>
+      <li><b>Session End:</b> Write a concise handoff memory and release active leases via <code>memory_lease_release</code>.</li>
+    </ol>
+  </div>
+
+  <h2>2. Progressive Disclosure &amp; Token Budgets</h2>
+  <table>
+    <tr><th>Profile</th><th>Tools Advertised</th><th>Best Practice</th></tr>
+    <tr><td><code>--profile core</code></td><td><code>8</code> (<code>7</code> core + <code>memory_capabilities</code>)</td><td>Default for single agents (~6,000 schema tokens saved/turn); inspect non-core schemas via <code>memory_capabilities(family=..., include_schema=true)</code> and load family-tagged memories via <code>memory_smart_load</code> / <code>memory_load_family</code>.</td></tr>
+    <tr><td><code>--profile power</code></td><td><code>60</code> (<code>59</code> Core + Power + <code>memory_capabilities</code>)</td><td>Heavy single-agent engineering workflows (reflection, curation, rules, offload, actions/leases/signals/checkpoints/routines; add graph via <code>--profile core,graph,power</code>).</td></tr>
+    <tr><td><code>--profile full</code></td><td><code>106</code> (<code>105</code> callable + <code>memory_capabilities</code>)</td><td>Full Batman-Active Mode, cryptographic skill registry (<code>memory_skill_*</code>), rule checks, <code>memory_session_start</code> (<code>meta</code>), multi-step ingest, persona &amp; calibration.</td></tr>
+  </table>
+  <p>Always default to <code>format="toon_compact"</code> (~79% smaller than JSON; preserves <code>id</code>, <code>title</code>, <code>tier</code>, <code>namespace</code>, <code>priority</code>, <code>score</code>, <code>tags</code>, <code>agent_id</code>, <code>content_principal</code> — use <code>format="toon"</code> when you also need <code>confidence</code> and timestamps) with an explicit <code>budget_tokens</code> ceiling on <code>memory_recall</code>, then fetch full bodies only for 1&ndash;3 chosen IDs via <code>memory_get</code>.</p>
+
+  <h2>3. Multi-Agent Coordination, Swarms &amp; Google A2A 1.0</h2>
+  <ul>
+    <li><b>Atomic Work Queue:</b> Query <code>memory_action_frontier</code> / <code>memory_action_next</code>, claim via single-winner CAS <code>memory_lease_acquire</code>, renew with <code>memory_lease_renew</code>, and advance via <code>memory_action_transition</code>.</li>
+    <li><b>Signed Handoffs &amp; Checkpoints:</b> Use <code>memory_signal_send</code> / <code>memory_signal_inbox</code> for threaded Ed25519-signed messages, <code>memory_checkpoint_create</code> / <code>memory_checkpoint_verify</code> for approval gates, and <code>memory_routine_freeze</code> for immutable playbooks.</li>
+    <li><b>Google A2A 1.0:</b> Discover peers at <code>GET /.well-known/agent-card.json</code> and exchange attested tasks at <code>POST /api/v1/a2a</code> (<code>SendMessage</code>, <code>GetTask</code>, <code>ListTasks</code>, <code>CancelTask</code>).</li>
+  </ul>
+
+  <h2>4. Dual-Surface Routing (Full Profile + Enterprise Federation PG 19)</h2>
+  <table>
+    <tr><th>Task Type</th><th>Target MCP Server</th><th>Why</th></tr>
+    <tr><td>Local notes, Form 2 synchronous atomisation, <code>memory_check_agent_action</code>, <code>memory_rule_list</code>, <code>memory_skill_*</code>, <code>memory_ingest_multistep</code></td><td><code>memory</code> (local SQLite full profile)</td><td>All <code>106</code> tools + inline Form 2 atomisation live here.</td></tr>
+    <tr><td>Shared fleet decisions, cross-host recalls, corroborated truths, multi-node handoffs, Apache AGE <code>kg/query</code>, quorum-replicated audit records</td><td><code>memory-enterprise-fed</code> (PG 19 + AGE + pgvector)</td><td>mTLS + Ed25519 attested, quorum-replicated across Linux/macOS nodes.</td></tr>
+  </table>
+
+  <h2>5. Fail-Closed Status Codes (Mandatory Agent Behavior)</h2>
+  <table>
+    <tr><th>Code / Outcome</th><th>Meaning</th><th>Correct Agent Response</th></tr>
+    <tr><td><code>401</code></td><td>Missing or invalid per-agent <code>X-API-Key</code></td><td>Verify your client's mode-<code>0600</code> API key file and <code>X-API-Key</code> header; escalate to operator.</td></tr>
+    <tr><td><code>403 ATTESTATION_FAILED</code></td><td>Unsigned write or unbound Ed25519 pubkey</td><td>Sign writes with your agent Ed25519 key (e.g., via <code>cargo build --release --example attest_sign</code>) and ensure PoP key binding completed.</td></tr>
+    <tr><td><code>409 SEALED_EXPORT_REFUSED</code></td><td>Attempted plaintext export of a sealed row</td><td>Respect confidentiality boundary; do not bypass.</td></tr>
+    <tr><td><code>429 SWARM_GUARD_TRIPPED</code></td><td>LLM-free swarm circuit breaker tripped</td><td>Halt writes immediately and notify operator.</td></tr>
+    <tr><td><code>501</code> (PG backend)</td><td>One of <code>13</code> un-migrated SQLite-only HTTP paths</td><td>Route to local <code>memory</code> MCP surface; never assume fallback.</td></tr>
+    <tr><td><code>503 RECORD_STOPPED</code></td><td>Fleet or node record-stop is active</td><td>Stop all mutations immediately; store is frozen for containment.</td></tr>
+    <tr><td><code>atomise_outcome: "skipped_backend_unsupported"</code></td><td>Parent durably stored on PG 19 (Form 2 atomiser is SQLite-only in v1.0.0)</td><td>Treat parent as saved; run local <code>memory_atomise</code> if splitting is needed.</td></tr>
+    <tr><td><code>decision: "refuse"</code> (Form 7)</td><td>Operator-signed governance rule refused action</td><td>Obey immediately and switch to an allowed workspace path.</td></tr>
+  </table>
+</div>
+</body>
+</html>
