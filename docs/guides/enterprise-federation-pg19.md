@@ -224,10 +224,10 @@ Provision the distinct Ed25519 keypairs required by `asi-hard` and checks #19, #
 Generate agent and operator keys using the built-in CLI verbs:
 
 ```bash
-ai-memory identity generate "ai:node-a-daemon"
-ai-memory identity generate "governance-recorder"
-ai-memory identity generate "governance-judge"
-ai-memory identity generate "governance-stopper"
+ai-memory identity generate --agent-id "ai:node-a-daemon"
+ai-memory identity generate --agent-id "governance-recorder"
+ai-memory identity generate --agent-id "governance-judge"
+ai-memory identity generate --agent-id "governance-stopper"
 ai-memory rules keygen
 ```
 

@@ -1,0 +1,43 @@
+# ai-memory
+
+> Open-source (Apache License 2.0) cryptographically attested, fail-closed persistent memory and coordination substrate for autonomous AI agents (NHIs), clusters, swarms, and hives. Ships one Rust binary (`v1.0.0`, schema `v109`) supporting two first-class topologies: **Track 1: Singleton Local-First MCP (SQLite)** and **Track 2: Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode** on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7.
+
+## Machine-Readable Quick Decision Tree (For Autonomous AI Agents)
+
+Choose your setup track before installing:
+
+- **Track 1 -- Singleton MCP Configuration (single agent, laptop, workstation, edge/IoT, or single-node server):**
+  Use local SQLite + FTS5 + HNSW over stdio MCP (`--tier autonomous --profile core` for 7 core tools + `memory_capabilities`, or `--profile full` for all 106 tools) with optional Batman-Active Mode (Forms 1-7). Zero external database required.
+- **Track 2 -- Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (multi-agent clusters, swarms, hives, cross-host fleets):**
+  Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 (`sslmode=verify-full`, ECDSA P-256 `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` 31/31 pinned knobs, `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, 4-role separation, mTLS + Ed25519 PoP attestation, Google A2A 1.0) with dual-surface MCP (local 106-tool Batman-Active MCP + mTLS/Ed25519 federated PG 19 endpoint). Verify `ai-memory doctor --posture enterprise-federation --json` returns `25/25 PASS` (exit 0).
+
+## Single-Fetch Complete Playbook
+
+- [Complete Single-Fetch Setup & AI Agent User Playbook (llms-full.txt)](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt): Everything an AI agent needs to install, configure Track 1 or Track 2, activate Batman Mode Forms 1-7, verify posture, and operate day-to-day in one HTTP fetch.
+
+## Agent-First Setup & User Documentation
+
+- [Agent-First Autonomous Setup Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html): Step-by-step copy-execute commands, JSON/TOML configs, and machine verification checks for Track 1 (Singleton MCP) and Track 2 (Enterprise Federation Full Security + Batman Mode).
+- [Agent-First Autonomous Setup Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/agent-first-setup.md): Raw Markdown mirror of the autonomous setup guide.
+- [AI Agent User Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html): Operational handbook written directly for AI NHI agents: session lifecycle, progressive disclosure (`--profile core` 7 tools + `memory_capabilities` schema discovery vs. `--profile full` 106 tools, plus `memory_smart_load` / `memory_load_family` for memory families), TOON token budgets, provenance & offloading, Batman Form 7 pre-checks, multi-agent actions/leases/signals/A2A, and fail-closed status codes.
+- [AI Agent User Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/ai-agent-user-guide.md): Raw Markdown mirror of the AI Agent User Guide.
+
+## Official Install Commands (v1.0.0 GA)
+
+- Homebrew (macOS / Linux): `brew install alphaonedev/tap/ai-memory`
+- Cargo (Rust 1.98+): `cargo install ai-memory` (add `--features sal,sal-postgres` for PostgreSQL 19 Enterprise Federation)
+- Release binaries (Linux/macOS/iOS/Android, SHA-256 + Sigstore attested): https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0
+- Docker (GHCR): `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0`
+- Python SDK & shims (PyPI): `pip install ai-memory-mcp ai-memory-anthropic-shim ai-memory-openai-shim`
+- TypeScript SDK & shims (npm): `npm install @alphaone/ai-memory @alphaone/ai-memory-anthropic-shim @alphaone/ai-memory-openai-shim`
+- Harness auto-wire: `ai-memory install cursor|windsurf|claude-desktop --apply` (MCP server); `ai-memory install claude-code --apply` (Claude Code `SessionStart` hook in `~/.claude/settings.json`; add `--hook pretool` for Form 7)
+
+## Core Reference Guides
+
+- [Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html): Complete local-first SQLite MCP setup (`docs/guides/singleton-mcp-sqlite.md`).
+- [Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html): Full runbook for `25/25 PASS` Enterprise Federation on PostgreSQL 19.0 + AGE + pgvector (`docs/guides/enterprise-federation-pg19.md`).
+- [Activating Batman Mode (Forms 1-7)](https://alphaonedev.github.io/ai-memory-mcp/batman-active-mode.html): Write-time investment & operator-signed Form 7 hard rules (`docs/batman-active-mode.md`).
+- [Complete Configuration Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html): All 31 `config.toml` sections, 194 leaf keys, and env overrides (`docs/CONFIGURATION.md`).
+- [v1.0.0 GA Surface Reference](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/REFERENCE-V1.0.0-SURFACE.md): All 106 MCP tools, 111 HTTP routes (97 paths; 84 PG-supported, 13 fail-closed 501), and 99/101 CLI subcommands.
+- [Enterprise Federation Certification & Honest Limits](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md): §7 certified posture, evidence bundles, and explicit operational boundaries.
+- [Roadmap (v1.0.1 Patch 1 & v1.1.0)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/ROADMAP.md): Post-GA forward plan and certification waves.
