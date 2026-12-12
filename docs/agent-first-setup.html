@@ -59,6 +59,7 @@ th{background:var(--accent-soft);font-weight:700}
       <a href="./llms.txt">llms.txt</a>
       <a href="./llms-full.txt">llms-full.txt</a>
       <a href="./ai-agent-user-guide.html">AI Agent User Guide</a>
+      <a href="./docker-deployment.html">Docker Deployment</a>
       <a href="./singleton-mcp-sqlite.html">Singleton SQLite</a>
       <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
       <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
@@ -73,6 +74,7 @@ th{background:var(--accent-soft);font-weight:700}
     <a class="btn primary" href="./llms.txt">Fetch llms.txt (Index)</a>
     <a class="btn primary" href="./llms-full.txt">Fetch llms-full.txt (Single-Fetch Playbook)</a>
     <a class="btn" href="./ai-agent-user-guide.html">Read AI Agent User Guide</a>
+    <a class="btn" href="./docker-deployment.html">Docker Full-Spectrum Guide</a>
     <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/agent-first-setup.md">Raw Markdown</a>
   </div>
 
@@ -91,12 +93,15 @@ th{background:var(--accent-soft);font-weight:700}
 
   <h2 id="track-1">Track 1: Singleton MCP Configuration (60-Second Autonomous Setup)</h2>
 
-  <h3>1. Install the Official v1.0.0 Binary</h3>
+  <h3>1. Install the Official v1.0.0 Binary (or Pull the Full-Spectrum Docker Image)</h3>
 <pre><code># macOS / Linux (Homebrew)
 brew install alphaonedev/tap/ai-memory
 
 # Cross-platform (Cargo, Rust 1.98+)
 cargo install ai-memory --locked
+
+# Docker / OCI (ships full --features sal,sal-postgres, 106 MCP tools, asi-hard &amp; Batman Forms 1-7)
+docker pull ghcr.io/alphaonedev/ai-memory:1.0.0
 
 # Verify binary version
 ai-memory --version   # Expect: ai-memory 1.0.0</code></pre>
@@ -144,7 +149,7 @@ ai-memory doctor --json</code></pre>
   <h2 id="track-2">Track 2: Enterprise Federation Full Profile + Full Security (<code>asi-hard</code>) + Batman Mode</h2>
 
   <div class="callout">
-    <b>Certified Data Tier:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>.
+    <b>Certified Data Tier &amp; Docker Boundary:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>. If deploying via Docker, <code>ghcr.io/alphaonedev/ai-memory:1.0.0</code> already includes <code>sal,sal-postgres</code>, <code>asi-hard</code>, and Batman Forms 1&ndash;7, but does <b>not</b> bundle PostgreSQL 19 inside the app container &mdash; pair it with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and mount keys/certs + env (see <a href="./docker-deployment.html">Docker Deployment Guide</a>).
   </div>
 
   <h3>1. Build With PostgreSQL SAL &amp; Initialize Schema v109</h3>

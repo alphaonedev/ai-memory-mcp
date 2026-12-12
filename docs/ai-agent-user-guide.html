@@ -54,6 +54,7 @@ th{background:var(--accent-soft);font-weight:700}
       <a href="./llms.txt">llms.txt</a>
       <a href="./llms-full.txt">llms-full.txt</a>
       <a href="./agent-first-setup.html">Agent-First Setup</a>
+      <a href="./docker-deployment.html">Docker Deployment</a>
       <a href="./batman-active-mode.html">Batman Mode</a>
       <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
     </div>
@@ -116,6 +117,14 @@ th{background:var(--accent-soft);font-weight:700}
     <tr><td><code>atomise_outcome: "skipped_backend_unsupported"</code></td><td>Parent durably stored on PG 19 (Form 2 atomiser is SQLite-only in v1.0.0)</td><td>Treat parent as saved; run local <code>memory_atomise</code> if splitting is needed.</td></tr>
     <tr><td><code>decision: "refuse"</code> (Form 7)</td><td>Operator-signed governance rule refused action</td><td>Obey immediately and switch to an allowed workspace path.</td></tr>
   </table>
+
+  <h2>6. Operating Inside Docker (<code>ghcr.io/alphaonedev/ai-memory:1.0.0</code>)</h2>
+  <ul>
+    <li><b>Full release binary included:</b> Ships <code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code> (all <code>106</code> MCP tools, <code>asi-hard</code>, Batman Forms 1&ndash;7, Enterprise Federation PG 19 client). Verify with <code>docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.0 features</code>.</li>
+    <li><b>Stdio MCP framing:</b> Launch with <code>docker run -i --rm ... mcp --tier autonomous --profile full</code> (keep <code>-i</code>, never <code>-t</code>).</li>
+    <li><b>Graceful shutdown:</b> Use <code>docker stop -t 90</code> / <code>stop_grace_period: 90s</code> (<code>STOPSIGNAL SIGTERM</code>).</li>
+    <li><b>Explicit container boundaries:</b> PostgreSQL 19 is <b>not</b> bundled in the app container (pair with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code>), and <code>asi-hard</code> / Enterprise Federation posture is activated via mounted keys/certs + env (not baked into the image). See the <a href="./docker-deployment.html">Full-Spectrum Docker Deployment Guide</a>.</li>
+  </ul>
 </div>
 </body>
 </html>

@@ -1,0 +1,174 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Full-Spectrum Docker Deployment — ai-memory v1.0.0 GA</title>
+<meta name="description" content="Complete Docker deployment guide for ghcr.io/alphaonedev/ai-memory:1.0.0: compiled sal,sal-postgres features, Full Profile 106 MCP tools, asi-hard Full Security, Batman-Active Mode Forms 1-7, companion PG 19 + AGE + pgvector container, and explicit operational boundaries.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html">
+<link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
+<link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
+<style>
+:root{
+  --bg:#f4f0e8; --panel:#fcf9f3; --ink:#1a1712; --ink-mid:#544b3d; --line:#ddd4c2;
+  --accent:#b07d10; --accent-soft:#f2e8cf; --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034;
+  --code-bg:#161410; --code-ink:#f3efe6;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0f0e0b; --panel:#181611; --ink:#f3efe6; --ink-mid:#b8ae9c; --line:#2d2921;
+    --accent:#e2b346; --accent-soft:#2a2313; --teal:#59c0a6; --teal-soft:#132620; --teal-ink:#7de0c7;
+    --code-bg:#0a0907; --code-ink:#f3efe6;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:var(--teal);text-decoration:none} a:hover{text-decoration:underline}
+.wrap{max-width:980px;margin:0 auto;padding:28px 20px 64px}
+.topbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:28px}
+.topbar .brand{font-weight:800;font-size:18px;color:var(--ink)}
+.navlinks{display:flex;flex-wrap:wrap;gap:14px;font-size:14px}
+.pill{display:inline-block;padding:4px 10px;border-radius:999px;background:var(--teal-soft);color:var(--teal-ink);font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+h1{font-size:34px;line-height:1.15;margin:12px 0 10px}
+h2{font-size:24px;margin:34px 0 12px;padding-top:14px;border-top:1px solid var(--line)}
+h3{font-size:18px;margin:22px 0 8px}
+.callout{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--teal);border-radius:10px;padding:16px 18px;margin:18px 0}
+pre{background:var(--code-bg);color:var(--code-ink);padding:14px 16px;border-radius:10px;overflow-x:auto;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font:13.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+table{width:100%;border-collapse:collapse;margin:16px 0;background:var(--panel);border:1px solid var(--line)}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{background:var(--accent-soft);font-weight:700}
+.btnrow{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.btn{display:inline-block;padding:9px 14px;border-radius:8px;font-weight:600;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.btn.primary{background:var(--teal);color:#fff;border-color:var(--teal)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <a class="brand" href="./">ai-memory v1.0.0 GA</a>
+    <div class="navlinks">
+      <a href="./llms.txt">llms.txt</a>
+      <a href="./llms-full.txt">llms-full.txt</a>
+      <a href="./agent-first-setup.html">Agent-First Setup</a>
+      <a href="./ai-agent-user-guide.html">AI Agent User Guide</a>
+      <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
+    </div>
+  </div>
+
+  <span class="pill">OCI / Docker &middot; Full-Spectrum Release Binary</span>
+  <h1>Full-Spectrum Docker Deployment</h1>
+  <p>The official container image <code>ghcr.io/alphaonedev/ai-memory:1.0.0</code> ships the <b>full release binary</b> (<code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code>, strictly verified at build time via <code>assert-compiled-features.sh --strict</code>, non-root <code>USER aimem</code>, <code>STOPSIGNAL SIGTERM</code>, Sigstore build-provenance attested). It supports both <b>Track 1 (Singleton MCP SQLite)</b> and <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode Forms 1&ndash;7)</b>.</p>
+
+  <div class="btnrow">
+    <a class="btn primary" href="./agent-first-setup.html">Agent-First Setup Guide</a>
+    <a class="btn" href="./ai-agent-user-guide.html">AI Agent User Guide</a>
+    <a class="btn" href="./llms.txt">llms.txt</a>
+    <a class="btn" href="./llms-full.txt">llms-full.txt</a>
+    <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/docker-deployment.md">Raw Markdown</a>
+  </div>
+
+  <h2>1. What Ships Inside <code>ghcr.io/alphaonedev/ai-memory:1.0.0</code></h2>
+  <table>
+    <tr><th>Capability</th><th>Included?</th><th>Details</th></tr>
+    <tr><td><b>Enterprise Federation (PG 19 + AGE + pgvector)</b></td><td><b>YES (100%)</b></td><td><code>--features sal,sal-postgres</code> (pure-Rust <code>sqlx</code> on <code>rustls</code>, zero <code>libpq</code>), quorum federation, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, <code>25/25</code> <code>doctor --posture enterprise-federation</code>.</td></tr>
+    <tr><td><b>Full Profile (106 MCP Tools)</b></td><td><b>YES (100%)</b></td><td>Run stdio MCP via <code>docker run -i --rm ... mcp --tier autonomous --profile full</code> (or <code>--profile core</code> for 7 core tools + <code>memory_capabilities</code>).</td></tr>
+    <tr><td><b>Full Security (<code>asi-hard</code>)</b></td><td><b>YES (100%)</b></td><td><code>AI_MEMORY_SECURITY_PROFILE=asi-hard</code> (<code>31/31</code> knobs) + <code>AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1</code>.</td></tr>
+    <tr><td><b>Batman-Active Mode (Forms 1&ndash;7)</b></td><td><b>YES (100%)</b></td><td><code>--tier autonomous</code>, Form 5 confidence/shadow/decay, Form 7 operator-signed <code>rules</code> (<code>R001</code>&ndash;<code>R004</code>), and <code>curator --daemon</code>.</td></tr>
+    <tr><td><b>Container Hardening &amp; Provenance</b></td><td><b>YES</b></td><td>Non-root <code>USER aimem</code>, <code>STOPSIGNAL SIGTERM</code> (use <code>--stop-timeout 90</code> / <code>stop_grace_period: 90s</code>), and Sigstore provenance attestation.</td></tr>
+  </table>
+
+<pre><code>docker pull ghcr.io/alphaonedev/ai-memory:1.0.0
+gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.0 --repo alphaonedev/ai-memory-mcp
+docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.0 features</code></pre>
+
+  <h2>2. Two Explicit Operational Boundaries (By Design)</h2>
+  <div class="callout">
+    <ol>
+      <li><b>No database is bundled inside the app container:</b> <code>ghcr.io/alphaonedev/ai-memory:1.0.0</code> is a minimal <code>debian:bookworm-slim</code> app image containing only <code>/usr/local/bin/ai-memory</code> + <code>ca-certificates</code>. For Dockerized <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, pair it with the companion image in <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and <code>deploy/docker-1461/docker-compose.yml</code>.</li>
+      <li><b>Hardened posture is activated via mounted keys/certs + env (never baked into the public image):</b> Default <code>CMD</code> is <code>serve --host 0.0.0.0</code> (<code>AI_MEMORY_DB=/data/ai-memory.db</code>), which fails closed on keyless non-loopback binds. Mount <code>0700</code> custody keys, ECDSA P-256 TLS/mTLS certs, mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>, and <code>docs/deploy/enterprise-federation.env</code> (or override <code>CMD</code> for stdio MCP).</li>
+    </ol>
+  </div>
+
+  <h2>3. Track 1 in Docker: Singleton MCP (Full Profile + Batman Mode)</h2>
+  <p>Mount <code>ai-memory-home:/home/aimem</code> (not <code>/home/aimem/.config/ai-memory</code>) so Docker inherits non-root <code>aimem:aimem</code> ownership and <code>rules keygen</code> can write <code>operator.key</code> cleanly:</p>
+<pre><code>{
+  "mcpServers": {
+    "memory": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-v", "ai-memory-data:/data",
+        "-v", "ai-memory-home:/home/aimem",
+        "-e", "AI_MEMORY_AGENT_ID=ai:my-agent@docker",
+        "-e", "AI_MEMORY_AUTO_CONFIDENCE=1",
+        "-e", "AI_MEMORY_CONFIDENCE_SHADOW=1",
+        "-e", "AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE=1.0",
+        "-e", "AI_MEMORY_CONFIDENCE_DECAY=1",
+        "-e", "AI_MEMORY_PERMISSIONS_MODE=enforce",
+        "-e", "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=0",
+        "-e", "AI_MEMORY_SECRET_SCREEN_MODE=refuse",
+        "-e", "AI_MEMORY_APPEND_ONLY=1",
+        "-e", "AI_MEMORY_DB_SYNCHRONOUS=FULL",
+        "ghcr.io/alphaonedev/ai-memory:1.0.0",
+        "--db", "/data/ai-memory.db",
+        "mcp", "--tier", "autonomous", "--profile", "full"
+      ]
+    }
+  }
+}</code></pre>
+
+  <h2>4. Track 2 in Docker: Enterprise Federation + <code>asi-hard</code> + Batman Mode</h2>
+  <p>Build the companion PostgreSQL 19 + Apache AGE + pgvector container (passing all 6 pinned build args from <code>deploy/docker-1461/provision/lib.sh</code>), initialize schema <code>v109</code>, verify <code>25/25 PASS</code>, and launch the hardened daemon with <code>config.toml</code> (<code>api_key</code>), <code>--quorum-peers</code> matching <code>AI_MEMORY_FED_QUORUM_PEERS</code>, matching UID ownership for mode-<code>0400</code>/<code>0700</code> secrets (<code>AI_MEMORY_STORE_URL_FILE=/run/secrets/store.url</code>), and <code>--stop-timeout 90</code>:</p>
+<pre><code>bash -euo pipefail -c '. deploy/docker-1461/provision/lib.sh &amp;&amp; docker build \
+  --build-arg "PG_BASE_IMAGE=$PG_BASE_IMAGE" \
+  --build-arg "PG_MAJOR=$PG_MAJOR" \
+  --build-arg "PG_APT_VERSION=$PG_APT_VERSION" \
+  --build-arg "AGE_SOURCE_REPO=$AGE_SOURCE_REPO" \
+  --build-arg "AGE_SOURCE_COMMIT=$AGE_SOURCE_COMMIT" \
+  --build-arg "PGVECTOR_APT_VERSION=$PGVECTOR_APT_VERSION" \
+  -f deploy/docker-1461/Dockerfile.pg-age-vector \
+  -t "$PG_AGE_VECTOR_IMAGE" deploy/docker-1461'
+
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e AI_MEMORY_STORE_URL_FILE=/run/secrets/store.url \
+  -v /etc/ai-memory/store.url:/run/secrets/store.url:ro \
+  -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro \
+  ghcr.io/alphaonedev/ai-memory:1.0.0 schema-init --json
+
+docker run --rm --user "$(id -u):$(id -g)" \
+  --env-file /etc/ai-memory/enterprise-federation.env \
+  -v /etc/ai-memory/config.toml:/home/aimem/.config/ai-memory/config.toml:ro \
+  -v /etc/ai-memory/store.url:/run/secrets/store.url:ro \
+  -v /etc/ai-memory/keys:/etc/ai-memory/keys:ro \
+  -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro \
+  -v ai-memory-sidecar:/data \
+  ghcr.io/alphaonedev/ai-memory:1.0.0 doctor --posture enterprise-federation --json
+
+docker run -d --name ai-memory-fed --stop-timeout 90 --user "$(id -u):$(id -g)" -p 9443:9443 \
+  --env-file /etc/ai-memory/enterprise-federation.env \
+  -v /etc/ai-memory/config.toml:/home/aimem/.config/ai-memory/config.toml:ro \
+  -v /etc/ai-memory/store.url:/run/secrets/store.url:ro \
+  -v /etc/ai-memory/keys:/etc/ai-memory/keys:ro \
+  -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro \
+  -v ai-memory-sidecar:/data \
+  ghcr.io/alphaonedev/ai-memory:1.0.0 \
+  --db /data/fed-pg-sidecar.db serve --host 0.0.0.0 --port 9443 \
+  --tls-cert /etc/ai-memory/certs/server.crt \
+  --tls-key /etc/ai-memory/certs/server.key \
+  --mtls-allowlist /etc/ai-memory/certs/mtls-allowlist.txt \
+  --quorum-peers https://fed-node-b.internal:9443 \
+  --quorum-ca-cert /etc/ai-memory/certs/ca.crt \
+  --quorum-client-cert /etc/ai-memory/certs/server.crt \
+  --quorum-client-key /etc/ai-memory/certs/server.key</code></pre>
+
+  <p><b>Next:</b> See the <a href="./agent-first-setup.html">Agent-First Setup Guide</a>, <a href="./ai-agent-user-guide.html">AI Agent User Guide</a>, or <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19 Runbook</a>.</p>
+</div>
+</body>
+</html>

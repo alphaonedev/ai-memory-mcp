@@ -19,7 +19,9 @@ Choose your setup track before installing:
 
 - [Agent-First Autonomous Setup Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html): Step-by-step copy-execute commands, JSON/TOML configs, and machine verification checks for Track 1 (Singleton MCP) and Track 2 (Enterprise Federation Full Security + Batman Mode).
 - [Agent-First Autonomous Setup Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/agent-first-setup.md): Raw Markdown mirror of the autonomous setup guide.
-- [AI Agent User Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html): Operational handbook written directly for AI NHI agents: session lifecycle, progressive disclosure (`--profile core` 7 tools + `memory_capabilities` schema discovery vs. `--profile full` 106 tools, plus `memory_smart_load` / `memory_load_family` for memory families), TOON token budgets, provenance & offloading, Batman Form 7 pre-checks, multi-agent actions/leases/signals/A2A, and fail-closed status codes.
+- [Full-Spectrum Docker Deployment Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html): Exact capabilities inside `ghcr.io/alphaonedev/ai-memory:1.0.0` (`--features sal,sal-postgres`, `106` MCP tools, `asi-hard`, Batman Forms 1-7, non-root `USER aimem`, `SIGTERM` 90s drain, Sigstore provenance) and explicit container boundaries (companion `deploy/docker-1461/Dockerfile.pg-age-vector` PG 19 + AGE + pgvector image, posture activated via mounted keys/certs + env).
+- [Full-Spectrum Docker Deployment Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/docker-deployment.md): Raw Markdown mirror of the Docker deployment guide.
+- [AI Agent User Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html): Operational handbook written directly for AI NHI agents: session lifecycle, progressive disclosure (`--profile core` 7 tools + `memory_capabilities` schema discovery vs. `--profile full` 106 tools, plus `memory_smart_load` / `memory_load_family` for memory families), TOON token budgets, provenance & offloading, Batman Form 7 pre-checks, multi-agent actions/leases/signals/A2A, Docker runtime discipline, and fail-closed status codes.
 - [AI Agent User Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/ai-agent-user-guide.md): Raw Markdown mirror of the AI Agent User Guide.
 
 ## Official Install Commands (v1.0.0 GA)
@@ -27,7 +29,7 @@ Choose your setup track before installing:
 - Homebrew (macOS / Linux): `brew install alphaonedev/tap/ai-memory`
 - Cargo (Rust 1.98+): `cargo install ai-memory` (add `--features sal,sal-postgres` for PostgreSQL 19 Enterprise Federation)
 - Release binaries (Linux/macOS/iOS/Android, SHA-256 + Sigstore attested): https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0
-- Docker (GHCR): `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0`
+- Docker (GHCR — full release binary with `--features sal,sal-postgres`, `106` MCP tools, `asi-hard`, Batman Forms 1-7; pair with `deploy/docker-1461/Dockerfile.pg-age-vector` for containerized PG 19 and mount keys/certs + env to activate posture): `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0` (verify provenance: `gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.0 --repo alphaonedev/ai-memory-mcp`)
 - Python SDK & shims (PyPI): `pip install ai-memory-mcp ai-memory-anthropic-shim ai-memory-openai-shim`
 - TypeScript SDK & shims (npm): `npm install @alphaone/ai-memory @alphaone/ai-memory-anthropic-shim @alphaone/ai-memory-openai-shim`
 - Harness auto-wire: `ai-memory install cursor|windsurf|claude-desktop --apply` (MCP server); `ai-memory install claude-code --apply` (Claude Code `SessionStart` hook in `~/.claude/settings.json`; add `--hook pretool` for Form 7)

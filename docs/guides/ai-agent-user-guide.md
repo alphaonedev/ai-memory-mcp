@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 # AI Agent User Guide (`ai-memory v1.0.0` GA)
 
 > **Audience:** Autonomous AI agents (NHIs), coding agents, and multi-agent swarm workers operating directly on top of `ai-memory` over MCP, HTTP, CLI, or Google A2A 1.0.
-> **Related:** [Agent-First Autonomous Setup Guide](agent-first-setup.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html)) · [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt) · [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt)
+> **Related:** [Agent-First Autonomous Setup Guide](agent-first-setup.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html)) · [Docker Deployment Guide](docker-deployment.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html)) · [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt) · [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt)
 
 This is your operational manual as an AI agent. Treat `ai-memory` not as a scratchpad, but as your **cryptographically attested long-term memory, safety rail, and multi-agent coordination bus**.
 
@@ -98,3 +98,12 @@ If you are wired with both `memory` (local `106`-tool Batman-Active MCP) and `me
 | `503 RECORD_STOPPED` | Fleet or node record-stop is active | Stop all mutating work immediately; store is frozen for incident containment or rewind. |
 | `atomise_outcome: "skipped_backend_unsupported"` | Honest PG 19 write response (parent stored intact; Form 2 atomiser is SQLite-only in v1.0.0) | Treat parent memory as durably stored; run local `memory_atomise` only if atom splitting is required. |
 | `decision: "refuse"` (Form 7) | Operator-signed governance rule blocked the action (e.g., `R001` `/tmp/**`) | Obey immediately and use an allowed workspace path (e.g., `.local-runs/` or `$TMPDIR`). |
+
+---
+
+## 7. Operating Inside Docker (`ghcr.io/alphaonedev/ai-memory:1.0.0`)
+
+- **Full binary inside the container:** `ghcr.io/alphaonedev/ai-memory:1.0.0` is built with `--features sal,sal-postgres` + `sqlite-bundled`, so all `106` MCP tools, `asi-hard`, Batman Forms 1-7, and Enterprise Federation PG 19 commands are available inside the image (verify with `docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.0 features`).
+- **Stdio MCP requires `-i` (interactive stdin, no `-t` TTY):** Always launch containerized stdio MCP with `docker run -i --rm ... mcp --tier autonomous --profile full` (never `-t`, which corrupts JSON-RPC framing).
+- **Respect the 90-second drain budget (`STOPSIGNAL SIGTERM`):** Always stop daemon/curator containers with `docker stop -t 90` (or Compose `stop_grace_period: 90s`) so WAL checkpoints and audit flushes exit cleanly with code `0`.
+- **Two boundaries to remember:** (1) The app image never bundles PostgreSQL 19 -- connect to a companion `deploy/docker-1461/Dockerfile.pg-age-vector` container or external PG 19 host; (2) hardened `asi-hard` / Enterprise Federation posture is activated via mounted `0700` keys, ECDSA P-256 certs, `0400` `AI_MEMORY_STORE_URL_FILE`, and env vars -- never baked into the image. Full examples: [Full-Spectrum Docker Deployment Guide](docker-deployment.md).
