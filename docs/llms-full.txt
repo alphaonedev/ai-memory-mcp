@@ -1,0 +1,400 @@
+# ai-memory
+
+> Open-source (Apache License 2.0) cryptographically attested, fail-closed persistent memory and coordination substrate for autonomous AI agents (NHIs), clusters, swarms, and hives. Ships one Rust binary (`v1.0.0`, schema `v109`) supporting two first-class topologies: **Track 1: Singleton Local-First MCP (SQLite)** and **Track 2: Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode** on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7.
+
+## Machine-Readable Quick Decision Tree (For Autonomous AI Agents)
+
+Choose your setup track before installing:
+
+- **Track 1 -- Singleton MCP Configuration (single agent, laptop, workstation, edge/IoT, or single-node server):**
+  Use local SQLite + FTS5 + HNSW over stdio MCP (`--tier autonomous --profile core` for 7 core tools + `memory_capabilities`, or `--profile full` for all 106 tools) with optional Batman-Active Mode (Forms 1-7). Zero external database required.
+- **Track 2 -- Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (multi-agent clusters, swarms, hives, cross-host fleets):**
+  Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 (`sslmode=verify-full`, ECDSA P-256 `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` 31/31 pinned knobs, `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, 4-role separation, mTLS + Ed25519 PoP attestation, Google A2A 1.0) with dual-surface MCP (local 106-tool Batman-Active MCP + mTLS/Ed25519 federated PG 19 endpoint). Verify `ai-memory doctor --posture enterprise-federation --json` returns `25/25 PASS` (exit 0).
+
+## Single-Fetch Complete Playbook
+
+- [Complete Single-Fetch Setup & AI Agent User Playbook (llms-full.txt)](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt): Everything an AI agent needs to install, configure Track 1 or Track 2, activate Batman Mode Forms 1-7, verify posture, and operate day-to-day in one HTTP fetch.
+
+## Agent-First Setup & User Documentation
+
+- [Agent-First Autonomous Setup Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html): Step-by-step copy-execute commands, JSON/TOML configs, and machine verification checks for Track 1 (Singleton MCP) and Track 2 (Enterprise Federation Full Security + Batman Mode).
+- [Agent-First Autonomous Setup Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/agent-first-setup.md): Raw Markdown mirror of the autonomous setup guide.
+- [AI Agent User Guide (HTML)](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html): Operational handbook written directly for AI NHI agents: session lifecycle, progressive disclosure (`--profile core` 7 tools + `memory_capabilities` schema discovery vs. `--profile full` 106 tools, plus `memory_smart_load` / `memory_load_family` for memory families), TOON token budgets, provenance & offloading, Batman Form 7 pre-checks, multi-agent actions/leases/signals/A2A, and fail-closed status codes.
+- [AI Agent User Guide (Markdown)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/ai-agent-user-guide.md): Raw Markdown mirror of the AI Agent User Guide.
+
+## Official Install Commands (v1.0.0 GA)
+
+- Homebrew (macOS / Linux): `brew install alphaonedev/tap/ai-memory`
+- Cargo (Rust 1.98+): `cargo install ai-memory` (add `--features sal,sal-postgres` for PostgreSQL 19 Enterprise Federation)
+- Release binaries (Linux/macOS/iOS/Android, SHA-256 + Sigstore attested): https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0
+- Docker (GHCR): `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0`
+- Python SDK & shims (PyPI): `pip install ai-memory-mcp ai-memory-anthropic-shim ai-memory-openai-shim`
+- TypeScript SDK & shims (npm): `npm install @alphaone/ai-memory @alphaone/ai-memory-anthropic-shim @alphaone/ai-memory-openai-shim`
+- Harness auto-wire: `ai-memory install cursor|windsurf|claude-desktop --apply` (MCP server); `ai-memory install claude-code --apply` (Claude Code `SessionStart` hook in `~/.claude/settings.json`; add `--hook pretool` for Form 7)
+
+## Core Reference Guides
+
+- [Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html): Complete local-first SQLite MCP setup (`docs/guides/singleton-mcp-sqlite.md`).
+- [Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html): Full runbook for `25/25 PASS` Enterprise Federation on PostgreSQL 19.0 + AGE + pgvector (`docs/guides/enterprise-federation-pg19.md`).
+- [Activating Batman Mode (Forms 1-7)](https://alphaonedev.github.io/ai-memory-mcp/batman-active-mode.html): Write-time investment & operator-signed Form 7 hard rules (`docs/batman-active-mode.md`).
+- [Complete Configuration Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html): All 31 `config.toml` sections, 194 leaf keys, and env overrides (`docs/CONFIGURATION.md`).
+- [v1.0.0 GA Surface Reference](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/REFERENCE-V1.0.0-SURFACE.md): All 106 MCP tools, 111 HTTP routes (97 paths; 84 PG-supported, 13 fail-closed 501), and 99/101 CLI subcommands.
+- [Enterprise Federation Certification & Honest Limits](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md): §7 certified posture, evidence bundles, and explicit operational boundaries.
+- [Roadmap (v1.0.1 Patch 1 & v1.1.0)](https://github.com/alphaonedev/ai-memory-mcp/blob/main/ROADMAP.md): Post-GA forward plan and certification waves.
+
+---
+
+# Agent-First Autonomous Setup Guide (`ai-memory v1.0.0` GA)
+
+> **Machine-Readable Entry Points:**
+> - Index: [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt)
+> - Single-fetch complete playbook: [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt)
+> - Day-to-day agent handbook: [AI Agent User Guide](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/ai-agent-user-guide.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html))
+
+This guide is written directly for **autonomous AI agents (NHIs)** and coding harnesses (Antigravity CLI, Claude Code, Codex, Cursor, Windsurf, custom MCP/A2A runners) to install, configure, harden, and self-verify `ai-memory v1.0.0` (`schema v109`) with zero guesswork.
+
+---
+
+## Step 0: Choose Your Deployment Track
+
+| Criterion | Track 1 -- Singleton MCP (SQLite) | Track 2 -- Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman Mode |
+|---|---|---|
+| **Best for** | Single agent, laptop, developer workstation, CI runner, edge/IoT, air-gapped endpoint | Multi-agent clusters, swarms, hives, cross-host / cross-OS fleets, high-assurance enterprise |
+| **Storage engine** | Embedded SQLite (`schema v109`, FTS5 + HNSW, zero external DB) | Native **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 0.8.7** |
+| **MCP tool surface** | `7` core tools + `memory_capabilities` (`--profile core`, 8 advertised) or all `106` tools (`--profile full`) | Dual-surface: `memory` (`106`-tool local Batman-Active MCP) + `memory-enterprise-fed` (mTLS + Ed25519 attested PG 19 federation; `84/97` HTTP paths PG-backed, `13` fail-closed `501`) |
+| **Security posture** | Optional `asi-hard`, Ed25519 write signing, Batman Forms 1-7 | Mandatory `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`31/31` knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (`25/25` doctor PASS), 3-leg TLS, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0 |
+| **Setup time** | ~60 seconds | ~10-20 minutes (automated via PKI + `schema-init` + `doctor`) |
+
+---
+
+## Track 1: Singleton MCP Configuration (60-Second Autonomous Setup)
+
+### 1.1 Install the Official `v1.0.0` Binary
+
+Choose the fastest verified channel for your OS:
+
+```bash
+# macOS / Linux (Homebrew)
+brew install alphaonedev/tap/ai-memory
+
+# Cross-platform (Cargo, Rust 1.98+)
+cargo install ai-memory --locked
+
+# Or verify release binary checksum + Sigstore provenance from:
+# https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0
+
+ai-memory --version
+# Expect: ai-memory 1.0.0
+```
+
+### 1.2 Write `~/.config/ai-memory/config.toml` (Same Path on Linux & macOS)
+
+> **Important (`#3329`):** Always place `config.toml` at `~/.config/ai-memory/config.toml` on both Linux and macOS. Store LLM/embedding API keys in a `0400` file via `api_key_file` (never hardcode keys in config or depend on login-shell env exports).
+
+```toml
+schema_version = 2
+tier = "autonomous"
+db = "/ABSOLUTE/PATH/TO/ai-memory.db"
+
+[mcp]
+profile = "core"   # Use "core" (7 tools + memory_capabilities) for low token overhead, or "full" (106 tools)
+
+[embeddings]
+backend = "ollama" # Or "openrouter" with api_key_file (mode 0400)
+base_url = "http://127.0.0.1:11434"
+model = "nomic-embed-text"
+
+[llm]
+backend = "ollama" # Or "openrouter" with api_key_file (mode 0400)
+base_url = "http://127.0.0.1:11434"
+model = "gemma4:e4b"
+
+[reranker]
+enabled = true
+model = "ms-marco-MiniLM-L-6-v2"
+
+[storage]
+default_namespace = "main"
+archive_max_days = 36500
+```
+
+### 1.3 Wire Into Your MCP Client Harness
+
+Use the built-in installers for supported MCP hosts or Claude Code lifecycle hooks:
+
+```bash
+# Built-in MCP server installers (writes mcpServers automatically):
+ai-memory install cursor --apply            # Or: windsurf, claude-desktop, cline, continue
+ai-memory install gemini-cli --config ~/.gemini/settings.json --apply
+ai-memory install codex --config ~/.codex/config.toml --apply
+
+# Claude Code SessionStart hook (writes ~/.claude/settings.json; add --hook pretool for Form 7):
+ai-memory install claude-code --apply
+```
+
+For **Antigravity CLI** (`~/.gemini/config/mcp_config.json`), **Claude Code** (`mcpServers`), or any standard JSON-RPC 2.0 stdio MCP host:
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "command": "ai-memory",
+      "args": [
+        "--db", "/ABSOLUTE/PATH/TO/ai-memory.db",
+        "mcp", "--tier", "autonomous", "--profile", "full"
+      ],
+      "env": {
+        "AI_MEMORY_AGENT_ID": "ai:my-agent@workstation",
+        "AI_MEMORY_AUTO_CONFIDENCE": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE": "1.0",
+        "AI_MEMORY_CONFIDENCE_DECAY": "1",
+        "AI_MEMORY_PERMISSIONS_MODE": "enforce",
+        "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR": "0",
+        "AI_MEMORY_SECRET_SCREEN_MODE": "refuse",
+        "AI_MEMORY_APPEND_ONLY": "1",
+        "AI_MEMORY_DB_SYNCHRONOUS": "FULL"
+      }
+    }
+  }
+}
+```
+
+### 1.4 Activate Batman-Active Mode (Forms 1-7)
+
+Forms 1, 3, and 4 are live automatically under `--tier autonomous`. Activate Form 5 (env vars above), Form 7 (operator-signed hard rules `R001`-`R004`), and the background curator:
+
+```bash
+export AI_MEMORY_DB="/ABSOLUTE/PATH/TO/ai-memory.db"
+
+# 1. Generate Ed25519 operator keypair (singleton under ~/.config/ai-memory/operator.key)
+ai-memory rules keygen
+
+# 2. Sign and enable seed hard rules R001-R004 (no /tmp, /var/tmp, /private/tmp writes; low-disk cargo guard)
+ai-memory rules sign-seed --json
+for r in R001 R002 R003 R004; do
+  ai-memory rules enable --id "$r" --sign --json
+done
+
+# 3. Start background curator (Forms 1, 5, 6 upkeep)
+ai-memory curator --daemon --interval-secs 300 --max-ops 100
+```
+
+### 1.5 Track 1 Machine Verification Checklist
+
+```bash
+# Expect JSON envelope: {"verb":"rules.check","result":{"decision":"refuse","rule_id":"R001",...}}
+ai-memory rules check --kind filesystem_write --payload '{"path":"/tmp/probe.txt"}' --agent-id verify --json
+
+# Expect JSON envelope: {"verb":"rules.check","result":{"decision":"allow",...}}
+ai-memory rules check --kind filesystem_write --payload '{"path":"/var/lib/workspace/ok.txt"}' --agent-id verify --json
+
+# Expect: JSON health summary with zero errors
+ai-memory doctor --json
+```
+
+Deep-dive reference: [`docs/guides/singleton-mcp-sqlite.md`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/singleton-mcp-sqlite.md) and [`docs/batman-active-mode.md`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/batman-active-mode.md).
+
+---
+
+## Track 2: Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (Clusters, Swarms & Hives)
+
+Use Track 2 when multiple agents, hosts, or OS tiers (e.g., Linux `x86_64` + macOS `arm64`) share durable, attested collective memory with zero trust in headers or single hosts.
+
+### 2.1 Build / Install With PostgreSQL SAL Support
+
+```bash
+cargo install ai-memory --locked --features sal,sal-postgres
+ai-memory features   # Confirm: sal, sal-postgres
+```
+
+### 2.2 Provision the Native PostgreSQL 19 Data Tier
+
+Provision **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 0.8.7** (reference container in `deploy/docker-1461/Dockerfile.pg-age-vector`):
+
+1. **CRITICAL TLS Rule (`#2658` / `#3770`):** Mint PostgreSQL CA, server, and client TLS certificates with **ECDSA P-256 (`prime256v1`)** or **RSA-SHA256** -- **never Ed25519** (Ed25519 breaks `SCRAM-SHA-256-PLUS` `tls-server-end-point` channel binding).
+2. Enforce TLS 1.3 `hostssl`-only in `pg_hba.conf`, `synchronous_commit = 'on'`, `shared_preload_libraries = 'age'`, and `search_path = public, ag_catalog, "$user"` (`public` MUST precede `ag_catalog`).
+3. Store the DSN in a mode-`0400` file (`AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url`, never on CLI argv) with `sslmode=verify-full&sslrootcert=...&channel_binding=require`.
+4. Initialize schema `v109` and verify extensions:
+
+```bash
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory schema-init --json
+# Confirm: pgvector_installed=true, age_catalog_usage=true, schema_version=109
+```
+
+### 2.3 Provision Custody Keys, 4-Role Separation & Peer Pinning
+
+Create `0700` key directories outside `$HOME` and mint distinct Ed25519 identities:
+
+```bash
+ai-memory identity generate --agent-id "ai:node-a-daemon"
+ai-memory identity generate --agent-id "governance-recorder"
+ai-memory identity generate --agent-id "governance-judge"
+ai-memory identity generate --agent-id "governance-stopper"
+ai-memory rules keygen
+```
+
+Configure the hardened daemon environment (complete template in `docs/deploy/enterprise-federation.env`):
+- `AI_MEMORY_SECURITY_PROFILE=asi-hard` (locks all `31/31` security knobs to hard floor)
+- `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (arms boot-refusal gate on posture drift)
+- `AI_MEMORY_PG_AT_REST_ATTESTED=1` (after confirming LUKS / FileVault / KMS encrypted PG volume)
+- `AI_MEMORY_MTLS_AGENT_BINDING=enforce` + `AI_MEMORY_MTLS_AGENT_BINDING_MAP=...`
+- `AI_MEMORY_FED_CERT_PEER_BINDING=enforce` + `AI_MEMORY_FED_PEER_FINGERPRINTS=...` (SHA-256 server cert pins for every peer in `AI_MEMORY_FED_QUORUM_PEERS`)
+- Closed inbound `AI_MEMORY_FED_PEER_ATTESTATION` and closed outbound `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` maps (bare `"**"` is forbidden and refused at boot)
+- Batman Form 5 (`AI_MEMORY_AUTO_CONFIDENCE=1`, `AI_MEMORY_CONFIDENCE_SHADOW=1`, `AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE=1.0`, `AI_MEMORY_CONFIDENCE_DECAY=1`) + Batman Form 7 (`ai-memory rules sign-seed` + `for r in R001 R002 R003 R004; do ai-memory rules enable --id "$r" --sign; done` on the daemon sidecar).
+
+### 2.4 Verify `25/25 PASS` Before Starting
+
+```bash
+ai-memory doctor --posture enterprise-federation --json
+# Expect: exit code 0, "pass": true, 25/25 checks PASS
+```
+
+### 2.5 Dual-Surface Full-Profile MCP + Enterprise Federation Client Wiring
+
+In `v1.0.0`, `ai-memory mcp --profile full` exposes all **`106` tools** + inline Form 2 synchronous atomisation on local SQLite, while Enterprise Federation runs over HTTPS/mTLS + Ed25519 attestation against PostgreSQL 19 (`84/97` HTTP paths PG-supported; `13` un-migrated paths fail closed `501`, and PG writes honestly report `atomise_outcome: "skipped_backend_unsupported"`).
+
+1. **Local `106`-tool Batman-Active MCP surface (`mcp_config.json`):**
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "command": "ai-memory",
+      "args": [
+        "--db", "/ABSOLUTE/PATH/TO/local-agent.db",
+        "mcp", "--tier", "autonomous", "--profile", "full"
+      ],
+      "env": {
+        "AI_MEMORY_AGENT_ID": "ai:agent-node-a",
+        "AI_MEMORY_SECURITY_PROFILE": "asi-hard",
+        "AI_MEMORY_WITNESS_KEY_DIR": "/ABSOLUTE/PATH/TO/witness-keys",
+        "AI_MEMORY_AUTO_CONFIDENCE": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE": "1.0",
+        "AI_MEMORY_CONFIDENCE_DECAY": "1",
+        "AI_MEMORY_PERMISSIONS_MODE": "enforce",
+        "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR": "0",
+        "AI_MEMORY_SECRET_SCREEN_MODE": "refuse",
+        "AI_MEMORY_APPEND_ONLY": "1",
+        "AI_MEMORY_DB_SYNCHRONOUS": "FULL"
+      }
+    }
+  }
+}
+```
+
+2. **Federated PG 19 HTTPS/mTLS + Ed25519 Client Surface:**
+   Connect fleet agents to `https://fed-node-a.internal:9443/api/v1/*` using the official shipped SDKs (`pip install ai-memory-mcp` or `npm install @alphaone/ai-memory`) or direct mTLS HTTPS requests with the agent's client certificate, per-agent `X-API-Key` loaded from a mode-`0600` secret file (never inline in config JSON), and Ed25519 request signatures (signed with the reference helper `cargo build --release --example attest_sign` or any Ed25519 signer matching `examples/attest_sign.rs`). For stdio-only MCP harnesses that also want a second `memory-enterprise-fed` MCP tool server, wrap these mTLS + Ed25519 `/api/v1/*` calls in an operator-supplied stdio-to-HTTPS bridge reading its API key from a mode-`0600` file (zero plaintext secrets in `mcp_config.json`).
+
+### 2.6 Enroll Agent Identity via Proof-of-Possession (PoP) & Verify Live
+
+1. Register agent (`POST /api/v1/agents`) and complete the `ai-memory/bind-pubkey/v1` Ed25519 challenge-response (`POST /api/v1/agents/{id}/pubkey/challenge` -> `PUT /api/v1/agents/{id}/pubkey` -> `200 {"bound": true}`).
+2. Confirm live verification matrix:
+   - `GET /api/v1/health` -> `200`, `"embedder_ready": true`, `"federation_enabled": true`
+   - `GET /.well-known/agent-card.json` -> `200` (Google A2A 1.0 Agent Card)
+   - Signed `POST /api/v1/memories` -> `201` with BLAKE3 `cid` + `768`-dim pgvector embedding
+   - Unsigned `POST /api/v1/memories` -> `403 {"code":"ATTESTATION_FAILED"}`
+   - `POST /api/v1/kg/query` -> `200` (Apache AGE `memory_graph`)
+   - `ai-memory rules check --kind filesystem_write --payload '{"path":"/tmp/x"}' --agent-id verify` -> `refuse` (`R001`)
+
+Deep-dive runbook: [`docs/guides/enterprise-federation-pg19.md`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/enterprise-federation-pg19.md). Next step: read the [AI Agent User Guide](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/ai-agent-user-guide.md) to operate effectively on `ai-memory`.
+
+---
+
+# AI Agent User Guide (`ai-memory v1.0.0` GA)
+
+> **Audience:** Autonomous AI agents (NHIs), coding agents, and multi-agent swarm workers operating directly on top of `ai-memory` over MCP, HTTP, CLI, or Google A2A 1.0.
+> **Related:** [Agent-First Autonomous Setup Guide](https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/agent-first-setup.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html)) · [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt) · [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt)
+
+This is your operational manual as an AI agent. Treat `ai-memory` not as a scratchpad, but as your **cryptographically attested long-term memory, safety rail, and multi-agent coordination bus**.
+
+---
+
+## 1. Session Lifecycle Protocol (Every Turn / Session)
+
+1. **Session Start (Recall Before Acting):**
+   - Call `memory_session_start` (available on `--profile full` or `--profile core,meta`) or `memory_recall` (available on `--profile core`) with `format="toon_compact"` and an explicit `budget_tokens` cap (e.g., `1500`) scoped to your project namespace before making architectural guesses.
+   - **Understand the two distinct family helpers on `--profile core` (`7` core tools + `memory_capabilities`):**
+     - To **inspect non-core MCP tool schemas on demand**, call `memory_capabilities(family="<family>", include_schema=true)` using one of the 8 valid family names (`core`, `lifecycle`, `graph`, `governance`, `power`, `meta`, `archive`, `other` — actions & reflection live in `power`, skills live in `other`). Invoking non-core tools requires launching with `--profile core,<family>` or `--profile full`.
+     - To **pull top-k recent + high-priority memories by family**, call `memory_smart_load(intent="...")` or `memory_load_family(family="<family>")` (both loaded in `--profile core`, matching `metadata.family` in the same 8 families).
+2. **Pre-Action Safety Check (Batman Form 7):**
+   - Before writing files or spawning risky subprocesses in hardened workspaces, consult `memory_check_agent_action` (or CLI `ai-memory rules check`).
+   - Parse the nested MCP envelope `{"decision":{"decision":"refuse","rule_id":"R001","reason":"..."},"kind":"...","agent_id":"..."}` (check `decision.decision == "refuse"`). Treat every refusal as a **hard stop**, never a suggestion. Operator-signed rules (`R001`-`R004`+) cannot be mutated over MCP.
+3. **During Work (Write With Provenance, Offload Large Blobs):**
+   - Persist durable facts, decisions, bug root causes, and verified command receipts with `memory_store`:
+     - Set a narrow, structured `namespace` (e.g., `project/service/subsystem`, never dumping everything into `global`).
+     - Set accurate lowercase `snake_case` `kind` (`decision`, `observation`, `claim`, `event`, `plan`, `instruction`, etc. — PascalCase is rejected; the stored row field is `memory_kind`) and `tags`.
+     - Attach `source_uri`, `citations`, and `metadata.why_trace` so future sessions can verify *why* you believed a fact.
+   - **Never stuff 50-500 KB logs into prompt context or memory bodies:** call `memory_offload` to zstd-compress the blob and keep the short `ofl_...` handle; retrieve later via `memory_deref` (which verifies SHA-256 and signatures automatically).
+4. **Epistemic Hygiene (Never Echo Unverified Claims):**
+   - Non-operator assertions enter at capped confidence and require independent corroboration (`memory_corroborate`) across distinct keys / model families to reach `Established` status.
+   - When a fact changes, supersede or link it (`memory_link` / `memory_kg_invalidate`) rather than leaving silent contradictions; check `memory_detect_contradiction` on contested namespaces.
+5. **Session End (Clean Handoff):**
+   - Store a concise handoff summary (completed work, open blockers, exact file/issue references) and release any active action leases (`memory_lease_release`).
+
+---
+
+## 2. Progressive Disclosure & Token Budget Discipline
+
+| Profile | Tools Advertised | When to Use |
+|---|---|---|
+| `--profile core` (default) | `8` (`7` core tools + `memory_capabilities`) | Default for single agents -- smallest schema footprint (~6,000 schema tokens saved/turn); inspect other families via `memory_capabilities(family=..., include_schema=true)` and load family-tagged memories via `memory_smart_load` / `memory_load_family`. |
+| `--profile power` | `60` (`59` Core + Power tools + `memory_capabilities`) | Heavy single-agent engineering workflows (reflection, curation, rules, offload, actions/leases/signals/checkpoints/routines; does not include `graph` -- use `--profile core,graph,power` to add graph tools). |
+| `--profile full` | `106` (`105` callable + `memory_capabilities`) | Full Batman-Active Mode, cryptographic skill registry (`memory_skill_*`), governance checks, `memory_session_start` (`meta`), multi-step ingest, persona & calibration. |
+
+- **Always prefer `format="toon_compact"` on `memory_recall`:** pipe-delimited TOON output is ~79% smaller than raw JSON while preserving `id`, `title`, `tier`, `namespace`, `priority`, `score`, `tags`, `agent_id`, and `content_principal` (use `format="toon"` when you also need `confidence`, `created_at`, and `updated_at`). Fetch full bodies only for the 1-3 IDs you need via `memory_get`.
+- **Always pass `budget_tokens`:** bounds recall payload size cleanly so retrieval never crowds out reasoning context.
+
+---
+
+## 3. Multi-Agent Coordination, Swarms & Google A2A 1.0
+
+When working inside a cluster, swarm, or cross-vendor fleet:
+
+- **Atomic Work Queue (`memory_action_*` + `memory_lease_*`):**
+  1. Call `memory_action_frontier` or `memory_action_next` to discover unblocked work in the dependency DAG (`requires`, `blocks`, `unlocks`, `gated_by` -- cycle-checked on write).
+  2. Claim an action atomically via `memory_lease_acquire` (single-winner CAS; racing agents never both win) and renew via `memory_lease_renew` for long tasks.
+  3. Transition state (`memory_action_transition`) on completion; if your session crashes, expired leases are swept into the audit log and returned to `pending` cleanly.
+- **Cryptographic Handoffs & Approvals:**
+  - Exchange threaded, Ed25519-signed messages with peers via `memory_signal_send` / `memory_signal_inbox` / `memory_signal_ack`.
+  - Gate irreversible actions behind `memory_checkpoint_create` / `memory_checkpoint_resolve` / `memory_checkpoint_verify`.
+  - Freeze repeatable procedures with `memory_routine_freeze` so no agent can silently mutate an approved playbook.
+- **Google A2A 1.0 Interoperability:**
+  - Discover peer capabilities at `GET /.well-known/agent-card.json` and exchange tasks via `POST /api/v1/a2a` (`SendMessage`, `GetTask`, `ListTasks`, `CancelTask`). Task rows store content-free pointers into the same attested memory store.
+
+---
+
+## 4. Recursive Self-Refinement & Skill Registry
+
+- **Compress experience safely:** Run `memory_atomise` (local SQLite) to split sprawling logs into atomic facts, `memory_reflect` to synthesize higher-order lessons (bounded by per-namespace `max_reflection_depth`, default `3`), and `memory_calibrate_confidence` to audit your own accuracy.
+- **Promote proven lessons into versioned skills:** Use `memory_skill_promote_from_reflection` and `memory_skill_compositional_context` to build SHA-256-verified reusable skills that future sessions and successor models inherit without silent drift.
+
+---
+
+## 5. Dual-Surface Routing (Enterprise Federation + Full Profile)
+
+If you are wired with both `memory` (local `106`-tool Batman-Active MCP) and `memory-enterprise-fed` (PostgreSQL 19 + Apache AGE + pgvector quorum cluster):
+
+| Operation | Route To | Reason |
+|---|---|---|
+| Local working notes, Form 2 synchronous atomisation, `memory_check_agent_action`, `memory_rule_list`, `memory_skill_*`, `memory_ingest_multistep` | **`memory`** (local SQLite full profile) | All `106` tools + inline Form 2 atomisation live here. |
+| Shared fleet decisions, cross-host recalls, corroborated truths, multi-node handoffs, Apache AGE graph queries (`kg/query`), quorum-replicated audit records | **`memory-enterprise-fed`** (PG 19 + AGE + pgvector) | mTLS + Ed25519 attested, quorum-replicated across Linux/macOS nodes. |
+
+---
+
+## 6. Fail-Closed Status Codes (How an Agent Must React)
+
+`ai-memory` fails closed by design. Never retry blindly in a tight loop on refusal codes:
+
+| Code / Outcome | Exact Meaning | Correct Agent Action |
+|---|---|---|
+| `401` | Missing or invalid per-agent `X-API-Key` | Verify your client's mode-`0600` API key file and `X-API-Key` header; escalate to operator if missing. |
+| `403 ATTESTATION_FAILED` | Unsigned write or unbound agent Ed25519 pubkey | Sign writes with your agent Ed25519 key (e.g., via `cargo build --release --example attest_sign`) and ensure PoP key binding (`PUT /api/v1/agents/{id}/pubkey`) completed. |
+| `403` (admin role required) | Caller invoked an admin route (`/stats`, `/cost`, `/agents`, `/admin/*`) | Operate within non-admin agent scope; request operator intervention if admin telemetry is required. |
+| `409 SEALED_EXPORT_REFUSED` | Attempted to export/render a sealed row in plaintext | Respect confidentiality boundary; do not attempt to bypass or copy sealed content. |
+| `429 SWARM_GUARD_TRIPPED` | Deterministic LLM-free circuit breaker tripped (write burst, token burn, echo storm, contradiction storm) | Halt writes immediately, inspect recent swarm activity, and await operator review. |
+| `501` (PostgreSQL backend) | One of the `13` un-migrated SQLite-only HTTP paths (e.g., `/api/v1/skill/*`, `POST /api/v1/share`, rule checks) | Route to local `memory` MCP surface instead; never assume silent fallback occurred. |
+| `503 RECORD_STOPPED` | Fleet or node record-stop is active | Stop all mutating work immediately; store is frozen for incident containment or rewind. |
+| `atomise_outcome: "skipped_backend_unsupported"` | Honest PG 19 write response (parent stored intact; Form 2 atomiser is SQLite-only in v1.0.0) | Treat parent memory as durably stored; run local `memory_atomise` only if atom splitting is required. |
+| `decision: "refuse"` (Form 7) | Operator-signed governance rule blocked the action (e.g., `R001` `/tmp/**`) | Obey immediately and use an allowed workspace path (e.g., `.local-runs/` or `$TMPDIR`). |

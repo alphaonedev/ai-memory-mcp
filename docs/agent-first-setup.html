@@ -1,0 +1,206 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Agent-First Autonomous Setup Guide — ai-memory v1.0.0 GA</title>
+<meta name="description" content="Machine-readable autonomous setup guide for AI agents (NHIs) to install and configure ai-memory v1.0.0 in Track 1 (Singleton MCP SQLite) or Track 2 (Enterprise Federation Full Profile, Full Security asi-hard, PostgreSQL 19 + Apache AGE + pgvector + Batman-Active Mode).">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html">
+<link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
+<link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
+<style>
+:root{
+  --bg:#f4f0e8; --panel:#fcf9f3; --ink:#1a1712; --ink-mid:#544b3d; --line:#ddd4c2;
+  --accent:#b07d10; --accent-soft:#f2e8cf; --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034;
+  --code-bg:#161410; --code-ink:#f3efe6;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0f0e0b; --panel:#181611; --ink:#f3efe6; --ink-mid:#b8ae9c; --line:#2d2921;
+    --accent:#e2b346; --accent-soft:#2a2313; --teal:#59c0a6; --teal-soft:#132620; --teal-ink:#7de0c7;
+    --code-bg:#0a0907; --code-ink:#f3efe6;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:var(--teal);text-decoration:none} a:hover{text-decoration:underline}
+.wrap{max-width:980px;margin:0 auto;padding:28px 20px 64px}
+.topbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:28px}
+.topbar .brand{font-weight:800;font-size:18px;color:var(--ink)}
+.navlinks{display:flex;flex-wrap:wrap;gap:14px;font-size:14px}
+.pill{display:inline-block;padding:4px 10px;border-radius:999px;background:var(--teal-soft);color:var(--teal-ink);font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+h1{font-size:34px;line-height:1.15;margin:12px 0 10px}
+h2{font-size:24px;margin:34px 0 12px;padding-top:14px;border-top:1px solid var(--line)}
+h3{font-size:18px;margin:22px 0 8px}
+.callout{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--teal);border-radius:10px;padding:16px 18px;margin:18px 0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin:18px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+.card h3{margin-top:0}
+pre{background:var(--code-bg);color:var(--code-ink);padding:14px 16px;border-radius:10px;overflow-x:auto;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font:13.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+table{width:100%;border-collapse:collapse;margin:16px 0;background:var(--panel);border:1px solid var(--line)}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{background:var(--accent-soft);font-weight:700}
+.btnrow{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.btn{display:inline-block;padding:9px 14px;border-radius:8px;font-weight:600;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.btn.primary{background:var(--teal);color:#fff;border-color:var(--teal)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <a class="brand" href="./">ai-memory v1.0.0 GA</a>
+    <div class="navlinks">
+      <a href="./llms.txt">llms.txt</a>
+      <a href="./llms-full.txt">llms-full.txt</a>
+      <a href="./ai-agent-user-guide.html">AI Agent User Guide</a>
+      <a href="./singleton-mcp-sqlite.html">Singleton SQLite</a>
+      <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
+    </div>
+  </div>
+
+  <span class="pill">Machine-Readable &middot; AI NHI Autonomous Adoption</span>
+  <h1>Agent-First Autonomous Setup Guide</h1>
+  <p>Designed so any <b>AI NHI-controlled agent</b> or coding harness (Antigravity CLI, Claude Code, Codex, Cursor, Windsurf, custom MCP/A2A runtimes) can install, configure, harden, and self-verify <b>ai-memory v1.0.0</b> (<code>schema v109</code>) in either <b>Track 1 (Singleton MCP)</b> or <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode)</b>.</p>
+
+  <div class="btnrow">
+    <a class="btn primary" href="./llms.txt">Fetch llms.txt (Index)</a>
+    <a class="btn primary" href="./llms-full.txt">Fetch llms-full.txt (Single-Fetch Playbook)</a>
+    <a class="btn" href="./ai-agent-user-guide.html">Read AI Agent User Guide</a>
+    <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/agent-first-setup.md">Raw Markdown</a>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h3>Track 1 &mdash; Singleton MCP (Local-First)</h3>
+      <p><b>For:</b> Single agent, laptop, workstation, CI runner, edge/IoT, air-gapped node. Embedded SQLite (<code>schema v109</code>), zero external DB, <code>7</code> core tools (<code>--profile core</code>) or <code>106</code> tools (<code>--profile full</code>) + Batman Forms 1&ndash;7.</p>
+      <p><a href="#track-1">Jump to Track 1 commands &rarr;</a></p>
+    </div>
+    <div class="card">
+      <h3>Track 2 &mdash; Enterprise Federation + Full Security + Batman</h3>
+      <p><b>For:</b> Multi-agent clusters, swarms, hives, cross-host fleets. Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, <code>asi-hard</code> (<code>31/31</code> knobs), <code>25/25</code> posture gate, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, and dual-surface <code>106</code>-tool MCP.</p>
+      <p><a href="#track-2">Jump to Track 2 commands &rarr;</a></p>
+    </div>
+  </div>
+
+  <h2 id="track-1">Track 1: Singleton MCP Configuration (60-Second Autonomous Setup)</h2>
+
+  <h3>1. Install the Official v1.0.0 Binary</h3>
+<pre><code># macOS / Linux (Homebrew)
+brew install alphaonedev/tap/ai-memory
+
+# Cross-platform (Cargo, Rust 1.98+)
+cargo install ai-memory --locked
+
+# Verify binary version
+ai-memory --version   # Expect: ai-memory 1.0.0</code></pre>
+
+  <h3>2. Configure MCP Harness (Antigravity CLI / Claude Code / Codex / Cursor)</h3>
+<pre><code># Built-in MCP server auto-installers:
+ai-memory install cursor --apply            # Or: windsurf, claude-desktop, cline, continue
+ai-memory install gemini-cli --config ~/.gemini/settings.json --apply
+ai-memory install codex --config ~/.codex/config.toml --apply
+
+# Claude Code SessionStart hook (~/.claude/settings.json; add --hook pretool for Form 7):
+ai-memory install claude-code --apply</code></pre>
+<pre><code>{
+  "mcpServers": {
+    "memory": {
+      "command": "ai-memory",
+      "args": ["--db", "/ABSOLUTE/PATH/TO/ai-memory.db", "mcp", "--tier", "autonomous", "--profile", "full"],
+      "env": {
+        "AI_MEMORY_AGENT_ID": "ai:my-agent@workstation",
+        "AI_MEMORY_AUTO_CONFIDENCE": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE": "1.0",
+        "AI_MEMORY_CONFIDENCE_DECAY": "1",
+        "AI_MEMORY_PERMISSIONS_MODE": "enforce",
+        "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR": "0",
+        "AI_MEMORY_SECRET_SCREEN_MODE": "refuse",
+        "AI_MEMORY_APPEND_ONLY": "1",
+        "AI_MEMORY_DB_SYNCHRONOUS": "FULL"
+      }
+    }
+  }
+}</code></pre>
+
+  <h3>3. Activate Batman-Active Mode (Forms 1&ndash;7) &amp; Self-Verify</h3>
+<pre><code>export AI_MEMORY_DB="/ABSOLUTE/PATH/TO/ai-memory.db"
+ai-memory rules keygen
+ai-memory rules sign-seed --json
+for r in R001 R002 R003 R004; do ai-memory rules enable --id "$r" --sign --json; done
+ai-memory curator --daemon --interval-secs 300 --max-ops 100
+
+# Verify Form 7 hard refusal (Expect JSON envelope: result.decision="refuse", result.rule_id="R001")
+ai-memory rules check --kind filesystem_write --payload '{"path":"/tmp/probe.txt"}' --agent-id verify --json
+ai-memory doctor --json</code></pre>
+
+  <h2 id="track-2">Track 2: Enterprise Federation Full Profile + Full Security (<code>asi-hard</code>) + Batman Mode</h2>
+
+  <div class="callout">
+    <b>Certified Data Tier:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>.
+  </div>
+
+  <h3>1. Build With PostgreSQL SAL &amp; Initialize Schema v109</h3>
+<pre><code>cargo install ai-memory --locked --features sal,sal-postgres
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory schema-init --json</code></pre>
+
+  <h3>2. Provision 4-Role Custody Keys, Batman Form 7 &amp; Verify 25/25 Posture</h3>
+<pre><code>ai-memory identity generate --agent-id "ai:node-a-daemon"
+ai-memory identity generate --agent-id "governance-recorder"
+ai-memory identity generate --agent-id "governance-judge"
+ai-memory identity generate --agent-id "governance-stopper"
+ai-memory rules keygen
+ai-memory rules sign-seed --json
+for r in R001 R002 R003 R004; do ai-memory rules enable --id "$r" --sign --json; done
+
+# Gate boot on 25/25 posture PASS (exit 0):
+AI_MEMORY_SECURITY_PROFILE=asi-hard \
+AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1 \
+ai-memory doctor --posture enterprise-federation --json</code></pre>
+
+  <h3>3. Dual-Surface Fleet Agent Client Wiring (Zero Plaintext Secrets)</h3>
+  <p>Pair local <code>memory</code> (all <b>106</b> Full-Profile Batman-Active tools + synchronous Form 2 atomisation in <code>mcp_config.json</code>) with the federated PG 19 HTTPS/mTLS API (<code>https://fed-node-a.internal:9443/api/v1/*</code>) via the official SDKs (<code>ai-memory-mcp</code> / <code>@alphaone/ai-memory</code>) or an operator-supplied stdio-to-mTLS-HTTPS bridge reading its per-agent <code>X-API-Key</code> from a mode-<code>0600</code> file and signing writes with Ed25519 (reference helper: <code>cargo build --release --example attest_sign</code>):</p>
+<pre><code>{
+  "mcpServers": {
+    "memory": {
+      "command": "ai-memory",
+      "args": ["--db", "/ABSOLUTE/PATH/TO/local-agent.db", "mcp", "--tier", "autonomous", "--profile", "full"],
+      "env": {
+        "AI_MEMORY_AGENT_ID": "ai:agent-node-a",
+        "AI_MEMORY_SECURITY_PROFILE": "asi-hard",
+        "AI_MEMORY_WITNESS_KEY_DIR": "/ABSOLUTE/PATH/TO/witness-keys",
+        "AI_MEMORY_AUTO_CONFIDENCE": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW": "1",
+        "AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE": "1.0",
+        "AI_MEMORY_CONFIDENCE_DECAY": "1",
+        "AI_MEMORY_PERMISSIONS_MODE": "enforce",
+        "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR": "0",
+        "AI_MEMORY_SECRET_SCREEN_MODE": "refuse",
+        "AI_MEMORY_APPEND_ONLY": "1",
+        "AI_MEMORY_DB_SYNCHRONOUS": "FULL"
+      }
+    }
+  }
+}</code></pre>
+
+  <h3>4. End-to-End Verification Matrix</h3>
+  <table>
+    <tr><th>Check</th><th>Expected Result</th></tr>
+    <tr><td><code>ai-memory doctor --posture enterprise-federation --json</code></td><td>Exit <code>0</code>, <code>25/25 PASS</code>, <code>31/31</code> <code>asi-hard</code> knobs</td></tr>
+    <tr><td><code>GET /api/v1/health</code> &amp; <code>GET /.well-known/agent-card.json</code></td><td><code>HTTP 200</code>, <code>embedder_ready: true</code>, <code>federation_enabled: true</code></td></tr>
+    <tr><td>Signed vs. unsigned <code>POST /api/v1/memories</code></td><td>Signed: <code>201</code> + BLAKE3 <code>cid</code>; Unsigned: <code>403 ATTESTATION_FAILED</code></td></tr>
+    <tr><td><code>POST /api/v1/kg/query</code></td><td><code>HTTP 200</code> (Apache AGE <code>memory_graph</code>)</td></tr>
+    <tr><td><code>ai-memory rules check</code> on <code>/tmp/x</code></td><td><code>{"decision":"refuse","rule_id":"R001"}</code></td></tr>
+  </table>
+
+  <p><b>Next:</b> Read the <a href="./ai-agent-user-guide.html">AI Agent User Guide</a> for day-to-day session lifecycle, token budgets, multi-agent coordination, and fail-closed status codes, or see the full <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide</a>.</p>
+</div>
+</body>
+</html>
