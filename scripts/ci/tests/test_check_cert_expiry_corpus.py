@@ -2130,11 +2130,7 @@ class Cells(CorpusBase):
 
     @expect(GREEN)
     def cell_o_this_checkout_vs_release_green(self):
-        own_base = ""
-        for ref in ("origin/release/v1.0.0", "@{upstream}"):
-            if is_commit(HARNESS_ROOT, ref):
-                own_base = git_text(HARNESS_ROOT, "rev-parse", ref)
-                break
+        own_base = resolve_local_base(HARNESS_ROOT)
         if own_base:
             own_head = git_text(HARNESS_ROOT, "rev-parse", "HEAD")
             ok, out = check_change(HARNESS_ROOT, own_base, own_head)
@@ -2142,8 +2138,8 @@ class Cells(CorpusBase):
                 self.t.fail("(o): THIS change trips the cert-expiry gate without touching the "
                             "cert doc:", out)
         else:
-            wa.err("self-test NOTE (o): skipped own-PR check (no origin/release/v1.0.0 "
-                  "and no @{upstream})")
+            wa.err("self-test NOTE (o): skipped own-PR check (no @{upstream}, no origin/main, "
+                  "and no origin/release/v1.0.0)")
         self.settle()
 
     # ---- the #6145 git-shim and scratch cells ------------------------------
@@ -3264,7 +3260,7 @@ def ratchet_problems(committed, current):
 
 BASE_REF_ENV = "CERT_MANIFEST_BASE_REF"  # explicit base ref for the anchored ratchet
 GITHUB_BASE_ENV = "GITHUB_BASE_REF"  # the pull-request base branch CI provides
-DEFAULT_BASE_REFS = ("origin/chain/promo6-ssh-r2", "origin/release/v1.0.0")
+DEFAULT_BASE_REFS = ("origin/main", "origin/chain/promo6-ssh-r2", "origin/release/v1.0.0")
 GIT_QUERY_TIMEOUT_S = 60
 
 
@@ -3555,6 +3551,68 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(problems, [])
         status, _payload = base_manifest(repo, ["origin/nosuchref"])
         self.assertEqual(status, BASE_NONE)
+
+    def test_squashed_promotion_local_base_resolution(self):
+        """#10719: after a squashed promotion onto main, merge-base(origin/release/v1.0.0, HEAD)
+        lacks CERT_DOC while HEAD's CERT_DOC is byte-identical to origin/release/v1.0.0 (and carries
+        inherited prose that SCAN_HEAD flags without base excuses). Local base resolution must pick
+        origin/main (whose merge-base carries CERT_DOC) and pass cleanly, while a genuine duplicate
+        banner added at HEAD still fails closed."""
+        tmp = self.scratch_dir()
+        repo = tmp / "squashed"
+        repo.mkdir()
+        fx = Fixture(repo)
+        fx.g("init", "-q")
+        fx.g("config", "user.email", "selftest@localhost")
+        fx.g("config", "user.name", "selftest")
+        fx.g("config", "commit.gpgsign", "false")
+        fx.write("README.md", "pre-cert root\n")
+        fx.write(MOD_RS, f"const K: &str = \"{LIVE_ID}\";\n")
+        root_sha = fx.commit(["README.md", MOD_RS], "root without cert doc")
+
+        # Release branch adds CERT_DOC with inherited looser-detector prose lines.
+        inherited_prose = (
+            "**Binds to:** line at the head of this document (historical prose).\n"
+            "STATUS=VOID — historical note in body prose.\n"
+        )
+        fx.banner("LIVE", root_sha, extra=inherited_prose)
+        rel_sha = fx.commit([CERT_DOC], "release cert doc")
+        fx.g("update-ref", "refs/remotes/origin/release/v1.0.0", rel_sha)
+        rel_doc = (repo / CERT_DOC).read_text(encoding="utf-8")
+
+        # Squashed promotion onto main descends from root_sha (not rel_sha), so
+        # merge-base(origin/release/v1.0.0, main) == root_sha (no CERT_DOC).
+        fx.reset(root_sha)
+        fx.write(CERT_DOC, rel_doc)
+        main_sha = fx.commit([CERT_DOC], "squashed promotion onto main")
+        fx.g("update-ref", "refs/remotes/origin/main", main_sha)
+
+        # Subsequent non-cert commit on detached HEAD (no @{upstream}).
+        fx.write("README.md", "post-promotion note\n")
+        head_sha = fx.commit(["README.md"], "unrelated change on main")
+        fx.g("checkout", "-q", "--detach", head_sha)
+
+        # Negative control: checking directly against stale origin/release/v1.0.0 reproduces the bug.
+        stale_ok, stale_out = check_change(repo, rel_sha, head_sha)
+        self.assertFalse(stale_ok, stale_out)
+        self.assertIn("DUPLICATE", stale_out)
+
+        # resolve_local_base prefers a candidate whose merge-base carries CERT_DOC, even if
+        # stale origin/release/v1.0.0 appears first in the candidate list.
+        self.assertEqual(resolve_local_base(repo, ("origin/release/v1.0.0", "origin/main")), main_sha)
+        self.assertEqual(resolve_local_base(repo), main_sha)
+        rc, out, err = run_gate(repo, {})
+        self.assertEqual(rc, 0, f"expected clean pass on squashed promotion checkout: {out}\n{err}")
+
+        # A genuine duplicate banner added at HEAD must still fail closed.
+        fx.write(CERT_DOC, rel_doc + "\n> ## STATUS — **VOID as of 2026-01-02** (dup)\n")
+        dup_sha = fx.commit([CERT_DOC], "genuine duplicate banner at HEAD")
+        rc_dup, out_dup, err_dup = run_gate(repo, {})
+        self.assertEqual(rc_dup, 1, f"duplicate banner was not refused: {out_dup}\n{err_dup}")
+        self.assertIn("DUPLICATE", err_dup)
+        ok_dup, msg_dup = check_change(repo, resolve_local_base(repo), dup_sha)
+        self.assertFalse(ok_dup, msg_dup)
+        self.assertIn("DUPLICATE", msg_dup)
 
 
 FILTER_ENV = "CERT_CORPUS_FILTER"  # comma-separated name prefixes; a debugging and nesting knob
