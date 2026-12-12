@@ -390,6 +390,30 @@ All seven judges converged on the same core items (7–10 each); consolidated in
 
 ---
 
+### P2 — w11-field-audit-10709: 40-agent v1.0.0 GA field-audit promotions — #10717
+
+> Source: live post-GA cross-OS Enterprise Federation (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7`), Full Profile (`106` tools), Batman-Active Mode (Forms 1–7), Google A2A 1.0, and Recursive Self-Improvement audit on [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709) (5 panels, 40 independent AI NHI reviews). Tracked in [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) under umbrella [#10357](https://github.com/alphaonedev/ai-memory-mcp/issues/10357). Every experimental cognitive/ranking change follows this document's measurement gate (default-OFF until backed by a real-evidence run); operational/parity items preserve fail-closed posture and backend equivalence.
+
+| Row | Item | Area | Tracking |
+|---|---|---|---|
+| F1 | True co-recall clustering in `ReflectionPass` (`src/curator/reflection_pass.rs`, replacing lexical/recency proxies; default-OFF until measured) | Recursive self-refinement | #10717 |
+| F2 | Empirical post-promotion skill impact grading (`src/mcp/tools/skill_promote.rs`: track downstream defect/review-round/speed deltas per promoted skill) | Recursive self-refinement | #10717 |
+| F3 | Automated per-PR review-token & weekly-audit cost attribution paired with `memory_calibrate_confidence` outcome telemetry | Recursive self-refinement | #10717 |
+| F4 | Close final `13` fail-closed HTTP `501` paths (`14` handlers) on PostgreSQL 19 (`POST /api/v1/share`, action/rule checks, subscription DLQ/replay, all `8` `/api/v1/skill/*`) | PG 19 parity | #2803, #10717 |
+| F5 | PostgreSQL-native Batman Form 2 atomisation on the SAL `MemoryStore` trait (re-homing prior `#8255`) | PG 19 parity | #10717 |
+| F6 | Unified native PostgreSQL MCP (`106`-tool parity) + PG `signed_events` crypto-agility re-anchor twin | PG 19 parity | #2217, #10717 |
+| F7 | Automated witness-signed `head-anchor.log` compaction (`#10384` follow-up to prevent long-uptime open-time scan cliff) | Long-horizon durability | #10717 |
+| F8 | Bounded `federation_nonce_claims` retention (`v108`: timestamp-bounded envelopes or retired `key_fp` partition pruning) | Long-horizon federation | #10717 |
+| F9 | First-class `push_dlq` quarantine inspect/requeue/drain CLI/API + `federation_push_dlq_depth` alerting | Long-horizon federation | #10717 |
+| F10 | Hardware-backed / isolated multi-host custody for 4-role separation (Witness/Judge/Recorder/Stopper) + scheduled `doctor --posture` wrapper-drift guard | Security & custody | #10717 |
+| F11 | Google A2A SSE streaming (`SendStreamingMessage` / `SubscribeToTask` atop `/api/v1/inbox/stream`) + Ed25519-signed Extended Agent Cards (`a2a::canonical_bytes`) | A2A 1.0 evolution | #10717 |
+| F12 | Stateless workers on persistent shared memory (collective persona, agent lifecycle markers, attestation-by-default ergonomics) | Fleet ergonomics | #10707, #10717 |
+| F13 | Expanded mobile C-ABI bindings beyond `ai_memory_version()` (follow-up to `#1976`) | Mobile SDK | #10717 |
+
+*(Two smaller maintenance items from `#10709` — dropping legacy 32-bit Android ABIs `#10708` and pinning `AI_MEMORY_MTLS_AGENT_BINDING=enforce` inside `asi-hard` — are homed on `v1.0.x` in `ROADMAP.md` §11.8.)*
+
+---
+
 ### P3 — w7-docs-claims-cert: Docs truth — no-overclaim rule, cert-scope note, citation plumbing
 
 > **Code-comment citation:** `// MemTrapBench (Wang et al. 2026, arXiv:2608.20202) — meta-mitigation only. A CI prose rule mitigates NONE of the four runtime trap classes (Cognitive Bias, Trauma, Task Boundary, Safety); it prevents PUBLISHING unmeasured downstream-performance claims of the class the paper refutes.`

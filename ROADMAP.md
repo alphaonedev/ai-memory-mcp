@@ -1059,6 +1059,19 @@ Forever. Including:
    grammar — gets a daemon with no TLS mandate and no warning. The required-context lockstep owed once
    [#3769](https://github.com/alphaonedev/ai-memory-mcp/issues/3769) promotes is tracked with this item.
 
+8. **[#10708](https://github.com/alphaonedev/ai-memory-mcp/issues/10708) — drop legacy 32-bit Android ABIs (`armv7-linux-androideabi`, `i686-linux-android`) from `release.yml`.**
+   Ship 64-bit `arm64-v8a` + `x86_64` only on `mobile-android` (promoted from
+   [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709), tracked in
+   [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717)). *Cost to an operator:* obsolete 32-bit
+   targets add release-pipeline build surface and toolchain fragility for architectures no modern Android fleet
+   deploys.
+
+9. **[#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) — pin `AI_MEMORY_MTLS_AGENT_BINDING=enforce` inside `asi-hard` (`src/security_profile.rs`).**
+   Mirror `AI_MEMORY_FED_CERT_PEER_BINDING=enforce` inside the `asi-hard` pinned-knob table so cert-to-agent
+   binding cannot be left unset on cert-authenticated listeners under hardened posture (promoted from
+   [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709)). *Cost to an operator:* forgetting one
+   env var leaves `X-Agent-Id` unbound to the leaf client certificate fingerprint even when `asi-hard` is armed.
+
 ### 11.9 v1.1.0 — the certification release
 
 **Strengthens §2.5 (attested — this is the release that produces evidence about the shipped binary rather than
@@ -1178,6 +1191,32 @@ experiment behind it.
   *Cost until done:* the multi-tenant federation posture cannot be called production-ready while a caller can
   claim another agent's identity, a tenant can read another tenant's pending rows, or the PostgreSQL tier
   behaves differently from SQLite on a shipped surface.
+
+**Field-report & 40-agent AI NHI audit promotions ([#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709) → [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717), workstream w11 in [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md))**
+
+Promoted from the post-GA live cross-OS Enterprise Federation (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7`), Full Profile, Batman-Active Mode, and Recursive Self-Improvement audit (five panels, 40 independent AI NHI reviews on [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709); tracked in [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) under umbrella [#10357](https://github.com/alphaonedev/ai-memory-mcp/issues/10357)):
+
+- **Recursive self-refinement & empirical self-improvement loop** (`#10709` Comment 4, Agent 16; `#10717`):
+  1. *True co-recall clustering in `ReflectionPass`* (`src/curator/reflection_pass.rs`): replace keyword-overlap and recency proxies with a task-outcome co-recall graph recording which memories were actually recalled together during resolved tasks (experiment-gated, default-OFF until measured).
+  2. *Empirical post-promotion skill impact grading* (`src/mcp/tools/skill_promote.rs`): extend `memory_skill_promote_from_reflection` beyond structural/depth validation to track post-promotion downstream defect-rate, review-round, and execution-speed deltas per promoted skill, flagging or retiring skills that do not improve outcomes.
+  3. *Automated review-token & weekly-audit cost attribution*: wire automated per-PR review-token spend attribution and tie `memory_calibrate_confidence` reports to empirical outcome telemetry rather than manual weekly diagnosis alone.
+  *Cost until done:* reflection synthesis relies on lexical/recency heuristics, promoted skills carry structural provenance without measured downstream impact, and weekly self-improvement audits remain partially manual.
+- **PostgreSQL 19 full-surface & Batman-Active parity** (`#2803`, `#2217`, `#10717`):
+  1. *Close the remaining `13` fail-closed HTTP `501` paths (`14` handlers) on PostgreSQL 19* ([#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803)): port `POST /api/v1/share`, `memory_check_agent_action`, `memory_rule_list`, `memory_subscription_dlq_list`, `memory_subscription_replay`, and all `8` `/api/v1/skill/*` endpoints onto SAL.
+  2. *PostgreSQL-native Batman Form 2 atomisation* (re-home prior `#8255` under `#10717`): port the `rusqlite::Connection`-bound atomiser onto the SAL `MemoryStore` trait so PG 19 federation daemons run Form 2 atomisation natively rather than reporting `skipped_backend_unsupported`.
+  3. *Unified native PostgreSQL MCP (`106`-tool parity) & PG crypto-agility re-anchor twin* ([#2217](https://github.com/alphaonedev/ai-memory-mcp/issues/2217), `#10717`): remove the dual-surface MCP split (local SQLite full-profile MCP vs. mTLS HTTP proxy to PG 19) and add the PG `signed_events` re-anchor ceremony twin.
+  *Cost until done:* operators running full Batman Mode with federated PostgreSQL 19 must run a dual-surface MCP configuration and accept `501` / `skipped_backend_unsupported` boundaries on the un-ported paths.
+- **Long-horizon federation durability, witness compaction & key custody** (`#10717`):
+  1. *Automated witness-signed `head-anchor.log` compaction* (`#10384` follow-up): compact signed witness checkpoints so `#10384`'s fail-closed `4 MiB` / `8,192`-line open-time scan cap never becomes a long-uptime boot cliff.
+  2. *Bounded `federation_nonce_claims` retention (`v108`)*: add timestamp-bounded nonce envelopes or safe pruning of retired/revoked `key_fp` partitions after CA rotation to keep B-tree size and WAL amplification flat across multi-year fleets.
+  3. *First-class `push_dlq` quarantine drain & alerting CLI/API*: replace manual SQL recovery for quarantined `federation_push_dlq` rows after `MAX_REPLAY_ATTEMPTS` with an operator-safe inspect/requeue/drain workflow paired with `federation_push_dlq_depth` alerting.
+  4. *Hardware-backed / isolated multi-host custody for 4-role separation & wrapper drift guard*: support HSM/YubiKey/KMS or isolated-host signers for Witness, Judge, Recorder, and Stopper keys so single-host root compromise cannot collapse role separation, plus scheduled `doctor --posture` wrapper-drift checks.
+  *Cost until done:* multi-year fleets accumulate unbounded witness/nonce logs, recover quarantined DLQ rows by hand, and rely on single-host OS permissions for 4-role key isolation.
+- **Google A2A 1.0 evolution, stateless fleets & mobile C-ABI** ([#10707](https://github.com/alphaonedev/ai-memory-mcp/issues/10707), `#10717`):
+  1. *A2A SSE streaming & Ed25519-signed Extended Agent Cards*: implement `SendStreamingMessage` and `SubscribeToTask` atop `/api/v1/inbox/stream` plus signed `GetExtendedAgentCard` via `a2a::canonical_bytes` (replacing `-32004` sync-only stubs without introducing webhook SSRF risk).
+  2. *Stateless workers on persistent shared memory* ([#10707](https://github.com/alphaonedev/ai-memory-mcp/issues/10707)): collective persona aggregation, explicit agent lifecycle markers, and attestation-by-default ergonomics for ephemeral worker fleets.
+  3. *Expanded mobile C-ABI bindings* (follow-up to `#1976`): grow the mobile C-ABI surface beyond `ai_memory_version()` once core v1.1 parity stabilizes.
+  *Cost until done:* cross-vendor A2A remains synchronous-only with unsigned cards, ephemeral worker fleets lack collective-persona lifecycle markers, and mobile embeds stay version-probe only.
 
 ---
 
