@@ -188,14 +188,71 @@ async fn assert_prefix_visibility_parity(store: &dyn MemoryStore) {
         "#9605: outsider in sibling subtree must not see team-scoped row"
     );
 
-    // 4. Empty prefix must NOT leak `_agents` substrate rows to non-admin.
-    let ambient = store
-        .list_by_namespace_prefix(&alice, "", 500)
+    // 4. Empty prefix, single-char "_", and partial "_a" must NOT leak `_agents`
+    //    or `_curator/reports` substrate rows to a non-admin caller (#9605 R2 / #3348).
+    let curator_sub_id = format!("cur-{tag}");
+    store
+        .store(
+            &admin,
+            &make_mem(
+                &curator_sub_id,
+                "_curator/reports",
+                &format!("curator-rep-{tag}"),
+                json!({ "agent_id": "ai:bob", "scope": "collective" }),
+            ),
+        )
         .await
-        .expect("alice empty prefix");
+        .expect("seed curator substrate row");
+
+    for partial in ["", "_", "_a", "_cur"] {
+        let rows = store
+            .list_by_namespace_prefix(&alice, partial, 500)
+            .await
+            .expect("alice partial substrate prefix");
+        assert!(
+            !rows
+                .iter()
+                .any(|m| m.id == sub_id || m.id == curator_sub_id),
+            "#9605 R2/#3348: prefix {partial:?} must not leak substrate rows to non-admin"
+        );
+    }
+
+    // Explicit substrate opt-in (`_agents` exact, `_curator` hierarchical ancestor)
+    // obeys normal visibility: collective rows are readable, private rows of Bob are not.
+    let bob_private_agent_id = format!("sub-priv-{tag}");
+    store
+        .store(
+            &admin,
+            &make_mem(
+                &bob_private_agent_id,
+                "_agents",
+                &format!("bob-priv-agent-{tag}"),
+                json!({ "agent_id": "ai:bob", "scope": "private" }),
+            ),
+        )
+        .await
+        .expect("seed bob private substrate row");
+
+    let explicit_agents = store
+        .list_by_namespace_prefix(&alice, "_agents", 500)
+        .await
+        .expect("alice explicit _agents");
     assert!(
-        !ambient.iter().any(|m| m.id == sub_id),
-        "#9605/#3348: empty prefix must not leak substrate `_agents` rows to non-admin"
+        explicit_agents.iter().any(|m| m.id == sub_id),
+        "explicit `_agents` opt-in must allow readable collective row"
+    );
+    assert!(
+        !explicit_agents.iter().any(|m| m.id == bob_private_agent_id),
+        "explicit `_agents` opt-in must still deny Bob's private row"
+    );
+
+    let explicit_curator = store
+        .list_by_namespace_prefix(&alice, "_curator", 500)
+        .await
+        .expect("alice explicit _curator");
+    assert!(
+        explicit_curator.iter().any(|m| m.id == curator_sub_id),
+        "hierarchical ancestor `_curator` opt-in must allow readable `_curator/reports` row"
     );
 
     // 5. Admin bypass sees all 5 rows under root.
@@ -215,6 +272,65 @@ async fn sqlite_list_by_namespace_prefix_enforces_visibility_9605() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = SqliteStore::open(dir.path().join("pfx-9605.db")).expect("open sqlite");
     assert_prefix_visibility_parity(&store).await;
+}
+
+#[test]
+fn substrate_prefix_admits_row_truth_table_9605() {
+    use ai_memory::visibility::substrate_prefix_admits_row;
+
+    const CASES: &[(&str, &str, bool)] = &[
+        // Partial / degenerate prefixes fail closed under #3348 / #9605 R2.
+        ("", "_agents", false),
+        ("", "_curator/reports", false),
+        ("_", "_agents", false),
+        ("_", "_agent_sessions", false),
+        ("_", "_curator/reports", false),
+        ("_", "_inbox/ai:alice", false),
+        ("_", "_messages/ai:alice", false),
+        ("_", "_subscriptions/sub-1", false),
+        ("_", "_standard:foo", false),
+        ("_", "_standards", false),
+        ("_a", "_agents", false),
+        ("_a", "_agent_sessions", false),
+        ("_agent", "_agents", false),
+        ("_agent", "_agent_sessions", false),
+        ("_cur", "_curator/reports", false),
+        ("_inb", "_inbox/ai:alice", false),
+        ("_msg", "_messages/ai:alice", false),
+        ("_sub", "_subscriptions/sub-1", false),
+        ("_standard", "_standard:foo", false),
+        ("_standard", "_standards", false),
+        // Mismatched substrate prefix must never admit a different substrate row.
+        ("_agents", "_curator/reports", false),
+        ("_curator/", "_agents", false),
+        ("_standard:", "_standards", false),
+        // Non-substrate rows are never classified as substrate opt-in.
+        ("work", "work/notes", false),
+        ("_shared/a->b", "_shared/a->b", false),
+        // Explicit exact substrate names and hierarchical ancestors admit matching rows.
+        ("_agents", "_agents", true),
+        ("_agent_sessions", "_agent_sessions", true),
+        ("_standards", "_standards", true),
+        ("_curator", "_curator/reports", true),
+        ("_curator/", "_curator/reports", true),
+        ("_curator/reports", "_curator/reports", true),
+        ("_inbox", "_inbox/ai:alice", true),
+        ("_inbox/", "_inbox/ai:alice", true),
+        ("_messages", "_messages/ai:alice", true),
+        ("_messages/", "_messages/ai:alice", true),
+        ("_subscriptions", "_subscriptions/sub-1", true),
+        ("_subscriptions/", "_subscriptions/sub-1", true),
+        ("_standard:", "_standard:foo", true),
+        ("_standard:foo", "_standard:foo", true),
+    ];
+
+    for &(prefix, row_ns, expected) in CASES {
+        assert_eq!(
+            substrate_prefix_admits_row(prefix, row_ns),
+            expected,
+            "substrate_prefix_admits_row({prefix:?}, {row_ns:?}) must be {expected}"
+        );
+    }
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -386,16 +502,16 @@ mod pg_9605 {
             )
             .await
             .expect("store tgt");
-        let src_cid = store
+        let expected_source_cid = store
             .get(&admin, &src_id)
             .await
-            .unwrap()
+            .expect("get src")
             .cid
             .expect("src cid");
-        let tgt_cid = store
+        let expected_target_cid = store
             .get(&admin, &tgt_id)
             .await
-            .unwrap()
+            .expect("get tgt")
             .cid
             .expect("tgt cid");
 
@@ -414,7 +530,7 @@ mod pg_9605 {
             signature: None,
             attest_level: None,
             source_cid: Some("bafy-forged-source-9487".to_string()),
-            target_cid: Some(tgt_cid.clone()),
+            target_cid: Some(expected_target_cid.clone()),
         };
         let outcome = store
             .restore_link(
@@ -433,7 +549,7 @@ mod pg_9605 {
 
         // 2. Mismatched target_cid -> Refused(LINK_TARGET_CID_MISMATCH)
         let bad_tgt = MemoryLink {
-            source_cid: Some(src_cid.clone()),
+            source_cid: Some(expected_source_cid.clone()),
             target_cid: Some("bafy-forged-target-9487".to_string()),
             ..bad_src.clone()
         };
@@ -454,9 +570,9 @@ mod pg_9605 {
 
         // 3. Matching CIDs -> Written
         let good = MemoryLink {
-            source_cid: Some(src_cid.clone()),
-            target_cid: Some(tgt_cid.clone()),
-            ..bad_src
+            source_cid: Some(expected_source_cid.clone()),
+            target_cid: Some(expected_target_cid.clone()),
+            ..bad_src.clone()
         };
         let outcome = store
             .restore_link(
@@ -469,5 +585,227 @@ mod pg_9605 {
             .await
             .expect("restore_link good");
         assert_eq!(outcome, LinkRestoreOutcome::Written);
+
+        // 4. #9487 R2 PG twin: archiving `src_id` moves it into
+        //    `archived_memories` (and snapshots the link into
+        //    `archived_memory_links`). A `restore_link` targeting an archived
+        //    endpoint must fail closed with exact `InvalidInput` on BOTH source
+        //    and target positions (never writing an unchecked mirror CID).
+        let archived_count = store
+            .archive_by_ids(&admin, std::slice::from_ref(&src_id), Some("manual"))
+            .await
+            .expect("archive src_id");
+        assert_eq!(archived_count, 1, "src_id must archive cleanly");
+
+        let archived_forged_src = MemoryLink {
+            source_id: src_id.clone(),
+            target_id: tgt_id.clone(),
+            source_cid: Some("bafy-forged-archived-src-pg-9487".to_string()),
+            target_cid: Some(expected_target_cid.clone()),
+            ..bad_src.clone()
+        };
+        let err = store
+            .restore_link(
+                &admin,
+                &archived_forged_src,
+                LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            )
+            .await
+            .expect_err("#9487 R2 PG: archived source endpoint must fail closed");
+        assert!(
+            matches!(
+                &err,
+                ai_memory::store::StoreError::InvalidInput { detail }
+                    if detail == &format!("source memory not found: {src_id}")
+            ),
+            "expected exact source memory not found InvalidInput, got: {err:?}"
+        );
+
+        let archived_forged_tgt = MemoryLink {
+            source_id: tgt_id.clone(),
+            target_id: src_id.clone(),
+            source_cid: Some(expected_target_cid.clone()),
+            target_cid: Some("bafy-forged-archived-tgt-pg-9487".to_string()),
+            ..bad_src.clone()
+        };
+        let err = store
+            .restore_link(
+                &admin,
+                &archived_forged_tgt,
+                LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            )
+            .await
+            .expect_err("#9487 R2 PG: archived target endpoint must fail closed");
+        assert!(
+            matches!(
+                &err,
+                ai_memory::store::StoreError::InvalidInput { detail }
+                    if detail == &format!("target memory not found: {src_id}")
+            ),
+            "expected exact target memory not found InvalidInput, got: {err:?}"
+        );
+
+        // 5. #9487 R2 PG twin: `archive_restore` must never launder a tampered
+        //    `archived_memory_links` CID into live `memory_links` (live
+        //    `memories.cid` wins), while NULL snapshots stay NULL (#3250).
+        let raw_pool = sqlx::PgPool::connect(&db_url)
+            .await
+            .expect("connect raw pg pool");
+        let updated = sqlx::query(
+            "UPDATE archived_memory_links \
+             SET source_cid = 'bafy-tampered-pg-src', target_cid = 'bafy-tampered-pg-tgt' \
+             WHERE source_id = $1 AND target_id = $2",
+        )
+        .bind(&src_id)
+        .bind(&tgt_id)
+        .execute(&raw_pool)
+        .await
+        .expect("tamper archived_memory_links")
+        .rows_affected();
+        assert_eq!(updated, 1, "archived link snapshot must exist to tamper");
+
+        assert!(
+            store
+                .archive_restore(&admin, &src_id)
+                .await
+                .expect("archive_restore tampered"),
+            "src_id must restore"
+        );
+        let (live_src_cid, live_tgt_cid): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT source_cid, target_cid FROM memory_links \
+             WHERE source_id = $1 AND target_id = $2",
+        )
+        .bind(&src_id)
+        .bind(&tgt_id)
+        .fetch_one(&raw_pool)
+        .await
+        .expect("read restored memory_links cids");
+        assert_eq!(
+            live_src_cid.as_deref(),
+            Some(expected_source_cid.as_str()),
+            "#9487 R2 PG: archive_restore must not launder tampered source_cid"
+        );
+        assert_eq!(
+            live_tgt_cid.as_deref(),
+            Some(expected_target_cid.as_str()),
+            "#9487 R2 PG: archive_restore must not launder tampered target_cid"
+        );
+
+        // Pre-v91 NULL snapshot must continue to restore as NULL (#3250).
+        assert_eq!(
+            store
+                .archive_by_ids(&admin, std::slice::from_ref(&src_id), Some("manual"))
+                .await
+                .expect("re-archive src_id"),
+            1
+        );
+        sqlx::query(
+            "UPDATE archived_memory_links SET source_cid = NULL, target_cid = NULL \
+             WHERE source_id = $1 AND target_id = $2",
+        )
+        .bind(&src_id)
+        .bind(&tgt_id)
+        .execute(&raw_pool)
+        .await
+        .expect("null archived_memory_links cids");
+        assert!(
+            store
+                .archive_restore(&admin, &src_id)
+                .await
+                .expect("archive_restore null snapshot"),
+            "src_id must restore from NULL snapshot"
+        );
+        let (null_src_cid, null_tgt_cid): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT source_cid, target_cid FROM memory_links \
+             WHERE source_id = $1 AND target_id = $2",
+        )
+        .bind(&src_id)
+        .bind(&tgt_id)
+        .fetch_one(&raw_pool)
+        .await
+        .expect("read restored NULL memory_links cids");
+        assert_eq!(
+            null_src_cid, None,
+            "#3250 PG: NULL source_cid must stay NULL"
+        );
+        assert_eq!(
+            null_tgt_cid, None,
+            "#3250 PG: NULL target_cid must stay NULL"
+        );
+
+        // 6. #9487 PG twin: a present endpoint row with NULL `memories.cid`
+        //    (legacy pre-v74 row) must still reject any carried `source_cid`.
+        let null_cid_id = uuid::Uuid::new_v4().to_string();
+        store
+            .store(
+                &admin,
+                &make_mem(
+                    &null_cid_id,
+                    ns,
+                    "null-cid-src-9487",
+                    json!({ "agent_id": "ai:alice", "scope": "collective" }),
+                ),
+            )
+            .await
+            .expect("store null_cid_id");
+        sqlx::query("UPDATE memories SET cid = NULL WHERE id = $1")
+            .bind(&null_cid_id)
+            .execute(&raw_pool)
+            .await
+            .expect("clear cid on legacy row");
+        let null_cid_link = MemoryLink {
+            source_id: null_cid_id,
+            target_id: tgt_id.clone(),
+            source_cid: Some("bafy-forged-over-null-pg-9487".to_string()),
+            target_cid: Some(expected_target_cid.clone()),
+            ..bad_src
+        };
+        let outcome = store
+            .restore_link(
+                &admin,
+                &null_cid_link,
+                LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            )
+            .await
+            .expect("restore_link null cid");
+        assert_eq!(
+            outcome,
+            LinkRestoreOutcome::Refused(LINK_SOURCE_CID_MISMATCH),
+            "#9487 PG: present endpoint with NULL cid must reject carried source_cid"
+        );
+        raw_pool.close().await;
+
+        // #9220 PG twin: non-owner reclassify_memory_kind against another
+        // principal's private row must return Ok(false) without mutating.
+        let priv_id = uuid::Uuid::new_v4().to_string();
+        store
+            .store(
+                &admin,
+                &make_mem(
+                    &priv_id,
+                    ns,
+                    "alice-priv-reclass-pg",
+                    json!({ "agent_id": "ai:alice", "scope": "private" }),
+                ),
+            )
+            .await
+            .expect("store alice private row");
+        let curator_ctx = CallerContext::for_agent("ai:curator-test");
+        let changed = store
+            .reclassify_memory_kind(&curator_ctx, &priv_id, MemoryKind::Decision)
+            .await
+            .expect("reclassify_memory_kind non-owner");
+        assert!(
+            !changed,
+            "#9220 PG twin: non-owner reclassify_memory_kind must not mutate another owner's private row"
+        );
+        let back = store.get(&admin, &priv_id).await.expect("get back");
+        assert_eq!(back.memory_kind, MemoryKind::Observation);
     }
 }

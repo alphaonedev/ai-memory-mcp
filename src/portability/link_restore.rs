@@ -395,14 +395,16 @@ impl LinkRowColumns {
 /// and `level`, the reconciled level, never the bundle's claim.
 ///
 /// The cid mirror (#10386 / #9487): when an endpoint row is present in
-/// `memories`, a bundle-carried cid MUST match that row's stored `cid`
-/// (otherwise the link is refused with [`LINK_SOURCE_CID_MISMATCH`] /
-/// [`LINK_TARGET_CID_MISMATCH`], never accepting a forged unsigned mirror over
-/// local truth). A matching carried cid is kept whatever `lineage_dag_enabled()`
-/// says; a carried cid for an ABSENT endpoint row is preserved for tombstone
-/// resilience. A live row with no carried cid backfills from the staged
-/// endpoint's `memories.cid` when the DAG is on, and binds NULL when it is off
-/// (the legacy shape). An archived row with no carried cid binds NULL.
+/// `memories` or `archived_memories`, a bundle-carried cid MUST match that
+/// row's stored `cid` (otherwise the link is refused with
+/// [`LINK_SOURCE_CID_MISMATCH`] / [`LINK_TARGET_CID_MISMATCH`], never
+/// accepting a forged unsigned mirror over local truth). A matching carried
+/// cid is kept whatever `lineage_dag_enabled()` says; a carried cid for an
+/// ABSENT endpoint row (in neither `memories` nor `archived_memories`) is
+/// preserved for tombstone resilience. A live row with no carried cid
+/// backfills from the staged endpoint's `memories.cid` when the DAG is on,
+/// and binds NULL when it is off (the legacy shape). An archived row with no
+/// carried cid binds NULL.
 ///
 /// Never an UPDATE (3-agent vote (71472661) V-3): when the insert is
 /// ignored the stored row is read back and compared with the bound row in
@@ -553,8 +555,8 @@ enum CidResolution {
 }
 
 /// Resolve one endpoint's lineage-mirror CID (#2215 / #10386 / #9487):
-/// - If the bundle carries a CID: probe `memories.cid` for the endpoint.
-///   - Endpoint row ABSENT -> preserve the carried CID (tombstone resilience).
+/// - If the bundle carries a CID: probe `memories.cid` then `archived_memories.cid`.
+///   - Endpoint row ABSENT from both tables -> preserve the carried CID (tombstone resilience).
 ///   - Endpoint row PRESENT and `stored == Some(carried)` -> accept `Some(stored)`
 ///     (even when `lineage_dag_enabled()` is false).
 ///   - Endpoint row PRESENT and `stored != Some(carried)` (differs or NULL) ->

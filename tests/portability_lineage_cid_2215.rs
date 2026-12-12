@@ -400,3 +400,180 @@ fn absent_endpoint_tombstone_resilience_preserves_bundle_cid_9487() {
 
     ai_memory::config::set_lineage_dag(false);
 }
+
+/// #9487 R2 — an endpoint row present in `archived_memories` (either
+/// pre-existing with its archived `cid`, OR imported in the same bundle with
+/// `archived_memories.cid IS NULL` per #2385) MUST reject a forged
+/// `archived_memory_links` `source_cid`/`target_cid`. In addition,
+/// `restore_archived` (`restore_links_for_memory`) MUST never launder a
+/// mismatched archived link CID onto a restored live `memory_links` row.
+#[test]
+fn archived_endpoint_presence_rejects_forged_cid_and_restore_never_launders_9487() {
+    let _g = flag_guard();
+    ai_memory::config::set_lineage_dag(true);
+
+    let src = open_mem_db();
+    let (mut base_env, child_cid, parent_cid) = seed_linked_pair(&src);
+    let archived_child_mem = base_env
+        .memories
+        .iter()
+        .find(|m| m.id == CHILD)
+        .expect("child mem in envelope")
+        .clone();
+
+    // (a) Pre-existing archived endpoint with real `archived_memories.cid`
+    //     rejects a forged `archived_memory_links.source_cid`.
+    let dst_preexisting = open_mem_db();
+    db::insert(
+        &dst_preexisting,
+        &make_mem(CHILD, "child-reflection", "2026-02-01T00:00:00Z"),
+    )
+    .expect("seed child");
+    assert!(
+        db::archive_memory(&dst_preexisting, CHILD, Some("manual")).expect("archive child"),
+        "child must archive with its real cid"
+    );
+    let mut env_forged_pre = base_env.clone();
+    env_forged_pre.memories.clear();
+    env_forged_pre.links.clear();
+    env_forged_pre
+        .archived_memory_links
+        .push(ai_memory::portability::dto::ArchivedMemoryLinkDto {
+            source_id: CHILD.to_string(),
+            target_id: PARENT.to_string(),
+            relation: "derived_from".to_string(),
+            created_at: "2026-02-01T00:00:00Z".to_string(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            archived_at: "2026-03-01T00:00:00Z".to_string(),
+            source_cid: Some("bafy-forged-archived-source-9487".to_string()),
+            target_cid: Some(parent_cid.clone()),
+        });
+    let err =
+        import::import_full_envelope(&dst_preexisting, &env_forged_pre, &default_import_opts())
+            .expect_err("pre-existing archived endpoint must reject forged source_cid");
+    assert!(
+        format!("{err:#}")
+            .contains("bundle source_cid does not match the present source memory's stored cid"),
+        "expected exact source_cid mismatch refusal, got: {err:#}"
+    );
+    // Matching archived source_cid succeeds while absent parent preserves bundle cid.
+    env_forged_pre.archived_memory_links[0].source_cid = Some(child_cid.clone());
+    import::import_full_envelope(&dst_preexisting, &env_forged_pre, &default_import_opts())
+        .expect("matching archived source_cid with absent target must succeed");
+
+    // (b) Same-bundle archived endpoint (`archived_memories.cid IS NULL` per #2385)
+    //     rejects a forged `archived_memory_links.source_cid`.
+    let dst_same_bundle = open_mem_db();
+    let mut env_same_bundle = base_env.clone();
+    env_same_bundle.memories.clear();
+    env_same_bundle.links.clear();
+    env_same_bundle
+        .archived_memories
+        .push(ai_memory::portability::dto::ArchivedMemoryDto {
+            memory: archived_child_mem,
+            archived_at: "2026-03-01T00:00:00Z".to_string(),
+            archive_reason: "manual".to_string(),
+            embedding: None,
+            embedding_dim: None,
+            embedding_space: None,
+            original_tier: Some(Tier::Long),
+            original_expires_at: None,
+            atomised_into: None,
+            atom_of: None,
+            mentioned_entity_id: None,
+            kind_provenance: None,
+        });
+    env_same_bundle.archived_memory_links.push(
+        ai_memory::portability::dto::ArchivedMemoryLinkDto {
+            source_id: CHILD.to_string(),
+            target_id: PARENT.to_string(),
+            relation: "derived_from".to_string(),
+            created_at: "2026-02-01T00:00:00Z".to_string(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            archived_at: "2026-03-01T00:00:00Z".to_string(),
+            source_cid: Some("bafy-forged-same-bundle-9487".to_string()),
+            target_cid: Some(parent_cid.clone()),
+        },
+    );
+    let err =
+        import::import_full_envelope(&dst_same_bundle, &env_same_bundle, &default_import_opts())
+            .expect_err("same-bundle archived endpoint (NULL cid) must reject carried source_cid");
+    assert!(
+        format!("{err:#}")
+            .contains("bundle source_cid does not match the present source memory's stored cid"),
+        "expected exact source_cid mismatch refusal, got: {err:#}"
+    );
+
+    // (c) Truly absent endpoints (in neither `memories` nor `archived_memories`)
+    //     still preserve bundle CIDs (tombstone resilience).
+    let dst_absent = open_mem_db();
+    base_env.memories.clear();
+    base_env.links.clear();
+    base_env
+        .archived_memory_links
+        .push(ai_memory::portability::dto::ArchivedMemoryLinkDto {
+            source_id: CHILD.to_string(),
+            target_id: PARENT.to_string(),
+            relation: "derived_from".to_string(),
+            created_at: "2026-02-01T00:00:00Z".to_string(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            archived_at: "2026-03-01T00:00:00Z".to_string(),
+            source_cid: Some(child_cid.clone()),
+            target_cid: Some(parent_cid.clone()),
+        });
+    import::import_full_envelope(&dst_absent, &base_env, &default_import_opts())
+        .expect("truly absent endpoints must preserve bundle CIDs");
+
+    // (d) Defense-in-depth: `restore_archived` (`restore_links_for_memory`)
+    //     must never launder a tampered archived_memory_links CID into live
+    //     `memory_links` — live `memories.cid` wins when present.
+    let dst_restore = open_mem_db();
+    db::insert(
+        &dst_restore,
+        &make_mem(PARENT, "parent-claim", "2026-01-01T00:00:00Z"),
+    )
+    .expect("seed parent");
+    db::insert(
+        &dst_restore,
+        &make_mem(CHILD, "child-reflection", "2026-02-01T00:00:00Z"),
+    )
+    .expect("seed child");
+    db::create_link(&dst_restore, CHILD, PARENT, "derived_from").expect("create link");
+    let real_child_cid = cid_of(&dst_restore, CHILD).expect("real child cid");
+    let real_parent_cid = cid_of(&dst_restore, PARENT).expect("real parent cid");
+    assert!(db::archive_memory(&dst_restore, CHILD, Some("manual")).expect("archive child"));
+    // Tamper the cold-storage link mirror before restore.
+    dst_restore
+        .execute(
+            "UPDATE archived_memory_links SET source_cid = 'bafy-tampered-src', \
+             target_cid = 'bafy-tampered-tgt' WHERE source_id = ?1 AND target_id = ?2",
+            params![CHILD, PARENT],
+        )
+        .expect("tamper archived link cid");
+    assert!(db::restore_archived(&dst_restore, CHILD).expect("restore child"));
+    let (live_src_cid, live_tgt_cid) = edge_cids(&dst_restore, CHILD, PARENT);
+    assert_eq!(
+        live_src_cid.as_deref(),
+        Some(real_child_cid.as_str()),
+        "#9487 R2: restore_links_for_memory must not launder tampered source_cid"
+    );
+    assert_eq!(
+        live_tgt_cid.as_deref(),
+        Some(real_parent_cid.as_str()),
+        "#9487 R2: restore_links_for_memory must not launder tampered target_cid"
+    );
+
+    ai_memory::config::set_lineage_dag(false);
+}

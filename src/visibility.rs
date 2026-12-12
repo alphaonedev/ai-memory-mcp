@@ -1000,6 +1000,27 @@ pub fn substrate_listing_requested(prefix: Option<&str>) -> bool {
     })
 }
 
+/// #9605 R2 — strict per-row substrate opt-in for `list_by_namespace_prefix`.
+///
+/// Unlike [`substrate_listing_requested`] (which matches any short string
+/// that is a leading substring of a substrate name, such as `"_"` or `"_a"`),
+/// a prefix scan over memories may surface a substrate row ONLY when
+/// `row_namespace` is a substrate namespace matching `prefix`, AND `prefix`
+/// explicitly names a substrate namespace (`is_substrate_namespace(prefix)`,
+/// e.g. `"_agents"`, `"_subscriptions/"`, `"_messages/ai:alice"`,
+/// `"_standard:"`) OR is a hierarchical namespace ancestor of `row_namespace`
+/// (`namespace_subtree_contains(prefix, row_namespace)`, e.g. `"_curator"`
+/// for `"_curator/reports"`). Single-character `"_"`, partial tokens like
+/// `"_a"` or `"_standard"`, and mismatched substrate prefixes return `false`,
+/// failing closed under `#3348`.
+#[must_use]
+pub fn substrate_prefix_admits_row(prefix: &str, row_namespace: &str) -> bool {
+    !prefix.is_empty()
+        && is_substrate_namespace(row_namespace)
+        && row_namespace.starts_with(prefix)
+        && (is_substrate_namespace(prefix) || namespace_subtree_contains(prefix, row_namespace))
+}
+
 /// v1.0.0 #3348 — the canonical read-surface predicate. Every ambient read
 /// funnel (`recall`, `search`, `list`, `boot`/`session_start`, on BOTH backends)
 /// routes through this instead of applying `is_visible_to_caller` only when a

@@ -16,9 +16,9 @@
 //! * `..._equivalence_and_visibility` — identical 2-namespace corpus exercising
 //!   every `producer_signal` tier (top-level `model_family`, nested
 //!   `reflection_metadata.model_family`, `agent_id`, `source`) + a signal-less
-//!   row + private-scoped reflections (counted under `for_admin` /
-//!   `bypass_visibility` on both backends); full-report field equality +
-//!   `list_namespaces` set equality (P3 folded in).
+//!   row + private-scoped reflections owned by another principal (excluded
+//!   under `for_agent("ai:curator")` on both backends per #9220); full-report
+//!   field equality + `list_namespaces` set equality (P3 folded in).
 //! * `..._cap_honesty` — a namespace of exactly `LIST_MAX_LIMIT` reflections
 //!   trips the truncation marker (`scan_capped` / `namespaces_capped`)
 //!   identically on both backends (the scan-clamp defect, non-negotiable).
@@ -33,8 +33,9 @@
 //! ```
 //!
 //! STABILITY NOTE: this suite must stay green across #1705 (LIST SAL-routing
-//! edits the frozen list path) — the probe's `for_admin` background reads must
-//! be exempt from any consume-tracking #1705 adds.
+//! edits the frozen list path) — the probe's `for_agent("ai:curator")`
+//! background reads (#9220) must remain backend-identical across SQLite and
+//! Postgres.
 
 #![cfg(feature = "sal-postgres")]
 

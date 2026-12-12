@@ -1884,7 +1884,6 @@ impl MemoryStore for SqliteStore {
         const PAGE: usize = 256;
         let conn = self.state.lock().await;
         let caller = ctx.effective_principal().to_string();
-        let substrate_requested = crate::visibility::substrate_listing_requested(Some(prefix));
         let mut out: Vec<Memory> = Vec::new();
         let mut offset = 0usize;
         loop {
@@ -1898,7 +1897,8 @@ impl MemoryStore for SqliteStore {
                 if !m.namespace.starts_with(prefix) {
                     continue;
                 }
-                let req_ns = substrate_requested.then_some(m.namespace.as_str());
+                let req_ns = crate::visibility::substrate_prefix_admits_row(prefix, &m.namespace)
+                    .then_some(m.namespace.as_str());
                 if !ctx.bypass_visibility
                     && !crate::visibility::is_readable_on_query(&m, Some(&caller), req_ns)
                 {
