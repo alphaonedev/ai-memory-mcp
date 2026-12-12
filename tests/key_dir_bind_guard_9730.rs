@@ -3324,6 +3324,16 @@ const NON_RUST: &[NonRustRow] = &[
         reason: DEPLOY,
     },
     NonRustRow {
+        path: "benchmarks/v1.0.0-ga/common.py",
+        mentions: 1,
+        reason: TOOLING,
+    },
+    NonRustRow {
+        path: "benchmarks/v1.0.0-ga/eval_lifecycle.py",
+        mentions: 2,
+        reason: TOOLING,
+    },
+    NonRustRow {
         path: "cookbook/production-deployment/01-secure-bootstrap.sh",
         mentions: 2,
         reason: TOOLING,
@@ -6191,7 +6201,7 @@ const ALLOWED_SITES_COUNT: usize = 465;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.
-const NON_RUST_COUNT: usize = 34;
+const NON_RUST_COUNT: usize = 36;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.
 const KNOWN_GREEN_COUNT: usize = 10;
 /// Entries of `DOCTEST_SKIPPED_INFO`.
