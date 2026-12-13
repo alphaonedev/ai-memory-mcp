@@ -993,8 +993,8 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("read source tags", e))?
                 .unwrap_or_else(|| serde_json::json!([]));
             let mut tags = Vec::new();
-            if let Some(arr) = tags_json.as_array() {
-                for t in arr {
+            if let Some(tag_values) = tags_json.as_array() {
+                for t in tag_values {
                     if let Some(s) = t.as_str() {
                         tags.push(s.to_string());
                     }
