@@ -1500,26 +1500,48 @@ async fn kg_query_filter_visible(
     // see).
     use std::collections::HashSet;
     let mut visible: HashSet<String> = HashSet::with_capacity(target_ids.len());
+    if target_ids.is_empty() {
+        return visible;
+    }
     let ctx = crate::store::CallerContext::for_agent(caller);
-    for id in target_ids {
-        if let Ok(mem) = app.store.get(&ctx, &id).await {
-            // Chain-3 merge (#3498 follow-up + #3499): every hop passes the
-            // caller/substrate admission (the NAMED anchor with its own
-            // namespace, other hops with the request namespace) and then the
-            // `as_agent` scope narrowing. The exact `namespace` filter is
-            // applied to RESULT rows by the caller, never to hops, so neither
-            // parameter changes reachability.
-            if crate::visibility::is_readable_on_query_with_scope(
-                &mem,
-                Some(caller),
-                if id == source_id {
-                    Some(mem.namespace.as_str())
-                } else {
-                    namespace
-                },
-                as_agent,
-            ) {
-                visible.insert(id);
+    let ids: Vec<String> = target_ids.into_iter().collect();
+    // #10732 — single batched `WHERE id = ANY($1)` fetch instead of N+1
+    // serial `app.store.get` calls; fall back to per-id `get` only if a batch
+    // error (e.g. a single undecryptable row) occurs, preserving fail-closed
+    // per-row isolation.
+    match app.store.get_many(&ctx, &ids).await {
+        Ok(fetched) => {
+            for (id, mem) in fetched {
+                if crate::visibility::is_readable_on_query_with_scope(
+                    &mem,
+                    Some(caller),
+                    if id == source_id {
+                        Some(mem.namespace.as_str())
+                    } else {
+                        namespace
+                    },
+                    as_agent,
+                ) {
+                    visible.insert(id);
+                }
+            }
+        }
+        Err(_) => {
+            for id in ids {
+                if let Ok(mem) = app.store.get(&ctx, &id).await
+                    && crate::visibility::is_readable_on_query_with_scope(
+                        &mem,
+                        Some(caller),
+                        if id == source_id {
+                            Some(mem.namespace.as_str())
+                        } else {
+                            namespace
+                        },
+                        as_agent,
+                    )
+                {
+                    visible.insert(id);
+                }
             }
         }
     }
