@@ -152,7 +152,7 @@ fn secret_corpus() -> Vec<SecretCase> {
 fn assert_refused_and_redacted(label: &str, meta: &Value, secret: &str, expected_kind: &str) {
     // 1. Caller screen (`screen_metadata_values_for_caller`) MUST refuse with exact kind.
     let Err(err) = screen_metadata_values_for_caller(meta) else {
-        panic!("#9362 [{label}]: screen_metadata_values_for_caller failed open on {meta}");
+        panic!("#9362 [{label}]: screen_metadata_values_for_caller failed open");
     };
     assert!(
         err.kinds.contains(&expected_kind),
@@ -162,17 +162,17 @@ fn assert_refused_and_redacted(label: &str, meta: &Value, secret: &str, expected
 
     // 2. Caller `validate::validate_metadata` MUST refuse.
     let Err(val_err) = validate::validate_metadata(meta) else {
-        panic!("#9362 [{label}]: validate_metadata failed open on {meta}");
+        panic!("#9362 [{label}]: validate_metadata failed open");
     };
     assert!(
         val_err.to_string().contains("credential material"),
-        "#9362 [{label}]: validate_metadata must refuse with credential material; got {val_err}"
+        "#9362 [{label}]: validate_metadata must refuse with credential material"
     );
 
     // 3. Coordination JSON caller helper (`screen_json_field_for_caller`) MUST refuse.
     let mut coord = meta.clone();
     let Err(coord_err) = screen_json_field_for_caller(&mut coord) else {
-        panic!("#9362 [{label}]: screen_json_field_for_caller failed open on {meta}");
+        panic!("#9362 [{label}]: screen_json_field_for_caller failed open");
     };
     assert!(
         coord_err.kinds.contains(&expected_kind),
@@ -181,13 +181,12 @@ fn assert_refused_and_redacted(label: &str, meta: &Value, secret: &str, expected
     );
 
     // 4. Storage metadata redactor (`redact_metadata_values`) MUST redact.
-    let redacted = redact_metadata_values(meta).unwrap_or_else(|| {
-        panic!("#9362 [{label}]: redact_metadata_values returned None on {meta}")
-    });
+    let redacted = redact_metadata_values(meta)
+        .unwrap_or_else(|| panic!("#9362 [{label}]: redact_metadata_values returned None"));
     let redacted_str = redacted.to_string();
     assert!(
         !redacted_str.contains(secret) && redacted_str.contains(REDACTION_PLACEHOLDER),
-        "#9362 [{label}]: redact_metadata_values leaked secret or omitted placeholder: {redacted_str}"
+        "#9362 [{label}]: redact_metadata_values leaked secret or omitted placeholder"
     );
 
     // 5. Whole-row storage redactor (`redact_memory_for_storage`) MUST redact.
@@ -195,23 +194,21 @@ fn assert_refused_and_redacted(label: &str, meta: &Value, secret: &str, expected
         metadata: meta.clone(),
         ..Memory::default()
     };
-    let storage_red = redact_memory_for_storage(&mem).unwrap_or_else(|| {
-        panic!("#9362 [{label}]: redact_memory_for_storage returned None on {meta}")
-    });
+    let storage_red = redact_memory_for_storage(&mem)
+        .unwrap_or_else(|| panic!("#9362 [{label}]: redact_memory_for_storage returned None"));
     let storage_str = storage_red.metadata.to_string();
     assert!(
         !storage_str.contains(secret) && storage_str.contains(REDACTION_PLACEHOLDER),
-        "#9362 [{label}]: redact_memory_for_storage leaked secret: {storage_str}"
+        "#9362 [{label}]: redact_memory_for_storage leaked secret or omitted placeholder"
     );
 
     // 6. Receive redactor (`redact_memory_for_receive`) MUST redact.
-    let recv_red = redact_memory_for_receive(&mem).unwrap_or_else(|| {
-        panic!("#9362 [{label}]: redact_memory_for_receive returned None on {meta}")
-    });
+    let recv_red = redact_memory_for_receive(&mem)
+        .unwrap_or_else(|| panic!("#9362 [{label}]: redact_memory_for_receive returned None"));
     let recv_str = recv_red.metadata.to_string();
     assert!(
         !recv_str.contains(secret) && recv_str.contains(REDACTION_PLACEHOLDER),
-        "#9362 [{label}]: redact_memory_for_receive leaked secret: {recv_str}"
+        "#9362 [{label}]: redact_memory_for_receive leaked secret or omitted placeholder"
     );
 }
 
