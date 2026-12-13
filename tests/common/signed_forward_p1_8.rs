@@ -94,15 +94,16 @@ pub fn sign_payload(
 pub fn build_sqlite_state(db_path: PathBuf) -> AppState {
     super::key_dir_sandbox::ensure_witness_key_dir_isolated();
     let conn = db::open(&db_path).expect("open sqlite");
+    #[cfg(feature = "sal")]
+    let store: Arc<dyn ai_memory::store::MemoryStore> = Arc::new(
+        ai_memory::store::sqlite::SqliteStore::open(db_path.clone()).expect("open SqliteStore"),
+    );
     let db: Db = Arc::new(tokio::sync::Mutex::new((
         conn,
-        db_path.clone(),
+        db_path,
         ResolvedTtl::default(),
         true,
     )));
-    #[cfg(feature = "sal")]
-    let store: Arc<dyn ai_memory::store::MemoryStore> =
-        Arc::new(ai_memory::store::sqlite::SqliteStore::open(db_path).expect("open SqliteStore"));
     AppState {
         db,
         embedder: Arc::new(None),
