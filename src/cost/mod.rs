@@ -765,9 +765,21 @@ pub fn record_write_sqlite(conn: &Connection, mem: &Memory, memory_id: &str) {
 fn try_record_write(conn: &Connection, mem: &Memory, memory_id: &str) -> rusqlite::Result<()> {
     let tokens = clamp_tokens(crate::storage::count_memory_tokens(mem));
     let now = now_rfc3339();
+    // #10733 (PERF-4B): coalesce the two scope upserts into one WriteTxn when
+    // called standalone in autocommit; when invoked inside `insert_inner`'s
+    // WriteTxn (`!conn.is_autocommit()`), join the enclosing transaction directly.
+    let txn = if conn.is_autocommit() {
+        Some(crate::storage::connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let mut stmt = conn.prepare_cached(WRITE_UPSERT_SQL)?;
     stmt.execute(params![SCOPE_NAMESPACE, mem.namespace, tokens, 1_i64, now])?;
     stmt.execute(params![SCOPE_LINEAGE, memory_id, tokens, 1_i64, now])?;
+    drop(stmt);
+    if let Some(txn) = txn {
+        txn.commit()?;
+    }
     Ok(())
 }
 
@@ -793,10 +805,24 @@ fn try_record_recall(conn: &Connection, results: &[(Memory, f64)]) -> rusqlite::
         accumulate(&mut agg, SCOPE_NAMESPACE, &mem.namespace, tokens);
         accumulate(&mut agg, SCOPE_LINEAGE, &mem.id, tokens);
     }
+    if agg.is_empty() {
+        return Ok(());
+    }
     let now = now_rfc3339();
+    // #10733 (PERF-4B) sibling: coalesce aggregated recall upserts into one
+    // WriteTxn when called in autocommit.
+    let txn = if conn.is_autocommit() {
+        Some(crate::storage::connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let mut stmt = conn.prepare_cached(RECALL_UPSERT_SQL)?;
     for ((kind, key), (tokens, events)) in agg {
         stmt.execute(params![kind, key, tokens, events, now])?;
+    }
+    drop(stmt);
+    if let Some(txn) = txn {
+        txn.commit()?;
     }
     Ok(())
 }

@@ -83,7 +83,7 @@ pub async fn refuse_if_reads_frozen(app: &AppState) -> Option<Response> {
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         let ctx = crate::store::CallerContext::for_agent(crate::identity::sentinels::AI_OPERATOR);
-        return match app.store.record_stop_status(&ctx).await {
+        return match app.store.read_freeze_status(&ctx).await {
             Ok(st) if st.stopped && st.freeze_reads => {
                 let err = crate::storage::StorageError::RecordStopped {
                     issued_by: st.issued_by,

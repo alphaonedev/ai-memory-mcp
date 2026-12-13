@@ -302,30 +302,31 @@ fn ensure_row(conn: &Connection, agent_id: &str, namespace: &str) -> Result<Quot
 /// Load a quota row by `(agent_id, namespace)`, returning `None` if
 /// the row does not exist. Pure read — does not insert defaults.
 fn load_row(conn: &Connection, agent_id: &str, namespace: &str) -> Result<Option<QuotaStatus>> {
-    conn.query_row(
-        "SELECT agent_id, namespace,
-                max_memories_per_day, max_storage_bytes, max_links_per_day,
-                current_memories_today, current_storage_bytes, current_links_today,
-                day_started_at, created_at, updated_at
-         FROM agent_quotas
-         WHERE agent_id = ?1 AND namespace = ?2",
-        params![agent_id, namespace],
-        |r| {
-            Ok(QuotaStatus {
-                agent_id: r.get(0)?,
-                namespace: r.get(1)?,
-                max_memories_per_day: r.get(2)?,
-                max_storage_bytes: r.get(3)?,
-                max_links_per_day: r.get(4)?,
-                current_memories_today: r.get(5)?,
-                current_storage_bytes: r.get(6)?,
-                current_links_today: r.get(7)?,
-                day_started_at: r.get(8)?,
-                created_at: r.get(9)?,
-                updated_at: r.get(10)?,
-            })
-        },
-    )
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT agent_id, namespace,
+                    max_memories_per_day, max_storage_bytes, max_links_per_day,
+                    current_memories_today, current_storage_bytes, current_links_today,
+                    day_started_at, created_at, updated_at
+             FROM agent_quotas
+             WHERE agent_id = ?1 AND namespace = ?2",
+        )
+        .context("failed to prepare agent quota row load")?;
+    stmt.query_row(params![agent_id, namespace], |r| {
+        Ok(QuotaStatus {
+            agent_id: r.get(0)?,
+            namespace: r.get(1)?,
+            max_memories_per_day: r.get(2)?,
+            max_storage_bytes: r.get(3)?,
+            max_links_per_day: r.get(4)?,
+            current_memories_today: r.get(5)?,
+            current_storage_bytes: r.get(6)?,
+            current_links_today: r.get(7)?,
+            day_started_at: r.get(8)?,
+            created_at: r.get(9)?,
+            updated_at: r.get(10)?,
+        })
+    })
     .optional()
     .context("failed to load agent quota row")
 }
@@ -678,26 +679,18 @@ pub fn check_and_record(
     namespace: &str,
     op: QuotaOp,
 ) -> std::result::Result<(), QuotaCheckError> {
-    // Make sure the row exists OUTSIDE the immediate transaction;
-    // `INSERT OR IGNORE` itself is atomic and contention-free.
-    let _ = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
-
     // BEGIN IMMEDIATE — acquires a RESERVED lock immediately. This is
     // the SQLite shape of "SELECT ... FOR UPDATE": no other connection
     // can begin a write transaction until we COMMIT or ROLLBACK. The
-    // window between SELECT and UPDATE inside the transaction is
-    // therefore safe from another writer's UPDATE racing past us.
+    // window between SELECT/ensure_row and UPDATE inside the transaction is
+    // therefore safe from another writer's UPDATE racing past us, and
+    // coalescing `ensure_row` inside the same `WriteTxn` (#10733 PERF-4B)
+    // eliminates a separate autocommit transaction + redundant SELECT.
     let write_txn = crate::storage::connection::WriteTxn::begin(conn)
         .map_err(|e| QuotaCheckError::Sql(anyhow::anyhow!("BEGIN IMMEDIATE failed: {e}")))?;
 
     let result: std::result::Result<(), QuotaCheckError> = (|| {
-        let row = load_row(conn, agent_id, namespace)
-            .map_err(QuotaCheckError::Sql)?
-            .ok_or_else(|| {
-                QuotaCheckError::Sql(anyhow::anyhow!(
-                    "quota row vanished mid-transaction for agent {agent_id} namespace {namespace}"
-                ))
-            })?;
+        let row = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
 
         // Inline daily-bucket roll: if the stored bucket isn't today,
         // the daily counters are treated as zero for the check AND
@@ -737,7 +730,7 @@ pub fn check_and_record(
                     }));
                 }
                 if day_rolled {
-                    conn.execute(
+                    conn.prepare_cached(
                         "UPDATE agent_quotas SET
                            current_memories_today = 1,
                            current_links_today = 0,
@@ -745,18 +738,20 @@ pub fn check_and_record(
                            day_started_at = ?2,
                            updated_at = ?2
                          WHERE agent_id = ?3 AND namespace = ?4",
-                        params![bytes, now, agent_id, namespace],
                     )
+                    .map_err(quota_update_failed)?
+                    .execute(params![bytes, now, agent_id, namespace])
                     .map_err(quota_update_failed)?;
                 } else {
-                    conn.execute(
+                    conn.prepare_cached(
                         "UPDATE agent_quotas SET
                            current_memories_today = current_memories_today + 1,
                            current_storage_bytes = current_storage_bytes + ?1,
                            updated_at = ?2
                          WHERE agent_id = ?3 AND namespace = ?4",
-                        params![bytes, now, agent_id, namespace],
                     )
+                    .map_err(quota_update_failed)?
+                    .execute(params![bytes, now, agent_id, namespace])
                     .map_err(quota_update_failed)?;
                 }
             }
@@ -927,7 +922,9 @@ pub fn check_and_record_storage_only(
     namespace: &str,
     bytes: i64,
 ) -> std::result::Result<(), QuotaCheckError> {
-    let _ = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
+    // #10733 (PERF-4B): `check_and_record_storage_only_in_transaction` already
+    // calls `ensure_row` inside this `WriteTxn`; skip the duplicate pre-txn
+    // `ensure_row` call so first-time charges take 1 WriteTxn instead of 2.
     let write_txn = crate::storage::connection::WriteTxn::begin(conn)
         .map_err(|e| QuotaCheckError::Sql(anyhow::anyhow!("BEGIN IMMEDIATE failed: {e}")))?;
     let result = check_and_record_storage_only_in_transaction(conn, agent_id, namespace, bytes);
@@ -963,14 +960,7 @@ pub(crate) fn check_and_record_storage_only_in_transaction(
             "storage charge requires a transaction"
         )));
     }
-    let _ = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
-    let row = load_row(conn, agent_id, namespace)
-        .map_err(QuotaCheckError::Sql)?
-        .ok_or_else(|| {
-            QuotaCheckError::Sql(anyhow::anyhow!(
-                "quota row vanished mid-transaction for agent {agent_id} namespace {namespace}"
-            ))
-        })?;
+    let row = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
     if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
         return Err(QuotaCheckError::Quota(QuotaError {
             agent_id: agent_id.to_string(),

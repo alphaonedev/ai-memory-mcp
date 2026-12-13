@@ -229,16 +229,20 @@ async fn gate_consolidate_sources(
         // admin role (a v0.7.1+ feature); for now the consolidation
         // surface is single-owner.
         let caller = crate::store::CallerContext::for_agent(caller_principal.to_string());
+        // #10732 — single batched `WHERE id = ANY($1)` fetch instead of N+1
+        // serial `app.store.get` round-trips, validating in exact caller order.
+        let fetched = app
+            .store
+            .get_many(&caller, ids)
+            .await
+            .map_err(store_err_to_response)?;
         let mut out: Vec<Memory> = Vec::with_capacity(ids.len());
         for id in ids {
-            match app.store.get(&caller, id).await {
-                Ok(mem) => {
-                    check(&mem)?;
-                    out.push(mem);
-                }
-                Err(crate::store::StoreError::NotFound { .. }) => return Err(not_found(id)),
-                Err(e) => return Err(store_err_to_response(e)),
-            }
+            let Some(mem) = fetched.get(id.as_str()) else {
+                return Err(not_found(id));
+            };
+            check(mem)?;
+            out.push(mem.clone());
         }
         return Ok(out);
     }
