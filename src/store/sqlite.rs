@@ -1897,12 +1897,10 @@ impl MemoryStore for SqliteStore {
                 if !m.namespace.starts_with(prefix) {
                     continue;
                 }
+                let req_ns = crate::visibility::substrate_prefix_admits_row(prefix, &m.namespace)
+                    .then_some(m.namespace.as_str());
                 if !ctx.bypass_visibility
-                    && !crate::visibility::is_readable_on_query(
-                        &m,
-                        Some(&caller),
-                        Some(m.namespace.as_str()),
-                    )
+                    && !crate::visibility::is_readable_on_query(&m, Some(&caller), req_ns)
                 {
                     continue;
                 }
@@ -5314,17 +5312,33 @@ impl MemoryStore for SqliteStore {
         // busy_timeout) when another connection commits in between. Dropping
         // `tx` on an early return rolls back.
         let tx = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
-        let old_kind: Option<String> = conn
+        let row: Option<(String, String, Option<String>)> = conn
             .query_row(
-                "SELECT memory_kind FROM memories WHERE id = ?1",
+                "SELECT memory_kind, namespace, metadata FROM memories WHERE id = ?1",
                 rusqlite::params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(box_err)?;
-        let Some(old_kind) = old_kind else {
+        let Some((old_kind, namespace, metadata_raw)) = row else {
             return Ok(false);
         };
+        // #9220 — TOCTOU defense-in-depth: a non-admin caller may only
+        // reclassify a memory it can read inside the same write transaction.
+        if !ctx.bypass_visibility {
+            let metadata_val: serde_json::Value = metadata_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or(serde_json::Value::Null);
+            if !crate::visibility::is_visible_by_fields(
+                id,
+                &namespace,
+                &metadata_val,
+                ctx.effective_principal(),
+            ) {
+                return Ok(false);
+            }
+        }
         let new_kind_str = new_kind.as_str();
         // Protection: never clobber a reflection/persona kind (mirror the
         // upsert-CASE invariant in crate::storage); no-op when unchanged.

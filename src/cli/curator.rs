@@ -679,7 +679,11 @@ async fn store_backed_consolidation_sweep(
             .push("no LLM client configured — consolidation skipped".to_string());
         return report;
     };
-    let ctx = CallerContext::for_admin(crate::identity::sentinels::AI_CURATOR);
+    // #9220 — read consolidation candidates as the curator principal (no
+    // visibility bypass, mirroring `reflection_pass::curator_read_context`
+    // #8850): owner-private memories of other agents never enter the sweep or
+    // reach the LLM.
+    let ctx = CallerContext::for_agent(crate::identity::sentinels::AI_CURATOR);
     let namespaces = match store.list_namespaces().await {
         Ok(ns) => ns,
         Err(e) => {
@@ -2749,6 +2753,9 @@ mod tests {
             access_count: 5,
             created_at: chrono::Utc::now().to_rfc3339(),
             updated_at: chrono::Utc::now().to_rfc3339(),
+            // #9220: store_backed_consolidation_sweep reads as AI_CURATOR;
+            // collective rows are readable by the curator.
+            metadata: serde_json::json!({ "scope": "collective" }),
             ..Default::default()
         };
         let m1 = mk("aaa11111", "t1");
@@ -2884,6 +2891,73 @@ mod tests {
             report.errors.iter().any(|e| e.contains("no LLM")),
             "no-LLM error surfaced: {:?}",
             report.errors
+        );
+    }
+
+    /// #9220 — `store_backed_consolidation_sweep` MUST read candidates through
+    /// the curator principal (`CallerContext::for_agent(AI_CURATOR)`), never
+    /// `for_admin`: owner-private memories belonging to another principal must
+    /// not be read, clustered, or sent to the LLM.
+    #[cfg(feature = "sal")]
+    #[tokio::test]
+    async fn consolidation_sweep_skips_owner_private_memories_9220() {
+        let env = TestEnv::fresh();
+        let conn = db::open(&env.db_path).unwrap();
+        let dup = "kubernetes rolling canary deploy strategy notes with enough length";
+        let now = chrono::Utc::now().to_rfc3339();
+        let space = crate::embeddings::embedding_space_fingerprint("test-space");
+        for (id, title, meta) in [
+            (
+                "priv9220-a",
+                "alice private one",
+                serde_json::json!({ "agent_id": "ai:alice", "scope": "private" }),
+            ),
+            (
+                "priv9220-b",
+                "alice private two",
+                serde_json::json!({ "agent_id": "ai:alice", "scope": "private" }),
+            ),
+        ] {
+            let m = crate::models::Memory {
+                id: id.to_string(),
+                namespace: "ns-priv-9220".to_string(),
+                title: title.to_string(),
+                content: dup.to_string(),
+                tier: crate::models::Tier::Mid,
+                access_count: 5,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                metadata: meta,
+                ..Default::default()
+            };
+            db::insert(&conn, &m).unwrap();
+            db::set_embedding(&conn, id, &[1.0, 0.0], &space).unwrap();
+        }
+        drop(conn);
+
+        let store = crate::store::sqlite::SqliteStore::open(&env.db_path).expect("open store");
+        let stub = CovStubLlm;
+        let cfg = curator::CuratorConfig {
+            max_ops_per_cycle: 100,
+            compaction: curator::CompactionConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = store_backed_consolidation_sweep(
+            &store,
+            Some(&stub as &dyn crate::autonomy::AutonomyLlm),
+            &cfg,
+        )
+        .await;
+        assert_eq!(
+            report.memories_consolidated, 0,
+            "#9220: owner-private rows of ai:alice must not be consolidated by sweep"
+        );
+        assert_eq!(
+            report.clusters_formed, 0,
+            "#9220: owner-private rows of ai:alice must not even be read into sweep candidates"
         );
     }
 

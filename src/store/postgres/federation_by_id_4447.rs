@@ -976,6 +976,10 @@ impl PostgresStore {
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("archive_restore lock link peers", e))?;
+                // #9487 R2 — defense-in-depth (sqlite parity): never launder a
+                // mismatched archived_memory_links CID into live memory_links;
+                // use the live endpoint's `memories.cid` when carried non-NULL,
+                // while keeping pre-v91 NULL snapshots as NULL (#3250).
                 let restored_edges: Vec<(
                     String,
                     String,
@@ -991,11 +995,12 @@ impl PostgresStore {
                      SELECT aml.source_id, aml.target_id, aml.relation, aml.created_at,
                             aml.valid_from, aml.valid_until, aml.observed_by,
                             aml.signature, aml.attest_level,
-                            aml.source_cid, aml.target_cid
+                            CASE WHEN aml.source_cid IS NULL THEN NULL ELSE src.cid END,
+                            CASE WHEN aml.target_cid IS NULL THEN NULL ELSE tgt.cid END
                      FROM archived_memory_links aml
-                     WHERE (aml.source_id = $1 OR aml.target_id = $1)
-                       AND EXISTS (SELECT 1 FROM memories m WHERE m.id = aml.source_id)
-                       AND EXISTS (SELECT 1 FROM memories m WHERE m.id = aml.target_id)
+                     JOIN memories src ON src.id = aml.source_id
+                     JOIN memories tgt ON tgt.id = aml.target_id
+                     WHERE aml.source_id = $1 OR aml.target_id = $1
                      ON CONFLICT (source_id, target_id, relation) DO NOTHING
                      RETURNING source_id, target_id, relation, valid_from, valid_until",
                 )

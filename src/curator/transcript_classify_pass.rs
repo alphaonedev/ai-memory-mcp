@@ -69,8 +69,10 @@ pub struct TranscriptClassifyReport {
 /// [`MemoryStore::reclassify_memory_kind`]. Backend-agnostic.
 pub(crate) struct TranscriptClassifyPass<'a> {
     store: &'a dyn MemoryStore,
-    /// Operator-class caller context so the background sweep reads every
-    /// row regardless of `metadata.scope` (mirrors the reflection pass).
+    /// #9220 — curator read/write context as an ordinary agent (no visibility
+    /// bypass, mirroring `reflection_pass::curator_read_context` #8850). Only
+    /// rows readable by `agent_id` (collective, matching subtree, or
+    /// curator-owned) reach the LLM or get reclassified.
     ctx: CallerContext,
     llm: &'a dyn AutonomyLlm,
     /// Suppress every write — `run()` still computes the would-be
@@ -81,9 +83,10 @@ pub(crate) struct TranscriptClassifyPass<'a> {
 }
 
 impl<'a> TranscriptClassifyPass<'a> {
-    /// Construct the pass. `agent_id` is the curator's identity (stamped as
-    /// the actor on the `memory.reclassified` audit rows); a `0`
-    /// `max_per_cycle` resolves to [`DEFAULT_MAX_PER_CYCLE`].
+    /// Construct the pass. `agent_id` is the curator's identity (used for
+    /// non-bypass visibility filtering and stamped as the actor on the
+    /// `memory.reclassified` audit rows); a `0` `max_per_cycle` resolves to
+    /// [`DEFAULT_MAX_PER_CYCLE`].
     pub(crate) fn new(
         store: &'a dyn MemoryStore,
         llm: &'a dyn AutonomyLlm,
@@ -93,7 +96,7 @@ impl<'a> TranscriptClassifyPass<'a> {
     ) -> Self {
         Self {
             store,
-            ctx: CallerContext::for_admin(agent_id),
+            ctx: CallerContext::for_agent(agent_id),
             llm,
             dry_run,
             max_per_cycle: if max_per_cycle == 0 {

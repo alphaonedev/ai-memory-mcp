@@ -1138,15 +1138,17 @@ fn apply_all_classes(
             );
             continue;
         }
-        // #9948 / #10386 / #10388 — the ONE link admission and the ONE link
-        // write (`portability::link_restore`). Byte-preserving: valid_from,
-        // valid_until, observed_by, signature and both cids land verbatim
-        // (a carried cid is kept whatever `lineage_dag_enabled()` says; an
-        // uncarried one backfills from the staged endpoint while the DAG is
-        // on, #2215). The level is the one this destination proves by
-        // verifying the signature again, never the bundle's claim. `OR
-        // IGNORE` is idempotent on the natural key ONLY — it does NOT cover
-        // FK violations, which is why the endpoint probe above runs first.
+        // #9948 / #10386 / #10388 / #9487 — the ONE link admission and the ONE
+        // link write (`portability::link_restore`). Byte-preserving: valid_from,
+        // valid_until, observed_by, signature and verified cids land verbatim
+        // (a carried cid matching a present endpoint's stored cid is kept
+        // whatever `lineage_dag_enabled()` says; a mismatched carried cid for a
+        // present endpoint fails closed; an uncarried one backfills from the
+        // staged endpoint while the DAG is on, #2215). The level is the one
+        // this destination proves by verifying the signature again, never the
+        // bundle's claim. `OR IGNORE` is idempotent on the natural key ONLY —
+        // it does NOT cover FK violations, which is why the endpoint probe
+        // above runs first.
         // #10414: an ignored insert whose stored row differs is kept and
         // counted in `links_conflict_kept` (V-1); a link the write refuses
         // (no `created_at`) or a constraint suppressed fails the import

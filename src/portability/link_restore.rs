@@ -113,6 +113,14 @@ pub const LINK_CONFLICT_PHRASE: &str = "a DIFFERENT row already holds this (sour
 /// The refusal of a link that carries no `created_at` (#10414 N-1): the
 /// column is never stored as an empty string or as a fresh stamp.
 pub const LINK_NO_CREATED_AT: &str = "the link carries no created_at";
+/// #9487 — refusal reason when a bundle carries a `source_cid` that disagrees
+/// with the present source memory's stored `memories.cid`.
+pub const LINK_SOURCE_CID_MISMATCH: &str =
+    "bundle source_cid does not match the present source memory's stored cid";
+/// #9487 — refusal reason when a bundle carries a `target_cid` that disagrees
+/// with the present target memory's stored `memories.cid`.
+pub const LINK_TARGET_CID_MISMATCH: &str =
+    "bundle target_cid does not match the present target memory's stored cid";
 /// The refusal of an insert a table constraint suppressed while no row holds
 /// the natural key (#3151).
 pub const LINK_SUPPRESSED: &str = "the INSERT was suppressed by a table constraint and NO row \
@@ -386,11 +394,17 @@ impl LinkRowColumns {
 /// (3-agent vote (71472661) L-6). Binds every byte-preserved column verbatim
 /// and `level`, the reconciled level, never the bundle's claim.
 ///
-/// The cid mirror (#10386): a carried cid is always kept, whatever
-/// `lineage_dag_enabled()` says. A live row with no carried cid backfills
-/// from the staged endpoint's `memories.cid` when the DAG is on, and binds
-/// NULL when it is off (the legacy shape). An archived row binds what it
-/// carried.
+/// The cid mirror (#10386 / #9487): when an endpoint row is present in
+/// `memories` or `archived_memories`, a bundle-carried cid MUST match that
+/// row's stored `cid` (otherwise the link is refused with
+/// [`LINK_SOURCE_CID_MISMATCH`] / [`LINK_TARGET_CID_MISMATCH`], never
+/// accepting a forged unsigned mirror over local truth). A matching carried
+/// cid is kept whatever `lineage_dag_enabled()` says; a carried cid for an
+/// ABSENT endpoint row (in neither `memories` nor `archived_memories`) is
+/// preserved for tombstone resilience. A live row with no carried cid
+/// backfills from the staged endpoint's `memories.cid` when the DAG is on,
+/// and binds NULL when it is off (the legacy shape). An archived row with no
+/// carried cid binds NULL.
 ///
 /// Never an UPDATE (3-agent vote (71472661) V-3): when the insert is
 /// ignored the stored row is read back and compared with the bound row in
@@ -413,17 +427,17 @@ pub fn write_restored_link(
     let Some(created_at) = s.created_at.filter(|c| !c.is_empty()) else {
         return Ok(LinkWrite::Refused(LINK_NO_CREATED_AT));
     };
-    let (source_cid, target_cid, archived_at) = match table {
-        LinkTable::Live => (
-            resolve_cid(conn, row, table, LinkEnd::Source)?,
-            resolve_cid(conn, row, table, LinkEnd::Target)?,
-            None,
-        ),
-        LinkTable::Archived { archived_at } => (
-            row.source_cid.map(str::to_string),
-            row.target_cid.map(str::to_string),
-            Some(archived_at.to_string()),
-        ),
+    let source_cid = match resolve_cid(conn, row, table, LinkEnd::Source)? {
+        CidResolution::Value(cid) => cid,
+        CidResolution::Mismatch(reason) => return Ok(LinkWrite::Refused(reason)),
+    };
+    let target_cid = match resolve_cid(conn, row, table, LinkEnd::Target)? {
+        CidResolution::Value(cid) => cid,
+        CidResolution::Mismatch(reason) => return Ok(LinkWrite::Refused(reason)),
+    };
+    let archived_at = match table {
+        LinkTable::Live => None,
+        LinkTable::Archived { archived_at } => Some(archived_at.to_string()),
     };
     let bound = LinkRowColumns {
         created_at: Some(created_at.to_string()),
@@ -532,27 +546,71 @@ enum LinkEnd {
     Target,
 }
 
-/// A carried cid wins; else the staged endpoint's cid when the DAG is on;
-/// else NULL. DEGRADE, do not INVENT (#2215). A failed backfill read names
-/// the link and the endpoint (#9435 code r1).
+/// Outcome of resolving one endpoint's lineage-mirror CID (#9487).
+enum CidResolution {
+    /// Verified or backfilled CID value (or `None`).
+    Value(Option<String>),
+    /// Bundle-carried CID disagreed with the present endpoint's stored `cid`.
+    Mismatch(&'static str),
+}
+
+/// Resolve one endpoint's lineage-mirror CID (#2215 / #10386 / #9487):
+/// - If the bundle carries a CID: probe `memories.cid` then `archived_memories.cid`
+///   (for an `archived_memories` row with `cid IS NULL` per `#2385`,
+///   `read_memory_cid_presence` recomputes its canonical genesis CID locally
+///   via `restored_cid_stamp`).
+///   - Endpoint row ABSENT from both tables -> preserve the carried CID (tombstone resilience).
+///   - Endpoint row PRESENT and `stored == Some(carried)` -> accept `Some(stored)`
+///     (even when `lineage_dag_enabled()` is false).
+///   - Endpoint row PRESENT and `stored != Some(carried)` (differs, or live row
+///     with `memories.cid IS NULL`) -> fail closed with `CidResolution::Mismatch`.
+/// - If the bundle carries no CID:
+///   - On `LinkTable::Archived` -> `None`.
+///   - On `LinkTable::Live` -> backfill from `memories.cid` when the DAG is on;
+///     else `None`.
+///
+/// A failed CID read names the link and the endpoint (#9435 code r1).
 fn resolve_cid(
     conn: &Connection,
     row: &RestoredLink<'_>,
     table: LinkTable<'_>,
     end: LinkEnd,
-) -> Result<Option<String>> {
-    let (carried, endpoint, end_name) = match end {
-        LinkEnd::Source => (row.source_cid, row.claim.signable.src_id, "source"),
-        LinkEnd::Target => (row.target_cid, row.claim.signable.dst_id, "target"),
+) -> Result<CidResolution> {
+    let (carried, endpoint, end_name, mismatch_reason) = match end {
+        LinkEnd::Source => (
+            row.source_cid,
+            row.claim.signable.src_id,
+            "source",
+            LINK_SOURCE_CID_MISMATCH,
+        ),
+        LinkEnd::Target => (
+            row.target_cid,
+            row.claim.signable.dst_id,
+            "target",
+            LINK_TARGET_CID_MISMATCH,
+        ),
     };
     if let Some(cid) = carried {
-        return Ok(Some(cid.to_string()));
+        let presence = crate::storage::read_memory_cid_presence(conn, endpoint)
+            .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))?;
+        return Ok(match presence {
+            crate::storage::StoredMemoryCid::Absent => CidResolution::Value(Some(cid.to_string())),
+            crate::storage::StoredMemoryCid::Present(Some(stored)) if stored == cid => {
+                CidResolution::Value(Some(stored))
+            }
+            crate::storage::StoredMemoryCid::Present(_) => CidResolution::Mismatch(mismatch_reason),
+        });
     }
-    if !crate::config::lineage_dag_enabled() {
-        return Ok(None);
+    if matches!(table, LinkTable::Archived { .. }) || !crate::config::lineage_dag_enabled() {
+        return Ok(CidResolution::Value(None));
     }
-    crate::storage::read_memory_cid(conn, endpoint)
-        .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))
+    let cid = match crate::storage::read_memory_cid_presence(conn, endpoint)
+        .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))?
+    {
+        crate::storage::StoredMemoryCid::Present(cid) => cid,
+        crate::storage::StoredMemoryCid::Absent => None,
+    };
+    Ok(CidResolution::Value(cid))
 }
 
 /// What one link restore did, so a lane counts a landed row, an idempotent

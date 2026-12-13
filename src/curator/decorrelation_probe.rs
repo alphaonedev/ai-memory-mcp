@@ -454,9 +454,10 @@ const PROBE_SCAN_LIMIT: usize = crate::storage::LIST_MAX_LIMIT;
 /// because the binding write-time REFUSAL is enforced at the reflect WRITE
 /// chokepoint (`db::run_decorrelation_write_gate`, #1767, backed by the
 /// `model_attestations` substrate #1870), NOT in this read-only corpus sweep.
-/// `agent_id` is the curator's identity (operator-class read so
-/// the sweep sees every row regardless of `metadata.scope`, mirroring the
-/// reflection / transcript-classify passes).
+/// `agent_id` is the curator's identity: the sweep reads through
+/// `CallerContext::for_agent(agent_id)` with no visibility bypass (#9220,
+/// mirroring `reflection_pass::curator_read_context` #8850), so owner-private
+/// reflections of other principals are never read or surfaced in advisories.
 ///
 /// # Errors
 ///
@@ -496,10 +497,10 @@ pub async fn run_decorrelation_probe(
         );
     }
 
-    // Operator-class context so the background sweep reads every row regardless
-    // of `metadata.scope` (mirrors `TranscriptClassifyPass` / the reflection
-    // pass). C8 allowlisted in scripts/qc-codegraph-allowlists/for-admin-bypass.txt.
-    let ctx = CallerContext::for_admin(agent_id);
+    // #9220 — curator-principal read context (no visibility bypass, mirroring
+    // `reflection_pass::curator_read_context` #8850): owner-private reflections
+    // of other agents are never read or folded into dominance advisories.
+    let ctx = CallerContext::for_agent(agent_id);
 
     let namespaces: Vec<String> = match namespace {
         Some(ns) => vec![ns.to_string()],
@@ -871,5 +872,124 @@ mod tests {
         assert!(!ReflectDecorrelationMode::Off.is_active());
         assert!(ReflectDecorrelationMode::Advisory.is_active());
         assert!(ReflectDecorrelationMode::Enforce.is_active());
+    }
+
+    /// #9220 — `run_decorrelation_probe` MUST read through the curator
+    /// principal (`CallerContext::for_agent(agent_id)`), never `for_admin`:
+    /// owner-private reflections of another agent must not be scanned or
+    /// surfaced in dominance advisories.
+    #[cfg(feature = "sal")]
+    #[tokio::test]
+    async fn decorrelation_probe_excludes_owner_private_reflections_9220() {
+        use crate::store::MemoryStore;
+        use crate::store::sqlite::SqliteStore;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SqliteStore::open(dir.path().join("probe-9220.db")).expect("open sqlite");
+        let admin = CallerContext::for_admin("seed:admin");
+        let ns = "ns-probe-9220";
+        let now = "2026-06-22T00:00:00Z".to_string();
+
+        let mk = |title: &str, metadata: serde_json::Value| Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Long,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: "reflection body".to_string(),
+            priority: 5,
+            confidence: 0.9,
+            source: "nhi".to_string(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            metadata,
+            reflection_depth: 1,
+            memory_kind: MemoryKind::Reflection,
+            version: 1,
+            ..Memory::default()
+        };
+
+        // 5 explicit-private + 5 absent-scope (default private) reflections owned by ai:alice.
+        // If the probe used for_admin, these 10 rows would trigger a "fam-secret" dominance advisory.
+        for i in 0..5 {
+            store
+                .store(
+                    &admin,
+                    &mk(
+                        &format!("alice-priv-{i}"),
+                        serde_json::json!({
+                            "agent_id": "ai:alice",
+                            "scope": "private",
+                            "model_family": "fam-secret"
+                        }),
+                    ),
+                )
+                .await
+                .expect("seed alice explicit private");
+            store
+                .store(
+                    &admin,
+                    &mk(
+                        &format!("alice-default-{i}"),
+                        serde_json::json!({
+                            "agent_id": "ai:alice",
+                            "model_family": "fam-secret"
+                        }),
+                    ),
+                )
+                .await
+                .expect("seed alice default private");
+        }
+        // 2 collective rows + 1 curator-owned private row (all readable by ai:curator).
+        for i in 0..2 {
+            store
+                .store(
+                    &admin,
+                    &mk(
+                        &format!("collective-{i}"),
+                        serde_json::json!({
+                            "agent_id": "ai:alice",
+                            "scope": "collective",
+                            "model_family": "fam-public"
+                        }),
+                    ),
+                )
+                .await
+                .expect("seed collective");
+        }
+        store
+            .store(
+                &admin,
+                &mk(
+                    "curator-own-private",
+                    serde_json::json!({
+                        "agent_id": "ai:curator",
+                        "scope": "private",
+                        "model_family": "fam-curator"
+                    }),
+                ),
+            )
+            .await
+            .expect("seed curator private");
+
+        let report = run_decorrelation_probe(
+            &store,
+            "ai:curator",
+            Some(ns),
+            ReflectDecorrelationMode::Advisory,
+            DEFAULT_DOMINANCE_THRESHOLD,
+            MIN_REFLECTIONS_FLOOR,
+        )
+        .await
+        .expect("run_decorrelation_probe");
+
+        assert_eq!(
+            report.reflections_scanned, 3,
+            "#9220: only collective + curator-owned reflections may be scanned, never ai:alice's private rows"
+        );
+        assert!(
+            report.advisories.is_empty(),
+            "#9220: ai:alice's private reflections must not trigger or appear in advisories: {:?}",
+            report.advisories
+        );
     }
 }

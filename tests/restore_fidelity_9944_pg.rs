@@ -1539,10 +1539,12 @@ async fn pg_router_import_skips_a_forged_link_10388() {
     );
 }
 
-/// #10386: the carried cid mirrors beat anything the destination derives,
-/// with the lineage DAG off and on.
+/// #10386 / #9487: a forged carried cid that disagrees with a present
+/// endpoint's stored `memories.cid` is refused fail-closed on Postgres (both
+/// DAG off and on), while matching carried cids survive regardless of DAG flag.
 async fn carried_cids_win(dag_on: bool) {
-    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+    // 1. Mismatched carried cids on present endpoints are refused (#9487).
+    let Some(forged_run) = router_run_with(MAIN_CELL_SEALED, |body| {
         ai_memory::config::set_lineage_dag(dag_on);
         for l in body_links(body).iter_mut() {
             l["source_cid"] = json!(CARRIED_SOURCE_CID);
@@ -1554,17 +1556,70 @@ async fn carried_cids_win(dag_on: bool) {
         return;
     };
     ai_memory::config::set_lineage_dag(false);
-    let links = restored_links(&run.restored);
-    assert!(!links.is_empty(), "no link landed");
-    for r in links {
-        assert_eq!(
-            (
-                row_text(r, "source_cid").as_deref(),
-                row_text(r, "target_cid").as_deref()
-            ),
-            (Some(CARRIED_SOURCE_CID), Some(CARRIED_TARGET_CID)),
-            "dag_on={dag_on}: the carried cids did not win: {r:?}"
-        );
+    assert!(
+        restored_links(&forged_run.restored).is_empty(),
+        "dag_on={dag_on}: #9487 forged carried cids for present endpoints must not land"
+    );
+    assert!(
+        receipt_count(&forged_run.receipt, "links_refused").unwrap_or(0) > 0,
+        "dag_on={dag_on}: #9487 forged carried cids must be counted in links_refused: {}",
+        forged_run.receipt
+    );
+    // Release the `DAG_LOCK` guard held inside `forged_run.corpus` before
+    // running the second `router_run_with` cell.
+    drop(forged_run);
+
+    // 2. Unmodified matching carried cids land identically with DAG off and on (#10386).
+    let Some(valid_run) = router_run_with(MAIN_CELL_SEALED, |_body| {
+        ai_memory::config::set_lineage_dag(dag_on);
+    })
+    .await
+    else {
+        return;
+    };
+    ai_memory::config::set_lineage_dag(false);
+    let links = restored_links(&valid_run.restored);
+    assert!(!links.is_empty(), "dag_on={dag_on}: valid links must land");
+    let want = keyed_columns(
+        &valid_run.before,
+        "memory_links",
+        LINK_KEY,
+        LINK_CID_COLUMNS,
+    );
+    let got = keyed_columns(
+        &valid_run.restored,
+        "memory_links",
+        LINK_KEY,
+        LINK_CID_COLUMNS,
+    );
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "dag_on={dag_on}: all valid links must land"
+    );
+    for (k, before_cids) in &want {
+        let restored_cids = got
+            .get(k)
+            .unwrap_or_else(|| panic!("dag_on={dag_on}: missing restored link {k:?}"));
+        for (before_cid, restored_cid) in before_cids.iter().zip(restored_cids.iter()) {
+            let carried = before_cid.as_ref().is_some_and(|v| !v.is_null());
+            if carried {
+                assert_eq!(
+                    restored_cid, before_cid,
+                    "dag_on={dag_on}: matching carried cid must be preserved verbatim"
+                );
+            } else if dag_on {
+                assert!(
+                    restored_cid.as_ref().is_some_and(|v| !v.is_null()),
+                    "dag_on=true: uncarried cid must backfill from endpoint"
+                );
+            } else {
+                assert!(
+                    restored_cid.as_ref().is_none_or(SqlValue::is_null),
+                    "dag_on=false: uncarried cid must stay NULL"
+                );
+            }
+        }
     }
 }
 

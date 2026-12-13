@@ -5033,17 +5033,24 @@ pub fn archive_links_for_memory(conn: &Connection, id: &str) -> Result<usize> {
 ///
 /// Returns an error if the INSERT-SELECT fails.
 fn restore_links_for_memory(conn: &Connection, id: &str) -> Result<usize> {
+    // #9487 R2 — defense-in-depth: bind the live endpoint's `memories.cid`
+    // whenever the archived snapshot carried a non-NULL mirror CID so a
+    // mismatched or tampered `archived_memory_links` CID can never be
+    // laundered into live `memory_links`, while pre-v91 NULL snapshots
+    // continue to restore as NULL (#3250).
     let restored = conn.execute(
         "INSERT OR IGNORE INTO memory_links
              (source_id, target_id, relation, created_at, valid_from, valid_until,
               observed_by, signature, attest_level, source_cid, target_cid)
          SELECT aml.source_id, aml.target_id, aml.relation, aml.created_at,
                 aml.valid_from, aml.valid_until, aml.observed_by, aml.signature,
-                aml.attest_level, aml.source_cid, aml.target_cid
+                aml.attest_level,
+                CASE WHEN aml.source_cid IS NULL THEN NULL ELSE src.cid END,
+                CASE WHEN aml.target_cid IS NULL THEN NULL ELSE tgt.cid END
          FROM archived_memory_links aml
-         WHERE (aml.source_id = ?1 OR aml.target_id = ?1)
-           AND EXISTS (SELECT 1 FROM memories WHERE id = aml.source_id)
-           AND EXISTS (SELECT 1 FROM memories WHERE id = aml.target_id)",
+         JOIN memories src ON src.id = aml.source_id
+         JOIN memories tgt ON tgt.id = aml.target_id
+         WHERE aml.source_id = ?1 OR aml.target_id = ?1",
         params![id],
     )?;
     Ok(restored)
@@ -9099,19 +9106,74 @@ pub fn find_synthesis_candidates(
 // at the module root above for `db::LINK_CYCLE_ERR_PREFIX` path
 // stability.
 
+/// Result of probing `memories.cid` / `archived_memories.cid` for an endpoint
+/// id (#9487): distinguishes a truly absent/tombstoned endpoint row (absent
+/// from both tables) from a present row whose `cid` column may be `Some(cid)`
+/// or `None` (pre-v74 legacy NULL on a live `memories` row). For an
+/// `archived_memories` row whose `cid` is `NULL` (pre-v90 or same-bundle
+/// `#2385` import), [`read_memory_cid_presence`] recomputes the canonical
+/// genesis CID locally via [`restored_cid_stamp`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoredMemoryCid {
+    /// No row with `id` exists in `memories` or `archived_memories`.
+    Absent,
+    /// A row with `id` exists in `memories` or `archived_memories`, carrying
+    /// this authoritative `cid` (or `None` for a live row with NULL `cid`).
+    Present(Option<String>),
+}
+
+/// #9487 — read a memory's schema-v74/v90 content-id together with whether the
+/// row exists in `memories` or `archived_memories`, so portability link
+/// restore fails closed whenever a bundle-carried mirror cid disagrees with
+/// any present live or archived endpoint's authoritative cid, while preserving
+/// carried cids only when the endpoint is absent from both tables.
+///
+/// Live `memories` rows with `cid IS NULL` return `Present(None)` (fail-closed
+/// against any carried CID). `archived_memories` rows with `cid IS NULL`
+/// (e.g. `#2385` same-bundle imports, which deliberately leave
+/// `archived_memories.cid = NULL` so remote-asserted CIDs are never stored
+/// unverified) recompute the canonical genesis CID locally from the stored
+/// archived row fields via [`restored_cid_stamp`] so honest `export --full` ->
+/// `import` round-trips succeed while forged CIDs still fail closed.
+pub(crate) fn read_memory_cid_presence(conn: &Connection, id: &str) -> Result<StoredMemoryCid> {
+    use rusqlite::OptionalExtension;
+    let row = conn
+        .query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?;
+    if let Some(cid) = row {
+        return Ok(StoredMemoryCid::Present(cid));
+    }
+    let archived_row = conn
+        .query_row(
+            "SELECT cid FROM archived_memories WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?;
+    match archived_row {
+        Some(Some(cid)) => Ok(StoredMemoryCid::Present(Some(cid))),
+        Some(None) => {
+            let candidate = load_archived_as_memory(conn, id)?;
+            let stamp = restored_cid_stamp(conn, id, &candidate)?;
+            Ok(StoredMemoryCid::Present(Some(stamp.cid)))
+        }
+        None => Ok(StoredMemoryCid::Absent),
+    }
+}
+
 /// v0.9.0 G13-mem (#1859) — read a memory's schema-v74 content-id
 /// (`memories.cid`), or `None` when the row is absent or carries no cid
 /// (legacy NULL). A schema older than v74 is a named `Err` (#9435). Used to stamp the lineage-DAG `source_cid` /
 /// `target_cid` mirror columns on link write.
 pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    let cid = conn.query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
-        r.get::<_, Option<String>>(0)
-    });
-    let cid = cid.optional();
-    Ok(cid
-        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?
-        .flatten())
+    Ok(match read_memory_cid_presence(conn, id)? {
+        StoredMemoryCid::Present(cid) => cid,
+        StoredMemoryCid::Absent => None,
+    })
 }
 
 /// v0.9.0 G13-mem (#1859) — is a would-be lineage edge FORWARD (i.e. does
