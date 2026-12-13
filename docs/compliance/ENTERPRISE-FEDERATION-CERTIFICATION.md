@@ -20,7 +20,7 @@ re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the orig
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-## STATUS — **EXPIRED as of 2026-12-12** (§7 expiry triggered by `#8261` federation visibility hardening touching `src/federation/peer_attestation.rs` and `AI_MEMORY_FED_SYNC_TRUST_PEER`; prior LIVE bind `246fec10efa98ecbf7564f24898e310aedb015bc` in `docs/compliance/evidence/cert-246fec10e/` remains historical until Patch 1 §5.4(2)–(5) re-issue)
+## STATUS — **EXPIRED as of 2026-12-12** (§7 expiry triggered by Patch-1 Wave-1 `#8261`/`#9624`/`#9623`/`#9600` federation hardening touching `src/federation/peer_attestation.rs`, `src/federation/erasure_outbox.rs`, `src/federation/push_dlq.rs`, `src/federation/sync_daemon_push.rs`, and `AI_MEMORY_FED_SYNC_TRUST_PEER`; prior LIVE bind `246fec10efa98ecbf7564f24898e310aedb015bc` in `docs/compliance/evidence/cert-246fec10e/` remains historical until Patch 1 §5.4(2)–(5) re-issue)
 
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
@@ -2344,4 +2344,7 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-12
 
 - id: AI_MEMORY_FED_SYNC_TRUST_PEER
+- path: src/federation/erasure_outbox.rs
 - path: src/federation/peer_attestation.rs
+- path: src/federation/push_dlq.rs
+- path: src/federation/sync_daemon_push.rs

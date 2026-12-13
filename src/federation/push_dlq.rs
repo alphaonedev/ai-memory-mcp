@@ -305,6 +305,19 @@ pub trait FederationDlqSink: Send + Sync {
     /// caller FAILS SAFE (leaves the row unsent this tick, no attempt
     /// burned); the enqueue caller propagates it.
     async fn erased_memory_ids(&self, memory_ids: &[String]) -> Result<Vec<String>, String>;
+
+    /// #9624 — prune acknowledged (`replayed_at IS NOT NULL`) push-DLQ rows
+    /// whose `replayed_at` is strictly older than `older_than`, bounded per
+    /// sweep by [`REPLAYED_DLQ_PRUNE_BATCH_LIMIT`]. Pending rows
+    /// (`replayed_at IS NULL`, including quarantined rows) are never deleted.
+    /// Returns the number of rows pruned.
+    async fn prune_replayed_dlq_rows(
+        &self,
+        older_than: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, String> {
+        let _ = older_than;
+        Ok(0)
+    }
 }
 
 /// #2716 (CB-12) — decide whether a LIVE row's `updated_at` supersedes a
@@ -604,6 +617,15 @@ pub const REASON_DLQ_PEER_CAP: &str = "push DLQ: per-peer pending-row cap reache
 /// #9996 — the lane name the replay worker reports refusals under.
 const REPLAY_LANE: &str = "dlq_replay";
 
+/// #9624 — retention window for acknowledged (`replayed_at IS NOT NULL`)
+/// push-DLQ rows before the replay worker prunes them (7 days).
+pub const REPLAYED_DLQ_RETENTION_SECS: i64 = crate::SECS_PER_WEEK;
+
+/// #9624 — maximum acknowledged push-DLQ rows pruned in one replay tick so a
+/// large historical backlog drains smoothly without holding SQLite's WAL lock
+/// or starving PostgreSQL autovacuum.
+pub const REPLAYED_DLQ_PRUNE_BATCH_LIMIT: usize = 1024;
+
 /// #1544 — env knob for the federation push-DLQ depth WARN threshold.
 const FED_DLQ_DEPTH_WARN_THRESHOLD_ENV: &str = "AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD";
 /// Compiled default depth at which the rising-edge WARN fires.
@@ -842,6 +864,23 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
         Err(e) => tracing::warn!(
             target: PUSH_DLQ_TRACE_TARGET,
             "replay: reset_throttled_quarantine failed (non-fatal): {e}"
+        ),
+    }
+    // #9624 — bounded retention sweep for acknowledged (`replayed_at IS NOT NULL`)
+    // rows so `federation_push_dlq` cannot grow without bound on long-lived nodes.
+    let prune_cutoff = chrono::Utc::now() - chrono::Duration::seconds(REPLAYED_DLQ_RETENTION_SECS);
+    match sink.prune_replayed_dlq_rows(prune_cutoff).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            target: PUSH_DLQ_TRACE_TARGET,
+            pruned = n,
+            retention_secs = REPLAYED_DLQ_RETENTION_SECS,
+            "replay: pruned {n} acknowledged push-DLQ row(s) older than \
+             {REPLAYED_DLQ_RETENTION_SECS}s (#9624)"
+        ),
+        Err(e) => tracing::warn!(
+            target: PUSH_DLQ_TRACE_TARGET,
+            "replay: prune_replayed_dlq_rows failed (non-fatal): {e}"
         ),
     }
     // #1579 B5 — adaptive drain batch. Scale the per-tick take with
@@ -1641,7 +1680,11 @@ impl FederationDlqSink for SqliteDlqSink {
                     OR ?7 \
                  ON CONFLICT(memory_id, peer_id) WHERE replayed_at IS NULL \
                  DO UPDATE SET \
-                   attempt_count = attempt_count + 1, \
+                   attempt_count = CASE \
+                     WHEN ?7 OR federation_push_dlq.payload_json <> excluded.payload_json THEN \
+                       CASE WHEN federation_push_dlq.attempt_count = 1 THEN 2 ELSE 1 END \
+                     ELSE federation_push_dlq.attempt_count + 1 \
+                   END, \
                    last_error    = excluded.last_error, \
                    payload_json  = excluded.payload_json, \
                    failed_at     = excluded.failed_at",
@@ -1915,11 +1958,15 @@ impl FederationDlqSink for SqliteDlqSink {
                     // failure for the same memory), the delete body
                     // SUPERSEDES: the erasure is the newer intent and
                     // replaying a superseded store would resurrect a row the
-                    // origin erased. `attempt_count` is NOT bumped (an
-                    // erasure is not a delivery failure) and `failed_at` is
-                    // NOT refreshed, so an older pending row keeps its place
-                    // in the `ORDER BY failed_at ASC` drain queue instead of
-                    // being starved by fresh erasures.
+                    // origin erased. #9623: reset quarantined rows (`>= 1`)
+                    // back to `0` so the erasure is eligible for take, while
+                    // toggling an already-`0` row (`0 -> 1`) so any in-flight
+                    // worker holding `expected_attempt_count = 0` fails its
+                    // `mark_dlq_row_replayed` CAS instead of retiring the
+                    // newer deletion. `failed_at` is NOT refreshed, so an older
+                    // pending row keeps its place in the `ORDER BY failed_at
+                    // ASC` drain queue instead of being starved by fresh
+                    // erasures.
                     conn.execute(
                         "INSERT INTO federation_push_dlq \
                              (memory_id, peer_id, payload_json, attempt_count, last_error, \
@@ -1927,8 +1974,9 @@ impl FederationDlqSink for SqliteDlqSink {
                          VALUES (?1, ?2, ?3, 0, ?4, ?5) \
                          ON CONFLICT(memory_id, peer_id) WHERE replayed_at IS NULL \
                          DO UPDATE SET \
-                           last_error   = excluded.last_error, \
-                           payload_json = excluded.payload_json",
+                           attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
+                           last_error    = excluded.last_error, \
+                           payload_json  = excluded.payload_json",
                         rusqlite::params![
                             memory_id,
                             peer_id,
@@ -1987,6 +2035,29 @@ impl FederationDlqSink for SqliteDlqSink {
     async fn erased_memory_ids(&self, memory_ids: &[String]) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().await;
         sqlite_erased_ids(&conn, memory_ids)
+    }
+
+    async fn prune_replayed_dlq_rows(
+        &self,
+        older_than: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, String> {
+        let cutoff = older_than.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let batch = i64::try_from(REPLAYED_DLQ_PRUNE_BATCH_LIMIT).unwrap_or(i64::MAX);
+        let conn = self.conn.lock().await;
+        let n = conn
+            .execute(
+                "DELETE FROM federation_push_dlq \
+                 WHERE id IN ( \
+                   SELECT id FROM federation_push_dlq \
+                   WHERE replayed_at IS NOT NULL \
+                     AND strftime('%Y-%m-%dT%H:%M:%fZ', replayed_at) < ?1 \
+                   ORDER BY id ASC \
+                   LIMIT ?2 \
+                 )",
+                rusqlite::params![cutoff, batch],
+            )
+            .map_err(|e| format!("sqlite prune_replayed_dlq_rows: {e}"))?;
+        Ok(n as u64)
     }
 }
 
@@ -2077,7 +2148,11 @@ impl FederationDlqSink for PostgresDlqSink {
                  OR $7) \
              ON CONFLICT (memory_id, peer_id) WHERE replayed_at IS NULL \
              DO UPDATE SET \
-               attempt_count = federation_push_dlq.attempt_count + 1, \
+               attempt_count = CASE \
+                 WHEN $7 OR federation_push_dlq.payload_json IS DISTINCT FROM EXCLUDED.payload_json THEN \
+                   CASE WHEN federation_push_dlq.attempt_count = 1 THEN 2 ELSE 1 END \
+                 ELSE federation_push_dlq.attempt_count + 1 \
+               END, \
                last_error    = EXCLUDED.last_error, \
                payload_json  = EXCLUDED.payload_json, \
                failed_at     = EXCLUDED.failed_at",
@@ -2361,8 +2436,9 @@ impl FederationDlqSink for PostgresDlqSink {
                      VALUES ($1, $2, $3::jsonb, 0, $4) \
                      ON CONFLICT (memory_id, peer_id) WHERE replayed_at IS NULL \
                      DO UPDATE SET \
-                       last_error   = EXCLUDED.last_error, \
-                       payload_json = EXCLUDED.payload_json",
+                       attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
+                       last_error    = EXCLUDED.last_error, \
+                       payload_json  = EXCLUDED.payload_json",
                 )
                 .bind(memory_id)
                 .bind(peer_id)
@@ -2418,6 +2494,30 @@ impl FederationDlqSink for PostgresDlqSink {
                 .await
                 .map_err(|e| format!("postgres erased_memory_ids: {e}"))?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    async fn prune_replayed_dlq_rows(
+        &self,
+        older_than: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, String> {
+        let pool = self.store.pool();
+        let batch = i64::try_from(REPLAYED_DLQ_PRUNE_BATCH_LIMIT).unwrap_or(i64::MAX);
+        let res = sqlx::query(
+            "DELETE FROM federation_push_dlq \
+             WHERE id IN ( \
+               SELECT id FROM federation_push_dlq \
+               WHERE replayed_at IS NOT NULL \
+                 AND replayed_at < $1 \
+               ORDER BY id ASC \
+               LIMIT $2 \
+             )",
+        )
+        .bind(older_than)
+        .bind(batch)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("postgres prune_replayed_dlq_rows: {e}"))?;
+        Ok(res.rows_affected())
     }
 }
 

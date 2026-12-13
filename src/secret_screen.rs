@@ -98,6 +98,17 @@ impl SecretScreenMode {
             Self::Refuse => "refuse",
         }
     }
+
+    /// Strictness ordering for signed-store reconciliation (#9555):
+    /// `Off (0) < Redact (1) < Refuse (2)`.
+    #[must_use]
+    pub const fn strictness(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Redact => 1,
+            Self::Refuse => 2,
+        }
+    }
 }
 
 /// The result of screening one content string.
@@ -900,12 +911,7 @@ pub fn redact_for_storage(content: &str) -> Option<String> {
     redact_string_noting(content, &mut Vec::new())
 }
 
-/// [`redact_for_storage`], noting the kinds of a residual hit (one that
-/// carries [`KIND_RESIDUAL`]) in `residual` for the checked funnels.
-fn redact_string_noting(content: &str, residual: &mut Vec<&'static str>) -> Option<String> {
-    if screen_mode() == SecretScreenMode::Off {
-        return None;
-    }
+fn redact_string_always(content: &str, residual: &mut Vec<&'static str>) -> Option<String> {
     match screen(content) {
         ScreenOutcome::Clean => None,
         ScreenOutcome::Hit { kinds, redacted } => {
@@ -920,6 +926,15 @@ fn redact_string_noting(content: &str, residual: &mut Vec<&'static str>) -> Opti
             Some(redacted)
         }
     }
+}
+
+/// [`redact_for_storage`], noting the kinds of a residual hit (one that
+/// carries [`KIND_RESIDUAL`]) in `residual` for the checked funnels.
+fn redact_string_noting(content: &str, residual: &mut Vec<&'static str>) -> Option<String> {
+    if screen_mode() == SecretScreenMode::Off {
+        return None;
+    }
+    redact_string_always(content, residual)
 }
 
 // ── #1844 (CWE-312) — title / tags / metadata screening ──────────────────
@@ -1215,9 +1230,23 @@ fn redact_value_leaves_noting(
     mode: CarveOutMode,
     residual: &mut Vec<&'static str>,
 ) -> Option<serde_json::Value> {
+    redact_value_leaves_inner(val, mode, residual, false)
+}
+
+fn redact_value_leaves_inner(
+    val: &serde_json::Value,
+    mode: CarveOutMode,
+    residual: &mut Vec<&'static str>,
+    ignore_off_mode: bool,
+) -> Option<serde_json::Value> {
     match val {
         serde_json::Value::String(s) => {
-            redact_string_noting(s, residual).map(serde_json::Value::String)
+            let red = if ignore_off_mode {
+                redact_string_always(s, residual)
+            } else {
+                redact_string_noting(s, residual)
+            };
+            red.map(serde_json::Value::String)
         }
         serde_json::Value::Object(map) => {
             let mut changed = false;
@@ -1238,7 +1267,8 @@ fn redact_value_leaves_noting(
                     out.insert(k.clone(), v.clone());
                     continue;
                 }
-                if let Some(red) = redact_value_leaves_noting(v, CarveOutMode::ScreenAll, residual)
+                if let Some(red) =
+                    redact_value_leaves_inner(v, CarveOutMode::ScreenAll, residual, ignore_off_mode)
                 {
                     changed = true;
                     out.insert(k.clone(), red);
@@ -1252,7 +1282,8 @@ fn redact_value_leaves_noting(
             let mut changed = false;
             let mut out = Vec::with_capacity(arr.len());
             for v in arr {
-                if let Some(red) = redact_value_leaves_noting(v, CarveOutMode::ScreenAll, residual)
+                if let Some(red) =
+                    redact_value_leaves_inner(v, CarveOutMode::ScreenAll, residual, ignore_off_mode)
                 {
                     changed = true;
                     out.push(red);
@@ -1296,6 +1327,17 @@ pub fn redact_memory_for_storage(mem: &crate::models::Memory) -> Option<crate::m
         return None;
     }
     redact_memory_with_carveout(mem, CarveOutMode::AttestationLeaves)
+}
+
+/// #9555 — unconditional storage redaction independent of the process's
+/// active [`screen_mode`]. Used by signed-store verification when a daemon
+/// running `off` verifies a payload signed by a stricter (`redact`/`refuse`)
+/// process. Returns `None` when the row is clean.
+#[must_use]
+pub fn redact_memory_for_storage_forced(
+    mem: &crate::models::Memory,
+) -> Option<crate::models::Memory> {
+    redact_memory_noting_inner(mem, CarveOutMode::AttestationLeaves, &mut Vec::new(), true)
 }
 
 /// #3299 / Wave-2 B1 / #9362 — federation-RECEIVE memory redact. Shares the
@@ -1367,15 +1409,31 @@ fn redact_memory_noting(
     meta_mode: CarveOutMode,
     residual: &mut Vec<&'static str>,
 ) -> Option<crate::models::Memory> {
-    let content = redact_string_noting(&mem.content, residual);
-    let title = redact_string_noting(&mem.title, residual);
+    redact_memory_noting_inner(mem, meta_mode, residual, false)
+}
+
+fn redact_memory_noting_inner(
+    mem: &crate::models::Memory,
+    meta_mode: CarveOutMode,
+    residual: &mut Vec<&'static str>,
+    ignore_off_mode: bool,
+) -> Option<crate::models::Memory> {
+    let redact_str = |s: &str, res: &mut Vec<&'static str>| {
+        if ignore_off_mode {
+            redact_string_always(s, res)
+        } else {
+            redact_string_noting(s, res)
+        }
+    };
+    let content = redact_str(&mem.content, residual);
+    let title = redact_str(&mem.title, residual);
     let tags: Option<Vec<String>> = {
         let mut changed = false;
         let rebuilt: Vec<String> = mem
             .tags
             .iter()
             .map(|t| {
-                redact_string_noting(t, residual).map_or_else(
+                redact_str(t, residual).map_or_else(
                     || t.clone(),
                     |red| {
                         changed = true;
@@ -1386,10 +1444,10 @@ fn redact_memory_noting(
             .collect();
         changed.then_some(rebuilt)
     };
-    let metadata = if screen_mode() == SecretScreenMode::Off {
+    let metadata = if !ignore_off_mode && screen_mode() == SecretScreenMode::Off {
         None
     } else {
-        redact_value_leaves_noting(&mem.metadata, meta_mode, residual)
+        redact_value_leaves_inner(&mem.metadata, meta_mode, residual, ignore_off_mode)
     };
 
     if content.is_none() && title.is_none() && tags.is_none() && metadata.is_none() {

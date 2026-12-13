@@ -279,8 +279,25 @@ pub(super) fn parse_and_build_memory(
             }
             title.to_string()
         }
-        OnConflict::Version => db::next_versioned_title(conn, title, &namespace)
-            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("next_versioned_title", e))?,
+        OnConflict::Version => {
+            let versioned = db::next_versioned_title(conn, title, &namespace)
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err("next_versioned_title", e))?;
+            // #9554 sibling: refuse a server-side title rename when the caller
+            // presented a signature (v1 or v2) whose signed bytes commit to
+            // the original title.
+            let has_caller_sig = params["signature"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+                || (!params["write_v2"].is_null());
+            if has_caller_sig && versioned != title {
+                return Err(
+                    crate::identity::signed_store_policy::SIGNED_VERSION_CONFLICT_REFUSAL
+                        .to_string(),
+                );
+            }
+            versioned
+        }
         OnConflict::Merge => title.to_string(),
     };
 

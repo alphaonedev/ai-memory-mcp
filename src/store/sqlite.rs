@@ -2681,12 +2681,12 @@ impl MemoryStore for SqliteStore {
 
     async fn apply_remote_memory(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         memory: &Memory,
     ) -> StoreResult<String> {
-        self.gate_record_stop()?;
-        let conn = self.state.lock().await;
-        db::insert_if_newer(&conn, memory).map_err(write_funnel_err)
+        self.apply_remote_memory_outcome(ctx, memory)
+            .await
+            .map(crate::storage::InboundMergeOutcome::into_id)
     }
 
     async fn apply_remote_memory_outcome(

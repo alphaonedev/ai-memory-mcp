@@ -890,17 +890,46 @@ async fn bulk_create_write(
         if let Err(refusal) = crate::secret_screen::screen_for_caller(body.title.trim())
             .and_then(|()| crate::secret_screen::screen_for_caller(&body.content))
         {
-            ledger.reject_class(
-                index,
-                "create",
-                BulkRowErrorClass {
-                    code: crate::errors::error_codes::VALIDATION_FAILED,
-                    label: crate::handlers::errors::VALIDATION_FAILED_LABEL,
-                    status: StatusCode::BAD_REQUEST,
-                    retryable: false,
-                },
-                &refusal.to_string(),
-            );
+            let has_sig = body
+                .signature
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            let daemon_mode = crate::secret_screen::screen_mode();
+            if has_sig
+                && daemon_mode == crate::secret_screen::SecretScreenMode::Refuse
+                && let Some(signer_mode) =
+                    crate::identity::signed_store_policy::parse_signer_screen_mode(&headers)
+                && signer_mode.strictness() < daemon_mode.strictness()
+            {
+                let msg = crate::identity::signed_store_policy::format_screen_mode_mismatch_refusal(
+                    signer_mode,
+                    daemon_mode,
+                );
+                ledger.reject_class(
+                    index,
+                    "signature",
+                    BulkRowErrorClass {
+                        code: crate::errors::error_codes::SECRET_SCREEN_MODE_MISMATCH,
+                        label: "forbidden: secret_screen_mode mismatch between signer and daemon",
+                        status: StatusCode::FORBIDDEN,
+                        retryable: false,
+                    },
+                    &msg,
+                );
+            } else {
+                ledger.reject_class(
+                    index,
+                    "create",
+                    BulkRowErrorClass {
+                        code: crate::errors::error_codes::VALIDATION_FAILED,
+                        label: crate::handlers::errors::VALIDATION_FAILED_LABEL,
+                        status: StatusCode::BAD_REQUEST,
+                        retryable: false,
+                    },
+                    &refusal.to_string(),
+                );
+            }
             secret_refused.insert(index);
         }
     }
@@ -1171,6 +1200,7 @@ async fn bulk_create_write_admitted(
 
     bulk_create_sqlite(
         &app,
+        &headers,
         &caller,
         capability.as_ref(),
         require_attest,
@@ -1190,8 +1220,10 @@ async fn bulk_create_write_admitted(
 /// straight from the quota check to `db::insert` — the same
 /// re-implementation-omits-a-stage root cause as the five filed issues, on the
 /// security-most-relevant stage of the funnel.
+#[allow(clippy::too_many_arguments)]
 async fn bulk_create_sqlite(
     app: &AppState,
+    headers: &axum::http::HeaderMap,
     caller: &str,
     capability: Option<&crate::governance::capability::CapabilityToken>,
     require_attest: bool,
@@ -1247,6 +1279,44 @@ async fn bulk_create_sqlite(
             // under required-attestation, an unsigned row — already
             // batch-rejected above, kept here as a fail-closed backstop)
             // REJECTS the row so it is never persisted or fanned out.
+            // #9554 — resolve pre-existing collision disposition BEFORE
+            // signature verification & replay-ledger admission so a signed
+            // `on_conflict=version` row NEVER mutates `title` post-verify
+            // (which persisted a broken `write_signature`) and never burns its
+            // replay-ledger slot on a rejected conflict.
+            let has_sig = row
+                .signature
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            match row.on_conflict {
+                OnConflictMode::Error => {
+                    let key = (row.mem.title.clone(), row.mem.namespace.clone());
+                    if let Some(existing_id) = pre_existing.get(&key).and_then(|o| o.as_deref()) {
+                        ledger.reject_conflict(row.index, existing_id);
+                        continue;
+                    }
+                }
+                OnConflictMode::Version => {
+                    match db::next_versioned_title(&lock.0, &row.mem.title, &row.mem.namespace) {
+                        Ok(title) if has_sig && title != row.mem.title => {
+                            ledger.reject(
+                                row.index,
+                                ON_CONFLICT,
+                                crate::identity::signed_store_policy::SIGNED_VERSION_CONFLICT_REFUSAL,
+                            );
+                            continue;
+                        }
+                        Ok(title) => row.mem.title = title,
+                        Err(e) => {
+                            ledger.reject(row.index, ON_CONFLICT, &e.to_string());
+                            continue;
+                        }
+                    }
+                }
+                OnConflictMode::Merge => {}
+            }
+
             if let Some(sig_b64) = row
                 .signature
                 .as_deref()
@@ -1259,23 +1329,38 @@ async fn bulk_create_sqlite(
                 ) {
                     Ok((sig_bytes, signed_created_at)) => {
                         row.mem.created_at = signed_created_at.to_string();
-                        // #1801→#1954 item 4 — redact to storage form BEFORE
-                        // the gate verifies (and before EMIT) so the signed
-                        // bytes equal the persisted bytes.
-                        crate::identity::attest::redact_before_sign(&mut row.mem);
-                        let attest_level = match crate::identity::attest::stamp_attestation_sync(
-                            &lock.0,
-                            &mut row.mem,
-                            caller,
-                            Some(&sig_bytes),
-                            crate::identity::attest::WriteSurface::HttpDirect,
-                        ) {
-                            Ok(level) => level,
-                            Err(e) => {
-                                ledger.reject(row.index, "signature", &e.to_string());
-                                continue;
-                            }
-                        };
+                        let signer_screen_mode =
+                            crate::identity::signed_store_policy::parse_signer_screen_mode(headers);
+                        let attest_level =
+                            match crate::identity::signed_store_policy::verify_signed_store_sync(
+                                &lock.0,
+                                &mut row.mem,
+                                caller,
+                                &sig_bytes,
+                                crate::identity::attest::WriteSurface::HttpDirect,
+                                signer_screen_mode,
+                            ) {
+                                crate::identity::signed_store_policy::SignedAttestOutcome::Verified(
+                                    level,
+                                ) => level,
+                                crate::identity::signed_store_policy::SignedAttestOutcome::ScreenModeMismatch {
+                                    signer_mode,
+                                    daemon_mode,
+                                } => {
+                                    let msg = crate::identity::signed_store_policy::format_screen_mode_mismatch_refusal(
+                                        signer_mode,
+                                        daemon_mode,
+                                    );
+                                    ledger.reject(row.index, "signature", &msg);
+                                    continue;
+                                }
+                                crate::identity::signed_store_policy::SignedAttestOutcome::Failed(
+                                    e,
+                                ) => {
+                                    ledger.reject(row.index, "signature", &e.to_string());
+                                    continue;
+                                }
+                            };
                         // #3419 + #9510 — admit to replay ledger and persist
                         // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
                         match crate::identity::attest::finalize_signed_write_sync(
@@ -1316,32 +1401,6 @@ async fn bulk_create_sqlite(
             {
                 ledger.reject(row.index, "signature", &e.to_string());
                 continue;
-            }
-
-            // #2725 (CB-23) — resolve the pre-existing-collision disposition
-            // BEFORE any content-replacing write (and before the quota charge,
-            // so a rejected row needs no refund). Default `error` REFUSES a
-            // pre-existing collision (carrying its id) rather than silently
-            // overwriting the stored content via `db::insert`'s upsert arm;
-            // `version` renames to a fresh title; `merge` opts into the upsert.
-            match row.on_conflict {
-                OnConflictMode::Error => {
-                    let key = (row.mem.title.clone(), row.mem.namespace.clone());
-                    if let Some(existing_id) = pre_existing.get(&key).and_then(|o| o.as_deref()) {
-                        ledger.reject_conflict(row.index, existing_id);
-                        continue;
-                    }
-                }
-                OnConflictMode::Version => {
-                    match db::next_versioned_title(&lock.0, &row.mem.title, &row.mem.namespace) {
-                        Ok(title) => row.mem.title = title,
-                        Err(e) => {
-                            ledger.reject(row.index, ON_CONFLICT, &e.to_string());
-                            continue;
-                        }
-                    }
-                }
-                OnConflictMode::Merge => {}
             }
 
             // Namespace governance — sqlite parity with the postgres bulk
@@ -1540,13 +1599,78 @@ async fn bulk_create_postgres(
 ) -> axum::response::Response {
     use crate::models::GovernanceDecision;
 
-    let _ = headers;
+    let signer_screen_mode =
+        crate::identity::signed_store_policy::parse_signer_screen_mode(headers);
     let ctx = crate::store::CallerContext::for_agent(caller.to_string())
         .with_capability(capability.cloned());
 
     let mut allowed: Vec<PreparedRow> = Vec::with_capacity(prepared.len());
     for mut row in prepared {
-        // #1919 (CWE-288) — per-row agent attestation (postgres twin).
+        // #9554 — postgres twin: resolve pre-existing collision BEFORE
+        // signature verification & replay-ledger admission so a signed
+        // `on_conflict=version` row never persists a broken `write_signature`.
+        let has_sig = row
+            .signature
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        match row.on_conflict {
+            OnConflictMode::Error => {
+                match app
+                    .store
+                    .find_by_title_namespace(
+                        &row.mem.title,
+                        &row.mem.namespace,
+                        Some(caller).filter(|c| !c.is_empty()),
+                    )
+                    .await
+                {
+                    Ok(Some(existing_id)) => {
+                        ledger.reject_conflict(row.index, &existing_id);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        ledger.reject_class(
+                            row.index,
+                            ON_CONFLICT,
+                            classify_store_err(&e),
+                            &e.to_string(),
+                        );
+                        continue;
+                    }
+                }
+            }
+            OnConflictMode::Version => {
+                match app
+                    .store
+                    .next_versioned_title(&row.mem.title, &row.mem.namespace)
+                    .await
+                {
+                    Ok(title) if has_sig && title != row.mem.title => {
+                        ledger.reject(
+                            row.index,
+                            ON_CONFLICT,
+                            crate::identity::signed_store_policy::SIGNED_VERSION_CONFLICT_REFUSAL,
+                        );
+                        continue;
+                    }
+                    Ok(title) => row.mem.title = title,
+                    Err(e) => {
+                        ledger.reject_class(
+                            row.index,
+                            ON_CONFLICT,
+                            classify_store_err(&e),
+                            &e.to_string(),
+                        );
+                        continue;
+                    }
+                }
+            }
+            OnConflictMode::Merge => {}
+        }
+
+        // #1919 (CWE-288) + #9555 — per-row agent attestation (postgres twin).
         if let Some(sig_b64) = row
             .signature
             .as_deref()
@@ -1559,22 +1683,38 @@ async fn bulk_create_postgres(
             ) {
                 Ok((sig_bytes, signed_created_at)) => {
                     row.mem.created_at = signed_created_at.to_string();
-                    crate::identity::attest::redact_before_sign(&mut row.mem);
-                    let attest_level = match crate::identity::attest::stamp_attestation_async(
-                        app.store.as_ref(),
-                        &mut row.mem,
-                        caller,
-                        Some(&sig_bytes),
-                        crate::identity::attest::WriteSurface::HttpDirect,
-                    )
-                    .await
-                    {
-                        Ok(level) => level,
-                        Err(e) => {
-                            ledger.reject(row.index, "signature", &e.to_string());
-                            continue;
-                        }
-                    };
+                    let attest_level =
+                        match crate::identity::signed_store_policy::verify_signed_store_async(
+                            app.store.as_ref(),
+                            &mut row.mem,
+                            caller,
+                            &sig_bytes,
+                            crate::identity::attest::WriteSurface::HttpDirect,
+                            signer_screen_mode,
+                        )
+                        .await
+                        {
+                            crate::identity::signed_store_policy::SignedAttestOutcome::Verified(
+                                level,
+                            ) => level,
+                            crate::identity::signed_store_policy::SignedAttestOutcome::ScreenModeMismatch {
+                                signer_mode,
+                                daemon_mode,
+                            } => {
+                                let msg = crate::identity::signed_store_policy::format_screen_mode_mismatch_refusal(
+                                    signer_mode,
+                                    daemon_mode,
+                                );
+                                ledger.reject(row.index, "signature", &msg);
+                                continue;
+                            }
+                            crate::identity::signed_store_policy::SignedAttestOutcome::Failed(
+                                e,
+                            ) => {
+                                ledger.reject(row.index, "signature", &e.to_string());
+                                continue;
+                            }
+                        };
                     // #3419 + #9510 — SAL twin of the sqlite branch above.
                     match crate::identity::attest::finalize_signed_write_async(
                         app.store.as_ref(),
@@ -1617,61 +1757,6 @@ async fn bulk_create_postgres(
         {
             ledger.reject(row.index, "signature", &e.to_string());
             continue;
-        }
-
-        // #2725 (CB-23) — pre-existing-collision disposition (postgres twin).
-        // The batched INSERT runs only AFTER this loop, so a
-        // `find_by_title_namespace` hit here is necessarily a PRE-EXISTING row,
-        // never an in-batch sibling (in-batch collapse stays the
-        // `deduped_rows[]` path via `store_batch`'s last-wins upsert). Default
-        // `error` refuses the overwrite (carrying the id); `version` renames;
-        // `merge` opts into the content-replacing upsert.
-        match row.on_conflict {
-            OnConflictMode::Error => {
-                match app
-                    .store
-                    .find_by_title_namespace(
-                        &row.mem.title,
-                        &row.mem.namespace,
-                        Some(caller).filter(|c| !c.is_empty()),
-                    )
-                    .await
-                {
-                    Ok(Some(existing_id)) => {
-                        ledger.reject_conflict(row.index, &existing_id);
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        ledger.reject_class(
-                            row.index,
-                            ON_CONFLICT,
-                            classify_store_err(&e),
-                            &e.to_string(),
-                        );
-                        continue;
-                    }
-                }
-            }
-            OnConflictMode::Version => {
-                match app
-                    .store
-                    .next_versioned_title(&row.mem.title, &row.mem.namespace)
-                    .await
-                {
-                    Ok(title) => row.mem.title = title,
-                    Err(e) => {
-                        ledger.reject_class(
-                            row.index,
-                            ON_CONFLICT,
-                            classify_store_err(&e),
-                            &e.to_string(),
-                        );
-                        continue;
-                    }
-                }
-            }
-            OnConflictMode::Merge => {}
         }
 
         // F-A2A1.5 (#705) — namespace governance, per row.
