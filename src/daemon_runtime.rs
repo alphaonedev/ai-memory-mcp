@@ -351,9 +351,11 @@ pub enum Command {
     Serve(ServeArgs),
     /// Run as an MCP (Model Context Protocol) tool server over stdio
     Mcp {
-        /// Feature tier: keyword (FTS only) or semantic (embeddings + FTS)
-        #[arg(long, default_value = "semantic")]
-        tier: String,
+        /// Feature tier: keyword (FTS only), semantic (embeddings + FTS),
+        /// smart, or autonomous. Overrides `tier` in `config.toml`; defaults
+        /// to `semantic` when unset in both CLI and `config.toml` (#9868).
+        #[arg(long)]
+        tier: Option<String>,
         /// v0.6.4 — Tool surface profile. One of `core`, `graph`, `admin`,
         /// `power`, `full`, or a comma-separated custom list (e.g.,
         /// `core,graph,archive`). Default `core` (7 tools at v0.7.0:
@@ -1818,7 +1820,7 @@ pub async fn run(
             serve(db_path, a, app_config).await
         }
         Command::Mcp { tier, profile } => {
-            let feature_tier = app_config.effective_tier(Some(&tier));
+            let feature_tier = app_config.effective_tier(tier.as_deref());
             // v0.6.4-001 — resolve profile (CLI/env > config > default core).
             // Surface parse errors to stderr with the diagnostic that
             // ProfileParseError already produces (lists valid profiles +
@@ -6353,7 +6355,31 @@ pub async fn bootstrap_serve(
         require_api_key_strict(),
     ) {
         Ok(None) => {}
-        Ok(Some(warning)) => tracing::warn!("{warning}"),
+        Ok(Some(warning)) => {
+            tracing::warn!("{warning}");
+            // #7251 — prerequisite for #2046 (v1.1.0 auth-on-by-default):
+            // on first keyless loopback boot, atomically mint a `0600` key
+            // into `<key_dir>/loopback-api-key`, print it ONCE, and emit a
+            // WARN announcing the v1.1.0 default flip (never re-logged).
+            match crate::identity::keypair::default_key_dir() {
+                Ok(key_dir) => {
+                    let _outcome =
+                        crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
+                            &key_dir,
+                            &mut std::io::stderr(),
+                        )
+                        .context("keyless loopback bootstrap API key failed (#7251)")?;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "#7251: could not resolve key directory for keyless loopback \
+                         bootstrap API key; in v1.1.0 (#2046) API-key authentication \
+                         flips ON by default even on loopback"
+                    );
+                }
+            }
+        }
         Err(reason) => anyhow::bail!("{reason}"),
     }
 
@@ -7335,25 +7361,21 @@ pub async fn bootstrap_serve(
     // same enrolled set. Pure in-memory afterwards — no per-request DB hit on
     // the hot path (respects the #2032 M3/L2 expensive-verify DoS layering).
     let http_identity_mode = crate::config::http_attested_identity_mode();
-    let enrolled_agent_keys: std::sync::Arc<crate::handlers::identity_binding::EnrolledAgentKeys> = {
+    let enrolled_agent_keys: crate::handlers::identity_binding::EnrolledAgentKeys = {
         #[cfg(feature = "sal")]
         {
             match store_handle.list_agent_api_keys().await {
-                Ok(rows) => std::sync::Arc::new(
-                    crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
-                        rows.into_iter().collect(),
-                    ),
+                Ok(rows) => crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
+                    rows.into_iter().collect(),
                 ),
                 Err(e) => {
                     tracing::warn!(
                         target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        "#2044: failed to load agent_api_keys ({e}); per-agent-key \
-                         binding starts inert — the #3418 refresh loop retries, so \
-                         this is a transient degrade rather than a boot-long outage"
+                        "#2044/#8588: failed to load agent_api_keys ({e}); per-agent-key \
+                         registry starts in LoadFailed (credential-route header-trust \
+                         bootstrap refused fail-closed until the #3418 refresh loop succeeds)"
                     );
-                    std::sync::Arc::new(
-                        crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
-                    )
+                    crate::handlers::identity_binding::EnrolledAgentKeys::load_failed()
                 }
             }
         }
@@ -7361,35 +7383,26 @@ pub async fn bootstrap_serve(
         {
             let guard = db_state.lock().await;
             match crate::db::list_agent_api_keys(&guard.0) {
-                Ok(rows) => std::sync::Arc::new(
-                    crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
-                        rows.into_iter().collect(),
-                    ),
+                Ok(rows) => crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
+                    rows.into_iter().collect(),
                 ),
                 Err(e) => {
                     tracing::warn!(
                         target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        "#2044: failed to load agent_api_keys ({e}); per-agent-key \
-                         binding starts inert — the #3418 refresh loop retries, so \
-                         this is a transient degrade rather than a boot-long outage"
+                        "#2044/#8588: failed to load agent_api_keys ({e}); per-agent-key \
+                         registry starts in LoadFailed (credential-route header-trust \
+                         bootstrap refused fail-closed until the #3418 refresh loop succeeds)"
                     );
-                    std::sync::Arc::new(
-                        crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
-                    )
+                    crate::handlers::identity_binding::EnrolledAgentKeys::load_failed()
                 }
             }
         }
     };
 
-    let enrolled_agent_keys = Arc::new(
-        crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
-            enrolled_agent_keys.snapshot().as_ref().clone(),
-        )
-        .with_monitoring(
-            app_config.monitoring.clone().unwrap_or_default(),
-            args.tls_cert.is_some() && args.tls_key.is_some(),
-        ),
-    );
+    let enrolled_agent_keys = Arc::new(enrolled_agent_keys.with_monitoring(
+        app_config.monitoring.clone().unwrap_or_default(),
+        args.tls_cert.is_some() && args.tls_key.is_some(),
+    ));
 
     // #3065 (Wave-2 Cluster B, cert-core) — the ADMIN_HEADER_TRUST identity
     // boot-gate. Header-asserted identity (AI_MEMORY_ADMIN_HEADER_TRUST=1 +
@@ -10405,7 +10418,7 @@ mod tests {
         assert!(!is_write_command(&Command::Shell));
         assert!(!is_write_command(&Command::Man));
         assert!(!is_write_command(&Command::Mcp {
-            tier: "keyword".to_string(),
+            tier: Some("keyword".to_string()),
             profile: None,
         }));
     }

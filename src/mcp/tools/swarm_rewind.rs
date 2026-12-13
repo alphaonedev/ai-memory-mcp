@@ -128,6 +128,16 @@ pub(crate) fn checkpoint_root_not_found(to: &str) -> String {
     format!("swarm_rewind: checkpoint {to} root memory not found")
 }
 
+/// Render a missing resolved root using ONLY the caller-supplied `to` token
+/// (#3713 stored-reference discipline: never echo a stored checkpoint `root_id`).
+fn resolved_target_not_found(to: &str, target_kind: &str) -> String {
+    if target_kind == TARGET_KIND_CHECKPOINT {
+        checkpoint_root_not_found(to)
+    } else {
+        target_not_found(to)
+    }
+}
+
 fn resolve_rewind_target(
     conn: &rusqlite::Connection,
     to: &str,
@@ -264,14 +274,15 @@ pub fn handle_swarm_rewind_with_auto_freeze(
     // op). Gated symmetrically with `memory_kg_invalidate`.
     {
         use crate::permissions::{Op, PermissionContext, Permissions};
-        let link_ns = db::namespace_by_id(conn, &root_id)
-            .map_err(|e| {
-                SwarmRewindError(crate::mcp::error_text::mcp_foreign_err(
-                    "namespace_by_id",
-                    e,
-                ))
-            })?
-            .unwrap_or_else(|| crate::DEFAULT_NAMESPACE.to_string());
+        let Some(link_ns) = db::namespace_by_id(conn, &root_id).map_err(|e| {
+            SwarmRewindError(crate::mcp::error_text::mcp_foreign_err(
+                "namespace_by_id",
+                e,
+            ))
+        })?
+        else {
+            return Err(SwarmRewindError(resolved_target_not_found(to, target_kind)));
+        };
         let agent_id = crate::identity::resolve_governance_subject(
             params[param_names::AGENT_ID].as_str(),
             None,
@@ -308,26 +319,31 @@ pub fn handle_swarm_rewind_with_auto_freeze(
         }
     }
 
-    // #1778 owner gate — refuse rewinding a root owned by a DIFFERENT agent
-    // under the multi-tenant posture. Keyed on the enforced-read caller, so it
-    // fires ONLY when AI_MEMORY_AGENT_ID is set; single-operator default
-    // unchanged. A hidden (already-contaminated) root returns `None` from the
-    // visibility-filtered `get`, so the idempotent re-run is not blocked here.
-    if let Some(caller) = crate::identity::resolve_read_visibility_caller()
-        && let Some(root) = db::get(conn, &root_id)
+    // #1778 / #9708 sibling — owner gate: refuse rewinding a root owned by a
+    // DIFFERENT agent, or whose root row is absent, under the multi-tenant
+    // posture. Read via unfiltered `db::get_any` (#3270) so an already-
+    // contaminated/hidden root STILL enforces ownership: the real owner's
+    // idempotent re-run succeeds, while a non-owner is refused fail-closed,
+    // and an absent root refuses with `target_not_found` rather than skipping
+    // the owner gate.
+    if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
+        let Some(root) = db::get_any(conn, &root_id)
             .map_err(|e| SwarmRewindError(crate::mcp::error_text::mcp_foreign_err("get", e)))?
-        && !crate::visibility::caller_owns_for_mutation(
+        else {
+            return Err(SwarmRewindError(resolved_target_not_found(to, target_kind)));
+        };
+        if !crate::visibility::caller_owns_for_mutation(
             &root,
             &caller,
             false,
             crate::identity::owner_stamp::MutationSite::sqlite(
                 crate::identity::owner_stamp::funnel::SWARM_REWIND,
             ),
-        )
-    {
-        return Err(SwarmRewindError(
-            crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into(),
-        ));
+        ) {
+            return Err(SwarmRewindError(
+                crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into(),
+            ));
+        }
     }
 
     // Actor recorded on the signed event: the ENFORCED read-visibility caller

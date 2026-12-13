@@ -433,7 +433,9 @@ Plus 2 prompts (`recall-first`, `memory-workflow`).
 ai-memory mcp --tier semantic
 ```
 
-See `docs/API_REFERENCE.md` and the MCP section of `USER_GUIDE.md`.
+`--tier` is optional: when omitted, `mcp` honours `tier` in `config.toml`,
+falling back to `semantic` only when unset in both CLI and `config.toml`
+(#9868). See `docs/API_REFERENCE.md` and the MCP section of `USER_GUIDE.md`.
 
 ### `serve`
 
@@ -1055,8 +1057,11 @@ loaded and why. Global `--json` is honoured as `--format json` when
 | `--cwd <PATH>` | path | `.` | Override the working-directory inference for auto-namespace. |
 
 `AI_MEMORY_BOOT_ENABLED=0` is the highest-precedence privacy opt-out
-(silent exit 0). `boot` exits **0 in every state** — never wedges an
-agent's first turn.
+(silent exit 0). `boot` exits **0 on every runtime/DB state** (missing DB,
+schema drift, or DB query/fetch error — emitting a warn status header unless
+`--quiet` is set) so it never wedges an agent's first turn; invalid CLI
+arguments (such as an unrecognised `--format` value, exit 1, or clap usage
+errors, exit 2) exit non-zero (#9645).
 
 - `AI_MEMORY_BOOT_ENABLED=0 ai-memory boot`: privacy opt-out: silent exit 0
 
