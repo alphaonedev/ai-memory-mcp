@@ -2511,12 +2511,11 @@ fn insert_inner(
         mem
     };
 
-    // The write txn (reasons at the statement below) is taken here: #8341 adds
-    // `_agents` rows so the projection reads the ledger the statement commits on.
-    let owns_tx = (crate::encryption::encryption_enabled(None)
-        || crate::config::append_only_enabled()
-        || mem.namespace == AGENTS_NAMESPACE)
-        && conn.is_autocommit();
+    // #10733 (PERF-4B): take one `WriteTxn` whenever `conn.is_autocommit()` so
+    // `INSERT INTO memories`, #8341 `_agents` projection, #2383 seal/reconcile,
+    // #2948 supersede leaf, #3272 restore cleanup, and #3323 `record_write_sqlite`
+    // (2 cost upserts) share ONE atomic WAL commit/fsync instead of 3+.
+    let owns_tx = conn.is_autocommit();
     let write_txn = if owns_tx {
         Some(connection::WriteTxn::begin(conn)?)
     } else {
@@ -2603,19 +2602,15 @@ fn insert_inner(
     // reconcile repairs the row if a concurrent first-creation changed that
     // answer.
     //
-    // ONE unified `BEGIN IMMEDIATE` covers BOTH concerns (#2383 seal + #2948
-    // leaf): the tx is taken when this call OWNS it (autocommit) AND either
-    // at-rest encryption is on OR the append-only spine is armed. A single
-    // guard is load-bearing — two independent `BEGIN`s would error "cannot
-    // start a transaction within a transaction". `BEGIN IMMEDIATE` takes the
-    // write lock up front so the version pre-probe → upsert → leaf sequence is
-    // TOCTOU-free and no reader observes an intermediate state; a failure rolls
-    // the whole write back. When the caller already holds a tx (`!autocommit` —
-    // reflect / capture-turn / federation batch), the pre-probe + leaf land in
-    // the caller's tx. With encryption OFF and the spine OFF (the default) the
-    // seal is a no-op, the version pre-probe is skipped, the reconcile returns
-    // immediately, and no leaf is emitted — byte-identical to pre-#2383/#2948
-    // (no extra statements, no lock change). `owns_tx` is computed above.
+    // ONE unified `BEGIN IMMEDIATE` covers all insert-path steps (#2383 seal,
+    // #2948 leaf, #8341 projection, #3272 restore cleanup, and #3323/#10733 cost
+    // metering): the tx is taken whenever this call OWNS it (`conn.is_autocommit()`).
+    // A single guard is load-bearing — two independent `BEGIN`s would error
+    // "cannot start a transaction within a transaction". `BEGIN IMMEDIATE` takes
+    // the write lock up front so pre-reads → upsert → post-write steps are
+    // TOCTOU-free and atomic; a failure rolls the whole write back. When the
+    // caller already holds a tx (`!autocommit` — reflect / capture-turn /
+    // federation batch), all steps join the caller's tx. `owns_tx` is computed above.
     let sealed_insert = (|| -> Result<String> {
         // #2948 — armed-only version pre-probe. `None` when the spine is OFF
         // (default → no extra read → byte-identical) or when no row currently
@@ -8101,6 +8096,13 @@ pub fn count_tokens_cl100k(text: &str) -> usize {
     }
 }
 
+/// #10733 (`PERF-4B`) — pre-warm the process-wide `cl100k_base` BPE table so
+/// the first `POST /api/v1/memories` or budget call does not pay the one-time
+/// ~60–75 ms table-parse spike. Safe and idempotent to call multiple times.
+pub fn warm_token_counter() {
+    let _ = count_tokens_cl100k("");
+}
+
 /// Phase P6 — token cost of a memory's `content` only (not title), per
 /// the R1 spec which budgets against the LLM context window. Title and
 /// metadata are caller-side ornament; `content` is what gets stuffed
@@ -8422,42 +8424,50 @@ pub fn recall(
         _ => ("", None),
     };
 
+    // #10730 (PERF-1): late materialization — rank only `(m.rowid, score)` in
+    // the top-K FTS5 subquery (`LIMIT ?7`), then fetch the 31 wide `memories`
+    // columns only for the surviving top-K rows by `INTEGER PRIMARY KEY` rowid.
     let sql = format!(
-        "SELECT {cols},
-                ((fts.rank * -1)
-                + (m.priority * 0.5)
-                + (MIN(m.access_count, {cap}) * 0.1)
-                + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
-                + (CASE m.tier WHEN 'long' THEN 3.0 WHEN 'mid' THEN 1.0 ELSE 0.0 END)
-                + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1)))
-                -- v1.0.0 #2338 (FBL-33) — the promised G7 soft down-weight:
-                -- a contradiction-conserved loser is multiplicatively
-                -- penalized so it can no longer outrank its winner at full
-                -- score (reversible — clearing the marker restores rank).
-                * (CASE WHEN json_extract(m.metadata, '$.contradiction_soft_loser') = 1
-                        THEN {soft_loser_factor} ELSE 1.0 END)
-                AS score
-         FROM memories_fts fts
-         JOIN memories m ON m.rowid = fts.rowid
-         WHERE memories_fts MATCH ?1
-           AND (?2 IS NULL OR m.namespace = ?2)
-           {hierarchy_fragment}
-           AND (m.expires_at IS NULL OR m.expires_at > ?3)
-           AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) WHERE json_each.value = ?4))
-           {created_at_window}
-           -- #1834 claim-bitemporal AS-OF (?13): return only claims asserted to
-           -- hold at valid_at — half-open [valid_from, valid_until), END-
-           -- EXCLUSIVE, symmetric NULL=unbounded. NULL-guarded so `None`
-           -- (?13 IS NULL) is a no-op, byte-identical to the pre-#1834 result.
-           -- DISTINCT from since/until (?5/?6) which bound created_at.
-           AND (?13 IS NULL OR ((m.valid_from IS NULL OR m.valid_from <= ?13)
-                                AND (m.valid_until IS NULL OR m.valid_until > ?13)))
-           {archived_fragment}
-           {source_uri_fragment}
-           {vis}
-           {lifecycle_vis}
-         ORDER BY score DESC
-         LIMIT ?7",
+        "SELECT {cols}, top.score AS score
+         FROM (
+             SELECT m.rowid AS rowid,
+                    ((fts.rank * -1)
+                    + (m.priority * 0.5)
+                    + (MIN(m.access_count, {cap}) * 0.1)
+                    + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
+                    + (CASE m.tier WHEN 'long' THEN 3.0 WHEN 'mid' THEN 1.0 ELSE 0.0 END)
+                    + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1)))
+                    -- v1.0.0 #2338 (FBL-33) — the promised G7 soft down-weight:
+                    -- a contradiction-conserved loser is multiplicatively
+                    -- penalized so it can no longer outrank its winner at full
+                    -- score (reversible — clearing the marker restores rank).
+                    * (CASE WHEN json_extract(m.metadata, '$.contradiction_soft_loser') = 1
+                            THEN {soft_loser_factor} ELSE 1.0 END)
+                    AS score
+             FROM memories_fts fts
+             JOIN memories m ON m.rowid = fts.rowid
+             WHERE memories_fts MATCH ?1
+               AND (?2 IS NULL OR m.namespace = ?2)
+               {hierarchy_fragment}
+               AND (m.expires_at IS NULL OR m.expires_at > ?3)
+               AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) WHERE json_each.value = ?4))
+               {created_at_window}
+               -- #1834 claim-bitemporal AS-OF (?13): return only claims asserted to
+               -- hold at valid_at — half-open [valid_from, valid_until), END-
+               -- EXCLUSIVE, symmetric NULL=unbounded. NULL-guarded so `None`
+               -- (?13 IS NULL) is a no-op, byte-identical to the pre-#1834 result.
+               -- DISTINCT from since/until (?5/?6) which bound created_at.
+               AND (?13 IS NULL OR ((m.valid_from IS NULL OR m.valid_from <= ?13)
+                                    AND (m.valid_until IS NULL OR m.valid_until > ?13)))
+               {archived_fragment}
+               {source_uri_fragment}
+               {vis}
+               {lifecycle_vis}
+             ORDER BY score DESC
+             LIMIT ?7
+         ) top
+         JOIN memories m ON m.rowid = top.rowid
+         ORDER BY top.score DESC",
         // #3404 — the ONE canonical row projection (aliased).
         cols = memory_row_columns("m."),
         vis = visibility_clause(crate::visibility::SqlParamStyle::Sqlite, 8, 12, "m"),
@@ -8474,7 +8484,8 @@ pub fn recall(
     // normalizes both sides so byte order equals instant order.
     let since = crate::validate::canonical_valid_time_opt(since);
     let until = crate::validate::canonical_valid_time_opt(until);
-    let mut stmt = conn.prepare(&sql)?;
+    // #10730 (PERF-1): cache the prepared FTS5 recall statement across calls.
+    let mut stmt = conn.prepare_cached(&sql)?;
     // Bind ?13 only when the source-URI fragment is active; SQLite
     // errors on parameter-count mismatch.
     // v1.0.0 #2383 (N1) — `Ok(None)` = the row's at-rest envelope did not
@@ -8986,17 +8997,21 @@ fn find_similar_title_candidates(
     // contradiction warning (its id would be reported to the caller) nor the
     // Form-1 synthesis curator (its text would be merged into a visible
     // memory, laundering the quarantine).
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {cols}
-         FROM memories_fts fts
-         JOIN memories m ON m.rowid = fts.rowid
-         WHERE memories_fts MATCH ?1 AND m.namespace = ?2 {lifecycle_vis}
-         ORDER BY fts.rank
-         LIMIT ?3",
-        // #3404 — the ONE canonical row projection (aliased).
-        cols = memory_row_columns("m."),
-        lifecycle_vis = crate::models::lifecycle_visible_clause("m"),
-    ))?;
+    // #10733 (PERF-4B): cache both the static SQL text and the prepared stmt.
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT {cols}
+             FROM memories_fts fts
+             JOIN memories m ON m.rowid = fts.rowid
+             WHERE memories_fts MATCH ?1 AND m.namespace = ?2 {lifecycle_vis}
+             ORDER BY fts.rank
+             LIMIT ?3",
+            // #3404 — the ONE canonical row projection (aliased).
+            cols = memory_row_columns("m."),
+            lifecycle_vis = crate::models::lifecycle_visible_clause("m"),
+        )
+    });
+    let mut stmt = conn.prepare_cached(&SQL)?;
     let rows = stmt.query_map(
         params![fts_query, namespace, i64::try_from(limit).unwrap_or(20)],
         // v1.0.0 #2383 (N1) — discovery scan: skip undecryptable rows.
@@ -20704,28 +20719,35 @@ fn fts_keyword_phase(
     // #1909 — same unclamped public `limit`; guard the multiply against
     // overflow (panic in overflow-checks builds, silent wrap in release).
     let fts_limit = limit.saturating_mul(3).max(30);
+    // #10730 (PERF-1) sibling: late materialization avoids copying wide columns
+    // + `m.embedding` BLOBs into the top-K FTS5 temp sorter for non-winning rows.
     let fts_sql = format!(
-        "SELECT {cols}, m.embedding, m.{emb_space_col},
-                (fts.rank * -1) + (m.priority * 0.5) + (MIN(m.access_count, {cap}) * 0.1)
-                + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
-                + (CASE m.tier WHEN 'long' THEN 3.0 WHEN 'mid' THEN 1.0 ELSE 0.0 END)
-                + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1))
-                AS fts_score
-         FROM memories_fts fts
-         JOIN memories m ON m.rowid = fts.rowid
-         WHERE memories_fts MATCH ?1
-           AND (?2 IS NULL OR m.namespace = ?2)
-           {fts_hierarchy_fragment}
-           AND (m.expires_at IS NULL OR m.expires_at > ?3)
-           AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) WHERE json_each.value = ?4))
-           {created_at_window}
-           {fts_archived_fragment}
-           {fts_source_uri_fragment}
-           {fts_valid_at_fragment}
-           {vis}
-           {lifecycle_vis}
-         ORDER BY fts_score DESC
-         LIMIT ?7",
+        "SELECT {cols}, m.embedding, m.{emb_space_col}, top.fts_score AS fts_score
+         FROM (
+             SELECT m.rowid AS rowid,
+                    (fts.rank * -1) + (m.priority * 0.5) + (MIN(m.access_count, {cap}) * 0.1)
+                    + ({EFFECTIVE_CONFIDENCE_SQL} * 2.0)
+                    + (CASE m.tier WHEN 'long' THEN 3.0 WHEN 'mid' THEN 1.0 ELSE 0.0 END)
+                    + (1.0 / (1.0 + (julianday('now') - julianday(m.updated_at)) * 0.1))
+                    AS fts_score
+             FROM memories_fts fts
+             JOIN memories m ON m.rowid = fts.rowid
+             WHERE memories_fts MATCH ?1
+               AND (?2 IS NULL OR m.namespace = ?2)
+               {fts_hierarchy_fragment}
+               AND (m.expires_at IS NULL OR m.expires_at > ?3)
+               AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) WHERE json_each.value = ?4))
+               {created_at_window}
+               {fts_archived_fragment}
+               {fts_source_uri_fragment}
+               {fts_valid_at_fragment}
+               {vis}
+               {lifecycle_vis}
+             ORDER BY fts_score DESC
+             LIMIT ?7
+         ) top
+         JOIN memories m ON m.rowid = top.rowid
+         ORDER BY top.fts_score DESC",
         // #3404 — the ONE canonical row projection (aliased); `embedding`
         // + `embedding_space` append after it and are read by name.
         cols = memory_row_columns("m."),

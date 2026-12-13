@@ -8099,6 +8099,11 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         }
     };
 
+    // #10733 (PERF-4B): pre-warm the process-wide `cl100k_base` BPE table once
+    // during `ai-memory serve` boot on a blocking thread so the first write
+    // does not suffer a +60-75 ms cold-start P99 spike on SQLite or PostgreSQL.
+    let _warm_handle = tokio::task::spawn_blocking(crate::storage::warm_token_counter);
+
     // Round-2 F8 + Round-3 F12 — startup banner. Surfaces the effective
     // permissions mode (and the v0.7.0 enforce-default migration warning
     // when the operator has no `[permissions]` block in config) plus the

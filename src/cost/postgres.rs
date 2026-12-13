@@ -21,11 +21,16 @@ use crate::models::Memory;
 pub const MIGRATION_V93_POSTGRES: &str =
     include_str!("../../migrations/postgres/0050_v93_token_cost_counters.sql");
 
-/// Upsert one scope's WRITE delta. `LEAST(..)` mirrors the SQLite
-/// `MIN(..)` saturation clamp.
+/// Upsert both the namespace and lineage WRITE deltas in one statement
+/// (#10733 `PERF-4B`). `SCOPE_NAMESPACE` (`'namespace'`) and `SCOPE_LINEAGE`
+/// (`'lineage'`) always yield distinct `(scope_kind, scope_key)` primary keys,
+/// even when `namespace == memory_id`, so a single multi-row `INSERT ... ON
+/// CONFLICT DO UPDATE` never conflicts with itself and acquires locks in the
+/// consistent global order `(namespace, lineage)` (`CONCURRENCY-04`).
+/// `LEAST(..)` mirrors the SQLite `MIN(..)` saturation clamp.
 const WRITE_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
     (scope_kind, scope_key, tokens_written, write_events, tokens_recalled, recall_events, updated_at) \
-    VALUES ($1, $2, $3, $4, 0, 0, now()) \
+    VALUES ($1, $2, $5, $6, 0, 0, now()), ($3, $4, $5, $6, 0, 0, now()) \
     ON CONFLICT (scope_kind, scope_key) DO UPDATE SET \
         tokens_written = LEAST(token_cost_counters.tokens_written + EXCLUDED.tokens_written, 9223372036854775807), \
         write_events   = LEAST(token_cost_counters.write_events + EXCLUDED.write_events, 9223372036854775807), \
@@ -57,20 +62,24 @@ async fn try_record_write(
     memory_id: &str,
     tokens: i64,
 ) -> Result<(), sqlx::Error> {
+    // #10733 (PERF-4B): coalesce both scope upserts into one transaction with
+    // transaction-scoped `SET LOCAL synchronous_commit = off` (valid because
+    // `token_cost_counters` is explicitly advisory, disposable derived data,
+    // never memory truth; `SET LOCAL` reverts automatically at COMMIT/ROLLBACK).
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL synchronous_commit = off")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(WRITE_UPSERT_SQL)
         .bind(SCOPE_NAMESPACE)
         .bind(namespace)
-        .bind(tokens)
-        .bind(1_i64)
-        .execute(pool)
-        .await?;
-    sqlx::query(WRITE_UPSERT_SQL)
         .bind(SCOPE_LINEAGE)
         .bind(memory_id)
         .bind(tokens)
         .bind(1_i64)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
