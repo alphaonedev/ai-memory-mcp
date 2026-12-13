@@ -8,14 +8,14 @@
 #![cfg(unix)]
 #![allow(clippy::missing_panics_doc)]
 
-#[path = "common/key_dir_sandbox.rs"]
-mod key_dir_sandbox;
-#[path = "common/mcp_wait.rs"]
-mod mcp_wait;
 #[path = "common/child_stdin_report.rs"]
 mod child_stdin_report;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 #[path = "common/mcp_stdio_child.rs"]
 mod mcp_stdio_child;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};

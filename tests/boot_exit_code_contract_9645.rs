@@ -9,12 +9,12 @@
 
 #![allow(clippy::missing_panics_doc)]
 
-#[path = "common/mcp_wait.rs"]
-mod mcp_wait;
 #[path = "common/child_stdin_report.rs"]
 mod child_stdin_report;
 #[path = "common/mcp_stdio_child.rs"]
 mod mcp_stdio_child;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
 
 use serde_json::Value;
 use std::path::Path;

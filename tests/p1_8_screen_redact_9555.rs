@@ -4,10 +4,10 @@
 //! PR-P1-8 `#9555` (`Daemon=Redact` cell): dedicated integration binary so the
 //! process-wide `OnceLock<SecretScreenMode>` is seeded to `Redact`.
 
-#[path = "common/key_dir_sandbox.rs"]
-mod key_dir_sandbox;
 #[path = "common/signed_forward_p1_8.rs"]
 mod fx;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 use base64::Engine as _;
 use serde_json::{Value, json};

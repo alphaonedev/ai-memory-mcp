@@ -6563,7 +6563,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ),
     ("src/federation/signing.rs", "M"),
     ("src/federation/sync_daemon_push.rs", "RESCAN"),
-    (concat!("src", "/federation/sync_daemon_push.rs"), "TIE_CURSORS"),
+    (
+        concat!("src", "/federation/sync_daemon_push.rs"),
+        "TIE_CURSORS",
+    ),
     ("src/governance/audit.rs", "CHAIN"),
     ("src/governance/audit.rs", "DEFERRED_FORENSIC_OUTAGES"),
     ("src/governance/audit.rs", "LOCK"),
@@ -6828,7 +6831,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "SERIAL",
     ),
     ("tests/federation_transition_nonce_4024.rs", "FED_ENV_LOCK"),
-    ("tests/federation_visibility_non_bypassable_8261.rs", "ENV_LOCK"),
+    (
+        "tests/federation_visibility_non_bypassable_8261.rs",
+        "ENV_LOCK",
+    ),
     ("tests/federation_write_ns_scope_2447.rs", "ENV_LOCK"),
     ("tests/federation_write_ns_scope_2447_pg.rs", "FED_ENV_LOCK"),
     ("tests/forensic/wt1e_chain_test.rs", "M"),

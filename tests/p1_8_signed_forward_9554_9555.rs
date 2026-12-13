@@ -7,10 +7,10 @@
 //! `tests/p1_8_screen_redact_9555.rs` and `tests/p1_8_screen_refuse_9555.rs`
 //! so each daemon mode owns a pristine process-wide `OnceLock<SecretScreenMode>`.
 
-#[path = "common/key_dir_sandbox.rs"]
-mod key_dir_sandbox;
 #[path = "common/signed_forward_p1_8.rs"]
 mod fx;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
