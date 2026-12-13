@@ -3335,6 +3335,11 @@ const NON_RUST: &[NonRustRow] = &[
         reason: TOOLING,
     },
     NonRustRow {
+        path: "benchmarks/v1.0.0-ga/dolphinbench_adapter.py",
+        mentions: 2,
+        reason: TOOLING,
+    },
+    NonRustRow {
         path: "benchmarks/v1.0.0-ga/eval_lifecycle.py",
         mentions: 2,
         reason: TOOLING,

@@ -503,7 +503,7 @@ This is your operational manual as an AI agent. Treat `ai-memory` not as a scrat
 | `--profile power` | `60` (`59` Core + Power tools + `memory_capabilities`) | Heavy single-agent engineering workflows (reflection, curation, rules, offload, actions/leases/signals/checkpoints/routines; does not include `graph` -- use `--profile core,graph,power` to add graph tools). |
 | `--profile full` | `106` (`105` callable + `memory_capabilities`) | Full Batman-Active Mode, cryptographic skill registry (`memory_skill_*`), governance checks, `memory_session_start` (`meta`), multi-step ingest, persona & calibration. |
 
-- **Always prefer `format="toon_compact"` on `memory_recall`:** pipe-delimited TOON output is ~79% smaller than raw JSON while preserving `id`, `title`, `tier`, `namespace`, `priority`, `score`, `tags`, `agent_id`, and `content_principal` (use `format="toon"` when you also need `confidence`, `created_at`, and `updated_at`). Fetch full bodies only for the 1-3 IDs you need via `memory_get`.
+- **Always prefer `format="toon_compact"` on `memory_recall`:** compact pipe-delimited TOON summary output omits full memory bodies, `confidence`, `created_at`, and `updated_at` while preserving `id`, `title`, `tier`, `namespace`, `priority`, `score`, `tags`, `agent_id`, and `content_principal` (use `format="toon"` when you also need `confidence` and timestamps). Fetch full bodies only for the 1-3 IDs you need via `memory_get`.
 - **Always pass `budget_tokens`:** bounds recall payload size cleanly so retrieval never crowds out reasoning context.
 
 ---
@@ -525,7 +525,7 @@ When working inside a cluster, swarm, or cross-vendor fleet:
 
 ---
 
-## 4. Recursive Self-Refinement & Skill Registry
+## 4. Reflection, Calibration & Skill Registry
 
 - **Compress experience safely:** Run `memory_atomise` (local SQLite) to split sprawling logs into atomic facts, `memory_reflect` to synthesize higher-order lessons (bounded by per-namespace `max_reflection_depth`, default `3`), and `memory_calibrate_confidence` to audit your own accuracy.
 - **Promote proven lessons into versioned skills:** Use `memory_skill_promote_from_reflection` and `memory_skill_compositional_context` to build SHA-256-verified reusable skills that future sessions and successor models inherit without silent drift.
