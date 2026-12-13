@@ -23,6 +23,7 @@ archive_purge_all_callers_allowlist_9945
 as_agent_read_visibility_3499
 atom_columns_r1_10411
 auto_atomise
+boot_exit_code_contract_9645
 capture_turn_identity_3393
 child_stdin_write_report_8734
 cli
@@ -43,6 +44,7 @@ inference_egress_proxy_redirect_4193
 issue_1317_cli_reflect_wire_layer_preserves_caller_metadata
 issue_1590_default_namespace_write_paths
 key_dir_bind_guard_9730
+keyless_loopback_bootstrap_7251
 lost_update_8890_4034
 mcp_action_transition_principal_8759
 mcp_format_refusal_3803
@@ -53,6 +55,7 @@ mcp_integration
 mcp_protocol_negotiation_6157
 mcp_stdio_oversize_drain_4064
 mcp_stdio_session_signer_9926
+mcp_tier_precedence_9868
 mcp_update_expected_version_type_4061
 mcp_write_seals_10012
 migration_guard_trigger_rebuild_8341

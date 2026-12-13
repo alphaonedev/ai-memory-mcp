@@ -22,8 +22,6 @@ certification and triggers re-cert** (see §7).
 
 ## STATUS — **VOID as of 2026-12-12** (§7 voiding triggered by `#8261` federation visibility hardening touching `src/federation/peer_attestation.rs` and `AI_MEMORY_FED_SYNC_TRUST_PEER`; prior LIVE bind `246fec10efa98ecbf7564f24898e310aedb015bc` in `docs/compliance/evidence/cert-246fec10e/` remains historical until Patch 1 §5.4(2)–(5) re-issue)
 
-> **Wave-1 Rollup §7 note:** PR-P1-8 (`#9624`/`#9623`/`#9600`) also modified `src/federation/erasure_outbox.rs`, `src/federation/push_dlq.rs`, and `src/federation/sync_daemon_push.rs` (recorded under `### Amendment 2026-12-12` below).
-
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
 > federation-wire files changed after the bind `385da3a05`

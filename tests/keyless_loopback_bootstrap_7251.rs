@@ -54,7 +54,7 @@ fn sandboxed_serve(root: &Path, host: &str, port: u16, api_key: Option<&str>) ->
     common::serve_test_env(&mut cmd);
     match api_key {
         Some(key) => {
-            let cfg_root = root.join(".config");
+            let cfg_root = root.join("home").join(".config");
             let cfg_dir = cfg_root.join("ai-memory");
             std::fs::create_dir_all(&cfg_dir).expect("mkdir cfg dir");
             std::fs::write(

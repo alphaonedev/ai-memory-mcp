@@ -215,8 +215,8 @@ fn assert_refused_and_redacted(label: &str, meta: &Value, secret: &str, expected
     );
 }
 
-/// #9362 break-it table: every secret class (AWS key, GitHub PAT, OpenAI,
-/// OpenRouter, PEM private key, JWT) placed in arbitrary `*_b64` caller keys
+/// #9362 break-it table: every secret class (AWS key, GitHub PAT, `OpenAI`,
+/// `OpenRouter`, PEM private key, JWT) placed in arbitrary `*_b64` caller keys
 /// (flat string, nested object, or array) MUST be refused AND redacted on
 /// caller, storage, and federation-receive paths.
 #[test]
@@ -264,7 +264,7 @@ fn arbitrary_b64_suffix_keys_refuse_and_redact_every_secret_shape_9362() {
 
 /// #9362 break-it table: even under keys ON the closed allowlist
 /// (`host_signature_b64`, `host_pubkey_b64`, `write_signature`,
-/// `attestation_b64`), raw secrets (AWS/GitHub/OpenAI/OpenRouter/PEM),
+/// `attestation_b64`), raw secrets (AWS/GitHub/`OpenAI`/`OpenRouter`/PEM),
 /// nested objects, nested arrays, and JWT+secret smuggling MUST be refused
 /// AND redacted.
 #[test]
@@ -625,9 +625,9 @@ fn genuine_system_attestation_fields_on_closed_allowlist_pass_cleanly_9362() {
 /// finishes well within a tight wall-clock ceiling.
 #[test]
 fn large_100k_b64_metadata_screens_in_linear_time_9362() {
-    set_screen_mode(SecretScreenMode::Refuse);
     const PAYLOAD_BYTES: usize = 128 * 1024;
     const CEILING: Duration = Duration::from_secs(5);
+    set_screen_mode(SecretScreenMode::Refuse);
 
     let clean_blob = "A".repeat(PAYLOAD_BYTES);
     let meta = json!({

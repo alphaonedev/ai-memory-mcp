@@ -39,7 +39,7 @@ fn scratch_dir() -> TempDir {
 fn run_mcp_and_capture_tier_line(config_tier: Option<&str>, cli_tier: Option<&str>) -> String {
     let tmp = scratch_dir();
     let sandbox = tmp.path();
-    let cfg_root = sandbox.join(".config");
+    let cfg_root = sandbox.join("home").join(".config");
     let cfg_dir = cfg_root.join("ai-memory");
     std::fs::create_dir_all(&cfg_dir).expect("mkdir config dir");
     let mut toml = String::from("schema_version = 2\n");
