@@ -1255,8 +1255,8 @@ def generate_browsecomp_chains(
     for idx in range(num_chains):
         cid = f"bc_{seed & 0xFFFF:04x}_{idx:03d}"
         org = f"ProjectHelios_{idx:03d}"
-        lead = f"Dr_Kira_{rng.randrange(100, 999)}"
-        lab = f"Observatory_{rng.randrange(100, 999)}"
+        lead = f"Dr_Kira_{idx:03d}_{rng.randrange(100, 999)}"
+        lab = f"Observatory_{idx:03d}_{rng.randrange(100, 999)}"
         instrument = f"Spectrometer_{rng.randrange(1000, 9999)}"
         docs = [
             {
