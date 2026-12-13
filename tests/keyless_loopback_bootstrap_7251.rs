@@ -54,14 +54,16 @@ fn sandboxed_serve(root: &Path, host: &str, port: u16, api_key: Option<&str>) ->
     common::serve_test_env(&mut cmd);
     match api_key {
         Some(key) => {
-            let cfg_dir = root.join("config").join("ai-memory");
+            let cfg_root = root.join(".config");
+            let cfg_dir = cfg_root.join("ai-memory");
             std::fs::create_dir_all(&cfg_dir).expect("mkdir cfg dir");
             std::fs::write(
                 cfg_dir.join("config.toml"),
                 format!("schema_version = 2\ntier = \"keyword\"\napi_key = \"{key}\"\n"),
             )
             .expect("write config.toml");
-            cmd.env_remove("AI_MEMORY_NO_CONFIG");
+            cmd.env("XDG_CONFIG_HOME", &cfg_root)
+                .env_remove("AI_MEMORY_NO_CONFIG");
         }
         None => {
             cmd.env("AI_MEMORY_NO_CONFIG", "1");

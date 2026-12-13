@@ -356,7 +356,7 @@ CURATOR_NOT_CLAIMED = (
 # (c00c189f, 745185d8, ab535e1c); each lost only the ATX heading that follows it with no blank line,
 # now a block of its own (_starts_block); the text was re-read.
 TRUST_PEER_MENTIONS = [
-    (CERT_REL, '05e8268370ef6ef4'),  # ## STATUS — **EXPIRED as of 2026-12-12** (§7 exp
+    (CERT_REL, '804936da6302922b'),  # ## STATUS — **VOID as of 2026-12-12** (§7 voi
     (CERT_REL, '5eaba80d5479ca12'),  # - `sync/since` is peer-scoped while the operator
     (CERT_REL, '658752ca4236ef35'),  # The other 10 of 20 are PASS on the bare leg beca
     (CERT_REL, 'af7ab8e531f0ce01'),  # - id: AI_MEMORY_FED_SYNC_TRUST_PEER

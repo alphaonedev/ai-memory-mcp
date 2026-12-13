@@ -78,7 +78,7 @@ impl Drop for EnvReset8588 {
         unsafe {
             match self.header_trust.as_ref() {
                 Some(val) => {
-                    std::env::set_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST, val)
+                    std::env::set_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST, val);
                 }
                 None => {
                     std::env::remove_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST);

@@ -39,7 +39,8 @@ fn scratch_dir() -> TempDir {
 fn run_mcp_and_capture_tier_line(config_tier: Option<&str>, cli_tier: Option<&str>) -> String {
     let tmp = scratch_dir();
     let sandbox = tmp.path();
-    let cfg_dir = sandbox.join("config").join("ai-memory");
+    let cfg_root = sandbox.join(".config");
+    let cfg_dir = cfg_root.join("ai-memory");
     std::fs::create_dir_all(&cfg_dir).expect("mkdir config dir");
     let mut toml = String::from("schema_version = 2\n");
     if let Some(t) = config_tier {
@@ -55,7 +56,8 @@ fn run_mcp_and_capture_tier_line(config_tier: Option<&str>, cli_tier: Option<&st
     key_dir_sandbox::mkdir_0700(&sandbox.join("keys"));
 
     let mut cmd = mcp_stdio_child::command(sandbox, &sandbox.join("mcp.db"));
-    cmd.env_remove("AI_MEMORY_NO_CONFIG")
+    cmd.env("XDG_CONFIG_HOME", &cfg_root)
+        .env_remove("AI_MEMORY_NO_CONFIG")
         .env("AI_MEMORY_INFERENCE_EGRESS", "deny")
         .env("RUST_LOG", "info")
         .current_dir(sandbox)
