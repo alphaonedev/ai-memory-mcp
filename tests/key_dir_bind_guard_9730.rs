@@ -2348,6 +2348,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/sealed_export_and_promote_refusals_10142.rs",
+        site: "fn seal_canary_for_alice",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
         file: "tests/secret_screen_g29.rs",
         site: "fn cli_store_refuses_credential_under_refuse_g29",
         op: Op::Child,
@@ -6187,7 +6193,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 465;
+const ALLOWED_SITES_COUNT: usize = 466;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.

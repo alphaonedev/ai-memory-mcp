@@ -1194,6 +1194,11 @@ pub async fn handle_export_reflection_http(
             // wrapper on a storage fault, so a `&'static str` arm turned a driver
             // fault into an unlogged 400. Own refusals are planted with
             // `crate::errors::{refusal, invalid_input}` in the substrate.
+            // #10142 — a sealed-at-rest reflection or `reflects_on` source
+            // refuses with typed 409 `SEALED_EXPORT_REFUSED` (never opaque 500).
+            if let Some(refused) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>() {
+                return crate::export_sealed::refusal_response(refused);
+            }
             if let Some(own) = e.downcast_ref::<crate::errors::OwnText>() {
                 return err_response(own.to_string());
             }
@@ -1223,7 +1228,6 @@ async fn export_reflection_http_via_store(
 ) -> axum::response::Response {
     use crate::cli::commands::export_reflections::{self, ExportFormat, ReflectsOnEdge};
     use crate::mcp::param_names;
-    use crate::models::MemoryKind;
     use crate::store::{CallerContext, StoreError};
 
     let memory_id = match params.get(param_names::MEMORY_ID).and_then(Value::as_str) {
@@ -1253,39 +1257,30 @@ async fn export_reflection_http_via_store(
         }
     };
     let ctx = CallerContext::for_admin_checked(caller, is_admin);
-    let read_caller = if is_admin { None } else { Some(caller) };
     let refusal = || err_response(format!("reflection not found: {memory_id}"));
-    let mem = match app.store.get(&ctx, &memory_id).await {
-        Ok(m) => m,
-        Err(StoreError::NotFound { .. }) => {
-            return refusal();
+    // #10142 — load reflection + outbound `reflects_on` edges inside ONE
+    // snapshot through `load_reflection_for_export` so sealed reflections and
+    // sealed sources fail closed with 409 `SEALED_EXPORT_REFUSED` BEFORE any
+    // at-rest decryption (never calling `app.store.get`).
+    let bundle = match app.store.load_reflection_for_export(&ctx, &memory_id).await {
+        Ok(b) => b,
+        Err(StoreError::NotFound { .. }) => return refusal(),
+        Err(StoreError::SealedExportRefused(refused)) => {
+            return crate::export_sealed::refusal_response(&refused);
         }
+        Err(StoreError::InvalidInput { detail }) => return err_response(detail),
         Err(e) => return super::store_err_to_response(e),
     };
-    if !crate::visibility::is_readable_on_query(&mem, read_caller, None) {
-        return refusal();
-    }
-    if !matches!(mem.memory_kind, MemoryKind::Reflection) {
-        return err_response(format!("memory is not a reflection: {memory_id}"));
-    }
-    let edges = match app.store.list_outbound_reflects_on(&memory_id).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|e| ReflectsOnEdge {
-                target_id: e.target_id,
-                attest_level: e.attest_level,
-                created_at: e.created_at,
-            })
-            .collect::<Vec<_>>(),
-        Err(e) => return super::store_err_to_response(e),
-    };
-    for edge in &edges {
-        match app.store.get(&ctx, &edge.target_id).await {
-            Ok(source) if crate::visibility::is_readable_on_query(&source, read_caller, None) => {}
-            Ok(_) | Err(StoreError::NotFound { .. }) => return refusal(),
-            Err(error) => return super::store_err_to_response(error),
-        }
-    }
+    let mem = bundle.reflection;
+    let edges = bundle
+        .edges
+        .into_iter()
+        .map(|e| ReflectsOnEdge {
+            target_id: e.target_id,
+            attest_level: e.attest_level,
+            created_at: e.created_at,
+        })
+        .collect::<Vec<_>>();
     let attest_level = export_reflections::summarise_attest_level(&edges);
     let content = export_reflections::render_payload(&mem, &edges, attest_level, format);
     let ns_clean = mem.namespace.trim_matches('/');

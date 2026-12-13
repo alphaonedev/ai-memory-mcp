@@ -36,12 +36,15 @@ use std::collections::{HashSet, VecDeque};
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
-use crate::models::{Memory, MemoryKind, MemoryLinkRelation};
+use crate::models::{Memory, MemoryKind, MemoryLinkRelation, field_names};
 use crate::store::postgres::{
-    MEMORY_READ_COLUMNS, PgSignedEventInsert, pg_append_signed_event_with_chain_in_tx,
-    pg_purge_dlq_dedup_in_tx, to_store_err,
+    MEMORY_READ_COLUMNS, PgSignedEventInsert, READ_ATTEST_LEVEL, READ_CREATED_AT, READ_TARGET_ID,
+    pg_append_signed_event_with_chain_in_tx, pg_purge_dlq_dedup_in_tx, to_store_err,
 };
-use crate::store::{BoxBackendError, ReplayTranscriptEntry, StoreError, StoreResult};
+use crate::store::{
+    BoxBackendError, CallerContext, OutboundReflectsOn, ReflectionExportBundle,
+    ReplayTranscriptEntry, StoreError, StoreResult,
+};
 use crate::transcripts::storage::{Transcript, ZSTD_LEVEL, zstd_compress, zstd_decompress};
 
 type PgTx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -196,6 +199,180 @@ pub(crate) async fn export_memories_keyset(
         );
     }
     Ok(out)
+}
+
+/// Visibility probe over non-sealed PostgreSQL columns (`id`, `namespace`,
+/// `metadata`, `lifecycle_state`) BEFORE inspecting `encrypted_envelope` or
+/// running any decryption (#10142, parity with SQLite
+/// `classify_visible_sealed_state` / #10064). Unparsable metadata fails closed.
+fn is_pg_reflection_member_visible(
+    row: &sqlx::postgres::PgRow,
+    ctx: &CallerContext,
+) -> StoreResult<bool> {
+    let row_id: String = row
+        .try_get("id")
+        .map_err(|e| to_store_err("reflection export id", e))?;
+    let namespace: String = row
+        .try_get("namespace")
+        .map_err(|e| to_store_err("reflection export namespace", e))?;
+    let Ok(metadata) = row.try_get::<serde_json::Value, _>("metadata") else {
+        return Ok(false);
+    };
+    let lifecycle_state = row
+        .try_get::<String, _>(field_names::LIFECYCLE_STATE)
+        .ok()
+        .and_then(|s| crate::models::LifecycleState::from_str(&s))
+        .unwrap_or_default();
+    let probe = Memory {
+        id: row_id,
+        namespace,
+        metadata,
+        lifecycle_state,
+        ..Default::default()
+    };
+    let read_caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal());
+    Ok(probe.lifecycle_state.is_recall_visible()
+        && crate::visibility::is_readable_on_query(&probe, read_caller, None))
+}
+
+/// Classify and project ONE PostgreSQL reflection member inside the caller's
+/// `REPEATABLE READ, READ ONLY` transaction: checks visibility first (hidden
+/// plain OR sealed rows return `StoreError::NotFound` keyed to `reflection_id`,
+/// preventing any sealed-or-not oracle), then classifies `encrypted_envelope`
+/// BEFORE projection (`classify_pg_row`) so a visible sealed row refuses with
+/// `StoreError::SealedExportRefused` without ever decrypting (#10142).
+async fn read_unsealed_pg_reflection_member(
+    tx: &mut PgTx<'_>,
+    select_sql: &str,
+    member_id: &str,
+    reflection_id: &str,
+    ctx: &CallerContext,
+    map_row: fn(&sqlx::postgres::PgRow) -> StoreResult<Memory>,
+) -> StoreResult<Memory> {
+    let Some(row) = sqlx::query(select_sql)
+        .bind(member_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| to_store_err("reflection export member", e))?
+    else {
+        return Err(StoreError::NotFound {
+            id: reflection_id.to_string(),
+        });
+    };
+    if !is_pg_reflection_member_visible(&row, ctx)? {
+        return Err(StoreError::NotFound {
+            id: reflection_id.to_string(),
+        });
+    }
+    let mem = match crate::export_sealed::classify_pg_row(&row, map_row)? {
+        crate::export_sealed::ExportRow::Sealed { id } => {
+            return Err(StoreError::SealedExportRefused(
+                crate::export_sealed::SealedExportRefused {
+                    table: crate::export_sealed::tables::MEMORIES,
+                    count: 1,
+                    first_id: id,
+                },
+            ));
+        }
+        crate::export_sealed::ExportRow::Plain(mem) => mem,
+    };
+    if mem.id != member_id {
+        return Err(StoreError::InvalidInput {
+            detail: format!(
+                "reflection export row identity mismatch: requested {member_id}, got {}",
+                mem.id
+            ),
+        });
+    }
+    Ok(mem)
+}
+
+/// #10142 — PostgreSQL twin of `export_reflection::load_reflection_bundle_sqlite`.
+///
+/// Runs inside ONE `REPEATABLE READ, READ ONLY` transaction so the reflection
+/// row, its outbound `reflects_on` edges, and every referenced source row are
+/// read from a single frozen MVCC snapshot with zero possibility of writes or
+/// mid-walk seal skew. Visible sealed reflections or sources refuse with
+/// [`StoreError::SealedExportRefused`] BEFORE any decryption; hidden sealed
+/// rows return [`StoreError::NotFound`] keyed to `memory_id`.
+pub(crate) async fn load_reflection_for_export(
+    pool: &PgPool,
+    ctx: &CallerContext,
+    memory_id: &str,
+    map_row: fn(&sqlx::postgres::PgRow) -> StoreResult<Memory>,
+) -> StoreResult<ReflectionExportBundle> {
+    let select_sql = format!("SELECT {MEMORY_READ_COLUMNS} FROM memories WHERE id = $1");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| to_store_err("begin reflection export tx", e))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("set reflection export isolation", e))?;
+
+    let reflection = read_unsealed_pg_reflection_member(
+        &mut tx,
+        &select_sql,
+        memory_id,
+        memory_id,
+        ctx,
+        map_row,
+    )
+    .await?;
+    if !matches!(reflection.memory_kind, MemoryKind::Reflection) {
+        const NOT_A_REFLECTION_PREFIX: &str = "memory is not a reflection: ";
+        return Err(StoreError::InvalidInput {
+            detail: format!("{NOT_A_REFLECTION_PREFIX}{memory_id}"),
+        });
+    }
+
+    let unsigned = crate::models::AttestLevel::Unsigned.as_str();
+    let edge_rows = sqlx::query(
+        "SELECT target_id, COALESCE(attest_level, $3) AS attest_level, created_at \
+         FROM memory_links \
+         WHERE source_id = $1 AND relation = $2 \
+         ORDER BY created_at ASC",
+    )
+    .bind(memory_id)
+    .bind(MemoryLinkRelation::ReflectsOn.as_str())
+    .bind(unsigned)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| to_store_err("reflection export edges", e))?;
+
+    let mut edges = Vec::with_capacity(edge_rows.len());
+    for row in edge_rows {
+        let created_at: DateTime<Utc> = row
+            .try_get(field_names::CREATED_AT)
+            .map_err(|e| to_store_err(READ_CREATED_AT, e))?;
+        edges.push(OutboundReflectsOn {
+            target_id: row
+                .try_get("target_id")
+                .map_err(|e| to_store_err(READ_TARGET_ID, e))?,
+            attest_level: row
+                .try_get(field_names::ATTEST_LEVEL)
+                .map_err(|e| to_store_err(READ_ATTEST_LEVEL, e))?,
+            created_at: crate::validate::render_canonical_utc(created_at),
+        });
+    }
+
+    for edge in &edges {
+        let _verified_source = read_unsealed_pg_reflection_member(
+            &mut tx,
+            &select_sql,
+            &edge.target_id,
+            memory_id,
+            ctx,
+            map_row,
+        )
+        .await?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| to_store_err("commit reflection export tx", e))?;
+    Ok(ReflectionExportBundle { reflection, edges })
 }
 
 /// #3177 / #1956 [R56] — postgres twin of
