@@ -6212,7 +6212,7 @@ const ALLOWED_SITES_COUNT: usize = 466;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.
-const NON_RUST_COUNT: usize = 36;
+const NON_RUST_COUNT: usize = 37;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.
 const KNOWN_GREEN_COUNT: usize = 10;
 /// Entries of `DOCTEST_SKIPPED_INFO`.
