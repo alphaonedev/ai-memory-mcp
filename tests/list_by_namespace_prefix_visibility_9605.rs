@@ -15,6 +15,9 @@
 #[cfg(feature = "sal-postgres")]
 #[path = "common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
+#[cfg(feature = "sal-postgres")]
+#[path = "common/postgres_env.rs"]
+mod postgres_env;
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::sqlite::SqliteStore;
@@ -342,122 +345,31 @@ mod pg_9605 {
         LinkRestoreOutcome,
     };
     use ai_memory::store::postgres::PostgresStore;
-    use std::time::Duration;
+    use postgres_env::PostgresTestEnv;
 
-    fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
-        let (without_query, query) = match base_url.split_once('?') {
-            Some((l, r)) => (l, Some(r)),
-            None => (base_url, None),
-        };
-        let (prefix, _) = without_query
-            .rsplit_once('/')
-            .expect("AI_MEMORY_TEST_POSTGRES_URL must include a database path segment");
-        let build = |name: &str| match query {
-            Some(q) => format!("{prefix}/{name}?{q}"),
-            None => format!("{prefix}/{name}"),
-        };
-        (build("postgres"), build(db_name))
-    }
-
-    fn quote_ident(ident: &str) -> String {
-        assert!(
-            !ident.is_empty()
-                && ident
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-            "unsafe postgres identifier: {ident}"
-        );
-        format!("\"{ident}\"")
-    }
-
-    struct OwnedScratchDb {
-        admin_url: String,
-        db_name: String,
-    }
-
-    impl OwnedScratchDb {
-        async fn create(base_url: &str) -> (Self, String) {
-            let sfx = &uuid::Uuid::new_v4().simple().to_string()[..8];
-            let db_name = format!("ai_memory_9605_{}_{}", std::process::id(), sfx);
-            let (admin_url, db_url) = pg_admin_and_target_urls(base_url, &db_name);
-            let admin_pool = sqlx::PgPool::connect(&admin_url)
-                .await
-                .expect("connect admin db");
-            sqlx::query(&format!("CREATE DATABASE {}", quote_ident(&db_name)))
-                .execute(&admin_pool)
-                .await
-                .expect("create scratch db");
-            admin_pool.close().await;
-
-            let ext_pool = sqlx::PgPool::connect(&db_url)
-                .await
-                .expect("connect scratch db");
-            sqlx::query("CREATE EXTENSION IF NOT EXISTS age")
-                .execute(&ext_pool)
-                .await
-                .expect("enable age");
-            sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
-                .execute(&ext_pool)
-                .await
-                .expect("enable vector");
-            ext_pool.close().await;
-            (Self { admin_url, db_name }, db_url)
-        }
-    }
-
-    impl Drop for OwnedScratchDb {
-        fn drop(&mut self) {
-            let admin_url = self.admin_url.clone();
-            let db_name = self.db_name.clone();
-            let _ = std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    rt.block_on(async move {
-                        if let Ok(admin_pool) = sqlx::PgPool::connect(&admin_url).await {
-                            let drop_sql =
-                                format!("DROP DATABASE IF EXISTS {}", quote_ident(&db_name));
-                            for _ in 0..10 {
-                                if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
-                                    break;
-                                }
-                                tokio::time::sleep(Duration::from_millis(50)).await;
-                            }
-                            admin_pool.close().await;
-                        }
-                    });
-                }
-            })
-            .join();
-        }
-    }
-
-    fn require_pg_url() -> Option<String> {
-        let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
-            .ok()
-            .filter(|s| !s.is_empty());
+    async fn create_pg_env(tag: &str) -> Option<PostgresTestEnv> {
+        let env = PostgresTestEnv::new(tag).await;
         let must_not_skip = std::env::var("CI").is_ok_and(|v| !v.is_empty())
             || std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_ok_and(|v| !v.is_empty());
         assert!(
-            !(url.is_none() && must_not_skip),
+            !(env.is_none() && must_not_skip),
             "CI / AI_MEMORY_TEST_PG_ISOLATE set but AI_MEMORY_TEST_POSTGRES_URL is unset"
         );
-        url
+        env
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_list_by_namespace_prefix_enforces_visibility_9605() {
         let _sandbox = key_dir_sandbox::pin();
-        let Some(base_url) = require_pg_url() else {
+        let Some(env) = create_pg_env("prefix_vis_9605").await else {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
             return;
         };
-        let (_scratch, db_url) = OwnedScratchDb::create(&base_url).await;
-        let store = PostgresStore::connect(&db_url)
+        let store = PostgresStore::connect(env.url())
             .await
             .expect("connect pg scratch");
         assert_prefix_visibility_parity(&store).await;
+        env.finish(&[store.pool()]).await;
     }
 
     /// #9487 PostgreSQL twin: `PostgresStore::restore_link` must reject a
@@ -466,12 +378,11 @@ mod pg_9605 {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_restore_link_rejects_mismatched_carried_cid_9487() {
         let _sandbox = key_dir_sandbox::pin();
-        let Some(base_url) = require_pg_url() else {
+        let Some(env) = create_pg_env("restore_link_9487").await else {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
             return;
         };
-        let (_scratch, db_url) = OwnedScratchDb::create(&base_url).await;
-        let store = PostgresStore::connect(&db_url)
+        let store = PostgresStore::connect(env.url())
             .await
             .expect("connect pg scratch");
         let admin = CallerContext::for_admin("ops:admin-9487");
@@ -652,7 +563,7 @@ mod pg_9605 {
         // 5. #9487 R2 PG twin: `archive_restore` must never launder a tampered
         //    `archived_memory_links` CID into live `memory_links` (live
         //    `memories.cid` wins), while NULL snapshots stay NULL (#3250).
-        let raw_pool = sqlx::PgPool::connect(&db_url)
+        let raw_pool = sqlx::PgPool::connect(env.url())
             .await
             .expect("connect raw pg pool");
         let updated = sqlx::query(
@@ -807,5 +718,6 @@ mod pg_9605 {
         );
         let back = store.get(&admin, &priv_id).await.expect("get back");
         assert_eq!(back.memory_kind, MemoryKind::Observation);
+        env.finish(&[store.pool()]).await;
     }
 }

@@ -24,6 +24,11 @@ pub fn pin() -> &'static std::path::Path {
     ai_memory::identity::test_key_dir::install()
 }
 
+/// Isolate the process-wide witness key directory (via [`pin`]).
+pub fn ensure_witness_key_dir_isolated() {
+    let _ = pin();
+}
+
 /// `create_dir_all` + `chmod 0700`. tempfile / umask 0002 otherwise
 /// yields `0o775`, which `#3198` correctly refuses.
 pub fn mkdir_0700(p: &std::path::Path) {

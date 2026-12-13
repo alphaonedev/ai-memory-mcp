@@ -30,7 +30,7 @@ pub const LOOPBACK_API_KEY_FILENAME: &str = "loopback-api-key";
 const LOOPBACK_API_KEY_BYTES: usize = 32;
 
 /// Owner-only permissions for the key file (`0600`) and key directory (`0700`).
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 const MODE_PRIVATE: u32 = 0o600;
 #[cfg(unix)]
 const MODE_DIR: u32 = 0o700;
@@ -130,15 +130,7 @@ pub fn ensure_loopback_bootstrap_api_key(key_dir: &Path) -> Result<LoopbackKeyOu
     let path = key_dir.join(LOOPBACK_API_KEY_FILENAME);
 
     let key = mint_loopback_key();
-    let mut open_opts = fs::OpenOptions::new();
-    open_opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open_opts.mode(MODE_PRIVATE).custom_flags(libc::O_NOFOLLOW);
-    }
-
-    let mut file = match open_opts.open(&path) {
+    let mut file = match crate::storage::snapshot_file::open_new_private_io(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(&path).with_context(|| {

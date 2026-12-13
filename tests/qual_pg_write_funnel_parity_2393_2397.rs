@@ -471,7 +471,10 @@ fn apply_remote_memory_wrapper_delegates_9147() {
 /// mutant must fail the assertion.
 fn sqlite_adapter_source() -> String {
     let path = pathpin::pin_file(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/sqlite.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("store")
+            .join("sqlite.rs"),
     );
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }

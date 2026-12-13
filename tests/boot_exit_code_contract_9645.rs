@@ -9,7 +9,13 @@
 
 #![allow(clippy::missing_panics_doc)]
 
-use assert_cmd::Command;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
+#[path = "common/mcp_stdio_child.rs"]
+mod mcp_stdio_child;
+
 use serde_json::Value;
 use std::path::Path;
 use tempfile::TempDir;
@@ -22,20 +28,8 @@ fn scratch_dir() -> TempDir {
     tempfile::tempdir_in(&root).expect("tempdir in scratch root")
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
-)]
-fn ai_memory(db: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("ai-memory").expect("cargo bin ai-memory");
-    cmd.env(
-        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
-        "1",
-    )
-    .env("AI_MEMORY_NO_CONFIG", "1")
-    .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
-    .args(["--db", db.to_str().expect("utf8 db path")]);
-    cmd
+fn ai_memory(sandbox: &Path, db: &Path) -> std::process::Command {
+    mcp_stdio_child::command(sandbox, db)
 }
 
 /// Create a valid schema-stamped DB with a memory whose `tags` column is
@@ -95,7 +89,7 @@ fn boot_fetch_error_exits_zero_with_warn_db_unavailable_header_9645() {
     let db = tmp.path().join("broken-fetch.db");
     seed_db_with_broken_memories_table(&db);
 
-    let out = ai_memory(&db)
+    let out = ai_memory(tmp.path(), &db)
         .args(["boot", "--namespace", "ns-9645", "--format", "json"])
         .output()
         .expect("run ai-memory boot");
@@ -134,7 +128,7 @@ fn boot_fetch_error_quiet_exits_zero_with_empty_stdout_9645() {
     let db = tmp.path().join("broken-fetch-quiet.db");
     seed_db_with_broken_memories_table(&db);
 
-    let out = ai_memory(&db)
+    let out = ai_memory(tmp.path(), &db)
         .args(["boot", "--namespace", "ns-9645", "--quiet"])
         .output()
         .expect("run ai-memory boot --quiet");
@@ -160,7 +154,7 @@ fn boot_invalid_format_exits_one_9645() {
     let db = tmp.path().join("valid.db");
     let _conn = ai_memory::db::open(&db).expect("open valid db");
 
-    let out = ai_memory(&db)
+    let out = ai_memory(tmp.path(), &db)
         .args(["boot", "--format", "not-a-real-format"])
         .output()
         .expect("run ai-memory boot --format not-a-real-format");

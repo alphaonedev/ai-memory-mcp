@@ -964,6 +964,7 @@ const SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON: &str =
 /// v0.9.0 G13-mem (#1859) — endpoint content-id read for the lineage-DAG
 /// `memory_links.source_cid`/`target_cid` mirror stamp.
 const SQL_SELECT_CID_BY_ID: &str = "SELECT cid FROM memories WHERE id = $1";
+const ERR_READ_SOURCE_CID: &str = "read source cid";
 const SQL_LOAD_AGE: &str = "LOAD 'age'";
 // #7101 — keep the configured app schema for relational writes after AGE.
 // As in after_connect, preserve the current path; true confines it to this tx.
@@ -14489,7 +14490,7 @@ impl PostgresStore {
                         .bind(&link.source_id)
                         .fetch_optional(&mut **tx)
                         .await
-                        .map_err(|e| to_store_err("read source cid", e))?;
+                        .map_err(|e| to_store_err(ERR_READ_SOURCE_CID, e))?;
                 match stored {
                     None => Some(cid),
                     Some(Some(ref s)) if s == &cid => Some(cid),
@@ -14509,7 +14510,7 @@ impl PostgresStore {
                     .bind(&link.source_id)
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(|e| to_store_err("read source cid", e))?
+                    .map_err(|e| to_store_err(ERR_READ_SOURCE_CID, e))?
                     .flatten()
             }
             None => None,
@@ -30322,7 +30323,7 @@ impl MemoryStore for PostgresStore {
             }
             source_cids.push(
                 row.try_get::<Option<String>, _>("cid")
-                    .map_err(|e| to_store_err("read source cid", e))?,
+                    .map_err(|e| to_store_err(ERR_READ_SOURCE_CID, e))?,
             );
             let priority: i32 = row
                 .try_get::<Option<i32>, _>("priority")

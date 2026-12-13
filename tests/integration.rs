@@ -11054,7 +11054,9 @@ fn http_sync_since_echoes_since_param() {
             "priority": 5,
             "confidence": 1.0,
             "source": "api",
-            "metadata": {}
+            // #8261 — private-row visibility is non-bypassable on `/sync/since`;
+            // broadcast test rows carry explicit `scope=shared`.
+            "metadata": { "scope": "shared" }
         }),
         Some("ai:s39"),
     );
@@ -11482,7 +11484,9 @@ fn http_sync_since_returns_post_checkpoint_writes() {
                 "priority": 5,
                 "confidence": 1.0,
                 "source": "api",
-                "metadata": {}
+                // #8261 — private-row visibility is non-bypassable on `/sync/since`;
+                // broadcast test rows carry explicit `scope=shared`.
+                "metadata": { "scope": "shared" }
             }),
             Some("ai:s39"),
         );
@@ -11510,7 +11514,9 @@ fn http_sync_since_returns_post_checkpoint_writes() {
                 "priority": 5,
                 "confidence": 1.0,
                 "source": "api",
-                "metadata": {}
+                // #8261 — private-row visibility is non-bypassable on `/sync/since`;
+                // broadcast test rows carry explicit `scope=shared`.
+                "metadata": { "scope": "shared" }
             }),
             Some("ai:s39"),
         );

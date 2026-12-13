@@ -8,9 +8,19 @@
 #![cfg(unix)]
 #![allow(clippy::missing_panics_doc)]
 
-use std::io::{BufRead, BufReader, Write};
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
+#[path = "common/mcp_stdio_child.rs"]
+mod mcp_stdio_child;
+
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -26,46 +36,29 @@ fn scratch_dir() -> TempDir {
     tempfile::tempdir_in(&root).expect("tempdir in scratch root")
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
-)]
 fn run_mcp_and_capture_tier_line(config_tier: Option<&str>, cli_tier: Option<&str>) -> String {
     let tmp = scratch_dir();
-    let home = tmp.path();
-    let xdg = home.join(".config");
-    let cfg_dir = xdg.join("ai-memory");
+    let sandbox = tmp.path();
+    let cfg_dir = sandbox.join("config").join("ai-memory");
     std::fs::create_dir_all(&cfg_dir).expect("mkdir config dir");
     let mut toml = String::from("schema_version = 2\n");
     if let Some(t) = config_tier {
-        toml.push_str(&format!("tier = \"{t}\"\n"));
+        let _ = writeln!(toml, "tier = \"{t}\"");
     }
-    toml.push_str(&format!(
+    let _ = write!(
+        toml,
         "\n[audit]\nenabled = false\npath = \"{}\"\n",
-        home.join("audit").display()
-    ));
+        sandbox.join("audit").display()
+    );
     std::fs::write(cfg_dir.join("config.toml"), toml).expect("write config.toml");
 
-    let key_dir = home.join("keys");
-    std::fs::create_dir_all(&key_dir).expect("mkdir key dir");
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod 0700 key dir");
-    }
+    key_dir_sandbox::mkdir_0700(&sandbox.join("keys"));
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", &xdg)
-        .env("AI_MEMORY_KEY_DIR", &key_dir)
-        .env("AI_MEMORY_EMBED_OFFLINE", "1")
+    let mut cmd = mcp_stdio_child::command(sandbox, &sandbox.join("mcp.db"));
+    cmd.env_remove("AI_MEMORY_NO_CONFIG")
         .env("AI_MEMORY_INFERENCE_EGRESS", "deny")
         .env("RUST_LOG", "info")
-        .current_dir(home)
-        .arg("--db")
-        .arg(home.join("mcp.db"))
+        .current_dir(sandbox)
         .arg("mcp");
     if let Some(t) = cli_tier {
         cmd.args(["--tier", t]);
@@ -78,11 +71,8 @@ fn run_mcp_and_capture_tier_line(config_tier: Option<&str>, cli_tier: Option<&st
         .expect("spawn ai-memory mcp");
 
     // Close stdin after initialize so the process exits cleanly once startup finishes.
-    if let Some(mut stdin) = child.stdin.take() {
-        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test-9868","version":"1.0"}}}"#;
-        let _ = writeln!(stdin, "{init}");
-        let _ = stdin.flush();
-    }
+    let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test-9868\",\"version\":\"1.0\"}}}\n";
+    child_stdin_report::send_and_close(&mut child, "initialize request", init.as_bytes());
 
     let stderr = child.stderr.take().expect("stderr piped");
     let reader = BufReader::new(stderr);

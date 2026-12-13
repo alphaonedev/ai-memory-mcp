@@ -285,11 +285,11 @@ pub(super) fn parse_and_build_memory(
             // #9554 sibling: refuse a server-side title rename when the caller
             // presented a signature (v1 or v2) whose signed bytes commit to
             // the original title.
-            let has_caller_sig = params["signature"]
+            let has_caller_sig = params[crate::mcp::param_names::SIGNATURE]
                 .as_str()
                 .map(str::trim)
                 .is_some_and(|s| !s.is_empty())
-                || (!params["write_v2"].is_null());
+                || (!params[crate::mcp::param_names::WRITE_V2].is_null());
             if has_caller_sig && versioned != title {
                 return Err(
                     crate::identity::signed_store_policy::SIGNED_VERSION_CONFLICT_REFUSAL

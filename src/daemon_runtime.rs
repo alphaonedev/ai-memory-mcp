@@ -6349,39 +6349,18 @@ pub async fn bootstrap_serve(
 
     let normalized_api_key: Option<String> =
         crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref());
-    match api_key_bind_guard(
+    let keyless_loopback_boot = match api_key_bind_guard(
         normalized_api_key.is_some(),
         args.host.as_str(),
         require_api_key_strict(),
     ) {
-        Ok(None) => {}
+        Ok(None) => false,
         Ok(Some(warning)) => {
             tracing::warn!("{warning}");
-            // #7251 — prerequisite for #2046 (v1.1.0 auth-on-by-default):
-            // on first keyless loopback boot, atomically mint a `0600` key
-            // into `<key_dir>/loopback-api-key`, print it ONCE, and emit a
-            // WARN announcing the v1.1.0 default flip (never re-logged).
-            match crate::identity::keypair::default_key_dir() {
-                Ok(key_dir) => {
-                    let _outcome =
-                        crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
-                            &key_dir,
-                            &mut std::io::stderr(),
-                        )
-                        .context("keyless loopback bootstrap API key failed (#7251)")?;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "#7251: could not resolve key directory for keyless loopback \
-                         bootstrap API key; in v1.1.0 (#2046) API-key authentication \
-                         flips ON by default even on loopback"
-                    );
-                }
-            }
+            true
         }
         Err(reason) => anyhow::bail!("{reason}"),
-    }
+    };
 
     // R-04 / R-12 (#1798 full-spectrum review) — loud non-loopback
     // security-posture WARNs. Resolved from `app_config` (ordering-safe) so
@@ -6423,6 +6402,33 @@ pub async fn bootstrap_serve(
         shape_assessment.declared,
     )?;
     tls_bind_guard(true, args.host.as_str(), args.port)?;
+
+    // #7251 — prerequisite for #2046 (v1.1.0 auth-on-by-default):
+    // on first keyless loopback boot, atomically mint a `0600` key into
+    // `<key_dir>/loopback-api-key`, print it ONCE, and emit a WARN announcing
+    // the v1.1.0 default flip (never re-logged). Runs AFTER `#3705`/`#3709`
+    // TLS material resolution so an unwritable key directory refuses with the
+    // transit-encryption error before minting a one-time key for a doomed boot.
+    if keyless_loopback_boot {
+        match crate::identity::keypair::default_key_dir() {
+            Ok(key_dir) => {
+                let _outcome =
+                    crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
+                        &key_dir,
+                        &mut std::io::stderr(),
+                    )
+                    .context("keyless loopback bootstrap API key failed (#7251)")?;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "#7251: could not resolve key directory for keyless loopback \
+                     bootstrap API key; in v1.1.0 (#2046) API-key authentication \
+                     flips ON by default even on loopback"
+                );
+            }
+        }
+    }
 
     // v1.0.0 #3474 — record whether THIS listener may carry a freshly minted
     // bearer credential. (Before #3705 the #2032 M2 guard only WARNed on a

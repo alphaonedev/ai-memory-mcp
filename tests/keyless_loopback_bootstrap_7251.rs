@@ -16,6 +16,13 @@
 
 #[path = "common/mod.rs"]
 mod common;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+#[path = "common/mcp_wait.rs"]
+mod mcp_wait;
+use common::child_stdin_report;
+#[path = "common/mcp_stdio_child.rs"]
+mod mcp_stdio_child;
 
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt as _;
@@ -39,46 +46,28 @@ fn scratch_dir() -> TempDir {
     tempfile::tempdir_in(&root).expect("tempdir in scratch root")
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
-)]
 fn sandboxed_serve(root: &Path, host: &str, port: u16, api_key: Option<&str>) -> Command {
-    let keys = root.join("keys");
-    std::fs::create_dir_all(&keys).expect("mkdir keys");
-    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700))
-        .expect("chmod 0700 keys");
-    let xdg = root.join("home/.config");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", root.join("home"))
-        .env("XDG_CONFIG_HOME", &xdg)
-        .env("AI_MEMORY_KEY_DIR", &keys)
-        .env("AI_MEMORY_AUDIT_DIR", root.join("audit"))
+    key_dir_sandbox::mkdir_0700(&root.join("keys"));
+    let mut cmd = mcp_stdio_child::command(root, &root.join("store.db"));
+    cmd.env("AI_MEMORY_AUDIT_DIR", root.join("audit"))
         .env("RUST_LOG", "info");
     common::serve_test_env(&mut cmd);
     match api_key {
         Some(key) => {
-            let cfg_dir = xdg.join("ai-memory");
+            let cfg_dir = root.join("config").join("ai-memory");
             std::fs::create_dir_all(&cfg_dir).expect("mkdir cfg dir");
             std::fs::write(
                 cfg_dir.join("config.toml"),
                 format!("schema_version = 2\ntier = \"keyword\"\napi_key = \"{key}\"\n"),
             )
             .expect("write config.toml");
+            cmd.env_remove("AI_MEMORY_NO_CONFIG");
         }
         None => {
             cmd.env("AI_MEMORY_NO_CONFIG", "1");
         }
     }
-    cmd.arg("--db").arg(root.join("store.db")).args([
-        "serve",
-        "--host",
-        host,
-        "--port",
-        &port.to_string(),
-    ]);
+    cmd.args(["serve", "--host", host, "--port", &port.to_string()]);
     cmd
 }
 

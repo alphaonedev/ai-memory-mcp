@@ -342,7 +342,7 @@ fn kg_invalidate_orphan_edge_with_active_k10_synthetic_rule_refuses_9708() {
     );
 }
 
-/// #9708 sibling (`src/mcp/tools/swarm_rewind.rs:316-331`) RED-FIRST:
+/// #9708 sibling (`ai_memory::mcp::tools::swarm_rewind`) RED-FIRST:
 /// when a cascade root owned by `VICTIM` is already `contaminated` (hidden from
 /// `db::get`, still visible to `namespace_by_id` and `db::get_any`), a non-owner
 /// (`STRANGER`) calling `handle_swarm_rewind` must be refused with

@@ -13,6 +13,10 @@
     clippy::doc_markdown
 )]
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,42 +35,74 @@ const ADMIN: &str = "ai:ops-admin-8588";
 const TARGET: &str = "ai:victim-8588";
 const UNREADABLE_REASON: &str = "header_trust_refused_registry_unreadable";
 
-async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-    LOCK.lock().await
+const ENV_EMBED_OFFLINE: &str = "AI_MEMORY_EMBED_OFFLINE";
+const ENV_INFERENCE_EGRESS: &str = "AI_MEMORY_INFERENCE_EGRESS";
+
+struct EnvReset8588 {
+    header_trust: Option<OsString>,
+    refresh_secs: Option<OsString>,
+    embed_offline: Option<OsString>,
+    inference_egress: Option<OsString>,
 }
 
-struct EnvReset {
-    entries: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvReset {
-    fn apply(pairs: &[(&'static str, Option<&str>)]) -> Self {
-        let mut entries = Vec::with_capacity(pairs.len());
-        for &(k, v) in pairs {
-            entries.push((k, std::env::var_os(k)));
-            // SAFETY: caller holds `serial()` for the entire test body.
-            unsafe {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
+impl EnvReset8588 {
+    fn install() -> Self {
+        let header_trust =
+            std::env::var_os(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST);
+        let refresh_secs =
+            std::env::var_os(ai_memory::handlers::identity_binding::ENV_AGENT_KEY_REFRESH_SECS);
+        let embed_offline = std::env::var_os(ENV_EMBED_OFFLINE);
+        let inference_egress = std::env::var_os(ENV_INFERENCE_EGRESS);
+        // SAFETY: this integration test binary runs a single test function.
+        unsafe {
+            std::env::set_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST, "1");
+            std::env::set_var(
+                ai_memory::handlers::identity_binding::ENV_AGENT_KEY_REFRESH_SECS,
+                "0",
+            );
+            std::env::set_var(ENV_EMBED_OFFLINE, "1");
+            std::env::set_var(ENV_INFERENCE_EGRESS, "deny");
         }
-        Self { entries }
+        Self {
+            header_trust,
+            refresh_secs,
+            embed_offline,
+            inference_egress,
+        }
     }
 }
 
-impl Drop for EnvReset {
+impl Drop for EnvReset8588 {
     fn drop(&mut self) {
-        // SAFETY: dropped while caller still holds `serial()`.
+        // SAFETY: this integration test binary runs a single test function.
         unsafe {
-            for (k, prev) in self.entries.drain(..).rev() {
-                match prev {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
+            match self.header_trust.as_ref() {
+                Some(val) => std::env::set_var(
+                    ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST,
+                    val,
+                ),
+                None => {
+                    std::env::remove_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST);
                 }
+            }
+            match self.refresh_secs.as_ref() {
+                Some(val) => std::env::set_var(
+                    ai_memory::handlers::identity_binding::ENV_AGENT_KEY_REFRESH_SECS,
+                    val,
+                ),
+                None => {
+                    std::env::remove_var(
+                        ai_memory::handlers::identity_binding::ENV_AGENT_KEY_REFRESH_SECS,
+                    );
+                }
+            }
+            match self.embed_offline.as_ref() {
+                Some(val) => std::env::set_var(ENV_EMBED_OFFLINE, val),
+                None => std::env::remove_var(ENV_EMBED_OFFLINE),
+            }
+            match self.inference_egress.as_ref() {
+                Some(val) => std::env::set_var(ENV_INFERENCE_EGRESS, val),
+                None => std::env::remove_var(ENV_INFERENCE_EGRESS),
             }
         }
     }
@@ -170,17 +206,9 @@ async fn assert_all_four_routes_forbidden(router: &axum::Router) {
 /// store, genuine empty bootstrap semantics resume.
 #[tokio::test]
 async fn failed_boot_load_refuses_header_trust_until_refresh_succeeds_8588() {
-    let _g = serial().await;
+    let _key_dir = key_dir_sandbox::pin();
     let dir = scratch("boot-fail");
     let db_path = dir.path().join("m.db");
-    let key_dir = dir.path().join("keys");
-    std::fs::create_dir_all(&key_dir).expect("mkdir keys");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod 0700 keys");
-    }
 
     // Create DB, register agents, and plant a BLOB in `agent_api_keys.token_sha256`
     // so `db::open` succeeds while `list_agent_api_keys` fails decoding the row
@@ -201,19 +229,7 @@ async fn failed_boot_load_refuses_header_trust_until_refresh_succeeds_8588() {
         );
     }
 
-    let _env = EnvReset::apply(&[
-        ("AI_MEMORY_KEY_DIR", Some(key_dir.to_str().expect("utf8"))),
-        (
-            ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST,
-            Some("1"),
-        ),
-        (
-            ai_memory::handlers::identity_binding::ENV_AGENT_KEY_REFRESH_SECS,
-            Some("0"),
-        ),
-        ("AI_MEMORY_EMBED_OFFLINE", Some("1")),
-        ("AI_MEMORY_INFERENCE_EGRESS", Some("deny")),
-    ]);
+    let _env = EnvReset8588::install();
 
     let cfg = AppConfig {
         tier: Some("keyword".to_string()),

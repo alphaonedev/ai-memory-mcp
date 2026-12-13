@@ -359,6 +359,16 @@ pub struct StoreRequest {
     #[serde(default)]
     #[schemars(description = "#757 source_span {start, end} byte offsets into source_uri.")]
     pub source_span: Option<serde_json::Value>,
+
+    // #1942 / #9554 / #3171 — v2 certified sub-key write attestation envelope.
+    // Accepted and verified on `memory_store` via `attest_v2::parse_presented`,
+    // and checked in `store/validation.rs` for `on_conflict=version` refusal.
+    // Plain `//` (not `///`) for the same schema-`title` reason as `signature`.
+    #[serde(default)]
+    #[schemars(
+        description = "#1942 v2 certified sub-key write attestation envelope object."
+    )]
+    pub write_v2: Option<serde_json::Map<String, Value>>,
 }
 
 /// v0.7.0 #972 D1.3 (#984) — `McpTool` impl for `memory_store`.

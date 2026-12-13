@@ -7,6 +7,8 @@
 //! `tests/p1_8_screen_redact_9555.rs` and `tests/p1_8_screen_refuse_9555.rs`
 //! so each daemon mode owns a pristine process-wide `OnceLock<SecretScreenMode>`.
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 #[path = "common/signed_forward_p1_8.rs"]
 mod fx;
 
@@ -131,7 +133,7 @@ async fn signed_http_create_on_conflict_version_and_merge_9554() {
     );
 }
 
-/// #9554 sibling (`src/handlers/bulk.rs`): signed bulk row with `on_conflict=version`
+/// #9554 sibling (`ai_memory::handlers::bulk`): signed bulk row with `on_conflict=version`
 /// onto an existing title MUST be refused naming `on_conflict=version` and MUST NEVER
 /// persist a renamed row carrying a broken `write_signature`.
 #[tokio::test]
@@ -208,7 +210,7 @@ async fn signed_http_bulk_on_conflict_version_never_persists_broken_sig_9554() {
     }
 }
 
-/// #9554 sibling (`src/mcp/tools/store/validation.rs -> mod.rs`): signed MCP local
+/// #9554 sibling (`ai_memory::mcp::tools::store::validation` -> `mod`): signed MCP local
 /// store with `on_conflict=version` onto an existing title refuses naming
 /// `on_conflict=version` instead of failing with an opaque attestation mismatch.
 #[test]

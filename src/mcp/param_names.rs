@@ -225,6 +225,9 @@ pub const VALID_UNTIL: &str = crate::models::field_names::VALID_UNTIL;
 /// metadata key so the tool param and the gated metadata key can never
 /// drift.
 pub const WHY_TRACE: &str = crate::storage::META_KEY_WHY_TRACE;
+/// #1942 / #9554 — v2 certified sub-key write attestation presentation envelope
+/// on `memory_store`.
+pub const WRITE_V2: &str = "write_v2";
 
 /// Every canonical MCP tool-call parameter name, surfaced as a single
 /// allowlist slice for the parity test in
@@ -378,6 +381,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     VALID_FROM,
     VALID_UNTIL,
     WHY_TRACE,
+    WRITE_V2,
 ];
 
 #[cfg(test)]
@@ -421,9 +425,11 @@ mod tests {
         //   LINEAGE_ID for the memory_cost live cost observability tool.
         // v1.0.0 #10646 G-03b (2026-12-06) — 138 -> 140: EVIDENCE + MODEL_FAMILY
         //   for `memory_corroborate`.
+        // v1.0.1 #9554 / #3171 (2026-12-13) — 140 -> 141: WRITE_V2 for the
+        //   `memory_store` v2 certified sub-key attestation envelope.
         assert_eq!(
             ALL_PARAM_NAMES.len(),
-            140,
+            141,
             "MCP param-name SSOT census drifted from v0.7.0 baseline"
         );
     }

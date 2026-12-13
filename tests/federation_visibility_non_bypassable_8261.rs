@@ -376,7 +376,7 @@ async fn configured_allowlist_refuses_unenrolled_peer_even_with_trust_peer_8261(
     }
 }
 
-/// #8261 sibling (`src/federation/peer_attestation.rs::namespace_allowed`):
+/// #8261 sibling (`ai_memory::federation::peer_attestation::namespace_allowed`):
 /// `namespace_allowed` MUST NEVER fall open on `AI_MEMORY_FED_SYNC_TRUST_PEER=1`
 /// for missing peer headers, empty headers, unenrolled peers, empty configs, or
 /// broken configs.

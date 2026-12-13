@@ -129,6 +129,7 @@ src/federation/receive_auth.rs	WRITE_WARNED	atomic: atomic value; single atomic 
 src/federation/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a lock; guards bounded fleet control replay dedup and /sync/since catch-up ring, not the process environment
 src/federation/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
 src/federation/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+src/federation/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
 src/governance/audit.rs	BACKGROUND_WRITER	atomic: atomic value; single atomic operations, not a lock over the environment (#4319 — whether forensic rows go through the background writer (#1472).)
 src/governance/audit.rs	CHAIN	lock: shared state behind a lock; guards data, not the process environment
 src/governance/audit.rs	DEFERRED_FORENSIC_OUTAGES	lock: shared state behind a lock; guards data, not the process environment (#4199 A1 (GOD ruling) — outages the boot path could not attest because this process's store is postgres.)
@@ -530,6 +531,7 @@ tests/federation_sync_since_watermark_2441.rs	ENV_LOCK	lock: test-binary lock; a
 tests/federation_sync_state_merge_1709.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/federation_tombstone_admission_race_4029.rs	SERIAL	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/federation_transition_nonce_4024.rs	FED_ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+tests/federation_visibility_non_bypassable_8261.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes federation visibility env-var tests in this binary (#8261).)
 tests/federation_write_ns_scope_2447.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — these tests mutate process-wide env vars (peer allowlist, attestation-required, ...)
 tests/federation_write_ns_scope_2447_pg.rs	FED_ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every test in this binary — they all mutate the process-global federation env vars, and cargo runs ...)
 tests/forensic/wt1e_chain_test.rs	M	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
@@ -645,6 +647,7 @@ tests/mcp_agent_id_env_isolation_3475.rs	LOCK	lock: test-binary lock; a tests/ b
 tests/mcp_driver_text_closed_3761.rs	ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/mcp_governance_pre_write_hook_1583.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/mcp_integration.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
+tests/mcp_orphan_owner_gate_9708.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes AI_MEMORY_AGENT_ID env-var tests in this binary (#9708).)
 tests/mcp_store_form4_provenance_round_trips.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/memory_verify.rs	ENV_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Single-process gate against parallel `env::set_var` racing.)
 tests/merge_barrier_9147.rs	DROP_METRIC_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads

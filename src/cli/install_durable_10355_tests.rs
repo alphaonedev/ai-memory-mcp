@@ -123,9 +123,9 @@ fn apply_failed_replace_leaves_original_config_untouched_10355() {
     let _reset = SeamReset;
     for (step, errno, nth) in [
         // 1st FileSync is the backup; 2nd FileSync is the config replace.
-        (seam::Step::FileSync, libc::EIO, 2),
+        (seam::Step::FileSync, seam::ERRNO_EIO, 2),
         // Backup uses link_no_replace, so 1st Rename is the config replace.
-        (seam::Step::Rename, libc::ENOSPC, 1),
+        (seam::Step::Rename, seam::ERRNO_ENOSPC, 1),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg = dir.path().join("settings.json");
@@ -214,7 +214,7 @@ fn apply_not_durable_replace_is_reported_10355() {
 
     seam::reset();
     // 1st DirSync = backup (succeeds); 2nd DirSync = config replace (fails).
-    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 2);
+    seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 2);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut out = CliOutput {

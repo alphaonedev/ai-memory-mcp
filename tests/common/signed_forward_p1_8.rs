@@ -35,6 +35,7 @@ pub fn ensure_local_runs_dir() -> PathBuf {
 }
 
 pub fn fresh_db(tag: &str) -> (tempfile::TempDir, PathBuf) {
+    super::key_dir_sandbox::ensure_witness_key_dir_isolated();
     let tmp = tempfile::Builder::new()
         .prefix(&format!("p1-8-{tag}-"))
         .tempdir_in(ensure_local_runs_dir())
@@ -59,6 +60,7 @@ pub fn stable_ts(offset_secs: i64) -> String {
 }
 
 pub fn register_and_bind(db_path: &Path, agent_id: &str) -> AgentKeypair {
+    super::key_dir_sandbox::ensure_witness_key_dir_isolated();
     let kp = generate(agent_id).expect("generate keypair");
     let conn = db::open(db_path).expect("open");
     db::register_agent(&conn, agent_id, "p1-8 test signer", &[]).expect("register agent");
@@ -90,6 +92,7 @@ pub fn sign_payload(
 }
 
 pub fn build_sqlite_state(db_path: PathBuf) -> AppState {
+    super::key_dir_sandbox::ensure_witness_key_dir_isolated();
     let conn = db::open(&db_path).expect("open sqlite");
     let db: Db = Arc::new(tokio::sync::Mutex::new((
         conn,

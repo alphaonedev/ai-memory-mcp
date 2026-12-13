@@ -431,7 +431,7 @@ pub(crate) fn run_with_curator(
             .map_err(|e| anyhow::anyhow!("read --write-v2 file {}: {e}", v2_path.display()))?;
         let inner: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|e| anyhow::anyhow!("parse --write-v2 JSON: {e}"))?;
-        let params = serde_json::json!({ "write_v2": inner });
+        let params = serde_json::json!({ identity::attest_v2::WRITE_V2_PARAM: inner });
         let presented = identity::attest_v2::parse_presented(&params)
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .ok_or_else(|| {

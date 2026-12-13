@@ -4,6 +4,8 @@
 //! PR-P1-8 `#9555` (`Daemon=Refuse` cell): dedicated integration binary so the
 //! process-wide `OnceLock<SecretScreenMode>` is seeded to `Refuse`.
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 #[path = "common/signed_forward_p1_8.rs"]
 mod fx;
 

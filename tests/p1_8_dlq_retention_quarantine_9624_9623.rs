@@ -382,7 +382,7 @@ async fn sqlite_enqueue_push_failure_resets_quarantine_for_new_or_delete_payload
     );
 }
 
-/// #9623 sibling (`src/federation/erasure_outbox.rs`): re-enqueuing an erasure
+/// #9623 sibling (`ai_memory::federation::erasure_outbox`): re-enqueuing an erasure
 /// sentinel onto an existing quarantined sentinel row resets `attempt_count`
 /// so the newly requested erasure is taken by `take_pending_dlq_rows`.
 #[tokio::test]
