@@ -153,6 +153,12 @@ async fn seed_inner(db: &ai_memory::handlers::Db, ns: &str, title: &str, federat
     let now = chrono::Utc::now().to_rfc3339();
     let mut metadata = ai_memory::models::default_metadata();
     if federation_share && let Some(obj) = metadata.as_object_mut() {
+        // #8261 — private-row visibility is non-bypassable; broadcast rows
+        // intended to federate across peers carry an explicit broad scope.
+        obj.insert(
+            "scope".to_string(),
+            serde_json::Value::String("shared".to_string()),
+        );
         obj.insert(
             "federation_share".to_string(),
             serde_json::Value::Bool(true),
@@ -317,7 +323,10 @@ async fn case_2_allowlist_mismatch_returns_empty() {
 async fn case_3_no_allowlist_with_bypass_is_full_dump() {
     let _env_guard = ENV_LOCK.lock().await;
     reset_env();
-    // Legacy posture: operator deliberately opted out.
+    // Legacy posture: operator deliberately opted out of the namespace
+    // allowlist. #8261 keeps private-row visibility non-bypassable, so
+    // broadcast rows use explicit `scope=shared` while private rows stay
+    // excluded even under `AI_MEMORY_FED_SYNC_TRUST_PEER=1`.
     unsafe {
         std::env::set_var(
             ai_memory::federation::peer_attestation::SYNC_TRUST_PEER_ENV,
@@ -325,8 +334,9 @@ async fn case_3_no_allowlist_with_bypass_is_full_dump() {
         );
     }
     let (router, db) = build_router_with_db();
-    seed(&db, "public/alpha", "a").await;
-    seed(&db, "private/secret", "b").await;
+    seed_federation_shared(&db, "public/alpha", "a").await;
+    seed_federation_shared(&db, "private/secret", "b").await;
+    seed(&db, "private/owner-only", "c").await;
     let body = sync_since_body(router, Some("peer-1")).await;
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::SYNC_TRUST_PEER_ENV);
@@ -334,8 +344,9 @@ async fn case_3_no_allowlist_with_bypass_is_full_dump() {
     assert_eq!(
         body["memories"].as_array().unwrap().len(),
         2,
-        "AI_MEMORY_FED_SYNC_TRUST_PEER=1 must return every row (legacy posture)"
+        "AI_MEMORY_FED_SYNC_TRUST_PEER=1 must return every visible shared row across namespaces while still excluding private rows (#8261)"
     );
+    assert_eq!(body["excluded_for_scope_private"], 1);
     assert_eq!(body["scope_status"], "legacy_bypass");
 }
 

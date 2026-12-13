@@ -237,14 +237,17 @@ fn screen_once(content: &str) -> (Vec<&'static str>, String) {
         redacted = after;
     }
 
-    // 4. JWT: three base64url segments separated by dots, each long enough.
-    if let Some(after) = redact_jwts(&redacted, &mut kinds) {
+    // 4. #8855 credential forms: URL userinfo password, password
+    //    assignment, Slack token, Stripe live key (single-pass scans).
+    //    Runs before `redact_jwts` so Slack/Stripe tokens placed inside
+    //    fake 3-segment `eyJ...` runs are recorded in `kinds` before
+    //    `redact_jwts` masks dotted runs (#9362).
+    if let Some(after) = credential_forms::redact_credential_forms(&redacted, &mut kinds) {
         redacted = after;
     }
 
-    // 5. #8855 credential forms: URL userinfo password, password
-    //    assignment, Slack token, Stripe live key (single-pass scans).
-    if let Some(after) = credential_forms::redact_credential_forms(&redacted, &mut kinds) {
+    // 5. JWT: three base64url segments separated by dots, each long enough.
+    if let Some(after) = redact_jwts(&redacted, &mut kinds) {
         redacted = after;
     }
 
@@ -605,17 +608,22 @@ const JWT_HEADER_MARKER: &str = "eyJ";
 /// Minimum length of each of the three JWS segments.
 const JWT_MIN_SEGMENT_LEN: usize = 8;
 
-/// True when `token` is a compact JWS: `eyJ` header + three base64url
-/// segments each ≥ 8 chars. Shared by the receive carve-out
-/// ([`receive_carveout_string_is_attestation_leaf`], Wave-2 B1 preserve);
-/// [`redact_jwts`] applies the same rule through [`jwt_shape`].
+/// True when `token` is a strict compact JWS: `eyJ` header + exactly three
+/// base64url (`[A-Za-z0-9_-]`) segments each ≥ 8 chars. Shared by the
+/// attestation-leaf carve-out ([`carveout_string_is_attestation_leaf`], #9362 /
+/// Wave-2 B1); [`redact_jwts`] applies the same shape through [`jwt_shape`].
+#[must_use]
 fn looks_like_jwt(token: &str) -> bool {
     if !token.starts_with(JWT_HEADER_MARKER) {
         return false;
     }
     let mut n = 0usize;
     for seg in token.split('.') {
-        if seg.len() < JWT_MIN_SEGMENT_LEN {
+        if seg.len() < JWT_MIN_SEGMENT_LEN
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return false;
         }
         n += 1;
@@ -926,20 +934,15 @@ fn redact_string_noting(content: &str, residual: &mut Vec<&'static str>) -> Opti
 // machinery writes into `metadata` are NOT false-refused or mangled (which
 // would break federation convergence + the signed-write contract).
 
-/// Metadata keys whose VALUES are EXEMPT from the #1844 string-leaf
-/// credential screen — the canonical crypto/system field set. These keys
-/// legitimately carry high-entropy base64 / JWT material (detached Ed25519
-/// signatures, attestation tokens, public keys, agent identifiers) that the
-/// anchored detectors would otherwise flag; screening them would refuse or
-/// mangle the #626 Layer-3 + #1464 per-write attestation envelope and the
-/// federation provenance fields, diverging replicas.
+/// Metadata keys eligible for the #1844 / #9362 attestation string-leaf
+/// carve-out — the canonical crypto/system field set.
 ///
-/// A key is carved out when it matches one of these EXACTLY **or** ends in
-/// the [`CARVE_OUT_B64_SUFFIX`] (`_b64`) suffix — exact-key / suffix match
-/// only, never substring or wildcard, so a free-text key like
-/// `aws_secret_note` is still screened. This const is the single SSOT shared
-/// by the caller-refuse path ([`screen_metadata_values_for_caller`]) and the
-/// storage-funnel redact path ([`redact_metadata_values`]).
+/// #9362: the former wildcard `_b64` suffix exemption is REMOVED. Only keys on
+/// the exact closed allowlist ([`METADATA_SCREEN_CARVE_OUT_KEYS`] plus
+/// [`METADATA_SCREEN_ATTESTATION_B64_KEYS`]) may be exempted, and ONLY for
+/// flat leaf string values matching the canonical attestation shape
+/// ([`carveout_string_is_attestation_leaf`]). Nested objects/arrays and
+/// arbitrary caller-chosen `*_b64` keys are ALWAYS screened and redacted.
 pub const METADATA_SCREEN_CARVE_OUT_KEYS: &[&str] = &[
     "write_signature",
     "host_signature_b64",
@@ -955,52 +958,92 @@ pub const METADATA_SCREEN_CARVE_OUT_KEYS: &[&str] = &[
     "model_family",
 ];
 
-/// Suffix marking a metadata key as carrying base64 crypto material
-/// (e.g. `host_signature_b64`, `host_pubkey_b64`); ANY key ending in it is
-/// carve-out-exempt in addition to the exact-name set above.
-const CARVE_OUT_B64_SUFFIX: &str = "_b64";
+/// #9362 — closed exact allowlist of system `*_b64` attestation metadata keys
+/// outside [`METADATA_SCREEN_CARVE_OUT_KEYS`]. Replaces the former wildcard
+/// `_b64` suffix rule (`CARVE_OUT_B64_SUFFIX`).
+pub const METADATA_SCREEN_ATTESTATION_B64_KEYS: &[&str] = &["attestation_b64"];
 
-/// True when a metadata key's value is exempt from the #1844 string-leaf
-/// screen — exact-name match against [`METADATA_SCREEN_CARVE_OUT_KEYS`] OR
-/// the `_b64` suffix. Used by BOTH the refuse and redact recursions so the
-/// carve-out is defined exactly once.
+/// #9362 — exact closed subset of allowlisted keys that may legitimately carry
+/// a compact JWS (`eyJ...`) attestation token. All other allowlisted keys
+/// (including Ed25519 signature fields like `write_signature`, `signature`,
+/// `host_signature_b64`, which carry raw base64/hex signatures, not JWTs) only
+/// pass when [`screen`] reports [`ScreenOutcome::Clean`].
+const ATTESTATION_JWT_CARVE_OUT_KEYS: &[&str] = &["attestation_b64"];
+
+/// #9362 — maximum base64url byte length accepted for segment 1 (JOSE header)
+/// of an allowlisted attestation JWT leaf (decodes to ≤ 3 KiB, strictly ≤ 4 KiB).
+const ATTESTATION_JWT_MAX_HEADER_B64_LEN: usize = 4096;
+
+/// #9362 — maximum base64url byte length accepted for segment 2 (JWT payload)
+/// of an allowlisted attestation JWT leaf (decodes to ≤ 48 KiB, strictly ≤ 64 KiB).
+const ATTESTATION_JWT_MAX_PAYLOAD_B64_LEN: usize = 65_536;
+
+/// True iff `key` is on the exact closed attestation carve-out allowlist
+/// ([`METADATA_SCREEN_CARVE_OUT_KEYS`] or [`METADATA_SCREEN_ATTESTATION_B64_KEYS`]).
+/// Never matches arbitrary `*_b64` caller keys (#9362).
 #[must_use]
 fn metadata_key_is_carved_out(key: &str) -> bool {
-    key.ends_with(CARVE_OUT_B64_SUFFIX) || METADATA_SCREEN_CARVE_OUT_KEYS.contains(&key)
+    METADATA_SCREEN_CARVE_OUT_KEYS.contains(&key)
+        || METADATA_SCREEN_ATTESTATION_B64_KEYS.contains(&key)
 }
 
-/// CALLER-origin metadata screen (#1844): recurses the structured value and
-/// runs [`screen_for_caller`] on every STRING LEAF whose JSON key is not in
-/// the crypto/system carve-out. Refuses ONLY under [`SecretScreenMode::Refuse`]
-/// (each `screen_for_caller` no-ops otherwise), exactly mirroring
-/// `validate::validate_content`. NEVER screens the serialized blob as a whole
-/// (that would false-refuse a legitimate base64 signature / attestation JWT).
+/// CALLER-origin metadata screen (#1844 / #9362): recurses the structured
+/// value and runs [`screen_for_caller`] on every STRING LEAF except flat
+/// leaf strings under the closed attestation allowlist that match the
+/// canonical attestation shape ([`carveout_string_is_attestation_leaf`]).
+/// Nested objects/arrays under ANY key (including allowlisted keys) are
+/// always screened with zero carve-outs. Refuses ONLY under
+/// [`SecretScreenMode::Refuse`].
 ///
 /// # Errors
-/// [`SecretRefusal`] for the first carve-out-eligible string leaf that the
-/// mode is `Refuse` and a credential is detected in.
+/// [`SecretRefusal`] for the first unexempted string leaf that, under `Refuse`
+/// mode, carries credential material.
 pub fn screen_metadata_values_for_caller(meta: &serde_json::Value) -> Result<(), SecretRefusal> {
+    if screen_mode() != SecretScreenMode::Refuse {
+        return Ok(());
+    }
     screen_value_leaves(meta)
 }
 
-/// Recursive worker for [`screen_metadata_values_for_caller`]. Object values
-/// under a carved-out key are skipped wholesale (string, array, or object);
-/// every other string leaf is screened.
+/// Recursive worker for [`screen_metadata_values_for_caller`].
 fn screen_value_leaves(val: &serde_json::Value) -> Result<(), SecretRefusal> {
+    screen_value_leaves_with_mode(val, CarveOutMode::AttestationLeaves)
+}
+
+/// Mode-aware caller-screen recursion mirroring [`redact_value_leaves_noting`]:
+/// only TOP-LEVEL flat leaf string values under an exact closed-allowlist key
+/// matching [`carveout_string_is_attestation_leaf`] are exempted; every child
+/// descent into a nested object or array unconditionally switches to
+/// [`CarveOutMode::ScreenAll`].
+fn screen_value_leaves_with_mode(
+    val: &serde_json::Value,
+    mode: CarveOutMode,
+) -> Result<(), SecretRefusal> {
     match val {
         serde_json::Value::String(s) => screen_for_caller(s),
         serde_json::Value::Object(map) => {
             for (k, v) in map {
-                if metadata_key_is_carved_out(k) {
+                let carved = metadata_key_is_carved_out(k);
+                let exempt = match mode {
+                    CarveOutMode::AttestationLeaves
+                        if carved
+                            && v.as_str()
+                                .is_some_and(|s| carveout_string_is_attestation_leaf(k, s)) =>
+                    {
+                        true
+                    }
+                    CarveOutMode::AttestationLeaves | CarveOutMode::ScreenAll => false,
+                };
+                if exempt {
                     continue;
                 }
-                screen_value_leaves(v)?;
+                screen_value_leaves_with_mode(v, CarveOutMode::ScreenAll)?;
             }
             Ok(())
         }
         serde_json::Value::Array(arr) => {
             for v in arr {
-                screen_value_leaves(v)?;
+                screen_value_leaves_with_mode(v, CarveOutMode::ScreenAll)?;
             }
             Ok(())
         }
@@ -1008,82 +1051,159 @@ fn screen_value_leaves(val: &serde_json::Value) -> Result<(), SecretRefusal> {
     }
 }
 
-/// STORAGE-funnel metadata redact (#1844): the redact-only sibling of
-/// [`screen_metadata_values_for_caller`], sharing the SAME carve-out. Returns
-/// a rebuilt value with every non-carve-out string leaf masked when at least
-/// one leaf changed, else `None` (clean / `Off`). NEVER refuses — federation-
-/// receive / recovery / internal paths must converge.
+/// STORAGE-funnel metadata redact (#1844 / #9362): the redact-only sibling of
+/// [`screen_metadata_values_for_caller`], sharing the EXACT SAME closed
+/// allowlist and flat attestation-leaf rule. Returns a rebuilt value with
+/// every credential-bearing string leaf masked when at least one leaf changed,
+/// else `None` (clean / `Off`). NEVER refuses — federation-receive / recovery
+/// / internal paths must converge.
 #[must_use]
 pub fn redact_metadata_values(meta: &serde_json::Value) -> Option<serde_json::Value> {
     if screen_mode() == SecretScreenMode::Off {
         return None;
     }
-    redact_value_leaves(meta, CarveOutMode::TrustedByName)
+    redact_value_leaves(meta, CarveOutMode::AttestationLeaves)
 }
 
-/// #3269 — the trust disposition the JSON-leaf recursion applies to the
-/// [`METADATA_SCREEN_CARVE_OUT_KEYS`] / `_b64` name carve-out.
-///
-/// The carve-out was introduced by #1844 to protect the #626 / #1464
-/// attestation ENVELOPE — legitimate base64 Ed25519 signatures / pubkeys and
-/// attestation JWTs the machinery writes into a memory's `metadata` — from
-/// being false-refused or mangled by the anchored credential detectors (a
-/// random base64 blob can incidentally contain an `sk-` / `ghp_` / `AKIA`
-/// prefix, and an attestation JWT trips the `eyJ…` detector). That was written
-/// for a TRUSTED LOCAL WRITER. On the federation-RECEIVE path the writer is a
-/// hostile peer, and a name-based skip is 100% attacker-controllable: a peer
-/// renames a key to end in `_b64` (or reuses an exact carve-out key) and the
-/// whole value — including a nested object subtree of credentials — is inserted
-/// verbatim, unscreened.
+/// #3269 / #9362 — the trust disposition the JSON-leaf recursion applies to the
+/// closed attestation allowlist ([`metadata_key_is_carved_out`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CarveOutMode {
-    /// Trusted local writer (#1844): honour the name carve-out exactly as
-    /// shipped — a carve-out key's value is exempted wholesale (string, array,
-    /// or object). Used by the caller-origin redact path
-    /// ([`redact_metadata_values`], via `screen_json_field_for_caller`) and the
-    /// memory storage funnel ([`redact_memory_for_storage`]), whose `metadata`
-    /// legitimately carries the attestation envelope. Preserves the convergence
-    /// guarantee pinned by the #1844 funnel test (an attestation JWT under a
-    /// `_b64` key survives byte-identical).
-    TrustedByName,
-    /// Hostile federation-receive writer (#3269): the name carve-out is
-    /// DISABLED — every string leaf is screened and every subtree recursed,
-    /// regardless of key name. Used ONLY on the coordination receive path
-    /// (a signal's `body` / `reference_ids`, a checkpoint's `condition` /
-    /// `metadata`), where the cryptographic attestation lives in DEDICATED
-    /// columns (`signature`/`sender_pubkey`, `signature`/`resolver_pubkey`) and
-    /// NEVER inside the screened JSON — so the name carve-out protects nothing
-    /// here and only opens the bypass.
+    /// Closed-allowlist attestation leaf exemption (#9362 / #3299 / Wave-2 B1):
+    /// strictly TOP-LEVEL flat STRING leaves under an exact allowlisted key are
+    /// preserved ONLY when [`carveout_string_is_attestation_leaf`] holds (a
+    /// validated compact JWS on `attestation_b64` with clean decoded JOSE
+    /// header + payload and no other secret kinds, or a detector-clean non-PEM
+    /// string). Credential-shaped strings, arbitrary `*_b64` caller keys, and
+    /// nested OBJECT/ARRAY subtrees under ANY key are NEVER exempted; every
+    /// descent into a child value switches to [`Self::ScreenAll`].
+    AttestationLeaves,
+    /// Coordination receive path (#3269): the allowlist is DISABLED — every
+    /// string leaf is screened and every subtree recursed, regardless of key
+    /// name. Used on the coordination receive path (signal `body` /
+    /// `reference_ids`, checkpoint `condition` / `metadata`, pending action
+    /// `payload`), where attestation lives in dedicated columns, and inside
+    /// every nested object/array subtree.
     ScreenAll,
-    /// Hostile federation-receive MEMORY metadata (#3299 / Wave-2 B1):
-    /// carve-out STRING leaves are preserved ONLY when they are the
-    /// #626/#1464 envelope (JWT `eyJ…` or a detector-clean bare-base64
-    /// signature). Credential-shaped strings (`PEM`/`-----BEGIN`, `sk-`,
-    /// `ghp_`, `AKIA`, `Bearer `, …) under a `*_b64` key are screened.
-    /// Carved-out OBJECT/ARRAY subtrees still recurse with
-    /// [`Self::ScreenAll`] (#3299).
-    ReceiveAttestationLeaves,
 }
 
-/// Wave-2 B1 — a carved-out STRING leaf on the receive path is an
-/// attestation envelope (preserve) iff it is a compact JWT or the
-/// credential detectors report [`ScreenOutcome::Clean`]. Any
-/// `-----BEGIN` blob is rejected even when it is not a private-key
-/// PEM, so a hostile peer cannot hide a key under a certificate-shaped
-/// wrapper. Entropy remains a prefix-token confirmation, never a
-/// standalone trigger ([`screen`]).
-fn receive_carveout_string_is_attestation_leaf(s: &str) -> bool {
+/// #9362 — mode-independent recursive cleanliness check over a decoded JSON
+/// value (JOSE header or JWT payload) so JSON-escaped credentials inside
+/// decoded string leaves or keys cannot bypass [`screen`].
+#[must_use]
+fn value_leaves_screen_clean(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => screen(s) == ScreenOutcome::Clean,
+        serde_json::Value::Object(map) => map
+            .iter()
+            .all(|(k, v)| screen(k) == ScreenOutcome::Clean && value_leaves_screen_clean(v)),
+        serde_json::Value::Array(arr) => arr.iter().all(value_leaves_screen_clean),
+        _ => true,
+    }
+}
+
+/// #9362 — validates segments 1 and 2 of a compact JWS (`looks_like_jwt`
+/// already confirmed 3 base64url segments):
+/// - segment 1 (bounded `<= ATTESTATION_JWT_MAX_HEADER_B64_LEN`) base64url-
+///   decodes to a UTF-8 JSON object with a non-empty string `"alg"` claim and
+///   screens `ScreenOutcome::Clean`;
+/// - segment 2 (bounded `<= ATTESTATION_JWT_MAX_PAYLOAD_B64_LEN`) base64url-
+///   decodes to a UTF-8 JSON object whose raw decoded text and JSON leaves
+///   screen `ScreenOutcome::Clean`.
+#[must_use]
+fn attestation_jwt_segments_valid(token: &str) -> bool {
+    use base64::Engine as _;
+
+    let mut parts = token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(_sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if header_b64.len() > ATTESTATION_JWT_MAX_HEADER_B64_LEN
+        || payload_b64.len() > ATTESTATION_JWT_MAX_PAYLOAD_B64_LEN
+    {
+        return false;
+    }
+
+    let Ok(header_bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(header_b64)
+    else {
+        return false;
+    };
+    let Ok(header_str) = std::str::from_utf8(&header_bytes) else {
+        return false;
+    };
+    let Ok(header_val) = serde_json::from_str::<serde_json::Value>(header_str) else {
+        return false;
+    };
+    let Some(header_obj) = header_val.as_object() else {
+        return false;
+    };
+    let has_non_empty_alg = header_obj
+        .get("alg")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|alg| !alg.trim().is_empty());
+    if !has_non_empty_alg
+        || screen(header_str) != ScreenOutcome::Clean
+        || !value_leaves_screen_clean(&header_val)
+    {
+        return false;
+    }
+
+    let Ok(payload_bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload_b64)
+    else {
+        return false;
+    };
+    let Ok(payload_str) = std::str::from_utf8(&payload_bytes) else {
+        return false;
+    };
+    let Ok(payload_val) = serde_json::from_str::<serde_json::Value>(payload_str) else {
+        return false;
+    };
+    payload_val.is_object()
+        && screen(payload_str) == ScreenOutcome::Clean
+        && value_leaves_screen_clean(&payload_val)
+}
+
+/// #9362 / Wave-2 B1 — a flat STRING leaf under an exact closed-allowlist key
+/// is preserved iff it carries no `-----BEGIN` marker AND either:
+/// - [`screen`] reports [`ScreenOutcome::Clean`] (e.g. a bare-base64 Ed25519
+///   signature/pubkey or clean agent id), OR
+/// - `key` is in [`ATTESTATION_JWT_CARVE_OUT_KEYS`] (`"attestation_b64"`), the
+///   trimmed value is a strict base64url compact JWS ([`looks_like_jwt`]),
+///   every detector hit is solely [`KIND_JWT`], and
+///   [`attestation_jwt_segments_valid`] proves segments 1 and 2 decode to clean
+///   JSON objects (blocking both segment-1 gluing and base64url secret
+///   smuggling).
+#[must_use]
+fn carveout_string_is_attestation_leaf(key: &str, s: &str) -> bool {
     let t = s.trim();
     if t.contains(PEM_BEGIN_MARKER) {
         return false;
     }
-    looks_like_jwt(t) || matches!(screen(s), ScreenOutcome::Clean)
+    match screen(s) {
+        ScreenOutcome::Clean => true,
+        ScreenOutcome::Hit { kinds, .. } => {
+            ATTESTATION_JWT_CARVE_OUT_KEYS.contains(&key)
+                && looks_like_jwt(t)
+                && kinds.iter().all(|k| *k == KIND_JWT)
+                && attestation_jwt_segments_valid(t)
+        }
+    }
+}
+
+/// Backwards-compatible wrapper for internal unit tests checking the leaf
+/// predicate directly under an attestation JWT key (`"attestation_b64"`).
+#[cfg(test)]
+fn receive_carveout_string_is_attestation_leaf(s: &str) -> bool {
+    carveout_string_is_attestation_leaf("attestation_b64", s)
 }
 
 /// Recursive worker for [`redact_metadata_values`]. Returns `Some(rebuilt)`
 /// only when a descendant string leaf was actually redacted, so the clean
 /// path keeps the caller's original value (zero rebuild). `mode` selects
-/// whether the name carve-out is honoured (see [`CarveOutMode`]).
+/// whether the closed attestation-leaf allowlist is active (see
+/// [`CarveOutMode`]).
 fn redact_value_leaves(val: &serde_json::Value, mode: CarveOutMode) -> Option<serde_json::Value> {
     redact_value_leaves_noting(val, mode, &mut Vec::new())
 }
@@ -1105,26 +1225,21 @@ fn redact_value_leaves_noting(
             for (k, v) in map {
                 let carved = metadata_key_is_carved_out(k);
                 let preserve = match mode {
-                    CarveOutMode::TrustedByName if carved => true,
-                    CarveOutMode::ReceiveAttestationLeaves
+                    CarveOutMode::AttestationLeaves
                         if carved
                             && v.as_str()
-                                .is_some_and(receive_carveout_string_is_attestation_leaf) =>
+                                .is_some_and(|s| carveout_string_is_attestation_leaf(k, s)) =>
                     {
                         true
                     }
-                    _ => false,
+                    CarveOutMode::AttestationLeaves | CarveOutMode::ScreenAll => false,
                 };
                 if preserve {
                     out.insert(k.clone(), v.clone());
                     continue;
                 }
-                let child_mode = if mode == CarveOutMode::ReceiveAttestationLeaves && carved {
-                    CarveOutMode::ScreenAll
-                } else {
-                    mode
-                };
-                if let Some(red) = redact_value_leaves_noting(v, child_mode, residual) {
+                if let Some(red) = redact_value_leaves_noting(v, CarveOutMode::ScreenAll, residual)
+                {
                     changed = true;
                     out.insert(k.clone(), red);
                 } else {
@@ -1137,7 +1252,8 @@ fn redact_value_leaves_noting(
             let mut changed = false;
             let mut out = Vec::with_capacity(arr.len());
             for v in arr {
-                if let Some(red) = redact_value_leaves_noting(v, mode, residual) {
+                if let Some(red) = redact_value_leaves_noting(v, CarveOutMode::ScreenAll, residual)
+                {
                     changed = true;
                     out.push(red);
                 } else {
@@ -1179,23 +1295,22 @@ pub fn redact_memory_for_storage(mem: &crate::models::Memory) -> Option<crate::m
     if screen_mode() == SecretScreenMode::Off {
         return None;
     }
-    redact_memory_with_carveout(mem, CarveOutMode::TrustedByName)
+    redact_memory_with_carveout(mem, CarveOutMode::AttestationLeaves)
 }
 
-/// #3299 / Wave-2 B1 — federation-RECEIVE memory redact. Same as
-/// [`redact_memory_for_storage`] for content/title/tags, but metadata
-/// uses [`CarveOutMode::ReceiveAttestationLeaves`]: JWT / detector-clean
-/// bare-base64 STRING leaves under `_b64` / known keys survive;
-/// credential-shaped STRING leaves and hostile OBJECT subtrees under
-/// those keys are screened. Wire this into receive funnels only
-/// (`insert_if_newer` / `merge_inbound` / `apply_remote_memory` /
+/// #3299 / Wave-2 B1 / #9362 — federation-RECEIVE memory redact. Shares the
+/// same closed-allowlist [`CarveOutMode::AttestationLeaves`] rule as storage
+/// redaction: only flat attestation string leaves under the exact closed
+/// allowlist survive; arbitrary `*_b64` keys, credential-shaped string leaves,
+/// and hostile object/array subtrees are screened. Wire this into receive
+/// funnels (`insert_if_newer` / `merge_inbound` / `apply_remote_memory` /
 /// `redact_inbound_before_attestation`).
 #[must_use]
 pub fn redact_memory_for_receive(mem: &crate::models::Memory) -> Option<crate::models::Memory> {
     if screen_mode() == SecretScreenMode::Off {
         return None;
     }
-    redact_memory_with_carveout(mem, CarveOutMode::ReceiveAttestationLeaves)
+    redact_memory_with_carveout(mem, CarveOutMode::AttestationLeaves)
 }
 
 /// #8855 round 2 (ruling (e)) — [`redact_memory_for_storage`] for the
@@ -1208,7 +1323,7 @@ pub fn redact_memory_for_receive(mem: &crate::models::Memory) -> Option<crate::m
 pub fn redact_memory_for_storage_checked(
     mem: &crate::models::Memory,
 ) -> Result<Option<crate::models::Memory>, ResidualRefusal> {
-    redact_memory_checked(mem, CarveOutMode::TrustedByName)
+    redact_memory_checked(mem, CarveOutMode::AttestationLeaves)
 }
 
 /// #8855 round 2 (ruling (e)) — [`redact_memory_for_receive`] for the
@@ -1220,7 +1335,7 @@ pub fn redact_memory_for_storage_checked(
 pub fn redact_memory_for_receive_checked(
     mem: &crate::models::Memory,
 ) -> Result<Option<crate::models::Memory>, ResidualRefusal> {
-    redact_memory_checked(mem, CarveOutMode::ReceiveAttestationLeaves)
+    redact_memory_checked(mem, CarveOutMode::AttestationLeaves)
 }
 
 fn redact_memory_checked(

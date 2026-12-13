@@ -939,15 +939,19 @@ fn validate_metadata_bounded(metadata: &serde_json::Value, max_size: usize) -> R
     if depth > MAX_METADATA_DEPTH {
         bail!("metadata nesting depth exceeds limit of {MAX_METADATA_DEPTH} (got {depth})");
     }
-    // v0.8.1 #1844 (CWE-312 / gap G29 OPTION C) — caller-origin credential
-    // screen on metadata STRING LEAF VALUES (recursive), NOT the serialized
-    // blob: screening the whole blob would false-refuse the legitimate base64
-    // Ed25519 signatures + attestation JWTs the #626 / #1464 machinery writes
-    // into metadata. Values under the crypto/system carve-out keys
-    // (`crate::secret_screen::METADATA_SCREEN_CARVE_OUT_KEYS` + the `_b64`
-    // suffix) are exempt; every other string leaf is screened with the same
-    // refuse-only disposition as `validate_content`. Internal / federation /
-    // recovery writes are masked (not refused) at the storage funnel.
+    // v0.8.1 #1844 / #9362 (CWE-312 / gap G29 OPTION C) — caller-origin
+    // credential screen on metadata STRING LEAF VALUES (recursive), NOT the
+    // serialized blob: screening the whole blob would false-refuse legitimate
+    // base64 Ed25519 signatures and compact JWS attestation tokens the
+    // #626 / #1464 machinery writes into metadata. Only top-level flat leaf
+    // strings under the exact closed attestation allowlists
+    // (`crate::secret_screen::METADATA_SCREEN_CARVE_OUT_KEYS` and
+    // `crate::secret_screen::METADATA_SCREEN_ATTESTATION_B64_KEYS`, never
+    // arbitrary `*_b64` keys or nested objects/arrays) that match the
+    // canonical attestation leaf shape are exempt; every other string leaf is
+    // screened with the same refuse-only disposition as `validate_content`.
+    // Internal / federation / recovery writes are masked (not refused) at the
+    // storage funnel.
     crate::secret_screen::screen_metadata_values_for_caller(metadata)
         .map_err(|r| anyhow::anyhow!("{r}"))?;
     Ok(())
