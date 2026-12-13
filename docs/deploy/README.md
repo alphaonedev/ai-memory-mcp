@@ -102,10 +102,14 @@ floor (the "no-disable" contract). SSOT: `src/security_profile.rs::KNOBS`.
   setting the lax-perms hatch refuses boot)
 - `AI_MEMORY_REQUIRE_FORENSIC_SINK=1` (off-host forensic audit sink required
   on hardened deployments; disabling refuses boot)
+- `AI_MEMORY_MTLS_AGENT_BINDING=enforce` (#8357 / #10719 — mTLS
+  client-certificate↔agent binding ENFORCES; `off`/`warn` refuse boot. Fails
+  closed on mTLS listeners (`--mtls-allowlist`) without
+  `AI_MEMORY_MTLS_AGENT_BINDING_MAP`; inert on non-mTLS listeners)
 - plus `[governance].require_operator_pubkey=true` (bridged at the
   governance boot check).
 
-(That list is all **31** `KNOBS` entries. It has drifted from its own
+(That list is all **32** `KNOBS` entries. It has drifted from its own
 declared SSOT twice: it enumerated only 15 of the then-17 through v1.0.0,
 silently omitting the two permissive-shaped pins above — the ones whose
 violation REFUSES BOOT — and it then sat at 17 after #3033 raised the table

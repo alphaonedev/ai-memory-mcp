@@ -20,7 +20,7 @@ re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the orig
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-## STATUS — **LIVE as of 2026-12-08** (§7 re-issue bound to `246fec10efa98ecbf7564f24898e310aedb015bc`, evidence in `docs/compliance/evidence/cert-246fec10e/`; 25/25 posture checks PASS exits 2/2/1/0, 15/15 removal-proof controls PROVEN, live PG 19.0 bootstrap-cert-gate PASS; supersedes the 2026-12-07 `645b67a63` bind)
+## STATUS — **VOID as of 2026-12-12** (§7 voiding triggered by `#8261` federation visibility hardening touching `src/federation/peer_attestation.rs` and `AI_MEMORY_FED_SYNC_TRUST_PEER`; prior LIVE bind `246fec10efa98ecbf7564f24898e310aedb015bc` in `docs/compliance/evidence/cert-246fec10e/` remains historical until Patch 1 §5.4(2)–(5) re-issue)
 
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
@@ -1017,7 +1017,7 @@ code.)
 2. `asi-hard pinned knobs` — post-#2927 this row **FAILs honestly under
    a `standard` profile** (`profile=standard — asi-hard pins not in
    force; the N-knob hard floor was not evaluated`, where N is
-   `pinned_knobs().len()` — **31** post-#4199, 30 post-#3813, 28 post-#3124, 17 in the captured
+   `pinned_knobs().len()` — **32** post-#10719, 31 post-#4199, 30 post-#3813, 28 post-#3124, 17 in the captured
    evidence below) instead of the pre-#2927 vacuous
    `N/N at floor` PASS (#2923). **Evidence note (#3033, #3113, #3168, #3201):** the
    `cert-54/` `.out` captures in §2 predate all three and render the
@@ -2340,3 +2340,11 @@ ruling, ratified under adversarial review.
 
 - path: src/federation/push_dlq.rs
 - path: src/federation/shared_source.rs
+
+### Amendment 2026-12-12
+
+- id: AI_MEMORY_FED_SYNC_TRUST_PEER
+- path: src/federation/erasure_outbox.rs
+- path: src/federation/peer_attestation.rs
+- path: src/federation/push_dlq.rs
+- path: src/federation/sync_daemon_push.rs

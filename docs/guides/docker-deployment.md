@@ -17,7 +17,7 @@ The official GHCR image (`ghcr.io/alphaonedev/ai-memory:1.0.0`, built from the r
 |---|---|---|
 | **Enterprise Federation (PostgreSQL 19 + AGE + pgvector)** | **YES (100% compiled in)** | `--features sal,sal-postgres` using pure-Rust `sqlx` over `rustls` (zero `libpq` or system OpenSSL dependency). Supports `serve`, `schema-init`, `migrate`, `doctor --posture enterprise-federation` (`25/25`), quorum writes, mTLS, Ed25519 PoP attestation, 4-role separation, and Google A2A 1.0. |
 | **Full Profile (`106` MCP Tools)** | **YES (100% compiled in)** | Override container command to `mcp --tier autonomous --profile full` (all `106` tools) or `--profile core` (`7` core tools + `memory_capabilities`). |
-| **Full Security (`asi-hard`)** | **YES (100% compiled in)** | Set `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`31/31` pinned knobs) and `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (boot-refusal gate on posture drift). |
+| **Full Security (`asi-hard`)** | **YES (100% compiled in)** | Set `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` pinned knobs) and `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (boot-refusal gate on posture drift). |
 | **Batman-Active Mode (Forms 1-7)** | **YES (100% compiled in)** | `--tier autonomous` (Forms 1, 3, 4), Form 5 confidence/shadow/decay env vars, Form 7 operator-signed rules (`rules keygen`, `rules sign-seed`, `rules enable`, `rules check`), and `curator --daemon` (Forms 1, 5, 6). |
 | **Container Hardening & Supply Chain** | **YES** | Non-root `USER aimem` on `debian:bookworm-slim`, `STOPSIGNAL SIGTERM` (drains cleanly with `docker stop -t 90` / `stop_grace_period: 90s`), and Sigstore build-provenance attestation on the pushed OCI digest. |
 
@@ -126,7 +126,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e AI_MEMORY_STORE_URL_FILE=/run/secr
 
 ### 4.3 Gate Boot on `25/25 PASS` & Start the Hardened Daemon (`--stop-timeout 90`)
 
-Run `doctor --posture enterprise-federation --json` inside the exact container image and environment before starting `serve` (expect exit `0`, `"pass": true`, `25/25` checks PASS, `31/31` `asi-hard` knobs):
+Run `doctor --posture enterprise-federation --json` inside the exact container image and environment before starting `serve` (expect exit `0`, `"pass": true`, `25/25` checks PASS, `32/32` `asi-hard` knobs):
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --env-file /etc/ai-memory/enterprise-federation.env -v /etc/ai-memory/config.toml:/home/aimem/.config/ai-memory/config.toml:ro -v /etc/ai-memory/store.url:/run/secrets/store.url:ro -v /etc/ai-memory/keys:/etc/ai-memory/keys:ro -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro -v ai-memory-sidecar:/data ghcr.io/alphaonedev/ai-memory:1.0.0 doctor --posture enterprise-federation --json

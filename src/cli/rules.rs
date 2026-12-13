@@ -622,8 +622,10 @@ fn keygen_operator(
     out: &mut CliOutput<'_>,
 ) -> Result<String> {
     let pub_path = pub_sibling_path(path);
+    let key_exists = std::fs::symlink_metadata(path).is_ok();
+    let pub_exists = std::fs::symlink_metadata(&pub_path).is_ok();
 
-    if !force && (path.exists() || pub_path.exists()) {
+    if !force && (key_exists || pub_exists) {
         bail!(
             "rules.keygen: refusing to overwrite existing key material at {} (or {}). \
              Pass --force to replace — note that all prior operator-signed rules \
@@ -632,7 +634,7 @@ fn keygen_operator(
             pub_path.display()
         );
     }
-    if force && (path.exists() || pub_path.exists()) {
+    if force && (key_exists || pub_exists) {
         writeln!(
             out.stderr,
             "WARNING: rules.keygen --force replaces existing operator key. \
@@ -647,6 +649,9 @@ fn keygen_operator(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("rules.keygen: create parent dir {}", parent.display()))?;
     }
+    // Refuse planted symlinks at either path even under `--force` (#8950/#10358).
+    crate::storage::snapshot_file::refuse_symlink(path)?;
+    crate::storage::snapshot_file::refuse_symlink(&pub_path)?;
 
     // SECURITY: `OsRng` is the platform CSPRNG; ed25519-dalek's
     // `SigningKey::generate` consumes 32 bytes from it as the seed.
@@ -656,11 +661,18 @@ fn keygen_operator(
     let seed = signing.to_bytes();
     let pub_bytes = verifying.to_bytes();
 
-    // Private seed: mode 0600 on Unix; on Windows write the file but
-    // emit a stderr warning that mode bits are unenforced.
-    write_operator_private_seed(path, &seed, out)?;
-    // Public key: base64(URL_SAFE_NO_PAD) of the 32-byte verifying key.
-    write_operator_public_key(&pub_path, &pub_bytes)?;
+    // Private seed (mode 0600 on Unix) + public key (mode 0644 on Unix).
+    // #10358: under `--force`, replace atomically via staged fsync + rename
+    // (never unlink the existing key first); without `--force`, preserve
+    // `create_new` fail-closed semantics so a concurrent creator is never
+    // overwritten. Every directory fsync outcome is tracked in `report`.
+    let mut report = crate::storage::snapshot_file::NotDurableReport::new();
+    if let Err(err) = write_operator_private_seed(path, &seed, force, out, &mut report)
+        .and_then(|()| write_operator_public_key(&pub_path, &pub_bytes, force, &mut report))
+    {
+        return Err(report.context_on(err));
+    }
+    report.fail_on(out.stderr)?;
 
     // Best-effort post-write fingerprint. We zero `seed` after use
     // out of habit; the local variable goes out of scope at function
@@ -691,51 +703,103 @@ fn keygen_operator(
     Ok(fingerprint)
 }
 
-/// Write the 32-byte private seed to `path` with mode 0600. The file
-/// is created with `O_CREAT | O_WRONLY | O_TRUNC` so a pre-existing
-/// file is truncated and the new bytes land atomically. After the
-/// write we verify the mode bits via `stat` and refuse if anything
-/// other than 0o600 is observed.
+/// Write a new key file atomically with `create_new(true)` (fail-closed if a
+/// file appeared concurrently), fsync it, and fsync its parent directory.
+/// Used when `rules keygen` runs without `--force` (#10358).
+fn write_operator_create_new(
+    path: &Path,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+    what: &'static str,
+    label: &str,
+    report: &mut crate::storage::snapshot_file::NotDurableReport,
+) -> Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("rules.keygen: create {}", path.display()))?;
+    let write_res = (|| -> Result<()> {
+        file.write_all(bytes)
+            .with_context(|| format!("rules.keygen: write {label} to {}", path.display()))?;
+        #[cfg(test)]
+        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
+            crate::storage::snapshot_file::seam::Step::FileSync,
+            path,
+        ) {
+            return Err(injected)
+                .with_context(|| format!("rules.keygen: fsync {}", path.display()));
+        }
+        file.sync_all()
+            .with_context(|| format!("rules.keygen: fsync {}", path.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    report.note(crate::storage::snapshot_file::sync_parent_dir(path, what));
+    Ok(())
+}
+
+/// Write the 32-byte private seed to `path` with mode 0600 (#10358).
+/// Under `force == true`, stages and atomically renames over any existing file
+/// via [`crate::identity::keypair::write_with_mode_durable`] without unlinking
+/// first; under `force == false`, uses `create_new` so a concurrent creator is
+/// refused. After the write on Unix, verifies mode bits are `0o600`.
 fn write_operator_private_seed(
     path: &Path,
     seed: &[u8; ED25519_SEED_LEN],
+    force: bool,
     #[cfg_attr(unix, allow(unused_variables))] out: &mut CliOutput<'_>,
+    report: &mut crate::storage::snapshot_file::NotDurableReport,
 ) -> Result<()> {
+    #[cfg(not(unix))]
+    writeln!(
+        out.stderr,
+        "WARNING: Windows: operator key permissions not enforced; protect manually"
+    )?;
+
+    if force {
+        let durability = crate::identity::keypair::write_with_mode_durable(
+            path,
+            seed,
+            0o600,
+            "operator signing key",
+        )
+        .with_context(|| format!("rules.keygen: replace seed at {}", path.display()))?;
+        report.note(durability);
+    } else {
+        write_operator_create_new(path, seed, 0o600, "operator signing key", "seed", report)?;
+    }
+
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::fs::PermissionsExt;
 
-        // Remove first so a stricter pre-existing mode does not block
-        // the create_new path; we already gated overwrite above.
-        let _ = std::fs::remove_file(path);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("rules.keygen: create {}", path.display()))?;
-        file.write_all(seed)
-            .with_context(|| format!("rules.keygen: write seed to {}", path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("rules.keygen: fsync {}", path.display()))?;
-        drop(file);
-
-        // Verify the mode bits actually landed (defense against an
-        // `OpenOptionsExt::mode` regression or a weird umask path).
-        let mode = std::fs::metadata(path)
-            .with_context(|| format!("rules.keygen: stat {}", path.display()))?
-            .permissions()
-            .mode()
-            & 0o777;
+        // Verify the mode bits actually landed without following symlinks
+        // (defense against an `OpenOptionsExt::mode` regression or weird umask).
+        let meta = std::fs::symlink_metadata(path)
+            .with_context(|| format!("rules.keygen: stat {}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            bail!(crate::storage::snapshot_file::symlink_refusal(path));
+        }
+        let mode = meta.permissions().mode() & 0o777;
         if mode != 0o600 {
             // Try once more to chmod to 0600 — best effort recovery.
-            let mut perms = std::fs::metadata(path)?.permissions();
+            let mut perms = meta.permissions();
             perms.set_mode(0o600);
             std::fs::set_permissions(path, perms)
                 .with_context(|| format!("rules.keygen: chmod 0600 {}", path.display()))?;
-            let verified = std::fs::metadata(path)?.permissions().mode() & 0o777;
+            let verified = std::fs::symlink_metadata(path)?.permissions().mode() & 0o777;
             if verified != 0o600 {
                 bail!(
                     "rules.keygen: could not enforce mode 0600 on {} (observed {verified:o})",
@@ -743,46 +807,39 @@ fn write_operator_private_seed(
                 );
             }
         }
-        Ok(())
     }
-    #[cfg(not(unix))]
-    {
-        writeln!(
-            out.stderr,
-            "WARNING: Windows: operator key permissions not enforced; protect manually"
-        )?;
-        std::fs::write(path, seed)
-            .with_context(|| format!("rules.keygen: write seed to {}", path.display()))?;
-        Ok(())
-    }
+    Ok(())
 }
 
-/// Write the base64-encoded verifying key to `<path>.pub`. World-
-/// readable (mode 0644 on Unix) because public keys are by definition
-/// non-secret.
-fn write_operator_public_key(pub_path: &Path, pub_bytes: &[u8; ED25519_PUBLIC_LEN]) -> Result<()> {
+/// Write the base64-encoded verifying key to `<path>.pub` (mode 0644 on Unix).
+/// Under `force == true`, replaces atomically without pre-unlinking; under
+/// `force == false`, preserves `create_new` fail-closed semantics (#10358).
+fn write_operator_public_key(
+    pub_path: &Path,
+    pub_bytes: &[u8; ED25519_PUBLIC_LEN],
+    force: bool,
+    report: &mut crate::storage::snapshot_file::NotDurableReport,
+) -> Result<()> {
     use base64::Engine;
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pub_bytes);
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let _ = std::fs::remove_file(pub_path);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(pub_path)
-            .with_context(|| format!("rules.keygen: create {}", pub_path.display()))?;
-        file.write_all(encoded.as_bytes())
-            .with_context(|| format!("rules.keygen: write pub to {}", pub_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("rules.keygen: fsync {}", pub_path.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(pub_path, encoded.as_bytes())
-            .with_context(|| format!("rules.keygen: write pub to {}", pub_path.display()))?;
+    if force {
+        let durability = crate::identity::keypair::write_with_mode_durable(
+            pub_path,
+            encoded.as_bytes(),
+            0o644,
+            "operator public key",
+        )
+        .with_context(|| format!("rules.keygen: replace pub at {}", pub_path.display()))?;
+        report.note(durability);
+    } else {
+        write_operator_create_new(
+            pub_path,
+            encoded.as_bytes(),
+            0o644,
+            "operator public key",
+            "pub",
+            report,
+        )?;
     }
     Ok(())
 }
@@ -3293,5 +3350,122 @@ mod tests {
         assert!(msg.contains("no operator key found"), "got: {msg}");
         assert!(msg.contains("operator.priv"), "got: {msg}");
         assert!(msg.contains("rules keygen"), "got: {msg}");
+    }
+
+    /// #10358 sibling — `rules keygen --force` must atomically replace the
+    /// operator private seed and public key via staged durable rename without
+    /// unlinking first: a failure at `FileSync` or `Rename` leaves the prior
+    /// keypair present and byte-identical on disk.
+    #[test]
+    fn keygen_force_failure_preserves_existing_keys_10358() {
+        use crate::storage::snapshot_file::seam;
+
+        struct SeamReset;
+        impl Drop for SeamReset {
+            fn drop(&mut self) {
+                seam::reset();
+            }
+        }
+        let _reset = SeamReset;
+
+        for (step, errno) in [
+            (seam::Step::FileSync, libc::EIO),
+            (seam::Step::Rename, libc::ENOSPC),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let key_path = dir.path().join("operator.key");
+            let pub_path = pub_sibling_path(&key_path);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut out = CliOutput {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            };
+            keygen_operator(&key_path, false, false, &mut out).expect("initial keygen");
+            let old_seed = std::fs::read(&key_path).expect("read old seed");
+            let old_pub = std::fs::read(&pub_path).expect("read old pub");
+
+            seam::reset();
+            seam::inject_step_errno(step, errno);
+            let mut stdout2 = Vec::new();
+            let mut stderr2 = Vec::new();
+            let mut out2 = CliOutput {
+                stdout: &mut stdout2,
+                stderr: &mut stderr2,
+            };
+            let err = keygen_operator(&key_path, true, false, &mut out2)
+                .expect_err("injected mid-replace failure must error");
+            seam::reset();
+
+            assert!(
+                format!("{err:#}").contains("rules.keygen"),
+                "{step:?}: error must carry rules.keygen context: {err:#}"
+            );
+            assert!(
+                key_path.exists(),
+                "{step:?}: existing operator seed must NOT be unlinked before atomic replace"
+            );
+            assert_eq!(
+                std::fs::read(&key_path).expect("old seed intact"),
+                old_seed,
+                "{step:?}: existing operator seed must stay byte-identical"
+            );
+            assert_eq!(
+                std::fs::read(&pub_path).expect("old pub intact"),
+                old_pub,
+                "{step:?}: existing operator pub must stay byte-identical"
+            );
+        }
+    }
+
+    /// #10358 sibling — under `!force`, a failed parent-directory fsync
+    /// (`Step::DirSync`) finishes writing both key files and surfaces the
+    /// typed `NotDurableReport` (with `KEPT_ON_DISK_NOTE` on stderr) rather
+    /// than silently swallowing the durability failure or deleting the keys.
+    #[test]
+    fn keygen_without_force_not_durable_reports_error_10358() {
+        use crate::storage::snapshot_file::{KEPT_ON_DISK_NOTE, NotDurableReport, seam};
+
+        struct SeamReset;
+        impl Drop for SeamReset {
+            fn drop(&mut self) {
+                seam::reset();
+            }
+        }
+        let _reset = SeamReset;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("operator.key");
+        let pub_path = pub_sibling_path(&key_path);
+
+        seam::reset();
+        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let err = keygen_operator(&key_path, false, false, &mut out)
+            .expect_err("failed directory fsync must surface NotDurableReport");
+        seam::reset();
+
+        assert!(
+            err.downcast_ref::<NotDurableReport>().is_some(),
+            "error must downcast to NotDurableReport: {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("is written but not confirmed durable"),
+            "error must report NotDurable: {err:#}"
+        );
+        assert!(
+            String::from_utf8_lossy(&stderr).contains(KEPT_ON_DISK_NOTE),
+            "stderr must emit KEPT_ON_DISK_NOTE: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert!(
+            key_path.is_file() && pub_path.is_file(),
+            "both key files must remain on disk when directory fsync fails"
+        );
     }
 }

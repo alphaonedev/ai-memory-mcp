@@ -16,9 +16,9 @@
 //! * `..._equivalence_and_visibility` — identical 2-namespace corpus exercising
 //!   every `producer_signal` tier (top-level `model_family`, nested
 //!   `reflection_metadata.model_family`, `agent_id`, `source`) + a signal-less
-//!   row + private-scoped reflections (counted under `for_admin` /
-//!   `bypass_visibility` on both backends); full-report field equality +
-//!   `list_namespaces` set equality (P3 folded in).
+//!   row + private-scoped reflections owned by another principal (excluded
+//!   under `for_agent("ai:curator")` on both backends per #9220); full-report
+//!   field equality + `list_namespaces` set equality (P3 folded in).
 //! * `..._cap_honesty` — a namespace of exactly `LIST_MAX_LIMIT` reflections
 //!   trips the truncation marker (`scan_capped` / `namespaces_capped`)
 //!   identically on both backends (the scan-clamp defect, non-negotiable).
@@ -33,8 +33,9 @@
 //! ```
 //!
 //! STABILITY NOTE: this suite must stay green across #1705 (LIST SAL-routing
-//! edits the frozen list path) — the probe's `for_admin` background reads must
-//! be exempt from any consume-tracking #1705 adds.
+//! edits the frozen list path) — the probe's `for_agent("ai:curator")`
+//! background reads (#9220) must remain backend-identical across SQLite and
+//! Postgres.
 
 #![cfg(feature = "sal-postgres")]
 
@@ -133,17 +134,27 @@ async fn seed(store: &dyn MemoryStore, corpus: &[Memory]) {
 }
 
 /// The equivalence corpus: two namespaces exercising every `producer_signal`
-/// tier + a signal-less row + private-scoped reflections.
+/// tier + a signal-less row + private-scoped reflections owned by another
+/// principal (#9220: excluded on both backends under `for_agent("ai:curator")`).
 fn equivalence_corpus(dom_ns: &str, bal_ns: &str) -> Vec<Memory> {
     let mut c = Vec::new();
-    // Dominated namespace: 9-of-10 resolve to "fam-a" (5 via top-level
-    // model_family, 4 via nested reflection_metadata.model_family — the latter
-    // ALSO scope=private to prove for_admin counts private rows), 1 "fam-b".
+    // Dominated namespace: 9-of-10 collective reflections resolve to "fam-a"
+    // (5 via top-level model_family, 4 via nested reflection_metadata.model_family),
+    // 1 "fam-b", PLUS 4 scope=private rows owned by `operator:rqparity01` that
+    // MUST be excluded on both backends (#9220).
     for i in 0..5 {
         c.push(refl(
             dom_ns,
             &format!("dom-top-{i}"),
-            json!({ "model_family": "fam-a" }),
+            json!({ "model_family": "fam-a", "scope": "collective" }),
+            "nhi",
+        ));
+    }
+    for i in 0..4 {
+        c.push(refl(
+            dom_ns,
+            &format!("dom-nested-coll-{i}"),
+            json!({ "reflection_metadata": { "model_family": "fam-a" }, "scope": "collective" }),
             "nhi",
         ));
     }
@@ -151,14 +162,14 @@ fn equivalence_corpus(dom_ns: &str, bal_ns: &str) -> Vec<Memory> {
         c.push(refl(
             dom_ns,
             &format!("dom-nested-priv-{i}"),
-            json!({ "reflection_metadata": { "model_family": "fam-a" }, "scope": "private" }),
+            json!({ "reflection_metadata": { "model_family": "fam-secret" }, "scope": "private" }),
             "nhi",
         ));
     }
     c.push(refl(
         dom_ns,
         "dom-famb",
-        json!({ "model_family": "fam-b" }),
+        json!({ "model_family": "fam-b", "scope": "collective" }),
         "nhi",
     ));
     // Balanced namespace: tier-3 (agent_id) x2, tier-4 (source) x1, plus one
@@ -167,17 +178,27 @@ fn equivalence_corpus(dom_ns: &str, bal_ns: &str) -> Vec<Memory> {
     c.push(refl(
         bal_ns,
         "bal-agent-x",
-        json!({ "agent_id": "ai:x" }),
+        json!({ "agent_id": "ai:x", "scope": "collective" }),
         "nhi",
     ));
     c.push(refl(
         bal_ns,
         "bal-agent-y",
-        json!({ "agent_id": "ai:y" }),
+        json!({ "agent_id": "ai:y", "scope": "collective" }),
         "nhi",
     ));
-    c.push(refl(bal_ns, "bal-source-z", json!({}), "src-z"));
-    c.push(refl(bal_ns, "bal-signal-less", json!({}), "   "));
+    c.push(refl(
+        bal_ns,
+        "bal-source-z",
+        json!({ "scope": "collective" }),
+        "src-z",
+    ));
+    c.push(refl(
+        bal_ns,
+        "bal-signal-less",
+        json!({ "scope": "collective" }),
+        "   ",
+    ));
     c
 }
 
@@ -226,9 +247,12 @@ async fn postgres_sqlite_decorrelation_equivalence_and_visibility() {
     let adv = &pg_report.advisories[0];
     assert_eq!(adv.namespace, dom_ns);
     assert_eq!(adv.report.dominant_producer.as_deref(), Some("fam-a"));
-    // total==10 proves the 4 private-scoped reflections were counted under
-    // for_admin (else the denominator would be 6) — the P3 visibility contract.
-    assert_eq!(adv.report.total, 10, "private-scoped rows counted on both");
+    // total==10 proves the 4 private-scoped reflections owned by operator:rqparity01
+    // were EXCLUDED on both backends (#9220 — else total would be 14).
+    assert_eq!(
+        adv.report.total, 10,
+        "only collective rows counted; other-owner private rows excluded on both"
+    );
     assert_eq!(adv.report.dominant_count, 9);
     assert_eq!(adv.report.distinct_producers, 2);
     assert!(!adv.scan_capped);
@@ -248,7 +272,8 @@ async fn postgres_sqlite_decorrelation_equivalence_and_visibility() {
     assert_eq!(pg_ns, sq_ns, "list_namespaces set parity");
     assert_eq!(pg_ns, vec![bal_ns.to_string(), dom_ns.to_string()]);
 
-    // Sanity: the admin sweep really did read the private rows on postgres.
+    // Sanity: the 4 private rows DO exist in postgres (visible to for_admin),
+    // proving their exclusion above was the #9220 visibility filter.
     let filter = {
         let mut __f = ai_memory::store::Filter::new();
         __f.namespace = Some(dom_ns.to_string());
@@ -256,7 +281,7 @@ async fn postgres_sqlite_decorrelation_equivalence_and_visibility() {
         __f
     };
     let rows = pg_store.list(&admin, &filter).await.expect("pg list dom");
-    assert_eq!(rows.len(), 10, "for_admin sees every dom-ns reflection");
+    assert_eq!(rows.len(), 14, "for_admin sees all 14 dom-ns reflections");
 }
 
 #[tokio::test]
@@ -284,7 +309,7 @@ async fn postgres_sqlite_decorrelation_cap_honesty() {
             refl(
                 ns,
                 &format!("cap-{i}"),
-                json!({ "model_family": "fam-a" }),
+                json!({ "model_family": "fam-a", "scope": "collective" }),
                 "nhi",
             )
         })
@@ -352,7 +377,7 @@ async fn postgres_sqlite_decorrelation_enforce_degrade_parity() {
             refl(
                 ns,
                 &format!("enf-{i}"),
-                json!({ "model_family": "fam-a" }),
+                json!({ "model_family": "fam-a", "scope": "collective" }),
                 "nhi",
             )
         })

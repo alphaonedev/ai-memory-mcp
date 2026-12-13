@@ -215,6 +215,9 @@ pub(super) struct RegisterResult {
 pub(super) enum RegisterCoreError {
     /// A typed register-metadata refusal (the #8832 shadow guard).
     Refused(super::skill_integrity::RegisterMetadataRefusal),
+    /// A typed pre-insert refusal evaluated inside the `BEGIN IMMEDIATE`
+    /// write lock before any row is written (#10178, #10182).
+    PreInsert(anyhow::Error),
     /// Every other failure, as caller-facing text.
     Text(String),
 }
@@ -240,6 +243,7 @@ pub(super) enum SupersedeGuard {
 ///
 /// `canonical_fm_json` is the sorted JSON encoding of the frontmatter
 /// fields that go into the digest surface.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn register_core(
     conn: &Connection,
     namespace: &str,
@@ -256,6 +260,52 @@ pub(super) fn register_core(
     principal: &MutationPrincipal,
     supersede_guard: SupersedeGuard,
 ) -> Result<RegisterResult, RegisterCoreError> {
+    register_core_with_precommit(
+        conn,
+        namespace,
+        name,
+        description,
+        license,
+        compatibility,
+        allowed_tools,
+        metadata,
+        body_bytes,
+        resource_digests,
+        resources,
+        active_keypair,
+        principal,
+        supersede_guard,
+        |_| Ok(()),
+    )
+}
+
+/// Variant of [`register_core`] that runs `pre_insert_check` INSIDE the
+/// `BEGIN IMMEDIATE` transaction (after acquiring SQLite's exclusive write
+/// lock and BEFORE inserting any row into `skills` or `skill_resources`).
+/// If `pre_insert_check` returns `Err(e)`, the transaction rolls back cleanly
+/// and the typed `anyhow::Error` is preserved via [`RegisterCoreError::PreInsert`]
+/// (#10178, #10182).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn register_core_with_precommit<F>(
+    conn: &Connection,
+    namespace: &str,
+    name: &str,
+    description: &str,
+    license: Option<&str>,
+    compatibility: Option<&str>,
+    allowed_tools: &[String],
+    metadata: &Value,
+    body_bytes: &[u8],
+    resource_digests: Vec<Vec<u8>>,
+    resources: &[(String, String, Vec<u8>)], // (path, kind, content)
+    active_keypair: Option<&AgentKeypair>,
+    principal: &MutationPrincipal,
+    supersede_guard: SupersedeGuard,
+    pre_insert_check: F,
+) -> Result<RegisterResult, RegisterCoreError>
+where
+    F: FnOnce(&Connection) -> anyhow::Result<()>,
+{
     // Build canonical frontmatter JSON for digest computation. #8832 — the
     // single canonical encoder the verified read path recomputes with, so a
     // `_visibility` scope binding in `metadata` is sealed into the digest.
@@ -324,6 +374,10 @@ pub(super) fn register_core(
         crate::mcp::error_text::mcp_foreign_err("skill register BEGIN IMMEDIATE", e)
     })?;
     let conn: &Connection = &tx;
+
+    // #10178 / #10182 — caller-supplied invariant check under the exclusive
+    // write lock BEFORE any `skills`/`skill_resources` row is written.
+    pre_insert_check(conn).map_err(RegisterCoreError::PreInsert)?;
 
     // Find the current (non-superseded) row for this (namespace, name),
     // carrying its `retired_at` so we can enforce the #2024 retire REFUSE,
@@ -715,6 +769,7 @@ pub(crate) fn handle_skill_register_as(
     )
     .map_err(|e| match e {
         RegisterCoreError::Refused(r) => anyhow::Error::new(r),
+        RegisterCoreError::PreInsert(err) => err,
         RegisterCoreError::Text(text) => refusal(text),
     })?;
 

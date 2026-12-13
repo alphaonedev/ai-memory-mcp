@@ -197,12 +197,11 @@ fn write_public(path: &Path, bytes: &[u8], report: &mut NotDurableReport) -> Res
 /// Write one TLS file. An `Err` means NOT written. #10214: a file written but
 /// not confirmed durable is noted in `report` and the caller's sequence goes
 /// on (key, then certificate, then CA), so a set is never left half-written
-/// by this; the caller reports every such file at its end.
+/// by this; the caller reports every such file at its end. #10358: never
+/// unlink `path` before `write_with_mode_durable` — the helper stages, fsyncs,
+/// and atomically renames over `path`, so an existing private key is never
+/// deleted on a mid-rewrite failure.
 fn write_mode(path: &Path, bytes: &[u8], mode: u32, report: &mut NotDurableReport) -> Result<()> {
-    if path.exists() {
-        std::fs::remove_file(path)
-            .with_context(|| format!("replacing {} (#3709)", path.display()))?;
-    }
     report.note(
         crate::identity::keypair::write_with_mode_durable(path, bytes, mode, TLS_MATERIAL_WHAT)
             .with_context(|| format!("writing {} with mode {mode:o} (#3709)", path.display()))?,

@@ -116,6 +116,9 @@ pub mod authority;
 /// #9926 — the stdio MCP session signer: a process-global key, installed
 /// only by the `mcp` boot, that signs covered stdio writes server-side.
 pub mod session_signer;
+/// #9554 & #9555 — shared signed-store conflict-rename and secret-screen
+/// mode reconciliation policy across HTTP create, HTTP bulk, and MCP store.
+pub mod signed_store_policy;
 // v1.0.0 crypto-core stage 3 (#1942/#1941) — live v2 write-attestation
 // path: composes the stage-1 cbor_array encoder + stage-2 SubkeyCert chain
 // + suite binding into the store-path `write_v2` presentation gate. Additive

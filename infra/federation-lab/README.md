@@ -260,7 +260,7 @@ The closing summary of a real green run on this machine
 
 ```
 ══ SUMMARY 
-   PASS asi-hard posture list matches src/security_profile.rs::KNOBS — ok: lab posture covers all 31 SSOT knobs (31 of 31 at hard floor, names and values compared)
+   PASS asi-hard posture list matches src/security_profile.rs::KNOBS — ok: lab posture covers all 32 SSOT knobs (32 of 32 at hard floor, names and values compared)
    PASS gen-certs.sh minted the CA + peer/client leaves into run/crypto
    PASS cross-peer federation identities enrolled (ai:lab-node-a ↔ ai:lab-node-b)
    PASS node-a: author pubkey bound AND read back from the _agents registry row (#2941 guard, attempt 1)

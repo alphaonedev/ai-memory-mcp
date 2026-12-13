@@ -419,7 +419,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "544c82b037f2b620790b45ea0bd7c0e7",
     ]),
     ("src/cli/rules.rs", &[
+        "09ec27ae81219369d3256a4790aa1e86",
+        "09ec27ae81219369d3256a4790aa1e86",
         "cb99b812fcfd6200c86672091316a5e2",
+        "e2fb0938a0087882685aaf2bf427de84",
+        "e2fb0938a0087882685aaf2bf427de84",
+        "23209e694abed853b0c90e7aa8e0dad5",
     ]),
     ("src/cli/shell.rs", &[
         "a1a8adec24acf72e080fa2bd9e5fb4e9",
@@ -682,7 +687,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "23476d16665fdeab4cbc8598ee429231",
         "a537473c400ff6fcb03f8e242ab439c9",
         "bd504fd4f12e6a92a45518759fa75c21",
-        "96e1b7dc623bfffb378d9deaa45288f6",
+        "05323a9662c62b5b569c89e9314142e4",
         "6593acf831f3c9c4225b11aea1a43d2b",
         "575bf7195406bb9522b54c8b2a67e56e",
         "54c3a86698370b63f348743f182aecc2",
@@ -1253,6 +1258,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/storage/snapshot_file.rs", &[
         "11457fa537c1555fb41dc524b5c3b099",
         "11457fa537c1555fb41dc524b5c3b099",
+        "7470e7c12badb90448568930f2f0136a",
+        "4bc6f366570168cbdf29e91813c27fe4",
         "6b79bd268752784fca98840811523119",
         "6b79bd268752784fca98840811523119",
         "6b79bd268752784fca98840811523119",
@@ -1352,10 +1359,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("src/tls_bootstrap_not_durable_10310_tests.rs", &[
         "fb9cbfc28dac0193f60f894ba3c7e0d2",
-        "3641d6e37a0e53afd23a5bea7f83209f",
+        "120d298ce4c473acf401ee8b80784486",
         "23209e694abed853b0c90e7aa8e0dad5",
         "fd6718abe0242ed09b00dff17d1d9f87",
         "23209e694abed853b0c90e7aa8e0dad5",
+        "e2fb0938a0087882685aaf2bf427de84",
+        "e2fb0938a0087882685aaf2bf427de84",
     ]),
     ("src/transit_encryption.rs", &[
         "22761753e9ac4052ce0be3c5ed99a741",
@@ -1642,6 +1651,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "674acfab181c37667143d69af4092519",
         "674acfab181c37667143d69af4092519",
         "84553b182004901e541d3ad1a27eca8c",
+    ]),
+    ("tests/boot_exit_code_contract_9645.rs", &[
+        "5a5bb6c4b65997784247f45eedabb980",
+        "5a5bb6c4b65997784247f45eedabb980",
     ]),
     ("tests/boot_fail_closed_config_3166.rs", &[
         "7b710f626c7b2edc985d5f0647505af8",
@@ -2737,6 +2750,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/keygen_race_3772.rs", &[
         "0e87e3297a2e1e4bb68dac949f0ab169",
     ]),
+    ("tests/keyless_loopback_bootstrap_7251.rs", &[
+        "8a355cd6689188d16e35ce00f95625ff",
+        "8a355cd6689188d16e35ce00f95625ff",
+        "3e362591ad528a5114bf19310c885256",
+        "44ec3348ec5f97bbca7e5072bc31fa1b",
+    ]),
     ("tests/keypair_write_crash_injection_3146.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "03226bb38ddffcc8eda3eb9bbe0dc353",
@@ -2915,6 +2934,9 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "47d8485490937ad8f30afd50e2bb0e00",
         "47d8485490937ad8f30afd50e2bb0e00",
         "337f61c809e7ea7a82df6609d981ef07",
+    ]),
+    ("tests/mcp_tier_precedence_9868.rs", &[
+        "818d00ad70266975cc1c0eb3c82dbaeb",
     ]),
     ("tests/mcp_write_seals_10012.rs", &[
         "370049616cde8cf3c85d0d272b19a5f7",

@@ -464,7 +464,7 @@ contract). Under the default `standard` posture every knob keeps its
 own default (byte-identical legacy). SSOT: `src/security_profile.rs`.
 
 Pinned knobs (unset → pinned to the hard value; already-compliant →
-accepted; set-below-floor → boot REFUSED). All **31** of them, in `KNOBS`
+accepted; set-below-floor → boot REFUSED). All **32** of them, in `KNOBS`
 order — this table is mechanically pinned to the SSOT by SET equality in
 `src/security_profile.rs::tests::performance_md_pinned_knobs_table_matches_the_knobs_ssot_exactly`,
 so a knob can no longer be added to `KNOBS` without a row here, and a row
@@ -504,6 +504,7 @@ here cannot claim a hardening guarantee the binary does not enforce
 | `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` | *(unset)* — PERMISSIVE-shaped: the store-url file lax-perms hatch must be non-truthy; a truthy value (which would accept a group/world-readable `AI_MEMORY_STORE_URL_FILE`) REFUSES boot (#1927/#3813) |
 | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset)* — PERMISSIVE-shaped: the per-agent api-key file lax-perms hatch must be non-truthy; a truthy value (which would accept a group/world-readable `AI_MEMORY_AGENT_API_KEY_FILE`) REFUSES boot (#3781/#3813); the MCP forwarder's read of the same file (#9367) never honours the hatch |
 | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` — a forensic log whose chain tail cannot be established (an I/O error, or no parseable row in any non-empty file) REFUSES boot (exit 78, `doctor` exempt) instead of running without the forensic sink; the `standard` posture degrades with an ERROR, a metric, a doctor Critical and a signed outage row (#4199) |
+| `AI_MEMORY_MTLS_AGENT_BINDING` | `enforce` — mTLS client-certificate↔agent binding mode is `enforce`; `off`/`warn` refuse boot. Fails closed on mTLS listeners (`--mtls-allowlist`) without `AI_MEMORY_MTLS_AGENT_BINDING_MAP`; inert on non-mTLS listeners so standalone `asi-hard` daemons do not brick (#8357 / #10719) |
 
 In addition, `asi-hard` forces the config-backed governance knob
 `[governance].require_operator_pubkey` to `true` at the governance boot

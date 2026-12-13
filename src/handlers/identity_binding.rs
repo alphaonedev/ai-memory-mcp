@@ -242,13 +242,33 @@ const NO_LOAD_PUBLISHED: u64 = 0;
 /// (plain mutations) keep narrowing the map.
 const LOAD_SEQ_EXHAUSTED: u64 = u64::MAX;
 
-/// The published registry state: the map, the mutation epoch it was published
-/// at, and the sequence of the newest load that published. Kept behind ONE
-/// lock so every ticket comparison and the publication are a single critical
-/// section (#4066).
+/// #8588 — whether the in-memory `EnrolledAgentKeys` snapshot reflects an
+/// authoritative store load or a failed boot load (CBC-02).
+///
+/// Before #8588, a failed `list_agent_api_keys` at boot installed
+/// `EnrolledAgentKeys::empty()`, indistinguishable from a genuinely empty
+/// store. `require_key_bound_admin` then allowed `AI_MEMORY_ADMIN_HEADER_TRUST`
+/// bootstrap until a refresh succeeded. An explicit enum separates "known
+/// empty" (`Loaded` + empty map) from "unknown because boot load failed"
+/// (`LoadFailed`), so `LoadFailed` fails closed on credential routes until an
+/// authoritative refresh transitions it to `Loaded`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryLoadState {
+    /// Populated by a successful boot load, explicit construction, or refresh.
+    Loaded,
+    /// Boot load failed and no subsequent refresh has succeeded yet; an empty
+    /// map in this state is UNKNOWN, never "known empty".
+    LoadFailed,
+}
+
+/// The published registry state: the map, its load-state provenance (#8588),
+/// the mutation epoch it was published at, and the sequence of the newest load
+/// that published. Kept behind ONE lock so every ticket comparison, snapshot
+/// read, and publication are a single critical section (#4066, #8588).
 #[derive(Debug)]
 struct Published {
     map: std::sync::Arc<std::collections::HashMap<String, String>>,
+    load_state: RegistryLoadState,
     epoch: u64,
     last_load_seq: u64,
 }
@@ -289,12 +309,21 @@ enum LoadInstall {
 }
 
 impl EnrolledAgentKeys {
-    /// Seed the registry from an already-loaded map (generation 0).
+    /// Seed the registry from an already-loaded map (generation 0,
+    /// [`RegistryLoadState::Loaded`]).
     #[must_use]
     pub fn from_map(map: std::collections::HashMap<String, String>) -> Self {
+        Self::with_state(map, RegistryLoadState::Loaded)
+    }
+
+    fn with_state(
+        map: std::collections::HashMap<String, String>,
+        load_state: RegistryLoadState,
+    ) -> Self {
         Self {
             inner: std::sync::RwLock::new(Published {
                 map: std::sync::Arc::new(map),
+                load_state,
                 epoch: 0,
                 last_load_seq: NO_LOAD_PUBLISHED,
             }),
@@ -318,10 +347,26 @@ impl EnrolledAgentKeys {
         self
     }
 
-    /// An EMPTY registry — the inert posture (see [`enforce_for_request`]).
+    /// An EMPTY registry with [`RegistryLoadState::Loaded`] — genuine empty
+    /// bootstrap posture.
     #[must_use]
     pub fn empty() -> Self {
         Self::from_map(std::collections::HashMap::new())
+    }
+
+    /// #8588 — an EMPTY registry whose boot load FAILED
+    /// ([`RegistryLoadState::LoadFailed`]).
+    ///
+    /// Credential routes treat this state as UNKNOWN and refuse
+    /// `AI_MEMORY_ADMIN_HEADER_TRUST` bootstrap fail-closed until an
+    /// authoritative [`refresh_agent_keys`] succeeds and transitions the
+    /// registry to [`RegistryLoadState::Loaded`].
+    #[must_use]
+    pub fn load_failed() -> Self {
+        Self::with_state(
+            std::collections::HashMap::new(),
+            RegistryLoadState::LoadFailed,
+        )
     }
 
     /// Cheap read: bump the `Arc` refcount and drop the lock immediately.
@@ -332,9 +377,43 @@ impl EnrolledAgentKeys {
     /// (CONCURRENCY-18).
     #[must_use]
     pub fn snapshot(&self) -> std::sync::Arc<std::collections::HashMap<String, String>> {
+        self.snapshot_with_state().0
+    }
+
+    /// #8588 / #3418 single-snapshot read: atomically return BOTH the enrolled
+    /// key map and its [`RegistryLoadState`] under one read lock, so callers
+    /// never observe a torn pair across a refresh boundary.
+    #[must_use]
+    pub fn snapshot_with_state(
+        &self,
+    ) -> (
+        std::sync::Arc<std::collections::HashMap<String, String>>,
+        RegistryLoadState,
+    ) {
         match self.inner.read() {
-            Ok(g) => std::sync::Arc::clone(&g.map),
-            Err(poisoned) => std::sync::Arc::clone(&poisoned.into_inner().map),
+            Ok(g) => (std::sync::Arc::clone(&g.map), g.load_state),
+            Err(poisoned) => {
+                let g = poisoned.into_inner();
+                (std::sync::Arc::clone(&g.map), g.load_state)
+            }
+        }
+    }
+
+    /// Current [`RegistryLoadState`] (`Loaded` vs `LoadFailed`, #8588).
+    #[must_use]
+    pub fn load_state(&self) -> RegistryLoadState {
+        self.snapshot_with_state().1
+    }
+
+    /// `true` ONLY when the registry is [`RegistryLoadState::Loaded`] AND has
+    /// zero enrolled keys (#8588). A [`RegistryLoadState::LoadFailed`] registry
+    /// always returns `false` (unknown is never known-empty).
+    #[must_use]
+    pub fn is_known_empty(&self) -> bool {
+        let (map, state) = self.snapshot_with_state();
+        match state {
+            RegistryLoadState::Loaded => map.is_empty(),
+            RegistryLoadState::LoadFailed => false,
         }
     }
 
@@ -471,7 +550,12 @@ impl EnrolledAgentKeys {
             return LoadInstall::Superseded;
         }
         guard.last_load_seq = ticket.seq;
-        if *guard.map == map {
+        // #8588: a successful authoritative load transitions `LoadFailed` ->
+        // `Loaded` even when the store is genuinely empty (where `*guard.map ==
+        // map` would otherwise have left `load_state` stuck at `LoadFailed`).
+        let recovered_from_failed_load = matches!(guard.load_state, RegistryLoadState::LoadFailed);
+        guard.load_state = RegistryLoadState::Loaded;
+        if !recovered_from_failed_load && *guard.map == map {
             return LoadInstall::Unchanged;
         }
         guard.map = std::sync::Arc::new(map);

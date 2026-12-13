@@ -250,6 +250,19 @@ DAEMON_FPR="$(openssl x509 -in "$DAEMON_SERVER_CERT" -outform DER 2>/dev/null | 
 } >"$PEER_FP_FILE"
 chmod 0644 "$PEER_FP_FILE"
 
+# mTLS client-certificate-to-agent binding map (#8357 / #10719): `asi-hard`
+# pins AI_MEMORY_MTLS_AGENT_BINDING=enforce, which fails closed at boot when
+# `--mtls-allowlist` is configured without AI_MEMORY_MTLS_AGENT_BINDING_MAP.
+MTLS_AGENT_BINDING_MAP="$RUN_DIR/mtls-agent-binding.map"
+CLIENT_GOOD_FPR="$(grep -Ev '^[[:space:]]*(#|$)' "$MTLS_ALLOWLIST" | head -n1 | tr -d '[:space:]')"
+[ -n "$CLIENT_GOOD_FPR" ] || die "repro: failed to read client-good fingerprint from $MTLS_ALLOWLIST"
+{
+  printf '# enterprise-federation-repro mTLS cert->agent binding map (#8357 / #10719).\n'
+  printf '# Binds client-good.crt to %s for enforced mTLS API requests.\n' "$DAEMON_AGENT_ID"
+  printf '%s %s\n' "$CLIENT_GOOD_FPR" "$DAEMON_AGENT_ID"
+} >"$MTLS_AGENT_BINDING_MAP"
+chmod 0644 "$MTLS_AGENT_BINDING_MAP"
+
 TEMPLATE_ENV="$REPO_ROOT/docs/deploy/enterprise-federation.env"
 [ -f "$TEMPLATE_ENV" ] || die "certified posture template missing: $TEMPLATE_ENV"
 {
@@ -260,6 +273,7 @@ TEMPLATE_ENV="$REPO_ROOT/docs/deploy/enterprise-federation.env"
   printf '\n# --- per-deployment values (posture controls #9/#10/#11-12 + audit custody) ---\n'
   printf 'AI_MEMORY_FED_TRUST_DOMAIN=%s\n' "$FED_TRUST_DOMAIN"
   printf 'AI_MEMORY_FED_PEER_FINGERPRINTS=%s\n' "$PEER_FP_FILE"
+  printf 'AI_MEMORY_MTLS_AGENT_BINDING_MAP=%s\n' "$MTLS_AGENT_BINDING_MAP"
   # Valid JSON, one peer scoped to a REAL namespace (never a bare `**`). The
   # value is SINGLE-QUOTED so that `set -a; . posture.env` preserves the JSON
   # verbatim — an unquoted RHS has its double-quotes stripped by shell quote

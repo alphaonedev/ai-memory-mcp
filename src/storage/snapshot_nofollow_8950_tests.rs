@@ -409,6 +409,12 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/keys/roles.rs", 1),
     ("src/log_paths.rs", 5),
     ("src/logging.rs", 2),
+    // #7251: production key creation routes through
+    // `snapshot_file::open_new_private_io` (`O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC`,
+    // mode `0o600`); the 2 sites are `fs::write` fixtures inside
+    // `#[cfg(test)] mod tests`. Guard:
+    // `loopback_key_bootstrap::tests::refuses_symlink_at_key_path_or_key_dir`.
+    ("src/loopback_key_bootstrap.rs", 2),
     ("src/main.rs", 2),
     ("src/mcp/shutdown.rs", 1),
     ("src/mcp/tools/skill_export.rs", 3),

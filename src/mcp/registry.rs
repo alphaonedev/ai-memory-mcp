@@ -1834,10 +1834,16 @@ mod d1_6_987_tests {
     /// (`tests/budget_tokens.rs`) and must be re-blessed into the five
     /// `tests/snapshots/tools_list_*.json` profiles.
     const PROPERTY_ADDITIONS: &[(&str, &[&str])] = &[
-        // #2258 — bitemporal validity on the write schema.
+        // #2258, #3171/#9554 — bitemporal validity + v2 write attestation envelope on the write schema.
         (
             "memory_store",
-            &["valid_from", "valid_until", "citations", "source_span"],
+            &[
+                "valid_from",
+                "valid_until",
+                "citations",
+                "source_span",
+                "write_v2",
+            ],
         ),
         // #3011 — optional signal TTL, wiring `signals.expires_at`.
         ("memory_signal_send", &["ttl_secs"]),

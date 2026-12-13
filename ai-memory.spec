@@ -18,7 +18,7 @@ and federated agent fleets. 104 MCP tools (--profile full; 7 core), 106 HTTP
 API routes across 92 unique paths, and 100 CLI subcommands (SAL build with
 sal,sal-postgres). Schema v109 with SQLite (SQLCipher) and PostgreSQL 19.0 /
 Apache AGE 1.7.0 / pgvector 0.8.7 parity, hybrid FTS5 and semantic recall,
-TOON compact format, hardened asi-hard security posture (31 knobs, 25
+TOON compact format, hardened asi-hard security posture (32 knobs, 25
 Enterprise-Federation doctor checks), and Ed25519 write attestation.
 
 %prep

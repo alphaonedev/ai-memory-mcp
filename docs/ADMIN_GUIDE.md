@@ -7,7 +7,7 @@ layout: doc
 
 `ai-memory` is an open-source (Apache License 2.0), AI-agnostic memory management substrate. It works with **any MCP-compatible AI client** -- including Claude AI, OpenAI ChatGPT, xAI Grok, Gemini, Meta Llama, and others. The HTTP API and CLI are completely platform-independent.
 
-**Key features for admins (v1.0.0 GA):** no memory content in context until recall (replaces built-in auto-memory; the MCP tool schemas still cost a fixed per-request budget), TOON compact default response format (79% smaller than JSON), MCP prompts for proactive AI behavior (`recall-first`, `memory-workflow`), 4 feature tiers (keyword → autonomous, with any LLM backend post-#1067 — local Ollama, xAI Grok, OpenAI, Anthropic, Gemini, etc.), Ed25519 write & link attestation, a **22-event hook pipeline** (10 wired in production; 12 post/notify variants unwired at v1.0.0 — see [`hook-pipeline.md`](hook-pipeline.html)), sidechain transcripts, certified **PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** backend, capabilities v3, enforcing permissions + A2A 1.0 approvals, **31 pinned `asi-hard` knobs**, and **25 `ai-memory doctor --posture enterprise-federation` checks**. Coverage is held above the ≥92% project bar; historical baselines live on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and in `CHANGELOG.md`.
+**Key features for admins (v1.0.0 GA):** no memory content in context until recall (replaces built-in auto-memory; the MCP tool schemas still cost a fixed per-request budget), TOON compact default response format (79% smaller than JSON), MCP prompts for proactive AI behavior (`recall-first`, `memory-workflow`), 4 feature tiers (keyword → autonomous, with any LLM backend post-#1067 — local Ollama, xAI Grok, OpenAI, Anthropic, Gemini, etc.), Ed25519 write & link attestation, a **22-event hook pipeline** (10 wired in production; 12 post/notify variants unwired at v1.0.0 — see [`hook-pipeline.md`](hook-pipeline.html)), sidechain transcripts, certified **PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** backend, capabilities v3, enforcing permissions + A2A 1.0 approvals, **32 pinned `asi-hard` knobs**, and **25 `ai-memory doctor --posture enterprise-federation` checks**. Coverage is held above the ≥92% project bar; historical baselines live on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) and in `CHANGELOG.md`.
 
 > **Maturity framing (v1.0.0 GA).** **Singleton local-first MCP SQLite** (T1/T2 in the [architectures matrix](https://alphaonedev.github.io/ai-memory-mcp/architectures.html)) and **Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7** are **v1.0.0 GA** (certified in-PR via `cert-postgres-age.yml` and 25 machine-verified posture checks; 84 of 97 HTTP paths PG-supported and 13 fail-closed `501`, while `ai-memory mcp` stdio remains SQLite-only). Secure defaults are ON at v1.0.0 GA: daemon listeners serve HTTPS/TLS only (zero-plaintext), `permissions.mode` defaults to `enforce`, HTTP direct-write agent attestation defaults ON, and federation envelope/write/signal signatures, nonces, and peer enrollment default ON. See [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html) and the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html) for exact scope boundaries.
 
@@ -1174,6 +1174,23 @@ pre-v0.9 permissive posture (unsigned → `claimed`); any other value falls
 through to the required default, so a typo fails closed. Agent registration
 itself landed earlier as Task 1.3.
 
+- **Signed writes and `on_conflict=version` (#9554):** `title` is part of the
+  signed `SignableWrite` envelope. When a signed store specifies
+  `on_conflict=version` and the title already exists (requiring a server-side
+  rename), the server refuses with `409 SIGNED_CONFLICT_RENAME_REFUSED` naming
+  `on_conflict=version` rather than verifying over a renamed title or
+  persisting an invalid `metadata.write_signature`. Retry with a unique title
+  or `on_conflict=merge`.
+- **Signed writes across mismatched secret-screen modes (#9555):** Forwarded
+  stores carry the signer's active `AI_MEMORY_SECRET_SCREEN_MODE` via the
+  `X-AI-Memory-Secret-Screen-Mode` header. When the signer's screening is at
+  least as strict as the daemon's (e.g., signer `redact`, daemon `off`), the
+  daemon accepts and stores the verified redacted copy as `agent_attested`.
+  When the signer is less strict than the daemon (e.g., signer `off`, daemon
+  `redact` or `refuse`) and secret screening alters or rejects the payload, the
+  daemon fails closed with `403 SECRET_SCREEN_MODE_MISMATCH` naming both modes
+  without echoing any secret text.
+
 ### Resolution precedence
 
 **CLI and MCP (process-scoped):**
@@ -1677,57 +1694,23 @@ Since #2448 the accept-any posture is **refused by default**: the flag alone no 
 
 **For untrusted networks, ALWAYS use mTLS in both directions AND pin peer server certs.** Set `--client-cert` + `--client-key` on the daemon, `--mtls-allowlist` on the peer's `serve`, and `AI_MEMORY_FED_PEER_FINGERPRINTS` on both.
 
-#### Any valid mTLS peer can dump the full database (issue #239)
+#### Peer namespace scope and private-row visibility on `/sync/since` (issues #239, #948, #8261)
 
-> **OPERATOR ADVISORY — mTLS certificates are full trust anchors.**
-> A compromised peer cert grants access to **every memory in the
-> database**. The sync substrate's threat model trusts the cert and
-> stops there. There is no per-memory authorization layer behind it.
+> **This section previously stated that any valid mTLS peer can paginate the entire database including other agents' `scope: private` memories. That is no longer true — do not re-introduce the old claim.**
 
-`GET /api/v1/sync/since?since=<old-ts>` (or omit `since` to start from
-the epoch) paginates the **entire database**, including:
+`GET /api/v1/sync/since` is **default-deny by namespace and non-bypassable on private-row visibility**:
 
-- `scope: private` memories from other agents' namespaces
-- Memories that `/recall` would have filtered for visibility
-- Memories with `agent_id` belonging to other principals
-- Operator-signed governance rules (the `governance_rules` table is
-  exposed for federation parity)
-- Reflection chains and persona artifacts
-
-This is **documented and intentional** — the trust boundary IS the
-mTLS cert. Sync endpoints deliberately bypass the per-memory
-visibility filtering used by `/recall` because federation needs the
-full row to merge correctly (CRDT-style). The implication is the
-operator must treat every entry on the `--mtls-allowlist` as a
-full-database read principal.
+1. **Per-peer namespace allowlist (`AI_MEMORY_FED_PEER_ATTESTATION`).** Each enrolled peer is mapped to `allowed_namespaces` (for `/sync/since`) and `allowed_sender_agent_ids` (for `/sync/push`). A peer with no scope row receives an empty page (`scope_status: "no_allowlist_default_deny"`) unless the node has **no** configured allowlist and the operator sets the legacy migration knob `AI_MEMORY_FED_SYNC_TRUST_PEER=1` (which the enterprise posture check flags as a weakening and `AI_MEMORY_FED_PEER_ATTESTATION` overrides once configured).
+2. **Outbound peer scope (`AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`).** The serving node additionally enforces the authenticated peer's outbound namespace scope before reading the store.
+3. **Non-bypassable private-row visibility (`is_readable_on_query`, #8261).** Every candidate memory projected by `/sync/since` (on both the `since` and `after_seq` paths, and on both SQLite and PostgreSQL) is filtered through `is_readable_on_query` against the resolved federation caller. A `scope: private` memory (or an absent-scope private-by-default memory) owned by another agent is **never** projected to a non-owner / non-inbox-target peer — neither `metadata.federation_share = true` nor `AI_MEMORY_FED_SYNC_TRUST_PEER=1` bypasses private visibility. Legitimate `scope: shared` and `scope: collective` rows, rows owned by the pulling peer, and inbox rows addressed via `target_agent_id` project cleanly within the peer's allowed namespaces.
 
 **Required operator discipline:**
 
-1. **Allowlist only peers you fully trust at the database level.**
-   Treat each fingerprint as "this principal can read everything".
-   Do not allowlist peers operated by other tenants, other security
-   zones, or other regulatory contexts.
-2. **Compromise model: a peer cert leak == full DB leak.** Plan for
-   cert rotation if a peer host is compromised. SHA-256 fingerprints
-   are easy to rotate (`openssl x509 -outform DER | sha256sum` →
-   replace the line in the allowlist file → SIGHUP `serve`).
-3. **Per-host cert separation.** Issue a distinct client cert per
-   peer host (not a wildcard CA-signed cert that any host could
-   reissue from). This narrows the blast radius of a single host
-   compromise to that host's fingerprint.
-4. **Audit the allowlist on every deployment.** The fingerprint set
-   is the security perimeter — review it the same way you'd review a
-   firewall rule.
-5. **Cross-tenant separation requires separate databases.** If two
-   tenants need isolated memory but want federation within each
-   tenant, run two `ai-memory serve` processes on different ports
-   with non-overlapping `--mtls-allowlist` files. The sync substrate
-   does not enforce namespace-level tenancy across mTLS peers.
+1. **Enroll explicit per-peer namespace allowlists** in `AI_MEMORY_FED_PEER_ATTESTATION` and `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`; leave `AI_MEMORY_FED_SYNC_TRUST_PEER` unset in production.
+2. **Per-host cert separation and rotation.** Issue a distinct client cert per peer host and bind fingerprints to peer ids via `AI_MEMORY_FED_CERT_PEER_BINDING_MAP` (`enforce` mode).
+3. **Cross-tenant separation.** For strict tenant isolation across shared/collective rows, run separate `ai-memory serve` instances with non-overlapping `--mtls-allowlist` and `AI_MEMORY_FED_PEER_ATTESTATION` configurations.
 
-**Shipped peer scope and sender controls.** `AI_MEMORY_FED_PEER_ATTESTATION`
-maps peer ids to `allowed_namespaces` for `/sync/since` and
-`allowed_sender_agent_ids` for `/sync/push`. Issues
-[#238](https://github.com/alphaonedev/ai-memory-mcp/issues/238) and
+Issues [#238](https://github.com/alphaonedev/ai-memory-mcp/issues/238) and
 [#717](https://github.com/alphaonedev/ai-memory-mcp/issues/717) are closed;
 their v0.7 substrate disposition cites [PR #716](https://github.com/alphaonedev/ai-memory-mcp/pull/716).
 That closure does not mean certificate SAN extraction shipped.
@@ -1799,7 +1782,7 @@ ai-memory serve --tls-cert server.pem --tls-key server.key \
   --mtls-allowlist ./peers.allow --check
 ```
 
-- `AI_MEMORY_MTLS_AGENT_BINDING=off|warn|enforce` sets the posture. The default is `enforce` when the map is set and `off` when it is not, so an existing deployment with no map boots unchanged. An empty or unknown value refuses boot. An explicit `warn` or `enforce` with no map refuses boot (the operator asked for a binding that has nothing to bind).
+- `AI_MEMORY_MTLS_AGENT_BINDING=off|warn|enforce` sets the posture. The default is `enforce` when the map is set and `off` when it is not, so an existing deployment with no map boots unchanged. Under `AI_MEMORY_SECURITY_PROFILE=asi-hard`, `AI_MEMORY_MTLS_AGENT_BINDING` is pinned to `enforce` (`off`/`warn` refuse boot). An empty or unknown value refuses boot. On an mTLS listener (`--mtls-allowlist` configured), `warn` or `enforce` with no map refuses boot (fail closed); on a non-mTLS listener (no `--mtls-allowlist`), `warn` or `enforce` with no map is INERT (logs a warning rather than bricking standalone `asi-hard` daemons).
 - `enforce`: a request whose `X-Agent-Id` differs from the certificate's agent is refused `403 agent_id_certificate_mismatch`. A request with no `X-Agent-Id` acts as the certificate's agent. An enrolled per-agent api key (#2044) for a different agent is refused the same way, with or without `X-Agent-Id`, whatever `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` says.
 - A certificate on `--mtls-allowlist` that is not in the map cannot claim an agent id the map binds to another certificate: under `enforce` that request is refused `403 agent_id_certificate_mismatch` on every route (audit actor `anonymous:cert-unmapped`). An unmapped certificate claiming an id the map does not bind keeps the claimed id (binding `claimed`), as before #8357.
 - `warn`: the request is served as the certificate's agent (the header is rewritten; a differing per-agent key does not win) and a warning is logged. An unmapped certificate claiming a bound id is served as claimed, with a `warn` audit row.

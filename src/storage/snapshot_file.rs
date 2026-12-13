@@ -304,6 +304,10 @@ pub(crate) fn symlink_refusal(dest: &Path) -> String {
     )
 }
 
+fn inspect_io_err(e: std::io::Error, path: &Path) -> anyhow::Error {
+    anyhow::Error::new(e).context(format!("inspecting {}", path.display()))
+}
+
 /// Refuse `dest` when ANY entry sits at its final component, inspected with
 /// `symlink_metadata` (never follows): a symlink — dangling, to a file or to a
 /// directory — gets [`symlink_refusal`]; anything else gets
@@ -317,13 +321,17 @@ pub(crate) fn refuse_occupied(dest: &Path, what: &str) -> Result<()> {
         Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
         Ok(_) => anyhow::bail!("refusing to overwrite existing {what} {}", dest.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(anyhow::Error::new(e).context(format!("inspecting {}", dest.display()))),
+        Err(e) => Err(inspect_io_err(e, dest)),
     }
 }
 
 /// Open a NEW owner-only file for read and write: `create_new` (`O_EXCL`,
-/// which also refuses a symlink, dangling or not) plus `O_NOFOLLOW`.
-fn open_new_private(path: &Path) -> Result<std::fs::File> {
+/// which also refuses a symlink, dangling or not) plus `O_NOFOLLOW | O_CLOEXEC`.
+///
+/// Returns the raw [`std::io::Result`] so callers that need to distinguish
+/// `ErrorKind::AlreadyExists` (such as `#7251` loopback key bootstrap) can
+/// match directly while sharing the single no-follow creation primitive.
+pub(crate) fn open_new_private_io(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -333,9 +341,13 @@ fn open_new_private(path: &Path) -> Result<std::fs::File> {
             .mode(OWNER_ONLY_MODE)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    options
-        .open(path)
-        .with_context(|| format!("creating {}", path.display()))
+    options.open(path)
+}
+
+/// Open a NEW owner-only file for read and write: `create_new` (`O_EXCL`,
+/// which also refuses a symlink, dangling or not) plus `O_NOFOLLOW`.
+fn open_new_private(path: &Path) -> Result<std::fs::File> {
+    open_new_private_io(path).with_context(|| format!("creating {}", path.display()))
 }
 
 /// The ONE `link(2)` call of the publish (the test seam sees every call).
@@ -384,6 +396,10 @@ pub(crate) mod seam {
         static DIR_SYNCS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
         static STEP_AT: Cell<Option<(Step, i32, u32)>> = const { Cell::new(None) };
     }
+
+    /// Test-seam errno constants shared with sibling unit-test modules (#10355).
+    pub(crate) const ERRNO_EIO: i32 = libc::EIO;
+    pub(crate) const ERRNO_ENOSPC: i32 = libc::ENOSPC;
 
     /// Fail every later `step` of this thread with `errno` (#10214).
     pub(crate) fn inject_step_errno(step: Step, errno: i32) {
@@ -619,7 +635,7 @@ pub(crate) fn refuse_symlink(dest: &Path) -> Result<()> {
         Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(anyhow::Error::new(e).context(format!("inspecting {}", dest.display()))),
+        Err(e) => Err(inspect_io_err(e, dest)),
     }
 }
 
@@ -687,6 +703,54 @@ pub(crate) fn write_replacing(dest: &Path, what: &'static str, bytes: &[u8]) -> 
     refuse_symlink(dest)?;
     let mut stage = stage_in_private_dir(dest, what)?;
     stage.write_all(bytes)?;
+    stage.sync_file()?;
+    stage.verify_identity()?;
+    refuse_symlink(dest)?;
+    rename_replacing(&stage.name.path, dest)
+        .with_context(|| format!("replacing {what} {} (#10214)", dest.display()))?;
+    stage.name.armed = false;
+    Ok(sync_parent_dir(dest, what))
+}
+
+/// [`write_replacing`] that preserves the existing regular file's Unix mode
+/// bits when `dest` already exists (#10355). For a host-owned config file
+/// (such as `~/.claude/settings.json`), the mode is settled through the
+/// staged handle (`fchmod`, never by name) before fsync and atomic rename;
+/// when `dest` does not exist yet, it lands owner-only (`0o600`). A symlink
+/// at `dest` is refused, never followed.
+///
+/// # Errors
+/// Not written: a symlink sits at `dest`, or inspecting `dest`, staging,
+/// writing, setting permissions, fsyncing, or renaming fails.
+pub(crate) fn write_replacing_preserving_mode(
+    dest: &Path,
+    what: &'static str,
+    bytes: &[u8],
+) -> Result<Durability> {
+    #[cfg(not(unix))]
+    refuse_symlink(dest)?;
+    #[cfg(unix)]
+    let existing_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::symlink_metadata(dest) {
+            Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
+            Ok(meta) => Some(meta.permissions().mode() & PERMISSION_BITS),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(inspect_io_err(e, dest));
+            }
+        }
+    };
+    let mut stage = stage_in_private_dir(dest, what)?;
+    stage.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(mode) = existing_mode {
+        use std::os::unix::fs::PermissionsExt;
+        stage
+            .file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("preserving mode {mode:o} for {what} {}", dest.display()))?;
+    }
     stage.sync_file()?;
     stage.verify_identity()?;
     refuse_symlink(dest)?;

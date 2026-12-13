@@ -100,6 +100,29 @@ pub fn handle_kg_invalidate(
         validate::validate_expires_at_format(ts).map_err(|e| e.to_string())?;
     }
 
+    // #9708: resolve the enforced caller and read the source row ONCE via
+    // `db::get_any` (unfiltered by lifecycle state, matching the #3270 authz
+    // rule so a hidden/contaminated/archived/quarantined/tombstoned row keeps
+    // its real namespace and owner instead of collapsing into `None`).
+    //
+    // A failed read is ALWAYS returned as a sanitized error (never folded into
+    // `DEFAULT_NAMESPACE`). An absent source row (orphan edge) refuses
+    // fail-closed with `SOURCE_MEMORY_NOT_FOUND` (matching the HTTP twin in
+    // `src/handlers/kg.rs`) whenever an enforced caller is active OR K9/K10
+    // permission rules (static or synthetic) are active, so neither the K9/K10
+    // namespace scope nor the #1778 owner gate can ever be bypassed by an
+    // orphan edge.
+    let enforced_caller = crate::identity::resolve_read_visibility_caller();
+    let source_mem = db::get_any(conn, source_id)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("kg_invalidate source lookup", e))?;
+    if source_mem.is_none()
+        && (enforced_caller.is_some()
+            || !crate::permissions::active_permission_rules().is_empty()
+            || !crate::approvals::list_synthetic_rules().is_empty())
+    {
+        return Err(crate::errors::msg::SOURCE_MEMORY_NOT_FOUND.into());
+    }
+
     // v0.7.0 K9 (#628 H5/H6/I1 follow-up): the unified permission
     // pipeline must gate `kg_invalidate` symmetrically with
     // `handle_link`. Without this gate, a cross-tenant call could
@@ -110,10 +133,10 @@ pub fn handle_kg_invalidate(
     // applies to both create-link and invalidate-link.
     {
         use crate::permissions::{Op, PermissionContext, Permissions};
-        let link_ns = match db::get(conn, source_id) {
-            Ok(Some(m)) => m.namespace,
-            _ => crate::DEFAULT_NAMESPACE.to_string(),
-        };
+        let link_ns = source_mem.as_ref().map_or_else(
+            || crate::DEFAULT_NAMESPACE.to_string(),
+            |m| m.namespace.clone(),
+        );
         // #3171 — bind the K9 permission SUBJECT to the enforced-read caller
         // (see `resolve_governance_subject`). This op NULLs a signed link's
         // `signature` and resets `attest_level` to `unsigned` permanently, so a
@@ -157,25 +180,25 @@ pub fn handle_kg_invalidate(
         }
     }
 
-    // #1778 — owner gate: refuse invalidating a link ROOTED at a source memory
-    // owned by a DIFFERENT agent (the MCP kg_invalidate path lacked the
-    // caller-owns-source check its HTTP twin #938 enforces, leaving a
-    // cross-owner edge-tamper primitive). Keyed on the enforced-read caller
-    // (`resolve_read_visibility_caller`) so it fires ONLY when AI_MEMORY_AGENT_ID
-    // is set (multi-tenant opt-in); single-operator trust-all default unchanged.
-    if let Some(caller) = crate::identity::resolve_read_visibility_caller()
-        && let Some(src) = db::get(conn, source_id)
-            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?
-        && !crate::visibility::caller_owns_for_mutation(
-            &src,
-            &caller,
+    // #1778 / #9708 — owner gate: refuse invalidating a link ROOTED at a
+    // source memory owned by a DIFFERENT agent, or whose source row is absent.
+    // Keyed on the enforced-read caller (`resolve_read_visibility_caller`) so
+    // it fires ONLY when AI_MEMORY_AGENT_ID is set (multi-tenant opt-in);
+    // single-operator trust-all default unchanged.
+    if let Some(ref caller) = enforced_caller {
+        let Some(ref src) = source_mem else {
+            return Err(crate::errors::msg::SOURCE_MEMORY_NOT_FOUND.into());
+        };
+        if !crate::visibility::caller_owns_for_mutation(
+            src,
+            caller,
             false,
             crate::identity::owner_stamp::MutationSite::sqlite(
                 crate::identity::owner_stamp::funnel::KG_INVALIDATE,
             ),
-        )
-    {
-        return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
+        ) {
+            return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
+        }
     }
 
     // #3203 — stamp the ACTING principal on the `memory_link.invalidated`

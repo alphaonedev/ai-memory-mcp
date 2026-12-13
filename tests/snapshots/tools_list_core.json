@@ -131,6 +131,13 @@
               "string",
               "null"
             ]
+          },
+          "write_v2": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
           }
         },
         "required": [

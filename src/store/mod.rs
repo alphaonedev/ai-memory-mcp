@@ -5958,6 +5958,22 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10142 — load a reflection and its outbound `reflects_on` edges inside
+    /// ONE consistent read snapshot, refusing any visible sealed reflection or
+    /// sealed `reflects_on` source with [`StoreError::SealedExportRefused`]
+    /// BEFORE any at-rest decryption, and hiding invisible rows (plain or
+    /// sealed) as [`StoreError::NotFound`] (no sealed-or-not oracle).
+    /// Default returns `UnsupportedCapability` (fail closed).
+    async fn load_reflection_for_export(
+        &self,
+        _ctx: &CallerContext,
+        _memory_id: &str,
+    ) -> StoreResult<ReflectionExportBundle> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LOAD_REFLECTION_FOR_EXPORT".to_string(),
+        })
+    }
+
     /// #3064 batch D — I4 transcript-union walk (`memory_replay`).
     /// Read-only. Default returns `UnsupportedCapability`.
     async fn replay_transcript_union(
@@ -7029,6 +7045,18 @@ pub struct OutboundReflectsOn {
     pub attest_level: String,
     /// Edge `created_at` (canonical micros+Z on postgres).
     pub created_at: String,
+}
+
+/// #10142 — a reflection memory and its outbound `reflects_on` edges, both
+/// proven visible and unsealed inside ONE read snapshot before any at-rest
+/// decryption.
+#[derive(Debug, Clone)]
+pub struct ReflectionExportBundle {
+    /// The verified unsealed reflection memory.
+    pub reflection: Memory,
+    /// Outbound `reflects_on` edges whose target memories were verified visible
+    /// and unsealed in the same read snapshot.
+    pub edges: Vec<OutboundReflectsOn>,
 }
 
 /// #3064 batch D — one I4 replay union row (link + transcript

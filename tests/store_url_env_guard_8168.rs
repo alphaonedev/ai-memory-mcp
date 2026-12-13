@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 744;
+const STATICS_TABLE_ROWS: usize = 747;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -6563,6 +6563,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ),
     ("src/federation/signing.rs", "M"),
     ("src/federation/sync_daemon_push.rs", "RESCAN"),
+    (
+        concat!("src", "/federation/sync_daemon_push.rs"),
+        "TIE_CURSORS",
+    ),
     ("src/governance/audit.rs", "CHAIN"),
     ("src/governance/audit.rs", "DEFERRED_FORENSIC_OUTAGES"),
     ("src/governance/audit.rs", "LOCK"),
@@ -6827,6 +6831,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "SERIAL",
     ),
     ("tests/federation_transition_nonce_4024.rs", "FED_ENV_LOCK"),
+    (
+        "tests/federation_visibility_non_bypassable_8261.rs",
+        "ENV_LOCK",
+    ),
     ("tests/federation_write_ns_scope_2447.rs", "ENV_LOCK"),
     ("tests/federation_write_ns_scope_2447_pg.rs", "FED_ENV_LOCK"),
     ("tests/forensic/wt1e_chain_test.rs", "M"),
@@ -6914,6 +6922,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("tests/link_restore_10414.rs", "DAG_LOCK"),
     ("tests/mcp_agent_id_env_isolation_3475.rs", "LOCK"),
     ("tests/mcp_driver_text_closed_3761.rs", "ENV_LOCK"),
+    ("tests/mcp_orphan_owner_gate_9708.rs", "ENV_LOCK"),
     ("tests/memory_verify.rs", "ENV_GUARD"),
     ("tests/migrate_lineage_roundtrip_3435.rs", "FLAG_LOCK"),
     ("tests/mtls_agent_binding_8357.rs", "LOCK"),
@@ -6994,7 +7003,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 369, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 372, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

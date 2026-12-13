@@ -964,6 +964,7 @@ const SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON: &str =
 /// v0.9.0 G13-mem (#1859) — endpoint content-id read for the lineage-DAG
 /// `memory_links.source_cid`/`target_cid` mirror stamp.
 const SQL_SELECT_CID_BY_ID: &str = "SELECT cid FROM memories WHERE id = $1";
+const ERR_READ_SOURCE_CID: &str = "read source cid";
 const SQL_LOAD_AGE: &str = "LOAD 'age'";
 // #7101 — keep the configured app schema for relational writes after AGE.
 // As in after_connect, preserve the current path; true confines it to this tx.
@@ -8800,6 +8801,13 @@ impl PostgresStore {
     /// returns the count. Reached through the concrete `PostgresStore`
     /// (`as_any().downcast_ref`, #2587 precedent), not a new trait method.
     ///
+    /// #9605 audit note: `_ctx` is intentionally NOT filtered by row owner —
+    /// this method is the admin-only bulk-forget backend (exact parity with
+    /// `SqliteStore::forget` / `db::forget`), reachable in production ONLY
+    /// through `handlers::memories_query::forget_memories` immediately behind
+    /// `admin_role::require_admin` (#942/#956). Non-admin callers cannot reach
+    /// it (MCP `memory_forget` routes through owner-scoped `db::forget_for_caller`).
+    ///
     /// # Errors
     ///
     /// The same errors as `MemoryStore::forget`.
@@ -14461,27 +14469,74 @@ impl PostgresStore {
         // NULL, byte-identical to the legacy row shape. The cids are NOT in
         // the Ed25519 `SignableLink` preimage (COND 2 — advisory columns,
         // not attested claims).
-        // #10386 + #8890 — a restored link keeps the cid it carried, whatever
-        // the DAG flag says; only an absent one is derived on `tx` (so an
-        // uncommitted promote clone is visible) or NULL.
+        // #10386 + #8890 + #9487 — `link_internal_in_tx` writes exclusively to
+        // live `memory_links` after the `memories` FK pre-flight above (which
+        // already refuses absent/archived endpoints with `InvalidInput`). When
+        // a restored link carries a `source_cid` or `target_cid`, verify it
+        // against the live endpoint's stored `memories.cid` on `tx`: a mismatch
+        // (or a live row with NULL `cid`) refuses the link fail-closed rather
+        // than storing an unchecked unsigned mirror over local truth. A
+        // matching carried cid is kept whatever `lineage_dag_enabled()` says;
+        // an uncarried cid backfills from `memories.cid` on `tx` when the DAG
+        // is on, else NULL.
         let (carried_source_cid, carried_target_cid) = match write {
             PgLinkWrite::Restore(..) => (link.source_cid.clone(), link.target_cid.clone()),
             PgLinkWrite::Sign(_) => (None, None),
         };
         let source_cid = match carried_source_cid {
-            Some(cid) => Some(cid),
+            Some(cid) => {
+                let stored: Option<Option<String>> =
+                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                        .bind(&link.source_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(|e| to_store_err(ERR_READ_SOURCE_CID, e))?;
+                match stored {
+                    None => Some(cid),
+                    Some(Some(ref s)) if s == &cid => Some(cid),
+                    Some(_) => {
+                        return Ok((
+                            crate::models::AttestLevel::Unsigned.as_str(),
+                            crate::portability::link_restore::LinkWrite::Refused(
+                                crate::portability::link_restore::LINK_SOURCE_CID_MISMATCH,
+                            ),
+                            crate::governance::audit::PendingAuditAnchor::none(),
+                        ));
+                    }
+                }
+            }
             None if crate::config::lineage_dag_enabled() => {
                 sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
                     .bind(&link.source_id)
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(|e| to_store_err("read source cid", e))?
+                    .map_err(|e| to_store_err(ERR_READ_SOURCE_CID, e))?
                     .flatten()
             }
             None => None,
         };
         let target_cid = match carried_target_cid {
-            Some(cid) => Some(cid),
+            Some(cid) => {
+                let stored: Option<Option<String>> =
+                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                        .bind(&link.target_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(|e| to_store_err("read target cid", e))?;
+                match stored {
+                    None => Some(cid),
+                    Some(Some(ref s)) if s == &cid => Some(cid),
+                    Some(_) => {
+                        return Ok((
+                            crate::models::AttestLevel::Unsigned.as_str(),
+                            crate::portability::link_restore::LinkWrite::Refused(
+                                crate::portability::link_restore::LINK_TARGET_CID_MISMATCH,
+                            ),
+                            crate::governance::audit::PendingAuditAnchor::none(),
+                        ));
+                    }
+                }
+            }
             None if crate::config::lineage_dag_enabled() => {
                 sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
                     .bind(&link.target_id)
@@ -26571,19 +26626,26 @@ impl MemoryStore for PostgresStore {
 
     async fn list_by_namespace_prefix(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         prefix: &str,
         limit: usize,
     ) -> StoreResult<Vec<Memory>> {
+        // #9605 — enforce the SAL visibility gate on every non-admin caller
+        // (parity with `SqliteStore::list_by_namespace_prefix` and
+        // `PostgresStore::list`). Page in fixed chunks with deterministic
+        // byte-order tiebreak (`id COLLATE "C" ASC`) until `limit` VISIBLE
+        // rows are collected or the prefix range is exhausted, so invisible
+        // rows owned by other principals never cause under-fill.
+        const PAGE: i64 = 256;
         // PERF-07 — narrowing/widening conversions go through `TryFrom`,
         // never `as` (the file's own dominant idiom). A `usize` that cannot
         // be represented as `i64` saturates to the SAL page cap, which is
         // exactly what the old `.clamp(1, STORE_LIST_MAX_LIMIT_SAL)` produced
         // for any such value — semantics identical, silent-truncation class
         // removed.
-        let limit: i64 = i64::try_from(limit)
-            .unwrap_or(STORE_LIST_MAX_LIMIT_SAL)
-            .clamp(1, STORE_LIST_MAX_LIMIT_SAL);
+        let max_sal = usize::try_from(STORE_LIST_MAX_LIMIT_SAL).unwrap_or(usize::MAX);
+        let target_limit = limit.clamp(1, max_sal);
+        let caller = ctx.effective_principal();
         // Sargable BYTE-range prefix scan on the `namespace`
         // text_pattern_ops btree (`idx_memories_namespace_path`).
         //
@@ -26597,58 +26659,79 @@ impl MemoryStore for PostgresStore {
         // sargable on the text_pattern_ops index); the in-process re-filter
         // below is belt-and-suspenders.
         let upper = prefix_upper_bound(prefix);
-        let rows = match upper {
-            Some(ref upper) => {
-                sqlx::query(&format!(
-                    "SELECT {cols} FROM memories
-                     WHERE namespace ~>=~ $1 AND namespace ~<~ $2
-                       {lifecycle_vis}
-                     ORDER BY namespace USING ~<~
-                     LIMIT $3",
-                    // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list.
-                    // v1.0.0 #2585 — explicit projection (see MEMORY_READ_COLUMNS).
-                    cols = MEMORY_READ_COLUMNS,
-                    lifecycle_vis = crate::models::lifecycle_visible_clause(""),
-                ))
-                .bind(prefix)
-                .bind(upper)
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await
-            }
-            None => {
-                sqlx::query(&format!(
-                    "SELECT {cols} FROM memories
-                     WHERE namespace ~>=~ $1
-                       {lifecycle_vis}
-                     ORDER BY namespace USING ~<~
-                     LIMIT $2",
-                    // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list.
-                    // v1.0.0 #2585 — explicit projection (see MEMORY_READ_COLUMNS).
-                    cols = MEMORY_READ_COLUMNS,
-                    lifecycle_vis = crate::models::lifecycle_visible_clause(""),
-                ))
-                .bind(prefix)
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await
-            }
-        }
-        .map_err(|e| to_store_err("list_by_namespace_prefix", e))?;
+        let mut out: Vec<Memory> = Vec::new();
+        let mut offset: i64 = 0;
 
-        // Belt-and-suspenders: re-apply the prefix predicate in-process
-        // so the result is correct even if the byte-range bounds ever
-        // drift from the requested prefix.
-        // #2383 (N1) — discovery scan: skip undecryptable rows, never deny the batch.
-        rows.iter()
-            .map(Self::row_to_memory_scan)
-            .collect::<StoreResult<Vec<_>>>()
-            .map(|mems| {
-                mems.into_iter()
-                    .flatten()
-                    .filter(|m| m.namespace.starts_with(prefix))
-                    .collect()
-            })
+        loop {
+            let rows = match upper {
+                Some(ref upper) => {
+                    sqlx::query(&format!(
+                        "SELECT {cols} FROM memories
+                         WHERE namespace ~>=~ $1 AND namespace ~<~ $2
+                           {lifecycle_vis}
+                         ORDER BY namespace USING ~<~, id COLLATE \"C\" ASC
+                         LIMIT $3 OFFSET $4",
+                        // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list.
+                        // v1.0.0 #2585 — explicit projection (see MEMORY_READ_COLUMNS).
+                        cols = MEMORY_READ_COLUMNS,
+                        lifecycle_vis = crate::models::lifecycle_visible_clause(""),
+                    ))
+                    .bind(prefix)
+                    .bind(upper)
+                    .bind(PAGE)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await
+                }
+                None => {
+                    sqlx::query(&format!(
+                        "SELECT {cols} FROM memories
+                         WHERE namespace ~>=~ $1
+                           {lifecycle_vis}
+                         ORDER BY namespace USING ~<~, id COLLATE \"C\" ASC
+                         LIMIT $2 OFFSET $3",
+                        // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list.
+                        // v1.0.0 #2585 — explicit projection (see MEMORY_READ_COLUMNS).
+                        cols = MEMORY_READ_COLUMNS,
+                        lifecycle_vis = crate::models::lifecycle_visible_clause(""),
+                    ))
+                    .bind(prefix)
+                    .bind(PAGE)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await
+                }
+            }
+            .map_err(|e| to_store_err("list_by_namespace_prefix", e))?;
+
+            let page_len = rows.len();
+            // Belt-and-suspenders: re-apply the prefix + visibility predicates
+            // in-process so byte-range drift or scope widening is impossible.
+            // #2383 (N1) — discovery scan: skip undecryptable rows, never deny the batch.
+            for row in &rows {
+                let Some(m) = Self::row_to_memory_scan(row)? else {
+                    continue;
+                };
+                if !m.namespace.starts_with(prefix) {
+                    continue;
+                }
+                let req_ns = crate::visibility::substrate_prefix_admits_row(prefix, &m.namespace)
+                    .then_some(m.namespace.as_str());
+                if !ctx.bypass_visibility
+                    && !crate::visibility::is_readable_on_query(&m, Some(caller), req_ns)
+                {
+                    continue;
+                }
+                out.push(m);
+                if out.len() >= target_limit {
+                    return Ok(out);
+                }
+            }
+            if i64::try_from(page_len).unwrap_or(i64::MAX) < PAGE {
+                return Ok(out);
+            }
+            offset = offset.saturating_add(PAGE);
+        }
     }
 
     async fn search(
@@ -26670,11 +26753,11 @@ impl MemoryStore for PostgresStore {
             .await
     }
 
-    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+    async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
         // Minimal verify: confirm the row is readable and the tier +
         // timestamps parse. Integrity signatures land with the
         // provenance work on the Postgres track next sprint.
-        let mem = self.get(_ctx, id).await?;
+        let mem = self.get(ctx, id).await?;
         // #1624 — shared finding-checks (`store::integrity_findings`);
         // a malformed created_at is now a FINDING (parity with sqlite)
         // instead of a postgres-only IntegrityFailed hard error.
@@ -30049,6 +30132,20 @@ impl MemoryStore for PostgresStore {
         Ok(out)
     }
 
+    async fn load_reflection_for_export(
+        &self,
+        ctx: &CallerContext,
+        memory_id: &str,
+    ) -> StoreResult<crate::store::ReflectionExportBundle> {
+        crate::store::postgres_parity::load_reflection_for_export(
+            &self.pool,
+            ctx,
+            memory_id,
+            Self::row_to_memory,
+        )
+        .await
+    }
+
     async fn replay_transcript_union(
         &self,
         memory_id: &str,
@@ -30226,7 +30323,7 @@ impl MemoryStore for PostgresStore {
             }
             source_cids.push(
                 row.try_get::<Option<String>, _>("cid")
-                    .map_err(|e| to_store_err("read source cid", e))?,
+                    .map_err(|e| to_store_err(ERR_READ_SOURCE_CID, e))?,
             );
             let priority: i32 = row
                 .try_get::<Option<i32>, _>("priority")
@@ -35006,15 +35103,29 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("reclassify_memory_kind begin", e))?;
-        let old_kind: Option<String> =
-            sqlx::query_scalar("SELECT memory_kind FROM memories WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("reclassify_memory_kind select", e))?;
-        let Some(old_kind) = old_kind else {
+        let row: Option<(String, String, Option<serde_json::Value>)> = sqlx::query_as(
+            "SELECT memory_kind, namespace, metadata FROM memories WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("reclassify_memory_kind select", e))?;
+        let Some((old_kind, namespace, metadata_opt)) = row else {
             return Ok(false);
         };
+        // #9220 — TOCTOU defense-in-depth (sqlite parity): a non-admin caller
+        // may only reclassify a memory it can read inside the write tx.
+        if !ctx.bypass_visibility {
+            let metadata_val = metadata_opt.unwrap_or(serde_json::Value::Null);
+            if !crate::visibility::is_visible_by_fields(
+                id,
+                &namespace,
+                &metadata_val,
+                ctx.effective_principal(),
+            ) {
+                return Ok(false);
+            }
+        }
         if old_kind == crate::models::MemoryKind::Reflection.as_str()
             || old_kind == crate::models::MemoryKind::Persona.as_str()
             || old_kind == new_kind_str

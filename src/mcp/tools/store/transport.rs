@@ -144,6 +144,11 @@ pub(crate) fn forward_to_http(
                 }
                 DaemonRefusal::Unclassified => {}
             }
+        } else if let DaemonRefusal::Code(code) = daemon_refusal(status, &text)
+            && UNKEYED_FORWARD_CODES.contains(&code)
+        {
+            err.push_str("; daemon code ");
+            err.push_str(code);
         }
         return Err(err);
     }
@@ -174,12 +179,24 @@ enum DaemonRefusal {
 /// own constant, so the caller-facing text never carries peer bytes.
 const NAMED_DAEMON_CODES: &[&str] = &[
     crate::errors::error_codes::ATTESTATION_FAILED,
+    crate::errors::error_codes::SIGNED_CONFLICT_RENAME_REFUSED,
+    crate::errors::error_codes::SECRET_SCREEN_MODE_MISMATCH,
+    crate::errors::error_codes::CONFLICT,
     crate::errors::error_codes::GOVERNANCE_REFUSED,
     crate::errors::error_codes::AGENT_ID_MISMATCH,
     crate::errors::error_codes::NOT_OWNER,
     crate::errors::error_codes::IDENTITY_REQUIRED,
     crate::errors::error_codes::QUOTA_EXCEEDED,
     crate::errors::error_codes::REFUSED,
+];
+
+/// Subset of [`NAMED_DAEMON_CODES`] safe to echo on unkeyed forwarded writes
+/// (#9554 / #9555) without violating #3698's rule against forwarding
+/// attestation/authz body codes on unkeyed 403 refusals.
+const UNKEYED_FORWARD_CODES: &[&str] = &[
+    crate::errors::error_codes::SIGNED_CONFLICT_RENAME_REFUSED,
+    crate::errors::error_codes::SECRET_SCREEN_MODE_MISMATCH,
+    crate::errors::error_codes::CONFLICT,
 ];
 
 /// Classify a non-success daemon reply by its JSON body (`error` for the
@@ -310,7 +327,14 @@ fn forward_as_agent(
         }
     }
     let keyed_agent = api_key.as_ref().map(|_| agent_id.clone());
-    let headers: &[(&str, String)] = &[(crate::HEADER_AGENT_ID, agent_id)];
+    let screen_mode = crate::secret_screen::screen_mode().as_str().to_string();
+    let headers: &[(&str, String)] = &[
+        (crate::HEADER_AGENT_ID, agent_id),
+        (
+            crate::identity::signed_store_policy::HEADER_SECRET_SCREEN_MODE,
+            screen_mode,
+        ),
+    ];
     forward_to_http(
         method,
         url,

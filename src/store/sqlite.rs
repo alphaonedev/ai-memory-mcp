@@ -1897,12 +1897,10 @@ impl MemoryStore for SqliteStore {
                 if !m.namespace.starts_with(prefix) {
                     continue;
                 }
+                let req_ns = crate::visibility::substrate_prefix_admits_row(prefix, &m.namespace)
+                    .then_some(m.namespace.as_str());
                 if !ctx.bypass_visibility
-                    && !crate::visibility::is_readable_on_query(
-                        &m,
-                        Some(&caller),
-                        Some(m.namespace.as_str()),
-                    )
+                    && !crate::visibility::is_readable_on_query(&m, Some(&caller), req_ns)
                 {
                     continue;
                 }
@@ -2150,6 +2148,47 @@ impl MemoryStore for SqliteStore {
             )
             .map_err(box_err)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(box_err)
+    }
+
+    async fn load_reflection_for_export(
+        &self,
+        ctx: &CallerContext,
+        memory_id: &str,
+    ) -> StoreResult<crate::store::ReflectionExportBundle> {
+        let conn = self.state.lock().await;
+        let read_caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal());
+        match crate::mcp::load_reflection_bundle_sqlite(&conn, memory_id, read_caller) {
+            Ok((reflection, edges)) => Ok(crate::store::ReflectionExportBundle {
+                reflection,
+                edges: edges
+                    .into_iter()
+                    .map(|e| crate::store::OutboundReflectsOn {
+                        target_id: e.target_id,
+                        attest_level: e.attest_level,
+                        created_at: e.created_at,
+                    })
+                    .collect(),
+            }),
+            Err(e) => {
+                if let Some(refused) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>()
+                {
+                    return Err(StoreError::SealedExportRefused(refused.clone()));
+                }
+                if e.downcast_ref::<crate::errors::ReflectionNotFound>()
+                    .is_some()
+                {
+                    return Err(StoreError::NotFound {
+                        id: memory_id.to_string(),
+                    });
+                }
+                if let Some(own) = e.downcast_ref::<crate::errors::OwnText>() {
+                    return Err(StoreError::InvalidInput {
+                        detail: own.to_string(),
+                    });
+                }
+                Err(box_err(e))
+            }
+        }
     }
 
     async fn replay_transcript_union(
@@ -2642,12 +2681,12 @@ impl MemoryStore for SqliteStore {
 
     async fn apply_remote_memory(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         memory: &Memory,
     ) -> StoreResult<String> {
-        self.gate_record_stop()?;
-        let conn = self.state.lock().await;
-        db::insert_if_newer(&conn, memory).map_err(write_funnel_err)
+        self.apply_remote_memory_outcome(ctx, memory)
+            .await
+            .map(crate::storage::InboundMergeOutcome::into_id)
     }
 
     async fn apply_remote_memory_outcome(
@@ -5273,17 +5312,33 @@ impl MemoryStore for SqliteStore {
         // busy_timeout) when another connection commits in between. Dropping
         // `tx` on an early return rolls back.
         let tx = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
-        let old_kind: Option<String> = conn
+        let row: Option<(String, String, Option<String>)> = conn
             .query_row(
-                "SELECT memory_kind FROM memories WHERE id = ?1",
+                "SELECT memory_kind, namespace, metadata FROM memories WHERE id = ?1",
                 rusqlite::params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(box_err)?;
-        let Some(old_kind) = old_kind else {
+        let Some((old_kind, namespace, metadata_raw)) = row else {
             return Ok(false);
         };
+        // #9220 — TOCTOU defense-in-depth: a non-admin caller may only
+        // reclassify a memory it can read inside the same write transaction.
+        if !ctx.bypass_visibility {
+            let metadata_val: serde_json::Value = metadata_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or(serde_json::Value::Null);
+            if !crate::visibility::is_visible_by_fields(
+                id,
+                &namespace,
+                &metadata_val,
+                ctx.effective_principal(),
+            ) {
+                return Ok(false);
+            }
+        }
         let new_kind_str = new_kind.as_str();
         // Protection: never clobber a reflection/persona kind (mirror the
         // upsert-CASE invariant in crate::storage); no-op when unchanged.

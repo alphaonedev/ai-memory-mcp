@@ -86,11 +86,11 @@ pub const PEER_ATTESTATION_ENV: &str = "AI_MEMORY_FED_PEER_ATTESTATION";
 /// cells where the operator hasn't yet wired the allowlist.
 pub const TRUST_BODY_AGENT_ID_ENV: &str = "AI_MEMORY_FED_TRUST_BODY_AGENT_ID";
 
-/// Env var that, when set to `"1"`, disables the #239 namespace-
-/// allowlist check and reverts `/sync/since` to its pre-v0.7.0
-/// "full dump" posture. Backwards-compat for the v0.6.x federation
-/// mesh and the live test cells that don't yet ship a peer-scope
-/// allowlist.
+/// Env var that, when set to `"1"` on a node with NO configured
+/// [`PEER_ATTESTATION_ENV`] allowlist, widens the `/sync/since` namespace
+/// allowlist check for legacy peer migration windows. It NEVER bypasses
+/// per-row private visibility (`is_readable_on_query`) and NEVER widens
+/// [`namespace_allowed`] (#8261).
 pub const SYNC_TRUST_PEER_ENV: &str = "AI_MEMORY_FED_SYNC_TRUST_PEER";
 
 /// HTTP header carrying the peer's self-claim of `sender_agent_id`.
@@ -384,8 +384,10 @@ pub fn trust_body_agent_id_bypass() -> bool {
     matches!(std::env::var(TRUST_BODY_AGENT_ID_ENV).as_deref(), Ok("1"))
 }
 
-/// Whether the operator has explicitly opted out of #239 scope
-/// filtering (legacy behaviour: full database dump per peer).
+/// Whether the operator has set [`SYNC_TRUST_PEER_ENV`] to `"1"` to widen
+/// the `/sync/since` namespace-allowlist gate on zero-config legacy peers.
+/// Private-row visibility (`is_readable_on_query`) and [`namespace_allowed`]
+/// remain fail-closed regardless of this flag (#8261).
 #[must_use]
 pub fn sync_trust_peer_bypass() -> bool {
     matches!(std::env::var(SYNC_TRUST_PEER_ENV).as_deref(), Ok("1"))
@@ -495,24 +497,19 @@ fn glob_match(pattern: &str, target: &str) -> bool {
     pattern == target
 }
 
-/// #239 scope-filter core.
+/// #239 / #8261 scope-filter core (strictly fail-closed).
 ///
-/// Returns `true` when `namespace` is allowed for the peer identified
-/// by `peer_header`. Decision matrix:
+/// Returns `true` iff `peer_header` names a non-empty enrolled peer in
+/// `config` whose `allowed_namespaces` matches `namespace`. Decision matrix:
 ///
-/// | `peer_header` | scope row    | bypass env | result |
-/// |---------------|--------------|------------|--------|
-/// | `None`        | n/a          | unset      | false (default-deny) |
-/// | `None`        | n/a          | set        | true (legacy full dump) |
-/// | `Some(p)`     | None         | unset      | false (default-deny) |
-/// | `Some(p)`     | None         | set        | true (legacy full dump) |
-/// | `Some(p)`     | Some(scope)  | unset/set  | true iff any pattern in `scope.allowed_namespaces` matches `namespace` |
+/// | `peer_header` | scope row    | result |
+/// |---------------|--------------|--------|
+/// | `None`/blank  | n/a          | `false` (fail-closed) |
+/// | `Some(p)`     | `None`       | `false` (fail-closed) |
+/// | `Some(p)`     | `Some(scope)`| `true` iff any pattern in `scope.allowed_namespaces` matches `namespace` |
 ///
-/// The bypass env (`AI_MEMORY_FED_SYNC_TRUST_PEER=1`) ONLY widens
-/// the "no scope row" case; once a scope row exists for the peer,
-/// its namespace list is the authoritative gate and the bypass is
-/// ignored (operator's explicit allowlist wins over the legacy
-/// override).
+/// #8261: `AI_MEMORY_FED_SYNC_TRUST_PEER=1` NEVER widens this predicate;
+/// missing peer headers and unenrolled peers always fail closed.
 #[must_use]
 pub fn namespace_allowed(
     peer_header: Option<&str>,
@@ -520,14 +517,14 @@ pub fn namespace_allowed(
     config: &PeerAttestationConfig,
 ) -> bool {
     let Some(peer) = peer_header.map(str::trim).filter(|s| !s.is_empty()) else {
-        return sync_trust_peer_bypass();
+        return false;
     };
     match config.scope_for(peer) {
         Some(scope) => scope
             .allowed_namespaces
             .iter()
             .any(|p| glob_match(p, namespace)),
-        None => sync_trust_peer_bypass(),
+        None => false,
     }
 }
 

@@ -397,6 +397,78 @@ async fn header_trust_refused_when_the_store_read_errors_8574() {
     );
 }
 
+/// (11) #8588: a registry built after a failed boot load (`EnrolledAgentKeys::load_failed()`)
+/// refuses `AI_MEMORY_ADMIN_HEADER_TRUST=1` on all four credential routes even
+/// when the underlying store is currently empty, and transitions cleanly to
+/// `Loaded` once a subsequent `refresh_agent_keys` succeeds.
+#[tokio::test]
+async fn header_trust_refused_on_load_failed_registry_until_refresh_succeeds_8588() {
+    let _g = serial().await;
+    set_header_trust(true);
+    let dir = scratch("loadfailed-8588");
+    let registry = Arc::new(EnrolledAgentKeys::load_failed());
+    assert!(
+        !registry.is_known_empty(),
+        "LoadFailed registry must never report is_known_empty() == true"
+    );
+    assert_eq!(
+        registry.load_state(),
+        ai_memory::handlers::identity_binding::RegistryLoadState::LoadFailed
+    );
+    let (state, store) = build_state(&registry, &dir, HttpIdentityMode::Advisory);
+    let router = router_for(state, &registry, HttpIdentityMode::Advisory);
+    let audit_dir = scratch("audit-loadfailed-8588");
+    ai_memory::governance::audit::init(audit_dir.path(), None).expect("forensic init");
+
+    assert_all_four_refused(&router, &store).await;
+    let audit = forensic_text(&audit_dir);
+    assert!(
+        audit.contains(UNREADABLE_REASON),
+        "LoadFailed must record {UNREADABLE_REASON}: {audit}"
+    );
+
+    // Failed refresh keeps LoadFailed.
+    let kept = ai_memory::handlers::identity_binding::refresh_agent_keys(&registry, || async {
+        Err::<Vec<(String, String)>, &'static str>("transient store error")
+    })
+    .await;
+    assert_eq!(
+        kept,
+        ai_memory::handlers::identity_binding::AgentKeyRefresh::KeptLastKnown(0)
+    );
+    assert_eq!(
+        registry.load_state(),
+        ai_memory::handlers::identity_binding::RegistryLoadState::LoadFailed
+    );
+    assert!(!registry.is_known_empty());
+
+    // Subsequent successful refresh against an empty store transitions cleanly
+    // to `Loaded`, restoring genuine empty bootstrap semantics.
+    let installed =
+        ai_memory::handlers::identity_binding::refresh_agent_keys(&registry, || async {
+            Ok::<Vec<(String, String)>, &'static str>(Vec::new())
+        })
+        .await;
+    assert_eq!(
+        installed,
+        ai_memory::handlers::identity_binding::AgentKeyRefresh::Installed(0)
+    );
+    assert_eq!(
+        registry.load_state(),
+        ai_memory::handlers::identity_binding::RegistryLoadState::Loaded
+    );
+    assert!(registry.is_known_empty());
+
+    let (status, body) = mint(&router, SHARED_KEY, ADMIN).await;
+    set_header_trust(false);
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "after refresh transitions LoadFailed -> Loaded(empty), bootstrap mint must succeed: {body}"
+    );
+    assert_eq!(enrolled_count(&store).await, 1);
+}
+
 /// (8) DENIED under identity mode `off` (modes are Off/Advisory/Enforce).
 #[tokio::test]
 async fn header_trust_does_not_admit_claimed_admin_when_keys_enrolled_off_8574() {

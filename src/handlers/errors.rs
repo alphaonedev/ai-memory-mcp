@@ -150,6 +150,24 @@ pub fn classify_bulk_row_error(raw: &str) -> BulkRowErrorClass {
             retryable: false,
         };
     }
+    // #9554 — signed write refused because on_conflict=version would rename a signed title.
+    if lower.contains("on_conflict=version") && lower.contains("signed write refused") {
+        return BulkRowErrorClass {
+            code: crate::errors::error_codes::SIGNED_CONFLICT_RENAME_REFUSED,
+            label: "conflict: signed write cannot be renamed by on_conflict=version",
+            status: StatusCode::CONFLICT,
+            retryable: false,
+        };
+    }
+    // #9555 — signed write refused because signer/daemon secret_screen_mode differed.
+    if lower.contains("secret_screen_mode mismatch") {
+        return BulkRowErrorClass {
+            code: crate::errors::error_codes::SECRET_SCREEN_MODE_MISMATCH,
+            label: "forbidden: secret_screen_mode mismatch between signer and daemon",
+            status: StatusCode::FORBIDDEN,
+            retryable: false,
+        };
+    }
     // #3419 — a ledger fault is a genuine, transient backend condition: the
     // envelope was NOT admitted (the INSERT failed), so re-submitting the same
     // signed body is safe and correct once the ledger is reachable again.

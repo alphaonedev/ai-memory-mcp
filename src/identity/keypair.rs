@@ -1894,8 +1894,22 @@ pub(crate) fn write_with_mode_durable(
     // leave `path` exactly as it was.
     let commit = || -> io::Result<()> {
         file.write_all(bytes)?;
+        #[cfg(test)]
+        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
+            crate::storage::snapshot_file::seam::Step::FileSync,
+            &staged,
+        ) {
+            return Err(injected);
+        }
         file.sync_all()?;
         drop(file);
+        #[cfg(test)]
+        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
+            crate::storage::snapshot_file::seam::Step::Rename,
+            path,
+        ) {
+            return Err(injected);
+        }
         fs::rename(&staged, path)
     };
     if let Err(e) = commit() {
@@ -2204,8 +2218,22 @@ pub(crate) fn write_with_mode_durable(
         .open(&staged)?;
     let commit = || -> io::Result<()> {
         file.write_all(bytes)?;
+        #[cfg(test)]
+        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
+            crate::storage::snapshot_file::seam::Step::FileSync,
+            &staged,
+        ) {
+            return Err(injected);
+        }
         file.sync_all()?;
         drop(file);
+        #[cfg(test)]
+        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
+            crate::storage::snapshot_file::seam::Step::Rename,
+            path,
+        ) {
+            return Err(injected);
+        }
         fs::rename(&staged, path)
     };
     if let Err(e) = commit() {
