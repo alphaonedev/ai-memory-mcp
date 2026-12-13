@@ -6412,12 +6412,11 @@ pub async fn bootstrap_serve(
     if keyless_loopback_boot {
         match crate::identity::keypair::default_key_dir() {
             Ok(key_dir) => {
-                let _outcome =
-                    crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
-                        &key_dir,
-                        &mut std::io::stderr(),
-                    )
-                    .context("keyless loopback bootstrap API key failed (#7251)")?;
+                let _outcome = crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
+                    &key_dir,
+                    &mut std::io::stderr(),
+                )
+                .context("keyless loopback bootstrap API key failed (#7251)")?;
             }
             Err(e) => {
                 tracing::warn!(

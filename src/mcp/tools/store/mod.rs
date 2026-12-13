@@ -365,9 +365,7 @@ pub struct StoreRequest {
     // and checked in `store/validation.rs` for `on_conflict=version` refusal.
     // Plain `//` (not `///`) for the same schema-`title` reason as `signature`.
     #[serde(default)]
-    #[schemars(
-        description = "#1942 v2 certified sub-key write attestation envelope object."
-    )]
+    #[schemars(description = "#1942 v2 certified sub-key write attestation envelope object.")]
     pub write_v2: Option<serde_json::Map<String, Value>>,
 }
 

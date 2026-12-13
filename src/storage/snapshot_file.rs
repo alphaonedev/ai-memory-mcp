@@ -304,6 +304,10 @@ pub(crate) fn symlink_refusal(dest: &Path) -> String {
     )
 }
 
+fn inspect_io_err(e: std::io::Error, path: &Path) -> anyhow::Error {
+    anyhow::Error::new(e).context(format!("inspecting {}", path.display()))
+}
+
 /// Refuse `dest` when ANY entry sits at its final component, inspected with
 /// `symlink_metadata` (never follows): a symlink — dangling, to a file or to a
 /// directory — gets [`symlink_refusal`]; anything else gets
@@ -312,10 +316,6 @@ pub(crate) fn symlink_refusal(dest: &Path) -> String {
 ///
 /// # Errors
 /// Something sits at `dest`, or it cannot be inspected.
-fn inspect_io_err(e: std::io::Error, path: &Path) -> anyhow::Error {
-    anyhow::Error::new(e).context(format!("inspecting {}", path.display()))
-}
-
 pub(crate) fn refuse_occupied(dest: &Path, what: &str) -> Result<()> {
     match std::fs::symlink_metadata(dest) {
         Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
