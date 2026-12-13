@@ -151,21 +151,6 @@
     {
       "description": "Recall memories relevant to a context (ranked)",
       "inputSchema": {
-        "definitions": {
-          "KindsFilter": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "string"
-              }
-            ]
-          }
-        },
         "properties": {
           "agent_id": {
             "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
@@ -226,7 +211,17 @@
           "kinds": {
             "anyOf": [
               {
-                "$ref": "#/definitions/KindsFilter"
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               {
                 "type": "null"
