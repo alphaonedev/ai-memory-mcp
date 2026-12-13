@@ -12426,11 +12426,13 @@ impl PostgresStore {
         // #10732 — `after_connect` already ran tolerated `LOAD 'age'` and
         // appended `ag_catalog` at the end of `search_path`, so steady-state
         // read-only traversals execute directly on `&self.pool` with NO
-        // transaction, NO savepoint, and cached prepared plans (bounded to the
-        // 5 fixed `max_depth` templates `1..=5`).
+        // transaction and NO savepoint. Keep `.persistent(false)` (#1482) so
+        // dynamic-depth Cypher queries never pollute the per-connection named
+        // prepared-statement cache.
         let rows = if self.age_session_ready {
             sqlx::query(&sql)
                 .bind(Agtype(params))
+                .persistent(false)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| to_store_err("cypher kg_query", e))?
@@ -12447,6 +12449,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
             let rows = sqlx::query(&sql)
                 .bind(Agtype(params))
+                .persistent(false)
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("cypher kg_query", e))?;

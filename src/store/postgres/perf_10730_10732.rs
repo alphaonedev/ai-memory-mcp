@@ -264,9 +264,11 @@ async fn ensure_age_graph_in_tx_cached(
                 .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("release savepoint bootstrap_memory_graph", e))?;
-            if let Some(flag) = age_graph_ensured {
-                flag.store(true, Ordering::Release);
-            }
+            // Do NOT cache `age_graph_ensured = true` while this `create_graph`
+            // is still uncommitted: a subsequent rollback of the outer tx or
+            // savepoint would revert the graph while leaving the flag stale.
+            // Once committed, the next call hits `42P07 already exists` below
+            // and caches `true` safely.
             Ok(())
         }
         Err(e) => {
@@ -285,17 +287,28 @@ async fn ensure_age_graph_in_tx_cached(
             if msg
                 .to_ascii_lowercase()
                 .contains(AGE_ORPHAN_SCHEMA_ERR_SIGNATURE)
-                && let Ok(false) = age_graph_registry_present_tx(tx).await
             {
-                return Err(StoreError::BackendUnavailable {
-                    backend: "postgres".to_string(),
-                    sqlstate: None,
-                    detail: format!(
-                        "{AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX} the memory_graph schema exists but its ag_catalog.ag_graph registry row is absent — create_graph cannot succeed against an orphan schema; an operator must repair the AGE registry (docs/kg-backend-fallback.md)"
-                    ),
-                });
-            }
-            if let Some(flag) = age_graph_ensured {
+                match age_graph_registry_present_tx(tx).await {
+                    Ok(false) => {
+                        return Err(StoreError::BackendUnavailable {
+                            backend: "postgres".to_string(),
+                            sqlstate: None,
+                            detail: format!(
+                                "{AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX} the memory_graph schema exists but its ag_catalog.ag_graph registry row is absent — create_graph cannot succeed against an orphan schema; an operator must repair the AGE registry (docs/kg-backend-fallback.md)"
+                            ),
+                        });
+                    }
+                    Ok(true) => {
+                        if let Some(flag) = age_graph_ensured {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                    Err(_) => {
+                        // Transient probe error: never cache `true` without proof
+                        // that the registry row exists.
+                    }
+                }
+            } else if let Some(flag) = age_graph_ensured {
                 flag.store(true, Ordering::Release);
             }
             Ok(())
@@ -1033,11 +1046,23 @@ impl PostgresStore {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         batch: &ConsolidateTombstoneBatch<'_>,
     ) -> StoreResult<crate::governance::audit::PendingAuditAnchor> {
-        // B7/B9 record-stop recheck inside tx (atomic load, 0 DB round-trips).
-        crate::store::record_stop::gate_flag(&self.record_stop)?;
-        self.gate_schema_live()?;
+        // B7/B9 record-stop recheck inside tx (rides the #3276 1 s TTL cache
+        // already refreshed by `consolidate_with_expected_versions` -> 0 DB RTs).
+        self.gate_record_stop().await?;
         if batch.sources.is_empty() {
             return Ok(crate::governance::audit::PendingAuditAnchor::none());
+        }
+
+        // #3691 parity — fail closed on duplicate source IDs (pre-patch PG and
+        // SQLite tombstoned sequentially, so a second occurrence of the same ID
+        // hit 0 recall-visible rows and aborted the entire transaction).
+        let mut seen_sources: HashSet<&str> = HashSet::with_capacity(batch.sources.len());
+        for src in batch.sources {
+            if !seen_sources.insert(src.id.as_str()) {
+                return Err(StoreError::InvalidTransition {
+                    detail: crate::storage::consolidate_source_hidden(&src.id).to_string(),
+                });
+            }
         }
 
         // 1. Emit per-source CONSOLIDATE revision leaves if enabled (using
@@ -1064,7 +1089,7 @@ impl PostgresStore {
         let target_cids: Vec<Option<&str>> =
             batch.sources.iter().map(|s| s.cid.as_deref()).collect();
         let rel = crate::models::MemoryLinkRelation::DerivedFrom.as_str();
-        let inserted_targets: HashSet<String> = sqlx::query_scalar(
+        let mut inserted_targets: HashSet<String> = sqlx::query_scalar(
             "INSERT INTO memory_links
                  (source_id, target_id, relation, created_at, valid_from,
                   attest_level, source_cid, target_cid)
@@ -1088,10 +1113,11 @@ impl PostgresStore {
         .collect();
 
         // 3. `#7092` — append one `memory_link.created` signed event per NEW edge
-        //    in caller order, inside the same tx.
+        //    in caller order, inside the same tx (`.remove` guarantees at-most-once
+        //    emission per edge as defense-in-depth).
         let mut link_audit_anchor = crate::governance::audit::PendingAuditAnchor::none();
         for src in batch.sources {
-            if inserted_targets.contains(src.id.as_str()) {
+            if inserted_targets.remove(src.id.as_str()) {
                 let payload_hash = crate::identity::attest::consolidate_edge_audit_payload_hash(
                     batch.new_id,
                     &src.id,
@@ -1122,7 +1148,7 @@ impl PostgresStore {
 
         // 4. `#3691` — guarded batch tombstone UPDATE: every non-self source must
         //    be recall-visible; any hidden source aborts the entire cluster.
-        let updated_ids: HashSet<String> = sqlx::query_scalar(&format!(
+        let mut updated_ids: HashSet<String> = sqlx::query_scalar(&format!(
             "UPDATE memories SET lifecycle_state = $1, updated_at = $2 \
              WHERE id = ANY($3) {} RETURNING id",
             crate::models::lifecycle_visible_clause("")
@@ -1136,7 +1162,7 @@ impl PostgresStore {
         .into_iter()
         .collect();
         for src in batch.sources {
-            if !updated_ids.contains(src.id.as_str()) {
+            if !updated_ids.remove(src.id.as_str()) {
                 return Err(StoreError::InvalidTransition {
                     detail: crate::storage::consolidate_source_hidden(&src.id).to_string(),
                 });

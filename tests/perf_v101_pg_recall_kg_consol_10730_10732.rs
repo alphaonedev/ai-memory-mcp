@@ -626,6 +626,77 @@ mod pg_live {
     }
 
     #[tokio::test]
+    async fn pg_consolidate_duplicate_source_ids_fail_closed_b4_10732() {
+        let Some(url) = pg_url() else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
+            return;
+        };
+        let store = PostgresStore::connect(&url).await.expect("connect pg");
+        let _lineage_guard = LineageFlagsGuard::enable();
+        let ns = format!("perf-l2-dup-{}", uuid::Uuid::new_v4().simple());
+        let alice = CallerContext::for_agent(AGENT_ALICE);
+
+        // B4 (`#3691` + `#7092` parity): duplicate source IDs in a single
+        // `consolidate` call must fail closed with `InvalidTransition`, roll
+        // back the entire transaction, leave the source `Open`, and emit zero
+        // `memory_link.created` signed events.
+        let dup_src_id = format!("cons-dup-{ns}");
+        let dup_src = mk_mem(
+            &dup_src_id,
+            &ns,
+            &format!("cons-dup-title-{ns}"),
+            "duplicate source id fail-closed check",
+            AGENT_ALICE,
+            "collective",
+            None,
+        );
+        store.store(&alice, &dup_src).await.expect("seed dup src");
+        let events_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM signed_events WHERE event_type = 'memory_link.created'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .expect("count link events before dup");
+        let dup_err = store
+            .consolidate(
+                &alice,
+                &[dup_src_id.clone(), dup_src_id.clone()],
+                &format!("consolidated-dup-refused-{ns}"),
+                "must fail closed on duplicate source id",
+                &ns,
+                &Tier::Long,
+                "consolidation",
+                AGENT_ALICE,
+            )
+            .await
+            .expect_err("duplicate source ids must fail closed");
+        assert!(
+            matches!(dup_err, StoreError::InvalidTransition { .. }),
+            "expected InvalidTransition on duplicate source id, got {dup_err:?}"
+        );
+        let surviving = store
+            .get_any(&dup_src_id)
+            .await
+            .expect("get_any dup src")
+            .expect("dup src retained");
+        assert_eq!(
+            surviving.lifecycle_state,
+            LifecycleState::Open,
+            "rolled-back duplicate consolidate must leave source Open"
+        );
+        let events_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM signed_events WHERE event_type = 'memory_link.created'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .expect("count link events after dup");
+        assert_eq!(
+            events_before, events_after,
+            "rolled-back duplicate consolidate must emit 0 memory_link.created audit events"
+        );
+    }
+
+    #[tokio::test]
     async fn pg_governance_fast_path_and_cached_write_durability_10733() {
         let Some(url) = pg_url() else {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
