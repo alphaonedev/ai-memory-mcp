@@ -58,7 +58,7 @@ fn open_synchronous_full_db() -> (tempfile::TempDir, std::path::PathBuf, rusqlit
 }
 
 fn open_observer(db_path: &Path) -> rusqlite::Connection {
-    rusqlite::Connection::open(db_path).expect("open independent observer connection")
+    db::open_armed(db_path).expect("open independent observer connection")
 }
 
 fn seed_memories(conn: &rusqlite::Connection, prefix: &str, count: usize) -> Vec<String> {
