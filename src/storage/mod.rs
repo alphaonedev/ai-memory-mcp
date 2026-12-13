@@ -8997,21 +8997,20 @@ fn find_similar_title_candidates(
     // contradiction warning (its id would be reported to the caller) nor the
     // Form-1 synthesis curator (its text would be merged into a visible
     // memory, laundering the quarantine).
-    // #10733 (PERF-4B): cache both the static SQL text and the prepared stmt.
-    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!(
-            "SELECT {cols}
-             FROM memories_fts fts
-             JOIN memories m ON m.rowid = fts.rowid
-             WHERE memories_fts MATCH ?1 AND m.namespace = ?2 {lifecycle_vis}
-             ORDER BY fts.rank
-             LIMIT ?3",
-            // #3404 — the ONE canonical row projection (aliased).
-            cols = memory_row_columns("m."),
-            lifecycle_vis = crate::models::lifecycle_visible_clause("m"),
-        )
-    });
-    let mut stmt = conn.prepare_cached(&SQL)?;
+    // #10733 (PERF-4B): cache the prepared FTS5 statement across calls
+    // (no module-level `static` to stay clear of the #8168 static census).
+    let sql = format!(
+        "SELECT {cols}
+         FROM memories_fts fts
+         JOIN memories m ON m.rowid = fts.rowid
+         WHERE memories_fts MATCH ?1 AND m.namespace = ?2 {lifecycle_vis}
+         ORDER BY fts.rank
+         LIMIT ?3",
+        // #3404 — the ONE canonical row projection (aliased).
+        cols = memory_row_columns("m."),
+        lifecycle_vis = crate::models::lifecycle_visible_clause("m"),
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(
         params![fts_query, namespace, i64::try_from(limit).unwrap_or(20)],
         // v1.0.0 #2383 (N1) — discovery scan: skip undecryptable rows.
