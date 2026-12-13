@@ -988,7 +988,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("read source version", e))?;
             let cid: Option<String> = row
                 .try_get("cid")
-                .map_err(|e| to_store_err("consolidate read source cid", e))?;
+                .map_err(|e| to_store_err(super::ERR_READ_SOURCE_CID, e))?;
             let priority: i32 = row
                 .try_get::<Option<i32>, _>("priority")
                 .map_err(|e| to_store_err("read source priority", e))?
