@@ -1325,6 +1325,9 @@ class AiMemoryDaemon:
             "XDG_CONFIG_HOME": str(xdg_config),
             "XDG_STATE_HOME": str(state_dir),
             "AI_MEMORY_KEY_DIR": str(key_dir),
+            "AI_MEMORY_MAX_MEMORIES_PER_DAY": "10000000",
+            "AI_MEMORY_MAX_STORAGE_BYTES": "10737418240",
+            "AI_MEMORY_MAX_LINKS_PER_DAY": "10000000",
             "TMPDIR": str(tmp_dir),
         }
         if not self.require_attestation:
