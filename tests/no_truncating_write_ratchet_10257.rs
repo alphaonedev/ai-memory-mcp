@@ -82,11 +82,6 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "tracked sibling lanes #10282 / #10334: config migrate and clean_claude_json writes (src/cli/commands/config.rs:674,928)",
     ),
     (
-        "src/cli/install.rs",
-        1,
-        "tracked sibling lane (install config rewrite, src/cli/install.rs:501)",
-    ),
-    (
         "src/cli/logs.rs",
         1,
         "operator CLI `logs archive` writing new .zst output archive beside rotated log (src/cli/logs.rs:1022; reported to conductor)",
@@ -95,11 +90,6 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "src/cli/offload.rs",
         1,
         "operator CLI `deref --out PATH` writing dereferenced content to operator-chosen output path (src/cli/offload.rs:129)",
-    ),
-    (
-        "src/cli/rules.rs",
-        2,
-        "tracked sibling lane #10258: #[cfg(not(unix))] operator keypair writes (src/cli/rules.rs:754,784)",
     ),
     (
         "src/erasure/store.rs",

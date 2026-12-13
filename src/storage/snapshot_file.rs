@@ -696,6 +696,54 @@ pub(crate) fn write_replacing(dest: &Path, what: &'static str, bytes: &[u8]) -> 
     Ok(sync_parent_dir(dest, what))
 }
 
+/// [`write_replacing`] that preserves the existing regular file's Unix mode
+/// bits when `dest` already exists (#10355). For a host-owned config file
+/// (such as `~/.claude/settings.json`), the mode is settled through the
+/// staged handle (`fchmod`, never by name) before fsync and atomic rename;
+/// when `dest` does not exist yet, it lands owner-only (`0o600`). A symlink
+/// at `dest` is refused, never followed.
+///
+/// # Errors
+/// Not written: a symlink sits at `dest`, or inspecting `dest`, staging,
+/// writing, setting permissions, fsyncing, or renaming fails.
+pub(crate) fn write_replacing_preserving_mode(
+    dest: &Path,
+    what: &'static str,
+    bytes: &[u8],
+) -> Result<Durability> {
+    #[cfg(not(unix))]
+    refuse_symlink(dest)?;
+    #[cfg(unix)]
+    let existing_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::symlink_metadata(dest) {
+            Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
+            Ok(meta) => Some(meta.permissions().mode() & PERMISSION_BITS),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!("inspecting {}", dest.display())));
+            }
+        }
+    };
+    let mut stage = stage_in_private_dir(dest, what)?;
+    stage.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(mode) = existing_mode {
+        use std::os::unix::fs::PermissionsExt;
+        stage
+            .file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("preserving mode {mode:o} for {what} {}", dest.display()))?;
+    }
+    stage.sync_file()?;
+    stage.verify_identity()?;
+    refuse_symlink(dest)?;
+    rename_replacing(&stage.name.path, dest)
+        .with_context(|| format!("replacing {what} {} (#10214)", dest.display()))?;
+    stage.name.armed = false;
+    Ok(sync_parent_dir(dest, what))
+}
+
 /// The ONE staged-file fsync of the funnel (the test seam sees it).
 fn sync_staged(file: &std::fs::File, staged: &Path) -> std::io::Result<()> {
     #[cfg(test)]

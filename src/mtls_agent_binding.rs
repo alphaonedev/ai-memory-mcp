@@ -31,8 +31,11 @@
 //!   certificate claiming an unbound id keeps the claimed id.
 //! * A map with no client-auth listener (plain TLS), an empty map, a
 //!   duplicate fingerprint, a malformed line, a reserved or invalid agent id,
-//!   a mapped fingerprint the allowlist cannot admit, or an explicit
-//!   `warn` / `enforce` with no map refuses boot ([`resolve_boot`]).
+//!   a mapped fingerprint the allowlist cannot admit, or `warn` / `enforce`
+//!   with no map on an mTLS listener (`--mtls-allowlist` configured) refuses
+//!   boot ([`resolve_boot`]). Without `--mtls-allowlist`, `warn` / `enforce`
+//!   with no map is INERT (warns rather than bricking non-mTLS `asi-hard`
+//!   daemons).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -606,26 +609,17 @@ pub struct BootOutcome {
 /// not ask for client certificates).
 ///
 /// # Errors
-/// An invalid knob value; an explicit `warn` / `enforce` with no map (the
-/// operator asked for a binding that binds nothing); a map on a listener
-/// without client auth; a mapped fingerprint the allowlist does not admit
-/// (it could never connect, so the line is an operator error).
+/// An invalid knob value; `warn` / `enforce` with no map when mTLS is
+/// configured (`allowlist.is_some()` — under `asi-hard` this fails closed on
+/// mTLS listeners while remaining inert on non-mTLS listeners); a map on a
+/// listener without client auth; a mapped fingerprint the allowlist does not
+/// admit (it could never connect, so the line is an operator error).
 pub fn resolve_boot(
     mode_raw: Option<&str>,
     map: Option<AgentBindingMap>,
     allowlist: Option<&HashSet<[u8; 32]>>,
 ) -> Result<BootOutcome> {
     let mode = AgentBindingMode::resolve(mode_raw, map.is_some())?;
-    // Unset with no map resolves to `off`, so a non-off mode without a map
-    // was set explicitly.
-    if map.is_none() && mode != AgentBindingMode::Off {
-        bail!(
-            "{MTLS_AGENT_BINDING_ENV}={} is set but {MTLS_AGENT_BINDING_MAP_ENV} is not (or is \
-             empty): the binding has nothing to bind; set the map or unset the knob; refusing \
-             to boot",
-            mode.as_str()
-        );
-    }
     let mut warnings = Vec::new();
     let mut audit_no_map = false;
     match (&map, allowlist) {
@@ -650,13 +644,38 @@ pub fn resolve_boot(
             }
         }
         (None, Some(_)) => {
+            // Under mTLS (`--mtls-allowlist` configured), `warn` / `enforce`
+            // (including `asi-hard`'s `enforce` pin) without a binding map
+            // MUST fail closed at boot.
+            if mode != AgentBindingMode::Off {
+                bail!(
+                    "{MTLS_AGENT_BINDING_ENV}={} is set and the listener requires client \
+                     certificates (--mtls-allowlist), but {MTLS_AGENT_BINDING_MAP_ENV} is not \
+                     (or is empty): the binding has nothing to bind; set the map (or unset the \
+                     knob under standard posture); refusing to boot",
+                    mode.as_str()
+                );
+            }
             warnings.push(format!(
                 "{NO_MAP_WARNING}: any allowlisted client certificate may act as any agent; set \
                  {MTLS_AGENT_BINDING_MAP_ENV} to bind certificates to agents (#8357)"
             ));
             audit_no_map = true;
         }
-        (None, None) => {}
+        (None, None) => {
+            // Non-mTLS listener (no `--mtls-allowlist`): client certificates do
+            // not exist on this listener, so `warn` / `enforce` (such as the
+            // `asi-hard` pin) is INERT rather than bricking standalone boot
+            // (mirroring `AI_MEMORY_FED_CERT_PEER_BINDING`).
+            if mode != AgentBindingMode::Off {
+                warnings.push(format!(
+                    "{MTLS_AGENT_BINDING_ENV}={} is set but mTLS is not configured (no \
+                     --mtls-allowlist) — certificate-to-agent binding is INERT (client \
+                     certificates exist only under mTLS) (#8357)",
+                    mode.as_str()
+                ));
+            }
+        }
     }
     let table = map
         .filter(|_| mode != AgentBindingMode::Off)

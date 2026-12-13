@@ -9,7 +9,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>ai-memory &middot; Enterprise Federation Full-Security Guide (PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7)</title>
-<meta name="description" content="Complete v1.0.0 GA Enterprise Federation deployment guide: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7, sslmode=verify-full + ECDSA P-256 SCRAM-SHA-256-PLUS channel binding, mTLS allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all 31 asi-hard knobs, and 25/25 ai-memory doctor --posture enterprise-federation PASS.">
+<meta name="description" content="Complete v1.0.0 GA Enterprise Federation deployment guide: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7, sslmode=verify-full + ECDSA P-256 SCRAM-SHA-256-PLUS channel binding, mTLS allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all 32 asi-hard knobs, and 25/25 ai-memory doctor --posture enterprise-federation PASS.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html">
 <meta name="color-scheme" content="light dark">
@@ -231,7 +231,7 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">Deployment Guide &middot; Tiers 3&ndash;5 (Certified Enterprise Federation)</span>
     <h1>Enterprise Federation Full-Security Guide</h1>
-    <p class="tagline">End-to-end hardened deployment on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>: <code>sslmode=verify-full</code> with ECDSA P-256 <code>SCRAM-SHA-256-PLUS</code> channel binding, mTLS fingerprint allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all <strong>31 <code>asi-hard</code> knobs</strong>, and achieving <strong>25/25 <code>ai-memory doctor --posture enterprise-federation</code> PASS</strong>.</p>
+    <p class="tagline">End-to-end hardened deployment on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>: <code>sslmode=verify-full</code> with ECDSA P-256 <code>SCRAM-SHA-256-PLUS</code> channel binding, mTLS fingerprint allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all <strong>32 <code>asi-hard</code> knobs</strong>, and achieving <strong>25/25 <code>ai-memory doctor --posture enterprise-federation</code> PASS</strong>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
       <span class="pill hi">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
@@ -239,7 +239,7 @@ footer a{color:var(--ink-mid)}
       <span class="pill good">&sect;7 STATUS=LIVE (2026-12-08 &middot; 246fec10efa9)</span>
       <span class="pill good">25/25 Enterprise-Federation Doctor Checks (Both Architectures)</span>
       <span class="pill">Boid #10646 100% Complete (17/17)</span>
-      <span class="pill">31 asi-hard Pinned Knobs</span>
+      <span class="pill">32 asi-hard Pinned Knobs</span>
       <span class="pill">84 / 97 PG HTTP Paths (13 fail closed 501)</span>
       <span class="pill">Certified envelope: 500&ndash;1,000 agents (&le;50 peers/block)</span>
     </div>
@@ -361,7 +361,7 @@ ai-memory sync-daemon \
         </thead>
         <tbody>
           <tr><td>1</td><td><code>AI_MEMORY_SECURITY_PROFILE</code></td><td>Resolves to <code>asi-hard</code>.</td><td><code>AI_MEMORY_SECURITY_PROFILE=asi-hard</code></td></tr>
-          <tr><td>2</td><td><code>asi-hard pinned knobs</code></td><td><code>asi-hard</code> active AND all 31 knobs meet or exceed their hard floor.</td><td>Remove any below-floor override (see <a href="#asi-hard">&sect;4 below</a>).</td></tr>
+          <tr><td>2</td><td><code>asi-hard pinned knobs</code></td><td><code>asi-hard</code> active AND all 32 knobs meet or exceed their hard floor.</td><td>Remove any below-floor override (see <a href="#asi-hard">&sect;4 below</a>).</td></tr>
           <tr><td>3</td><td><code>AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT</code></td><td>Peer enrollment required AND <code>AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS</code> unset.</td><td>Set <code>AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT=1</code>; unset allow-unenrolled.</td></tr>
           <tr><td>4</td><td><code>AI_MEMORY_FED_REQUIRE_SIG</code></td><td>Ed25519 federation payload signature verification enabled.</td><td>Leave default or set <code>AI_MEMORY_FED_REQUIRE_SIG=1</code>.</td></tr>
           <tr><td>5</td><td><code>AI_MEMORY_FED_REQUIRE_NONCE</code></td><td>Per-message anti-replay nonce checking enabled.</td><td>Leave default or set <code>AI_MEMORY_FED_REQUIRE_NONCE=1</code>.</td></tr>
@@ -391,11 +391,11 @@ ai-memory sync-daemon \
   </div>
 </section>
 
-<!-- ============ ALL 31 ASI-HARD KNOBS ============ -->
+<!-- ============ ALL 32 ASI-HARD KNOBS ============ -->
 <section id="asi-hard" class="dark">
   <div class="container">
     <span class="eyebrow">4. Security Profile Floor</span>
-    <h2>All 31 <code>asi-hard</code> pinned knobs (<code>src/security_profile.rs</code>)</h2>
+    <h2>All 32 <code>asi-hard</code> pinned knobs (<code>src/security_profile.rs</code>)</h2>
     <p class="lede">When <code>AI_MEMORY_SECURITY_PROFILE=asi-hard</code> is active (or <code>[deployment].shape</code> is <code>production</code> / <code>federated</code> / <code>hive</code>), every knob below is pinned at or above its hard floor, <code>[governance].require_operator_pubkey = true</code> is forced, and valid <code>AI_MEMORY_FED_PEER_ATTESTATION</code> is mandatory whenever peers are configured.</p>
 
     <div class="knobs-grid">
@@ -430,6 +430,7 @@ ai-memory sync-daemon \
       <div class="knob"><span class="k">29. AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS</span><span class="v">(unset)</span></div>
       <div class="knob"><span class="k">30. AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS</span><span class="v">(unset)</span></div>
       <div class="knob"><span class="k">31. AI_MEMORY_REQUIRE_FORENSIC_SINK</span><span class="v">1</span></div>
+      <div class="knob"><span class="k">32. AI_MEMORY_MTLS_AGENT_BINDING</span><span class="v">enforce</span></div>
     </div>
 
     <h3>Pre-flight verification sequence</h3>

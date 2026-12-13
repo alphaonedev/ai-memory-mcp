@@ -449,7 +449,10 @@ pub fn run(args: &InstallArgs, cli_agent_id: Option<&str>, out: &mut CliOutput<'
         return Ok(());
     }
 
-    // Apply mode. Backup first, then write.
+    // Apply mode. Refuse a planted symlink at `config_path` before touching
+    // disk (#8950/#10355), write a durable owner-only backup first, then
+    // atomically replace `config_path` preserving its existing mode.
+    crate::storage::snapshot_file::refuse_symlink(&config_path)?;
     let backup_path = if config_path.exists() {
         let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string();
         let backup = config_path.with_extension(format!(
@@ -498,8 +501,15 @@ pub fn run(args: &InstallArgs, cli_agent_id: Option<&str>, out: &mut CliOutput<'
             .with_context(|| format!("creating parent directory {}", parent.display()))?;
     }
 
-    std::fs::write(&config_path, &after_text)
-        .with_context(|| crate::errors::msg::writing(config_path.display()))?;
+    // #10355 — atomic staged write + fsync + rename + parent-dir fsync,
+    // preserving the host config's existing file mode when present.
+    let durability = crate::storage::snapshot_file::write_replacing_preserving_mode(
+        &config_path,
+        "agent config",
+        after_text.as_bytes(),
+    )
+    .with_context(|| crate::errors::msg::writing(config_path.display()))?;
+    crate::storage::snapshot_file::require_durable(durability)?;
 
     writeln!(
         out.stdout,
@@ -3814,3 +3824,8 @@ mod tests {
         );
     }
 }
+
+// #10355 — durable atomic replace preserving existing file mode.
+#[cfg(test)]
+#[path = "install_durable_10355_tests.rs"]
+mod durable_10355_tests;

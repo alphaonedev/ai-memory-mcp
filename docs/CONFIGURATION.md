@@ -684,7 +684,7 @@ These settings are read directly from process environment variables and have no 
 | `AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE` | `false` | Truthy disables automatic de-quarantine paths on federated rows, requiring explicit operator release. |
 | `AI_MEMORY_FED_SKIP_PRIVATE_PUSH` | `false` | Truthy skips pushing `private`-scope rows over outbound federation sync. |
 
-For security-posture and federation environment variables (all 31 `asi-hard` pinned knobs, store URL file channels, and the 25 `enterprise-federation` controls), see the [Enterprise Federation Guide](guides/enterprise-federation-pg19.md) and [CLI Reference](CLI_REFERENCE.md).
+For security-posture and federation environment variables (all 32 `asi-hard` pinned knobs, store URL file channels, and the 25 `enterprise-federation` controls), see the [Enterprise Federation Guide](guides/enterprise-federation-pg19.md) and [CLI Reference](CLI_REFERENCE.md).
 
 ---
 
