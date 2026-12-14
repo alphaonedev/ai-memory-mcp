@@ -53,8 +53,7 @@ benchmarks/longmemeval/results/
 # "No agent-created files under /tmp ..." for the rationale).
 # The directory itself is preserved via .gitkeep so a fresh clone
 # has the path ready; everything else inside is ignored.
-/.local-runs/*
-!/.local-runs/.gitkeep
+/.local-runs/
 
 # Python bytecode caches. The #2921 bench producers are stdlib-only python
 # modules that import each other, so running any of them mints a
