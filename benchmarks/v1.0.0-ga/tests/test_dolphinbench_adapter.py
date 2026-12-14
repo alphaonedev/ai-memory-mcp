@@ -996,5 +996,209 @@ class TestDolphinBenchRound2Hardening(unittest.TestCase):
             self.assertEqual(key_or, or_tok)
 
 
+class TestDolphinBenchV101HooksAndParity(unittest.TestCase):
+    """Verify v1.0.1 PostTurn capture, chronological recall-first hook, and Luna wire parity."""
+
+    def test_post_turn_capture_idempotent_409_and_never_runs_in_tests_phase(self) -> None:
+        scratch = common.ensure_scratch_dir(REPO_ROOT, "dolphinbench-hooks-unit")
+        work_dir = scratch / f"case-{uuid.uuid4().hex[:8]}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(common.safe_rmtree_under_scratch, work_dir, scratch)
+
+        seen_sys_prompts: list[str] = []
+
+        def mock_llm_handler(
+            messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+        ) -> db_adapter.LlmTurnResult:
+            seen_sys_prompts.append(messages[0]["content"])
+            # Return empty content without tool_calls on ingestion to also verify "Noted." fallback.
+            if "During ingestion" in messages[0]["content"]:
+                return db_adapter.LlmTurnResult(
+                    content="", tool_calls=[], input_tokens=40, output_tokens=2
+                )
+            return db_adapter.LlmTurnResult(
+                content="Checked chronological memories and answered.",
+                tool_calls=[],
+                input_tokens=60,
+                output_tokens=15,
+            )
+
+        class _FakeLlm:
+            def complete(
+                self, *, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+            ) -> db_adapter.LlmTurnResult:
+                return mock_llm_handler(messages, tools)
+
+        fake_client = mock.MagicMock()
+        # Simulate idempotent resume where PostTurn store hits HTTP 409 on retry.
+        fake_client.store.side_effect = [
+            {"id": "m1"},
+            common.HttpApiError(409, "/api/v1/memories", {"code": "CONFLICT"}),
+        ]
+        # Return unsorted memories to verify chronological sorting (oldest -> newest).
+        fake_client.recall.return_value = {
+            "memories": [
+                {
+                    "id": "m2",
+                    "title": "[2026-08-15] morgan session 0002",
+                    "content": "[2026-08-15] Updated rule: use oat milk.",
+                },
+                {
+                    "id": "m1",
+                    "title": "[2023-01-10] morgan session 0001",
+                    "content": "[2023-01-10] Old rule: use whole milk.",
+                },
+            ]
+        }
+
+        class _FakeDaemon:
+            def __enter__(self) -> _FakeDaemon:
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def client(self, *, agent_id: str) -> Any:
+                cm = mock.MagicMock()
+                cm.__enter__.return_value = fake_client
+                cm.__exit__.return_value = None
+                return cm
+
+        harness = db_adapter.AiMemoryDolphinBenchHarness(
+            options={
+                "model": "openai/gpt-5.6-luna",
+                "llm_client": _FakeLlm(),
+                "post_turn_capture": True,
+                "recall_first_hook": True,
+                "secret_screen_mode": "redact",
+            },
+            work_dir=work_dir,
+        )
+        self.addCleanup(harness.close)
+
+        async def noop_app(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            return {"ok": True}
+
+        with mock.patch.object(harness, "_ensure_ingestion_daemon", return_value=_FakeDaemon()):
+            rec1 = harness.run_interaction(
+                {
+                    "persona": "morgan",
+                    "phase": "ingestion",
+                    "interaction_id": "000001",
+                    "narrative_time": "2023-01-10T08:00:00-08:00",
+                    "message": "Old rule: use whole milk.",
+                    "dated_message": "[2023-01-10T08:00:00-08:00] Old rule: use whole milk.",
+                },
+                tools=[],
+                call_app=noop_app,
+            )
+            # Empty assistant reply normalized to "Noted."
+            self.assertEqual(rec1.messages[-1]["content"], "Noted.")
+            # Second call hits HTTP 409 -> handled idempotently without raising.
+            harness.run_interaction(
+                {
+                    "persona": "morgan",
+                    "phase": "ingestion",
+                    "interaction_id": "000001",
+                    "narrative_time": "2023-01-10T08:00:00-08:00",
+                    "message": "Old rule: use whole milk.",
+                    "dated_message": "[2023-01-10T08:00:00-08:00] Old rule: use whole milk.",
+                },
+                tools=[],
+                call_app=noop_app,
+            )
+
+        self.assertEqual(fake_client.store.call_count, 2)
+        self.assertTrue(fake_client.store.call_args_list[0].kwargs.get("force"))
+        self.assertEqual(fake_client.recall.call_count, 0)
+
+        # Now run tests phase: PostTurn MUST NOT call store; recall-first MUST inject chronologically.
+        cp_dir = work_dir / "checkpoints" / "morgan"
+        cp_dir.mkdir(parents=True, exist_ok=True)
+        snap = cp_dir / "morgan-frozen.db"
+        snap.write_bytes(b"sqlite-placeholder")
+        fake_cp = {
+            "persona": "morgan",
+            "backend": "sqlite",
+            "snapshot_filename": "morgan-frozen.db",
+            "snapshot_sha256": common.sha256_file(snap),
+        }
+        with (
+            mock.patch.object(harness, "verify_checkpoint", return_value=None),
+            mock.patch.object(common, "AiMemoryDaemon", return_value=_FakeDaemon()),
+        ):
+            harness.run_interaction(
+                {
+                    "persona": "morgan",
+                    "phase": "tests",
+                    "interaction_id": "001",
+                    "narrative_time": "2026-09-14",
+                    "message": "Order a small latte.",
+                    "dated_message": "[2026-09-14] Order a small latte.",
+                    "checkpoint": fake_cp,
+                },
+                tools=[],
+                call_app=noop_app,
+            )
+
+        # Store count MUST remain unchanged (zero writes in tests phase).
+        self.assertEqual(fake_client.store.call_count, 2)
+        self.assertEqual(fake_client.recall.call_count, 1)
+        # Clean un-prefixed query passed to recall (date stripped).
+        self.assertEqual(fake_client.recall.call_args.args[0], "Order a small latte.")
+        test_sys = seen_sys_prompts[-1]
+        self.assertLess(
+            test_sys.index("2023-01-10"),
+            test_sys.index("2026-08-15"),
+            "recall-first hook must order memories chronologically (oldest -> newest)",
+        )
+
+    def test_reasoning_models_omit_temperature_on_wire(self) -> None:
+        captured_bodies: list[dict[str, Any]] = []
+
+        class _FakeResp:
+            status = 200
+
+            def read(self) -> bytes:
+                return json.dumps(
+                    {
+                        "choices": [{"message": {"role": "assistant", "content": "OK"}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 2, "cost": 0.0001},
+                    }
+                ).encode("utf-8")
+
+        class _FakeConn:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            def request(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> None:
+                captured_bodies.append(json.loads(body.decode("utf-8")))
+
+            def getresponse(self) -> _FakeResp:
+                return _FakeResp()
+
+            def close(self) -> None:
+                pass
+
+        with (
+            mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "unit-or-key"}, clear=False),
+            mock.patch.object(db_adapter.http.client, "HTTPSConnection", _FakeConn),
+        ):
+            cli_luna = db_adapter.OpenAICompatibleLlmClient(
+                model_id="openai/gpt-5.6-luna",
+                endpoint_url="https://openrouter.ai/api/v1/chat/completions",
+            )
+            cli_luna.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+
+            cli_41 = db_adapter.OpenAICompatibleLlmClient(
+                model_id="openai/gpt-4.1-mini",
+                endpoint_url="https://openrouter.ai/api/v1/chat/completions",
+            )
+            cli_41.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+
+        self.assertNotIn("temperature", captured_bodies[0])
+        self.assertIn("temperature", captured_bodies[1])
+
+
 if __name__ == "__main__":
     unittest.main()

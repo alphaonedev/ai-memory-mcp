@@ -587,4 +587,16 @@ AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store.url ai-memory cost --lineage <root
 
 Scrape `/metrics` or `/api/v1/metrics` for all six cost gauges (`ai_memory_cost_tokens_total`, `ai_memory_cost_rows_total`, `ai_memory_cost_namespaces_total`, `ai_memory_cost_advisory_micro_usd_total`, `ai_memory_cost_estimated_usd_micros_total`, `ai_memory_cost_refreshed_at_seconds`) alongside the two `[swarm_guard]` metrics (`ai_memory_swarm_guard_trips_total`, `ai_memory_swarm_guard_state`).
 
+---
+
+## 12. Production PostgreSQL 19.0 Performance Tuning
+
+Live `EXPLAIN (ANALYZE, BUFFERS)` profiling on 10,000-row PostgreSQL 19.0 corpora (`#10728`) confirmed that stock `gin_pending_list_limit = 4MB` can accumulate hundreds of unflushed pending pages inside `memories_tsv_gin`, inflating FTS recall latency by 3–5× even at 100% RAM cache hit. Pair `v1.0.1`'s materialized CTE + `ctid` late materialization + Stage-2 `ts_rank` ranking with these production settings:
+
+- Set `gin_pending_list_limit = 256kB`, `shared_buffers = 25% RAM` (`>= 1GB`), `work_mem = 32MB`, `random_page_cost = 1.1` (NVMe), `jit = off`, and `autovacuum_analyze_scale_factor = 0.02`.
+- After bulk imports (`> 1,000` rows), run `SELECT gin_clean_pending_list('memories_tsv_gin');` followed by `VACUUM ANALYZE memories;` (verified cutting Linux 10K HTTP `/api/v1/recall` P95 from `102.62 ms` → **`17.27 ms` P95 / `11.67 ms` P50** with `R@5 = 50/50 = 100.0%`).
+- Use the compiled native Rust `attest_sign` binary for `asi-hard` signed writes (`+0.48 ms` Ed25519 sign mean, `+8.404 ms` store P95, `25.6×` faster than Python subprocess signing).
+
+See the complete [Performance Tuning Guide](performance-tuning.md) and [Reproducible Benchmark Suite](../benchmarks/v1.0.0-ga-benchmark-suite.md) for exact `postgresql.conf` templates and peer-review replay commands.
+
 > **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

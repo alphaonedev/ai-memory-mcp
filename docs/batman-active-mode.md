@@ -672,8 +672,14 @@ singleton `<config-dir>/ai-memory/operator.key`+`.pub` that `keygen`
 actually writes (#800 Gap #6). `rules sign-seed` applies the same
 precedence (#822). No `mv` workaround is needed.
 
+## Performance overhead (native Rust `attest_sign`)
+
+Under `asi-hard` cryptographic write attestation (`v1.0.1`, `#10728`), using the compiled native Rust `attest_sign` binary keeps store P95 overhead at **`+8.404 ms`** (pure Ed25519 sign mean **`+0.48 ms`**, **`25.6×`** faster than per-write Python subprocess signing at `+214.94 ms`), with recall P95 overhead at **`+2.779 ms`** (Linux) and **`+0.166 ms`** (Apple Silicon) and unsigned writes refused fail-closed with HTTP `403`. Always install `attest_sign` into a permanent binary directory (`~/.local/bin/` or `/usr/local/bin/`).
+
 ## Related documentation
 
+- [`docs/guides/performance-tuning.md`](guides/performance-tuning.md) — bare-metal SQLite, PostgreSQL 19.0, and Batman Mode tuning guide
+- [`docs/benchmarks/v1.0.0-ga-benchmark-suite.md`](benchmarks/v1.0.0-ga-benchmark-suite.md) — full reproducible benchmark suite & peer-review replay commands
 - [`docs/governance.md`](governance.html) — operator-facing governance index (modes, where to read what)
 - [`docs/policy-engine.md`](policy-engine.html) — 7th-form policy engine deep-dive (substrate-authoritative rules)
 - [`docs/governance/agent-action-rules.md`](governance/agent-action-rules.html) — agent-action rule catalogue
