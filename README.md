@@ -22,6 +22,7 @@
 [![Crates.io Version](https://img.shields.io/crates/v/ai-memory)](https://crates.io/crates/ai-memory)
 [![npm](https://img.shields.io/npm/v/@alphaone/ai-memory?label=npm&logo=npm)](https://www.npmjs.com/package/@alphaone/ai-memory)
 [![PyPI](https://img.shields.io/pypi/v/ai-memory-mcp?label=pypi&logo=pypi&logoColor=white)](https://pypi.org/project/ai-memory-mcp/)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/alphaonedev/ai-memory-mcp)
 
 > **On the NSA CSI badge.** ai-memory is **self-assessed** against the NSA
 > Cybersecurity Information document on MCP security (U/OO/6030316-26 |
