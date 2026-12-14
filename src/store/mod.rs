@@ -2522,6 +2522,32 @@ pub trait MemoryStore: Send + Sync {
     /// permission denials into `NotFound`).
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory>;
 
+    /// `#10732` — batch fetch memories by id with the exact visibility and
+    /// lifecycle contract of [`Self::get`]. Absent or invisible ids are
+    /// omitted from the returned map; non-`NotFound` backend errors propagate.
+    /// Adapters with native batching (`PostgresStore`) override with a single
+    /// `WHERE id = ANY($1)` query.
+    async fn get_many(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<std::collections::HashMap<String, Memory>> {
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        for id in ids {
+            if out.contains_key(id.as_str()) {
+                continue;
+            }
+            match self.get(ctx, id).await {
+                Ok(mem) => {
+                    out.insert(id.clone(), mem);
+                }
+                Err(StoreError::NotFound { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+
     /// Update fields of an existing memory. Every adapter MUST
     /// preserve `metadata.agent_id` across update per Task 1.2 —
     /// see the caller-side `identity::preserve_agent_id` helper.
@@ -3258,6 +3284,18 @@ pub trait MemoryStore: Send + Sync {
         Err(StoreError::UnsupportedCapability {
             capability: "RECORD_STOP".to_string(),
         })
+    }
+
+    /// `#10730` — read-freeze status check for hot caller read paths
+    /// (`get`/`list`/`search`/`recall`). Defaults to [`Self::record_stop_status`];
+    /// `PostgresStore` overrides to ride the `#3276` single-flight TTL refresh
+    /// (zero stale window for in-process actuation, bounded 1 s cross-pool
+    /// refresh, matching `gate_record_stop`).
+    async fn read_freeze_status(
+        &self,
+        ctx: &CallerContext,
+    ) -> StoreResult<record_stop::RecordStopStatus> {
+        self.record_stop_status(ctx).await
     }
 
     /// v0.7.0 Wave-3 Continuation — adapter-specific downcast hatch.

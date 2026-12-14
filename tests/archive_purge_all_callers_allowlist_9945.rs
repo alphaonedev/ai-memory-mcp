@@ -617,6 +617,18 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "SWARM-BENCH harness: drops the ephemeral per-run scratch database it minted (#10646 G-10)",
     ),
     (
+        "benchmarks/v1.0.0-ga/common.py",
+        NO_SYMBOL,
+        1,
+        "v1.0.0 GA benchmark harness: drops only ephemeral ai_memory_bench_* scratch databases it minted (#10728)",
+    ),
+    (
+        "benchmarks/v1.0.0-ga/tests/test_bench_v100_harness.py",
+        NO_SYMBOL,
+        1,
+        "unit tests of benchmarks/v1.0.0-ga/common.py: mocked DROP DATABASE assertion on KeyboardInterrupt cleanup (#10728)",
+    ),
+    (
         "deploy/do-v100/tests/test_p2_3_to_5_swarm_boid_chaos.py",
         NO_SYMBOL,
         2,

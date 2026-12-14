@@ -78,18 +78,18 @@ use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
 // Part A — DB-free mechanical pin on the statement shape.
 // ---------------------------------------------------------------------------
 
-/// The postgres SAL adapter, relative to `CARGO_MANIFEST_DIR`.
-const PG_ADAPTER_PATH: &str = "src/store/postgres.rs";
+#[path = "common/pg_sources.rs"]
+mod pg_sources;
 
-/// Read the adapter with COMMENT lines dropped (the #2511 postmortem prose
-/// names the rejected shapes verbatim, and a token scan must not trip over
-/// documentation), Rust string-continuations (`\` + newline + indent) folded
-/// away, and every whitespace run collapsed to a single space — so a SQL
-/// statement split across source lines is scannable as one string.
+/// Read the entire postgres SAL adapter (`postgres.rs` plus all declared child
+/// modules via `pg_sources::pg_adapter_concat`, matching `#4023`) with COMMENT
+/// lines dropped (the #2511 postmortem prose names the rejected shapes verbatim,
+/// and a token scan must not trip over documentation), Rust string-continuations
+/// (`\` + newline + indent) folded away, and every whitespace run collapsed to
+/// a single space — so a SQL statement split across source lines is scannable
+/// as one string.
 fn adapter_source_flattened() -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(PG_ADAPTER_PATH);
-    let raw =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {} : {e}", path.display()));
+    let raw = pg_sources::pg_adapter_concat();
     let code_only: String = raw
         .lines()
         .filter(|l| {

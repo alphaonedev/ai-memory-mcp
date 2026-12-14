@@ -70,6 +70,14 @@ pub fn record_recall(
     if candidates.is_empty() {
         return Ok(0);
     }
+    // #10731 (PERF-3): batch all candidate inserts into one immediate write
+    // transaction when autocommit so synchronous=FULL pays 1 fdatasync instead
+    // of N and mid-batch failures roll back atomically (matching PG #2581).
+    let txn = if conn.is_autocommit() {
+        Some(crate::storage::connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let folded = folded_stamp_for_insert();
     let mut stmt = conn.prepare_cached(
         "INSERT OR IGNORE INTO recall_observations \
@@ -87,6 +95,10 @@ pub fn record_recall(
             folded
         ])?;
         written += n;
+    }
+    drop(stmt);
+    if let Some(txn) = txn {
+        txn.commit()?;
     }
     Ok(written)
 }
@@ -147,6 +159,13 @@ pub fn mark_consumed(
     if cited_memory_ids.is_empty() {
         return Ok(0);
     }
+    // #10731 (PERF-3): batch all consume flips into one immediate write
+    // transaction when autocommit (N -> 1 fdatasync under synchronous=FULL).
+    let txn = if conn.is_autocommit() {
+        Some(crate::storage::connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let now = chrono::Utc::now().to_rfc3339();
     let mut stmt = conn.prepare_cached(
         "UPDATE recall_observations \
@@ -161,6 +180,10 @@ pub fn mark_consumed(
     for mid in cited_memory_ids {
         let n = stmt.execute(params![now, consumed_by, recall_id, mid])?;
         flipped += n;
+    }
+    drop(stmt);
+    if let Some(txn) = txn {
+        txn.commit()?;
     }
     Ok(flipped)
 }
@@ -184,6 +207,14 @@ pub fn record_recall_with_identity(
     if candidates.is_empty() {
         return Ok(0);
     }
+    // #10731 (PERF-3): batch all candidate inserts into one immediate write
+    // transaction when autocommit (N -> 1 fdatasync under synchronous=FULL,
+    // atomic rollback on error).
+    let txn = if conn.is_autocommit() {
+        Some(crate::storage::connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let folded = folded_stamp_for_insert();
     let mut stmt = conn.prepare_cached(
         "INSERT OR IGNORE INTO recall_observations \
@@ -202,6 +233,10 @@ pub fn record_recall_with_identity(
             namespace,
             folded
         ])?;
+    }
+    drop(stmt);
+    if let Some(txn) = txn {
+        txn.commit()?;
     }
     Ok(written)
 }
@@ -226,6 +261,13 @@ pub fn mark_consumed_guarded(
     if cited_memory_ids.is_empty() {
         return Ok(0);
     }
+    // #10731 (PERF-3): batch all guarded consume flips into one immediate write
+    // transaction when autocommit (N -> 1 fdatasync under synchronous=FULL).
+    let txn = if conn.is_autocommit() {
+        Some(crate::storage::connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let now = chrono::Utc::now().to_rfc3339();
     let mut stmt = conn.prepare_cached(
         "UPDATE recall_observations \
@@ -240,6 +282,10 @@ pub fn mark_consumed_guarded(
     let mut flipped = 0_usize;
     for mid in cited_memory_ids {
         flipped += stmt.execute(params![now, consumed_by, recall_id, mid, consuming_agent])?;
+    }
+    drop(stmt);
+    if let Some(txn) = txn {
+        txn.commit()?;
     }
     Ok(flipped)
 }
