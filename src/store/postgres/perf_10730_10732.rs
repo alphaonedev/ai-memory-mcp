@@ -109,6 +109,23 @@ pub(super) fn build_tsquery_stages(query: &str) -> Vec<String> {
     }
 }
 
+/// Choose the PostgreSQL full-text ranking function for a staged tsquery.
+///
+/// Conjunctive (`&`) and single-term stages keep `ts_rank_cd` (cover-density
+/// rewards term proximity on narrow all-term matches). Disjunctive (`|`)
+/// fallback stages (`2-of-K` pairwise and full `OR`) use `ts_rank` with the
+/// same length-normalization flag (`33`), avoiding `ts_rank_cd`'s
+/// O(matches * positions^2) CPU spike across thousands of broad OR candidates
+/// (verified via `EXPLAIN (ANALYZE, BUFFERS)` on PG 19.0 10K recall:
+/// 111.38 ms -> 15.64 ms after GIN flush, 111.38 ms -> 26.75 ms pre-flush).
+pub(super) fn pg_fts_rank_fn_for_tsquery(tsq: &str) -> &'static str {
+    if tsq.contains('|') {
+        "ts_rank"
+    } else {
+        "ts_rank_cd"
+    }
+}
+
 /// Append `ag_catalog` at the END of a normalized `search_path` if not already
 /// present. Keeps the first app/test schema first (`#3055`, `#7101`) while
 /// allowing unqualified `cypher()` / `agtype` / `create_graph()` resolution.
@@ -609,11 +626,12 @@ impl PostgresStore {
 
         let (cte_prefix, from_clause, rank_expr) = if let Some(tsq) = tsquery {
             let p_tsq = push_param(&mut params, DynParam::Text(tsq));
+            let rank_fn = pg_fts_rank_fn_for_tsquery(tsq);
             where_parts.push("m.tsv @@ q.tsq".to_string());
             (
                 format!("WITH q AS MATERIALIZED (SELECT to_tsquery('english', ${p_tsq}) AS tsq), "),
                 "FROM memories m CROSS JOIN q",
-                format!("ts_rank_cd(m.tsv, q.tsq, {PG_TS_RANK_CD_NORM_FLAG})"),
+                format!("{rank_fn}(m.tsv, q.tsq, {PG_TS_RANK_CD_NORM_FLAG})"),
             )
         } else {
             ("WITH ".to_string(), "FROM memories m", "0.0".to_string())
@@ -875,12 +893,13 @@ impl PostgresStore {
             ));
         }
         let p_limit = push_param(&mut params, DynParam::Int64(fts_pool));
+        let rank_fn = pg_fts_rank_fn_for_tsquery(tsq);
 
         let sql = format!(
             "WITH q AS MATERIALIZED (SELECT to_tsquery('english', ${p_tsq}) AS tsq),
              top AS (
                  SELECT m.ctid AS row_ctid,
-                        (ts_rank_cd(m.tsv, q.tsq, {PG_TS_RANK_CD_NORM_FLAG})
+                        ({rank_fn}(m.tsv, q.tsq, {PG_TS_RANK_CD_NORM_FLAG})
                          + (m.priority * 0.5)
                          + (LEAST(m.access_count, {cap}) * 0.1)
                          + ({EFFECTIVE_CONFIDENCE_PG_SQL} * 2.0)
@@ -1543,4 +1562,26 @@ fn ungoverned_fast_decision(
         agent_id,
         namespace,
     ))
+}
+
+#[cfg(test)]
+mod pg_fts_rank_selector_tests {
+    use super::{build_tsquery_stages, pg_fts_rank_fn_for_tsquery};
+
+    #[test]
+    fn conjunctive_and_single_term_keep_ts_rank_cd_while_disjunctive_uses_ts_rank() {
+        assert_eq!(pg_fts_rank_fn_for_tsquery("alpha"), "ts_rank_cd");
+        assert_eq!(pg_fts_rank_fn_for_tsquery("alpha & beta & gamma"), "ts_rank_cd");
+        assert_eq!(
+            pg_fts_rank_fn_for_tsquery("(alpha & beta) | (alpha & gamma)"),
+            "ts_rank"
+        );
+        assert_eq!(pg_fts_rank_fn_for_tsquery("alpha | beta | gamma"), "ts_rank");
+
+        let stages = build_tsquery_stages("codename_001 schema_migration latency target");
+        assert_eq!(stages.len(), 3);
+        assert_eq!(pg_fts_rank_fn_for_tsquery(&stages[0]), "ts_rank_cd");
+        assert_eq!(pg_fts_rank_fn_for_tsquery(&stages[1]), "ts_rank");
+        assert_eq!(pg_fts_rank_fn_for_tsquery(&stages[2]), "ts_rank");
+    }
 }
