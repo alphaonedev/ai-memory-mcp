@@ -101,7 +101,7 @@ STALE_FORMS = {
 # tier words are identifier-aware: PG_MAJOR, DOCKER_1461_PG and AGE_VERSION
 # name the tier although "_" is a word character (#9966).
 TIER_WORD = re.compile(r"(?i)postgres|(?<![a-z])pg(?![a-z])|pgdg|pgvector|(?<![a-z])age(?![a-z])|apache age")
-BARE_STALE = re.compile(r"(?<![\w.])(?:18\.\d+|1\.8\.\d+)(?![\d.]*[0-9A-Za-z%])")
+BARE_STALE = re.compile(r"(?<![\w.])(?:18\.\d+|1\.8\.\d+)(?![\d.]*[0-9A-Za-z%])(?!\s*(?:ms|µs|us|ns)\b)")
 VECTOR_WORD = re.compile(r"(?i)pgvector")
 BARE_OLD_VECTOR = re.compile(r"(?<![\w.])0\.8\.[0-6](?![\d.]*[0-9A-Za-z%])")
 # The tested alternate matrix (PG 16 + AGE 1.6.0 + pgvector 0.8.2 or 0.8.4)
@@ -834,6 +834,7 @@ CLEAN_LINES = [
     "FROM postgres:19-trixie@" + BASE_DIGEST + " AS age-build",
     "postgres://pg:5432/db",
     "pg_pool_size = 20",
+    "| PG 19.0 1K Steady-State Store P95 | 18.07 ms | 7.06 ms |",
 ]
 
 HB, HE = "tier-history: begin", "tier-history: end"

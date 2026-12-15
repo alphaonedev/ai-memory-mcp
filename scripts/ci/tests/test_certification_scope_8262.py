@@ -194,6 +194,7 @@ SINGLE_SOURCE_FILES = [CERT_REL, "docs/federation.md", "SECURITY.md",
 # The CHANGELOG gate stops at the first line that starts with this heading (U+2014 em dash).
 STOP_HEADING = "## [0.10.0] — 2026-07-12"
 GATED_RELEASE_HEADING = "## [1.0.0] — 2026-12-08"
+GATED_RELEASE_HEADINGS = ("## [1.0.1] — 2026-12-15", GATED_RELEASE_HEADING)
 # Measured refused characters that are legitimate: {path: {code point: count}}. U+FE0F is the
 # emoji presentation selector, U+03BC the NFKC form of the micro sign, U+03A3 a summation sign.
 # Round 12 measured zero Zs (other than U+0020), Zl, Zp and Cc (other than tab and line feed)
@@ -2041,9 +2042,9 @@ class CertificationScope8262(unittest.TestCase):
         self.assertIn("## [Unreleased]", before)
         self.assertIn("### Docs (#8262", scoped)
         released = [ln for ln in before if _RELEASE_HEADING_RE.match(ln)]
-        bad = [ln for ln in released if ln != GATED_RELEASE_HEADING]
+        bad = [ln for ln in released if ln not in GATED_RELEASE_HEADINGS]
         self.assertEqual(bad, [], "an unexpected released-version heading sits inside the gated CHANGELOG section")
-        self.assertEqual(released, [GATED_RELEASE_HEADING], "the [1.0.0] GA heading must appear exactly once in the gated section")
+        self.assertEqual(released, list(GATED_RELEASE_HEADINGS), "the gated [1.0.x] headings must appear in exact order")
 
     def test_round12_block_rules_on_synthetic_text(self):
         def texts(raw, implied=False):
@@ -3251,7 +3252,7 @@ class CertificationScope8262(unittest.TestCase):
         idx = [i for i, p in enumerate(paras) if ANCHOR in p]
         self.assertEqual(len(idx), 1)
         # U+2014 em dash, written as an escape: the README heading uses it.
-        self.assertTrue(paras[idx[0] - 1].startswith("**v1.0.0 — current release.**"))
+        self.assertTrue(paras[idx[0] - 1].startswith("**v1.0.1 — current release.**"))
 
     def test_pointer_sentence_quoted_in_every_pointer_file(self):
         for rel in POINTER_SENTENCE_FILES:

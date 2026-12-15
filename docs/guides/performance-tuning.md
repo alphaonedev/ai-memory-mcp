@@ -37,7 +37,7 @@ Measured on quiet bare metal (`canonical: true`, `load1 < 2.0`) comparing `v1.0.
 | **Batman Mode (`asi-hard`) Recall P95 Overhead** | `+27.85 ms` | **`+2.779 ms`** *(10.0×)* | **`+0.016–0.166 ms`** | Cached posture & zero redundant policy reads |
 | **Local `semantic` (`all-MiniLM-L6-v2` offline)** | — | **`32.5 ms` / `36.3 ms`** *(store / recall)* | **`20.55 ms` / `10.04 ms`** *(P95 `21.91 / 11.11 ms`)* | `$0` API cost via cached `HF_HOME` + `HF_HUB_OFFLINE=1` (`172.53 MiB` macOS RSS) |
 
-> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
+> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
 
 ---
 
