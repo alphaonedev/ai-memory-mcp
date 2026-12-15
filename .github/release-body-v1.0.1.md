@@ -4,7 +4,7 @@
 
 ### Drop-in schema `v109` patch release for SQLite & PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7.
 
-**Zero schema migrations (`schema v109`).** **13 P0 security & integrity fixes.** **`32/32` `asi-hard` knobs (`AI_MEMORY_MTLS_AGENT_BINDING=enforce`).** **PG 19.0 10K recall `3.84 ms` P95 macOS / `11.15 ms` P95 Linux (`100% R@5`).** **Backwards-compatible `min_score` recall precision cutoff.**
+**Zero schema migrations (`schema v109`).** **13 P0 security & integrity fixes.** **`32/32` `asi-hard` knobs (`AI_MEMORY_MTLS_AGENT_BINDING=enforce`).** **PG 19.0 10K recall `3.84 ms` P95 macOS / `17.27 ms` P95 (`11.67 ms` P50) Linux (`100% R@5`).** **Backwards-compatible `min_score` recall precision cutoff.**
 
 [![crates.io](https://img.shields.io/crates/v/ai-memory?logo=rust&label=crates.io&color=e43717)](https://crates.io/crates/ai-memory)
 [![PyPI](https://img.shields.io/pypi/v/ai-memory-mcp?logo=pypi&logoColor=white&label=PyPI&color=3776AB)](https://pypi.org/project/ai-memory-mcp/)
@@ -34,7 +34,7 @@
 - **`32/32` pinned `asi-hard` security posture:** Pinned `AI_MEMORY_MTLS_AGENT_BINDING=enforce` as the 32nd `asi-hard` knob so hardened deployments cryptographically bind mTLS client certificates to enrolled agent identities.
 
 ### 2. Performance & Reproducible Benchmarks (`#10728`, PR `#10736`, PR `#10743`, PR `#10744`, PR `#10745`)
-- **PostgreSQL 19.0 10K recall tuning:** Switched disjunctive OR FTS fallback stages to `ts_rank`, delivering **`3.84 ms` P95 on macOS Apple Silicon** and **`11.15 ms` P95 on Linux** at 10K memories with **`100% R@5`**.
+- **PostgreSQL 19.0 10K recall tuning:** Switched disjunctive OR FTS fallback stages to `ts_rank`, delivering **`3.84 ms` P95 on macOS Apple Silicon** and **`17.27 ms` P95 (`11.67 ms` P50) on Linux** at 10K memories with **`100% R@5`**.
 - **Apache AGE `kg_query`, `consolidate`, and SQLite warmup:** Batched PostgreSQL `consolidate` source fetches, optimized AGE graph traversals, and reduced SQLite cold-start warmup overhead.
 - **Peer-reviewable benchmark suite & parity docs:** Added the zero-`/tmp` Python 3.12+ benchmark harness under `benchmarks/v1.0.0-ga/` (Tier-1, Tier-2, DolphinBench `DRIVER_CONTRACT.md` adapter, closed-loop triage/reporting) and full Linux + Apple Silicon parity documentation.
 

@@ -40,7 +40,7 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 * Tue Dec 15 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.1-1
 - v1.0.1 (Patch 1) release on schema v109 (zero schema migrations):
   13 P0 security/integrity fixes & 32/32 asi-hard (AI_MEMORY_MTLS_AGENT_BINDING=enforce),
-  PG 19.0 10K recall tuning (3.84 ms P95 macOS / 11.15 ms Linux, 100% R@5),
+  PG 19.0 10K recall tuning (3.84 ms P95 macOS / 17.27 ms P95 Linux, 100% R@5),
   AGE kg_query/consolidate & SQLite warmup optimizations, backwards-compatible
   recall min_score precision cutoff (MCP/HTTP/CLI, SQLite & PG 19),
   Android 64-bit ABI cleanup, glama.json/AGENTS.md, and #2635 paste-hazard gate fix

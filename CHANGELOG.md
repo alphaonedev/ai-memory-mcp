@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance & Benchmarks (PR #10736, PR #10743, PR #10744, PR #10745, #10728)
 
-- **PostgreSQL 19.0 10K Recall Optimization (`#10730`, PR `#10736` + PR `#10743`):** Replaced slow disjunctive OR FTS fallback scoring with `ts_rank` on PostgreSQL 19.0 + Apache AGE `1.7.0` + pgvector `0.8.7`, achieving **`3.84 ms` P95 on macOS Apple Silicon** and **`11.15 ms` P95 on Linux** at 10K scale with **`100% R@5`** accuracy.
+- **PostgreSQL 19.0 10K Recall Optimization (`#10730`, PR `#10736` + PR `#10743`):** Replaced slow disjunctive OR FTS fallback scoring with `ts_rank` on PostgreSQL 19.0 + Apache AGE `1.7.0` + pgvector `0.8.7`, achieving **`3.84 ms` P95 on macOS Apple Silicon** and **`17.27 ms` P95 (`11.67 ms` P50) on Linux** at 10K scale with **`100% R@5`** accuracy.
 - **Apache AGE `kg_query` / `consolidate` & SQLite Warmup (`#10731`, `#10732`, `#10733`, PR `#10736`):** Eliminated N+1 batch source fetches in PostgreSQL `consolidate`, tuned Apache AGE `kg_query` traversal paths, and improved SQLite cold-start warmup latency.
 - **Unified Reproducible Benchmark Harness & 100% Linux / Apple Silicon Parity Docs (`#10728`, PR `#10736`, PR `#10744`, PR `#10745`):** Shipped the zero-`/tmp`, stdlib-only Python benchmark suite (`benchmarks/v1.0.0-ga/` — Tier-1 Efficiency/Lifecycle/PrecisionMem/PersonaMem/LoCoMo/LongMemEval-S, Tier-2 BEAM/STATE-Bench/LifeBench/LegalBench-RAG/BrowseComp-Plus, DolphinBench `DRIVER_CONTRACT.md` adapter, and closed-loop triage/report engine) plus complete Linux and Apple Silicon parity guides (`docs/benchmarks/v1.0.0-ga-benchmark-suite.md`, `docs/guides/performance-tuning.md`, `docs/benchmarks.html`, `docs/performance-tuning.html`).
 
