@@ -241,19 +241,15 @@ VACUUM ANALYZE memories;</div>
     <span class="eyebrow">Peer Review</span>
     <h2>5. 100% Reproducible Verification Commands</h2>
     <p class="lede">Every harness test and bare-metal suite fails closed on busy hosts (<code>load1 &gt;= 2.0</code>), <code>/tmp</code> paths, or dataset SHA-256 mismatches.</p>
-    <div class="snip"># Build release binary
-cargo build --release --features sal,sal-postgres,sqlite-bundled --bin ai-memory
+    <div class="snip">cargo build --release --features sal,sal-postgres,sqlite-bundled --bin ai-memory
 
-# Run 57 offline harness unit tests ($0 cost, zero /tmp)
 mkdir -p .local-runs/bench-ut
 TMPDIR="$PWD/.local-runs/bench-ut" python3 -m unittest discover -s benchmarks/v1.0.0-ga/tests -v
 
-# Replay full Tier-1 suite on SQLite (including Batman Mode asi-hard leg)
 python3 benchmarks/v1.0.0-ga/run_all.py \
   --binary ./target/release/ai-memory --backend sqlite --tier keyword \
   --out-dir .local-runs/bench-replay/sqlite
 
-# Replay full Tier-1 suite on ephemeral PostgreSQL 19.0 + AGE + pgvector
 python3 benchmarks/v1.0.0-ga/run_all.py \
   --binary ./target/release/ai-memory --backend postgres \
   --pg-url-file /path/to/pg-ci.url --pg-ca-cert /path/to/ca.crt --tier keyword \
