@@ -69,6 +69,7 @@ fn recall_args_carries_session_id_field() {
         verbose_provenance: false,
         format: "human".to_string(),
         session_id: Some("sess-7".to_string()),
+        min_score: None,
     };
     assert_eq!(args.session_id.as_deref(), Some("sess-7"));
 }
@@ -96,6 +97,7 @@ fn from_cli_args_round_trips_session_id_into_dto() {
         verbose_provenance: false,
         format: "human".to_string(),
         session_id: Some("sess-42".to_string()),
+        min_score: None,
     };
     let req = RecallRequest::from_cli_args(&args);
     assert_eq!(
@@ -129,6 +131,7 @@ fn from_cli_args_session_id_none_when_omitted() {
         verbose_provenance: false,
         format: "human".to_string(),
         session_id: None,
+        min_score: None,
     };
     let req = RecallRequest::from_cli_args(&args);
     assert!(

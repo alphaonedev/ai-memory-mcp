@@ -176,6 +176,16 @@ pub async fn recall_memories_get(
     if let Some(resp) = reject_malformed_created_at_bounds(&req) {
         return resp;
     }
+    // v1.0.1 #10741 — reject non-finite or negative `min_score` up front.
+    if let Some(v) = req.min_score
+        && let Err(e) = validate::validate_min_score(v)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": crate::errors::msg::invalid("min_score", e)})),
+        )
+            .into_response();
+    }
     // #1579 B4 — negotiate the response format BEFORE doing any work.
     // `json` (default) keeps the legacy envelope; `toon` /
     // `toon_compact` reuse the MCP TOON encoder; anything else is a
@@ -282,6 +292,16 @@ pub async fn recall_memories_post(
     // v1.0.0 #3366 — since/until TEXT bounds (same silent-mis-filter class).
     if let Some(resp) = reject_malformed_created_at_bounds(&req) {
         return resp;
+    }
+    // v1.0.1 #10741 — reject non-finite or negative `min_score` up front.
+    if let Some(v) = req.min_score
+        && let Err(e) = validate::validate_min_score(v)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": crate::errors::msg::invalid("min_score", e)})),
+        )
+            .into_response();
     }
     // #1579 B4 — same format negotiation as the GET path.
     let format = match crate::toon::WireFormat::parse_http(req.format.as_deref()) {
@@ -511,6 +531,7 @@ async fn recall_response(
     let has_citations = req.has_citations.unwrap_or(false);
     let source_uri_prefix = req.source_uri_prefix.as_deref();
     let session_id = req.session_id.as_deref();
+    let min_score = req.min_score;
     let confidence_tier_filter: Option<crate::models::ConfidenceTier> = req
         .confidence_tier
         .as_deref()
@@ -681,13 +702,14 @@ async fn recall_response(
                         .filter(|(m, _)| m.confidence_tier() == target)
                         .collect(),
                 };
-                // v0.7.0 (issue #518) — per-session recency boost +
-                // post-recall record. No-op when `session_id` is None
-                // or empty.
-                let scored_pairs = crate::reranker::apply_session_recency_boost(
+                // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score,
+                // and record only surviving rows into the session ring before
+                // attestation lookup, serialization, and observation ledger writes.
+                let scored_pairs = crate::reranker::apply_session_recency_boost_with_min_score(
                     scored_pairs,
                     session_id,
                     session_tracker,
+                    min_score,
                 );
                 // #869 — `serde_json::to_value(m).unwrap_or_default()`
                 // would have surfaced a `Value::Null` row in the recall
@@ -1111,73 +1133,6 @@ async fn recall_response(
         (rows, outcome, telemetry)
     });
 
-    // PHASE 2 (writer) — authoritative touch + recall_observations
-    // ledger, batched under one brief writer lock. Mirrors the postgres
-    // branch's post-response touch + #1705 ledger.
-    if let Ok((rows, _, _)) = result.as_ref() {
-        #[allow(clippy::cast_possible_wrap)]
-        let recorded: Vec<(String, i64, f64)> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, (m, s))| (m.id.clone(), (i + 1) as i64, *s))
-            .collect();
-        let recall_id_w = recall_id.clone();
-        // Owned ledger identity, re-derived from the still-in-scope
-        // borrowed params (the phase-1 copies were moved into the pool
-        // closure). The scope position never becomes the ledger actor.
-        // #10646 G-06 (#3930) — record the cryptographically bound
-        // `ledger_reader` ("anonymous" for unauthenticated/shared-key HTTP
-        // requests) rather than self-asserted `X-Agent-Id`.
-        let agent_for_ledger = ledger_reader.map(str::to_string);
-        let ns_for_ledger = namespace.map(str::to_string);
-        if let Err(e) = super::db_op(app.db.clone(), move |guard| {
-            // #1710 — record the recalled set into the ledger on the
-            // writer connection (no second lock; mirrors the MCP free-fn).
-            if crate::observations::table_exists(&guard.0) {
-                let candidates: Vec<crate::observations::Candidate<'_>> = recorded
-                    .iter()
-                    .map(|(id, rank, score)| crate::observations::Candidate {
-                        memory_id: id.as_str(),
-                        retriever: mode,
-                        rank: *rank,
-                        score: *score,
-                    })
-                    .collect();
-                if let Err(e) = crate::observations::record_recall_with_identity(
-                    &guard.0,
-                    &recall_id_w,
-                    &candidates,
-                    agent_for_ledger.as_deref(),
-                    ns_for_ledger.as_deref(),
-                ) {
-                    tracing::warn!("recall (sqlite-http): record_recall failed (non-fatal): {e}");
-                }
-                // #10646 G-01 — feed recall-fanout / monoculture sensors (sqlite-http).
-                let sg = crate::swarm_guard::global_guard();
-                let ns_fallback = ns_for_ledger.as_deref().unwrap_or("default");
-                for (id, _, _) in &recorded {
-                    if let Some(snap) =
-                        sg.record_recall(ns_fallback, id, agent_for_ledger.as_deref(), 1)
-                    {
-                        crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
-                    }
-                }
-            }
-        })
-        .await
-        {
-            // #3164 — the ledger write is best-effort telemetry (its own
-            // internal failure already only WARNs), so a dispatch failure is
-            // logged and the recall response still returns the rows the read
-            // phase truthfully produced.
-            tracing::warn!(
-                target: crate::handlers::transport::DB_OP_TRACE_TARGET,
-                error = %e,
-                "recall (sqlite-http): observation-ledger write could not be dispatched"
-            );
-        }
-    }
-
     match result {
         Ok((r, outcome, telemetry)) => {
             // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter.
@@ -1217,9 +1172,70 @@ async fn recall_response(
                     .filter(|(m, _)| m.confidence_tier() == target)
                     .collect(),
             };
-            // v0.7.0 (issue #518) — per-session recency boost +
-            // post-recall record on the sqlite branch.
-            let r = crate::reranker::apply_session_recency_boost(r, session_id, session_tracker);
+            // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score, and
+            // record only surviving rows into the session ring.
+            let r = crate::reranker::apply_session_recency_boost_with_min_score(
+                r,
+                session_id,
+                session_tracker,
+                min_score,
+            );
+            // PHASE 2 (writer) — record ONLY the post-filter surviving set
+            // into `recall_observations` and `swarm_guard` (parity with
+            // Postgres HTTP, MCP, and CLI so filtered-out rows never inflate
+            // access ladders or trip swarm circuit breakers).
+            {
+                #[allow(clippy::cast_possible_wrap)]
+                let recorded: Vec<(String, i64, f64)> = r
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (m, s))| (m.id.clone(), (i + 1) as i64, *s))
+                    .collect();
+                let recall_id_w = recall_id.clone();
+                let agent_for_ledger = ledger_reader.map(str::to_string);
+                let ns_for_ledger = namespace.map(str::to_string);
+                if let Err(e) = super::db_op(app.db.clone(), move |guard| {
+                    if crate::observations::table_exists(&guard.0) {
+                        let candidates: Vec<crate::observations::Candidate<'_>> = recorded
+                            .iter()
+                            .map(|(id, rank, score)| crate::observations::Candidate {
+                                memory_id: id.as_str(),
+                                retriever: mode,
+                                rank: *rank,
+                                score: *score,
+                            })
+                            .collect();
+                        if let Err(e) = crate::observations::record_recall_with_identity(
+                            &guard.0,
+                            &recall_id_w,
+                            &candidates,
+                            agent_for_ledger.as_deref(),
+                            ns_for_ledger.as_deref(),
+                        ) {
+                            tracing::warn!(
+                                "recall (sqlite-http): record_recall failed (non-fatal): {e}"
+                            );
+                        }
+                        let sg = crate::swarm_guard::global_guard();
+                        let ns_fallback = ns_for_ledger.as_deref().unwrap_or("default");
+                        for (id, _, _) in &recorded {
+                            if let Some(snap) =
+                                sg.record_recall(ns_fallback, id, agent_for_ledger.as_deref(), 1)
+                            {
+                                crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
+                            }
+                        }
+                    }
+                })
+                .await
+                {
+                    tracing::warn!(
+                        target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                        error = %e,
+                        "recall (sqlite-http): observation-ledger write could not be dispatched"
+                    );
+                }
+            }
             // Stage (d) — verbose-provenance decoration. The
             // per-row `latest_link_attest_level` lookup used to fire
             // N round-trips under the DB lock; FX-4 / PERF-2 routes

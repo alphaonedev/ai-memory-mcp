@@ -42,7 +42,7 @@ impl McpTool for RecallTool {
         "Recall memories relevant to a context (ranked)."
     }
     fn docs() -> &'static str {
-        "Fuzzy OR recall ranked by relevance + priority + access + tier. Optional: budget_tokens (cl100k cap), context_tokens (query-embed bias), session_id (+0.05 recency boost per #518), session_default (splice [agents.defaults.recall_scope]), include_archived, kinds filter. Default format toon_compact (~79% smaller). #3171: `limit` is CAPPED AT 50 by the recall engine — a larger value is silently clamped, so reaching past 50 needs a narrower query, not a bigger limit. as_agent is a scope position that only narrows; it never selects ownership, governance, or ledger identity. With as_agent and no enforced caller, private/inbox rows are withheld."
+        "Fuzzy OR recall ranked by relevance + priority + access + tier. Optional: budget_tokens (cl100k cap), min_score (drop rows below finite >= 0.0 score floor, #10741), context_tokens (query-embed bias), session_id (+0.05 recency boost per #518), session_default (splice [agents.defaults.recall_scope]), include_archived, kinds filter. Default format toon_compact (~79% smaller). #3171: `limit` is CAPPED AT 50 by the recall engine — a larger value is silently clamped, so reaching past 50 needs a narrower query, not a bigger limit. as_agent is a scope position that only narrows; it never selects ownership, governance, or ledger identity. With as_agent and no enforced caller, private/inbox rows are withheld."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<RecallRequest>()
@@ -1173,6 +1173,10 @@ pub fn handle_recall_dto(
     if let Some(v) = until {
         validate::validate_rfc3339_timestamp("until", v).map_err(|e| e.to_string())?;
     }
+    // v1.0.1 #10741 — reject non-finite or negative `min_score` up front.
+    if let Some(v) = req.min_score {
+        validate::validate_min_score(v).map_err(|e| e.to_string())?;
+    }
     let since_canon = since.map(validate::canonical_rfc3339);
     let until_canon = until.map(validate::canonical_rfc3339);
     let since = since_canon.as_deref();
@@ -1414,11 +1418,13 @@ pub fn handle_recall_dto(
                     let ce_reranked = apply_confidence_tier_filter(ce_reranked);
                     let confidence_filtered_out = ce_before - ce_reranked.len();
                     let ce_reranked = apply_visibility_filter(ce_reranked);
-                    // v0.7.0 (issue #518) — session recency boost.
-                    let ce_reranked = crate::reranker::apply_session_recency_boost(
+                    // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score,
+                    // then record only surviving rows into the session ring.
+                    let ce_reranked = crate::reranker::apply_session_recency_boost_with_min_score(
                         ce_reranked,
                         session_id.as_deref(),
                         session_tracker,
+                        req.min_score,
                     );
                     let memories = scored_memories(ce_reranked, conn);
                     record_recall_observations(
@@ -1450,12 +1456,13 @@ pub fn handle_recall_dto(
                 let results = apply_confidence_tier_filter(results);
                 let confidence_filtered_out = confidence_before - results.len();
                 let results = apply_visibility_filter(results);
-                // v0.7.0 (issue #518) — session recency boost (no
-                // cross-encoder branch).
-                let results = crate::reranker::apply_session_recency_boost(
+                // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score,
+                // then record only surviving rows into the session ring.
+                let results = crate::reranker::apply_session_recency_boost_with_min_score(
                     results,
                     session_id.as_deref(),
                     session_tracker,
+                    req.min_score,
                 );
                 let memories = scored_memories(results, conn);
                 record_recall_observations(
@@ -1531,13 +1538,13 @@ pub fn handle_recall_dto(
     let results = apply_confidence_tier_filter(results);
     let confidence_filtered_out = confidence_before - results.len();
     let results = apply_visibility_filter(results);
-    // v0.7.0 (issue #518) — session recency boost on the keyword-only
-    // fallback branch as well, so the contract is uniform regardless
-    // of which retrieval mode produced the candidate set.
-    let results = crate::reranker::apply_session_recency_boost(
+    // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score, then record
+    // only surviving rows into the session ring on keyword-only fallback.
+    let results = crate::reranker::apply_session_recency_boost_with_min_score(
         results,
         session_id.as_deref(),
         session_tracker,
+        req.min_score,
     );
     let memories = scored_memories(results, conn);
     record_recall_observations(

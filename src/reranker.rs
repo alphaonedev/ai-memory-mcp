@@ -212,18 +212,23 @@ pub fn apply_session_recency_boost(
     session_id: Option<&str>,
     tracker: &SessionRecallTracker,
 ) -> Vec<(Memory, f64)> {
-    let Some(sid) = session_id else {
-        return results;
+    apply_session_recency_boost_with_min_score(results, session_id, tracker, None)
+}
+
+/// v1.0.1 #10741 — apply the #518 session-recency boost, filter by the
+/// optional `min_score` relevance floor, and record **only** the surviving
+/// candidates into the session ring so dropped low-score filler rows cannot
+/// accumulate `+0.05` boosts on subsequent turns.
+#[must_use]
+pub fn apply_session_recency_boost_with_min_score(
+    results: Vec<(Memory, f64)>,
+    session_id: Option<&str>,
+    tracker: &SessionRecallTracker,
+    min_score: Option<f64>,
+) -> Vec<(Memory, f64)> {
+    let Some(sid) = session_id.filter(|s| !s.is_empty()) else {
+        return crate::cli::recall::apply_min_score_filter(results, min_score);
     };
-    if sid.is_empty() {
-        return results;
-    }
-    // v0.7.0 #1091 — drop the per-recall `HashSet<String>` allocation
-    // (50 clones at the cap) by using the membership-callback variant.
-    // The closure owns the inner mutex for the boost-apply pass; the
-    // membership predicate runs O(N) per id against the (≤ 50 entry)
-    // ring, giving the same overall complexity as the pre-#1091
-    // (HashSet-build + lookup) path without the allocation.
     let mut boosted: Vec<(Memory, f64)> = tracker.with_recent_ids(sid, |is_recent| {
         results
             .into_iter()
@@ -237,14 +242,10 @@ pub fn apply_session_recency_boost(
             })
             .collect()
     });
-    // Re-sort descending — boosted candidates may move past their
-    // pre-boost neighbours.
     boosted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    // v0.7.0 #1091 — record the post-boost id list into the session
-    // ring via an iterator clone-on-demand path so we don't allocate
-    // a Vec<String> just to hand to `record` (which itself iterates).
-    tracker.record(sid, boosted.iter().map(|(m, _)| m.id.clone()));
-    boosted
+    let surviving = crate::cli::recall::apply_min_score_filter(boosted, min_score);
+    tracker.record(sid, surviving.iter().map(|(m, _)| m.id.clone()));
+    surviving
 }
 
 /// Blend weight applied to the original (embedding/FTS) score.

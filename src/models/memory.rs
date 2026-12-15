@@ -2324,6 +2324,9 @@ pub struct RecallQuery {
     /// HTTP parity with the MCP `RecallRequest`.
     #[serde(default)]
     pub format: Option<String>,
+    /// v1.0.1 #10741 — optional minimum relevance score floor (finite >= 0.0).
+    #[serde(default)]
+    pub min_score: Option<f64>,
 }
 
 #[allow(clippy::unnecessary_wraps)]
@@ -2411,6 +2414,9 @@ pub struct RecallBody {
     /// HTTP parity with the MCP `RecallRequest`.
     #[serde(default)]
     pub format: Option<String>,
+    /// v1.0.1 #10741 — optional minimum relevance score floor (finite >= 0.0).
+    #[serde(default)]
+    pub min_score: Option<f64>,
 }
 
 impl RecallBody {
