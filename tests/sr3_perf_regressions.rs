@@ -378,20 +378,31 @@ fn sr3_1091_session_recency_uses_callback_membership() {
         source.contains("pub fn with_recent_ids<R>("),
         "with_recent_ids callback API must exist post-#1091"
     );
-    // The boost site must use the callback, not the HashSet path.
-    let boost_fn = source
+    // The boost site (and its #10741 min_score core) must use the callback,
+    // not the HashSet path.
+    let wrapper_fn = source
         .split("pub fn apply_session_recency_boost(")
         .nth(1)
         .expect("apply_session_recency_boost body");
+    let wrapper_end = wrapper_fn.find("\n}\n").expect("wrapper fn end");
+    let wrapper_body = &wrapper_fn[..wrapper_end];
+    assert!(
+        !wrapper_body.contains("let recent: HashSet<String> = tracker.recent_ids"),
+        "apply_session_recency_boost must NOT allocate a HashSet per call post-#1091"
+    );
+    let boost_fn = source
+        .split("pub fn apply_session_recency_boost_with_min_score(")
+        .nth(1)
+        .expect("apply_session_recency_boost_with_min_score body");
     let end = boost_fn.find("\n}\n").expect("boost fn end");
     let body = &boost_fn[..end];
     assert!(
         body.contains("tracker.with_recent_ids(sid"),
-        "apply_session_recency_boost must use with_recent_ids post-#1091"
+        "apply_session_recency_boost_with_min_score must use with_recent_ids post-#1091"
     );
     assert!(
         !body.contains("let recent: HashSet<String> = tracker.recent_ids"),
-        "apply_session_recency_boost must NOT allocate a HashSet per call post-#1091"
+        "apply_session_recency_boost_with_min_score must NOT allocate a HashSet per call post-#1091"
     );
 }
 
