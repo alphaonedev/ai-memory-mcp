@@ -240,6 +240,14 @@
               "null"
             ]
           },
+          "min_score": {
+            "format": "double",
+            "title": "10741: drop rows with score below this finite >= 0.0 floor.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "namespace": {
             "type": [
               "string",

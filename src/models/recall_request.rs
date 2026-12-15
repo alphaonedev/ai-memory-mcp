@@ -214,6 +214,9 @@ pub struct RecallRequest {
     /// but undeclared until the tool-contract audit.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// #10741: drop rows with score below this finite >= 0.0 floor.
+    #[serde(default)]
+    pub min_score: Option<f64>,
 }
 
 impl RecallRequest {
@@ -322,6 +325,7 @@ impl RecallRequest {
             // #3171 — MCP-only read-governance actor; the HTTP surface
             // resolves its caller from `X-Agent-Id`, never from the query.
             agent_id: None,
+            min_score: q.min_score,
         }
     }
 
@@ -371,6 +375,7 @@ impl RecallRequest {
             // #3171 — MCP-only read-governance actor; the HTTP surface
             // resolves its caller from `X-Agent-Id`, never from the body.
             agent_id: None,
+            min_score: body.min_score,
         }
     }
 
@@ -418,6 +423,7 @@ impl RecallRequest {
             // #3171 — MCP-only read-governance actor; the CLI resolves its
             // caller from the environment, never from an argument.
             agent_id: None,
+            min_score: args.min_score,
         }
     }
 
@@ -693,6 +699,7 @@ mod tests {
             format: "toon".to_string(),
             // v0.7.0 #1257 — CLI parity for session_id (DTO C2 #967).
             session_id: Some("sess-1".to_string()),
+            min_score: Some(0.35),
         };
         let req = RecallRequest::from_cli_args(&cli_args);
         assert_eq!(req.context, "hello");
@@ -727,6 +734,11 @@ mod tests {
             Some("sess-1"),
             "#1257: --session-id marshals into DTO.session_id"
         );
+        assert_eq!(
+            req.min_score,
+            Some(0.35),
+            "#10741: --min-score marshals into DTO.min_score"
+        );
         // CLI `tier` has no DTO field — it's a CLI-only knob that
         // drives embedder construction, not a wire-level filter.
     }
@@ -756,6 +768,7 @@ mod tests {
             confidence_tier: None,
             verbose_provenance: None,
             format: None,
+            min_score: None,
         };
         let req = RecallRequest::from_http_query(&q);
         assert_eq!(req.context, "hello");
@@ -788,6 +801,7 @@ mod tests {
             confidence_tier: None,
             verbose_provenance: None,
             format: None,
+            min_score: None,
         };
         let req = RecallRequest::from_http_query(&q);
         assert_eq!(req.context, "via-q");
@@ -848,6 +862,7 @@ mod tests {
             confidence_tier: None,
             verbose_provenance: None,
             format: None,
+            min_score: None,
         };
         let req = RecallRequest::from_http_query(&q);
         assert_eq!(

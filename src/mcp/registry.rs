@@ -1874,7 +1874,7 @@ mod d1_6_987_tests {
         ("memory_pending_approve", &["agent_id"]),
         ("memory_pending_reject", &["agent_id"]),
         ("memory_promote", &["agent_id"]),
-        ("memory_recall", &["agent_id"]),
+        ("memory_recall", &["agent_id", "min_score"]),
         ("memory_routine_run", &["id"]),
         ("memory_routine_status", &["id"]),
         ("memory_search", &["source_uri"]),
