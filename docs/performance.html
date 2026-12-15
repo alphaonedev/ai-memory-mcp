@@ -172,6 +172,8 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="benchmarks.html">Benchmarks Suite (v1.0.0 / v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -381,13 +383,14 @@ jobs:
       <div style="margin-top:.7rem"><strong style="color:var(--gold)">~100k rows on SQLite — the default budgets stop holding, and the doc says so.</strong> The #1579 P1 audit <strong>measured</strong> <code>memory_recall</code> p95 at <strong>361 ms against the 50 ms default budget</strong> on a 100k-row corpus while the ~500-row default bench stayed green — a corpus-scale regression the default workload cannot see. Closing that blind spot is exactly why <code>ai-memory bench --scale &lt;rows&gt;</code> and the separate per-scale budget table exist. FTS5 and the HNSW index remain the fast primitives, but the small-corpus numbers above are <em>not</em> a claim about a 100k-row store — treat the <code>--scale</code> table as the contract there. Past ~1M rows, move to the Postgres SAL adapter (<code>--features sal</code>).</div>
       <div style="margin-top:.7rem"><strong style="color:var(--gold)">1M+ on Postgres</strong> — supported via SAL. Bench numbers shift; Apache AGE wraps the KG schema for graph-query speedup at this scale. <strong>The two backends are NOT one identical API:</strong> <strong>PostgreSQL supports at least one registered method on 84 of the 97 unique production HTTP paths (97 of 111 route registrations); 13 paths are wholly unsupported on PostgreSQL and fail closed with a uniform <code>501 NOT IMPLEMENTED</code></strong> (the eight Agent Skills paths, <code>/api/v1/share</code>, and four <code>memory_*</code> parity routes with no pg SAL trait method yet). The legacy <code>POST /api/v1/find_paths</code> alias is supported. See the method-level PostgreSQL gate (<code>src/handlers/postgres_gate.rs</code>) and <code>tests/pg_supported_route_inventory_gate_2799.rs</code> for the supported and unsupported inventories; path support does not imply all methods are supported. MCP stdio is structurally SQLite-only; postgres deployments serve MCP clients through the HTTP daemon. Where a path IS pg-supported, the shared SAL trait keeps its behaviour equal across backends.</div>
       <div style="margin-top:.7rem"><strong style="color:var(--bad)">Federation soak — 5+ peers, sustained burst writes</strong> — v0.6.3 W12 hardening + S40 catchup batch close the gap from v0.6.2 (which dropped 1/500 rows under sustained mTLS load). The certification matrix on <a href="release-pipeline.html" style="color:var(--p1)">release-pipeline.html</a> shows v0.6.2's a2a-gate certification streak; v0.6.3 builds on that with an additional 3.05% coverage gain across federation paths.</div>
+      <div style="margin-top:.7rem"><strong style="color:var(--good)">v1.0.1 Bare-Metal Tuning &amp; Reproducible Suite (#10728):</strong> On quiet bare metal (<code>load1 &lt; 2.0</code>), v1.0.1 delivers <code>5.46 ms</code> / <code>19.89 ms</code> SQLite 1K/10K recall P95 on Linux (<code>2.56 ms</code> / <code>9.83 ms</code> on Apple Silicon), <code>17.27 ms</code> P95 (<code>11.67 ms</code> P50, <code>5.9×</code> faster) PostgreSQL 19.0 10K recall with Stage-2 <code>ts_rank</code> + <code>gin_clean_pending_list</code>, and <code>+8.404 ms</code> store P95 (<code>+0.48 ms</code> Ed25519 sign mean, <code>25.6×</code> faster) under Batman Mode (<code>asi-hard</code>) using native Rust <code>attest_sign</code>. See the <a href="performance-tuning.html" style="color:var(--p1);text-decoration:underline">Performance Tuning Guide</a> and <a href="benchmarks.html" style="color:var(--p1);text-decoration:underline">Reproducible Benchmarks Suite</a>.</div>
     </div>
   </div>
 </section>
 
 <footer>
   <p>ai-memory v1.0.0 · Apache 2.0 · bench tool in <code>src/bench.rs</code> · CI workflow in <code>.github/workflows/bench.yml</code> · public budgets in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/PERFORMANCE.md">PERFORMANCE.md</a></p>
-  <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="at-a-glance.html">Atlas</a> · <a href="data-flow.html">Data flow</a> · <a href="release-pipeline.html">Release pipeline</a></p>
+  <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="benchmarks.html">Benchmarks Suite</a> · <a href="performance-tuning.html">Performance Tuning Guide</a> · <a href="at-a-glance.html">Atlas</a> · <a href="data-flow.html">Data flow</a> · <a href="release-pipeline.html">Release pipeline</a></p>
 </footer>
 
 

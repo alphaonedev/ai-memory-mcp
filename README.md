@@ -1045,7 +1045,12 @@ A budget miss exits the job non-zero and produces a red advisory report; it
 this table as a published budget *report*, not an enforcement contract.
 
 Targets are calibrated for M4 reference hardware; full table and methodology in
-[`PERFORMANCE.md`](PERFORMANCE.md). Two caveats that belong next to the numbers:
+[`PERFORMANCE.md`](PERFORMANCE.md). For bare-metal SQLite, PostgreSQL 19.0 + AGE + pgvector,
+and Batman Mode (`asi-hard`) tuning plus 100% reproducible peer-review replay commands, see the
+[Performance Tuning Guide](docs/guides/performance-tuning.md)
+([HTML](https://alphaonedev.github.io/ai-memory-mcp/performance-tuning.html)) and the
+[Reproducible Benchmark Suite](docs/benchmarks/v1.0.0-ga-benchmark-suite.md)
+([HTML](https://alphaonedev.github.io/ai-memory-mcp/benchmarks.html)). Two caveats that belong next to the numbers:
 rows marked *[advisory]* have **no `Operation` variant in `src/bench.rs`** and
 are therefore never measured by `ai-memory bench` at all; and on macOS the
 effective pass bar is **3× the published budget**

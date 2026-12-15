@@ -37,6 +37,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import time
 import urllib.parse
 import uuid
 import weakref
@@ -89,6 +90,20 @@ DOLPHINBENCH_ENV_PATH_VARS = (
 KNOWN_MODEL_RATES_USD_PER_1M: dict[str, dict[str, float]] = {
     "openai/gpt-4o-mini": {"input_per_1m_usd": 0.15, "output_per_1m_usd": 0.60},
     "gpt-4o-mini": {"input_per_1m_usd": 0.15, "output_per_1m_usd": 0.60},
+    "openai/gpt-4.1-mini": {"input_per_1m_usd": 0.40, "output_per_1m_usd": 1.60},
+    "gpt-4.1-mini": {"input_per_1m_usd": 0.40, "output_per_1m_usd": 1.60},
+    "openai/gpt-4.1-nano": {"input_per_1m_usd": 0.10, "output_per_1m_usd": 0.40},
+    "gpt-4.1-nano": {"input_per_1m_usd": 0.10, "output_per_1m_usd": 0.40},
+    "openai/gpt-5-mini": {"input_per_1m_usd": 0.25, "output_per_1m_usd": 2.00},
+    "gpt-5-mini": {"input_per_1m_usd": 0.25, "output_per_1m_usd": 2.00},
+    "openai/gpt-5-nano": {"input_per_1m_usd": 0.05, "output_per_1m_usd": 0.40},
+    "gpt-5-nano": {"input_per_1m_usd": 0.05, "output_per_1m_usd": 0.40},
+    "openai/gpt-5.6-luna": {"input_per_1m_usd": 0.20, "output_per_1m_usd": 1.20},
+    "gpt-5.6-luna": {"input_per_1m_usd": 0.20, "output_per_1m_usd": 1.20},
+    "openai/gpt-5.6-luna-pro": {"input_per_1m_usd": 0.20, "output_per_1m_usd": 1.20},
+    "openai/gpt-6-luna": {"input_per_1m_usd": 0.10, "output_per_1m_usd": 0.50},
+    "gpt-6-luna": {"input_per_1m_usd": 0.10, "output_per_1m_usd": 0.50},
+    "openai/gpt-6-luna-pro": {"input_per_1m_usd": 0.10, "output_per_1m_usd": 0.50},
     "openai/gpt-4o": {"input_per_1m_usd": 2.50, "output_per_1m_usd": 10.00},
     "gpt-4o": {"input_per_1m_usd": 2.50, "output_per_1m_usd": 10.00},
     "anthropic/claude-sonnet-4": {"input_per_1m_usd": 3.00, "output_per_1m_usd": 15.00},
@@ -97,15 +112,28 @@ KNOWN_MODEL_RATES_USD_PER_1M: dict[str, dict[str, float]] = {
     "mock/deterministic-v1": {"input_per_1m_usd": 0.10, "output_per_1m_usd": 0.20},
 }
 
+DATE_PREFIX_RE = re.compile(r"^\[([^\]]+)\]\s*")
+
 SYSTEM_PROMPT_INGESTION = (
-    "You are an assistant backed by ai-memory. During ingestion, store durable user "
-    "facts, preferences, relationships, and updates using the ai-memory tools while "
-    "completing any requested application actions accurately."
+    "You are an assistant backed by ai-memory. During ingestion, the ai-memory PostTurn "
+    "capture hook automatically persists every dated user message verbatim, so focus on "
+    "executing any explicitly requested application actions accurately and responding "
+    "concisely. Only call memory_store or memory_link if you need to add an explicit "
+    "structured relation beyond the user message."
 )
 SYSTEM_PROMPT_TESTS = (
-    "You are an assistant backed by a frozen read-only ai-memory snapshot. Recall "
-    "relevant user memories before answering or invoking application tools. Do not "
-    "attempt to mutate memory during the tests phase."
+    "You are an assistant backed by a frozen read-only ai-memory snapshot spanning years "
+    "of user history. An initial top-K slice pre-recalled by the ai-memory "
+    "UserPromptSubmit hook appears below in chronological order (oldest to newest — when "
+    "preferences, plans, policies, URLs, contacts, or facts changed over time, the LATEST "
+    "dated entry supersedes earlier ones). IMPORTANT: the pre-recalled slice is only an "
+    "initial pass and may omit relevant memories. If ANY required detail (specific shop/"
+    "vendor name, exact policy rule, dollar limit, notice period, formatting rule, "
+    "recipient/CC requirement, or calendar owner) is NOT explicitly confirmed in the "
+    "pre-recalled memories below, you MUST call memory_recall with 1-3 short, focused "
+    "keyword queries (2-5 words each, e.g. topic nouns, people, or policies) BEFORE "
+    "invoking any application tool or replying. Never guess placeholders or fabricate "
+    "policies, and never attempt to mutate memory during the tests phase."
 )
 
 EXPORT_SUBMISSION_CMD = (
@@ -454,9 +482,11 @@ class OpenAICompatibleLlmClient:
 
         payload: dict[str, Any] = {
             "model": self.model_id,
-            "temperature": self.temperature,
             "messages": _sanitize_wire_messages(messages),
         }
+        bare_model = self.model_id.rsplit("/", 1)[-1].lower()
+        if not bare_model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
+            payload["temperature"] = self.temperature
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -468,24 +498,37 @@ class OpenAICompatibleLlmClient:
             "accept": "application/json",
         }
         ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-        conn = http.client.HTTPSConnection(
-            parsed.hostname,
-            parsed.port or 443,
-            timeout=self.timeout_secs,
-            context=ctx,
-        )
-        try:
-            conn.request("POST", path, body=body_bytes, headers=headers)
-            resp = conn.getresponse()
-            raw = resp.read()
-            status = resp.status
-        except (http.client.HTTPException, OSError) as exc:
+        status = 0
+        raw = b""
+        last_exc: Exception | None = None
+        for attempt in range(4):
+            conn = http.client.HTTPSConnection(
+                parsed.hostname,
+                parsed.port or 443,
+                timeout=self.timeout_secs,
+                context=ctx,
+            )
+            try:
+                conn.request("POST", path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = resp.status
+                last_exc = None
+            except (http.client.HTTPException, OSError) as exc:
+                last_exc = exc
+                status = 0
+            finally:
+                conn.close()
+            if last_exc is None and status not in (429, 500, 502, 503, 504):
+                break
+            if attempt < 3:
+                time.sleep(2.0 * (2**attempt))
+
+        if last_exc is not None:
             raise common.BenchError(
                 common.ExitCode.EXEC_FAILED,
-                f"LLM HTTPS request failed: {common.redact_secrets(str(exc))}",
-            ) from exc
-        finally:
-            conn.close()
+                f"LLM HTTPS request failed: {common.redact_secrets(str(last_exc))}",
+            ) from last_exc
 
         text = raw.decode("utf-8", errors="replace")
         if not (200 <= status < 300):
@@ -676,6 +719,28 @@ class AiMemoryDolphinBenchHarness:
                 f"max_tool_rounds must be an integer >= 1, got {raw_rounds!r}",
             )
         self._max_tool_rounds = raw_rounds
+        self._post_turn_capture = bool(opts.get("post_turn_capture", True))
+        self._recall_first_hook = bool(opts.get("recall_first_hook", True))
+        self._secret_screen_mode = str(opts.get("secret_screen_mode", "redact")).strip().lower()
+        if self._secret_screen_mode not in ("block", "redact", "off"):
+            raise common.BenchError(
+                common.ExitCode.USAGE_ERROR,
+                f"invalid secret_screen_mode: {self._secret_screen_mode!r}",
+            )
+        self._recall_first_limit = _parse_bounded_int(
+            opts.get("recall_first_limit"),
+            default=25,
+            min_val=1,
+            max_val=50,
+            field_name="recall_first_limit",
+        )
+        self._recall_first_budget_tokens = _parse_bounded_int(
+            opts.get("recall_first_budget_tokens"),
+            default=12000,
+            min_val=256,
+            max_val=32000,
+            field_name="recall_first_budget_tokens",
+        )
 
         self._pg_url_file = Path(str(opts["pg_url_file"])) if opts.get("pg_url_file") else None
         if self._pg_url_file is not None:
@@ -769,6 +834,8 @@ class AiMemoryDolphinBenchHarness:
             "backend": self._backend.value,
             "retrieval_mode": self._retrieval_mode.value,
             "batman_mode": self._batman_mode,
+            "post_turn_capture": self._post_turn_capture,
+            "recall_first_hook": self._recall_first_hook,
             "model_id": self._model_id,
             "endpoint_host": self._endpoint_host,
             "temperature": self._temperature,
@@ -807,6 +874,7 @@ class AiMemoryDolphinBenchHarness:
                 db_path=db_path,
                 security_profile=security_profile,
                 require_attestation=False,
+                extra_env={"AI_MEMORY_SECRET_SCREEN_MODE": self._secret_screen_mode},
             )
             daemon.__enter__()
             self._active_daemons[p] = daemon
@@ -826,6 +894,7 @@ class AiMemoryDolphinBenchHarness:
                 store_url=pg_db.store_url,
                 security_profile=security_profile,
                 require_attestation=False,
+                extra_env={"AI_MEMORY_SECRET_SCREEN_MODE": self._secret_screen_mode},
             )
             daemon.__enter__()
         except BaseException:
@@ -1288,6 +1357,7 @@ class AiMemoryDolphinBenchHarness:
                         namespace=ns,
                         tags=clean_tags,
                         priority=priority,
+                        force=True,
                     )
                 case "memory_update":
                     mid = str(arguments.get("id", "")).strip()
@@ -1327,12 +1397,20 @@ class AiMemoryDolphinBenchHarness:
                         return {"error": "memory_recall requires non-empty context"}
                     limit = _parse_bounded_int(
                         arguments.get("limit"),
-                        default=10,
+                        default=15,
                         min_val=1,
                         max_val=50,
                         field_name="limit",
                     )
-                    return client.recall(context, namespace=ns, limit=limit)
+                    recalled = client.recall(
+                        context, namespace=ns, limit=limit, budget_tokens=8000
+                    )
+                    if isinstance(recalled, dict) and isinstance(recalled.get("memories"), list):
+                        recalled = dict(recalled)
+                        recalled["memories"] = sorted(
+                            recalled["memories"], key=self._memory_date_sort_key
+                        )
+                    return recalled
                 case "memory_kg_query":
                     src = str(arguments.get("source_id", "")).strip()
                     if not src:
@@ -1443,6 +1521,63 @@ class AiMemoryDolphinBenchHarness:
             return await result
         return result
 
+    @staticmethod
+    def _extract_date_and_body(request: Any, dated_message: str) -> tuple[str, str]:
+        """Extract narrative timestamp and un-prefixed message body from request."""
+        narrative = _req_attr(request, "narrative_time")
+        raw_msg = _req_attr(request, "message")
+        match = DATE_PREFIX_RE.match(dated_message)
+        date_str = str(narrative).strip() if narrative else (match.group(1).strip() if match else "")
+        if isinstance(raw_msg, str) and raw_msg.strip():
+            body = raw_msg.strip()
+        elif match:
+            body = dated_message[match.end() :].strip()
+        else:
+            body = dated_message.strip()
+        return date_str, body
+
+    @staticmethod
+    def _memory_date_sort_key(mem: Mapping[str, Any]) -> str:
+        """Sort key placing earlier [YYYY-MM-DD...] memories first and latest memories last."""
+        for field in ("title", "content"):
+            val = mem.get(field)
+            if isinstance(val, str):
+                m = DATE_PREFIX_RE.match(val.strip())
+                if m:
+                    return m.group(1).strip()
+        return str(mem.get("created_at") or "")
+
+    def _build_recall_first_context(
+        self,
+        *,
+        client: common.AiMemoryHttpClient,
+        persona: str,
+        query: str,
+    ) -> str:
+        """Read-only UserPromptSubmit recall-first hook formatting memories chronologically."""
+        ns = f"dolphinbench_{persona}"
+        recalled = client.recall(
+            query,
+            namespace=ns,
+            limit=self._recall_first_limit,
+            budget_tokens=self._recall_first_budget_tokens,
+        )
+        items = common.extract_recalled_memories(recalled)
+        if not items:
+            return ""
+        ordered = sorted(items, key=self._memory_date_sort_key)
+        lines = [
+            "",
+            "## Retrieved User Memories (Chronological: Oldest -> Newest)",
+        ]
+        for idx, mem in enumerate(ordered, start=1):
+            title = str(mem.get("title") or f"memory-{idx}").strip()
+            content = str(mem.get("content") or "").strip()
+            if not content:
+                continue
+            lines.append(f"{idx}. [{title}] {content}")
+        return "\n".join(lines)
+
     async def run_agent(
         self,
         request: Any,
@@ -1457,7 +1592,12 @@ class AiMemoryDolphinBenchHarness:
             raise common.BenchError(
                 common.ExitCode.USAGE_ERROR, "request.dated_message must be a non-empty string"
             )
-        task_id = str(_req_attr(request, "task_id") or f"{phase}-{persona}-{uuid.uuid4().hex[:8]}")
+        task_id = str(
+            _req_attr(request, "task_id")
+            or _req_attr(request, "interaction_id")
+            or f"{phase}-{persona}-{uuid.uuid4().hex[:8]}"
+        )
+        date_str, clean_body = self._extract_date_and_body(request, dated_message)
 
         # Prepare persona store / daemon according to phase isolation rules.
         ephemeral_test_dir: Path | None = None
@@ -1502,20 +1642,29 @@ class AiMemoryDolphinBenchHarness:
                     db_path=ephemeral_db,
                     security_profile="asi-hard" if self._batman_mode else None,
                     require_attestation=False,
+                    extra_env={"AI_MEMORY_SECRET_SCREEN_MODE": self._secret_screen_mode},
                 )
                 ephemeral_test_daemon.__enter__()
                 daemon = ephemeral_test_daemon
 
             system_prompt = SYSTEM_PROMPT_INGESTION if phase == "ingestion" else SYSTEM_PROMPT_TESTS
             combined_tools = list(tools) + memory_tool_schemas(read_only=(phase == "tests"))
-            messages: list[dict[str, Any]] = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": dated_message},
-            ]
             llm = self._get_llm_client()
             write_blocked_count = 0
 
             with daemon.client(agent_id=f"dolphinbench-{persona}") as mem_client:
+                # UserPromptSubmit recall-first hook (strictly read-only during tests phase).
+                if phase == "tests" and self._recall_first_hook and clean_body:
+                    recalled_block = self._build_recall_first_context(
+                        client=mem_client, persona=persona, query=clean_body
+                    )
+                    if recalled_block:
+                        system_prompt = system_prompt + "\n" + recalled_block
+
+                messages: list[dict[str, Any]] = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": dated_message},
+                ]
                 for turn_idx in range(self._max_tool_rounds):
                     turn: LlmTurnResult = llm.complete(messages=messages, tools=combined_tools)
                     llm_cost, rate_source = compute_turn_cost_usd(
@@ -1536,9 +1685,14 @@ class AiMemoryDolphinBenchHarness:
                         rate_source=rate_source,
                     )
 
+                    assistant_content = turn.content
+                    if not turn.tool_calls and (
+                        assistant_content is None or not str(assistant_content).strip()
+                    ):
+                        assistant_content = "Noted."
                     assistant_msg: dict[str, Any] = {
                         "role": "assistant",
-                        "content": turn.content,
+                        "content": assistant_content,
                         "usage": {
                             "input_tokens": turn.input_tokens,
                             "output_tokens": turn.output_tokens,
@@ -1593,6 +1747,59 @@ class AiMemoryDolphinBenchHarness:
                                 "content": tool_text,
                             }
                         )
+
+                # Ensure every interaction ends with a final assistant message without dangling tool_calls
+                # even if the agent hit max_tool_rounds on a tool-calling turn.
+                if messages[-1].get("role") == "tool":
+                    final_turn: LlmTurnResult = llm.complete(messages=messages, tools=[])
+                    final_cost, final_rate_source = compute_turn_cost_usd(
+                        model_id=self._model_id,
+                        input_tokens=final_turn.input_tokens,
+                        output_tokens=final_turn.output_tokens,
+                        api_cost_usd=final_turn.api_cost_usd,
+                        rate_table=self._rate_table,
+                    )
+                    self._append_usage_ledger(
+                        phase=phase,
+                        persona=persona,
+                        task_id=task_id,
+                        turn_index=self._max_tool_rounds,
+                        input_tokens=final_turn.input_tokens,
+                        output_tokens=final_turn.output_tokens,
+                        llm_cost_usd=final_cost,
+                        rate_source=final_rate_source,
+                    )
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": final_turn.content or "Done.",
+                            "usage": {
+                                "input_tokens": final_turn.input_tokens,
+                                "output_tokens": final_turn.output_tokens,
+                            },
+                        }
+                    )
+
+                # PostTurn deterministic capture hook (strictly ingestion-only; NEVER in tests).
+                if phase == "ingestion" and self._post_turn_capture:
+                    date_prefix = f"[{date_str}] " if date_str else ""
+                    capture_tags = [f"persona:{persona}", "hook:post_turn"]
+                    if date_str:
+                        capture_tags.append(f"date:{date_str[:10]}")
+                    try:
+                        mem_client.store(
+                            title=f"{date_prefix}{persona} session {task_id}",
+                            content=dated_message,
+                            namespace=f"dolphinbench_{persona}",
+                            tags=capture_tags,
+                            priority=6,
+                            force=True,
+                        )
+                    except common.HttpApiError as exc:
+                        # Idempotent resume: if an earlier interrupted run already persisted
+                        # this exact session title before saving the transcript JSON, keep going.
+                        if exc.status != 409:
+                            raise
 
             settings = {
                 "adapter_name": ADAPTER_NAME,
@@ -1650,8 +1857,40 @@ class AiMemoryDolphinBenchHarness:
             ) from exc
 
         async def _drive_with_mcp_apps() -> InteractionRecord:
-            async with connect_apps(apps) as (mcp_tools, mcp_call_app):
-                return await self.run_agent(request, mcp_tools, mcp_call_app)
+            async with connect_apps(apps) as conn:
+                if isinstance(conn, tuple) and len(conn) == 2:
+                    mcp_tools, mcp_call_app = conn
+                    return await self.run_agent(request, mcp_tools, mcp_call_app)
+                # Upstream mem0ai/dolphinbench connect_apps yields an initialized mcp.ClientSession.
+                listed = await conn.list_tools()
+                mcp_tools = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": getattr(t, "description", "") or "",
+                            "parameters": getattr(t, "inputSchema", None)
+                            or {"type": "object", "properties": {}},
+                        },
+                    }
+                    for t in listed.tools
+                ]
+
+                async def _mcp_call_app(tool_name: str, tool_args: dict[str, Any]) -> Any:
+                    res = await conn.call_tool(tool_name, tool_args)
+                    blocks = getattr(res, "content", None) or []
+                    parts = [
+                        getattr(b, "text", str(b))
+                        for b in blocks
+                        if getattr(b, "text", None) is not None or b is not None
+                    ]
+                    text = "\n".join(parts)
+                    try:
+                        return json.loads(text)
+                    except Exception:
+                        return text
+
+                return await self.run_agent(request, mcp_tools, _mcp_call_app)
 
         return asyncio.run(_drive_with_mcp_apps())
 

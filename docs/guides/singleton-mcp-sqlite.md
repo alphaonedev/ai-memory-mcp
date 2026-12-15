@@ -524,4 +524,8 @@ Before relying on your Singleton MCP SQLite deployment for daily work, confirm e
 5. Agent Ed25519 identity is generated (`ai-memory identity generate`) and `ai-memory verify-audit-trail` passes.
 6. Automated `ai-memory backup` timer is enabled and a full restore drill into a separate file succeeded with `ai-memory doctor`.
 
+### Performance Tuning Reference (`#10728`)
+
+On quiet bare metal (`v1.0.1`), Singleton SQLite delivers `5.46 ms` / `19.89 ms` 1K/10K recall P95 on Linux (`2.56 ms` / `9.83 ms` on Apple Silicon) with `88.98 MiB` / `246.04 MiB` daemon RSS (`34.3K tokens/sec` BEAM ingest). For long multi-year conversation threads, size `budget_tokens` (`8,000–12,000`), keep local offline embeddings pointed at `HF_HOME` + `HF_HUB_OFFLINE=1` (`~32.5 ms/store`, `~36.3 ms/recall`, `$0` API cost), and use `force: true` for dated preference updates under `semantic` mode. See [Performance Tuning Guide](performance-tuning.md) and [Reproducible Benchmark Suite](../benchmarks/v1.0.0-ga-benchmark-suite.md).
+
 > **Certified data-tier provenance (#9927):** Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).

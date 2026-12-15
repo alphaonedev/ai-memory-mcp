@@ -267,7 +267,7 @@ def run_all_suites(
                         backend=backend,
                         iterations=4 if smoke else eval_lifecycle.DEFAULT_ITERATIONS,
                         include_hybrid=False,
-                        include_batman=True,
+                        include_batman=(backend is common.BackendKind.SQLITE),
                         attest_sign_bin=attest_sign_bin,
                         allow_busy=effective_allow_busy,
                         pg_url_file=pg_url_file,

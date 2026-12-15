@@ -1571,12 +1571,18 @@ mod pg_fts_rank_selector_tests {
     #[test]
     fn conjunctive_and_single_term_keep_ts_rank_cd_while_disjunctive_uses_ts_rank() {
         assert_eq!(pg_fts_rank_fn_for_tsquery("alpha"), "ts_rank_cd");
-        assert_eq!(pg_fts_rank_fn_for_tsquery("alpha & beta & gamma"), "ts_rank_cd");
+        assert_eq!(
+            pg_fts_rank_fn_for_tsquery("alpha & beta & gamma"),
+            "ts_rank_cd"
+        );
         assert_eq!(
             pg_fts_rank_fn_for_tsquery("(alpha & beta) | (alpha & gamma)"),
             "ts_rank"
         );
-        assert_eq!(pg_fts_rank_fn_for_tsquery("alpha | beta | gamma"), "ts_rank");
+        assert_eq!(
+            pg_fts_rank_fn_for_tsquery("alpha | beta | gamma"),
+            "ts_rank"
+        );
 
         let stages = build_tsquery_stages("codename_001 schema_migration latency target");
         assert_eq!(stages.len(), 3);

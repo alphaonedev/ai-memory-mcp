@@ -1011,6 +1011,7 @@ class AiMemoryHttpClient:
         priority: int = 5,
         source: str = "import",
         metadata: dict[str, Any] | None = None,
+        force: bool = False,
         signed: bool = False,
         attestation: AttestationConfig | None = None,
     ) -> dict[str, Any]:
@@ -1026,6 +1027,8 @@ class AiMemoryHttpClient:
             body["tags"] = tags
         if metadata is not None:
             body["metadata"] = metadata
+        if force:
+            body["force"] = True
         if signed:
             cfg = attestation or self.attestation
             if cfg is None:
@@ -1330,10 +1333,19 @@ class AiMemoryDaemon:
             "AI_MEMORY_MAX_LINKS_PER_DAY": "10000000",
             "TMPDIR": str(tmp_dir),
         }
-        if not self.require_attestation:
+        if not self.require_attestation and self.security_profile != "asi-hard":
             env["AI_MEMORY_REQUIRE_AGENT_ATTESTATION"] = "0"
         if self.security_profile:
             env["AI_MEMORY_SECURITY_PROFILE"] = self.security_profile
+        if self.tier != "keyword" or self.enable_reranker:
+            # Reuse already-cached local HuggingFace embedding/reranker models offline
+            # even though HOME is isolated to work_dir.
+            host_cache = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+            host_hf = Path(os.environ.get("HF_HOME") or (host_cache / "huggingface"))
+            if host_hf.is_dir():
+                env["HF_HOME"] = str(host_hf)
+                env["XDG_CACHE_HOME"] = str(host_cache)
+                env["HF_HUB_OFFLINE"] = os.environ.get("HF_HUB_OFFLINE", "1")
         env.update(self._extra_env)
         return env
 
@@ -1397,10 +1409,11 @@ class AiMemoryDaemon:
             cfg_dir.mkdir(parents=True, exist_ok=True)
             self.key_dir = key_dir
 
-            (cfg_dir / "config.toml").write_text(
-                render_daemon_config_toml(self.tier, enable_reranker=self.enable_reranker),
-                encoding="utf-8",
-            )
+            cfg_text = render_daemon_config_toml(self.tier, enable_reranker=self.enable_reranker)
+            (cfg_dir / "config.toml").write_text(cfg_text, encoding="utf-8")
+            mac_cfg_dir = work_dir / ".config" / "ai-memory"
+            mac_cfg_dir.mkdir(parents=True, exist_ok=True)
+            (mac_cfg_dir / "config.toml").write_text(cfg_text, encoding="utf-8")
             env = self._build_env(work_dir, key_dir, xdg_config)
             ca_cert, cert_path, key_path = self._init_tls(key_dir, env)
             self.ca_cert_path = ca_cert

@@ -1,0 +1,295 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  Reproducible Bare-Metal Benchmarks Suite — ai-memory v1.0.0 GA & v1.0.1 (Linux x86_64, macOS arm64, SQLite, PG 19.0, Batman Mode, DolphinBench).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<title>ai-memory · Reproducible Bare-Metal Benchmarks Suite (v1.0.0 GA &amp; v1.0.1)</title>
+<meta name="description" content="Complete peer-reviewable bare-metal benchmarks for ai-memory v1.0.0 GA and v1.0.1 across Linux x86_64 and macOS arm64: SQLite, PostgreSQL 19.0 + Apache AGE + pgvector, Batman Mode asi-hard native Rust attest_sign, Tier-1/Tier-2 quality parity, and DolphinBench.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/benchmarks.html">
+<style>
+:root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--text);text-decoration:none}a:hover{color:var(--p1)}
+code{font-family:var(--font-mono);font-size:.84rem;background:var(--bg-code);padding:.1em .35em;border-radius:4px}
+.container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
+h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.55rem;margin-bottom:.6rem;font-family:var(--font-mono)}h3{font-size:1.05rem;margin-bottom:.4rem}
+p{color:var(--text-muted)}
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
+.topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
+.topnav .home-link{color:var(--text);font-weight:600}
+.topnav .right{display:flex;gap:1.25rem;flex-wrap:wrap}@media(max-width:800px){.topnav .right{display:none}}
+.hero{padding:4rem 1.5rem 2.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.08),transparent 60%);border-bottom:1px solid var(--border)}
+.hero h1{font-size:clamp(2rem,4.5vw,3.15rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
+.hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:840px;margin:0 auto 1rem}
+.hero .pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.25rem}
+.hero .pill{padding:.4rem 1rem;border:1px solid var(--border-hl);border-radius:999px;font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted)}
+section{padding:3.25rem 0;border-bottom:1px solid var(--border)}
+.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--text-muted);margin-bottom:.5rem;padding:.2rem .6rem;border:1px solid var(--border-hl);border-radius:999px}
+.lede{color:var(--text-muted);font-size:.95rem;max-width:860px;margin-bottom:1.5rem}
+.budget-table{width:100%;border-collapse:separate;border-spacing:0;background:var(--bg-card);border:1px solid var(--border);border-radius:12px;overflow:hidden;font-size:.85rem;margin-bottom:1.5rem}
+.budget-table th{background:var(--bg-elev);padding:.8rem .95rem;text-align:left;font-family:var(--font-mono);font-size:.74rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em;border-bottom:1px solid var(--border)}
+.budget-table td{padding:.72rem .95rem;border-bottom:1px solid var(--border);vertical-align:top}
+.budget-table tr:last-child td{border-bottom:none}
+.budget-table .op{font-family:var(--font-mono);font-weight:700;color:var(--text)}
+.budget-table .num{font-family:var(--font-mono);color:var(--p1);text-align:right;white-space:nowrap}
+.snip{font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted);margin-top:.75rem;padding:.85rem 1rem;background:var(--bg-code);border-radius:8px;line-height:1.55;white-space:pre;overflow-x:auto}
+footer{padding:3rem 1.5rem;text-align:center;font-size:.85rem;color:var(--text-dim);border-top:1px solid var(--border)}
+footer a{color:var(--text-muted)}
+.topnav .menu{position:relative;display:inline-block}
+.topnav .menu-btn{background:none;border:none;color:var(--text-muted);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1;letter-spacing:0}
+.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn,.topnav .menu-btn.active{color:var(--text)}
+.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
+.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:240px;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
+.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
+.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--text-muted);font-size:.85rem;margin-right:0;white-space:nowrap;text-decoration:none}
+.topnav .menu-pane a:hover,.topnav .menu-pane a.current{background:var(--bg-elev);color:var(--p1)}
+.topnav .mnav{display:none;position:relative}
+.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--text-muted);border:1px solid var(--border-hl);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;user-select:none}
+.topnav .mnav summary::-webkit-details-marker{display:none}
+.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:250px;max-height:72vh;overflow-y:auto;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60}
+.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--text-muted);font-size:.85rem;margin:0;white-space:nowrap}
+@media(max-width:800px){.topnav .mnav{display:block}}
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Benchmarks Suite</span></a>
+    <div class="right">
+      <a href="at-a-glance.html" style="color:var(--accent)">Atlas</a>
+      <a href="whats-new-v10.html" style="color:var(--accent-ink);font-weight:600">What's new</a>
+      <div class="menu">
+        <button class="menu-btn active">Performance &amp; Evidence<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="benchmarks.html" class="current">Benchmarks Suite (v1.0.0 / v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
+          <a href="performance.html">CI p95 Budgets (PERFORMANCE.md)</a>
+          <a href="reproducible-baselines.html">Reproducible Baselines</a>
+          <a href="evidence.html">Frozen Claims</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Architectures<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
+          <a href="batman-active-mode.html">Batman Active Mode</a>
+        </div>
+      </div>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
+    </div>
+    <details class="mnav">
+      <summary>Menu</summary>
+      <div class="mnav-pane">
+        <a href="./">Home</a>
+        <a href="benchmarks.html">Benchmarks Suite</a>
+        <a href="performance-tuning.html">Performance Tuning Guide</a>
+        <a href="performance.html">CI p95 Budgets</a>
+        <a href="singleton-mcp-sqlite.html">Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Enterprise Federation PG 19</a>
+      </div>
+    </details>
+  </div>
+</nav>
+
+<section class="hero">
+  <h1>Reproducible Bare-Metal Benchmarks Suite</h1>
+  <p class="tagline">Quiet-metal (<code>load1 &lt; 2.0</code>, <code>canonical: true</code>) evidence for <strong>ai-memory v1.0.0 GA &amp; v1.0.1</strong> across Linux x86_64 and macOS arm64, Singleton SQLite and PostgreSQL 19.0 + Apache AGE + pgvector, Batman Mode (<code>asi-hard</code>), and DolphinBench — synced 1:1 with <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.0-ga-benchmark-suite.md" style="text-decoration:underline">v1.0.0-ga-benchmark-suite.md</a>.</p>
+  <div class="pills">
+    <span class="pill">44/44 Quiet-Metal $0 Legs Complete</span>
+    <span class="pill">PG 19.0 10K Recall: 17.27 ms P95 (8.9× vs v1.0.0)</span>
+    <span class="pill">LongMemEval-S: 96.4% R@5 (482/500)</span>
+    <span class="pill">57/57 Harness Unit Tests Offline</span>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Provenance</span>
+    <h2>1. Hardware, Software &amp; Binary SHA-256 Manifest</h2>
+    <p class="lede">Every measurement below is bound to an immutable git commit, Rust <code>1.99.1</code> toolchain, and SHA-256 release binary digest compiled with <code>--features sal,sal-postgres,sqlite-bundled</code>.</p>
+    <table class="budget-table">
+      <thead><tr><th>Artifact / Node</th><th>Git SHA</th><th>OS / CPU / Data Tier</th><th>Binary SHA-256</th></tr></thead>
+      <tbody>
+        <tr><td class="op">v1.0.1 Wave-2 (Linux x86_64)</td><td><code>8b9ddd5a1</code></td><td>Linux 7.2.15 · Intel Core Ultra 5 225H (14 cores, 93.62 GiB) · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>341cc91d6b447d21d9eb68e1facab830da00327f793dabce0f766057125487a9</code></td></tr>
+        <tr><td class="op">v1.0.1 Wave-2 (macOS arm64)</td><td><code>8b9ddd5a1</code></td><td>Darwin 27.2.0 · Apple Silicon (10 cores, 32 GiB) · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>5561d166f6c6fb90cba614afa57b82efb963add2813d86bb6c2e0b7969b40490</code></td></tr>
+        <tr><td class="op">v1.0.1 PG Stage-2 <code>ts_rank</code> (Linux, PR #10743)</td><td><code>0196707f6</code></td><td>Linux 7.2.15 · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>f2da819dc7a0159627c53371588713e512650da3f02d5734bb87d5708927d943</code></td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:.82rem"><strong>Certified data-tier provenance (#9927):</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Latency &amp; Scaling</span>
+    <h2>2. Bare-Metal Latency: v1.0.0 GA vs. v1.0.1</h2>
+    <table class="budget-table">
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th style="text-align:right">v1.0.0 GA (Linux)</th>
+          <th style="text-align:right">v1.0.1 (Linux)</th>
+          <th style="text-align:right">v1.0.1 (macOS arm64)</th>
+          <th style="text-align:right">Linux Delta</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="op">SQLite 1K Recall P95 (88.98 MiB RSS)</td><td class="num">23.46 ms</td><td class="num">5.46 ms</td><td class="num">2.56 ms</td><td class="num">4.3× faster</td></tr>
+        <tr><td class="op">SQLite 10K Recall P95 (246.04 MiB RSS)</td><td class="num">35.36 ms</td><td class="num">19.89 ms</td><td class="num">9.83 ms</td><td class="num">1.8× faster</td></tr>
+        <tr><td class="op">PG 19.0 1K Store P95 (66.87 MiB RSS)</td><td class="num">18.07 ms</td><td class="num">7.06 ms</td><td class="num">8.84 ms</td><td class="num">2.6× faster</td></tr>
+        <tr><td class="op">PG 19.0 10K Store P95 (68.66 MiB RSS)</td><td class="num">16.50 ms</td><td class="num">10.34 ms</td><td class="num">9.50 ms</td><td class="num">1.6× faster</td></tr>
+        <tr><td class="op">PG 19.0 Lifecycle Store P95</td><td class="num">28.37 ms</td><td class="num">14.88 ms</td><td class="num">11.43 ms</td><td class="num">1.9× faster</td></tr>
+        <tr><td class="op">PG 19.0 AGE <code>kg_query</code> P95</td><td class="num">11.47 ms</td><td class="num">8.77 ms</td><td class="num">3.86 ms</td><td class="num">1.3× faster</td></tr>
+        <tr><td class="op">PG 19.0 <code>consolidate</code> P95</td><td class="num">29.76 ms</td><td class="num">25.63 ms</td><td class="num">14.05 ms</td><td class="num">1.2× faster</td></tr>
+        <tr><td class="op">PG 19.0 10K Recall P95 (stock PG defaults)</td><td class="num">153.41 ms</td><td class="num">67.58 ms</td><td class="num">19.72 ms</td><td class="num">2.3× faster</td></tr>
+        <tr><td class="op">PG 19.0 10K Recall P95 (PR #10743 + GIN flush)</td><td class="num">—</td><td class="num">17.27 ms (P50 11.67 ms)</td><td class="num">—</td><td class="num">8.9× vs v1.0.0</td></tr>
+        <tr><td class="op">Batman Mode (<code>asi-hard</code>) Store P95 Delta</td><td class="num">+214.94 ms</td><td class="num">+8.404 ms (+0.48 ms sign)</td><td class="num">—</td><td class="num">25.6× lower</td></tr>
+        <tr><td class="op">Batman Mode (<code>asi-hard</code>) Recall P95 Delta</td><td class="num">+27.85 ms</td><td class="num">+2.779 ms</td><td class="num">+0.166 ms</td><td class="num">10.0× lower</td></tr>
+      </tbody>
+    </table>
+    <p>See <a href="performance-tuning.html" style="color:var(--p1);text-decoration:underline">Performance Tuning Guide</a> for the exact <code>EXPLAIN (ANALYZE, BUFFERS)</code> proof and production <code>postgresql.conf</code> settings.</p>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Quality &amp; Parity</span>
+    <h2>3. Deterministic Retrieval Quality &amp; Cross-Backend Parity</h2>
+    <table class="budget-table">
+      <thead><tr><th>Suite</th><th>Seed (u64)</th><th>SQLite (v1.0.1)</th><th>PostgreSQL 19.0 (v1.0.1)</th></tr></thead>
+      <tbody>
+        <tr><td class="op">LongMemEval-S (External 500-Q Published)</td><td>Official ICLR 2025</td><td><strong>96.4% R@5 (482/500)</strong> (<code>keyword</code>, $0 LLM)</td><td>—</td></tr>
+        <tr><td class="op">LongMemEval-S Track A (Harness Parity)</td><td><code>0xa110000001202601</code></td><td>R@1/R@5/MRR/nDCG@10 = <code>1.000</code></td><td><code>1.000</code> (100% parity)</td></tr>
+        <tr><td class="op">LoCoMo Multi-Session</td><td><code>0xa110000001202601</code></td><td>R@1/FullSetR@5/MRR/nDCG@10 = <code>1.000</code></td><td><code>1.000</code> (100% parity)</td></tr>
+        <tr><td class="op">PrecisionMemBench (40 queries)</td><td><code>0xa110000001202601</code></td><td>ExactSetF1@gold_k = <code>1.000</code>, Noise@gold_k = <code>0.000</code></td><td><code>1.000</code> / <code>0.000</code> parity</td></tr>
+        <tr><td class="op">PersonaMem v2 (48 traits)</td><td><code>0xa110000001202601</code></td><td>CurrentTraitR@1 = <code>1.000</code>, StaleSuppression = <code>1.000</code></td><td><code>1.000</code> parity</td></tr>
+        <tr><td class="op">BEAM (137,742 tokens / 750 memories)</td><td><code>0x54494552325f3031</code></td><td>100% needle recall (33.5K–34.3K tok/s)</td><td>100% needle recall (12.7K–20.3K tok/s)</td></tr>
+        <tr><td class="op">STATE-Bench (450 workflows / 2,700 turns)</td><td><code>0x54494552325f3031</code></td><td>Completion = <code>1.000</code>, StaleLeak = <code>0.000</code></td><td><code>1.000</code> / <code>0.000</code> parity</td></tr>
+        <tr><td class="op">LifeBench (24 timelines)</td><td><code>0x54494552325f3031</code></td><td>MilestoneR@1 / Supersession / OrderAcc = <code>1.000</code></td><td><code>1.000</code> parity</td></tr>
+        <tr><td class="op">LegalBench-RAG (80 clauses / 40 queries)</td><td><code>0x54494552325f3031</code></td><td>R@1 / P@1 / MRR / DistractorRej = <code>1.000</code></td><td><code>1.000</code> parity</td></tr>
+        <tr><td class="op">BrowseComp-Plus (30 multi-hop chains)</td><td><code>0x54494552325f3031</code></td><td>HopCov / FullChain / KGPathHit = <code>1.000</code></td><td><code>1.000</code> parity</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="dolphinbench">
+  <div class="container">
+    <span class="eyebrow">Multi-Year Agent Actions</span>
+    <h2>4. Official DolphinBench Evaluation</h2>
+    <p class="lede">Evaluated against untouched <code>mem0ai/dolphinbench</code> (13,539 sessions, 600 official tests across <code>morgan</code>, <code>alex</code>, and <code>riley</code>) using official <code>mock_mcp</code> apps and <code>openai/gpt-5.6-sol</code> judge via OpenRouter (<code>DOLPHINBENCH_JUDGE_BACKEND=openai</code>).</p>
+    <table class="budget-table">
+      <thead><tr><th>Configuration</th><th>Agent Model</th><th>ai-memory Mode</th><th style="text-align:right">Accuracy</th><th style="text-align:right">Agent Cost</th></tr></thead>
+      <tbody>
+        <tr><td class="op">Unhooked Baseline (Morgan 100)</td><td><code>openai/gpt-4o-mini</code></td><td><code>keyword</code> (no hooks)</td><td class="num">8.0% (8/100)</td><td class="num">—</td></tr>
+        <tr><td class="op">Hooked v1 (Morgan 25 A/B)</td><td><code>openai/gpt-4.1-mini</code></td><td><code>semantic</code> ($0 local, budget=4500)</td><td class="num">60.0% (15/25)</td><td class="num">$0.0777</td></tr>
+        <tr><td class="op">Hooked v2 (Morgan 25 A/B)</td><td><code>openai/gpt-4.1-mini</code></td><td><code>semantic</code> ($0 local, budget=12000)</td><td class="num">68.0% (17/25)</td><td class="num">$0.1427</td></tr>
+        <tr><td class="op">Apples-to-Apples Preview (Morgan 25 A/B)</td><td><code>openai/gpt-5.6-luna</code></td><td><code>semantic</code> ($0 local, budget=12000)</td><td class="num">80.0% (20/25)</td><td class="num">$0.1108</td></tr>
+        <tr><td class="op">Smart-Tier Query Expansion A/B (Morgan 25)</td><td><code>openai/gpt-5.6-luna</code></td><td><code>smart</code> + <code>/api/v1/expand_query</code> (<code>gpt-4.1-nano</code>)</td><td class="num">76.0% (19/25)</td><td class="num">$0.1158</td></tr>
+        <tr><td class="op">Official Morgan (3,400 sessions / 200 tests)</td><td><code>openai/gpt-5.6-luna</code></td><td><code>semantic</code> ($0 local, full agent ingest)</td><td class="num"><strong>84.50% (169/200)</strong></td><td class="num">$3.3845</td></tr>
+        <tr><td class="op">Official Alex (5,011 sessions / 200 tests)</td><td><code>openai/gpt-5.6-luna</code></td><td><code>semantic</code> ($0 local, full agent ingest)</td><td class="num"><strong>76.50% (153/200)</strong></td><td class="num">$4.6618</td></tr>
+        <tr><td class="op">Official Riley (5,128 sessions / 200 tests)</td><td><code>openai/gpt-5.6-luna</code></td><td><code>semantic</code> ($0 local, full agent ingest)</td><td class="num"><strong>73.00% (146/200)</strong></td><td class="num">$6.6052</td></tr>
+        <tr><td class="op"><strong>Official Overall (13,539 sessions / 600 tests)</strong></td><td><code>openai/gpt-5.6-luna</code></td><td><code>semantic</code> ($0.00 memory-layer spend)</td><td class="num"><strong>78.00% (468/600)</strong></td><td class="num"><strong>$14.6515</strong></td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:.86rem"><strong>Published <code>gpt-5.6-luna</code> leaderboard reference:</strong> Mem0 <code>70.67%</code> (424/600, ~$96.21), Hindsight <code>69.50%</code> (417/600), Honcho <code>68.50%</code> (411/600), Built-in <code>65.70%</code> (394/600), Supermemory <code>59.20%</code> (355/600). <em>Disclosure:</em> evaluated via OpenRouter <code>openai/gpt-5.6-luna</code> and <code>openai/gpt-5.6-sol</code> judge (<code>DOLPHINBENCH_JUDGE_BACKEND=openai</code>) rather than Azure-hosted <code>gpt-5.6-sol</code>.</p>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Peer-Review Replay</span>
+    <h2>5. Reproduce Every Benchmark Locally</h2>
+    <p class="lede">Zero <code>/tmp</code> writes, fail-closed quiet-host gating (<code>load1 &lt; 2.0</code>), and 57 offline unit tests verify harness correctness before running any paid API leg.</p>
+    <div class="snip">cargo build --release --features sal,sal-postgres,sqlite-bundled --bin ai-memory
+mkdir -p .local-runs/bench-ut
+TMPDIR="$PWD/.local-runs/bench-ut" python3 -m unittest discover -s benchmarks/v1.0.0-ga/tests -v
+
+python3 benchmarks/v1.0.0-ga/run_all.py \
+  --binary ./target/release/ai-memory --backend sqlite --tier keyword \
+  --out-dir .local-runs/peer-review/tier1-sqlite
+
+python3 benchmarks/v1.0.0-ga/eval_tier2_extended.py \
+  --binary ./target/release/ai-memory --backend sqlite --suites all \
+  --out .local-runs/peer-review/tier2-sqlite.json</div>
+  </div>
+</section>
+
+<footer>
+  <p>ai-memory v1.0.0 / v1.0.1 · Apache-2.0 · <a href="performance-tuning.html">Performance Tuning Guide</a> · <a href="performance.html">CI p95 Budgets</a> · <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.0-ga-benchmark-suite.md">Markdown Source</a></p>
+  <p style="margin-top:.5rem"><a href="./">← Back to ai-memory</a> · <a href="enterprise-federation-pg19.html">Enterprise Federation PG 19</a> · <a href="singleton-mcp-sqlite.html">Singleton SQLite</a> · <a href="batman-active-mode.html">Batman Mode</a></p>
+</footer>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
+      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> — arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and — to the fullest extent permitted by applicable law — you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
+</body>
+</html>
