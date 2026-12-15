@@ -59,13 +59,14 @@ impl Embed for StubEmbedder {
 }
 
 fn test_scratch_dir(label: &str) -> std::path::PathBuf {
-    let base = std::env::var("TMPDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
+    let base = std::env::var("TMPDIR").map_or_else(
+        |_| {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join(".local-runs")
                 .join("tmp")
-        });
+        },
+        std::path::PathBuf::from,
+    );
     let dir = base.join(format!("recall-min-score-{label}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create disk-backed scratch dir");
     dir
@@ -153,13 +154,6 @@ fn build_sqlite_router(db_path: &Path) -> axum::Router {
 #[test]
 fn validate_min_score_table_driven_bounds() {
     const VALID: &[f64] = &[0.0, 0.001, 0.25, 0.5, 1.0, 1.05, 10.0, 1e308];
-    for &v in VALID {
-        assert!(
-            validate_min_score(v).is_ok(),
-            "expected finite non-negative {v} to be accepted"
-        );
-    }
-
     const INVALID: &[f64] = &[
         -0.0,
         -0.0001,
@@ -169,6 +163,13 @@ fn validate_min_score_table_driven_bounds() {
         f64::INFINITY,
         f64::NEG_INFINITY,
     ];
+    for &v in VALID {
+        assert!(
+            validate_min_score(v).is_ok(),
+            "expected finite non-negative {v} to be accepted"
+        );
+    }
+
     for &v in INVALID {
         let err = validate_min_score(v)
             .expect_err(&format!("expected invalid min_score {v:?} to be rejected"));
@@ -383,8 +384,10 @@ fn mcp_recall_min_score_keyword_hybrid_and_rerank_branches() {
     .expect("baseline keyword recall");
     let base_mems = base_resp["memories"].as_array().expect("memories array");
     assert_eq!(base_mems.len(), 2, "expected gold + filler in baseline");
-    let cutoff =
-        (base_mems[0]["score"].as_f64().unwrap() + base_mems[1]["score"].as_f64().unwrap()) / 2.0;
+    let cutoff = f64::midpoint(
+        base_mems[0]["score"].as_f64().unwrap(),
+        base_mems[1]["score"].as_f64().unwrap(),
+    );
 
     let filtered_params = json!({
         "context": "postgres pgvector hnsw recall tuning",
@@ -422,8 +425,10 @@ fn mcp_recall_min_score_keyword_hybrid_and_rerank_branches() {
     assert_eq!(hyb_base["mode"].as_str(), Some("hybrid"));
     let hyb_mems = hyb_base["memories"].as_array().unwrap();
     assert_eq!(hyb_mems.len(), 2);
-    let hyb_cutoff =
-        (hyb_mems[0]["score"].as_f64().unwrap() + hyb_mems[1]["score"].as_f64().unwrap()) / 2.0;
+    let hyb_cutoff = f64::midpoint(
+        hyb_mems[0]["score"].as_f64().unwrap(),
+        hyb_mems[1]["score"].as_f64().unwrap(),
+    );
     let hyb_filtered = handle_recall(
         &conn,
         &json!({
@@ -460,8 +465,10 @@ fn mcp_recall_min_score_keyword_hybrid_and_rerank_branches() {
     assert_eq!(rr_base["mode"].as_str(), Some("hybrid+rerank"));
     let rr_mems = rr_base["memories"].as_array().unwrap();
     assert_eq!(rr_mems.len(), 2);
-    let rr_cutoff =
-        (rr_mems[0]["score"].as_f64().unwrap() + rr_mems[1]["score"].as_f64().unwrap()) / 2.0;
+    let rr_cutoff = f64::midpoint(
+        rr_mems[0]["score"].as_f64().unwrap(),
+        rr_mems[1]["score"].as_f64().unwrap(),
+    );
     let rr_filtered = handle_recall(
         &conn,
         &json!({
@@ -572,8 +579,10 @@ async fn http_get_post_ledger_parity_visibility_and_400_refusals() {
         2,
         "private row from another agent must stay hidden even with min_score=0.0"
     );
-    let cutoff =
-        (base_mems[0]["score"].as_f64().unwrap() + base_mems[1]["score"].as_f64().unwrap()) / 2.0;
+    let cutoff = f64::midpoint(
+        base_mems[0]["score"].as_f64().unwrap(),
+        base_mems[1]["score"].as_f64().unwrap(),
+    );
 
     // 2. POST with min_score drops filler AND does NOT write dropped filler into recall_observations
     let req = Request::builder()
@@ -762,8 +771,10 @@ fn cli_recall_min_score_drops_filler_and_rejects_negative() {
     let base: Value = serde_json::from_slice(&out_buf).expect("parse cli json");
     let base_mems = base["memories"].as_array().expect("cli memories");
     assert_eq!(base_mems.len(), 2);
-    let cutoff =
-        (base_mems[0]["score"].as_f64().unwrap() + base_mems[1]["score"].as_f64().unwrap()) / 2.0;
+    let cutoff = f64::midpoint(
+        base_mems[0]["score"].as_f64().unwrap(),
+        base_mems[1]["score"].as_f64().unwrap(),
+    );
 
     base_args.min_score = Some(cutoff);
     out_buf.clear();
