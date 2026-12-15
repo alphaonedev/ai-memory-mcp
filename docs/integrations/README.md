@@ -34,7 +34,7 @@ agents and humans always know exactly what's loaded and what's configured.
 
 ```text
 # ai-memory boot: ok
-#   version:    1.0.0
+#   version:    1.0.1
 #   db:         /home/u/.claude/ai-memory.db (schema=v109, 161 memories)
 #   tier:       autonomous (embedder=nomic-ai/nomic-embed-text-v1.5, reranker=ms-marco-MiniLM-L-6-v2, llm=gemma3:4b)
 #   latency:    12ms
@@ -42,7 +42,7 @@ agents and humans always know exactly what's loaded and what's configured.
 ```
 
 > DOC-4 (med/low review batch) — example version + schema bumped to
-> match the current v1.0.0 substrate (`CURRENT_SCHEMA_VERSION = 109`).
+> match the current v1.0.1 substrate (`CURRENT_SCHEMA_VERSION = 109`).
 > The pre-v0.7.0 example showed v0.6.3 / schema v19, which was many
 > migrations behind the substrate and major releases behind the
 > daemon binary integrators land on today.
