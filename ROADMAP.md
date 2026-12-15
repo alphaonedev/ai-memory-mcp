@@ -9,7 +9,7 @@
 > **Anchor document:** [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md) -- the strategic anchor from which §0-§6 of this roadmap derive. The synthesis is the North Star; this document is the implementation plan that derives from it. If a future revision of the synthesis changes the anchor, this roadmap must be revised to match. The synthesis is the constraint; the roadmap is the consequence.
 >
 > **License:** Apache 2.0 -- permanent, non-revocable, non-relicenseable.
-> **Current release:** v1.0.0 GA SHIPPED 2026-12-12 (schema v109 on `release/v1.0.0` and promoted to `main` via #10711, 106 MCP tools at `--profile full`, 7 core tools, 111 HTTP routes across 97 paths, 99/101 CLI subcommands, 22 HookEvents, 31 `asi-hard` pinned knobs, 25 Enterprise Federation posture checks, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7). Historical pre-GA release notes for v0.10.0 (2026-07-12, schema v80), v0.9.0 (schema v78), v0.8.1/v0.8.0, and v0.7.1 are preserved in §11.1-§11.6.
+> **Current release:** v1.0.1 (Patch 1, 2026-12-15; drop-in schema v109 patch on the v1.0.0 GA baseline shipped 2026-12-12, 106 MCP tools at `--profile full`, 7 core tools, 111 HTTP routes across 97 paths, 99/101 CLI subcommands, 22 HookEvents, 32 `asi-hard` pinned knobs, 25 Enterprise Federation posture checks, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7). Historical pre-GA release notes for v0.10.0 (2026-07-12, schema v80), v0.9.0 (schema v78), v0.8.1/v0.8.0, and v0.7.1 are preserved in §11.1-§11.6.
 
 ---
 

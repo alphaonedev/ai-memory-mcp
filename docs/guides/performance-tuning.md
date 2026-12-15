@@ -154,26 +154,38 @@ Enabling full `asi-hard` cryptographic write attestation (Ed25519 signed writes 
 
 Every benchmark claim in this repository is 100% reproducible from clean source with zero `/tmp` writes and fail-closed host/integrity gates:
 
+1. **Build release binary with all certified backends:**
+
 ```bash
-# 1. Build release binary with all certified backends
 cargo build --release --features sal,sal-postgres,sqlite-bundled --bin ai-memory
+```
 
-# 2. Verify host is quiet (load1 < 2.0) and run pinned CI micro-budgets
+2. **Verify host is quiet (`load1 < 2.0`) and run pinned CI micro-budgets:**
+
+```bash
 ai-memory bench --scale 10000 --json
+```
 
-# 3. Verify all 57 benchmark harness unit tests pass offline ($0 cost)
+3. **Verify all 57 benchmark harness unit tests pass offline (`$0` cost):**
+
+```bash
 mkdir -p .local-runs/bench-ut
 TMPDIR="$PWD/.local-runs/bench-ut" python3 -m unittest discover -s benchmarks/v1.0.0-ga/tests -v
+```
 
-# 4. Run full Tier-1 suite on SQLite (includes Batman Mode asi-hard overhead leg)
+4. **Run full Tier-1 suite on SQLite (includes Batman Mode `asi-hard` overhead leg):**
+
+```bash
 python3 benchmarks/v1.0.0-ga/run_all.py \
   --binary ./target/release/ai-memory \
   --backend sqlite \
   --tier keyword \
   --out-dir .local-runs/bench-replay/sqlite
+```
 
-# 5. Run full Tier-1 suite on ephemeral PostgreSQL 19.0 + AGE + pgvector
-# (store-url file must be chmod 0600, never placed on argv)
+5. **Run full Tier-1 suite on ephemeral PostgreSQL 19.0 + AGE + pgvector (`--pg-url-file` must be `chmod 0600`, never placed on argv):**
+
+```bash
 python3 benchmarks/v1.0.0-ga/run_all.py \
   --binary ./target/release/ai-memory \
   --backend postgres \
@@ -181,8 +193,11 @@ python3 benchmarks/v1.0.0-ga/run_all.py \
   --pg-ca-cert /path/to/ca.crt \
   --tier keyword \
   --out-dir .local-runs/bench-replay/postgres
+```
 
-# 6. Run all 5 Tier-2 extended suites (BEAM, STATE-Bench, LifeBench, LegalBench-RAG, BrowseComp-Plus)
+6. **Run all 5 Tier-2 extended suites (BEAM, STATE-Bench, LifeBench, LegalBench-RAG, BrowseComp-Plus):**
+
+```bash
 python3 benchmarks/v1.0.0-ga/eval_tier2_extended.py \
   --binary ./target/release/ai-memory \
   --backend sqlite \

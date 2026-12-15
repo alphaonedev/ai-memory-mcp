@@ -5,9 +5,9 @@ layout: doc
 
 <div align="center">
 
-## 🎯 Current release · **v1.0.0 GA PUBLISHED** (`a1d2e418b`, `#9941` Commit B `1f189a3ca`) · **92.47%** global line coverage (`179/179` module floors, `22,578` tests; ratchet pinned in [`.coverage-baseline`](../.coverage-baseline))
+## 🎯 Current release · **v1.0.1 (Patch 1)** (`schema v109`, building on `v1.0.0` GA `a1d2e418b`) · **92.47%** global line coverage (`179/179` module floors, `22,578` tests; ratchet pinned in [`.coverage-baseline`](../.coverage-baseline))
 
-[![Release](https://img.shields.io/badge/release-v1.0.0_PUBLISHED-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/release-v1.0.1-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1)
 [![crates.io](https://img.shields.io/crates/v/ai-memory)](https://crates.io/crates/ai-memory)
 
 **v1.0.0** consolidates the attested-cortex, Enterprise Federation (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7), Batman-Active Mode (Forms 1–7), and Boid Poisoning (`#10646`, 17/17 controls) architecture at schema `v109`. Full release notes: [`v1.0.0/release-notes.md`](v1.0.0/release-notes.html) (prior milestone: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html)).
@@ -19,7 +19,7 @@ layout: doc
 > SQLite-only** (`ai-memory mcp` always opens a local rusqlite connection).
 > Read [Backend parity](../README.md#backend-parity) before choosing Postgres.
 
-**📦 [Latest published release — v1.0.0 GA](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0)** ·
+**📦 [Latest release — v1.0.1 (Patch 1)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1)** ·
 **🧪 [Evidence Hub (campaigns)](evidence/)** ·
 **📊 [Frozen Claims](evidence.html)**
 
