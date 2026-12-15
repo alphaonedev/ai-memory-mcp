@@ -128,6 +128,8 @@ footer a{color:var(--text-muted)}
         <tr><td class="op">v1.0.1 Wave-2 (Linux x86_64)</td><td><code>8b9ddd5a1</code></td><td>Linux 7.2.15 · Intel Core Ultra 5 225H (14 cores, 93.62 GiB) · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>341cc91d6b447d21d9eb68e1facab830da00327f793dabce0f766057125487a9</code></td></tr>
         <tr><td class="op">v1.0.1 Wave-2 (macOS arm64)</td><td><code>8b9ddd5a1</code></td><td>Darwin 27.2.0 · Apple Silicon (10 cores, 32 GiB) · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>5561d166f6c6fb90cba614afa57b82efb963add2813d86bb6c2e0b7969b40490</code></td></tr>
         <tr><td class="op">v1.0.1 PG Stage-2 <code>ts_rank</code> (Linux, PR #10743)</td><td><code>0196707f6</code></td><td>Linux 7.2.15 · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>f2da819dc7a0159627c53371588713e512650da3f02d5734bb87d5708927d943</code></td></tr>
+        <tr><td class="op">v1.0.1 PG Stage-2 <code>ts_rank</code> (macOS arm64, PR #10743)</td><td><code>0343926cd</code></td><td>Darwin 27.2.0 · Apple Silicon · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>7820192ca1aa0e311c9a34316cf39095e97ff2e03a12b8431851309984f8c220</code></td></tr>
+        <tr><td class="op">v1.0.1 Native Rust <code>attest_sign</code> (macOS arm64)</td><td><code>3740e28d9</code></td><td>Darwin 27.2.0 · Apple Silicon · <code>--example attest_sign</code></td><td><code>27620fff5af1123f2e3b1a2efe1f250af6bc6ec2aa06a0800c9a8f1b095b5290</code></td></tr>
       </tbody>
     </table>
     <p style="font-size:.82rem"><strong>Certified data-tier provenance (#9927):</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
@@ -149,17 +151,18 @@ footer a{color:var(--text-muted)}
         </tr>
       </thead>
       <tbody>
-        <tr><td class="op">SQLite 1K Recall P95 (88.98 MiB RSS)</td><td class="num">23.46 ms</td><td class="num">5.46 ms</td><td class="num">2.56 ms</td><td class="num">4.3× faster</td></tr>
-        <tr><td class="op">SQLite 10K Recall P95 (246.04 MiB RSS)</td><td class="num">35.36 ms</td><td class="num">19.89 ms</td><td class="num">9.83 ms</td><td class="num">1.8× faster</td></tr>
+        <tr><td class="op">SQLite 1K Recall P95 (88.98 Linux / 63.33 MiB macOS RSS)</td><td class="num">23.46 ms</td><td class="num">5.46 ms</td><td class="num">2.56 ms</td><td class="num">4.3× faster</td></tr>
+        <tr><td class="op">SQLite 10K Recall P95 (246.04 MiB Linux RSS)</td><td class="num">35.36 ms</td><td class="num">19.89 ms</td><td class="num">9.83 ms</td><td class="num">1.8× faster</td></tr>
         <tr><td class="op">PG 19.0 1K Store P95 (66.87 MiB RSS)</td><td class="num">18.07 ms</td><td class="num">7.06 ms</td><td class="num">8.84 ms</td><td class="num">2.6× faster</td></tr>
-        <tr><td class="op">PG 19.0 10K Store P95 (68.66 MiB RSS)</td><td class="num">16.50 ms</td><td class="num">10.34 ms</td><td class="num">9.50 ms</td><td class="num">1.6× faster</td></tr>
+        <tr><td class="op">PG 19.0 10K Store P95 (68.66 Linux / 62.27 MiB macOS RSS)</td><td class="num">16.50 ms</td><td class="num">10.34 ms</td><td class="num">9.50 ms</td><td class="num">1.6× faster</td></tr>
         <tr><td class="op">PG 19.0 Lifecycle Store P95</td><td class="num">28.37 ms</td><td class="num">14.88 ms</td><td class="num">11.43 ms</td><td class="num">1.9× faster</td></tr>
         <tr><td class="op">PG 19.0 AGE <code>kg_query</code> P95</td><td class="num">11.47 ms</td><td class="num">8.77 ms</td><td class="num">3.86 ms</td><td class="num">1.3× faster</td></tr>
         <tr><td class="op">PG 19.0 <code>consolidate</code> P95</td><td class="num">29.76 ms</td><td class="num">25.63 ms</td><td class="num">14.05 ms</td><td class="num">1.2× faster</td></tr>
-        <tr><td class="op">PG 19.0 10K Recall P95 (stock PG defaults)</td><td class="num">153.41 ms</td><td class="num">67.58 ms</td><td class="num">19.72 ms</td><td class="num">2.3× faster</td></tr>
-        <tr><td class="op">PG 19.0 10K Recall P95 (PR #10743 + GIN flush)</td><td class="num">—</td><td class="num">17.27 ms (P50 11.67 ms)</td><td class="num">—</td><td class="num">8.9× vs v1.0.0</td></tr>
-        <tr><td class="op">Batman Mode (<code>asi-hard</code>) Store P95 Delta</td><td class="num">+214.94 ms</td><td class="num">+8.404 ms (+0.48 ms sign)</td><td class="num">—</td><td class="num">25.6× lower</td></tr>
-        <tr><td class="op">Batman Mode (<code>asi-hard</code>) Recall P95 Delta</td><td class="num">+27.85 ms</td><td class="num">+2.779 ms</td><td class="num">+0.166 ms</td><td class="num">10.0× lower</td></tr>
+        <tr><td class="op">PG 19.0 10K Recall P95 (stock PG defaults)</td><td class="num">153.41 ms</td><td class="num">67.58 ms</td><td class="num">19.72–24.39 ms</td><td class="num">2.3× faster</td></tr>
+        <tr><td class="op">PG 19.0 10K Recall P95 (PR #10743 + GIN flush)</td><td class="num">—</td><td class="num">17.27 ms (P50 11.67 ms)</td><td class="num">3.84 ms (P50 3.37 ms)</td><td class="num">8.9× Linux / 6.3× macOS</td></tr>
+        <tr><td class="op">Batman Mode (<code>asi-hard</code>) Store Delta (Native Rust)</td><td class="num">+214.94 ms</td><td class="num">+8.404 ms P95 (+0.48 ms sign)</td><td class="num">+4.33 ms P50 (mean +6.20 ms)</td><td class="num">25.6×–35× lower</td></tr>
+        <tr><td class="op">Batman Mode (<code>asi-hard</code>) Recall P95 Delta</td><td class="num">+27.85 ms</td><td class="num">+2.779 ms</td><td class="num">+0.016–0.166 ms</td><td class="num">10.0× lower (Linux)</td></tr>
+        <tr><td class="op">Offline <code>semantic</code> (<code>all-MiniLM-L6-v2</code>, $0 local CPU)</td><td class="num">—</td><td class="num">32.5 / 36.3 ms</td><td class="num">20.55 / 10.04 ms (172.53 MiB RSS)</td><td class="num">$0 API cost</td></tr>
       </tbody>
     </table>
     <p>See <a href="performance-tuning.html" style="color:var(--p1);text-decoration:underline">Performance Tuning Guide</a> for the exact <code>EXPLAIN (ANALYZE, BUFFERS)</code> proof and production <code>postgresql.conf</code> settings.</p>
@@ -207,7 +210,8 @@ footer a{color:var(--text-muted)}
         <tr><td class="op"><strong>Official Overall (13,539 sessions / 600 tests)</strong></td><td><code>openai/gpt-5.6-luna</code></td><td><code>semantic</code> ($0.00 memory-layer spend)</td><td class="num"><strong>78.00% (468/600)</strong></td><td class="num"><strong>$14.6515</strong></td></tr>
       </tbody>
     </table>
-    <p style="font-size:.86rem"><strong>Published <code>gpt-5.6-luna</code> leaderboard reference:</strong> Mem0 <code>70.67%</code> (424/600, ~$96.21), Hindsight <code>69.50%</code> (417/600), Honcho <code>68.50%</code> (411/600), Built-in <code>65.70%</code> (394/600), Supermemory <code>59.20%</code> (355/600). <em>Disclosure:</em> evaluated via OpenRouter <code>openai/gpt-5.6-luna</code> and <code>openai/gpt-5.6-sol</code> judge (<code>DOLPHINBENCH_JUDGE_BACKEND=openai</code>) rather than Azure-hosted <code>gpt-5.6-sol</code>.</p>
+    <p style="font-size:.86rem"><strong>Official <code>harness.export_submission --check</code> validated ZIP (<code>submission.zip</code>, SHA-256 <code>331fea27…</code>):</strong> Re-grading the exact same 600 recorded transcripts with verbatim <code>gpt-5.6-sol</code> <code>reasoning_effort: "medium"</code> judge messages passed with <strong><code>77.33%</code> (464/600)</strong> (Morgan 170/200, Alex 151/200, Riley 143/200; 0 unpriced agent responses).</p>
+    <p style="font-size:.86rem"><strong>Published <code>gpt-5.6-luna</code> leaderboard reference:</strong> Mem0 <code>70.67%</code> (424/600, ~$96.21), Hindsight <code>69.50%</code> (417/600), Honcho <code>68.50%</code> (411/600), Built-in <code>65.70%</code> (394/600), Supermemory <code>59.20%</code> (355/600). <em>Disclosure:</em> evaluated via OpenRouter <code>openai/gpt-5.6-luna</code> and <code>openai/gpt-5.6-sol</code> judge rather than Azure-hosted <code>gpt-5.6-sol</code>.</p>
   </div>
 </section>
 

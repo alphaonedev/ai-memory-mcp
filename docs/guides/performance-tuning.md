@@ -22,20 +22,20 @@ This guide is the authoritative operational reference for tuning **`ai-memory`**
 
 ## 1. Measured Bare-Metal Performance Envelope
 
-Measured on quiet bare metal (`canonical: true`, `load1 < 2.0`) comparing `v1.0.0` GA (`a372ca82e`) against `v1.0.1` (`8b9ddd5a1` + PR `#10743` PG Stage-2 `ts_rank` fix `0196707f6`):
+Measured on quiet bare metal (`canonical: true`, `load1 < 2.0`) comparing `v1.0.0` GA (`a372ca82e`) against `v1.0.1` (`8b9ddd5a1` + PR `#10743` PG Stage-2 `ts_rank` fix `0196707f6` / `0343926cd` on Linux x86_64 and macOS Apple Silicon):
 
 | Workload | `v1.0.0` GA (Linux x86_64) | `v1.0.1` (Linux x86_64) | `v1.0.1` (macOS Apple Silicon) | Key Optimization |
 |---|---:|---:|---:|---|
-| **SQLite 1K Recall P95** | `23.46 ms` | **`5.46 ms`** *(4.3×)* | **`2.56 ms`** | Warm-cache FTS5 + observation batching (`88.98 MiB` RSS) |
-| **SQLite 10K Recall P95** | `35.36 ms` | **`19.89 ms`** *(1.8×)* | **`9.83 ms`** | Embedded WAL/FTS5 (`246.04 MiB` daemon RSS at 10K) |
-| **PG 19.0 Store P95** | `28.37 ms` | **`14.88 ms`** *(1.9×)* | **`11.43 ms`** | Cached governance & AGE `search_path` (`68.66 MiB` flat daemon RSS) |
+| **SQLite 1K Recall P95** | `23.46 ms` | **`5.46 ms`** *(4.3×)* | **`2.56 ms`** *(`63.33 MiB` RSS)* | Warm-cache FTS5 + observation batching (`88.98 MiB` Linux / `63.33 MiB` macOS RSS) |
+| **SQLite 10K Recall P95** | `35.36 ms` | **`19.89 ms`** *(1.8×)* | **`9.83 ms`** *(`111.9` QPS steady store)* | Embedded WAL/FTS5 (`246.04 MiB` Linux daemon RSS at 10K) |
+| **PG 19.0 Store P95** | `28.37 ms` | **`14.88 ms`** *(1.9×)* | **`11.43 ms`** *(`62.27 MiB` flat RSS)* | Cached governance & AGE `search_path` (`68.66 MiB` Linux / `62.27 MiB` macOS flat RSS) |
 | **PG 19.0 AGE `kg_query` P95** | `11.47 ms` | **`8.77 ms`** *(1.3×)* | **`3.86 ms`** | Batched visibility + cached graph init |
 | **PG 19.0 `consolidate` P95** | `29.76 ms` | **`25.63 ms`** *(1.2×)* | **`14.05 ms`** | Single-round-trip `UNNEST` tombstoning |
-| **PG 19.0 10K Recall P95 (stock PG defaults)** | `153.41 ms` | **`67.58 ms`** *(2.3×; `102.62 ms` pre-PR `#10743`)* | **`19.72 ms`** | Materialized CTE + `ctid` late materialization + Stage-2 `ts_rank` |
-| **PG 19.0 10K Recall P95 (`gin_clean_pending_list` + `VACUUM ANALYZE`)** | — | **`17.27 ms`** *(P50 `11.67 ms`, 8.9× vs v1.0.0)* | — | Eliminates 352-page GIN pending-list scan (`R@5 = 50/50 = 100.0%`) |
-| **Batman Mode (`asi-hard`) Store P95 Overhead** | `+214.94 ms` *(Python signer)* | **`+8.404 ms`** *(25.6×; Ed25519 sign mean `+0.48 ms`)* | — | Compiled native Rust `attest_sign` binary |
-| **Batman Mode (`asi-hard`) Recall P95 Overhead** | `+27.85 ms` | **`+2.779 ms`** *(10.0×)* | **`+0.166 ms`** | Cached posture & zero redundant policy reads |
-| **Local `semantic` (`all-MiniLM-L6-v2` offline)** | — | **`32.5 ms/store` / `36.3 ms/recall`** | — | `$0` API cost via cached `HF_HOME` + `HF_HUB_OFFLINE=1` |
+| **PG 19.0 10K Recall P95 (stock PG defaults)** | `153.41 ms` | **`67.58 ms`** *(2.3×; `102.62 ms` pre-PR `#10743`)* | **`19.72–24.39 ms`** | Materialized CTE + `ctid` late materialization + Stage-2 `ts_rank` |
+| **PG 19.0 10K Recall P95 (`gin_clean_pending_list` + `VACUUM ANALYZE`)** | — | **`17.27 ms`** *(P50 `11.67 ms`, 8.9× vs v1.0.0)* | **`3.84 ms`** *(P50 `3.37 ms`, 6.3× vs stock)* | Eliminates pending-list scan (352 pages Linux / 496 pages macOS; `R@5 = 50/50 = 100.0%`) |
+| **Batman Mode (`asi-hard`) Store Overhead** | `+214.94 ms` *(Python signer)* | **`+8.404 ms` P95** *(25.6×; sign mean `+0.48 ms`)* | **`+4.33 ms` P50** *(mean `+6.20 ms`, P95 `-5.48 ms`)* | Compiled native Rust `attest_sign` binary (`35×` faster than macOS Python signer `+154.52 ms`) |
+| **Batman Mode (`asi-hard`) Recall P95 Overhead** | `+27.85 ms` | **`+2.779 ms`** *(10.0×)* | **`+0.016–0.166 ms`** | Cached posture & zero redundant policy reads |
+| **Local `semantic` (`all-MiniLM-L6-v2` offline)** | — | **`32.5 ms` / `36.3 ms`** *(store / recall)* | **`20.55 ms` / `10.04 ms`** *(P95 `21.91 / 11.11 ms`)* | `$0` API cost via cached `HF_HOME` + `HF_HUB_OFFLINE=1` (`172.53 MiB` macOS RSS) |
 
 > **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
 
@@ -53,7 +53,7 @@ Live `EXPLAIN (ANALYZE, BUFFERS)` profiling on a 10,000-row PostgreSQL 19.0 corp
 2. **`ts_rank_cd` vs `ts_rank` on wide disjunctive (`|`) fallback stages (fixed in `v1.0.1` PR `#10743`):**
    - `ai-memory` uses progressive multi-stage FTS (`AND` → `2-of-K` pairwise → `OR`) with `WITH q AS MATERIALIZED (SELECT to_tsquery(...))` and `ctid` late materialization (`src/store/postgres/perf_10730_10732.rs`).
    - Stage 1 (`&` conjunctive and single-term queries) keeps `ts_rank_cd(m.tsv, q.tsq, 33)` to reward cover-density proximity on narrow exact matches (`0.92 ms`).
-   - Stage 2/3 (`|` disjunctive fallback matching thousands of rows) uses `ts_rank(m.tsv, q.tsq, 33)` (same normalization flag `33`), cutting SQL execution from **`96.83 ms` → `15.64 ms`** (`6.2×` faster) and end-to-end HTTPS `/api/v1/recall` from **`102.62 ms` → `17.27 ms` P95 (`11.67 ms` P50)** with `R@5 = 50/50 (100.0%)`.
+   - Stage 2/3 (`|` disjunctive fallback matching thousands of rows) uses `ts_rank(m.tsv, q.tsq, 33)` (same normalization flag `33`), cutting SQL execution from **`96.83 ms` → `15.64 ms`** (`6.2×` faster) and end-to-end HTTPS `/api/v1/recall` from **`102.62 ms` → `17.27 ms` P95 (`11.67 ms` P50)** on Linux and **`24.39 ms` → `3.84 ms` P95 (`3.37 ms` P50, `6.3×` faster)** on Apple Silicon (`496` pending-list pages cleaned, `62.27 MiB` flat daemon RSS), both at `R@5 = 50/50 (100.0%)`.
 
 ### 2.2 Recommended Production `postgresql.conf` & Index Settings
 
@@ -122,8 +122,8 @@ Enabling full `asi-hard` cryptographic write attestation (Ed25519 signed writes 
 
 | Signer Implementation | Store P95 Overhead | Pure Ed25519 Sign Mean | Recall P95 Overhead | Recommendation |
 |---|---:|---:|---:|---|
-| **Compiled native Rust `attest_sign` binary** | **`+8.404 ms`** | **`+0.48 ms`** | **`+2.779 ms` (Linux) / `+0.166 ms` (macOS)** | **Required for production & benchmarks** (`25.6×` faster) |
-| Per-write Python `attest_sign_ts.py` subprocess | `+214.94 ms` | ~`200 ms` interpreter spawn | `+27.85 ms` | Dev/fallback only — never benchmark or run high-throughput writes through Python spawn |
+| **Compiled native Rust `attest_sign` binary** | **`+8.404 ms` P95 (Linux) / `+4.33 ms` P50 (macOS)** | **`+0.48 ms` (Linux) / `+6.20 ms` (macOS)** | **`+2.779 ms` (Linux) / `+0.016–0.166 ms` (macOS)** | **Required for production & benchmarks** (`25.6×–35×` faster) |
+| Per-write Python `attest_sign_ts.py` subprocess | `+214.94 ms` (Linux) / `+154.52 ms` (macOS) | ~`156–200 ms` interpreter spawn | `+27.85 ms` | Dev/fallback only — never benchmark or run high-throughput writes through Python spawn |
 
 - **Binary installation:** Install compiled `ai-memory` and `attest_sign` binaries into a permanent path such as `/usr/local/bin/` or `~/.local/bin/` — never point live daemons or signers into ephemeral `target/` or `~/.cache/` directories.
 - **TLS certificates on Python 3.13+ / OpenSSL 3.5:** OpenSSL 3.5 enables `VERIFY_X509_STRICT` by default. Verify self-signed test CA chains include standard key identifiers or use an explicit operator PKI (ECDSA P-256 for PostgreSQL `SCRAM-SHA-256-PLUS` channel binding — never Ed25519 for PostgreSQL server TLS).
@@ -137,7 +137,7 @@ Enabling full `asi-hard` cryptographic write attestation (Ed25519 signed writes 
 | Tier | Memory-Layer API Cost | Embeddings / Ranking | Best For |
 |---|---:|---|---|
 | **`keyword`** | **`$0.00`** | FTS5 (SQLite) / GIN `ts_rank_cd` + `ts_rank` (PG 19.0) | Air-gap, sub-20 ms recall, `96.4% R@5` on LongMemEval-S |
-| **`semantic`** *(local offline)* | **`$0.00`** | Hybrid BM25/FTS + HNSW (`all-MiniLM-L6-v2`, ~32.5 ms/store, ~36.3 ms/recall) | Paraphrase/semantic recall across multi-year agent histories at `$0` API cost |
+| **`semantic`** *(local offline)* | **`$0.00`** | Hybrid BM25/FTS + HNSW (`all-MiniLM-L6-v2`: `32.5 / 36.3 ms` Linux; `20.55 / 10.04 ms` Apple Silicon) | Paraphrase/semantic recall across multi-year agent histories at `$0` API cost |
 | **`smart` / `autonomous`** | Provider-dependent (`$0` on local Ollama/vLLM/LM Studio) | Hybrid + LLM atomisation (`memory_atomise`), auto-tagging, contradiction detection, reflection & consolidation across **14 recognized backends** (`openrouter`, `openai`, `anthropic`, `gemini`, `xai`, `mistral`, `groq`, `together`, `cerebras`, `fireworks`, `ollama`, `lmstudio`, `vllm`, custom `openai-compatible`) | Maximum multi-hop synthesis, atomic fact extraction, and automated curation |
 
 ### Operational Best Practices Validated on Multi-Year Workloads (DolphinBench)

@@ -117,9 +117,9 @@ footer a{color:var(--text-muted)}
   <h1>Performance Tuning Guide</h1>
   <p class="tagline">Evidence-backed production tuning for <strong>PostgreSQL 19.0 + Apache AGE + pgvector</strong>, <strong>Singleton SQLite + FTS5 + HNSW</strong>, <strong>Batman Active Mode (<code>asi-hard</code>)</strong>, and <strong>14-backend retrieval tiers</strong> — zero drift with <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/performance-tuning.md" style="text-decoration:underline">docs/guides/performance-tuning.md</a>.</p>
   <div class="pills">
-    <span class="pill">PG 19.0 10K Recall: 17.27 ms P95 (5.9×)</span>
-    <span class="pill">SQLite 1K / 10K: 5.46 / 19.89 ms (Linux)</span>
-    <span class="pill">Batman Sign: +0.48 ms mean (25.6×)</span>
+    <span class="pill">PG 19.0 10K Recall: 17.27 ms Linux · 3.84 ms macOS</span>
+    <span class="pill">SQLite 1K / 10K: 5.46 / 19.89 ms Linux · 2.56 / 9.83 ms macOS</span>
+    <span class="pill">Batman Native Signer: +8.40 ms P95 Linux · +4.33 ms P50 macOS</span>
     <span class="pill">14 LLM &amp; Embedding Backends</span>
   </div>
 </section>
@@ -140,16 +140,16 @@ footer a{color:var(--text-muted)}
         </tr>
       </thead>
       <tbody>
-        <tr><td class="op">SQLite 1K Recall P95</td><td class="num">23.46 ms</td><td class="num">5.46 ms (4.3×)</td><td class="num">2.56 ms</td><td>Warm-cache FTS5 + observation batching (88.98 MiB RSS)</td></tr>
-        <tr><td class="op">SQLite 10K Recall P95</td><td class="num">35.36 ms</td><td class="num">19.89 ms (1.8×)</td><td class="num">9.83 ms</td><td>Embedded WAL/FTS5 (246.04 MiB RSS at 10K)</td></tr>
-        <tr><td class="op">PG 19.0 Store P95</td><td class="num">28.37 ms</td><td class="num">14.88 ms (1.9×)</td><td class="num">11.43 ms</td><td>Cached governance + AGE <code>search_path</code> (68.66 MiB flat RSS)</td></tr>
+        <tr><td class="op">SQLite 1K Recall P95</td><td class="num">23.46 ms</td><td class="num">5.46 ms (4.3×)</td><td class="num">2.56 ms (63.33 MiB RSS)</td><td>Warm-cache FTS5 + observation batching (88.98 MiB Linux / 63.33 MiB macOS RSS)</td></tr>
+        <tr><td class="op">SQLite 10K Recall P95</td><td class="num">35.36 ms</td><td class="num">19.89 ms (1.8×)</td><td class="num">9.83 ms (111.9 QPS store)</td><td>Embedded WAL/FTS5 (246.04 MiB Linux RSS at 10K)</td></tr>
+        <tr><td class="op">PG 19.0 Store P95</td><td class="num">28.37 ms</td><td class="num">14.88 ms (1.9×)</td><td class="num">11.43 ms (62.27 MiB RSS)</td><td>Cached governance + AGE <code>search_path</code> (68.66 MiB Linux / 62.27 MiB macOS flat RSS)</td></tr>
         <tr><td class="op">PG 19.0 AGE <code>kg_query</code> P95</td><td class="num">11.47 ms</td><td class="num">8.77 ms (1.3×)</td><td class="num">3.86 ms</td><td>Batched visibility + cached graph init</td></tr>
         <tr><td class="op">PG 19.0 <code>consolidate</code> P95</td><td class="num">29.76 ms</td><td class="num">25.63 ms (1.2×)</td><td class="num">14.05 ms</td><td>Single-round-trip <code>UNNEST</code> tombstoning</td></tr>
-        <tr><td class="op">PG 19.0 10K Recall P95 (stock defaults)</td><td class="num">153.41 ms</td><td class="num">67.58 ms (2.3×)</td><td class="num">19.72 ms</td><td>Materialized CTE + <code>ctid</code> Tid Scan + Stage-2 <code>ts_rank</code></td></tr>
-        <tr><td class="op">PG 19.0 10K Recall P95 (GIN tuned)</td><td class="num">—</td><td class="num">17.27 ms (P50 11.67 ms)</td><td class="num">—</td><td><code>gin_clean_pending_list</code> + <code>VACUUM ANALYZE</code> (8.9× vs v1.0.0, 100% R@5)</td></tr>
-        <tr><td class="op">Batman Mode Store P95 Overhead</td><td class="num">+214.94 ms</td><td class="num">+8.404 ms (25.6×)</td><td class="num">—</td><td>Compiled native Rust <code>attest_sign</code> (+0.48 ms sign mean)</td></tr>
-        <tr><td class="op">Batman Mode Recall P95 Overhead</td><td class="num">+27.85 ms</td><td class="num">+2.779 ms (10.0×)</td><td class="num">+0.166 ms</td><td>Cached posture + zero redundant policy reads</td></tr>
-        <tr><td class="op">Offline <code>semantic</code> (<code>all-MiniLM-L6-v2</code>)</td><td class="num">—</td><td class="num">32.5 / 36.3 ms</td><td class="num">—</td><td>Store / recall on local CPU at $0 API cost (<code>HF_HUB_OFFLINE=1</code>)</td></tr>
+        <tr><td class="op">PG 19.0 10K Recall P95 (stock defaults)</td><td class="num">153.41 ms</td><td class="num">67.58 ms (2.3×)</td><td class="num">19.72–24.39 ms</td><td>Materialized CTE + <code>ctid</code> Tid Scan + Stage-2 <code>ts_rank</code></td></tr>
+        <tr><td class="op">PG 19.0 10K Recall P95 (GIN tuned)</td><td class="num">—</td><td class="num">17.27 ms (P50 11.67 ms)</td><td class="num">3.84 ms (P50 3.37 ms)</td><td><code>gin_clean_pending_list</code> + <code>VACUUM ANALYZE</code> (8.9× Linux / 6.3× macOS, 100% R@5)</td></tr>
+        <tr><td class="op">Batman Mode Store Overhead</td><td class="num">+214.94 ms</td><td class="num">+8.404 ms P95 (25.6×)</td><td class="num">+4.33 ms P50 (mean +6.20 ms)</td><td>Compiled native Rust <code>attest_sign</code> (35× faster than macOS Python signer +154.52 ms)</td></tr>
+        <tr><td class="op">Batman Mode Recall P95 Overhead</td><td class="num">+27.85 ms</td><td class="num">+2.779 ms (10.0×)</td><td class="num">+0.016–0.166 ms</td><td>Cached posture + zero redundant policy reads</td></tr>
+        <tr><td class="op">Offline <code>semantic</code> (<code>all-MiniLM-L6-v2</code>)</td><td class="num">—</td><td class="num">32.5 / 36.3 ms</td><td class="num">20.55 / 10.04 ms (P95 21.91 / 11.11)</td><td>Store / recall on local CPU at $0 API cost (<code>HF_HUB_OFFLINE=1</code>; 172.53 MiB macOS RSS)</td></tr>
       </tbody>
     </table>
   </div>
@@ -210,8 +210,8 @@ VACUUM ANALYZE memories;</div>
       <div class="card">
         <h3>Batman Active Mode (<code>asi-hard</code>)</h3>
         <ul>
-          <li><strong>Always use compiled native Rust <code>attest_sign</code>:</strong> Drops store P95 attestation overhead <strong>25.6×</strong> from <code>+214.94 ms</code> (Python subprocess spawn) to <strong><code>+8.404 ms</code></strong> (pure Ed25519 signing mean <strong><code>+0.48 ms</code></strong>), with unsigned writes fail-closed at HTTP <code>403</code>.</li>
-          <li><strong>Recall overhead:</strong> Just <code>+2.779 ms</code> P95 on Linux and <code>+0.166 ms</code> on Apple Silicon.</li>
+          <li><strong>Always use compiled native Rust <code>attest_sign</code>:</strong> Drops store attestation overhead <strong>25.6×–35×</strong> from <code>+214.94 ms</code> (Linux) / <code>+154.52 ms</code> (macOS) Python subprocess spawn down to <strong><code>+8.404 ms</code> P95</strong> on Linux (pure Ed25519 sign mean <strong><code>+0.48 ms</code></strong>) and <strong><code>+4.33 ms</code> P50</strong> on Apple Silicon (mean <code>+6.20 ms</code>), with unsigned writes fail-closed at HTTP <code>403</code>.</li>
+          <li><strong>Recall overhead:</strong> Just <code>+2.779 ms</code> P95 on Linux and <code>+0.016–0.166 ms</code> on Apple Silicon.</li>
           <li><strong>Permanent binary paths:</strong> Install <code>ai-memory</code> and <code>attest_sign</code> under <code>/usr/local/bin/</code> or <code>~/.local/bin/</code> — never <code>target/</code> or <code>~/.cache/</code>.</li>
         </ul>
       </div>
@@ -226,7 +226,7 @@ VACUUM ANALYZE memories;</div>
     <p class="lede">One binary spans <code>$0</code> air-gapped retrieval through full LLM distillation across <strong>14 recognized backends</strong> (<code>openrouter</code>, <code>openai</code>, <code>anthropic</code>, <code>gemini</code>, <code>xai</code>, <code>mistral</code>, <code>groq</code>, <code>together</code>, <code>cerebras</code>, <code>fireworks</code>, <code>ollama</code>, <code>lmstudio</code>, <code>vllm</code>, and custom <code>openai-compatible</code> HTTPS endpoints).</p>
     <div class="card">
       <ul>
-        <li><strong>Offline <code>semantic</code> cache propagation:</strong> When running with an isolated <code>HOME</code>, export <code>HF_HOME=&lt;cache&gt;/huggingface</code>, <code>XDG_CACHE_HOME=&lt;cache&gt;</code>, and <code>HF_HUB_OFFLINE=1</code> to run local <code>all-MiniLM-L6-v2</code> at `$0` API cost (`~32.5 ms/store`, `~36.3 ms/recall`).</li>
+        <li><strong>Offline <code>semantic</code> cache propagation:</strong> When running with an isolated <code>HOME</code>, export <code>HF_HOME=&lt;cache&gt;/huggingface</code>, <code>XDG_CACHE_HOME=&lt;cache&gt;</code>, and <code>HF_HUB_OFFLINE=1</code> to run local <code>all-MiniLM-L6-v2</code> at <code>$0</code> API cost (<code>32.5 / 36.3 ms</code> store/recall on Linux; <code>20.55 / 10.04 ms</code> mean on Apple Silicon, <code>172.53 MiB</code> RSS).</li>
         <li><strong><code>budget_tokens</code> sizing:</strong> Use <code>1,024–4,096</code> for compact memories and <strong><code>8,000–12,000</code> (<code>limit=25</code>)</strong> for multi-year archives with long email/chat threads so top-K entries are never clipped (verified lifting DolphinBench Morgan A/B from <code>60.0%</code> → <code>68.0%</code> on <code>gpt-4.1-mini</code> and <strong><code>80.0%</code></strong> on <code>gpt-5.6-luna</code>).</li>
         <li><strong>Dated updates under semantic dedup:</strong> Pass <code>force: true</code> on <code>PostTurn</code> capture hooks so evolving preferences do not collide with <code>HTTP 409 CONFLICT</code>.</li>
         <li><strong>Secret screening:</strong> Keep default <code>AI_MEMORY_SECRET_SCREEN_MODE=block</code> in production; use <code>redact</code> only for synthetic benchmark corpora containing mock credential strings.</li>
