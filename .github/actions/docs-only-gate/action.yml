@@ -29,7 +29,7 @@ inputs:
     description: github.event_name.
     required: true
   base-ref:
-    description: github.base_ref (main, develop and release/* bases run in full).
+    description: github.base_ref (main, develop and release/* allow only verified docs-only pull requests).
     required: false
     default: ""
 outputs:

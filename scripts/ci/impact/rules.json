@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "First matching rule (lowest priority number) wins per path; selections are unioned over paths. Job key ALL forces the full matrix. A rust key also resolves the owning crate and its reverse-dependency closure. cell_crates names workspace crates whose change adds the cells key; this workspace has one crate (ai-memory), so the SAL and storage code is selected by cell_globs instead. The sal, sal-postgres and vectorlite cfgs are spread across 587 src/ and tests/ files (8240 F3), so every Rust source tree maps to cells; no file is excepted. scripts/ci/** and the check scripts judge CI itself, so they select ALL. Markdown compiled in by include_str!/include_bytes! is found by build_index and selects rust. The cargo_skip section (8322) is read by cargo_skip.py in the classify job: a path is skippable only when it matches skip_globs and neither never_skip_globs nor test_read_globs; test_read_globs is proven complete against the Rust sources by scripts/ci/tests/test_impact_cargo_skip_8322.py.",
+  "_comment": "First matching rule (lowest priority number) wins per path; selections are unioned over paths. Job key ALL forces the full matrix. A rust key also resolves the owning crate and its reverse-dependency closure. cell_crates names workspace crates whose change adds the cells key; this workspace has one crate (ai-memory), so the SAL and storage code is selected by cell_globs instead. The sal, sal-postgres and vectorlite cfgs are spread across 587 src/ and tests/ files (8240 F3), so every Rust source tree maps to cells; no file is excepted. scripts/ci/** and the check scripts judge CI itself, so they select ALL. Markdown compiled in by include_str!/include_bytes! is found by build_index and selects rust. The cargo_skip section (8322, 10749) is read by cargo_skip.py in the classify job: a path is skippable only when it matches skip_globs (explicit static doc extensions plus scripts/ci/tests/**) and matches neither never_skip_globs nor test_read_globs (matched case-insensitively); test_read_globs is proven complete against the Rust sources by scripts/ci/tests/test_impact_cargo_skip_8322.py. push, merge_group, and any non-pull_request event always run full CI; protected bases allow only verified docs-only pull_request diffs to short-circuit.",
   "known_jobs": [
     "rust", "cells", "python", "actionlint", "isolation-smoke", "docs",
     "codeql", "signatures", "leakscan", "banned-phrases"
@@ -15,10 +15,22 @@
   "tag_skip_jobs": ["dockerfile-validate"],
   "cargo_skip": {
     "version": 1,
-    "skip_globs": ["scripts/ci/tests/**", "docs/**", "**/*.md"],
-    "docs_globs": ["docs/**", "**/*.md"],
+    "skip_globs": [
+      "scripts/ci/tests/**",
+      "docs/**/*.md", "docs/**/*.html", "docs/**/*.txt", "docs/**/*.xml",
+      "docs/**/*.svg", "docs/**/*.css", "docs/**/*.png", "docs/**/*.jpg",
+      "docs/**/*.webp", "docs/**/*.ico", "docs/**/*.woff2",
+      "**/*.md"
+    ],
+    "docs_globs": [
+      "docs/**/*.md", "docs/**/*.html", "docs/**/*.txt", "docs/**/*.xml",
+      "docs/**/*.svg", "docs/**/*.css", "docs/**/*.png", "docs/**/*.jpg",
+      "docs/**/*.webp", "docs/**/*.ico", "docs/**/*.woff2",
+      "**/*.md"
+    ],
     "never_skip_globs": [
-      "src/**", "tests/**", "benches/**", "crates/**", "examples/**", "migrations/**",
+      "src/**", "tests/**", "benches/**", "crates/**", "examples/**", "migrations/**", "**/*.rs",
+      "docs/certification/**", "docs/ops/**", "docs/**/*.py",
       "**/Cargo.toml", "**/Cargo.lock", "**/Cargo.*", "**/build.rs", "**/rust-toolchain*", "**/deny.toml",
       "coverage/**", ".cargo/**",
       ".github/**", "**/Dockerfile*", "**/*.sh", "scripts/*.py", "scripts/qc-allowlists/**",

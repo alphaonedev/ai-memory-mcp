@@ -383,6 +383,28 @@ $S15_OK \
     && ok "s15 PR into release/*, main, develop forces cargo_skip=false; a chain base keeps the skip (#8328)" \
     || bad "s15 protected base must force the full pipeline" "last cargo_skip=$(getout "$OUT" cargo_skip)"
 
+# s15b: pure verified docs PR into release/*, main, develop short-circuits (#10749),
+# while docs/certification/** and mixed diffs fail closed.
+F="$SCRATCH/s15b"; build_fixture "$F" docs docs
+B="$(git -C "$F" rev-parse HEAD~2)"; C1="$(git -C "$F" rev-parse HEAD~1)"
+S15B_OK=true
+for base_ref in release/v1.0.2 main develop; do
+    OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1" PR_BASE_REF="$base_ref")"
+    [ "$(getout "$OUT" cargo_skip)" = "true" ] && [ "$(getout "$OUT" docs_only)" = "true" ] || S15B_OK=false
+done
+mkdir -p "$F/docs/certification"
+echo "signer" > "$F/docs/certification/allowed_signers"
+git -C "$F" add -A >/dev/null 2>&1
+git -C "$F" commit -q -m "cert" >/dev/null 2>&1
+C1="$(git -C "$F" rev-parse HEAD~1)"
+for base_ref in release/v1.0.2 main; do
+    OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1" PR_BASE_REF="$base_ref")"
+    [ "$(getout "$OUT" cargo_skip)" = "false" ] && [ "$(getout "$OUT" docs_only)" = "false" ] || S15B_OK=false
+done
+$S15B_OK \
+    && ok "s15b pure docs PR into release/*, main, develop short-circuits while docs/certification/** fails closed (#10749)" \
+    || bad "s15b protected base pure-docs short-circuit or certification guard failed" "last cargo_skip=$(getout "$OUT" cargo_skip) docs_only=$(getout "$OUT" docs_only)"
+
 # s16: a PR that rewrites its own classifier cannot pre-empt the verdict. The
 # decider is read from the merge-base tree; the edit is itself a full run.
 F="$SCRATCH/s16"; build_fixture "$F" docs citests
