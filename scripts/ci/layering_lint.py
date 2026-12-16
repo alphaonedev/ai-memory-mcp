@@ -10,17 +10,25 @@ Enforces the canonical `L0 -> L5` acyclic module layering declared in
 Properties:
 - Python 3.12+ standard library only (`tomllib`, `json`, `argparse`, `pathlib`).
 - Single-pass linear-time (`O(n)`) Rust lexer/stripper with zero backtracking
-  regexes (only fixed-length literal matchers): handles `//` comments, nested
-  `/* ... */` block comments, normal / byte / C strings with escapes, raw
-  strings `r#"..."#` / `br#"..."#` / `cr#"..."#` with exact `#`-count matching,
-  char literals vs lifetimes, delimiter-aware `#[cfg(...)]` test-only stripping
-  (items, fn params, struct fields, enum variants, match arms, array/call
-  elements), header-scoped `#![cfg(test)]`, `crate::` (including `:crate::`,
-  `r#ident`, nested `{{...}}`) and depth-aware `super::` resolution.
+  regexes (only fixed-length literal matchers):
+  - Strips `//` comments, nested `/* ... */` comments, normal/byte/C strings,
+    raw strings `r#"..."#` / `br#"..."#` / `cr#"..."#`, and char literals while
+    preserving lifetimes.
+  - Lexer-based `#[path = ...]` and `#[cfg_attr(..., path = ...)]` parsing
+    supporting both quoted and raw strings (`r"..."`, `r#"..."#`).
+  - Container-kind delimiter tracking (`struct_body`, `enum_body`, `union_body`,
+    `match_body`, `paren`, `bracket`, `block_or_mod`) for sound `#[cfg(test)]`
+    skipping across all Rust 2024 constructs (items, macros, labeled blocks,
+    contextual keywords, fields, variants, params, match arms, array elements).
+  - Header-scoped `#![cfg(test)]` with monotonic O(n) guard.
+  - Prefix-carrying iterative `use`-tree walker for `crate::` and `super::`
+    (including `:crate::`, `r#ident`, nested `{{...}}`, `use super::{super::...}`).
+  - Inline-`mod` directory-stack walk for production reachability BFS plus a
+    hard same-top-level-module boundary on `#[cfg(test)]` exclusions.
 - Fail-closed on unmapped top-level `src/` modules, dot-prefixed `.rs` files,
-  unproven or stale `[test_only]` entries, any symlink under `src/`, symlink
-  targets on `--update-baseline`, empty `src/` trees, malformed/duplicate-key/
-  non-upward baseline JSON, or non-zero `target_upward_edges`.
+  unproven/stale `[test_only]` entries, any symlink under `src/`, ancestor or
+  target symlinks on `--update-baseline`, empty `src/` trees, duplicate-key /
+  unknown-key / non-upward baseline JSON, or non-zero `target_upward_edges`.
 """
 
 from __future__ import annotations
@@ -45,6 +53,7 @@ CONFIG_VERSION = 1
 BASELINE_VERSION = 1
 REQUIRED_TARGET_UPWARD_EDGES = 0
 MAX_CFG_NESTING_DEPTH = 64
+MAX_USE_TREE_DEPTH = 64
 MAX_ITEM_PREFIX_TOKENS = 16
 MAX_CHAR_ESCAPE_LEN = 16
 
@@ -78,7 +87,6 @@ IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXT_MOD_RE = re.compile(
     r"^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;\s*$"
 )
-PATH_ATTR_RE = re.compile(r'^\s*path\s*=\s*"([^"\n]+)"\s*$')
 
 # Fixed-length literal scanners only (zero `*`/`+` quantifiers -> zero backtracking).
 LEX_STOP_RE = re.compile(
@@ -93,30 +101,14 @@ ATTR_BRACKET_STOP_RE = re.compile(
 ITEM_SKIP_STOP_RE = re.compile(
     r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|=>|[{}\(\)\[\];,]'
 )
-PROD_EXT_MOD_RE = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;")
+MOD_WALK_RE = re.compile(r"\bmod\b|[{}]")
 REF_SCAN_STOP_RE = re.compile(r"\bcrate\b|\bsuper\b|\bmod\b|[{}]")
 REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
 
 TEST_ONLY_FEATURES = frozenset({"test-support", "test-with-models"})
 SEMICOLON_ITEM_KEYWORDS = frozenset({"use", "type", "static", "let"})
-BLOCK_ITEM_KEYWORDS = frozenset(
-    {
-        "fn",
-        "mod",
-        "struct",
-        "enum",
-        "union",
-        "trait",
-        "impl",
-        "macro_rules",
-        "if",
-        "while",
-        "for",
-        "loop",
-        "match",
-    }
-)
 MATCHING_OPEN_DELIM = {"}": "{", ")": "(", "]": "["}
+COMMA_CONTAINERS = frozenset({"paren", "bracket", "comma_container", "match_body"})
 
 
 class LayeringConfigError(Exception):
@@ -532,6 +524,220 @@ def _skip_ws_and_comments(text: str, pos: int) -> int:
     return pos
 
 
+def _parse_rust_string_literal(text: str, pos: int) -> tuple[str | None, int]:
+    """Parse a Rust normal (`"..."`) or raw (`r"..."`, `r#"..."#`) string literal at `pos`.
+
+    Returns `(decoded_string, end_pos)` or `(None, pos)` if not a valid string literal.
+    """
+    n = len(text)
+    if pos >= n:
+        return None, pos
+
+    # Raw string: r"...", r#"..."#
+    if text[pos] == "r":
+        k = pos + 1
+        hashes = 0
+        while k < n and text[k] == "#":
+            hashes += 1
+            k += 1
+        if k < n and text[k] == '"':
+            closer = '"' + ("#" * hashes)
+            end_idx = text.find(closer, k + 1)
+            if end_idx == -1:
+                return None, pos
+            return text[k + 1 : end_idx], end_idx + len(closer)
+        return None, pos
+
+    # Standard quoted string: "..."
+    if text[pos] == '"':
+        chars: list[str] = []
+        k = pos + 1
+        while k < n:
+            ch = text[k]
+            if ch == '"':
+                return "".join(chars), k + 1
+            if ch == "\\":
+                if k + 1 >= n:
+                    return None, pos
+                esc = text[k + 1]
+                if esc == "n":
+                    chars.append("\n")
+                    k += 2
+                elif esc == "r":
+                    chars.append("\r")
+                    k += 2
+                elif esc == "t":
+                    chars.append("\t")
+                    k += 2
+                elif esc == "0":
+                    chars.append("\0")
+                    k += 2
+                elif esc in ('"', "'", "\\"):
+                    chars.append(esc)
+                    k += 2
+                elif esc == "\n":
+                    k += 2
+                    while k < n and text[k] in (" ", "\t", "\r", "\n"):
+                        k += 1
+                elif esc == "x" and k + 3 < n:
+                    try:
+                        chars.append(chr(int(text[k + 2 : k + 4], 16)))
+                    except ValueError:
+                        return None, pos
+                    k += 4
+                elif esc == "u" and k + 2 < n and text[k + 2] == "{":
+                    close_b = text.find("}", k + 3)
+                    if close_b == -1 or close_b - (k + 3) > 6:
+                        return None, pos
+                    try:
+                        chars.append(chr(int(text[k + 3 : close_b], 16)))
+                    except ValueError:
+                        return None, pos
+                    k = close_b + 1
+                else:
+                    return None, pos
+                continue
+            chars.append(ch)
+            k += 1
+        return None, pos
+
+    return None, pos
+
+
+def _split_top_level_comma_args(inner: str) -> list[str]:
+    """Split comma-separated arguments inside `(...)` respecting Rust literals & nesting."""
+    args: list[str] = []
+    n = len(inner)
+    i = 0
+    start = 0
+    paren_d = 0
+    bracket_d = 0
+    brace_d = 0
+
+    while i < n:
+        ch = inner[i]
+        if ch == "/" and i + 1 < n and inner[i + 1] == "/":
+            i = _skip_line_comment(inner, i)
+            continue
+        if ch == "/" and i + 1 < n and inner[i + 1] == "*":
+            i = _skip_block_comment(inner, i)
+            continue
+        if ch == '"':
+            i = _skip_quoted_string(inner, i)
+            continue
+        if ch == "'":
+            end_c = _match_char_literal(inner, i)
+            i = end_c if end_c is not None else i + 1
+            continue
+        if ch in ("r", "b", "c") and (i == 0 or not _is_ident_char(inner[i - 1])):
+            if ch in ("b", "c") and i + 1 < n and inner[i + 1] == '"':
+                i = _skip_quoted_string(inner, i + 1)
+                continue
+            if ch == "b" and i + 1 < n and inner[i + 1] == "'":
+                end_c = _match_char_literal(inner, i + 1)
+                i = end_c if end_c is not None else i + 1
+                continue
+            raw_e = _skip_raw_string(inner, i)
+            if raw_e is not None:
+                i = raw_e
+                continue
+
+        if ch == "(":
+            paren_d += 1
+        elif ch == ")":
+            paren_d = max(0, paren_d - 1)
+        elif ch == "[":
+            bracket_d += 1
+        elif ch == "]":
+            bracket_d = max(0, bracket_d - 1)
+        elif ch == "{":
+            brace_d += 1
+        elif ch == "}":
+            brace_d = max(0, brace_d - 1)
+        elif ch == "," and paren_d == 0 and bracket_d == 0 and brace_d == 0:
+            args.append(inner[start:i].strip())
+            start = i + 1
+        i += 1
+
+    tail = inner[start:n].strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _parse_direct_path_attr(attr_body: str) -> tuple[bool, str | None]:
+    """If `attr_body` is `path = <expr>`, return `(True, decoded_str_or_None)`.
+
+    Returns `(False, None)` if `attr_body` is not a `path = ...` attribute.
+    Returns `(True, None)` if `attr_body` is `path = <unparseable>` (caller fails closed).
+    """
+    n = len(attr_body)
+    k = _skip_ws_and_comments(attr_body, 0)
+    ident, after_ident = _read_rust_ident(attr_body, k)
+    if ident != "path":
+        return False, None
+    k = _skip_ws_and_comments(attr_body, after_ident)
+    if k >= n or attr_body[k] != "=":
+        return False, None
+    k = _skip_ws_and_comments(attr_body, k + 1)
+    val, end_s = _parse_rust_string_literal(attr_body, k)
+    if val is None:
+        return True, None
+    k = _skip_ws_and_comments(attr_body, end_s)
+    if k != n:
+        return True, None
+    return True, val
+
+
+def _extract_path_directives(
+    attr_body: str,
+    stack_is_test_only: bool,
+) -> tuple[list[str], list[str], bool]:
+    """Extract `(prod_paths, test_paths, has_unparseable_path)` from an attribute body.
+
+    Handles both direct `#[path = ...]` (quoted or raw strings) and arbitrarily
+    nested `#[cfg_attr(<cond>, ..., path = ...)]` (bounded by `MAX_CFG_NESTING_DEPTH`).
+    """
+    prod_paths: list[str] = []
+    test_paths: list[str] = []
+    unparseable = False
+
+    # Iterative worklist: (attr_text, is_test_only_context, depth)
+    work: list[tuple[str, bool, int]] = [(attr_body, stack_is_test_only, 0)]
+    while work:
+        cur, is_test_ctx, depth = work.pop()
+        is_path, val = _parse_direct_path_attr(cur)
+        if is_path:
+            if val is None:
+                unparseable = True
+            elif is_test_ctx:
+                test_paths.append(val)
+            else:
+                prod_paths.append(val)
+            continue
+
+        # Check for `cfg_attr(<cond>, <attr1>, ...)`
+        stripped = cur.strip()
+        if not stripped.startswith("cfg_attr"):
+            continue
+        rest = stripped[len("cfg_attr") :].lstrip()
+        if not (rest.startswith("(") and rest.endswith(")")):
+            continue
+        if depth >= MAX_CFG_NESTING_DEPTH:
+            unparseable = True
+            continue
+        args = _split_top_level_comma_args(rest[1:-1])
+        if len(args) < 2:
+            continue
+        cond_expr = args[0]
+        cond_test_only = is_cfg_test_only_attr(f"cfg({cond_expr})")
+        nested_test_ctx = is_test_ctx or cond_test_only
+        for inner_attr in args[1:]:
+            work.append((inner_attr, nested_test_ctx, depth + 1))
+
+    return prod_paths, test_paths, unparseable
+
+
 def _read_attr_bracket(text: str, lbracket_pos: int) -> tuple[str, int]:
     """Read balanced `[...]` attribute content (Rust-aware strings/raw strings/chars/comments).
 
@@ -666,7 +872,6 @@ def is_cfg_test_only_attr(attr_body: str) -> bool:
     if not tokens:
         return False
 
-    # Iterative stack frames: (op_name, collected_bool_args)
     stack: list[tuple[str, list[bool]]] = []
     pos = 0
     n_tok = len(tokens)
@@ -679,7 +884,6 @@ def is_cfg_test_only_attr(attr_body: str) -> bool:
                 return False
             tok = tokens[pos]
             if tok == ")":
-                # Empty arg list e.g. `all()` or trailing comma `all(test,)`
                 if not stack:
                     return False
                 op, args = stack.pop()
@@ -722,7 +926,6 @@ def is_cfg_test_only_attr(attr_body: str) -> bool:
             root_result = atom_can_be_prod
             break
 
-        # After finishing an argument inside a combinator
         if pos >= n_tok:
             return False
         tok = tokens[pos]
@@ -765,11 +968,143 @@ def _eval_cfg_combinator(op: str, args: list[bool]) -> bool | None:
     return None
 
 
-def _peek_item_kind(text: str, start: int, enclosing_delim: str | None) -> str:
-    """Classify the Rust construct starting at `start` as `'semicolon'`, `'block'`, `'comma_list'`, or `'comma_or_expr'`."""
-    if enclosing_delim in ("(", "["):
-        return "comma_list"
+def _classify_open_brace_container(header_text: str) -> str:
+    """Classify the container kind of `{` from the comment/string-stripped code preceding it.
 
+    Returns one of: `'comma_container'` (struct/enum/union body), `'match_body'`,
+    or `'block_or_mod'`.
+    """
+    # Isolate the statement/item header after the nearest top-level boundary (`;`, `{`, `}`, `,`)
+    # skipping balanced `(...)` and `[...]` backwards.
+    n = len(header_text)
+    k = n - 1
+    paren_d = 0
+    bracket_d = 0
+    while k >= 0:
+        ch = header_text[k]
+        if ch == ")":
+            paren_d += 1
+        elif ch == "(":
+            if paren_d > 0:
+                paren_d -= 1
+            else:
+                break
+        elif ch == "]":
+            bracket_d += 1
+        elif ch == "[":
+            if bracket_d > 0:
+                bracket_d -= 1
+            else:
+                break
+        elif paren_d == 0 and bracket_d == 0 and ch in (";", "{", "}", ","):
+            break
+        k -= 1
+    segment = header_text[k + 1 :].strip()
+    if not segment:
+        return "block_or_mod"
+
+    # Extract top-level keywords (ignoring `<...>` generics, `(...)`, `[...]`)
+    top_words: list[str] = []
+    i = 0
+    sn = len(segment)
+    angle_d = 0
+    p_d = 0
+    b_d = 0
+    while i < sn and len(top_words) < 12:
+        ch = segment[i]
+        if ch == "(":
+            p_d += 1
+            i += 1
+            continue
+        if ch == ")":
+            p_d = max(0, p_d - 1)
+            i += 1
+            continue
+        if ch == "[":
+            b_d += 1
+            i += 1
+            continue
+        if ch == "]":
+            b_d = max(0, b_d - 1)
+            i += 1
+            continue
+        if p_d > 0 or b_d > 0:
+            i += 1
+            continue
+        if ch == "<":
+            angle_d += 1
+            i += 1
+            continue
+        if ch == ">":
+            angle_d = max(0, angle_d - 1)
+            i += 1
+            continue
+        if angle_d > 0:
+            i += 1
+            continue
+        if _is_ident_start(ch):
+            j = i + 1
+            while j < sn and _is_ident_char(segment[j]):
+                j += 1
+            top_words.append(segment[i:j])
+            i = j
+            continue
+        if ch == "=" and i + 1 < sn and segment[i + 1] == ">":
+            # Match arm RHS: `Pat => match x {` -> reset to tokens after `=>`
+            top_words.clear()
+            i += 2
+            continue
+        if ch == "=":
+            # RHS of assignment: `let x = match y {` or `let x = Foo {`
+            top_words.clear()
+            i += 1
+            continue
+        i += 1
+
+    if not top_words:
+        return "block_or_mod"
+
+    # Skip leading `pub` / `unsafe` / `async` / `const` / `return` / `break`
+    idx = 0
+    while idx < len(top_words) and top_words[idx] in (
+        "pub",
+        "unsafe",
+        "async",
+        "const",
+        "return",
+        "break",
+        "yield",
+    ):
+        idx += 1
+    if idx >= len(top_words):
+        return "block_or_mod"
+
+    lead = top_words[idx]
+    if lead in ("struct", "enum"):
+        return "comma_container"
+    if lead == "union" and idx + 1 < len(top_words):
+        return "comma_container"
+    if lead == "match":
+        return "match_body"
+    # Check `if ... match ... {` is unlikely; `match` anywhere as an expression head
+    if "match" in top_words and lead not in ("fn", "mod", "impl", "trait"):
+        return "match_body"
+    return "block_or_mod"
+
+
+def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
+    """Classify a `#[cfg(test)]` construct inside `block_or_mod` or file top-level.
+
+    Structural rule:
+    - ONLY `use`, `type`, `static`, `let`, `extern crate`, and `const <IDENT>`
+      are `'semicolon'` (must wait for depth-0 `;` even after `{ ... }`).
+    - `if` is `'if_block'` (continues past chained `else` / `else if`).
+    - Field initializer `<ident> :` (inside a struct literal) is `'comma_or_expr'`.
+    - EVERYTHING ELSE (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `mod`,
+      `extern "C" { ... }`, `::path::macro! { ... }`, `r#ident! { ... }`,
+      `'lbl: loop { ... }`, `'lbl: { ... }`, `const { ... }`, `my_macro!(...);`)
+      is `'block'` (ends at first depth-0 `}` or `;`).
+    """
     n = len(text)
     k = start
     words: list[str] = []
@@ -782,9 +1117,15 @@ def _peek_item_kind(text: str, start: int, enclosing_delim: str | None) -> str:
             break
         ch = text[k]
         if ch == "{":
+            # e.g. `const { ... }` or `extern "C" { ... }` or bare `{ ... }`
+            return "block"
+        if ch == "'":
+            # Labeled block/loop: `'lbl: loop { ... }` / `'lbl: { ... }`
+            return "block"
+        if ch == ":" and k + 1 < n and text[k + 1] == ":":
+            # Leading `::` path (e.g. `::std::thread_local! { ... }`)
             return "block"
         if ch == "(":
-            # Visibility modifier like `pub(crate)` or `pub(in super::foo)`
             if words and words[-1] == "pub":
                 depth = 1
                 k += 1
@@ -795,70 +1136,81 @@ def _peek_item_kind(text: str, start: int, enclosing_delim: str | None) -> str:
                         depth -= 1
                     k += 1
                 continue
-            return "block" if enclosing_delim is None else "comma_or_expr"
+            return "block"
         if ch == '"' and saw_extern:
-            # ABI string literal after `extern`, e.g. `extern "C" fn` / `extern "C" {`
             k = _skip_quoted_string(text, k)
             continue
-        if _is_ident_start(ch):
-            j = k + 1
-            while j < n and _is_ident_char(text[j]):
-                j += 1
-            word = text[k:j]
-            words.append(word)
-            k = j
-
-            if saw_extern and word == "crate":
-                return "semicolon"
-            if word in SEMICOLON_ITEM_KEYWORDS:
-                return "semicolon"
-            if word in BLOCK_ITEM_KEYWORDS:
+        ident, after_ident = _read_rust_ident(text, k)
+        if ident is not None:
+            is_raw = text.startswith("r#", k)
+            words.append(ident)
+            k = after_ident
+            if is_raw:
+                # Raw identifier (e.g. `r#box! { ... }`, or `r#type: val,` in struct literal)
+                nxt = _skip_ws_and_comments(text, k)
+                if nxt < n and text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"):
+                    return "comma_or_expr"
                 return "block"
-            if word == "const":
+
+            if saw_extern and ident == "crate":
+                return "semicolon"
+            if ident in SEMICOLON_ITEM_KEYWORDS:
+                return "semicolon"
+            if ident == "if":
+                return "if_block"
+            if ident in (
+                "fn",
+                "mod",
+                "struct",
+                "enum",
+                "trait",
+                "impl",
+                "macro_rules",
+                "while",
+                "for",
+                "loop",
+                "match",
+            ):
+                return "block"
+            if ident == "const":
                 saw_const = True
                 continue
-            if word == "extern":
+            if ident == "extern":
                 saw_extern = True
                 continue
-            if word in ("pub", "async", "unsafe", "default"):
+            if ident in ("pub", "async", "unsafe", "default"):
                 continue
 
             if saw_const:
                 return "semicolon"
-            # Check for brace-delimited macro invocation `<path>! { ... }`
-            m_pos = _skip_ws_and_comments(text, k)
-            while m_pos + 1 < n and text[m_pos : m_pos + 2] == "::":
-                m_pos = _skip_ws_and_comments(text, m_pos + 2)
-                if m_pos < n and _is_ident_start(text[m_pos]):
-                    m_pos += 1
-                    while m_pos < n and _is_ident_char(text[m_pos]):
-                        m_pos += 1
-                    m_pos = _skip_ws_and_comments(text, m_pos)
-                else:
-                    break
-            if m_pos < n and text[m_pos] == "!":
-                after_bang = _skip_ws_and_comments(text, m_pos + 1)
-                if after_bang < n and text[after_bang] == "{":
-                    return "block"
-            return "block" if enclosing_delim is None else "comma_or_expr"
+            # Check struct-literal field `field: val,` (single `:`, not `::`)
+            nxt = _skip_ws_and_comments(text, k)
+            if nxt < n and text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"):
+                return "comma_or_expr"
+            return "block"
         break
 
     if saw_const:
         return "semicolon"
-    return "block" if enclosing_delim is None else "comma_or_expr"
+    return "block"
 
 
 def _skip_rust_item(
     text: str,
     item_start: int,
-    enclosing_delim: str | None,
+    container_kind: str | None,
 ) -> tuple[str, int]:
     """Skip one Rust item/field/variant/param/arm starting at `item_start` in O(n) time.
 
     Returns `(comment_stripped_item_prefix, end_pos)`.
     """
     n = len(text)
-    item_kind = _peek_item_kind(text, item_start, enclosing_delim)
+    if container_kind in ("paren", "bracket"):
+        item_kind = "comma_list"
+    elif container_kind in ("comma_container", "match_body"):
+        item_kind = "comma_or_expr"
+    else:
+        item_kind = _peek_block_or_mod_item_kind(text, item_start)
 
     brace_depth = 0
     paren_depth = 0
@@ -938,16 +1290,25 @@ def _skip_rust_item(
                 brace_depth -= 1
                 k = m.end()
                 if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+                    if item_kind == "if_block" and seen_brace:
+                        # Continue skipping chained `else { ... }` / `else if ... { ... }`
+                        k_after = _skip_ws_and_comments(text, k)
+                        if (
+                            text.startswith("else", k_after)
+                            and (k_after + 4 >= n or not _is_ident_char(text[k_after + 4]))
+                        ):
+                            k = k_after + 4
+                            seen_brace = False
+                            continue
+                        return "".join(header_parts), k
                     if item_kind == "block" and seen_brace:
                         return "".join(header_parts), k
                     if item_kind == "comma_or_expr" and seen_brace_after_arrow:
-                        # Match arm with block body (optionally followed by `,`)
                         k_after = _skip_ws_and_comments(text, k)
                         if k_after < n and text[k_after] == ",":
                             return "".join(header_parts), k_after + 1
                         return "".join(header_parts), k
             else:
-                # Unmatched closing `}` belongs to enclosing scope — do NOT consume it
                 return "".join(header_parts), ms
             continue
 
@@ -963,7 +1324,6 @@ def _skip_rust_item(
                 append_header(")")
                 k = m.end()
             else:
-                # Unmatched closing `)` belongs to enclosing param/call/tuple list
                 return "".join(header_parts), ms
             continue
 
@@ -977,7 +1337,6 @@ def _skip_rust_item(
                 bracket_depth -= 1
                 k = m.end()
             else:
-                # Unmatched closing `]` belongs to enclosing array/slice
                 return "".join(header_parts), ms
             continue
 
@@ -1045,6 +1404,7 @@ def _resolve_external_mod_candidates(
     file_path: Path,
     mod_name: str,
     explicit_path: str | None,
+    inline_mod_parts: tuple[str, ...] = (),
 ) -> list[Path]:
     """Return candidate file paths for an external `mod <mod_name>;` declaration."""
     parent_dir = file_path.parent
@@ -1054,14 +1414,74 @@ def _resolve_external_mod_candidates(
         base = parent_dir
     else:
         base = parent_dir / file_path.stem
+    if inline_mod_parts:
+        base = base.joinpath(*inline_mod_parts)
     return [base / f"{mod_name}.rs", base / mod_name / "mod.rs"]
+
+
+def _extract_prod_external_mod_targets(prod_code: str, file_path: Path) -> list[Path]:
+    """Walk `prod_code` tracking nested inline `mod <name> { ... }` scopes in O(n) time
+    and return candidate target paths for every external `mod <child>;` declaration.
+    """
+    if "mod" not in prod_code:
+        return []
+    targets: list[Path] = []
+    n = len(prod_code)
+    i = 0
+    brace_depth = 0
+    inline_mods: list[tuple[int, str]] = []
+
+    while i < n:
+        m = MOD_WALK_RE.search(prod_code, i)
+        if m is None:
+            break
+        ms = m.start()
+        tok = m.group(0)
+        if tok == "{":
+            brace_depth += 1
+            i = m.end()
+            continue
+        if tok == "}":
+            if brace_depth > 0:
+                brace_depth -= 1
+            while inline_mods and brace_depth < inline_mods[-1][0]:
+                inline_mods.pop()
+            i = m.end()
+            continue
+        # tok == "mod"
+        if _preceded_by_path_sep_or_raw_prefix(prod_code, ms):
+            i = m.end()
+            continue
+        j = m.end()
+        while j < n and prod_code[j].isspace():
+            j += 1
+        ident, after_ident = _read_rust_ident(prod_code, j)
+        if ident is None:
+            i = m.end()
+            continue
+        k = after_ident
+        while k < n and prod_code[k].isspace():
+            k += 1
+        if k < n and prod_code[k] == "{":
+            brace_depth += 1
+            inline_mods.append((brace_depth, ident))
+            i = k + 1
+            continue
+        if k < n and prod_code[k] == ";":
+            mod_parts = tuple(name for _, name in inline_mods)
+            targets.extend(_resolve_external_mod_candidates(file_path, ident, None, mod_parts))
+            i = k + 1
+            continue
+        i = m.end()
+
+    return targets
 
 
 def strip_cfg_test_prod_code(
     raw_text: str,
     file_path: Path,
 ) -> tuple[str, bool, list[Path], list[Path]]:
-    """Single-pass O(n) Rust lexer + delimiter-aware `#[cfg(<test-only>)]` stripper.
+    """Single-pass O(n) Rust lexer + container-aware `#[cfg(<test-only>)]` stripper.
 
     Returns `(prod_code_only, whole_file_is_test_only, test_only_submods, prod_explicit_path_submods)`.
     Line numbers in `prod_code_only` match `raw_text` 1-to-1.
@@ -1074,20 +1494,35 @@ def strip_cfg_test_prod_code(
     non_test_attr_guard = 0
     inner_attr_guard = 0
     in_inner_attr_until = 0
-    delim_stack: list[str] = []
+    delim_stack: list[tuple[str, str]] = []
     out_delim_synced_idx = 0
+    # Rolling tail of synced comment/string-stripped code for container classification
+    recent_code_buf = ""
     seen_non_header_token = False
 
     def sync_delim_stack() -> None:
-        nonlocal out_delim_synced_idx
+        nonlocal out_delim_synced_idx, recent_code_buf
         while out_delim_synced_idx < len(out):
             chunk = out[out_delim_synced_idx]
             out_delim_synced_idx += 1
-            for d in DELIM_ONLY_RE.findall(chunk):
-                if d in ("{", "(", "["):
-                    delim_stack.append(d)
-                elif delim_stack and delim_stack[-1] == MATCHING_OPEN_DELIM[d]:
+            last_pos = 0
+            for dm in DELIM_ONLY_RE.finditer(chunk):
+                d = dm.group(0)
+                if dm.start() > last_pos:
+                    recent_code_buf = (recent_code_buf + chunk[last_pos : dm.start()])[-320:]
+                if d == "(":
+                    delim_stack.append(("(", "paren"))
+                elif d == "[":
+                    delim_stack.append(("[", "bracket"))
+                elif d == "{":
+                    kind = _classify_open_brace_container(recent_code_buf)
+                    delim_stack.append(("{", kind))
+                elif delim_stack and delim_stack[-1][0] == MATCHING_OPEN_DELIM[d]:
                     delim_stack.pop()
+                recent_code_buf = (recent_code_buf + d)[-320:]
+                last_pos = dm.end()
+            if last_pos < len(chunk):
+                recent_code_buf = (recent_code_buf + chunk[last_pos:])[-320:]
 
     while i < n:
         m = LEX_STOP_RE.search(raw_text, i)
@@ -1150,19 +1585,15 @@ def strip_cfg_test_prod_code(
                 sync_delim_stack()
                 if not delim_stack and not seen_non_header_token:
                     return "\n" * raw_text.count("\n"), True, [], []
-                if delim_stack and delim_stack[-1] == "{":
-                    # Inner #![cfg(test)] inside nested `mod { ... }` or block:
-                    # skip ONLY the remainder of that enclosing `{ ... }`!
+                if delim_stack and delim_stack[-1][0] == "{":
                     block_close = _skip_remainder_of_brace_block(raw_text, end_b)
                     nl_count = raw_text.count("\n", ms, block_close)
                     out.append("\n" * nl_count if nl_count else " ")
                     i = block_close
                     continue
-                # Defensive fail-closed: inner #![cfg(test)] outside header/brace
                 out.append("#![")
                 i = m.end()
                 continue
-            # Non-test inner attribute at file header does not end the header region
             sync_delim_stack()
             if not delim_stack and not seen_non_header_token:
                 in_inner_attr_until = max(in_inner_attr_until, end_b)
@@ -1188,33 +1619,43 @@ def strip_cfg_test_prod_code(
                 k = k_next
                 break
 
-            if any(is_cfg_test_only_attr(a) for a in attrs):
+            stack_is_test = any(is_cfg_test_only_attr(a) for a in attrs)
+            extracted_prod_paths: list[str] = []
+            extracted_test_paths: list[str] = []
+            for a in attrs:
+                p_paths, t_paths, unparseable = _extract_path_directives(a, stack_is_test)
+                if unparseable and not stack_is_test:
+                    raise LayeringConfigError(
+                        f"unparseable #[path] or #[cfg_attr(..., path = ...)] in {file_path}: {a!r}"
+                    )
+                extracted_prod_paths.extend(p_paths)
+                extracted_test_paths.extend(t_paths)
+
+            if stack_is_test:
                 sync_delim_stack()
-                enclosing = delim_stack[-1] if delim_stack else None
-                item_header, item_end = _skip_rust_item(raw_text, k, enclosing)
+                enclosing_kind = delim_stack[-1][1] if delim_stack else None
+                item_header, item_end = _skip_rust_item(raw_text, k, enclosing_kind)
                 m_mod = EXT_MOD_RE.match(item_header.strip())
                 if m_mod:
                     mod_name = m_mod.group(1)
-                    explicit_path: str | None = None
-                    for a in attrs:
-                        pm = PATH_ATTR_RE.search(a)
-                        if pm:
-                            explicit_path = pm.group(1)
-                            break
-                    test_submods.extend(
-                        _resolve_external_mod_candidates(file_path, mod_name, explicit_path)
-                    )
+                    if extracted_test_paths:
+                        for ep in extracted_test_paths:
+                            test_submods.extend(
+                                _resolve_external_mod_candidates(file_path, mod_name, ep)
+                            )
+                    else:
+                        test_submods.extend(
+                            _resolve_external_mod_candidates(file_path, mod_name, None)
+                        )
                 nl_count = raw_text.count("\n", ms, item_end)
                 out.append("\n" * nl_count if nl_count else " ")
                 i = item_end
                 continue
 
-            # Non-test attribute stack: record any explicit `#[path = "..."] mod ...;`
-            for a in attrs:
-                pm = PATH_ATTR_RE.search(a)
-                if pm:
-                    prod_path_submods.append(file_path.parent / pm.group(1))
-                    break
+            for ep in extracted_prod_paths:
+                prod_path_submods.append(file_path.parent / ep)
+            for ep in extracted_test_paths:
+                test_submods.append(file_path.parent / ep)
 
             non_test_attr_guard = k
             out.append("#[")
@@ -1249,7 +1690,6 @@ def strip_cfg_test_prod_code(
             i = raw_end
             continue
 
-        # Raw identifier like `r#type` or `r#mcp`
         out.append(tok)
         i = m.end()
 
@@ -1286,66 +1726,197 @@ def _preceded_by_path_sep_or_raw_prefix(text: str, idx: int) -> bool:
     return False
 
 
-def _consume_crate_root_target(
+def _try_resolve_full_path(
+    full_path: tuple[str, ...],
+    lineno: int,
+    eff_depth: int,
+    known_modules: set[str] | frozenset[str],
+    aliases: dict[str, str],
+    results: list[tuple[str, int]],
+) -> bool:
+    """Evaluate a complete or prefix path tuple from `crate::` or `super::`.
+
+    Returns True if the path has already reached/resolved a module level (or
+    permanently diverged away from crate root so child leaves inside `{...}`
+    should not be re-counted); returns False if more path segments can still
+    reach crate root (`("crate",)`, `("super",)`, `("super", "super")`, etc.).
+    """
+    if not full_path:
+        return False
+
+    head = full_path[0]
+    if head == "crate":
+        if len(full_path) < 2:
+            return False
+        target = full_path[1]
+        if target in ("self", "super", "crate"):
+            return True
+        resolved = aliases.get(target, target)
+        if resolved in known_modules:
+            results.append((resolved, lineno))
+        return True
+
+    if head == "super":
+        hops = 0
+        while hops < len(full_path) and full_path[hops] == "super":
+            hops += 1
+        if hops == len(full_path):
+            # Still pure `super::...` chain; wait for next segment if hops <= eff_depth
+            return hops > eff_depth
+        # A non-`super` segment appeared after `hops` super hops
+        if hops == eff_depth:
+            target = full_path[hops]
+            if target not in ("self", "super", "crate"):
+                resolved = aliases.get(target, target)
+                if resolved in known_modules:
+                    results.append((resolved, lineno))
+        return True
+
+    return True
+
+
+def _parse_path_or_use_tree(
     prod_code: str,
     j: int,
+    initial_prefix: tuple[str, ...],
     kw_line: int,
+    eff_depth: int,
     known_modules: set[str] | frozenset[str],
     aliases: dict[str, str],
     results: list[tuple[str, int]],
     advance_line: Any,
 ) -> int:
-    """Parse the target after `crate::` or crate-reaching `super::...::` starting at `j`."""
+    """Prefix-carrying iterative O(n) walker for `crate::` / `super::` paths and `{ ... }` use-trees.
+
+    Handles arbitrary nesting (bounded by `MAX_USE_TREE_DEPTH`):
+    - `crate::r#mcp::Tool`, `crate::{{mcp::Tool, db::open}}`, `crate::{self as root, {mcp::Tool}}`
+    - `super::mcp::Tool` (depth 1), `super::{super::mcp::Tool}` (depth 2),
+      `super::super::{super::mcp::Tool}` (depth 3), `super::{local::X, super::mcp::Tool}`
+    """
     n = len(prod_code)
+
+    def read_path_chain(pos: int) -> tuple[list[str], int, bool]:
+        """Read `seg1 :: seg2 :: ...`, returning `(segments, next_pos, ended_with_colons)`."""
+        segs: list[str] = []
+        ended_colons = False
+        cur = pos
+        while cur < n:
+            while cur < n and prod_code[cur].isspace():
+                cur += 1
+            ident, after_ident = _read_rust_ident(prod_code, cur)
+            if ident is None:
+                break
+            segs.append(ident)
+            cur = after_ident
+            ended_colons = False
+            while cur < n and prod_code[cur].isspace():
+                cur += 1
+            if cur + 1 < n and prod_code[cur] == ":" and prod_code[cur + 1] == ":":
+                cur += 2
+                ended_colons = True
+                continue
+            break
+        return segs, cur, ended_colons
+
+    # Read linear segments immediately after initial `crate::` / `super::`
+    first_segs, j, ended_colons = read_path_chain(j)
+    root_prefix = initial_prefix + tuple(first_segs)
     while j < n and prod_code[j].isspace():
         j += 1
 
-    if j < n and prod_code[j] == "{":
-        j += 1
-        # Track for each nested `{` whether its segments are still at crate-root scope.
-        scope_is_root: list[bool] = [True]
-        seg_chars: list[str] = []
-        seg_line = advance_line(j)
-        while j < n and scope_is_root:
-            c = prod_code[j]
-            if c == "{":
-                if scope_is_root[-1]:
-                    seg = "".join(seg_chars).strip()
-                    if seg:
-                        _flush_group_segment(seg, seg_line, known_modules, aliases, results)
-                        scope_is_root.append(False)
-                    else:
-                        # Empty-prefix nested brace group: e.g. `use crate::{{mcp::Tool}};`
-                        scope_is_root.append(True)
-                    seg_chars.clear()
-                else:
-                    scope_is_root.append(False)
-            elif c == "}":
-                if scope_is_root[-1]:
-                    seg = "".join(seg_chars).strip()
-                    if seg:
-                        _flush_group_segment(seg, seg_line, known_modules, aliases, results)
-                    seg_chars.clear()
-                scope_is_root.pop()
-            elif c == "," and scope_is_root[-1]:
-                seg = "".join(seg_chars).strip()
-                if seg:
-                    _flush_group_segment(seg, seg_line, known_modules, aliases, results)
-                seg_chars.clear()
-                seg_line = advance_line(j)
-            elif scope_is_root[-1]:
-                if not seg_chars and not c.isspace():
-                    seg_line = advance_line(j)
-                seg_chars.append(c)
-            j += 1
+    # Only enter `{ ... }` as a `use`-tree when preceded by `::` (i.e. `crate::{...}` or
+    # `crate::foo::{...}`). A `{` directly after an identifier (`crate::foo::Bar { x: ... }`)
+    # is a struct literal whose fields must be scanned normally!
+    if j >= n or prod_code[j] != "{" or (first_segs and not ended_colons):
+        _try_resolve_full_path(
+            root_prefix, kw_line, eff_depth, known_modules, aliases, results
+        )
         return j
 
-    ident, next_j = _read_rust_ident(prod_code, j)
-    if ident is not None:
-        resolved = aliases.get(ident, ident)
-        if resolved in known_modules:
-            results.append((resolved, kw_line))
-        return next_j
+    # Enter `{ ... }` use-tree with prefix stack (`None` sentinel = already resolved above)
+    root_done = _try_resolve_full_path(
+        root_prefix, kw_line, eff_depth, known_modules, aliases, results
+    )
+    frame_stack: list[tuple[str, ...] | None] = [None if root_done else root_prefix]
+    j += 1
+
+    while j < n and frame_stack:
+        while j < n and prod_code[j].isspace():
+            j += 1
+        if j >= n:
+            break
+        ch = prod_code[j]
+        if ch == "}":
+            frame_stack.pop()
+            j += 1
+            continue
+        if ch == ",":
+            j += 1
+            continue
+
+        active_prefix = frame_stack[-1]
+        if ch == "{":
+            # Empty-prefix nested brace group (e.g. `use crate::{{mcp::Tool}};`)
+            if len(frame_stack) >= MAX_USE_TREE_DEPTH:
+                frame_stack.append(None)
+            else:
+                frame_stack.append(active_prefix)
+            j += 1
+            continue
+
+        if active_prefix is None:
+            # Already resolved/diverged in an enclosing prefix — skip tokens until `,`/`}`/`{`
+            if ch == "{":
+                frame_stack.append(None)
+                j += 1
+            else:
+                j += 1
+            continue
+
+        seg_line = advance_line(j)
+        if ch == "*":
+            j += 1
+            continue
+
+        segs, j, _ = read_path_chain(j)
+        # Skip optional `as <alias>` suffix on a use leaf
+        while j < n and prod_code[j].isspace():
+            j += 1
+        if (
+            prod_code.startswith("as", j)
+            and (j + 2 >= n or not _is_ident_char(prod_code[j + 2]))
+        ):
+            j += 2
+            while j < n and prod_code[j].isspace():
+                j += 1
+            _, j = _read_rust_ident(prod_code, j)
+            while j < n and prod_code[j].isspace():
+                j += 1
+
+        # Normalize trailing `self` (e.g. `use crate::mcp::self;` or `use crate::{self, ...};`)
+        if segs and segs[-1] == "self":
+            segs = segs[:-1]
+
+        combined = active_prefix + tuple(segs)
+        if j < n and prod_code[j] == "{":
+            if len(frame_stack) >= MAX_USE_TREE_DEPTH:
+                frame_stack.append(None)
+            else:
+                done = _try_resolve_full_path(
+                    combined, seg_line, eff_depth, known_modules, aliases, results
+                )
+                frame_stack.append(None if done else combined)
+            j += 1
+            continue
+
+        if segs:
+            _try_resolve_full_path(
+                combined, seg_line, eff_depth, known_modules, aliases, results
+            )
+        elif j < n and prod_code[j] not in (",", "}"):
+            # Defensive progress on unexpected punctuation inside `{ ... }`
+            j += 1
+
     return j
 
 
@@ -1355,16 +1926,7 @@ def extract_crate_refs(
     aliases: dict[str, str],
     file_mod_depth: int = 1,
 ) -> list[tuple[str, int]]:
-    """Extract all production `(target_module, 1_based_line)` references via `crate::` or `super::`.
-
-    Single-pass O(n) scan supporting:
-    - `use crate::foo::bar;` / `pub(crate) use crate::foo as bar;`
-    - inline `crate::foo::bar()`, `x:crate::foo::T`, `where T:crate::foo::Trait`
-    - raw identifiers `crate::r#mcp::Tool` and `use crate::{r#mcp::Tool};`
-    - whitespace/multiline `crate :: \n foo::bar`
-    - nested brace groups including empty-prefix `use crate::{{mcp::Tool, db::open}};`
-    - `super::` chains reaching crate root based on `file_mod_depth` + inline `mod` nesting
-    """
+    """Extract all production `(target_module, 1_based_line)` references via `crate::` or `super::`."""
     results: list[tuple[str, int]] = []
     n = len(prod_code)
     i = 0
@@ -1382,7 +1944,6 @@ def extract_crate_refs(
 
     has_super = "super" in prod_code and file_mod_depth >= 1
     if not has_super:
-        # Fast C-speed path when `super` is absent (no brace/mod tracking needed)
         while i < n:
             idx = prod_code.find("crate", i)
             if idx == -1:
@@ -1401,10 +1962,12 @@ def extract_crate_refs(
             while j < n and prod_code[j].isspace():
                 j += 1
             if j + 1 < n and prod_code[j] == ":" and prod_code[j + 1] == ":":
-                i = _consume_crate_root_target(
+                i = _parse_path_or_use_tree(
                     prod_code,
                     j + 2,
+                    ("crate",),
                     kw_line,
+                    file_mod_depth,
                     known_modules,
                     aliases,
                     results,
@@ -1436,7 +1999,6 @@ def extract_crate_refs(
             continue
 
         if tok == "mod":
-            # Detect inline `mod <ident> {` to track inline module nesting depth
             if _preceded_by_path_sep_or_raw_prefix(prod_code, ms):
                 i = m.end()
                 continue
@@ -1456,8 +2018,12 @@ def extract_crate_refs(
             i = m.end()
             continue
 
-        if tok == "crate":
+        if tok in ("crate", "super"):
             if _preceded_by_path_sep_or_raw_prefix(prod_code, ms):
+                i = m.end()
+                continue
+            eff_depth = file_mod_depth + len(mod_brace_stack)
+            if tok == "super" and eff_depth <= 0:
                 i = m.end()
                 continue
             kw_line = advance_line(ms)
@@ -1465,10 +2031,12 @@ def extract_crate_refs(
             while j < n and prod_code[j].isspace():
                 j += 1
             if j + 1 < n and prod_code[j] == ":" and prod_code[j + 1] == ":":
-                i = _consume_crate_root_target(
+                i = _parse_path_or_use_tree(
                     prod_code,
                     j + 2,
+                    (tok,),
                     kw_line,
+                    eff_depth,
                     known_modules,
                     aliases,
                     results,
@@ -1478,64 +2046,9 @@ def extract_crate_refs(
             i = j
             continue
 
-        # tok == "super"
-        if _preceded_by_path_sep_or_raw_prefix(prod_code, ms):
-            i = m.end()
-            continue
-        eff_depth = file_mod_depth + len(mod_brace_stack)
-        if eff_depth <= 0:
-            i = m.end()
-            continue
-        kw_line = advance_line(ms)
-        j = m.end()
-        hops = 0
-        while True:
-            while j < n and prod_code[j].isspace():
-                j += 1
-            if j + 1 < n and prod_code[j] == ":" and prod_code[j + 1] == ":":
-                hops += 1
-                j += 2
-                while j < n and prod_code[j].isspace():
-                    j += 1
-                # Check if followed by another `super` hop
-                if (
-                    prod_code.startswith("super", j)
-                    and (j + 5 >= n or not _is_ident_char(prod_code[j + 5]))
-                ):
-                    j += 5
-                    continue
-                break
-            break
-
-        if hops == eff_depth:
-            i = _consume_crate_root_target(
-                prod_code,
-                j,
-                kw_line,
-                known_modules,
-                aliases,
-                results,
-                advance_line,
-            )
-            continue
-        i = j
+        i = m.end()
 
     return results
-
-
-def _flush_group_segment(
-    seg: str,
-    seg_line: int,
-    known_modules: set[str] | frozenset[str],
-    aliases: dict[str, str],
-    results: list[tuple[str, int]],
-) -> None:
-    ident, _ = _read_rust_ident(seg, 0)
-    if ident is None:
-        return
-    resolved = aliases.get(ident, ident)
-    if resolved in known_modules:
-        results.append((resolved, seg_line))
 
 
 def _ensure_within_repo(path: Path, repo_root: Path) -> Path:
@@ -1623,6 +2136,15 @@ def _compute_file_mod_depth(rel: Path, config: LayeringConfig) -> int:
     return len(rel.parts)
 
 
+def _top_stem_of_src_path(resolved_path: Path, resolved_src_dir: Path) -> str | None:
+    if not resolved_path.is_relative_to(resolved_src_dir):
+        return None
+    rel = resolved_path.relative_to(resolved_src_dir)
+    if not rel.parts:
+        return None
+    return resolved_path.stem if len(rel.parts) == 1 else rel.parts[0]
+
+
 def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
     """Scan `repo_root/src` and compute production cross-module edges."""
     resolved_root = repo_root.resolve(strict=True)
@@ -1636,7 +2158,6 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
     prod_mod_edges: dict[Path, list[Path]] = {}
     prod_path_cands_by_file: dict[Path, list[Path]] = {}
 
-    # Every mapped production module's root file/dir is permanently protected from test exclusion
     prod_roots: set[Path] = set()
     protected_prod_dirs: set[Path] = {resolved_src_dir}
     for mod_name in config.module_to_layer:
@@ -1678,23 +2199,31 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
                 if rc.is_relative_to(resolved_src_dir):
                     edges.append(rc)
 
-        if "mod" in prod_code:
-            for m in PROD_EXT_MOD_RE.finditer(prod_code):
-                for cand in _resolve_external_mod_candidates(fpath, m.group(1), None):
-                    if cand.exists():
-                        rc = _ensure_within_repo(cand, resolved_root)
-                        edges.append(rc)
+        for cand in _extract_prod_external_mod_targets(prod_code, fpath):
+            if cand.exists():
+                rc = _ensure_within_repo(cand, resolved_root)
+                edges.append(rc)
         prod_mod_edges[resolved_f] = edges
 
+        # Hard structural same-top-level-module boundary for #[cfg(test)] exclusions:
+        # a #[cfg(test)] mod/#[path] in module A may NEVER exclude a file in a different
+        # mapped production module B.
+        decl_stem = _top_stem_of_src_path(resolved_f, resolved_src_dir)
+        decl_mod = config.path_owners.get(decl_stem, decl_stem) if decl_stem else None
         for cand in test_cands:
             if cand.exists():
                 rc = _ensure_within_repo(cand, resolved_root)
-                declared_test_submods.add(rc)
+                target_stem = _top_stem_of_src_path(rc, resolved_src_dir)
+                if (
+                    decl_mod in ("lib", "main")
+                    or target_stem is None
+                    or target_stem == decl_stem
+                    or target_stem in config.test_only_modules
+                ):
+                    declared_test_submods.add(rc)
 
-    # BFS from mapped production roots along non-test `mod` / `#[path]` edges:
-    # files reachable from prod roots are NEVER excluded as test-only; files ONLY
-    # reachable inside a #[cfg(test)] tree (e.g. failure_hook_tests/scenarios.rs)
-    # are NOT treated as prod-mounted.
+    # BFS from mapped production roots along non-test `mod` (including inline `mod ns { mod leaf; }`)
+    # and non-test `#[path]` / `#[cfg_attr(..., path = ...)]` edges.
     prod_mounted_files: set[Path] = set()
     bfs_queue: list[Path] = [p for p in prod_roots if p not in whole_file_test]
     while bfs_queue:
@@ -1705,10 +2234,8 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         for nxt in prod_mod_edges.get(cur, ()):
             if nxt not in prod_mounted_files and nxt not in whole_file_test:
                 bfs_queue.append(nxt)
-    # Keep root files of mapped production modules protected even if whole_file_test=False
     prod_mounted_files |= prod_roots - whole_file_test
 
-    # Never exclude any file that is also mounted in production (fail-closed)
     effective_test_submods = declared_test_submods - prod_mounted_files
 
     test_dirs: set[Path] = set()
@@ -1717,7 +2244,6 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
             if p.parent not in protected_prod_dirs:
                 test_dirs.add(p.parent)
         else:
-            # Rust 2018+ sibling submodule directory for `foo.rs` -> `foo/`
             sib_dir = p.parent / p.stem
             if sib_dir.is_dir():
                 rsib = sib_dir.resolve(strict=True)
@@ -1732,7 +2258,8 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         if any(td in rf.parents for td in test_dirs):
             excluded_files.add(rf)
 
-    # Fail closed if any non-excluded production file mounts #[path = "..."] outside src/
+    # Fail closed if any non-excluded production file mounts #[path] or #[cfg_attr(..., path)]
+    # targeting outside src/.
     for fpath in rs_files:
         rf = fpath.resolve(strict=True)
         if rf in excluded_files:
@@ -1747,7 +2274,6 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
                         f"production #[path] in {fpath} points outside src/: {pcand} -> {rc}"
                     )
 
-    # Validate top-level mapping coverage (fail-closed)
     mapped_top_stems = (
         set(config.module_to_layer.keys())
         | set(config.path_owners.keys())
@@ -1755,8 +2281,6 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
     )
     unmapped_top_level = sorted(s for s in top_stems if s not in mapped_top_stems)
 
-    # Validate EVERY [test_only].modules entry: must have >=1 matching .rs file under src/
-    # AND EVERY matching .rs file under src/<mod>.rs or src/<mod>/**/*.rs must be excluded!
     files_by_top_stem: dict[str, list[Path]] = {}
     for fpath in rs_files:
         rel = fpath.relative_to(src_dir)
@@ -1788,7 +2312,6 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         top_stem = fpath.stem if len(rel.parts) == 1 else rel.parts[0]
         from_mod = config.path_owners.get(top_stem, top_stem)
         if from_mod not in config.module_to_layer:
-            # Already recorded in unmapped_top_level or unproven_test_only
             continue
 
         scanned_prod_files += 1
@@ -1917,18 +2440,56 @@ def evaluate_ratchet(
     return violations
 
 
-def write_baseline(baseline_path: Path, scan: ScanResult, config: LayeringConfig) -> None:
-    """Atomically write deterministic sorted `layering-baseline.json`, refusing symlinks."""
-    if baseline_path.is_symlink():
+def _verify_no_symlink_ancestors(baseline_path: Path, repo_root: Path | None) -> None:
+    """Refuse writing if `baseline_path` or any ancestor component under `repo_root` is a symlink."""
+    abs_target = Path(os.path.abspath(str(baseline_path)))
+    if abs_target.is_symlink():
         raise LayeringConfigError(
             f"refusing to write baseline through symlink: {baseline_path}"
         )
-    parent = baseline_path.parent
-    if parent.is_symlink():
+
+    if repo_root is not None:
+        resolved_root = repo_root.resolve(strict=True)
+        abs_root = Path(os.path.abspath(str(repo_root)))
+        # Check every component from repo_root down to baseline_path if lexically under repo_root
+        for root_anchor in (resolved_root, abs_root):
+            try:
+                rel = abs_target.relative_to(root_anchor)
+            except ValueError:
+                continue
+            cur = root_anchor
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise LayeringConfigError(
+                        f"refusing to write baseline through symlinked path component: {cur}"
+                    )
+            resolved_parent = abs_target.parent.resolve(strict=False)
+            if not resolved_parent.is_relative_to(resolved_root):
+                raise LayeringConfigError(
+                    f"baseline parent {abs_target.parent} resolves outside repo root "
+                    f"{resolved_root} -> {resolved_parent}"
+                )
+            return
+
+    # Explicit out-of-repo baseline path: still reject direct or parent symlinks
+    if abs_target.parent.is_symlink():
         raise LayeringConfigError(
-            f"refusing to write baseline inside symlink directory: {parent}"
+            f"refusing to write baseline inside symlink directory: {abs_target.parent}"
         )
+
+
+def write_baseline(
+    baseline_path: Path,
+    scan: ScanResult,
+    config: LayeringConfig,
+    repo_root: Path | None = None,
+) -> None:
+    """Atomically write deterministic sorted `layering-baseline.json`, refusing any symlink."""
+    _verify_no_symlink_ancestors(baseline_path, repo_root)
+    parent = baseline_path.parent
     parent.mkdir(parents=True, exist_ok=True)
+    _verify_no_symlink_ancestors(baseline_path, repo_root)
 
     payload = {
         "version": BASELINE_VERSION,
@@ -1956,10 +2517,7 @@ def write_baseline(baseline_path: Path, scan: ScanResult, config: LayeringConfig
         os.fsync(fd)
         os.close(fd)
         fd = None
-        if baseline_path.is_symlink():
-            raise LayeringConfigError(
-                f"refusing to replace symlink baseline: {baseline_path}"
-            )
+        _verify_no_symlink_ancestors(baseline_path, repo_root)
         os.replace(tmp_path, baseline_path)
     except OSError as exc:
         raise LayeringConfigError(
@@ -2062,7 +2620,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_VIOLATION
 
         try:
-            write_baseline(baseline_path, scan, config)
+            write_baseline(baseline_path, scan, config, repo_root=repo_root)
         except LayeringConfigError as exc:
             if args.json:
                 print(json.dumps({"status": "error", "error": str(exc)}, indent=2))

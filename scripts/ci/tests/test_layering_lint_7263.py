@@ -1030,6 +1030,253 @@ class TestRound1AdversarialRegressions(SyntheticRepoMixin, unittest.TestCase):
         self.assertEqual(self.run_cli(repo_down, "--check").returncode, LINT.EXIT_ERROR)
 
 
+class TestRound2ClassFixRegressions(SyntheticRepoMixin, unittest.TestCase):
+    """Regression tests for all 5 Round-2 structural class fixes and sibling forms."""
+
+    def test_raw_string_path_and_cfg_attr_path_outside_src_fail_closed(self) -> None:
+        outside_dir = Path(tempfile.mkdtemp(prefix="layering_out_r2_", dir=_disk_scratch_parent()))
+        self.addCleanup(shutil.rmtree, outside_dir, True)
+        outside_rs = outside_dir / "outside.rs"
+        outside_rs.write_text("pub fn bad() { crate::mcp::Tool; }\n", encoding="utf-8")
+
+        cases = [
+            ('raw_r', f'#[path = r"{outside_rs}"]\npub mod sneaky;\n'),
+            ('raw_r_hash', f'#[path = r#"{outside_rs}"#]\npub mod sneaky;\n'),
+            ('cfg_attr_all', f'#[cfg_attr(all(), path = "{outside_rs}")]\npub mod sneaky;\n'),
+            (
+                'nested_cfg_attr_raw',
+                f'#[cfg_attr(all(), cfg_attr(all(), path = r#"{outside_rs}"#))]\npub mod sneaky;\n',
+            ),
+            ('unparseable_path', '#[path = some_macro!()]\npub mod sneaky;\n'),
+        ]
+        for label, models_src in cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_src, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_ERROR,
+                    f"case {label} expected EXIT_ERROR, got {proc.returncode}: {proc.stdout}\n{proc.stderr}",
+                )
+
+    def test_raw_string_path_protects_prod_and_catches_test_only_mount(self) -> None:
+        # 4b2: raw-string #[path] prod mount vs cross-module #[cfg(test)] #[path]
+        repo = self.make_repo(
+            {
+                "lib.rs": "pub mod models; pub mod validate; pub mod mcp;\n",
+                "models.rs": '#[path = r"models/leaf.rs"]\npub mod renamed_leaf;\n',
+                "models/leaf.rs": "pub fn bad() { crate::mcp::Tool; }\n",
+                "validate.rs": '#[cfg(test)]\n#[path = "models/leaf.rs"]\nmod mirror;\n',
+                "mcp.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertIn("models->mcp", pairs)
+
+        # 4c: [test_only] sibling mounted via raw-string #[path] from prod module
+        toml_t = MINIMAL_TOML.replace("modules = []", 'modules = ["t"]')
+        repo_t = self.make_repo(
+            {
+                "lib.rs": "#[cfg(test)]\nmod t;\npub mod models;\npub mod mcp;\n",
+                "t.rs": "pub mod sub;\n",
+                "t/sub.rs": "pub fn bad() { crate::mcp::Tool; }\n",
+                "models.rs": '#[path = r"t/sub.rs"]\npub mod s;\n',
+                "mcp.rs": "",
+            },
+            baseline_edges={},
+            toml_text=toml_t,
+        )
+        proc_t = self.run_cli(repo_t, "--check", "--json")
+        self.assertEqual(proc_t.returncode, LINT.EXIT_VIOLATION)
+        unproven = [
+            v["module"]
+            for v in json.loads(proc_t.stdout)["violations"]
+            if v["kind"] == "unproven_test_only"
+        ]
+        self.assertEqual(unproven, ["t"])
+
+    def test_inline_mod_prod_submod_and_cross_module_exclusion_blocked(self) -> None:
+        # 4a + 4d + same-module #[cfg(test)] alias of inline-mounted prod submodule
+        repo = self.make_repo(
+            {
+                "lib.rs": "pub mod models; pub mod validate; pub mod mcp; pub mod handlers;\n",
+                "models/mod.rs": (
+                    "pub mod ns {\n"
+                    "    pub mod leaf;\n"
+                    "    pub mod sub;\n"
+                    "}\n"
+                    '#[cfg(test)]\n#[path = "ns/leaf.rs"]\nmod same_mod_alias;\n'
+                ),
+                "models/ns/leaf.rs": "pub fn bad1() { crate::mcp::Tool; }\n",
+                "models/ns/sub/mod.rs": "pub mod child;\n",
+                "models/ns/sub/child.rs": "pub fn bad2() { crate::handlers::Api; }\n",
+                "validate.rs": (
+                    '#[cfg(test)]\n#[path = "models/ns/leaf.rs"]\nmod mirror1;\n'
+                    '#[cfg(test)]\n#[path = "models/ns/sub/mod.rs"]\nmod mirror2;\n'
+                ),
+                "mcp.rs": "",
+                "handlers.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(pairs, {"models->mcp", "models->handlers"})
+
+    def test_cfg_test_leading_colon_raw_macro_labeled_blocks_and_union_field(self) -> None:
+        models_rs = (
+            "pub mod inner1 {\n"
+            "    #[cfg(test)]\n"
+            "    ::std::thread_local! { static X: u32 = 0; }\n"
+            "    pub fn bad() { let _ = crate::mcp::Tool; }\n"
+            "}\n"
+            "pub mod inner2 {\n"
+            "    #[cfg(test)]\n"
+            "    r#box! { static Y: u32 = 0; }\n"
+            "    pub fn bad() { let _ = crate::handlers::Api; }\n"
+            "}\n"
+            "pub fn labeled_loop() {\n"
+            "    #[cfg(test)]\n"
+            "    'lbl: loop { break 'lbl; }\n"
+            "    let _ = crate::storage::Row;\n"
+            "}\n"
+            "pub fn labeled_block() {\n"
+            "    #[cfg(test)]\n"
+            "    'lbl: { break 'lbl; }\n"
+            "    let _ = crate::store::Sal;\n"
+            "}\n"
+            "pub struct S {\n"
+            "    #[cfg(test)] pub union: u32,\n"
+            "    pub bad: crate::federation::Peer,\n"
+            "}\n"
+            "pub enum E {\n"
+            "    #[cfg(test)] union,\n"
+            "    Bad(crate::embeddings::Vec3),\n"
+            "}\n"
+            "pub fn match_union(x: u8) {\n"
+            "    match x {\n"
+            "        #[cfg(test)] union if union == 0 => (),\n"
+            "        _ => { let _ = crate::identity::Key; }\n"
+            "    }\n"
+            "}\n"
+            "pub fn if_else_chain(c: bool) {\n"
+            "    #[cfg(test)]\n"
+            "    if c { let _ = crate::mcp::ignored1(); } else { let _ = crate::mcp::ignored2(); }\n"
+            "    let _ = crate::config::AppCfg;\n"
+            "}\n"
+            "pub fn struct_lit_scan() {\n"
+            "    let _ = crate::validate::Holder { field: crate::mcp::in_struct_lit() };\n"
+            "}\n"
+        )
+        repo = self.make_repo(
+            {
+                "models.rs": models_rs,
+                "validate.rs": "",
+                "mcp.rs": "",
+                "handlers.rs": "",
+                "storage.rs": "",
+                "store.rs": "",
+                "federation.rs": "",
+                "embeddings.rs": "",
+                "identity.rs": "",
+                "config.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        data = json.loads(proc.stdout)
+        by_pair = {
+            v["pair"]: v["current"]
+            for v in data["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(
+            by_pair,
+            {
+                "models->mcp": 2,  # inner1 + struct_lit_scan; ignored1 & ignored2 skipped
+                "models->handlers": 1,
+                "models->storage": 1,
+                "models->store": 1,
+                "models->federation": 1,
+                "models->embeddings": 1,
+                "models->identity": 1,
+                "models->config": 1,
+            },
+        )
+
+    def test_grouped_super_use_trees_in_submods_inline_mods_and_3_levels(self) -> None:
+        repo = self.make_repo(
+            {
+                "models/mod.rs": (
+                    "pub mod sub;\n"
+                    "pub mod a;\n"
+                    "pub mod inner { use super::{super::handlers::Api}; }\n"
+                ),
+                "models/sub.rs": "use super::{local::X, super::mcp::Tool};\n",
+                "models/a/mod.rs": "pub mod b;\n",
+                "models/a/b.rs": (
+                    "use super::mcp::NotCrateRoot;\n"
+                    "use super::super::{super::federation::Peer, super::{r#storage::Row, store::Sal}};\n"
+                ),
+                "mcp.rs": "",
+                "handlers.rs": "",
+                "federation.rs": "",
+                "storage.rs": "",
+                "store.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        by_pair = {
+            v["pair"]: v["current"]
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(
+            by_pair,
+            {
+                "models->mcp": 1,  # Only models/sub.rs; models/a/b.rs super::mcp is NOT crate root
+                "models->handlers": 1,
+                "models->federation": 1,
+                "models->storage": 1,
+                "models->store": 1,
+            },
+        )
+
+    def test_write_baseline_refuses_ancestor_symlink_clobber(self) -> None:
+        outside_dir = Path(tempfile.mkdtemp(prefix="layering_anc_", dir=_disk_scratch_parent()))
+        self.addCleanup(shutil.rmtree, outside_dir, True)
+        outside_ci = outside_dir / "ci"
+        outside_ci.mkdir(parents=True, exist_ok=True)
+        (outside_ci / "layering.toml").write_text(MINIMAL_TOML, encoding="utf-8")
+        victim = outside_ci / "layering-baseline.json"
+        victim.write_text("DO_NOT_TOUCH", encoding="utf-8")
+
+        repo = Path(tempfile.mkdtemp(prefix="layering_repo_anc_", dir=_disk_scratch_parent()))
+        self.addCleanup(shutil.rmtree, repo, True)
+        (repo / "src").mkdir()
+        (repo / "src" / "models.rs").write_text("pub struct M;\n", encoding="utf-8")
+        (repo / "scripts").symlink_to(outside_dir)
+
+        proc = self.run_cli(repo, "--update-baseline", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_ERROR)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_TOUCH")
+
+
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
 
