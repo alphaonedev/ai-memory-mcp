@@ -1524,6 +1524,201 @@ class TestRound4ScopeAndKeywordRegressions(SyntheticRepoMixin, unittest.TestCase
         )
 
 
+class TestRound5LocalLookaheadRegressions(SyntheticRepoMixin, unittest.TestCase):
+    """Regression tests for Round-5 architectural simplification: local lookahead + fail-closed
+    comma_or_expr default (no scope_stack/angle_d), atomic r#<ident> emission, and braced match RHS."""
+
+    def test_less_than_braced_const_generics_braced_scrutinees_and_long_match_prefixes(self) -> None:
+        cases = [
+            # A1-A7: `<` comparison before `match` (previously broke angle_d)
+            (
+                "A1_tuple_lt_before_match",
+                "pub fn f(x: u32, y: u32, z: u32) {\n"
+                "    let _ = (x < y, match z { #[cfg(test)] union => 0, _ => crate::mcp::CONST });\n"
+                "}\n",
+            ),
+            (
+                "A2_call_lt_before_match",
+                "pub fn sink(_: bool, _: u32) {}\n"
+                "pub fn f(x: u32, y: u32, z: u32) {\n"
+                "    sink(x < y, match z { #[cfg(test)] union => 0, _ => crate::mcp::CONST });\n"
+                "}\n",
+            ),
+            (
+                "A3_match_guard_lt_before_inner_match",
+                "pub fn f(x: u32, y: u32, z: u32) -> u32 {\n"
+                "    match x { a if a < y => match z { #[cfg(test)] union => 0, _ => crate::mcp::CONST }, _ => 0 }\n"
+                "}\n",
+            ),
+            (
+                "A4_and_lt_before_match",
+                "pub fn f(x: u32, y: u32, z: u32) -> bool {\n"
+                "    x < y && match z { #[cfg(test)] union => true, _ => crate::mcp::FLAG }\n"
+                "}\n",
+            ),
+            (
+                "A5_struct_lit_lt_before_match",
+                "pub struct S { a: bool, b: u32 }\n"
+                "pub fn f(x: u32, y: u32, z: u32) -> S {\n"
+                "    S { a: x < y, b: match z { #[cfg(test)] union => 0, _ => crate::mcp::CONST } }\n"
+                "}\n",
+            ),
+            (
+                "A6_if_cond_lt_before_match",
+                "pub fn f(x: u32, y: u32, z: u32) {\n"
+                "    if x < y && match z { #[cfg(test)] union => true, _ => crate::mcp::FLAG } {}\n"
+                "}\n",
+            ),
+            (
+                "A7_array_lt_before_match",
+                "pub fn f(x: u32, y: u32, z: u32) {\n"
+                "    let _ = [x < y, match z { #[cfg(test)] union => true, _ => crate::mcp::FLAG }];\n"
+                "}\n",
+            ),
+            # C1-C4: braced const-generic defaults & braced match scrutinees
+            (
+                "C1_enum_const_generic_braced_default",
+                "pub enum E<const N: usize = { 1 }> {\n"
+                "    #[cfg(test)] A([u8; N]),\n"
+                "    B(crate::mcp::Tool),\n"
+                "}\n",
+            ),
+            (
+                "C2_struct_const_generic_braced_default_pub_field",
+                "pub struct S<const N: usize = { 1 }> {\n"
+                "    #[cfg(test)] pub a: [u8; N],\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "C3_match_braced_block_scrutinee",
+                "pub fn f(x: u32) -> u32 {\n"
+                "    match { x } { #[cfg(test)] union => 0, _ => crate::mcp::CONST }\n"
+                "}\n",
+            ),
+            (
+                "C4_match_if_else_scrutinee",
+                "pub fn f(c: bool) -> u32 {\n"
+                "    match if c { 0 } else { 1 } { #[cfg(test)] union => 0, _ => crate::mcp::CONST }\n"
+                "}\n",
+            ),
+            # D1: >12 identifiers before `match`
+            (
+                "D1_long_expr_before_match",
+                "pub fn f(a: u32) -> u32 {\n"
+                "    let x = a + a + a + a + a + a + a + a + a + a + a + a + a + a\n"
+                "        + match a { #[cfg(test)] union => 0, _ => crate::mcp::CONST };\n"
+                "    x\n"
+                "}\n",
+            ),
+            # B5-B7: atomic raw identifier `r#match` before block containing `#[cfg(test)] fn`
+            (
+                "B5_if_raw_match_with_cfg_test_fn",
+                "pub fn f(r#match: bool) -> u32 {\n"
+                "    if r#match { #[cfg(test)] fn h() {} crate::mcp::CONST } else { 0 }\n"
+                "}\n",
+            ),
+            (
+                "B6_while_raw_match_with_cfg_test_fn",
+                "pub fn f(r#match: bool) {\n"
+                "    while r#match { #[cfg(test)] fn h() {} let _ = crate::mcp::CONST; break; }\n"
+                "}\n",
+            ),
+            (
+                "B7_for_raw_match_with_cfg_test_fn",
+                "pub fn f(r#match: [u32; 1]) {\n"
+                "    for _ in r#match { #[cfg(test)] fn h() {} let _ = crate::mcp::CONST; }\n"
+                "}\n",
+            ),
+            # E4-E5: `mut`/`ref`/`ref mut` struct-pattern bindings
+            (
+                "E4_struct_pattern_mut_binding",
+                "pub struct S { #[cfg(test)] a: u32, b: u32 }\n"
+                "pub fn f(s: S) -> u32 {\n"
+                "    match s { S { #[cfg(test)] mut a, b: crate::mcp::CONST } => 1, _ => 0 }\n"
+                "}\n",
+            ),
+            (
+                "E5_struct_pattern_ref_and_ref_mut_binding",
+                "pub struct S { #[cfg(test)] a: u32, b: u32 }\n"
+                "pub fn f(s: S) -> u32 {\n"
+                "    match s { S { #[cfg(test)] ref a, b: crate::mcp::CONST } => 1, _ => 0 }\n"
+                "}\n"
+                "pub fn g(s: S) -> u32 {\n"
+                "    match s { S { #[cfg(test)] ref mut a, b: 0 } => 1, _ => 0 }\n"
+                "}\n",
+            ),
+            # Extra adversarial siblings: braced/attr/control-flow match arm RHS without commas,
+            # union guard pattern, tuple struct fn-pointer type field
+            (
+                "extra_match_arm_match_rhs_no_comma",
+                "pub fn f(x: u32, z: u32) -> u32 {\n"
+                "    match x { #[cfg(test)] 0 => match z { 0 => 1, _ => 2 } _ => crate::mcp::CONST }\n"
+                "}\n",
+            ),
+            (
+                "extra_match_arm_if_else_rhs_no_comma",
+                "pub fn f(x: u32, c: bool) -> u32 {\n"
+                "    match x { #[cfg(test)] 0 => if c { 1 } else { 2 } _ => crate::mcp::CONST }\n"
+                "}\n",
+            ),
+            (
+                "extra_match_arm_attr_block_rhs_no_comma",
+                "pub fn f(x: u32) -> u32 {\n"
+                "    match x { #[cfg(test)] 0 => #[allow(unused)] { 1 } _ => crate::mcp::CONST }\n"
+                "}\n",
+            ),
+            (
+                "extra_match_arm_union_if_guard",
+                "pub fn f(x: u32) -> u32 {\n"
+                "    match x { #[cfg(test)] union if union < 5 => 0, _ => crate::mcp::CONST }\n"
+                "}\n",
+            ),
+            (
+                "extra_tuple_struct_fn_ptr_field",
+                "pub struct T(#[cfg(test)] pub(crate) fn(u32) -> u32, pub crate::mcp::Tool);\n",
+            ),
+        ]
+        for label, models_rs in cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"case {label} failed: {proc.stdout}\n{proc.stderr}",
+                )
+                pairs = {
+                    v.get("pair")
+                    for v in json.loads(proc.stdout)["violations"]
+                    if v["kind"] == "new_upward_edge"
+                }
+                self.assertIn("models->mcp", pairs, f"case {label} missed models->mcp")
+
+    def test_raw_mod_ident_does_not_corrupt_inline_mod_tracking(self) -> None:
+        repo = self.make_repo(
+            {
+                "models.rs": (
+                    "pub fn uses_raw_mod() { let r#mod = 1; let _ = r#mod; }\n"
+                    "pub mod ns {\n"
+                    "    pub mod leaf;\n"
+                    "}\n"
+                ),
+                "models/ns/leaf.rs": "pub fn leak() { let _ = crate::mcp::Tool; }\n",
+                "mcp.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertIn("models->mcp", pairs)
+
+
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
 

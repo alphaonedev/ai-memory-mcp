@@ -54,7 +54,7 @@ BASELINE_VERSION = 1
 REQUIRED_TARGET_UPWARD_EDGES = 0
 MAX_CFG_NESTING_DEPTH = 64
 MAX_USE_TREE_DEPTH = 64
-MAX_ITEM_PREFIX_TOKENS = 16
+MAX_ITEM_PREFIX_TOKENS = 64
 MAX_CHAR_ESCAPE_LEN = 16
 
 DEFAULT_CONFIG_REL = Path("scripts/ci/layering.toml")
@@ -92,35 +92,7 @@ EXT_MOD_RE = re.compile(
 LEX_STOP_RE = re.compile(
     r'/[/*]|#!?\[|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])'
 )
-SCOPE_TOKEN_RE = re.compile(
-    r"<<=|>>=|==|!=|<=|>=|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|=>|->|::"
-    r"|[{}\(\)\[\];,=<>]|\b(?:r#)?[A-Za-z_][A-Za-z0-9_]*\b"
-)
-SCOPE_IGNORE_OPS = frozenset(
-    {
-        "<<=",
-        ">>=",
-        "==",
-        "!=",
-        "<=",
-        ">=",
-        "<<",
-        ">>",
-        "+=",
-        "-=",
-        "*=",
-        "/=",
-        "%=",
-        "&=",
-        "|=",
-        "^=",
-        "->",
-        "::",
-    }
-)
-HEADER_PERSIST_KEYWORDS = frozenset(
-    {"struct", "enum", "union", "fn", "trait", "impl", "mod", "match"}
-)
+MOD_SYNC_RE = re.compile(r"\b(?:r#)?mod\b|[{}]")
 BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
 STRING_ESCAPE_OR_END_RE = re.compile(r'[\\"]')
 ATTR_BRACKET_STOP_RE = re.compile(
@@ -133,9 +105,48 @@ REF_SCAN_STOP_RE = re.compile(r"\bcrate\b|\bsuper\b|\bmod\b|[{}]")
 REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
 
 TEST_ONLY_FEATURES = frozenset({"test-support", "test-with-models"})
-SEMICOLON_ITEM_KEYWORDS = frozenset({"use", "type", "static", "let"})
-MATCHING_OPEN_DELIM = {"}": "{", ")": "(", "]": "["}
-COMMA_CONTAINERS = frozenset({"paren", "bracket", "comma_container", "match_body"})
+COMMA_OR_EXPR_FOLLOWERS = frozenset({",", ":", "=>", "|", "}", ")", "]"})
+ITEM_DISALLOWED_TYPE_NAMES = frozenset(
+    {
+        "as",
+        "async",
+        "await",
+        "break",
+        "const",
+        "continue",
+        "crate",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "fn",
+        "for",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "Self",
+        "static",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "type",
+        "unsafe",
+        "use",
+        "where",
+        "while",
+    }
+)
 
 
 class LayeringConfigError(Exception):
@@ -995,205 +1006,408 @@ def _eval_cfg_combinator(op: str, args: list[bool]) -> bool | None:
     return None
 
 
-def _classify_header_words(top_words: list[str]) -> tuple[str, str | None]:
-    """Classify the container kind of `{` from top-level header words in O(1) memory.
-
-    Returns `(container_kind, inline_mod_name_or_None)`.
-    """
-    if not top_words:
-        return "block_or_mod", None
-
-    idx = 0
-    while idx < len(top_words) and top_words[idx] in (
-        "pub",
-        "unsafe",
-        "async",
-        "const",
-        "return",
-        "break",
-        "yield",
-    ):
-        idx += 1
-    if idx >= len(top_words):
-        return "block_or_mod", None
-
-    lead = top_words[idx]
-    if lead == "mod" and idx + 1 < len(top_words):
-        return "block_or_mod", top_words[idx + 1]
-    if lead in ("struct", "enum"):
-        return "comma_container", None
-    if lead == "union" and idx + 1 < len(top_words):
-        return "comma_container", None
-    if lead == "match":
-        return "match_body", None
-    if "match" in top_words and lead not in ("fn", "mod", "impl", "trait"):
-        return "match_body", None
-    return "block_or_mod", None
-
-
-def _is_persistent_header(top_words: list[str]) -> bool:
-    """Return True if `top_words` already opens an item or `match` header that must not be
-    cleared by `,` or `=` (e.g. `enum E<A, B = u32> where T: Send, U: Sync`, `match x {`).
-    """
-    idx = 0
-    while idx < len(top_words) and top_words[idx] in (
-        "pub",
-        "unsafe",
-        "async",
-        "const",
-        "return",
-        "break",
-        "yield",
-    ):
-        idx += 1
-    if idx >= len(top_words):
-        return False
-    lead = top_words[idx]
-    if lead == "union":
-        return idx + 1 < len(top_words)
-    return lead in HEADER_PERSIST_KEYWORDS
+def _skip_balanced_delim(text: str, open_pos: int, open_ch: str, close_ch: str) -> int:
+    """Skip from `open_pos` (at `open_ch`) to right after its matching `close_ch` in O(n) time."""
+    n = len(text)
+    if open_pos >= n or text[open_pos] != open_ch:
+        return open_pos
+    depth = 1
+    k = open_pos + 1
+    while k < n and depth > 0:
+        m = ITEM_SKIP_STOP_RE.search(text, k)
+        if m is None:
+            return n
+        ms = m.start()
+        tok = m.group(0)
+        if tok == "//":
+            k = _skip_line_comment(text, ms)
+        elif tok == "/*":
+            k = _skip_block_comment(text, ms)
+        elif tok == '"':
+            k = _skip_quoted_string(text, ms)
+        elif tok == "'":
+            end_c = _match_char_literal(text, ms)
+            k = end_c if end_c is not None else m.end()
+        elif len(tok) >= 2 and tok[-1] in ('"', "'", "#"):
+            if tok[-1] == "'":
+                end_c = _match_char_literal(text, ms + 1)
+                k = end_c if end_c is not None else m.end()
+            elif tok[0] in ("b", "c") and tok[1] == '"':
+                k = _skip_quoted_string(text, ms + 1)
+            else:
+                raw_end = _skip_raw_string(text, ms)
+                k = raw_end if raw_end is not None else m.end()
+        elif tok == open_ch:
+            depth += 1
+            k = m.end()
+        elif tok == close_ch:
+            depth -= 1
+            k = m.end()
+        else:
+            k = m.end()
+    return k
 
 
-def _extract_external_mod_from_words(top_words: list[str]) -> str | None:
-    """If `top_words` before `;` declares an external `mod <ident>;`, return `<ident>`."""
-    if not top_words:
-        return None
-    idx = 0
-    while idx < len(top_words) and top_words[idx] == "pub":
-        idx += 1
-    if idx + 1 == len(top_words) - 1 and top_words[idx] == "mod":
-        return top_words[idx + 1]
-    return None
+def _next_rust_tok(text: str, pos: int) -> tuple[str, str, bool, int, int]:
+    """Read the next Rust token after skipping whitespace and comments.
 
-
-def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
-    """Classify a `#[cfg(test)]` construct inside `block_or_mod` or file top-level.
-
-    Structural rule:
-    - ONLY `use`, `type`, `static`, `let`, `extern crate`, and `const <IDENT>`
-      are `'semicolon'` (must wait for depth-0 `;` even after `{ ... }`).
-    - `if` is `'if_block'` (continues past chained `else` / `else if`).
-    - Field initializer `<ident> :` (inside a struct literal) is `'comma_or_expr'`.
-    - EVERYTHING ELSE (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `mod`,
-      `extern "C" { ... }`, `::path::macro! { ... }`, `r#ident! { ... }`,
-      `'lbl: loop { ... }`, `'lbl: { ... }`, `const { ... }`, `my_macro!(...);`)
-      is `'block'` (ends at first depth-0 `}` or `;`).
+    Returns `(kind, val, is_raw, tok_start, tok_end)` where `kind` is one of:
+    `'eof'`, `'ident'`, `'lifetime'`, `'str'`, `'char'`, `'punct'`.
+    For `'ident'`, `val` has any leading `r#` stripped and `is_raw` is True iff `r#` was present.
     """
     n = len(text)
-    k = start
-    words: list[str] = []
+    k = _skip_ws_and_comments(text, pos)
+    if k >= n:
+        return "eof", "", False, n, n
+
+    ch = text[k]
+    if k + 1 < n and text[k : k + 2] in ("::", "=>"):
+        return "punct", text[k : k + 2], False, k, k + 2
+
+    if ch == '"':
+        end_s = _skip_quoted_string(text, k)
+        return "str", text[k:end_s], False, k, end_s
+    if ch in ("b", "c") and k + 1 < n and text[k + 1] == '"':
+        end_s = _skip_quoted_string(text, k + 1)
+        return "str", text[k:end_s], False, k, end_s
+    if ch in ("r", "b", "c"):
+        raw_end = _skip_raw_string(text, k)
+        if raw_end is not None:
+            return "str", text[k:raw_end], False, k, raw_end
+
+    if ch == "b" and k + 1 < n and text[k + 1] == "'":
+        end_c = _match_char_literal(text, k + 1)
+        if end_c is not None:
+            return "char", text[k:end_c], False, k, end_c
+    if ch == "'":
+        end_c = _match_char_literal(text, k)
+        if end_c is not None:
+            return "char", text[k:end_c], False, k, end_c
+        lt_ident, after_lt = _read_rust_ident(text, k + 1)
+        if lt_ident is not None:
+            return "lifetime", lt_ident, False, k, after_lt
+        return "punct", "'", False, k, k + 1
+
+    ident, after_ident = _read_rust_ident(text, k)
+    if ident is not None:
+        return "ident", ident, text.startswith("r#", k), k, after_ident
+
+    return "punct", ch, False, k, k + 1
+
+
+def _path_leads_to_macro_bang(text: str, pos: int) -> bool:
+    """Return True if `pos` (just after `::`) continues `ident(::ident)*!`."""
+    cur = pos
+    for _ in range(MAX_ITEM_PREFIX_TOKENS):
+        k, _, _, _, e = _next_rust_tok(text, cur)
+        if k != "ident":
+            return False
+        nk, nv, _, _, ne = _next_rust_tok(text, e)
+        if nk == "punct" and nv == "!":
+            return True
+        if nk == "punct" and nv == "::":
+            cur = ne
+            continue
+        return False
+    return False
+
+
+def _macro_delim_info(text: str, start: int) -> tuple[str | None, int]:
+    """Return `(open_delim, delim_pos)` for a macro invocation starting at `start`."""
+    first_k, first_v, first_raw, _, cur = _next_rust_tok(text, start)
+    is_macro_rules = first_k == "ident" and not first_raw and first_v == "macro_rules"
+    saw_bang = False
+    for _ in range(MAX_ITEM_PREFIX_TOKENS):
+        k, v, _, _, e = _next_rust_tok(text, cur)
+        if k == "punct" and v == "!":
+            cur = e
+            saw_bang = True
+            break
+        if k == "eof":
+            break
+        cur = e
+    if not saw_bang:
+        return None, start
+    if is_macro_rules:
+        mk, _, _, _, me = _next_rust_tok(text, cur)
+        if mk == "ident":
+            cur = me
+    dk, dv, _, ds, _ = _next_rust_tok(text, cur)
+    if dk == "punct" and dv in ("{", "(", "["):
+        return dv, ds
+    return None, start
+
+
+def _skip_outer_attrs(text: str, pos: int) -> int:
+    """Skip whitespace, comments, and stacked outer `#[...]` attributes starting at `pos`."""
+    n = len(text)
+    k = pos
+    while k < n:
+        k = _skip_ws_and_comments(text, k)
+        if k + 1 < n and text[k] == "#" and text[k + 1] == "[":
+            _, k = _read_attr_bracket(text, k + 1)
+            continue
+        break
+    return k
+
+
+def _classify_cfg_target(text: str, start: int) -> str:
+    """Classify a `#[cfg(<test-only>)]` target purely by local lookahead at `start`.
+
+    Zero enclosing-container classification (`scope_stack`/`angle_d`) is used.
+    Returns one of: `'semicolon'`, `'block'`, `'if_stmt'`, `'macro'`, or `'comma_or_expr'`.
+    Default is fail-closed `'comma_or_expr'` (stops at depth-0 `,`, `;`, or enclosing `)`/`]`/`}`).
+    """
+    k1, v1, raw1, s1, e1 = _next_rust_tok(text, start)
+    if k1 == "punct" and v1 == "{":
+        return "block"
+    if k1 == "lifetime":
+        k2, v2, _, _, e2 = _next_rust_tok(text, e1)
+        if k2 == "punct" and v2 == ":":
+            k3, v3, raw3, _, _ = _next_rust_tok(text, e2)
+            if (k3 == "punct" and v3 == "{") or (
+                k3 == "ident" and not raw3 and v3 in ("loop", "while", "for")
+            ):
+                return "block"
+        return "comma_or_expr"
+    if k1 == "punct" and v1 == "::":
+        return "macro" if _path_leads_to_macro_bang(text, e1) else "comma_or_expr"
+    if k1 != "ident":
+        return "comma_or_expr"
+
+    # Rule A (before any visibility/keyword dispatch):
+    # `<ident>` followed by `,`, single `:`, `=>`, `|`, `}`, `)`, `]` is never an item head.
+    k2, v2, _, _, e2 = _next_rust_tok(text, e1)
+    if k2 == "punct" and v2 in COMMA_OR_EXPR_FOLLOWERS:
+        return "comma_or_expr"
+    if k2 == "punct" and v2 == "!":
+        return "macro"
+    if k2 == "punct" and v2 == "::":
+        return "macro" if _path_leads_to_macro_bang(text, e2) else "comma_or_expr"
+    if raw1:
+        return "comma_or_expr"
+
+    # Rule B: explicit unambiguous Rust item / statement heads only.
+    has_pub = False
+    cur_k, cur_v, cur_raw, cur_s, cur_e = k1, v1, raw1, s1, e1
+    if cur_v == "pub":
+        has_pub = True
+        nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+        if nk == "punct" and nv == "(":
+            after_parens = _skip_balanced_delim(text, ns, "(", ")")
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, after_parens)
+        if nk != "ident":
+            return "comma_or_expr"
+        pk, pv, _, _, _ = _next_rust_tok(text, ne)
+        if pk == "punct" and pv in COMMA_OR_EXPR_FOLLOWERS:
+            return "comma_or_expr"
+        if nraw:
+            return "comma_or_expr"
+        cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
+
+    has_item_mod = has_pub
+    saw_default = False
     saw_const = False
+    saw_async = False
+    saw_gen = False
+    saw_unsafe = False
     saw_extern = False
 
     for _ in range(MAX_ITEM_PREFIX_TOKENS):
-        k = _skip_ws_and_comments(text, k)
-        if k >= n:
-            break
-        ch = text[k]
-        if ch == "{":
-            # e.g. `const { ... }` or `extern "C" { ... }` or bare `{ ... }`
-            return "block"
-        if ch == "'":
-            # Labeled block/loop: `'lbl: loop { ... }` / `'lbl: { ... }`
-            return "block"
-        if ch == ":" and k + 1 < n and text[k + 1] == ":":
-            # Leading `::` path (e.g. `::std::thread_local! { ... }`)
-            return "block"
-        if ch == "(":
-            if words and words[-1] == "pub":
-                depth = 1
-                k += 1
-                while k < n and depth > 0:
-                    if text[k] == "(":
-                        depth += 1
-                    elif text[k] == ")":
-                        depth -= 1
-                    k += 1
-                continue
-            return "block"
-        if ch == '"' and saw_extern:
-            k = _skip_quoted_string(text, k)
-            continue
-        ident, after_ident = _read_rust_ident(text, k)
-        if ident is not None:
-            is_raw = text.startswith("r#", k)
-            words.append(ident)
-            k = after_ident
-            # Check struct-literal field `<ident>,` or `<ident>: ...` FIRST, before
-            # any keyword dispatch (handles contextual keywords `default`, `macro_rules`,
-            # `union`, `r#type`, etc.). No Rust item starts with `<ident>,` or `<ident>:`.
-            if len(words) == 1:
-                nxt = _skip_ws_and_comments(text, k)
-                if nxt < n and (
-                    text[nxt] == ","
-                    or (text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"))
-                ):
-                    return "comma_or_expr"
-            if is_raw:
-                return "block"
-
-            if saw_extern and ident == "crate":
-                return "semicolon"
-            if ident in SEMICOLON_ITEM_KEYWORDS:
-                return "semicolon"
-            if ident == "if":
-                return "if_block"
-            if ident in (
+        if cur_k != "ident" or cur_raw:
+            return "comma_or_expr"
+        if (
+            cur_v == "default"
+            and not saw_default
+            and not saw_const
+            and not saw_async
+            and not saw_gen
+            and not saw_unsafe
+            and not saw_extern
+        ):
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+            if nk == "ident" and not nraw and nv in (
                 "fn",
-                "mod",
-                "struct",
-                "enum",
-                "trait",
+                "const",
+                "type",
+                "unsafe",
+                "async",
+                "gen",
+                "extern",
                 "impl",
-                "macro_rules",
-                "while",
-                "for",
-                "loop",
-                "match",
+            ):
+                saw_default = True
+                has_item_mod = True
+                cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
+                continue
+            return "comma_or_expr"
+        if (
+            cur_v == "const"
+            and not saw_const
+            and not saw_async
+            and not saw_gen
+            and not saw_unsafe
+            and not saw_extern
+        ):
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+            if nk == "punct" and nv == "{" and not has_item_mod:
+                return "block"
+            if nk == "ident" and not nraw and nv in ("fn", "unsafe", "extern", "async"):
+                saw_const = True
+                has_item_mod = True
+                cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
+                continue
+            if nk == "ident":
+                return "semicolon"
+            return "comma_or_expr"
+        if (
+            cur_v == "async"
+            and not saw_async
+            and not saw_gen
+            and not saw_extern
+        ):
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+            if not has_item_mod:
+                if nk == "punct" and nv == "{":
+                    return "block"
+                if nk == "ident" and not nraw and nv == "move":
+                    mk, mv, _, _, _ = _next_rust_tok(text, ne)
+                    if mk == "punct" and mv == "{":
+                        return "block"
+            if nk == "ident" and not nraw and nv in ("fn", "gen", "unsafe", "extern"):
+                saw_async = True
+                has_item_mod = True
+                cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
+                continue
+            return "comma_or_expr"
+        if cur_v == "gen" and not saw_gen and not saw_extern:
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+            if not has_pub and not saw_default and not saw_const and not saw_unsafe:
+                if nk == "punct" and nv == "{":
+                    return "block"
+                if nk == "ident" and not nraw and nv == "move":
+                    mk, mv, _, _, _ = _next_rust_tok(text, ne)
+                    if mk == "punct" and mv == "{":
+                        return "block"
+            if nk == "ident" and not nraw and nv in ("fn", "unsafe", "extern"):
+                saw_gen = True
+                has_item_mod = True
+                cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
+                continue
+            return "comma_or_expr"
+        if cur_v == "unsafe" and not saw_unsafe and not saw_extern:
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+            if nk == "punct" and nv == "{" and not has_item_mod:
+                return "block"
+            if nk == "ident" and not nraw and nv in ("fn", "trait", "impl", "extern", "async", "gen"):
+                saw_unsafe = True
+                has_item_mod = True
+                cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
+                continue
+            return "comma_or_expr"
+        if cur_v == "extern" and not saw_extern:
+            nk, nv, nraw, ns, ne = _next_rust_tok(text, cur_e)
+            if (
+                nk == "ident"
+                and not nraw
+                and nv == "crate"
+                and not saw_default
+                and not saw_const
+                and not saw_async
+                and not saw_gen
+                and not saw_unsafe
+            ):
+                return "semicolon"
+            if nk == "str":
+                nk, nv, nraw, ns, ne = _next_rust_tok(text, ne)
+            if (
+                nk == "punct"
+                and nv == "{"
+                and not saw_default
+                and not saw_const
+                and not saw_async
+                and not saw_gen
             ):
                 return "block"
-            if ident == "const":
-                saw_const = True
-                continue
-            if ident == "extern":
+            if nk == "ident" and not nraw and nv == "fn":
                 saw_extern = True
+                has_item_mod = True
+                cur_k, cur_v, cur_raw, cur_s, cur_e = nk, nv, nraw, ns, ne
                 continue
-            if ident in ("pub", "async", "unsafe", "default"):
-                continue
-
-            if saw_const:
-                return "semicolon"
-            return "block"
+            return "comma_or_expr"
         break
 
-    if saw_const:
+    if cur_k != "ident" or cur_raw:
+        return "comma_or_expr"
+
+    if cur_v == "fn":
+        nk, _, _, _, _ = _next_rust_tok(text, cur_e)
+        return "block" if nk == "ident" else "comma_or_expr"
+    if cur_v in ("trait", "impl", "mod"):
+        return "block"
+    if cur_v in ("use", "type", "static"):
         return "semicolon"
-    return "block"
+    if cur_v == "let" and not has_item_mod:
+        return "semicolon"
+    if (
+        cur_v in ("struct", "enum", "union")
+        and not saw_default
+        and not saw_const
+        and not saw_async
+        and not saw_gen
+        and not saw_unsafe
+        and not saw_extern
+    ):
+        nk, nv, nraw, _, ne = _next_rust_tok(text, cur_e)
+        if nk == "ident" and (nraw or nv not in ITEM_DISALLOWED_TYPE_NAMES):
+            fk, fv, fraw, _, _ = _next_rust_tok(text, ne)
+            if (fk == "punct" and fv in ("{", "<", "(", ";")) or (
+                fk == "ident" and not fraw and fv == "where"
+            ):
+                return "block"
+        return "comma_or_expr"
+    if not has_item_mod:
+        if cur_v == "if":
+            return "if_stmt"
+        if cur_v == "try":
+            nk, nv, _, _, _ = _next_rust_tok(text, cur_e)
+            if nk == "punct" and nv == "{":
+                return "block"
+        if cur_v in ("loop", "while", "for", "match"):
+            return "block"
+
+    # Rule C: fail-closed default for everything else (fields, variants, bindings, arms, elements).
+    return "comma_or_expr"
 
 
 def _skip_rust_item(
     text: str,
     item_start: int,
-    container_kind: str | None,
+    forced_kind: str | None = None,
 ) -> tuple[str, int]:
     """Skip one Rust item/field/variant/param/arm starting at `item_start` in O(n) time.
 
     Returns `(comment_stripped_item_prefix, end_pos)`.
     """
     n = len(text)
-    if container_kind in ("paren", "bracket"):
-        item_kind = "comma_list"
-    elif container_kind in ("comma_container", "match_body"):
+    item_kind = forced_kind if forced_kind is not None else _classify_cfg_target(text, item_start)
+
+    if item_kind == "macro":
+        delim, delim_pos = _macro_delim_info(text, item_start)
+        if delim is not None:
+            close_ch = {"{": "}", "(": ")", "[": "]"}[delim]
+            end_pos = _skip_balanced_delim(text, delim_pos, delim, close_ch)
+            if delim in ("(", "["):
+                pk, pv, _, _, pe = _next_rust_tok(text, end_pos)
+                if pk == "punct" and pv in (";", ","):
+                    return "", pe
+            return "", end_pos
         item_kind = "comma_or_expr"
-    else:
-        item_kind = _peek_block_or_mod_item_kind(text, item_start)
 
     brace_depth = 0
     paren_depth = 0
     bracket_depth = 0
     seen_brace = False
-    seen_fat_arrow = False
-    seen_brace_after_arrow = False
     k = item_start
     header_parts: list[str] = []
     header_len = 0
@@ -1248,14 +1462,27 @@ def _skip_rust_item(
         at_zero = brace_depth == 0 and paren_depth == 0 and bracket_depth == 0
 
         if tok == "=>":
-            if at_zero:
-                seen_fat_arrow = True
+            if at_zero and item_kind == "comma_or_expr":
+                rhs_start = _skip_outer_attrs(text, m.end())
+                rhs_kind = _classify_cfg_target(text, rhs_start)
+                if rhs_kind in ("if_stmt", "block"):
+                    _, rhs_end = _skip_rust_item(text, rhs_start, forced_kind=rhs_kind)
+                    k_after = _skip_ws_and_comments(text, rhs_end)
+                    if k_after < n and text[k_after] == ",":
+                        return "".join(header_parts), k_after + 1
+                    return "".join(header_parts), rhs_end
+                if rhs_kind == "macro":
+                    m_delim, _ = _macro_delim_info(text, rhs_start)
+                    if m_delim == "{":
+                        _, rhs_end = _skip_rust_item(text, rhs_start, forced_kind="macro")
+                        k_after = _skip_ws_and_comments(text, rhs_end)
+                        if k_after < n and text[k_after] == ",":
+                            return "".join(header_parts), k_after + 1
+                        return "".join(header_parts), rhs_end
             k = m.end()
             continue
 
         if tok == "{":
-            if at_zero and seen_fat_arrow:
-                seen_brace_after_arrow = True
             brace_depth += 1
             seen_brace = True
             k = m.end()
@@ -1266,8 +1493,7 @@ def _skip_rust_item(
                 brace_depth -= 1
                 k = m.end()
                 if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
-                    if item_kind == "if_block" and seen_brace:
-                        # Continue skipping chained `else { ... }` / `else if ... { ... }`
+                    if item_kind == "if_stmt" and seen_brace:
                         k_after = _skip_ws_and_comments(text, k)
                         if (
                             text.startswith("else", k_after)
@@ -1278,11 +1504,6 @@ def _skip_rust_item(
                             continue
                         return "".join(header_parts), k
                     if item_kind == "block" and seen_brace:
-                        return "".join(header_parts), k
-                    if item_kind == "comma_or_expr" and seen_brace_after_arrow:
-                        k_after = _skip_ws_and_comments(text, k)
-                        if k_after < n and text[k_after] == ",":
-                            return "".join(header_parts), k_after + 1
                         return "".join(header_parts), k
             else:
                 return "".join(header_parts), ms
@@ -1317,7 +1538,7 @@ def _skip_rust_item(
             continue
 
         if tok == ",":
-            if at_zero and item_kind in ("comma_list", "comma_or_expr"):
+            if at_zero and item_kind == "comma_or_expr":
                 return "".join(header_parts), m.end()
             k = m.end()
             continue
@@ -1376,25 +1597,6 @@ def _skip_remainder_of_brace_block(text: str, pos: int) -> int:
     return n
 
 
-def _resolve_external_mod_candidates(
-    file_path: Path,
-    mod_name: str,
-    explicit_path: str | None,
-    inline_mod_parts: tuple[str, ...] = (),
-) -> list[Path]:
-    """Return candidate file paths for an external `mod <mod_name>;` declaration."""
-    parent_dir = file_path.parent
-    if explicit_path is not None:
-        return [parent_dir / explicit_path]
-    if file_path.name in ("mod.rs", "lib.rs", "main.rs"):
-        base = parent_dir
-    else:
-        base = parent_dir / file_path.stem
-    if inline_mod_parts:
-        base = base.joinpath(*inline_mod_parts)
-    return [base / f"{mod_name}.rs", base / mod_name / "mod.rs"]
-
-
 def _peek_attached_mod_kind(text: str, pos: int) -> tuple[str | None, str | None]:
     """Peek after an attribute stack at `pos` to see if it attaches to `mod <ident> {` or `mod <ident>;`.
 
@@ -1402,22 +1604,13 @@ def _peek_attached_mod_kind(text: str, pos: int) -> tuple[str | None, str | None
     """
     n = len(text)
     k = _skip_ws_and_comments(text, pos)
-    # Skip optional `pub(...)`
     ident, after_ident = _read_rust_ident(text, k)
-    if ident == "pub":
+    if ident == "pub" and not text.startswith("r#", k):
         k = _skip_ws_and_comments(text, after_ident)
         if k < n and text[k] == "(":
-            depth = 1
-            k += 1
-            while k < n and depth > 0:
-                if text[k] == "(":
-                    depth += 1
-                elif text[k] == ")":
-                    depth -= 1
-                k += 1
-            k = _skip_ws_and_comments(text, k)
+            k = _skip_ws_and_comments(text, _skip_balanced_delim(text, k, "(", ")"))
         ident, after_ident = _read_rust_ident(text, k)
-    if ident != "mod":
+    if ident != "mod" or text.startswith("r#", k):
         return None, None
     k = _skip_ws_and_comments(text, after_ident)
     mod_name, after_name = _read_rust_ident(text, k)
@@ -1435,7 +1628,7 @@ def strip_cfg_test_prod_code(
     raw_text: str,
     file_path: Path,
 ) -> tuple[str, bool, list[Path], list[Path], list[Path]]:
-    """Single-pass O(n) Rust lexer + container-aware `#[cfg(<test-only>)]` stripper.
+    """Single-pass O(n) Rust lexer + local-lookahead `#[cfg(<test-only>)]` stripper.
 
     Returns:
       `(prod_code_only, whole_file_is_test_only, test_only_submods, prod_explicit_path_submods, prod_external_mod_cands)`.
@@ -1456,98 +1649,104 @@ def strip_cfg_test_prod_code(
         if file_path.name in ("mod.rs", "lib.rs", "main.rs")
         else file_path.parent / file_path.stem
     )
-    # Delimiter stack entries: (open_char, container_kind, is_inline_mod_brace)
-    delim_stack: list[tuple[str, str, bool]] = []
-    # Active inline-mod directory stack (each entry is list of candidate dirs for that inline mod)
-    inline_mod_dirs: list[list[Path]] = []
-    pending_inline_mod_paths: list[str] | None = None
-    # Per-delimiter O(1) statement-header tracker: [top_words, angle_d]
-    # Pushed on `(`, `[`, and `{`; popped on matching `)`, `]`, and `}`.
-    scope_stack: list[list[Any]] = [[[], 0]]
-    out_delim_synced_idx = 0
+    # Minimal brace depth + inline-mod directory stack (no container/angle classification).
+    brace_depth = 0
+    inline_mod_dirs: list[tuple[int, list[Path]]] = []
+    pending_inline_mod_paths: tuple[str, list[str]] | None = None
+    out_synced_idx = 0
+    mod_state = 0
+    pending_mod_name = ""
     seen_non_header_token = False
 
-    def sync_delim_stack() -> None:
-        nonlocal out_delim_synced_idx, pending_inline_mod_paths
-        while out_delim_synced_idx < len(out):
-            chunk = out[out_delim_synced_idx]
-            out_delim_synced_idx += 1
-            for tm in SCOPE_TOKEN_RE.finditer(chunk):
-                t = tm.group(0)
-                if t in SCOPE_IGNORE_OPS:
-                    continue
-                cur = scope_stack[-1]
-                words: list[str] = cur[0]
-                if t == "(":
-                    delim_stack.append(("(", "paren", False))
-                    scope_stack.append([[], 0])
-                elif t == ")":
-                    if delim_stack and delim_stack[-1][0] == "(":
-                        delim_stack.pop()
-                        if len(scope_stack) > 1:
-                            scope_stack.pop()
-                elif t == "[":
-                    delim_stack.append(("[", "bracket", False))
-                    scope_stack.append([[], 0])
-                elif t == "]":
-                    if delim_stack and delim_stack[-1][0] == "[":
-                        delim_stack.pop()
-                        if len(scope_stack) > 1:
-                            scope_stack.pop()
-                elif t == "{":
-                    kind, inline_mod_name = _classify_header_words(words)
-                    is_imod = inline_mod_name is not None
-                    if is_imod:
-                        if pending_inline_mod_paths is not None:
-                            base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_path.parent]
-                            next_dirs = [b / ep for b in base_dirs for ep in pending_inline_mod_paths]
+    def sync_mod_and_depth() -> None:
+        nonlocal out_synced_idx, brace_depth, pending_inline_mod_paths
+        nonlocal mod_state, pending_mod_name
+        while out_synced_idx < len(out):
+            chunk = out[out_synced_idx]
+            out_synced_idx += 1
+            cn = len(chunk)
+            pos = 0
+            while pos < cn:
+                if mod_state == 1:
+                    while pos < cn and chunk[pos].isspace():
+                        pos += 1
+                    if pos >= cn:
+                        break
+                    ident, after_ident = _read_rust_ident(chunk, pos)
+                    if ident is not None:
+                        pending_mod_name = ident
+                        mod_state = 2
+                        pos = after_ident
+                        continue
+                    mod_state = 0
+                if mod_state == 2:
+                    while pos < cn and chunk[pos].isspace():
+                        pos += 1
+                    if pos >= cn:
+                        break
+                    ch = chunk[pos]
+                    if ch == "{":
+                        brace_depth += 1
+                        if (
+                            pending_inline_mod_paths is not None
+                            and pending_inline_mod_paths[0] == pending_mod_name
+                        ):
+                            base_dirs = (
+                                inline_mod_dirs[-1][1]
+                                if inline_mod_dirs
+                                else [file_path.parent]
+                            )
+                            next_dirs = [
+                                b / ep
+                                for b in base_dirs
+                                for ep in pending_inline_mod_paths[1]
+                            ]
                             prod_path_submods.extend(next_dirs)
-                            inline_mod_dirs.append(next_dirs)
+                            inline_mod_dirs.append((brace_depth, next_dirs))
                             pending_inline_mod_paths = None
                         else:
-                            base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
-                            inline_mod_dirs.append([b / inline_mod_name for b in base_dirs])
-                    else:
-                        pending_inline_mod_paths = None
-                    delim_stack.append(("{", kind, is_imod))
-                    words.clear()
-                    cur[1] = 0
-                    scope_stack.append([[], 0])
-                elif t == "}":
-                    if delim_stack and delim_stack[-1][0] == "{":
-                        _, _, was_imod = delim_stack.pop()
-                        if was_imod and inline_mod_dirs:
-                            inline_mod_dirs.pop()
-                        if len(scope_stack) > 1:
-                            scope_stack.pop()
-                    scope_stack[-1][0].clear()
-                    scope_stack[-1][1] = 0
-                elif t == ";":
-                    ext_mod = _extract_external_mod_from_words(words)
-                    if ext_mod is not None:
-                        base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
+                            base_dirs = (
+                                inline_mod_dirs[-1][1]
+                                if inline_mod_dirs
+                                else [file_base_dir]
+                            )
+                            inline_mod_dirs.append(
+                                (brace_depth, [b / pending_mod_name for b in base_dirs])
+                            )
+                        mod_state = 0
+                        pos += 1
+                        continue
+                    if ch == ";":
+                        base_dirs = (
+                            inline_mod_dirs[-1][1]
+                            if inline_mod_dirs
+                            else [file_base_dir]
+                        )
                         for b in base_dirs:
-                            prod_external_mod_cands.append(b / f"{ext_mod}.rs")
-                            prod_external_mod_cands.append(b / ext_mod / "mod.rs")
-                    words.clear()
-                    cur[1] = 0
-                    pending_inline_mod_paths = None
-                elif t == "<":
-                    cur[1] += 1
-                elif t == ">":
-                    if cur[1] > 0:
-                        cur[1] -= 1
-                elif cur[1] > 0:
-                    # Inside `<...>` generic arguments/bounds: ignore `,`, `=`, etc.
-                    continue
-                elif t == "=>":
-                    words.clear()
-                elif t in (",", "="):
-                    if not _is_persistent_header(words):
-                        words.clear()
-                else:
-                    if len(words) < 12:
-                        words.append(t[2:] if t.startswith("r#") else t)
+                            prod_external_mod_cands.append(b / f"{pending_mod_name}.rs")
+                            prod_external_mod_cands.append(
+                                b / pending_mod_name / "mod.rs"
+                            )
+                        mod_state = 0
+                        pos += 1
+                        continue
+                    mod_state = 0
+
+                mm = MOD_SYNC_RE.search(chunk, pos)
+                if mm is None:
+                    break
+                tok_m = mm.group(0)
+                ms_m = mm.start()
+                pos = mm.end()
+                if tok_m == "{":
+                    brace_depth += 1
+                elif tok_m == "}":
+                    if inline_mod_dirs and inline_mod_dirs[-1][0] == brace_depth:
+                        inline_mod_dirs.pop()
+                    if brace_depth > 0:
+                        brace_depth -= 1
+                elif tok_m == "mod" and (ms_m == 0 or chunk[ms_m - 1] != "#"):
+                    mod_state = 1
 
     while i < n:
         m = LEX_STOP_RE.search(raw_text, i)
@@ -1607,10 +1806,10 @@ def strip_cfg_test_prod_code(
             body, end_b = _read_attr_bracket(raw_text, ms + 2)
             inner_attr_guard = max(inner_attr_guard, end_b)
             if is_cfg_test_only_attr(body):
-                sync_delim_stack()
-                if not delim_stack and not seen_non_header_token:
+                sync_mod_and_depth()
+                if brace_depth == 0 and not seen_non_header_token:
                     return "\n" * raw_text.count("\n"), True, [], [], []
-                if delim_stack and delim_stack[-1][0] == "{":
+                if brace_depth > 0:
                     block_close = _skip_remainder_of_brace_block(raw_text, end_b)
                     nl_count = raw_text.count("\n", ms, block_close)
                     out.append("\n" * nl_count if nl_count else " ")
@@ -1619,8 +1818,8 @@ def strip_cfg_test_prod_code(
                 out.append("#![")
                 i = m.end()
                 continue
-            sync_delim_stack()
-            if not delim_stack and not seen_non_header_token:
+            sync_mod_and_depth()
+            if brace_depth == 0 and not seen_non_header_token:
                 in_inner_attr_until = max(in_inner_attr_until, end_b)
             out.append("#![")
             i = m.end()
@@ -1657,19 +1856,26 @@ def strip_cfg_test_prod_code(
                 extracted_test_paths.extend(t_paths)
 
             if stack_is_test:
-                sync_delim_stack()
-                enclosing_kind = delim_stack[-1][1] if delim_stack else None
-                item_header, item_end = _skip_rust_item(raw_text, k, enclosing_kind)
+                item_header, item_end = _skip_rust_item(raw_text, k)
                 m_mod = EXT_MOD_RE.match(item_header.strip())
                 if m_mod:
+                    sync_mod_and_depth()
                     mod_name = m_mod.group(1)
                     if extracted_test_paths:
-                        base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_path.parent]
+                        base_dirs = (
+                            inline_mod_dirs[-1][1]
+                            if inline_mod_dirs
+                            else [file_path.parent]
+                        )
                         for b in base_dirs:
                             for ep in extracted_test_paths:
                                 test_submods.append(b / ep)
                     else:
-                        base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
+                        base_dirs = (
+                            inline_mod_dirs[-1][1]
+                            if inline_mod_dirs
+                            else [file_base_dir]
+                        )
                         for b in base_dirs:
                             test_submods.append(b / f"{mod_name}.rs")
                             test_submods.append(b / mod_name / "mod.rs")
@@ -1679,12 +1885,20 @@ def strip_cfg_test_prod_code(
                 continue
 
             if extracted_prod_paths or extracted_test_paths:
-                sync_delim_stack()
-                attached_kind, _ = _peek_attached_mod_kind(raw_text, k)
-                if attached_kind == "inline" and extracted_prod_paths:
-                    pending_inline_mod_paths = extracted_prod_paths
+                sync_mod_and_depth()
+                attached_kind, attached_mod_name = _peek_attached_mod_kind(raw_text, k)
+                if (
+                    attached_kind == "inline"
+                    and attached_mod_name is not None
+                    and extracted_prod_paths
+                ):
+                    pending_inline_mod_paths = (attached_mod_name, extracted_prod_paths)
                 else:
-                    base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_path.parent]
+                    base_dirs = (
+                        inline_mod_dirs[-1][1]
+                        if inline_mod_dirs
+                        else [file_path.parent]
+                    )
                     for b in base_dirs:
                         for ep in extracted_prod_paths:
                             prod_path_submods.append(b / ep)
@@ -1724,11 +1938,20 @@ def strip_cfg_test_prod_code(
             i = raw_end
             continue
 
+        # Emit raw identifiers (`r#<ident>`) atomically so `r#match`/`r#mod`/`r#type`
+        # are never split across chunks into `"r#"` + `"<ident>"`.
+        if tok == "r#":
+            _, ident_end = _read_rust_ident(raw_text, ms)
+            if ident_end > m.end():
+                out.append(raw_text[ms:ident_end])
+                i = ident_end
+                continue
+
         out.append(tok)
         i = m.end()
 
     if "mod" in raw_text:
-        sync_delim_stack()
+        sync_mod_and_depth()
 
     return "".join(out), False, test_submods, prod_path_submods, prod_external_mod_cands
 
