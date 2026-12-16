@@ -55,7 +55,7 @@ use subtle::ConstantTimeEq;
 
 use base64::Engine;
 
-use super::Decision;
+use super::types::{Decision, GOVERNANCE_TRACE_TARGET};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -1189,7 +1189,7 @@ pub fn parse_presented_token(
         Ok(tok) => Ok(Some(tok)),
         Err(rej) => {
             tracing::warn!(
-                target: crate::governance::GOVERNANCE_TRACE_TARGET,
+                target: GOVERNANCE_TRACE_TARGET,
                 actor = %actor,
                 code = rej.code(),
                 "capability token failed to parse at the edge; \
@@ -1253,7 +1253,7 @@ pub fn capability_from_file(path: &std::path::Path) -> Result<String> {
                 .unwrap_or(false);
             if fail_open {
                 tracing::warn!(
-                    target: crate::governance::GOVERNANCE_TRACE_TARGET,
+                    target: GOVERNANCE_TRACE_TARGET,
                     path = %path.display(),
                     mode = format!("{mode:o}"),
                     "capability_from_file: file is group/world-readable; \
@@ -1350,7 +1350,7 @@ fn resolve_capability_from(
         return Ok(None);
     };
     tracing::warn!(
-        target: crate::governance::GOVERNANCE_TRACE_TARGET,
+        target: GOVERNANCE_TRACE_TARGET,
         "--capability carries a macaroon token in argv, exposed via world-readable \
          /proc/<pid>/cmdline and `ps auxww` to any local UID; prefer \
          --capability-file / {CAPABILITY_FILE_ENV} (a 0600 file)"
@@ -1973,7 +1973,7 @@ mod tests {
 
     fn refusal(reason: &str) -> crate::models::GovernanceDecision {
         use crate::models::{GovernanceLevel, GovernedAction};
-        crate::models::GovernanceDecision::Deny(crate::governance::GovernanceRefusal::new(
+        crate::models::GovernanceDecision::Deny(crate::governance::refusal::GovernanceRefusal::new(
             GovernedAction::Store,
             GovernanceLevel::Owner,
             "ai:mallory",

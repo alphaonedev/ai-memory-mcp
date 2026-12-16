@@ -6,12 +6,12 @@
 use anyhow::{Context as _, Result};
 use std::path::Path;
 
-use crate::wake_hub::delegation_verifier::{
+use crate::wake_hub::allowlist_cache::{
     ALLOWLIST_FILE_VERSION, AllowlistEntry, AllowlistFile, DAEMON_KEY_DIR_AUTHORITY,
 };
 
 /// Maximum age of a public identity snapshot; refresh before this expires.
-pub const MAX_CACHE_AGE_SECS: i64 = 60;
+pub use crate::wake_hub::limits::MAX_CACHE_AGE_SECS;
 /// Audit event for an exported allow decision.
 pub const HUB_ALLOW_EVENT: &str = "identity.hub_allow";
 /// Audit event for removal of a previously exported allow decision.
@@ -357,7 +357,7 @@ const HUB_SNAPSHOT_WHAT: &str = "hub allowlist snapshot";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wake_hub::delegation_verifier::RootBindAuthority;
+    use crate::wake_hub::allowlist_cache::RootBindAuthority;
 
     fn key_dir_with_daemon_key() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt as _;

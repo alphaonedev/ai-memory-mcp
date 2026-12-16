@@ -1,9 +1,8 @@
 //! Credential-option scanning with a persistent URL cursor (#8205 round 7).
 
-use super::{
-    CREDENTIAL_OPTION_KEYS, EXACT_CREDENTIAL_KEYS, SCHEME_SEPARATOR, URL_PASSWORD_MASK,
-    connection_value_end, scan_charge, url_scan,
-};
+use super::scan_charge;
+use super::scan_constants as sc;
+use super::url_scan;
 
 /// ASCII punctuation ignored inside credential keys.
 const CREDENTIAL_KEY_PUNCTUATION: [char; 2] = ['_', '-'];
@@ -99,7 +98,7 @@ pub(super) fn redact_connection_options(msg: &str) -> String {
         {
             pending_url = None;
         }
-        if pending_url.is_none() && msg[offset..].starts_with(SCHEME_SEPARATOR) {
+        if pending_url.is_none() && msg[offset..].starts_with(sc::SCHEME_SEPARATOR) {
             pending_url = UrlContext::at_separator(msg, offset, resume);
         }
         if !matches!(credential_key_char(separator), Some('=' | ':')) {
@@ -116,10 +115,10 @@ pub(super) fn redact_connection_options(msg: &str) -> String {
         if credential_key(&msg[resume..offset]) {
             let value = &msg[offset + separator.len_utf8()..];
             let start = msg.len() - value.trim_start().len();
-            let end = connection_value_end(&msg[start..]);
+            let end = sc::connection_value_end(&msg[start..]);
             scan_charge::charge(start - offset + end + 1);
             text.push_str(&msg[resume..start]);
-            text.push_str(URL_PASSWORD_MASK);
+            text.push_str(sc::URL_PASSWORD_MASK);
             resume = start + end;
         }
     }
@@ -157,8 +156,8 @@ fn credential_key(prefix: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
     scan_charge::charge_key_match(key.len(), normalized.len());
-    EXACT_CREDENTIAL_KEYS.contains(&normalized.as_str())
-        || CREDENTIAL_OPTION_KEYS
+    sc::EXACT_CREDENTIAL_KEYS.contains(&normalized.as_str())
+        || sc::CREDENTIAL_OPTION_KEYS
             .iter()
             .any(|name| normalized.contains(name))
 }

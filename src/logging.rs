@@ -1552,47 +1552,9 @@ fn rotation_for(cfg: &LoggingConfig) -> Rotation {
 // #1579 A3 (SECURITY) — store-URL credential redaction for logs
 // ---------------------------------------------------------------------------
 
-/// Mask substituted for the userinfo password portion of a URL by
-/// [`redact_url_password`] / [`redact_urls_in_message`]. The username
-/// and host stay readable so operators can still correlate the log
-/// line with the deployment; only the secret is destroyed.
-pub const URL_PASSWORD_MASK: &str = "****";
-
-/// Delimiter between a URL scheme and its authority.
-const SCHEME_SEPARATOR: &str = "://";
-/// Delimiters ending a host/port after any userinfo has been consumed.
-const AUTHORITY_TERMINATORS: [char; 3] = ['/', '?', '#'];
-/// The generic credential noun used in compound option names.
-const CREDENTIAL_OPTION_NOUN: &str = "credential";
-/// Normalized substrings identifying credential-bearing option names.
-const CREDENTIAL_OPTION_KEYS: &[&str] = &[
-    "password",
-    "passwd",
-    "pwd",
-    "pass",
-    "pw",
-    "secret",
-    "token",
-    "apikey",
-    "apisecret",
-    CREDENTIAL_OPTION_NOUN,
-    "authorization",
-    "authtoken",
-    "bearer",
-    "accesskey",
-    "secretkey",
-    "privatekey",
-    "clientsecret",
-    "session",
-    "cookie",
-    "jwt",
-];
-/// These short names are credentials only when the whole normalized key matches.
-const EXACT_CREDENTIAL_KEYS: &[&str] = &["key", "auth"];
-/// Closing punctuation ends a keyless URL, but never an identified secret value.
-const KEYLESS_URL_TERMINATORS: [char; 3] = ['\'', ')', '>'];
-/// Credential spans stop at physical line endings unless a quote owns the span.
-const CREDENTIAL_LINE_ENDS: [char; 2] = ['\n', '\r'];
+mod scan_constants;
+pub use scan_constants::URL_PASSWORD_MASK;
+use scan_constants::{AUTHORITY_TERMINATORS, SCHEME_SEPARATOR};
 
 /// #1579 A3 (SECURITY) — redact the userinfo *password* portion of a
 /// single URL: `postgres://user:hunter2@host:5432/db` becomes
@@ -1673,27 +1635,6 @@ mod scan_charge;
 use bare_target_scan::redact_bare_targets;
 use credential_scan::redact_connection_options;
 use scan_charge::{charged_find, charged_rfind};
-
-/// Consume the entire ruled credential span, including whitespace and later assignments.
-fn connection_value_end(value: &str) -> usize {
-    let quote = value.chars().next().filter(|ch| matches!(*ch, '\'' | '"'));
-    let mut escaped = false;
-    for (offset, ch) in value.char_indices() {
-        if offset == 0 && quote.is_some() {
-            continue;
-        }
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if quote == Some(ch) {
-            return offset + ch.len_utf8();
-        } else if quote.is_none() && CREDENTIAL_LINE_ENDS.contains(&ch) {
-            return offset;
-        }
-    }
-    value.len()
-}
 
 /// Apply one renderer to each URL run, sharing UTF-8-safe tokenization
 /// (OWNERSHIP-15) without duplicating the URL renderer's masking policy.

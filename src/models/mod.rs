@@ -1,8 +1,6 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use serde_json::Value;
-
 pub mod action;
 pub mod audit;
 pub mod capture_turn;
@@ -101,10 +99,6 @@ pub const MID_TTL_EXTEND_SECS: i64 = crate::SECS_PER_DAY;
 /// / `mid_extend`), eliminating single-agent TTL immortality.
 pub const SHORT_TTL_MAX_LIFETIME_SECS: i64 = 24 * crate::SECS_PER_HOUR;
 pub const MID_TTL_MAX_LIFETIME_SECS: i64 = 14 * crate::SECS_PER_DAY;
-
-pub fn default_metadata() -> Value {
-    Value::Object(serde_json::Map::new())
-}
 
 #[cfg(test)]
 mod tests {
