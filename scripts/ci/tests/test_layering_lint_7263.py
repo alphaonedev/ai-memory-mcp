@@ -2161,8 +2161,8 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         def checked(
             out: list[str],
             memo: dict[int, bool],
-            dj: dict[tuple[int, int], tuple[int, int]] | None = None,
-            aj: dict[tuple[int, int], tuple[int, int]] | None = None,
+            dj: dict[tuple[int, int], tuple[int, int] | str] | None = None,
+            aj: dict[tuple[int, int], tuple[int, int] | None] | None = None,
         ) -> bool:
             got = orig_fn(out, memo, dj, aj)
             exp = orig_fn(out, {}, {}, {})
@@ -2184,6 +2184,90 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         finally:
             LINT._in_generic_param_list = orig_fn
         self.assertEqual(mismatches, [], f"jump/memo parity mismatches: {mismatches}")
+
+    def test_dead_closer_caching_gt_comparisons_cross_nested_and_unmatched_delims(self) -> None:
+        pad50 = "let _x = 0;\n" * 4200
+        pad_nosemi = "a + b + " * 6000
+        pad100 = "let _y = 1 + 2 + 3 + 4 + 5; " * 3
+        dos_cases = [
+            (
+                "valid_gt_array_2000",
+                "pub fn f(a: i32, b: i32) { let _ = ["
+                + "a > b, #[cfg(test)] true, " * 2000
+                + "false]; }\n",
+            ),
+            (
+                "50kb_prefix_gt_400",
+                "pub fn f(a: i32, b: i32) { "
+                + pad50
+                + " let _ = ["
+                + "a > b, #[cfg(test)] true, " * 400
+                + "false]; }\n",
+            ),
+            (
+                "unmatched_gt_pad_800",
+                "pub fn f(a: i32, b: i32) { let _ = ("
+                + ("{ " + pad100 + "a > b }, a > b, #[cfg(test)] true, ") * 800
+                + "false); }\n",
+            ),
+            (
+                "cross_nested_50kb_400",
+                "pub fn f() { let _ = "
+                + "(" * 400
+                + "{ ([)] "
+                + pad50
+                + " 0 }, #[cfg(test)] 1"
+                + "), #[cfg(test)] 1" * 399
+                + "); }\n",
+            ),
+            (
+                "bof_unmatched_rparen_400",
+                pad_nosemi + "), #[cfg(test)] 1" * 400 + "\n",
+            ),
+            (
+                "unmatched_rbracket_inside_lparen_400",
+                "pub fn f() { let _ = ("
+                + pad_nosemi
+                + "], #[cfg(test)] 1, " * 400
+                + "); }\n",
+            ),
+        ]
+        for label, src in dos_cases:
+            with self.subTest(case=label):
+                t0 = time.monotonic()
+                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src/models.rs"))
+                dt = time.monotonic() - t0
+                self.assertFalse(wt)
+                self.assertLess(dt, 0.5, f"{label} took {dt:.3f}s (>= 0.5s)")
+
+        # Exact parity check on repeated `a > b`, BOF unmatched closers, and cross-nested shapes
+        orig_fn = LINT._in_generic_param_list
+        mismatches: list[tuple[bool, bool]] = []
+
+        def checked(
+            out: list[str],
+            memo: dict[int, bool],
+            dj: dict[tuple[int, int], tuple[int, int] | str] | None = None,
+            aj: dict[tuple[int, int], tuple[int, int] | None] | None = None,
+        ) -> bool:
+            got = orig_fn(out, memo, dj, aj)
+            exp = orig_fn(out, {}, {}, {})
+            if got != exp:
+                mismatches.append((got, exp))
+            return got
+
+        LINT._in_generic_param_list = checked
+        try:
+            for s in (
+                "pub fn f(a: i32, b: i32) { let _ = [a > b, #[cfg(test)] true, a > b, #[cfg(test)] false]; }\n",
+                "pub fn f() { let _ = (a ], #[cfg(test)] 1, b ], #[cfg(test)] 2); }\n",
+                "))) , #[cfg(test)] 1, ), #[cfg(test)] 2\n",
+                "pub struct S<A = ([0, #[cfg(test)] 1)], #[cfg(test)] B, C = { ( [ ) ] 0 }, #[cfg(test)] const N: usize> { pub x: u32 }\n",
+            ):
+                LINT.strip_cfg_test_prod_code(s, Path("src/models.rs"))
+        finally:
+            LINT._in_generic_param_list = orig_fn
+        self.assertEqual(mismatches, [], f"dead-closer parity mismatches: {mismatches}")
 
 
 class TestWorkflowWiring(unittest.TestCase):

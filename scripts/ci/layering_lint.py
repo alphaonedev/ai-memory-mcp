@@ -1395,17 +1395,18 @@ def _classify_cfg_target(text: str, start: int) -> str:
 def _in_generic_param_list(
     out: list[str],
     memo: dict[int, bool],
-    delim_jumps: dict[tuple[int, int], tuple[int, int]] | None = None,
-    angle_jumps: dict[tuple[int, int], tuple[int, int]] | None = None,
+    delim_jumps: dict[tuple[int, int], tuple[int, int] | str] | None = None,
+    angle_jumps: dict[tuple[int, int], tuple[int, int] | None] | None = None,
 ) -> bool:
     """Detect whether the current position at the end of `out` is inside a Rust generic
     parameter list (`< ... >`) in O(n)-amortized total time across the file.
 
     Combines exact boundary-keyed `memo` (zero-depth chunk boundaries) with lazy
-    matched-delimiter jump caches (`delim_jumps` for `()`/`[]`/`{}` and `angle_jumps`
-    for zero-bracket-depth `<>`). Because `out` is append-only, every chunk and every
-    matched nested delimiter pair is traversed at most once across the file while remaining
-    mathematically identical to an unmemoized backward scan.
+    matched-delimiter and dead-closer jump caches (`delim_jumps` for `()`/`[]`/`{}` and
+    `angle_jumps` for zero-bracket-depth `<>`). Because `out` is append-only, every chunk,
+    matched nested delimiter pair, and unmatched closer (`a > b`, BOF-dead `)`/`]`/`}`) is
+    traversed at most once across the file while remaining mathematically identical to an
+    unmemoized backward scan.
     """
     end_idx = len(out)
     if delim_jumps is None:
@@ -1458,18 +1459,30 @@ def _in_generic_param_list(
         return memo[end_idx]
 
     visited_boundaries: list[int] = [end_idx]
-
-    def finish(result: bool) -> bool:
-        for b in visited_boundaries:
-            memo[b] = result
-        return result
-
     paren_d = 0
     bracket_d = 0
     brace_d = 0
     angle_d = 0
     delim_stack: list[tuple[str, tuple[int, int], tuple[int, int, int]]] = []
     angle_stack: list[tuple[tuple[int, int], int]] = []
+
+    def finish(result: bool, dead_delim: str | None = None) -> bool:
+        for b in visited_boundaries:
+            memo[b] = result
+        if not result:
+            for angle_loc, _ in angle_stack:
+                angle_jumps[angle_loc] = None
+            if dead_delim is not None:
+                for _, d_loc, (p0, b0, c0) in delim_stack:
+                    if dead_delim == "":
+                        delim_jumps[d_loc] = ""
+                    elif (
+                        (dead_delim == "(" and p0 == 0)
+                        or (dead_delim == "[" and b0 == 0)
+                        or (dead_delim == "{" and c0 == 0)
+                    ):
+                        delim_jumps[d_loc] = dead_delim
+        return result
 
     ci, pos = step_left(end_idx, 0)
     while ci >= 0:
@@ -1478,9 +1491,16 @@ def _in_generic_param_list(
         if ch in (")", "]", "}"):
             loc = (ci, pos)
             jump = delim_jumps.get(loc)
-            if jump is not None:
+            if isinstance(jump, tuple):
                 ci, pos = jump
                 old_ci = ci
+            elif isinstance(jump, str) and (
+                jump == ""
+                or (jump == "(" and paren_d == 0)
+                or (jump == "[" and bracket_d == 0)
+                or (jump == "{" and brace_d == 0)
+            ):
+                return finish(False, dead_delim=jump)
             else:
                 delim_stack.append((ch, loc, (paren_d, bracket_d, brace_d)))
                 if ch == ")":
@@ -1494,27 +1514,28 @@ def _in_generic_param_list(
                 if paren_d > 0:
                     paren_d -= 1
                 else:
-                    return finish(False)
+                    return finish(False, dead_delim="(")
             elif ch == "[":
                 if bracket_d > 0:
                     bracket_d -= 1
                 else:
-                    return finish(False)
+                    return finish(False, dead_delim="[")
             else:
                 if brace_d > 0:
                     brace_d -= 1
                 else:
-                    return finish(False)
+                    return finish(False, dead_delim="{")
             expected_close = MATCHING_CLOSE_DELIM[ch]
-            if (
-                delim_stack
-                and delim_stack[-1][0] == expected_close
-                and delim_stack[-1][2] == (paren_d, bracket_d, brace_d)
+            while delim_stack and (
+                delim_stack[-1][2][0] > paren_d
+                or delim_stack[-1][2][1] > bracket_d
+                or delim_stack[-1][2][2] > brace_d
             ):
-                _, close_loc, _ = delim_stack.pop()
-                delim_jumps[close_loc] = (ci, pos)
-            else:
-                delim_stack.clear()
+                delim_stack.pop()
+            if delim_stack and delim_stack[-1][0] == expected_close:
+                _, close_loc, saved_depths = delim_stack.pop()
+                if saved_depths == (paren_d, bracket_d, brace_d):
+                    delim_jumps[close_loc] = (ci, pos)
         elif paren_d == 0 and bracket_d == 0 and brace_d == 0:
             if ch == ";":
                 return finish(False)
@@ -1529,8 +1550,10 @@ def _in_generic_param_list(
                     ci, pos = step_left(ci, pos)
                 else:
                     loc = (ci, pos)
-                    jump = angle_jumps.get(loc)
-                    if jump is not None:
+                    if loc in angle_jumps:
+                        jump = angle_jumps[loc]
+                        if jump is None:
+                            return finish(False)
                         ci, pos = jump
                         old_ci = ci
                     else:
@@ -1566,7 +1589,7 @@ def _in_generic_param_list(
                     return finish(memo[boundary])
                 visited_boundaries.append(boundary)
 
-    return finish(False)
+    return finish(False, dead_delim="")
 
 
 def _skip_rust_item(
@@ -1876,8 +1899,8 @@ def strip_cfg_test_prod_code(
     pending_mod_name = ""
     seen_non_header_token = False
     generic_param_memo: dict[int, bool] = {}
-    generic_delim_jumps: dict[tuple[int, int], tuple[int, int]] = {}
-    generic_angle_jumps: dict[tuple[int, int], tuple[int, int]] = {}
+    generic_delim_jumps: dict[tuple[int, int], tuple[int, int] | str] = {}
+    generic_angle_jumps: dict[tuple[int, int], tuple[int, int] | None] = {}
 
     def sync_mod_and_depth() -> None:
         nonlocal out_synced_idx, brace_depth, pending_inline_mod_paths
