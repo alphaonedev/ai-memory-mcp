@@ -74,6 +74,7 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("ci.yml", "mobile-cross-compile", "aarch64-linux-android"): (_H, _LTO, _LTO),
     ("ci.yml", "sal-feature", ""): (_H, _LTO, _LTO),
     ("ci.yml", "vectorlite-feature", ""): (_H, _LTO, _LTO),
+    ("coverage.yml", "coverage-shard", ""): (_S, "0", "0"),
     ("coverage.yml", "per-module-thresholds", ""): (_S, "0", "0"),
     ("fuzz.yml", "fuzz", ""): (_H, "", ""),
     ("mobile-runtime.yml", "ios-simulator", ""): (_H, "", ""),
@@ -115,6 +116,9 @@ ALLOWED_SETTING_SITES = (
     ("ci.yml", "check", 12, 'echo "%s=0"' % _DD),
     ("ci.yml", "check", 12, 'echo "%s=0"' % _DT),
     ("ci.yml", "check", 12, 'echo "RUSTFLAGS=-C debuginfo=0"'),
+    ("coverage.yml", "coverage-shard", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
+    ("coverage.yml", "coverage-shard", 6, _DD + ': "0"'),
+    ("coverage.yml", "coverage-shard", 6, _DT + ': "0"'),
     ("coverage.yml", "per-module-thresholds", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
     ("coverage.yml", "per-module-thresholds", 6, _DD + ': "0"'),
     ("coverage.yml", "per-module-thresholds", 6, _DT + ': "0"'),
@@ -144,10 +148,18 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("ci.yml", "check", 'run: python3 -I scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"'),
     ("ci.yml", "check", ('AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 -I scripts/test/pg_isolated_binary.py '
                          'setup --db "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"')),
+    ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup '
+                         '--run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
+                         '--url-file "$url_file" --github-env; then')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("ci.yml", "sal-feature", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/pg_pool_bootstrap.py setup '
+                                        '--run-id "cov_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" '
+                                        '--slots 6 --prefix "ai_memory" --github-env')),
+    ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                                        '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("coverage.yml", "per-module-thresholds", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("rust-cache-warm.yml", "coverage", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '

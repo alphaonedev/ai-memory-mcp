@@ -53,6 +53,7 @@ KNOB_VALUE = '"1"'
 JOB_LEVEL_KNOB_FILES = ("ci.yml",)
 CHECK_JOB = "check"
 SAL_JOB = "sal-feature"
+COVERAGE_SHARD_JOB = "coverage-shard"
 COVERAGE_JOB = "per-module-thresholds"
 CHECK_TEST_STEP = "Run tests (impact-aware)"
 SAL_TEST_STEP = "Run lib tests (sal feature)"
@@ -75,11 +76,12 @@ STAGING_STEPS = (PRIVATE_STEP, RESTORE_STEP, STAGE_STEP, SAVE_STEP)
 STAGING_JOBS = (
     (CI, CHECK_JOB, CHECK_TEST_STEP),
     (CI, SAL_JOB, SAL_TEST_STEP),
+    (COVERAGE, COVERAGE_SHARD_JOB, None),
     (COVERAGE, COVERAGE_JOB, None),
     (WORKFLOWS / "rust-cache-warm.yml", "coverage", None),
 )
 # Code (non-comment) occurrences per workflow file: one per job that stages.
-SCRIPT_CALLS_PER_FILE = {"ci.yml": 2, "coverage.yml": 1, "rust-cache-warm.yml": 1}
+SCRIPT_CALLS_PER_FILE = {"ci.yml": 2, "coverage.yml": 2, "rust-cache-warm.yml": 1}
 CACHE_USES_RE = re.compile(r"uses: actions/cache(?:/restore|/save)?@")
 # A cache path naming one of these reads or writes a home directory (D2-2).
 HOME_MARKERS = ("~", "$HOME", "env.HOME", "/home/", "/Users/", "/root")

@@ -75,6 +75,7 @@ ACTION_USES = "uses: ./.github/actions/prune-runner-tmp"
 SELF_HOSTED_JOBS = {
     ("ci.yml", "check"),
     ("cert-postgres-age.yml", "cert-postgres-age"),
+    ("coverage.yml", "coverage-shard"),
     ("coverage.yml", "per-module-thresholds"),
     ("postgres-ignored.yml", "postgres-ignored"),
     ("rust-cache-warm.yml", "coverage"),

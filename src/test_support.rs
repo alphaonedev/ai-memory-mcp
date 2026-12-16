@@ -43,6 +43,12 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 #[path = "../tests/common/proptest_guard.rs"]
 pub(crate) mod proptest_guard;
 
+/// #10749 Phase 2.3 — native Rust `PgTestPool` harness shared with integration
+/// tests (`live_pg()`, `live_pg_ddl_isolated()`, fast `TRUNCATE + AGE` resets).
+#[cfg(feature = "sal-postgres")]
+#[path = "../tests/common/pg_test_pool.rs"]
+pub(crate) mod pg_test_pool;
+
 /// Process-wide lock serialising every test that mutates an environment
 /// variable in-process, so `set_var`'s single-threaded contract holds and no
 /// test observes another's transient env state.

@@ -69,6 +69,10 @@ FLAG_VAR = 'AI_MEMORY_TEST_PG_ISOLATE'
 TEMPLATE_VAR = 'AI_MEMORY_TEST_PG_TEMPLATE'
 RUN_ID_VAR = 'AI_MEMORY_TEST_PG_RUN_ID'
 KILL_VAR = 'CI_PG_ISOLATE_OFF'
+PG_POOL_PREFIX_VAR = 'AI_MEMORY_PG_POOL_PREFIX'
+PG_POOL_SLOTS_VAR = 'AI_MEMORY_PG_POOL_SLOTS'
+PG_POOL_OFF_VAR = 'CI_PG_POOL_OFF'
+PG_POOL_LEDGER_FILE = 'ci-pg-pool-ledger.txt'
 DB_VAR = 'CI_FED_DB'
 TEMP_VAR = 'RUNNER_TEMP'
 MODE_FILE = 'ci-iso-mode.txt'
@@ -614,6 +618,65 @@ def _step_inputs(env: dict):
     return temp, _read_targets(temp)
 
 
+def pg_pool_active(env: dict) -> bool:
+    """True when native PgTestPool (#10749 Phase 2.3) is bootstrapped and not killed."""
+    if not env.get(PG_POOL_PREFIX_VAR, '').strip():
+        return False
+    return env.get(PG_POOL_OFF_VAR, '').strip().lower() not in KILL_ON
+
+
+def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
+    """Execute deferred serial-shard PG binaries via nextest `ci-pg-pool` (N slots) + serial residual."""
+    started = host.now()
+    rc = host.run(prebuild_argv(selection), env)
+    if rc != 0:
+        fail('pg-pool prebuild failed (exit %d)' % rc)
+        return 1
+    poolable = [name for name in targets if name not in residual]
+    res_list = [name for name in targets if name in residual]
+    pool_prefix = env.get(PG_POOL_PREFIX_VAR, '').strip()
+    slots = env.get(PG_POOL_SLOTS_VAR, '').strip() or '10'
+    say('PgTestPool active: prefix=%s slots=%s poolable=%d residual=%d'
+        % (pool_prefix, slots, len(poolable), len(res_list)))
+    failures: list[str] = []
+    if poolable:
+        pool_sel = [part for name in poolable for part in ('--test', name)]
+        argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
+                           '--no-fail-fast'] + FEATURES + pool_sel
+        rc_pool = host.run(argv, _child_env(env, **{FLAG_VAR: '0'}))
+        if rc_pool != 0:
+            failures.append('pg-pool nextest failed (exit %d)' % rc_pool)
+    if res_list:
+        res_sel = [part for name in res_list for part in ('--test', name)]
+        argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
+                           '--no-fail-fast', '--test-threads', '1'] + FEATURES + res_sel
+        res_env = _child_env(env, **{FLAG_VAR: '0'})
+        res_env.pop(PG_POOL_PREFIX_VAR, None)
+        rc_res = host.run(argv, res_env)
+        if rc_res != 0:
+            failures.append('pg-pool residual nextest failed (exit %d)' % rc_res)
+    say('PgTestPool serial shard step wall time: %ds, slots=%s, binaries=%d'
+        % (int(host.now() - started), slots, len(targets)))
+    if failures:
+        for reason in failures:
+            fail(reason)
+        return 1
+    lines = ['pool_prefix=%s slots=%s' % (pool_prefix, slots)]
+    for name in poolable:
+        lines.append('binary %s mode=pg-pool' % name)
+    for name in res_list:
+        lines.append('binary %s mode=residual' % name)
+    lines.append('complete binaries=%d' % len(targets))
+    try:
+        _write_atomic(temp / PG_POOL_LEDGER_FILE, '\n'.join(lines) + '\n')
+    except OSError as exc:
+        fail('cannot write %s (%s)' % (PG_POOL_LEDGER_FILE, type(exc).__name__))
+        return 1
+    say('PgTestPool serial shard ok: binaries=%d poolable=%d residual=%d'
+        % (len(targets), len(poolable), len(res_list)))
+    return 0
+
+
 def run_step(host, env: dict) -> int:
     started = host.now()
     try:
@@ -631,6 +694,8 @@ def run_step(host, env: dict) -> int:
         watchdog = [timeout, '--signal=TERM', KILL_AFTER, str(secs)]
         if env.get(FLAG_VAR) != '1':
             raise StepFail('the step env does not set %s=1' % FLAG_VAR)
+        if pg_pool_active(env):
+            return _run_pg_pool(host, env, temp, targets, residual, selection, watchdog)
         db = _shared_db(env)
         w = wrapper()
         tpl, run_id = w.template_name(db), w.new_run_id()
@@ -748,6 +813,14 @@ def cmd_cleanup(host, env: dict) -> int:
             if (temp / RUN_FILE).exists() or (temp / LEDGER_FILE).exists():
                 raise StepFail('mode %s but %s or %s exists' % (mode, RUN_FILE, LEDGER_FILE))
             say('mode %s: this leg created no clones' % mode)
+            return 0
+        if pg_pool_active(env) and (temp / PG_POOL_LEDGER_FILE).exists() and not (temp / RUN_FILE).exists():
+            _shard, targets, _residual = _read_targets(temp)
+            text = (temp / PG_POOL_LEDGER_FILE).read_text(encoding='utf-8', errors='replace')
+            expected_done = 'complete binaries=%d' % len(targets)
+            if expected_done not in text.splitlines()[-1:]:
+                raise StepFail('%s incomplete (expected %r)' % (PG_POOL_LEDGER_FILE, expected_done))
+            say('PgTestPool ledger complete: binaries=%d' % len(targets))
             return 0
         run_id = _read_run_file(temp)
         if run_id is None:
