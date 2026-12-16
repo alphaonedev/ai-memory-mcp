@@ -360,6 +360,16 @@ impl MemoryStore for RacingSource {
             .export_archived_page(namespace, limit, offset)
             .await
     }
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<ai_memory::portability::read::ArchivedMemoryLinkRow>> {
+        self.inner
+            .export_archived_links_page(namespace, limit, offset)
+            .await
+    }
 
     async fn import_rows(
         &self,

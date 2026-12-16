@@ -7,7 +7,7 @@
 use rusqlite::{Connection, params};
 
 use crate::models::Tier;
-use crate::portability::read::{ArchivedMemoryRow, row_to_archived_memory};
+use crate::portability::read::{ArchivedMemoryLinkRow, ArchivedMemoryRow, row_to_archived_memory};
 use crate::store::{ArchiveImportOutcome, BoxBackendError, StoreError, StoreResult};
 
 fn sqlite_err(context: &str, err: impl std::fmt::Display) -> StoreError {
@@ -189,5 +189,147 @@ pub(super) fn import_archived_sqlite(
 
     txn.commit()
         .map_err(|e| sqlite_err("commit import_archived immediate txn", e))?;
+    Ok(ArchiveImportOutcome { written, skipped })
+}
+
+fn row_to_archived_link(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedMemoryLinkRow> {
+    Ok(ArchivedMemoryLinkRow {
+        source_id: r.get(0)?,
+        target_id: r.get(1)?,
+        relation: r.get(2)?,
+        created_at: r.get(3)?,
+        valid_from: r.get(4)?,
+        valid_until: r.get(5)?,
+        observed_by: r.get(6)?,
+        signature: r.get(7)?,
+        attest_level: r.get(8)?,
+        archived_at: r.get(9)?,
+        source_cid: r.get(10)?,
+        target_cid: r.get(11)?,
+    })
+}
+
+/// #10392 — Read one deterministic page of `archived_memory_links` ordered by
+/// `(archived_at ASC, source_id ASC, target_id ASC, relation ASC)`, optionally
+/// restricted to snapshots referencing an archived row in `namespace`.
+pub(super) fn export_archived_links_page_sqlite(
+    conn: &Connection,
+    namespace: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> StoreResult<Vec<ArchivedMemoryLinkRow>> {
+    let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
+    let offset_i = i64::try_from(offset).unwrap_or(i64::MAX);
+    let mut out = Vec::new();
+    if let Some(ns) = namespace {
+        let mut stmt = conn
+            .prepare(
+                "SELECT aml.source_id, aml.target_id, aml.relation, aml.created_at, \
+                        aml.valid_from, aml.valid_until, aml.observed_by, aml.signature, \
+                        aml.attest_level, aml.archived_at, aml.source_cid, aml.target_cid \
+                 FROM archived_memory_links aml \
+                 WHERE EXISTS ( \
+                     SELECT 1 FROM archived_memories am \
+                     WHERE (am.id = aml.source_id OR am.id = aml.target_id) \
+                       AND am.namespace = ?1 \
+                 ) \
+                 ORDER BY aml.archived_at ASC, aml.source_id ASC, aml.target_id ASC, aml.relation ASC \
+                 LIMIT ?2 OFFSET ?3",
+            )
+            .map_err(|e| sqlite_err("prepare export_archived_links_page (filtered)", e))?;
+        let rows = stmt
+            .query_map(params![ns, limit_i, offset_i], row_to_archived_link)
+            .map_err(|e| sqlite_err("query export_archived_links_page (filtered)", e))?;
+        for row in rows {
+            out.push(row.map_err(|e| sqlite_err("decode archived_memory_links row", e))?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT source_id, target_id, relation, created_at, \
+                        valid_from, valid_until, observed_by, signature, \
+                        attest_level, archived_at, source_cid, target_cid \
+                 FROM archived_memory_links \
+                 ORDER BY archived_at ASC, source_id ASC, target_id ASC, relation ASC \
+                 LIMIT ?1 OFFSET ?2",
+            )
+            .map_err(|e| sqlite_err("prepare export_archived_links_page", e))?;
+        let rows = stmt
+            .query_map(params![limit_i, offset_i], row_to_archived_link)
+            .map_err(|e| sqlite_err("query export_archived_links_page", e))?;
+        for row in rows {
+            out.push(row.map_err(|e| sqlite_err("decode archived_memory_links row", e))?);
+        }
+    }
+    Ok(out)
+}
+
+/// #10392 — Idempotently insert a batch of `ArchivedMemoryLinkRow` into
+/// `archived_memory_links` inside a single IMMEDIATE
+/// [`crate::storage::connection::WriteTxn`] (#5084).
+///
+/// Uses `ON CONFLICT(source_id, target_id, relation) DO NOTHING` (not
+/// `INSERT OR IGNORE`) so only primary-key collisions count as `skipped`
+/// while real constraint violations fail closed.
+pub(super) async fn import_archived_links_sqlite(
+    store: &super::SqliteStore,
+    rows: &[ArchivedMemoryLinkRow],
+) -> StoreResult<ArchiveImportOutcome> {
+    store.gate_record_stop()?;
+    if rows.is_empty() {
+        return Ok(ArchiveImportOutcome::default());
+    }
+    let conn = store.state.lock().await;
+    let txn = crate::storage::connection::WriteTxn::begin(&conn)
+        .map_err(|e| sqlite_err("begin import_archived_links immediate txn", e))?;
+    let mut written = 0usize;
+    let mut skipped = 0usize;
+
+    {
+        let mut stmt = conn
+            .prepare(
+                "INSERT INTO archived_memory_links ( \
+                    source_id, target_id, relation, created_at, valid_from, valid_until, \
+                    observed_by, signature, attest_level, archived_at, source_cid, target_cid \
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+                 ON CONFLICT(source_id, target_id, relation) DO NOTHING",
+            )
+            .map_err(|e| sqlite_err("prepare import_archived_links insert", e))?;
+
+        for row in rows {
+            let changed = stmt
+                .execute(params![
+                    row.source_id,
+                    row.target_id,
+                    row.relation,
+                    row.created_at,
+                    row.valid_from,
+                    row.valid_until,
+                    row.observed_by,
+                    row.signature,
+                    row.attest_level,
+                    row.archived_at,
+                    row.source_cid,
+                    row.target_cid,
+                ])
+                .map_err(|e| {
+                    sqlite_err(
+                        &format!(
+                            "import archived memory link {}->{}/{}",
+                            row.source_id, row.target_id, row.relation
+                        ),
+                        e,
+                    )
+                })?;
+            if changed == 0 {
+                skipped += 1;
+            } else {
+                written += changed;
+            }
+        }
+    }
+
+    txn.commit()
+        .map_err(|e| sqlite_err("commit import_archived_links immediate txn", e))?;
     Ok(ArchiveImportOutcome { written, skipped })
 }

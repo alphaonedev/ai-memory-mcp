@@ -36176,8 +36176,25 @@ impl MemoryStore for PostgresStore {
         archive_migrate_9946::import_archived_pg(self, rows).await
     }
 
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryLinkRow>> {
+        archive_migrate_9946::export_archived_links_page_pg(self, namespace, limit, offset).await
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[crate::portability::read::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop().await?;
+        archive_migrate_9946::import_archived_links_pg(self, rows).await
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
-        self.archive_stats_pg().await
+        archive_migrate_9946::archive_stats_pg(self).await
     }
 }
 
@@ -36331,7 +36348,7 @@ pub async fn archive_stats_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
 ) -> StoreResult<serde_json::Value> {
     let pg = downcast_postgres(store)?;
-    pg.archive_stats_pg().await
+    archive_migrate_9946::archive_stats_pg(pg).await
 }
 
 /// v0.7.0 Wave-3 Continuation 4 (Bucket E / S44) — postgres taxonomy walk.
@@ -37381,36 +37398,6 @@ impl PostgresStore {
             out.push(obj);
         }
         Ok(out)
-    }
-
-    async fn archive_stats_pg(&self) -> StoreResult<serde_json::Value> {
-        use sqlx::Row;
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM archived_memories")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| to_store_err("archive stats total", e))?;
-
-        let by_namespace_rows = sqlx::query(
-            "SELECT namespace, COUNT(*) AS cnt FROM archived_memories \
-             GROUP BY namespace ORDER BY cnt DESC, namespace ASC",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| to_store_err("archive stats by_namespace", e))?;
-        let mut by_namespace = Vec::with_capacity(by_namespace_rows.len());
-        for r in by_namespace_rows {
-            let ns: String = r.try_get("namespace").unwrap_or_default();
-            let cnt: i64 = r.try_get("cnt").unwrap_or(0);
-            by_namespace.push(serde_json::json!({
-                "namespace": ns,
-                "count": cnt,
-            }));
-        }
-
-        Ok(serde_json::json!({
-            "archived_total": total,
-            (field_names::BY_NAMESPACE): by_namespace,
-        }))
     }
 }
 

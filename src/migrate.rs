@@ -222,6 +222,20 @@ pub struct MigrationReport {
     /// (`ON CONFLICT (id) DO NOTHING`, never overwritten).
     #[serde(default)]
     pub archived_skipped: usize,
+    /// #10392 — count of `archived_memory_links` snapshot rows enumerated from
+    /// the source store (subject to `namespace_filter` when set).
+    #[serde(default)]
+    pub archived_links_read: usize,
+    /// #10392 — count of `archived_memory_links` rows newly written to the
+    /// destination. On success (`!dry_run`), `archived_links_written +
+    /// archived_links_skipped == archived_links_read`.
+    #[serde(default)]
+    pub archived_links_written: usize,
+    /// #10392 — count of source `archived_memory_links` rows skipped on the
+    /// destination because a row with the same `(source_id, target_id,
+    /// relation)` already existed (`ON CONFLICT DO NOTHING`, never overwritten).
+    #[serde(default)]
+    pub archived_links_skipped: usize,
     /// #3060 F4 — count of stored embedding VECTORS copied verbatim from
     /// the source to the destination (their `embedding_space` fingerprint
     /// preserved unchanged; NEVER re-embedded). On success this equals the
@@ -296,6 +310,9 @@ pub fn render_report_json(
         "archived_read": report.archived_read,
         "archived_written": report.archived_written,
         "archived_skipped": report.archived_skipped,
+        "archived_links_read": report.archived_links_read,
+        "archived_links_written": report.archived_links_written,
+        "archived_links_skipped": report.archived_links_skipped,
         "atom_parents_absent": report.atom_parents_absent,
         "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
         "batches": report.batches,
@@ -331,6 +348,21 @@ pub fn render_report_text(
     let _ = writeln!(out, "  archived_read:     {}", report.archived_read);
     let _ = writeln!(out, "  archived_written:  {}", report.archived_written);
     let _ = writeln!(out, "  archived_skipped:  {}", report.archived_skipped);
+    let _ = writeln!(
+        out,
+        "  archived_links_read:    {}",
+        report.archived_links_read
+    );
+    let _ = writeln!(
+        out,
+        "  archived_links_written: {}",
+        report.archived_links_written
+    );
+    let _ = writeln!(
+        out,
+        "  archived_links_skipped: {}",
+        report.archived_links_skipped
+    );
     let _ = writeln!(out, "{}", report.atom_parents_absent_text());
     let _ = writeln!(out, "  batches:           {}", report.batches);
     let _ = writeln!(out, "  dry_run:           {}", report.dry_run);
@@ -1132,13 +1164,36 @@ async fn run(
     )
     .await;
 
+    // ─────────────────────────────────────────────────────────────────
+    // Phase 5 — `archived_memory_links` (#10392).
+    //
+    // Pages the source archive-link snapshots in deterministic
+    // `(archived_at ASC, source_id ASC, target_id ASC, relation ASC)` order
+    // via `export_archived_links_page` and imports each batch idempotently
+    // into destination `archived_memory_links` via `import_archived_links`
+    // (`ON CONFLICT (source_id, target_id, relation) DO NOTHING`). Dry runs
+    // (`to == None`) count `archived_links_read` without writing anything.
+    phase_archived_links(
+        from,
+        to,
+        page_size,
+        namespace_filter.as_deref(),
+        &mut report,
+    )
+    .await;
+
     report
 }
 
-/// #9946 — Tables copied by [`migrate`]. Ratcheted together with
+/// #9946 / #10392 — Tables copied by [`migrate`]. Ratcheted together with
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`] by `migrate_table_coverage_ratchet_9946`
 /// so no new durable table can be silently omitted from cross-backend migration.
-pub const MIGRATE_COPIED_TABLES: &[&str] = &["memories", "memory_links", "archived_memories"];
+pub const MIGRATE_COPIED_TABLES: &[&str] = &[
+    "memories",
+    "memory_links",
+    crate::storage::TABLE_ARCHIVED_MEMORIES,
+    crate::storage::TABLE_ARCHIVED_MEMORY_LINKS,
+];
 
 /// Shared reason text for SQLite FTS5 internal shadow tables in
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`].
@@ -1264,10 +1319,6 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
     (
         "a2a_task_memories",
         "tracked in #10036: A2A task-to-memory association rows",
-    ),
-    (
-        "archived_memory_links",
-        "tracked in #10392: archive link snapshots",
     ),
     (
         "namespace_meta",
@@ -1453,6 +1504,107 @@ async fn phase_archived(
             "incomplete archive migrate: read {} archived memories but wrote {} and skipped {} \
              with no recorded error — refusing to report success",
             report.archived_read, report.archived_written, report.archived_skipped
+        ));
+    }
+}
+
+/// Phase 5 of [`run`] — copy `archived_memory_links` snapshots in deterministic
+/// pages of `page_size`, preserving every column so post-migrate
+/// `archive_restore` re-attaches snapshotted edges (#10392).
+///
+/// `to == None` is the dry run (by type, a dry run cannot write).
+async fn phase_archived_links(
+    from: &dyn MemoryStore,
+    to: Option<&dyn MemoryStore>,
+    page_size: usize,
+    namespace_filter: Option<&str>,
+    report: &mut MigrationReport,
+) {
+    const MAX_ARCHIVED_LINK_ROWS: usize = 1_000_000;
+    let dry_run = to.is_none();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut offset: usize = 0;
+
+    loop {
+        let page = match from
+            .export_archived_links_page(namespace_filter, page_size, offset)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                report.errors.push(format!(
+                    "source export_archived_links_page failed at offset {offset}: {e}"
+                ));
+                return;
+            }
+        };
+        let page_len = page.len();
+        if page_len == 0 {
+            break;
+        }
+        let mut batch = Vec::with_capacity(page_len);
+        for row in page {
+            let key = (
+                row.source_id.clone(),
+                row.target_id.clone(),
+                row.relation.clone(),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            if report.archived_links_read >= MAX_ARCHIVED_LINK_ROWS {
+                report.errors.push(format!(
+                    "source exceeds the {MAX_ARCHIVED_LINK_ROWS}-archived-link migrate cap; \
+                     refusing to continue rather than risk silent truncation"
+                ));
+                return;
+            }
+            report.archived_links_read += 1;
+            batch.push(row);
+        }
+        if !batch.is_empty() {
+            report.batches += 1;
+            if let Some(dst) = to {
+                match dst.import_archived_links(&batch).await {
+                    Ok(outcome) => {
+                        report.archived_links_written += outcome.written;
+                        report.archived_links_skipped += outcome.skipped;
+                        if outcome.written + outcome.skipped != batch.len() {
+                            report.errors.push(format!(
+                                "incomplete archived links batch write at offset {offset}: sent {} \
+                                 rows, destination reported written={} skipped={}",
+                                batch.len(),
+                                outcome.written,
+                                outcome.skipped
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        report.errors.push(format!(
+                            "write archived links batch at offset {offset} ({} rows) failed: {e}",
+                            batch.len()
+                        ));
+                    }
+                }
+            }
+        }
+        if page_len < page_size {
+            break;
+        }
+        offset += page_len;
+    }
+
+    if !dry_run
+        && report.errors.is_empty()
+        && report.archived_links_written + report.archived_links_skipped
+            != report.archived_links_read
+    {
+        report.errors.push(format!(
+            "incomplete archived links migrate: read {} archived links but wrote {} and skipped {} \
+             with no recorded error — refusing to report success",
+            report.archived_links_read,
+            report.archived_links_written,
+            report.archived_links_skipped
         ));
     }
 }
@@ -2845,6 +2997,13 @@ mod tests {
                 // Deliberate no-op mutant: drops every archived row and returns Ok(0, 0).
                 Ok(crate::store::ArchiveImportOutcome::default())
             }
+            async fn import_archived_links(
+                &self,
+                _rows: &[crate::portability::read::ArchivedMemoryLinkRow],
+            ) -> crate::store::StoreResult<crate::store::ArchiveImportOutcome> {
+                // Deliberate no-op mutant: drops every archived link and returns Ok(0, 0).
+                Ok(crate::store::ArchiveImportOutcome::default())
+            }
         }
 
         let src_tmp = tempfile::NamedTempFile::new().unwrap();
@@ -2865,6 +3024,16 @@ mod tests {
                 [],
             )
             .unwrap();
+            conn.execute(
+                "INSERT INTO archived_memory_links (
+                    source_id, target_id, relation, created_at, archived_at
+                ) VALUES (
+                    'noop-1', 'noop-2', 'related_to',
+                    '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00'
+                )",
+                [],
+            )
+            .unwrap();
         }
         let dst = NoopArchiveWriterStore {
             inner: SqliteStore::open(dst_tmp.path()).unwrap(),
@@ -2873,9 +3042,19 @@ mod tests {
         assert_eq!(r.archived_read, 1);
         assert_eq!(r.archived_written, 0);
         assert_eq!(r.archived_skipped, 0);
+        assert_eq!(r.archived_links_read, 1);
+        assert_eq!(r.archived_links_written, 0);
+        assert_eq!(r.archived_links_skipped, 0);
         assert!(
             r.errors.iter().any(|e| e.contains("incomplete archive")),
             "no-op archive writer MUST fail closed with an error, got: {:?}",
+            r.errors
+        );
+        assert!(
+            r.errors
+                .iter()
+                .any(|e| e.contains("incomplete archived links")),
+            "no-op archived links writer MUST fail closed with an error, got: {:?}",
             r.errors
         );
     }
