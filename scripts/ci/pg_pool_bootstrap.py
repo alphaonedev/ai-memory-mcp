@@ -189,13 +189,14 @@ RESERVED_SERVER_CONNS = 10
 
 URL_SCHEMES = ("postgres", "postgresql")
 IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-RUN_ID_RE = re.compile(r"^[a-z0-9_]{1,32}$")
+RUN_ID_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 PREFIX_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?$")
+TEMPLATE_DB_RE = re.compile(r"^ai_memory_tpl_[a-z0-9_]{1,24}$")
+SLOT_DB_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?_slot_([0-9]{1,2})$")
+DDL_DB_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?_ddl_[0-9]{10}_[0-9a-f]{8}$")
 DDL_SUFFIX_RE = re.compile(r"^[0-9]{10}_[0-9a-f]{8}$")
 CRED_REDACT_RE = re.compile(r"://[^/@\s]*@")
-CONCURRENTLY_RE = re.compile(
-    r"\bCREATE(\s+UNIQUE)?\s+INDEX\s+CONCURRENTLY\b", re.IGNORECASE
-)
+QUERY_PASS_REDACT_RE = re.compile(r"([?&](?:password|passwd|pass|pwd)=)([^&#\s]+)", re.IGNORECASE)
 
 QUERY_TO_LIBPQ: Mapping[str, str] = {
     "sslmode": "PGSSLMODE",
@@ -205,17 +206,30 @@ QUERY_TO_LIBPQ: Mapping[str, str] = {
     "connect_timeout": "PGCONNECT_TIMEOUT",
 }
 
+LIBPQ_STRIP_VARS: tuple[str, ...] = (
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGPORT",
+    "PGUSER",
+    "PGPASSWORD",
+    "PGPASSFILE",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGDATABASE",
+    "PGSSLMODE",
+    "PGSSLROOTCERT",
+    "PGSSLCERT",
+    "PGSSLKEY",
+    "PGCONNECT_TIMEOUT",
+    "PGAPPNAME",
+    "PGOPTIONS",
+    "PGREALM",
+    "PGREQUIREPEER",
+    "PGKRBSRVNAME",
+    "PGGSSLIB",
+)
+
 REPO_ROOT_DEFAULT = Path(__file__).resolve().parents[2]
-SCHEMA_SQL_REL = Path("src/store/postgres_schema.sql")
-MIGRATIONS_DIR_REL = Path("migrations/postgres")
-EMBEDDING_DIM_PLACEHOLDER = "{EMBEDDING_DIM}"
-# Migrations whose sole DDL is an inline CHECK constraint already present in
-# `postgres_schema.sql`; `PostgresStore::migrate_v30` and `migrate_v92` probe
-# `pg_constraint` before adding them. We mirror that exact catalog guard.
-INLINE_CONSTRAINT_MIGRATIONS: Mapping[str, str] = {
-    "0012_v0700_metadata_object_check.sql": "memories_metadata_is_object",
-    "0049_v92_schema_version_bound.sql": "schema_version_bounded",
-}
 
 
 class BootstrapError(Exception):
@@ -240,8 +254,9 @@ class PgConnParams:
 
 
 def redact_text(text: str) -> str:
-    """Redact credentials in any URL-like substring."""
-    return CRED_REDACT_RE.sub("://<redacted>@", text)
+    """Redact authority and query-string credentials in any URL-like substring."""
+    cleaned = CRED_REDACT_RE.sub("://<redacted>@", text)
+    return QUERY_PASS_REDACT_RE.sub(r"\1<redacted>", cleaned)
 
 
 def quote_ident(name: str) -> str:
@@ -290,8 +305,31 @@ def validate_prefix(prefix: str) -> str:
     return prefix
 
 
-def validate_managed_db_name(name: str, label: str, port: int | None = None) -> str:
-    """Refuse any database name that is not a safe managed test database."""
+def _is_valid_slot_db(name: str) -> bool:
+    match = SLOT_DB_RE.match(name)
+    if not match:
+        return False
+    return 0 <= int(match.group(1)) < MAX_SLOTS
+
+
+def validate_managed_db_name(
+    name: str,
+    label: str,
+    port: int | None = None,
+    *,
+    kind: str | None = None,
+) -> str:
+    """Refuse any database name that does not match an exact managed pool DB shape.
+
+    Only the 3 exact PgTestPool shapes are ever permitted (all <= 63 bytes):
+      * template: `^ai_memory_tpl_[a-z0-9_]{1,24}$`
+      * slot:     `^ai_memory(?:_[a-z0-9_]+)?_slot_[0-9]{1,2}$` (slot < MAX_SLOTS)
+      * ddl:      `^ai_memory(?:_[a-z0-9_]+)?_ddl_[0-9]{10}_[0-9a-f]{8}$`
+
+    Operator, legacy shared live store, dogfood, prod, and arbitrary `ai_memory_*`
+    names are refused unconditionally on every port (#3883 F1).
+    """
+    _ = port
     raw_bytes = name.encode("utf-8")
     if len(raw_bytes) > IDENT_MAX_BYTES or not IDENT_RE.match(name):
         raise BootstrapError(
@@ -303,24 +341,45 @@ def validate_managed_db_name(name: str, label: str, port: int | None = None) -> 
             f"refusing {label} database {name!r}: operator live database",
             EXIT_USAGE,
         )
-    if name == SHARED_LIVE_STORE_DB and (port is None or port == SHARED_LIVE_STORE_PORT):
+    if name == SHARED_LIVE_STORE_DB:
         raise BootstrapError(
             f"refusing {label} database {name!r}: shared live store",
             EXIT_USAGE,
         )
-    if not name.startswith(LANE_DB_PREFIX):
+    is_tpl = bool(TEMPLATE_DB_RE.match(name))
+    is_slot = _is_valid_slot_db(name)
+    is_ddl = bool(DDL_DB_RE.match(name))
+    if kind == "template":
+        if not is_tpl:
+            raise BootstrapError(
+                f"refusing {label} database {name!r}: must match template shape {TEMPLATE_DB_RE.pattern}",
+                EXIT_USAGE,
+            )
+    elif kind == "slot":
+        if not is_slot:
+            raise BootstrapError(
+                f"refusing {label} database {name!r}: must match slot shape {SLOT_DB_RE.pattern}",
+                EXIT_USAGE,
+            )
+    elif kind == "ddl":
+        if not is_ddl:
+            raise BootstrapError(
+                f"refusing {label} database {name!r}: must match ddl clone shape {DDL_DB_RE.pattern}",
+                EXIT_USAGE,
+            )
+    elif not (is_tpl or is_slot or is_ddl):
         raise BootstrapError(
-            f"refusing {label} database {name!r}: must start with {LANE_DB_PREFIX!r}",
+            f"refusing {label} database {name!r}: not a managed PgTestPool template/slot/ddl database",
             EXIT_USAGE,
         )
     return name
 
 
 def template_db_name(run_id: str) -> str:
-    """Compute the pre-migrated template database name for `run_id`."""
+    """Compute the template database name for `run_id`."""
     clean = sanitize_run_id(run_id)
     name = f"{TEMPLATE_PREFIX}{clean}"
-    return validate_managed_db_name(name, "template")
+    return validate_managed_db_name(name, "template", kind="template")
 
 
 def default_pool_prefix(run_id: str) -> str:
@@ -336,7 +395,7 @@ def slot_db_name(prefix: str, slot: int, port: int | None = None) -> str:
     if slot < 0 or slot >= MAX_SLOTS:
         raise BootstrapError(f"slot index {slot} out of range 0..{MAX_SLOTS}", EXIT_USAGE)
     name = f"{prefix}{SLOT_SEGMENT}{slot}"
-    return validate_managed_db_name(name, f"slot[{slot}]", port=port)
+    return validate_managed_db_name(name, f"slot[{slot}]", port=port, kind="slot")
 
 
 def is_ddl_clone_for_prefix(prefix: str, db_name: str) -> bool:
@@ -401,30 +460,45 @@ def load_url(
     """Load and parse the PostgreSQL URL from `--url-file` or `AI_MEMORY_TEST_POSTGRES_URL`."""
     src_env = os.environ if env is None else env
     if url_file is not None:
+        # Open once with O_NOFOLLOW and fstat the descriptor (zero TOCTOU, #3883 F4).
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:
-            st = url_file.lstat()
+            fd = os.open(str(url_file), open_flags)
         except OSError as exc:
             raise BootstrapError(
-                f"cannot stat url-file {url_file}: {type(exc).__name__}",
+                f"cannot open url-file {url_file}: {type(exc).__name__}",
                 EXIT_USAGE,
             ) from exc
-        if not stat.S_ISREG(st.st_mode):
-            raise BootstrapError(
-                f"url-file {url_file} is not a regular file",
-                EXIT_USAGE,
-            )
-        if st.st_mode & FORBIDDEN_MODE_BITS:
-            raise BootstrapError(
-                f"url-file {url_file} has insecure mode {stat.S_IMODE(st.st_mode):04o} (must be 0600 or stricter)",
-                EXIT_USAGE,
-            )
         try:
-            raw = url_file.read_text(encoding="utf-8").strip()
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise BootstrapError(
+                    f"url-file {url_file} is not a regular file",
+                    EXIT_USAGE,
+                )
+            if st.st_mode & FORBIDDEN_MODE_BITS:
+                raise BootstrapError(
+                    f"url-file {url_file} has insecure mode {stat.S_IMODE(st.st_mode):04o} (must be 0600 or stricter)",
+                    EXIT_USAGE,
+                )
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 16384:
+                    raise BootstrapError(f"url-file {url_file} exceeds 16 KiB limit", EXIT_USAGE)
+                chunks.append(chunk)
         except OSError as exc:
             raise BootstrapError(
                 f"cannot read url-file {url_file}: {type(exc).__name__}",
                 EXIT_ERROR,
             ) from exc
+        finally:
+            os.close(fd)
+        raw = b"".join(chunks).decode("utf-8").strip()
         return parse_pg_url(raw)
 
     raw_env = src_env.get(ENV_POSTGRES_URL, "").strip()
@@ -443,19 +517,7 @@ def build_libpq_env(
 ) -> dict[str, str]:
     """Build a subprocess environment passing connection details via libpq vars only."""
     env = dict(os.environ if base_env is None else base_env)
-    for var in (
-        "PGHOST",
-        "PGPORT",
-        "PGUSER",
-        "PGPASSWORD",
-        "PGDATABASE",
-        "PGSSLMODE",
-        "PGSSLROOTCERT",
-        "PGSSLCERT",
-        "PGSSLKEY",
-        "PGCONNECT_TIMEOUT",
-        "PGOPTIONS",
-    ):
+    for var in LIBPQ_STRIP_VARS:
         env.pop(var, None)
     env["PGHOST"] = params.host
     env["PGPORT"] = str(params.port)
@@ -524,38 +586,6 @@ def run_psql_checked(
     return proc.stdout
 
 
-def normalize_migration_sql(sql: str) -> str:
-    """Normalize `CREATE [UNIQUE] INDEX CONCURRENTLY` for single-session template bootstrap."""
-    return CONCURRENTLY_RE.sub(
-        lambda m: f"CREATE{m.group(1) or ''} INDEX",
-        sql,
-    )
-
-
-def load_schema_sql_steps(
-    repo_root: Path,
-    embedding_dim: int = DEFAULT_EMBEDDING_DIM,
-) -> list[tuple[str, str]]:
-    """Load bundled `postgres_schema.sql` plus sorted `migrations/postgres/*.sql`."""
-    schema_path = repo_root / SCHEMA_SQL_REL
-    migrations_dir = repo_root / MIGRATIONS_DIR_REL
-    if not schema_path.is_file():
-        raise BootstrapError(f"missing schema file: {schema_path}", EXIT_USAGE)
-    if not migrations_dir.is_dir():
-        raise BootstrapError(f"missing migrations directory: {migrations_dir}", EXIT_USAGE)
-
-    steps: list[tuple[str, str]] = []
-    schema_sql = schema_path.read_text(encoding="utf-8").replace(
-        EMBEDDING_DIM_PLACEHOLDER, str(embedding_dim)
-    )
-    steps.append((SCHEMA_SQL_REL.as_posix(), schema_sql))
-
-    for mig_path in sorted(migrations_dir.glob("*.sql")):
-        mig_sql = normalize_migration_sql(mig_path.read_text(encoding="utf-8"))
-        steps.append((mig_path.relative_to(repo_root).as_posix(), mig_sql))
-    return steps
-
-
 def ensure_age_graph(params: PgConnParams, template_db: str) -> None:
     """Provision `age` and `vector` extensions and the `memory_graph` AGE graph."""
     run_psql_checked(
@@ -617,62 +647,6 @@ def apply_schema_via_init_bin(
             f"schema-init failed (exit {proc.returncode}): {detail[-600:]}",
             EXIT_ERROR,
         )
-
-
-def apply_schema_via_sql(
-    params: PgConnParams,
-    template_db: str,
-    repo_root: Path,
-    embedding_dim: int,
-) -> None:
-    """Apply `postgres_schema.sql` and all `migrations/postgres/*.sql` into `template_db`."""
-    steps = load_schema_sql_steps(repo_root, embedding_dim=embedding_dim)
-    base_label, base_sql = steps[0]
-    run_psql_checked(params, template_db, base_sql, f"apply {base_label}")
-
-    # Probe inline constraints already materialized by `postgres_schema.sql`
-    # (mirrors `PostgresStore::migrate_v30` / `migrate_v92`).
-    existing_constraints: set[str] = set()
-    if INLINE_CONSTRAINT_MIGRATIONS:
-        names_sql = ", ".join(
-            f"'{conname}'" for conname in sorted(INLINE_CONSTRAINT_MIGRATIONS.values())
-        )
-        out = run_psql_checked(
-            params,
-            template_db,
-            f"SELECT conname FROM pg_constraint WHERE conname IN ({names_sql});",
-            "probe inline schema constraints",
-            tuples_only=True,
-        )
-        existing_constraints = {ln.strip() for ln in out.splitlines() if ln.strip()}
-
-    # Stream all remaining migrations in one TLS connection, each inside its own
-    # transaction block (required by `0054_v97_agent_pubkey_history.sql`'s
-    # `LOCK TABLE`, and safe for all normalized index statements on an empty DB).
-    script_parts: list[str] = []
-    for label, mig_sql in steps[1:]:
-        filename = Path(label).name
-        inline_constraint = INLINE_CONSTRAINT_MIGRATIONS.get(filename)
-        if inline_constraint is not None and inline_constraint in existing_constraints:
-            continue
-        script_parts.append(f"-- {label}\nBEGIN;\n{mig_sql}\nCOMMIT;\n")
-
-    # Stamp schema_version up to CURRENT_SCHEMA_VERSION and ensure sync_seq_counter row 1.
-    script_parts.append(
-        "BEGIN;\n"
-        f"INSERT INTO public.schema_version (version) VALUES ({CURRENT_SCHEMA_VERSION}) "
-        "ON CONFLICT (version) DO NOTHING;\n"
-        "INSERT INTO public.sync_seq_counter (id, head, epoch) "
-        "VALUES (1, 0, replace(gen_random_uuid()::text, '-', '')) "
-        "ON CONFLICT (id) DO UPDATE SET head = 0, node_identity = NULL;\n"
-        "COMMIT;\n"
-    )
-    run_psql_checked(
-        params,
-        template_db,
-        "\n".join(script_parts),
-        "apply postgres migration ladder",
-    )
 
 
 def verify_template_schema(
@@ -924,11 +898,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     total_elapsed = time.monotonic() - t0
 
     exports = format_env_exports(prefix, slots, template_db, run_id)
-    if args.github_env:
-        gh_env_path = os.environ.get(ENV_GITHUB_ENV, "").strip()
-        if not gh_env_path:
-            raise BootstrapError(f"--github-env requested but {ENV_GITHUB_ENV} is unset", EXIT_USAGE)
-        with Path(gh_env_path).open("a", encoding="utf-8") as fh:
+    if args.env_file:
+        env_path = Path(args.env_file)
+        if env_path.is_symlink():
+            raise BootstrapError(f"refusing symlink for --env-file: {env_path}", EXIT_USAGE)
+        with env_path.open("a", encoding="utf-8") as fh:
             for key, val in exports:
                 fh.write(f"{key}={val}\n")
 
@@ -956,10 +930,20 @@ def cmd_teardown(args: argparse.Namespace) -> int:
     run_id = sanitize_run_id(raw_run_id)
     raw_prefix = args.prefix or os.environ.get(ENV_POOL_PREFIX, "") or default_pool_prefix(run_id)
     prefix = validate_prefix(raw_prefix)
-    raw_slots = args.slots if args.slots is not None else int(os.environ.get(ENV_POOL_SLOTS, str(DEFAULT_SLOTS)))
+    if args.slots is not None:
+        raw_slots = args.slots
+    else:
+        env_slots = os.environ.get(ENV_POOL_SLOTS, str(DEFAULT_SLOTS)).strip()
+        try:
+            raw_slots = int(env_slots)
+        except ValueError as exc:
+            raise BootstrapError(
+                f"invalid {ENV_POOL_SLOTS}={env_slots!r}: must be an integer",
+                EXIT_USAGE,
+            ) from exc
     slots = validate_slots(raw_slots)
     template_db = args.template or os.environ.get(ENV_POOL_TEMPLATE, "") or template_db_name(run_id)
-    validate_managed_db_name(template_db, "template", port=params.port)
+    validate_managed_db_name(template_db, "template", port=params.port, kind="template")
     maint_db = "postgres"
 
     dropped: list[str] = []
@@ -1042,7 +1026,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--embedding-dim", type=int, default=DEFAULT_EMBEDDING_DIM, help="Embedding column dimension.")
     p_setup.add_argument("--connection-limit", type=int, default=None, help="Optional per-slot CONNECTION LIMIT.")
     p_setup.add_argument("--emit-env", action="store_true", help="Print KEY=VAL exports to stdout (no credentials).")
-    p_setup.add_argument("--github-env", action="store_true", help="Append KEY=VAL exports to $GITHUB_ENV (no credentials).")
+    p_setup.add_argument("--env-file", default="", help="Append KEY=VAL exports to this env file path (no credentials).")
     p_setup.add_argument("--force-recreate", action="store_true", help="Force-drop pre-existing same-run DBs before setup.")
     p_setup.set_defaults(func=cmd_setup)
 

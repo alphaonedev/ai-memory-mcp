@@ -70,10 +70,8 @@ pub const IDENT_MAX_BYTES: usize = 63;
 
 /// Operator live database name — refused unconditionally.
 const OPERATOR_DATABASE: &str = "ai_memory";
-/// Shared live test-fleet store name — refused on [`SHARED_LIVE_STORE_PORT`].
+/// Shared live test-fleet store name — refused unconditionally on every port.
 const SHARED_LIVE_STORE_DATABASE: &str = concat!("ai_memory_", "test");
-/// Certified tier port where [`SHARED_LIVE_STORE_DATABASE`] is shared.
-const SHARED_LIVE_STORE_PORT: u16 = 5445;
 /// Required prefix for every managed test/slot/template database.
 const LANE_DATABASE_PREFIX: &str = "ai_memory_";
 /// Segment separating pool prefix and slot number.
@@ -252,7 +250,7 @@ impl PgPoolConfig {
 
         let validated_template = match template.map(str::trim).filter(|s| !s.is_empty()) {
             Some(tpl) => {
-                validate_managed_db_name(tpl, port_of(base_url))?;
+                validate_template_db_name(tpl)?;
                 Some(tpl.to_string())
             }
             None => None,
@@ -382,7 +380,11 @@ impl PgTestPool {
         let database = self.config.slot_database_name()?;
         let url = with_database(&self.config.base_url, &database)?;
         let pool = connect_pool(&url, DEFAULT_POOL_MAX_CONNECTIONS).await?;
-        let reset_duration = reset_slot_database(&pool).await?;
+        let reset_duration = if self.config.pre_reset {
+            Duration::ZERO
+        } else {
+            reset_slot_database(&pool).await?
+        };
         Ok(PgTestSlot {
             pool: Some(pool),
             url,
@@ -703,7 +705,7 @@ async fn acquire_ddl_isolated_from(
     validate_prefix(prefix)?;
     let port = port_of(base_url);
     if let Some(tpl) = template {
-        validate_managed_db_name(tpl, port)?;
+        validate_template_db_name(tpl)?;
     }
 
     let admin_url = with_database(base_url, "postgres")?;
@@ -916,9 +918,86 @@ fn validate_prefix(prefix: &str) -> Result<(), PgPoolError> {
     Ok(())
 }
 
-/// Validate that `name` is a safe managed database identifier (never operator DB
-/// `ai_memory`, never shared live store `ai_memory_test` on `:5445`, valid PG ident).
-pub fn validate_managed_db_name(name: &str, port: Option<u16>) -> Result<(), PgPoolError> {
+/// True iff `name` matches `^ai_memory_tpl_[a-z0-9_]{1,24}$`.
+fn is_managed_template_db(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("ai_memory_tpl_") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= 24
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// True iff `name` matches `^ai_memory(?:_[a-z0-9_]+)?_slot_[0-9]{1,2}$` with slot < `MAX_POOL_SLOTS`.
+fn is_managed_slot_db(name: &str) -> bool {
+    let Some((prefix, slot_str)) = name.rsplit_once(SLOT_SEGMENT) else {
+        return false;
+    };
+    if !(prefix == OPERATOR_DATABASE
+        || (prefix.starts_with(LANE_DATABASE_PREFIX) && prefix.len() > LANE_DATABASE_PREFIX.len()))
+    {
+        return false;
+    }
+    if !prefix
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return false;
+    }
+    if slot_str.is_empty() || slot_str.len() > 2 || !slot_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    slot_str
+        .parse::<usize>()
+        .is_ok_and(|slot| slot < MAX_POOL_SLOTS)
+}
+
+/// True iff `name` matches `^ai_memory(?:_[a-z0-9_]+)?_ddl_[0-9]{10}_[0-9a-f]{8}$`.
+fn is_managed_ddl_db(name: &str) -> bool {
+    let Some((prefix, tail)) = name.rsplit_once(DDL_SEGMENT) else {
+        return false;
+    };
+    if !(prefix == OPERATOR_DATABASE
+        || (prefix.starts_with(LANE_DATABASE_PREFIX) && prefix.len() > LANE_DATABASE_PREFIX.len()))
+    {
+        return false;
+    }
+    if !prefix
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return false;
+    }
+    let Some((ts, hex)) = tail.split_once('_') else {
+        return false;
+    };
+    ts.len() == DDL_TS_DIGITS
+        && ts.bytes().all(|b| b.is_ascii_digit())
+        && hex.len() == DDL_HEX_LEN
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Validate that `name` matches the exact managed template DB shape
+/// `^ai_memory_tpl_[a-z0-9_]{1,24}$` (refusing slot, ddl, dogfood, and live DBs).
+pub fn validate_template_db_name(name: &str) -> Result<(), PgPoolError> {
+    validate_managed_db_name(name, None)?;
+    if !is_managed_template_db(name) {
+        return Err(PgPoolError::UnsafeDatabaseName(format!(
+            "template database name {name:?} must match `ai_memory_tpl_<run_id>`"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate that `name` is an exact managed PgTestPool database identifier
+/// (template, slot, or DDL clone). Refuses `ai_memory`, the legacy shared live
+/// store unconditionally on every port, and all non-matching `ai_memory_*` names
+/// such as dogfood/prod/live databases (#3883 F1).
+pub fn validate_managed_db_name(name: &str, _port: Option<u16>) -> Result<(), PgPoolError> {
     if name.is_empty() || name.len() > IDENT_MAX_BYTES {
         return Err(PgPoolError::UnsafeDatabaseName(format!(
             "database name length invalid: {name:?}"
@@ -939,16 +1018,14 @@ pub fn validate_managed_db_name(name: &str, port: Option<u16>) -> Result<(), PgP
             "refusing operator live database `ai_memory`".to_string(),
         ));
     }
-    if name == SHARED_LIVE_STORE_DATABASE
-        && (port.is_none() || port == Some(SHARED_LIVE_STORE_PORT))
-    {
-        return Err(PgPoolError::UnsafeDatabaseName(format!(
-            "refusing shared live store `{SHARED_LIVE_STORE_DATABASE}` on :{SHARED_LIVE_STORE_PORT}"
-        )));
+    if name == SHARED_LIVE_STORE_DATABASE {
+        return Err(PgPoolError::UnsafeDatabaseName(
+            "refusing legacy shared live test store database".to_string(),
+        ));
     }
-    if !name.starts_with(LANE_DATABASE_PREFIX) {
+    if !(is_managed_template_db(name) || is_managed_slot_db(name) || is_managed_ddl_db(name)) {
         return Err(PgPoolError::UnsafeDatabaseName(format!(
-            "database name {name:?} must start with `{LANE_DATABASE_PREFIX}`"
+            "database name {name:?} does not match a managed PgTestPool template/slot/ddl shape"
         )));
     }
     Ok(())
@@ -1048,14 +1125,15 @@ pub fn redact_url(url: &str) -> String {
     redact_text(url)
 }
 
-/// Redact credentials in arbitrary diagnostic text.
+/// Redact authority (`://user:pass@`, `://:pass@`) and query-string
+/// (`?password=...`, `&pwd=...`) credentials in arbitrary diagnostic text.
 #[must_use]
 pub fn redact_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut auth_scrubbed = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(scheme_pos) = rest.find("://") {
         let after_scheme = scheme_pos + 3;
-        out.push_str(&rest[..after_scheme]);
+        auth_scrubbed.push_str(&rest[..after_scheme]);
         let tail = &rest[after_scheme..];
         // Scan until whitespace or `/` to see if `@` appears in authority.
         let authority_end = tail
@@ -1063,14 +1141,51 @@ pub fn redact_text(input: &str) -> String {
             .unwrap_or(tail.len());
         let authority = &tail[..authority_end];
         if let Some(at_pos) = authority.rfind('@') {
-            out.push_str("<redacted>@");
-            out.push_str(&authority[at_pos + 1..]);
+            auth_scrubbed.push_str("<redacted>@");
+            auth_scrubbed.push_str(&authority[at_pos + 1..]);
         } else {
-            out.push_str(authority);
+            auth_scrubbed.push_str(authority);
         }
         rest = &tail[authority_end..];
     }
-    out.push_str(rest);
+    auth_scrubbed.push_str(rest);
+
+    // Scrub query-string password parameters (`?password=`, `&password=`, etc.)
+    // comparing ASCII bytes directly so multi-byte UTF-8 never splits a char boundary.
+    let bytes = auth_scrubbed.as_bytes();
+    let mut out = String::with_capacity(auth_scrubbed.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'?' || ch == b'&' {
+            let tail_bytes = &bytes[i + 1..];
+            let matched_len = [
+                b"password=".as_slice(),
+                b"passwd=".as_slice(),
+                b"pass=".as_slice(),
+                b"pwd=".as_slice(),
+            ]
+            .iter()
+            .find(|k| tail_bytes.len() >= k.len() && tail_bytes[..k.len()].eq_ignore_ascii_case(k))
+            .map(|k| k.len());
+            if let Some(key_len) = matched_len {
+                let keep_end = i + 1 + key_len;
+                out.push_str(&auth_scrubbed[i..keep_end]);
+                out.push_str("<redacted>");
+                let mut val_end = keep_end;
+                while val_end < bytes.len()
+                    && !matches!(bytes[val_end], b'&' | b'#' | b' ' | b'\t' | b'\r' | b'\n')
+                {
+                    val_end += 1;
+                }
+                i = val_end;
+                continue;
+            }
+        }
+        let next_char = auth_scrubbed[i..].chars().next().unwrap();
+        out.push(next_char);
+        i += next_char.len_utf8();
+    }
     out
 }
 
@@ -1178,13 +1293,27 @@ mod tests {
         for bad_db in [
             OPERATOR_DATABASE,
             SHARED_LIVE_STORE_DATABASE,
+            "ai_memory_dogfood",
+            "ai_memory_prod",
+            "ai_memory_live",
+            "ai_memory_coder_l1",
             "postgres",
+            "template0",
             "template1",
             "other_db",
         ] {
-            let err = validate_managed_db_name(bad_db, Some(5445)).unwrap_err();
-            assert!(matches!(err, PgPoolError::UnsafeDatabaseName(_)), "{err}");
+            for port in [None, Some(5432), Some(5445), Some(15432)] {
+                let err = validate_managed_db_name(bad_db, port).unwrap_err();
+                assert!(
+                    matches!(err, PgPoolError::UnsafeDatabaseName(_)),
+                    "{bad_db}@{port:?}: {err}"
+                );
+            }
         }
+        assert!(validate_managed_db_name("ai_memory_tpl_run1", None).is_ok());
+        assert!(validate_managed_db_name("ai_memory_slot_0", None).is_ok());
+        assert!(validate_managed_db_name("ai_memory_p_r1_slot_9", None).is_ok());
+        assert!(validate_managed_db_name("ai_memory_p_r1_ddl_1700000000_deadbeef", None).is_ok());
 
         for bad_prefix in ["postgres", "AI_MEMORY", "ai_memory;drop", "other"] {
             let err = PgPoolConfig::parse(
@@ -1216,5 +1345,26 @@ mod tests {
         let redacted = redact_text(&msg);
         assert!(!redacted.contains("canary_secret_99"), "{redacted}");
         assert!(redacted.contains("postgres://<redacted>@127.0.0.1:5445/ai_memory_lane"));
+
+        let query_msg = "connect postgres://ai_memory@127.0.0.1:5445/db?sslmode=verify-full&password=SUPER_SECRET_99&pwd=ALT_SECRET failed";
+        let query_redacted = redact_text(query_msg);
+        assert!(!query_redacted.contains("SUPER_SECRET_99"));
+        assert!(!query_redacted.contains("ALT_SECRET"));
+        assert!(query_redacted.contains("&password=<redacted>&pwd=<redacted>"));
+
+        let empty_user = "connect postgres://:EMPTY_USER_SECRET@127.0.0.1:5445/db";
+        let empty_redacted = redact_text(empty_user);
+        assert!(!empty_redacted.contains("EMPTY_USER_SECRET"));
+        assert!(empty_redacted.contains("://<redacted>@127.0.0.1:5445/db"));
+
+        // Multi-byte UTF-8 right after `?` must never panic on char boundary slicing.
+        let utf8_q = "error ?日本語&password=UTF8_SECRET_42 ok";
+        let utf8_red = redact_text(utf8_q);
+        assert!(!utf8_red.contains("UTF8_SECRET_42"));
+        assert!(utf8_red.contains("?日本語&password=<redacted> ok"));
+
+        assert!(validate_template_db_name("ai_memory_tpl_r1").is_ok());
+        assert!(validate_template_db_name("ai_memory_slot_0").is_err());
+        assert!(validate_template_db_name("ai_memory_dogfood").is_err());
     }
 }

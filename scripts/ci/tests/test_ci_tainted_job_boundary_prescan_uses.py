@@ -59,9 +59,10 @@ DOCKER_LINES = frozenset({
     "secret held before pull-request code ran can persist into it",
 })
 DOCKER_ROWS = frozenset({(DOCKER_ATTEST, ("i", "ii")), (DOCKER_LOGIN, ("i",))})
-# The allow-table row count after the merge of the 9671 head: 32 rows there plus the two docker rows.
-ALLOW_PIN = 40
-VIOLATION_CEILING = 40
+# The allow-table row count after #10749 Phase 2.4 added `coverage.yml/coverage-shard`
+# alongside `coverage.yml/per-module-thresholds` on `[self-hosted, Linux, X64, fed]` (#9455).
+ALLOW_PIN = 41
+VIOLATION_CEILING = 41
 VIOLATION_KIND = "violation"
 TRUSTED_ONLY = "trusted-only"
 NO_PR_CODE = "no-pr-code"

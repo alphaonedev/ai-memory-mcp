@@ -62,15 +62,37 @@ class NamingAndValidationTests(unittest.TestCase):
                 boot.validate_prefix(bad)
             self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
 
-    def test_managed_db_name_refuses_operator_and_shared_live_store(self) -> None:
-        for bad in ("ai_memory", boot.SHARED_LIVE_STORE_DB, "postgres", "template1", "other_db", "a" * 64):
-            with self.assertRaises(boot.BootstrapError) as ctx:
-                boot.validate_managed_db_name(bad, "test", port=5445)
-            self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
-        # Valid slot and template names pass.
+    def test_managed_db_name_refuses_operator_live_dogfood_and_shared_store(self) -> None:
+        for bad in (
+            "ai_memory",
+            boot.SHARED_LIVE_STORE_DB,
+            "ai_memory_dogfood",
+            "ai_memory_prod",
+            "ai_memory_live",
+            "ai_memory_coder_l1",
+            "postgres",
+            "template0",
+            "template1",
+            "other_db",
+            "a" * 64,
+        ):
+            for port in (None, 5432, 5445, 15432):
+                with self.assertRaises(boot.BootstrapError) as ctx:
+                    boot.validate_managed_db_name(bad, "test", port=port)
+                self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
+        # Valid managed shapes pass.
         self.assertEqual(boot.template_db_name("12345_1"), "ai_memory_tpl_12345_1")
         self.assertEqual(boot.slot_db_name("ai_memory", 0), "ai_memory_slot_0")
         self.assertEqual(boot.slot_db_name("ai_memory_p_r1", 9), "ai_memory_p_r1_slot_9")
+        self.assertEqual(
+            boot.validate_managed_db_name("ai_memory_p_r1_ddl_1700000000_deadbeef", "ddl", kind="ddl"),
+            "ai_memory_p_r1_ddl_1700000000_deadbeef",
+        )
+        # Template kind refuses slot/ddl/dogfood names.
+        for bad_tpl in ("ai_memory_dogfood", "ai_memory_slot_0", "ai_memory_p_r1_ddl_1700000000_deadbeef"):
+            with self.assertRaises(boot.BootstrapError) as ctx:
+                boot.validate_managed_db_name(bad_tpl, "template", kind="template")
+            self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
 
     def test_is_ddl_clone_for_prefix_exact_shape(self) -> None:
         self.assertTrue(boot.is_ddl_clone_for_prefix("ai_memory_p_r1", "ai_memory_p_r1_ddl_1700000000_deadbeef"))
@@ -103,12 +125,19 @@ class UrlAndCredentialTests(unittest.TestCase):
             with self.assertRaises(boot.BootstrapError):
                 boot.parse_pg_url(bad)
 
-    def test_build_libpq_env_sets_libpq_vars_and_clears_pgoptions(self) -> None:
+    def test_build_libpq_env_strips_all_steering_vars(self) -> None:
         params = boot.parse_pg_url(SAMPLE_URL)
         env = boot.build_libpq_env(
             params,
             "ai_memory_slot_2",
-            base_env={"PATH": "/usr/bin", "PGOPTIONS": "-c search_path=bad"},
+            base_env={
+                "PATH": "/usr/bin",
+                "PGOPTIONS": "-c search_path=bad",
+                "PGHOSTADDR": "192.0.2.1",
+                "PGSERVICE": "prod",
+                "PGSERVICEFILE": "/etc/pg_service.conf",
+                "PGPASSFILE": "/etc/pgpass",
+            },
         )
         self.assertEqual(env["PGHOST"], "127.0.0.1")
         self.assertEqual(env["PGPORT"], "5445")
@@ -117,7 +146,8 @@ class UrlAndCredentialTests(unittest.TestCase):
         self.assertEqual(env["PGDATABASE"], "ai_memory_slot_2")
         self.assertEqual(env["PGSSLMODE"], "verify-full")
         self.assertEqual(env["PGSSLROOTCERT"], "/etc/ca.crt")
-        self.assertNotIn("PGOPTIONS", env)
+        for stripped in ("PGOPTIONS", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGPASSFILE"):
+            self.assertNotIn(stripped, env)
 
     def test_load_url_rejects_world_readable_file_and_unset_env(self) -> None:
         url_file = self.root / "url.txt"
@@ -135,21 +165,32 @@ class UrlAndCredentialTests(unittest.TestCase):
         with self.assertRaises(boot.BootstrapError):
             boot.load_url(None, env={})
 
-    def test_redact_text_strips_canary_secret(self) -> None:
+    def test_redact_text_strips_authority_empty_user_and_query_credentials(self) -> None:
         msg = f"connect failed to {SAMPLE_URL}"
         redacted = boot.redact_text(msg)
         self.assertNotIn(TEST_CRED_MARKER, redacted)
         self.assertIn("://<redacted>@127.0.0.1:5445/", redacted)
 
-    def test_normalize_migration_sql_removes_concurrently(self) -> None:
-        src = (
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_a ON memories(id);\n"
-            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_b ON memories(cid);\n"
-        )
-        out = boot.normalize_migration_sql(src)
-        self.assertNotIn("CONCURRENTLY", out)
-        self.assertIn("CREATE INDEX IF NOT EXISTS idx_a", out)
-        self.assertIn("CREATE UNIQUE INDEX IF NOT EXISTS idx_b", out)
+        q_url = f"postgres://ai_memory@127.0.0.1:5445/db?sslmode=verify-full&password={TEST_CRED_MARKER}&pwd=altval"
+        q_red = boot.redact_text(q_url)
+        self.assertNotIn(TEST_CRED_MARKER, q_red)
+        self.assertNotIn("altval", q_red)
+        self.assertIn("&password=<redacted>&pwd=<redacted>", q_red)
+
+        empty_u = f"postgres://:{TEST_CRED_MARKER}@127.0.0.1:5445/db"
+        self.assertNotIn(TEST_CRED_MARKER, boot.redact_text(empty_u))
+        self.assertNotIn(TEST_CRED_MARKER, slot_exec.redact_text(empty_u))
+        self.assertNotIn(TEST_CRED_MARKER, slot_exec.redact_text(q_url))
+
+    def test_load_url_refuses_symlink_url_file(self) -> None:
+        real_f = self.root / "real_url.txt"
+        real_f.write_text(SAMPLE_URL + "\n", encoding="utf-8")
+        os.chmod(real_f, 0o600)
+        link_f = self.root / "link_url.txt"
+        link_f.symlink_to(real_f)
+        with self.assertRaises(boot.BootstrapError) as ctx:
+            boot.load_url(link_f, env={})
+        self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
 
 
 class SetupAndTeardownFlowTests(unittest.TestCase):
@@ -198,7 +239,8 @@ class SetupAndTeardownFlowTests(unittest.TestCase):
                     "--prefix",
                     "ai_memory",
                     "--emit-env",
-                    "--github-env",
+                    "--env-file",
+                    str(gh_env),
                 ]
             )
         self.assertEqual(rc, boot.EXIT_OK)
@@ -247,6 +289,27 @@ class SetupAndTeardownFlowTests(unittest.TestCase):
         self.assertIn('DROP DATABASE IF EXISTS "ai_memory_tpl_u9";', joined)
         self.assertNotIn("ai_memory_unrelated_db", joined)
 
+    def test_teardown_refuses_non_template_db_and_invalid_env_slots(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run") as run_mock,
+        ):
+            rc = boot.main(["teardown", "--run-id", "r1", "--slots", "1", "--template", "ai_memory_dogfood", "--force"])
+        self.assertEqual(rc, boot.EXIT_USAGE)
+        run_mock.assert_not_called()
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {boot.ENV_POSTGRES_URL: SAMPLE_URL, boot.ENV_POOL_SLOTS: "not_an_int"},
+                clear=False,
+            ),
+            mock.patch.object(subprocess, "run") as run_mock,
+        ):
+            rc = boot.main(["teardown", "--run-id", "r1"])
+        self.assertEqual(rc, boot.EXIT_USAGE)
+        run_mock.assert_not_called()
+
 
 SPEC_EXEC = importlib.util.spec_from_file_location(
     "pg_pool_slot_exec", REPO / "scripts" / "ci" / "pg_pool_slot_exec.py"
@@ -291,6 +354,17 @@ class SlotExecTests(unittest.TestCase):
         resolved = slot_exec.resolve_slot_env(env)
         assert resolved is not None
         self.assertEqual(resolved[0], "ai_memory_slot_2")
+
+    def test_slot_exec_preserves_raw_non_utf8_bytes_unmangled(self) -> None:
+        script = "import sys; sys.stdout.buffer.write(b'raw bytes \\xff\\xfe\\n::error::literal\\n')"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(REPO / "scripts" / "ci" / "pg_pool_slot_exec.py"), "--", sys.executable, "-c", script],
+            env={k: v for k, v in os.environ.items() if k != boot.ENV_POOL_PREFIX},
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, b"raw bytes \xff\xfe\n::error::literal\n")
 
 
 if __name__ == "__main__":

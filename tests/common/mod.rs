@@ -543,15 +543,28 @@ pub fn postgres_url() -> Option<String> {
 #[must_use]
 pub fn age_url() -> Option<String> {
     let _ = ensure_witness_key_dir_isolated();
+    let raw_age = std::env::var("AI_MEMORY_TEST_AGE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())?;
     #[cfg(feature = "sal-postgres")]
     {
         if let Some(slot_url) = pg_test_pool::resolve_slot_url() {
+            let slot_db = pg_test_pool::database_name(&slot_url);
+            if !slot_db.is_empty()
+                && let Ok(rewritten) = pg_test_pool::with_database(&raw_age, slot_db)
+            {
+                return Some(rewritten);
+            }
             return Some(slot_url);
         }
         // #6383: mint first so the AGE URL is rewritten to the same clone.
         let _ = pg_isolate::isolated_url();
+        return std::env::var("AI_MEMORY_TEST_AGE_URL").ok();
     }
-    std::env::var("AI_MEMORY_TEST_AGE_URL").ok()
+    #[cfg(not(feature = "sal-postgres"))]
+    {
+        Some(raw_age)
+    }
 }
 
 /// Pick an ephemeral 127.0.0.1 port by binding-and-dropping a

@@ -150,14 +150,14 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
                          'setup --db "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"')),
     ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup '
                          '--run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
-                         '--url-file "$url_file" --github-env; then')),
+                         '--url-file "$url_file" --env-file "$GITHUB_ENV"; then')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("ci.yml", "sal-feature", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/pg_pool_bootstrap.py setup '
                                         '--run-id "cov_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" '
-                                        '--slots 6 --prefix "ai_memory" --github-env')),
+                                        '--slots 6 --prefix "ai_memory" --env-file "$GITHUB_ENV"')),
     ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                         '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("coverage.yml", "per-module-thresholds", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '

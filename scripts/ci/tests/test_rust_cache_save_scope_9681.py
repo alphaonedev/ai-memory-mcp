@@ -1560,8 +1560,10 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
     ("ci.yml", "check", 'cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
-    ("ci.yml", "check", 'cargo nextest run --locked --profile "$profile" --no-fail-fast "$@"'): (
-        None, "run_pg_pool_tests: enterprise-fed PgTestPool leg only, never the hosted sqlite leg"),
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@"'): (
+        None, "run_pg_pool_tests: enterprise-fed PgTestPool macOS leg only, never the hosted sqlite leg"),
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@"'): (
+        None, "run_pg_pool_tests: enterprise-fed PgTestPool Linux leg only, never the hosted sqlite leg"),
     ("coverage.yml", "per-module-thresholds",
      ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "

@@ -124,6 +124,72 @@ class CovShardHandoffTests(unittest.TestCase):
             handoff.validate_run_token("../evil", "run_id")
         self.assertEqual(ctx.exception.exit_code, handoff.EXIT_USAGE)
 
+    def test_extract_atomically_replaces_preexisting_symlink_without_touching_target(self) -> None:
+        src = self.root / "src_sym"
+        src.mkdir()
+        (src / "a.profraw").write_bytes(b"SAFE_PROFRAW_BYTES")
+        archive = self.root / "shard.tar.gz"
+        digest, _, _ = handoff.write_profraw_archive([src / "a.profraw"], archive, shard=1)
+
+        victim = self.root / "victim.txt"
+        victim.write_bytes(b"ORIGINAL_VICTIM")
+        dest = self.root / "dest_sym"
+        dest.mkdir()
+        (dest / "s1_a.profraw").symlink_to(victim)
+
+        extracted = handoff.extract_profraw_archive(archive, digest, dest)
+        self.assertEqual(len(extracted), 1)
+        self.assertEqual(victim.read_bytes(), b"ORIGINAL_VICTIM")
+        self.assertFalse((dest / "s1_a.profraw").is_symlink())
+        self.assertEqual((dest / "s1_a.profraw").read_bytes(), b"SAFE_PROFRAW_BYTES")
+
+    def test_collect_refuses_symlinked_archive_sha_and_run_dir(self) -> None:
+        src = self.root / "src_s"
+        src.mkdir()
+        (src / "a.profraw").write_bytes(b"DATA")
+        real_arc = self.root / "outside.tar.gz"
+        digest, _, _ = handoff.write_profraw_archive([src / "a.profraw"], real_arc, shard=1)
+        real_sha = self.root / "outside.sha256"
+        real_sha.write_text(digest + "\n", encoding="utf-8")
+
+        run_dir = self.cache_root / "99010_1"
+        run_dir.mkdir(parents=True)
+        (run_dir / "shard-1.tar.gz").symlink_to(real_arc)
+        (run_dir / "shard-1.sha256").symlink_to(real_sha)
+        rc = handoff.main([
+            "collect", "--run-id", "99010", "--attempt", "1", "--shards", "1",
+            "--dest-dir", str(self.root / "out_sym"), "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_ERROR)
+
+    def test_extract_enforces_sha_format_and_streaming_size_caps(self) -> None:
+        src = self.root / "src_cap"
+        src.mkdir()
+        (src / "big.profraw").write_bytes(b"X" * 2048)
+        archive = self.root / "cap.tar.gz"
+        digest, _, _ = handoff.write_profraw_archive([src / "big.profraw"], archive, shard=1)
+
+        # Malformed SHA (uppercase / short) refused before hashing.
+        for bad_sha in ("ABC", digest.upper(), "z" * 64):
+            with self.assertRaises(handoff.HandoffError):
+                handoff.extract_profraw_archive(archive, bad_sha, self.root / "out_sha")
+
+        # Streaming member byte cap refused.
+        with self.assertRaises(handoff.HandoffError):
+            handoff.extract_profraw_archive(archive, digest, self.root / "out_m", max_member_bytes=512)
+
+        # Total extracted byte cap refused.
+        with self.assertRaises(handoff.HandoffError):
+            handoff.extract_profraw_archive(archive, digest, self.root / "out_t", max_total_bytes=1024)
+
+        # Member count cap refused.
+        with self.assertRaises(handoff.HandoffError):
+            handoff.extract_profraw_archive(archive, digest, self.root / "out_c", max_members=0)
+
+        # Archive size cap refused.
+        with self.assertRaises(handoff.HandoffError):
+            handoff.extract_profraw_archive(archive, digest, self.root / "out_a", max_archive_bytes=10)
+
 
 if __name__ == "__main__":
     unittest.main()

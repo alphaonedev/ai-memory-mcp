@@ -312,6 +312,9 @@ NOT_ANALYSED_MARKER = "rest-not-analysed"
 # cert-postgres-age.yml's 3 psql steps, tracked under #9455) and #8174 (Decide the Check tiers
 # output step in ci.yml/classify, tracked under #9553); unclassifiable ceiling lowered 33 -> 31
 # as the two #9535 $PSQL rows in cert-postgres-age.yml were eliminated by direct literal calls.
+# decision: violation pin and ceiling 40 -> 41 for #10749 Phase 2.4 (2-shard self-hosted
+# `coverage.yml/coverage-shard` R2 row under #9455; `per-module-thresholds` keeps its existing
+# self-hosted + pull-requests:write posture so no privileged `actions/download-artifact` is added).
 PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 41, KIND_NOT_ANALYSED: 3}
 # Characters no workflow, job, step or operand of a row may hold: a row names one place.
 ROW_GLOB_CHARS = frozenset("*?[]{}")

@@ -135,6 +135,8 @@ THIRD_PARTY_ALLOW: dict[tuple[str, str], tuple[int, str, int]] = {
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/check-exec-secret-argv.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/cov_shard_handoff.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/impact/build_index.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/impact/cargo_skip.py", NONLITERAL % "exec"): (
@@ -148,6 +150,10 @@ THIRD_PARTY_ALLOW: dict[tuple[str, str], tuple[int, str, int]] = {
     ("scripts/ci/impact/select.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/pg_isolate_split.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/pg_pool_bootstrap.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/pg_pool_slot_exec.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/prune_corrupt_profraw.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),

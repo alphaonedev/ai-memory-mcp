@@ -165,6 +165,10 @@ URL_LINES = frozenset((
     'python3 -I ' + HELPER + ' github-env --url-file "$url_file" --database "$CI_FED_DB"',
     'echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and'
     ' pointed AI_MEMORY_TEST_POSTGRES_URL at it"',
+    'if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots"'
+    ' --url-file "$url_file" --env-file "$GITHUB_ENV"; then',
+    'if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ]; then',
+    'python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?',
     'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"',
     'if ' + RUN + ' -- psql -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \\"$CI_FED_DB\\" WITH (FORCE);"; then',
 ))
@@ -471,7 +475,7 @@ TIER_MARKERS = ty.TIER_MARKERS
 # workflows that read the tier URL file: pinned by wiring_problems above (ci.yml) or workflow_problems below
 SHARED_TIER = ("cert-postgres-age.yml", "postgres-ignored.yml")
 # coverage.yml names the variable only for its own throwaway local database (a literal localhost test credential)
-LOCAL_ONLY = {"coverage.yml": "postgres://ai_memory:ai_memory_test@localhost:5432/"}
+LOCAL_ONLY = {"coverage.yml": "postgres://ai_memory:ai_memory_test@localhost:${PG_PORT}/"}
 URL_VARS = re.compile(r"\$\{?(?:base_url|new_url|head|q|AI_MEMORY_TEST_POSTGRES_URL|AI_MEMORY_TEST_AGE_URL)\b")
 GITHUB_ENV_LINE = 'python3 -I ' + HELPER + ' github-env --url-file "$url_file" --database "$CI_FED_DB"'
 
@@ -2028,6 +2032,7 @@ class TestStrictLoaderPins8187(unittest.TestCase):
         table = RUNS_ON_EXEMPT
         self.assertEqual(sorted(table), [("ci.yml", "mobile-cross-compile"),
                                          ("clients-ci.yml", "sdk-typescript-native-platforms"),
+                                         ("coverage.yml", "coverage-shard"),
                                          ("coverage.yml", "per-module-thresholds"),
                                          ("release.yml", "release"),
                                          ("rust-cache-warm.yml", "coverage"),
@@ -2047,16 +2052,20 @@ class TestStrictLoaderPins8187(unittest.TestCase):
         self.assertFalse(hasattr(ty, "MATRIX_REF"), "the matrix lookup branch is deleted")
 
     def test_literal_self_hosted_exempt_rows_fail_closed_on_drift_10719(self):
-        for name, job in (("coverage.yml", "per-module-thresholds"), ("rust-cache-warm.yml", "coverage")):
+        for name, job in (
+            ("coverage.yml", "coverage-shard"),
+            ("coverage.yml", "per-module-thresholds"),
+            ("rust-cache-warm.yml", "coverage"),
+        ):
             text = (WORKFLOWS / name).read_text(encoding="utf-8")
-            reordered = text.replace("[self-hosted, Linux, X64, fed]", "[self-hosted, Linux, fed, X64]", 1)
+            reordered = text.replace("[self-hosted, Linux, X64, fed]", "[self-hosted, Linux, fed, X64]")
             self.assertIs(reordered != text, True)
-            with self.subTest(workflow=name, mutant="reordered-labels"):
+            with self.subTest(workflow=name, job=job, mutant="reordered-labels"):
                 problems = repo_problems(self.tree(replace={name: reordered}), self.pins)
                 self.assertTrue(any(name in p and (job in p or re.search(job_re(job), p)) for p in problems),
                                 "%d problem lines" % len(problems))
             step_added = add_step(text, job, ["      - run: echo unexpected"])
-            with self.subTest(workflow=name, mutant="step-added"):
+            with self.subTest(workflow=name, job=job, mutant="step-added"):
                 problems = repo_problems(self.tree(replace={name: step_added}), self.pins)
                 self.assertTrue(any(name in p and job in p and "step" in p for p in problems),
                                 "%d problem lines" % len(problems))
@@ -2100,7 +2109,7 @@ class TestStrictLoaderPins8187(unittest.TestCase):
 
     def test_the_exempt_pin_section_carries_the_workflow_keys_8187_f21(self):
         expected_exempt = {
-            "coverage.yml": ["per-module-thresholds"],
+            "coverage.yml": ["coverage-shard", "per-module-thresholds"],
             "rust-cache-warm.yml": ["coverage"],
             "session-boot-lifetime.yml": ["lifetime-tests"],
         }

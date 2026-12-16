@@ -35,7 +35,9 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -155,13 +157,18 @@ EXIT_USAGE = 2
 DEFAULT_CACHE_REL = Path(".cache/ai-memory-ci/cov-shards")
 STALE_AGE_SECS = 24 * 3600
 MAX_SHARDS = 16
-MAX_MEMBER_BYTES = 1024 * 1024 * 1024  # 1 GiB safety cap per profraw file
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB compressed archive cap
+MAX_MEMBERS = 4096
+MAX_MEMBER_BYTES = 512 * 1024 * 1024  # 512 MiB per profraw file
+MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB total extracted per shard
+STREAM_CHUNK_BYTES = 65536
 PROFRAW_SUFFIX = ".profraw"
 ARCHIVE_EXT = ".tar.gz"
 SHA_EXT = ".sha256"
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 PROFRAW_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.profraw$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PROFDATA_TIMEOUT_SECS = 300
 
 
@@ -195,28 +202,122 @@ def default_cache_root() -> Path:
     return Path.home() / DEFAULT_CACHE_REL
 
 
+def _ensure_not_symlink(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise HandoffError(f"refusing symlink for {label}: {path}", EXIT_ERROR)
+
+
+def _open_regular_nofollow(path: Path, label: str, *, max_bytes: int) -> tuple[int, int]:
+    """Open `path` with O_NOFOLLOW, verify regular file + size cap, return `(fd, size)`."""
+    _ensure_not_symlink(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError as exc:
+        raise HandoffError(f"missing {label}: {path}", EXIT_ERROR) from exc
+    except OSError as exc:
+        raise HandoffError(f"cannot open {label} {path}: {type(exc).__name__}", EXIT_ERROR) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise HandoffError(f"{label} is not a regular file: {path}", EXIT_ERROR)
+        if st.st_size > max_bytes:
+            raise HandoffError(
+                f"{label} {path.name} exceeds size cap ({st.st_size} > {max_bytes})",
+                EXIT_ERROR,
+            )
+        return fd, st.st_size
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _create_exclusive_temp(parent: Path, prefix: str) -> tuple[int, Path]:
+    """Create a fresh O_EXCL | O_NOFOLLOW temporary file in `parent` (mode 0600)."""
+    _ensure_not_symlink(parent, "parent directory")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(16):
+        candidate = parent / f".{prefix}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        try:
+            fd = os.open(str(candidate), flags, 0o600)
+            return fd, candidate
+        except FileExistsError:
+            continue
+    raise HandoffError(f"failed to allocate unique temp file under {parent}", EXIT_ERROR)
+
+
+def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_not_symlink(dest.parent, "destination directory")
+    fd, tmp_path = _create_exclusive_temp(dest.parent, dest.name)
+    try:
+        with open(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_copy_regular_nofollow(src: Path, dest: Path, *, max_bytes: int) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_not_symlink(dest.parent, "destination directory")
+    src_fd, _ = _open_regular_nofollow(src, "source archive", max_bytes=max_bytes)
+    dst_fd, tmp_path = _create_exclusive_temp(dest.parent, dest.name)
+    try:
+        written = 0
+        with open(src_fd, "rb") as src_fh, open(dst_fd, "wb") as dst_fh:
+            while True:
+                chunk = src_fh.read(STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HandoffError(
+                        f"copied archive exceeds cap ({written} > {max_bytes})",
+                        EXIT_ERROR,
+                    )
+                dst_fh.write(chunk)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def run_dir_for(cache_root: Path, run_id: str, attempt: str) -> Path:
     r = validate_run_token(run_id, "run_id")
     a = validate_run_token(attempt, "attempt")
+    _ensure_not_symlink(cache_root, "cache_root")
     root = cache_root.resolve()
-    target = (root / f"{r}_{a}").resolve()
+    raw_target = root / f"{r}_{a}"
+    _ensure_not_symlink(raw_target, "run_dir")
+    target = raw_target.resolve()
     if target.parent != root:
         raise HandoffError(f"refusing path outside cache root: {target}", EXIT_USAGE)
     return target
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, *, max_bytes: int = MAX_ARCHIVE_BYTES) -> str:
+    fd, _ = _open_regular_nofollow(path, "archive", max_bytes=max_bytes)
     h = hashlib.sha256()
-    with path.open("rb") as fh:
+    seen = 0
+    with open(fd, "rb") as fh:
         while True:
-            chunk = fh.read(1024 * 1024)
+            chunk = fh.read(STREAM_CHUNK_BYTES)
             if not chunk:
                 break
+            seen += len(chunk)
+            if seen > max_bytes:
+                raise HandoffError(
+                    f"archive {path.name} exceeded cap while hashing ({seen} > {max_bytes})",
+                    EXIT_ERROR,
+                )
             h.update(chunk)
     return h.hexdigest()
 
 
 def collect_profraw_files(profraw_dir: Path) -> list[Path]:
+    _ensure_not_symlink(profraw_dir, "profraw_dir")
     if not profraw_dir.is_dir():
         raise HandoffError(f"profraw directory not found: {profraw_dir}", EXIT_ERROR)
     found: list[Path] = []
@@ -231,60 +332,106 @@ def collect_profraw_files(profraw_dir: Path) -> list[Path]:
             f"no non-empty {PROFRAW_SUFFIX} files found under {profraw_dir}",
             EXIT_ERROR,
         )
+    if len(found) > MAX_MEMBERS:
+        raise HandoffError(
+            f"too many profraw files ({len(found)} > {MAX_MEMBERS})",
+            EXIT_ERROR,
+        )
     return found
 
 
 def write_profraw_archive(profraw_files: Sequence[Path], archive_path: Path, shard: int) -> tuple[str, int, int]:
     """Pack `profraw_files` into a gzip-compressed tar archive with flat safe names."""
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = archive_path.with_name(f".{archive_path.name}.tmp.{os.getpid()}")
+    _ensure_not_symlink(archive_path.parent, "artifact parent directory")
+    fd, tmp_path = _create_exclusive_temp(archive_path.parent, archive_path.name)
     total_raw_bytes = 0
     count = 0
     seen_names: set[str] = set()
     try:
-        with tarfile.open(tmp_path, mode="w:gz", compresslevel=3) as tar:
-            for src in profraw_files:
-                base = src.name
-                arcname = f"s{shard}_{base}" if not base.startswith(f"s{shard}_") else base
-                if arcname in seen_names:
-                    arcname = f"s{shard}_{count}_{base}"
-                if not PROFRAW_NAME_RE.match(arcname):
-                    raise HandoffError(
-                        f"refusing unsafe profraw filename {src.name!r}",
-                        EXIT_ERROR,
-                    )
-                seen_names.add(arcname)
-                st = src.stat()
-                total_raw_bytes += st.st_size
-                tar.add(src, arcname=arcname, recursive=False)
-                count += 1
+        with open(fd, "wb") as raw_fh:
+            with tarfile.open(fileobj=raw_fh, mode="w:gz", compresslevel=3) as tar:
+                for src in profraw_files:
+                    _ensure_not_symlink(src, "profraw source")
+                    base = src.name
+                    arcname = f"s{shard}_{base}" if not base.startswith(f"s{shard}_") else base
+                    if arcname in seen_names:
+                        arcname = f"s{shard}_{count}_{base}"
+                    if not PROFRAW_NAME_RE.match(arcname):
+                        raise HandoffError(
+                            f"refusing unsafe profraw filename {src.name!r}",
+                            EXIT_ERROR,
+                        )
+                    seen_names.add(arcname)
+                    src_fd, size = _open_regular_nofollow(src, "profraw source", max_bytes=MAX_MEMBER_BYTES)
+                    total_raw_bytes += size
+                    if total_raw_bytes > MAX_TOTAL_BYTES:
+                        os.close(src_fd)
+                        raise HandoffError(
+                            f"total profraw bytes exceed cap ({total_raw_bytes} > {MAX_TOTAL_BYTES})",
+                            EXIT_ERROR,
+                        )
+                    info = tarfile.TarInfo(name=arcname)
+                    info.size = size
+                    info.mode = 0o644
+                    with open(src_fd, "rb") as src_fh:
+                        tar.addfile(info, src_fh)
+                    count += 1
         os.replace(tmp_path, archive_path)
     except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
-    digest = sha256_file(archive_path)
+    digest = sha256_file(archive_path, max_bytes=MAX_ARCHIVE_BYTES)
     return digest, count, total_raw_bytes
 
 
-def extract_profraw_archive(archive_path: Path, expected_sha: str, dest_dir: Path) -> list[Path]:
-    """Verify SHA-256 and safely extract ONLY flat regular `.profraw` members."""
-    if not archive_path.is_file():
-        raise HandoffError(f"missing shard archive: {archive_path}", EXIT_ERROR)
-    actual_sha = sha256_file(archive_path)
-    if actual_sha != expected_sha.strip().lower():
+def extract_profraw_archive(
+    archive_path: Path,
+    expected_sha: str,
+    dest_dir: Path,
+    *,
+    max_archive_bytes: int = MAX_ARCHIVE_BYTES,
+    max_members: int = MAX_MEMBERS,
+    max_member_bytes: int = MAX_MEMBER_BYTES,
+    max_total_bytes: int = MAX_TOTAL_BYTES,
+) -> list[Path]:
+    """Verify SHA-256 and safely extract ONLY flat regular `.profraw` members.
+
+    Enforces no-symlink opens, strict 64-hex SHA-256 format, streaming member
+    and total byte caps, member count caps, and O_EXCL|O_NOFOLLOW atomic writes.
+    """
+    want_sha = expected_sha.strip()
+    if not SHA256_RE.match(want_sha):
         raise HandoffError(
-            f"sha256 mismatch for {archive_path.name}: expected {expected_sha.strip()}, got {actual_sha}",
+            f"invalid sha256 digest format for {archive_path.name}: expected 64 lowercase hex chars",
             EXIT_ERROR,
         )
+    actual_sha = sha256_file(archive_path, max_bytes=max_archive_bytes)
+    if actual_sha != want_sha:
+        raise HandoffError(
+            f"sha256 mismatch for {archive_path.name}: expected {want_sha}, got {actual_sha}",
+            EXIT_ERROR,
+        )
+    _ensure_not_symlink(dest_dir, "dest_dir")
     dest_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_not_symlink(dest_dir, "dest_dir")
     dest_resolved = dest_dir.resolve()
     extracted: list[Path] = []
-    with tarfile.open(archive_path, mode="r:gz") as tar:
-        members = tar.getmembers()
-        if not members:
-            raise HandoffError(f"empty shard archive: {archive_path.name}", EXIT_ERROR)
-        for member in members:
+    total_extracted = 0
+    member_count = 0
+
+    arc_fd, _ = _open_regular_nofollow(archive_path, "shard archive", max_bytes=max_archive_bytes)
+    with open(arc_fd, "rb") as arc_fh, tarfile.open(fileobj=arc_fh, mode="r:gz") as tar:
+        while True:
+            member = tar.next()
+            if member is None:
+                break
+            member_count += 1
+            if member_count > max_members:
+                raise HandoffError(
+                    f"shard archive {archive_path.name} exceeds max member count ({max_members})",
+                    EXIT_ERROR,
+                )
             if not member.isfile() or member.issym() or member.islnk():
                 raise HandoffError(
                     f"refusing non-regular archive member {member.name!r} in {archive_path.name}",
@@ -300,12 +447,12 @@ def extract_profraw_archive(archive_path: Path, expected_sha: str, dest_dir: Pat
                     f"refusing non-profraw archive member {member.name!r}",
                     EXIT_ERROR,
                 )
-            if member.size <= 0 or member.size > MAX_MEMBER_BYTES:
+            if member.size <= 0 or member.size > max_member_bytes:
                 raise HandoffError(
                     f"refusing archive member {member.name!r} with invalid size {member.size}",
                     EXIT_ERROR,
                 )
-            out_path = (dest_resolved / member.name).resolve()
+            out_path = dest_resolved / member.name
             if out_path.parent != dest_resolved:
                 raise HandoffError(
                     f"extracted path escaped dest_dir: {out_path}",
@@ -314,9 +461,39 @@ def extract_profraw_archive(archive_path: Path, expected_sha: str, dest_dir: Pat
             src_fh = tar.extractfile(member)
             if src_fh is None:
                 raise HandoffError(f"cannot read member {member.name!r}", EXIT_ERROR)
-            with src_fh, out_path.open("wb") as dst_fh:
-                shutil.copyfileobj(src_fh, dst_fh)
+            dst_fd, tmp_path = _create_exclusive_temp(dest_resolved, member.name)
+            member_written = 0
+            try:
+                with src_fh, open(dst_fd, "wb") as dst_fh:
+                    while True:
+                        chunk = src_fh.read(STREAM_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        member_written += len(chunk)
+                        total_extracted += len(chunk)
+                        if member_written > max_member_bytes:
+                            raise HandoffError(
+                                f"archive member {member.name!r} exceeded streaming cap ({max_member_bytes})",
+                                EXIT_ERROR,
+                            )
+                        if total_extracted > max_total_bytes:
+                            raise HandoffError(
+                                f"shard archive {archive_path.name} exceeded total byte cap ({max_total_bytes})",
+                                EXIT_ERROR,
+                            )
+                        dst_fh.write(chunk)
+                if member_written <= 0:
+                    raise HandoffError(
+                        f"archive member {member.name!r} extracted 0 bytes",
+                        EXIT_ERROR,
+                    )
+                os.replace(tmp_path, out_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
             extracted.append(out_path)
+    if not extracted:
+        raise HandoffError(f"empty shard archive: {archive_path.name}", EXIT_ERROR)
     return extracted
 
 
@@ -383,9 +560,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
     os.chmod(run_dir, 0o700)
 
     staged = run_dir / f"shard-{shard}{ARCHIVE_EXT}"
-    staged_tmp = run_dir / f".shard-{shard}{ARCHIVE_EXT}.tmp.{os.getpid()}"
-    shutil.copy2(artifact_out, staged_tmp)
-    os.replace(staged_tmp, staged)
+    _atomic_copy_regular_nofollow(artifact_out, staged, max_bytes=MAX_ARCHIVE_BYTES)
 
     meta = {
         "run_id": args.run_id,
@@ -398,11 +573,9 @@ def cmd_publish(args: argparse.Namespace) -> int:
         "sha256": digest,
     }
     sha_file = run_dir / f"shard-{shard}{SHA_EXT}"
-    sha_tmp = run_dir / f".shard-{shard}{SHA_EXT}.tmp.{os.getpid()}"
-    sha_tmp.write_text(f"{digest}\n", encoding="utf-8")
-    os.replace(sha_tmp, sha_file)
+    _atomic_write_bytes(sha_file, f"{digest}\n".encode("utf-8"))
     meta_file = run_dir / f"shard-{shard}.json"
-    meta_file.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_bytes(meta_file, (json.dumps(meta, indent=2) + "\n").encode("utf-8"))
 
     wa.out(
         f"cov_shard_handoff publish ok: shard={shard}/{total} files={count} "
@@ -424,9 +597,9 @@ def cmd_collect(args: argparse.Namespace) -> int:
     for shard in range(1, total + 1):
         archive = run_dir / f"shard-{shard}{ARCHIVE_EXT}"
         sha_file = run_dir / f"shard-{shard}{SHA_EXT}"
-        if not sha_file.is_file():
-            raise HandoffError(f"missing checksum file for shard {shard}: {sha_file}", EXIT_ERROR)
-        expected_sha = sha_file.read_text(encoding="utf-8").strip()
+        sha_fd, _ = _open_regular_nofollow(sha_file, f"checksum file for shard {shard}", max_bytes=256)
+        with open(sha_fd, "rb") as fh:
+            expected_sha = fh.read().decode("utf-8").strip()
         extracted = extract_profraw_archive(archive, expected_sha, dest_dir)
         all_extracted.extend(extracted)
 

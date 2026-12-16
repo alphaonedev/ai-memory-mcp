@@ -162,7 +162,15 @@ LANE_DB_PREFIX = "ai_memory_"
 SLOT_SEGMENT = "_slot_"
 
 _IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-_CRED_RE = re.compile(r"(postgres(?:ql)?://[^:@/\s]+:)([^@\s]+)(@)")
+_SLOT_DB_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?_slot_([0-9]{1,2})$")
+_CRED_RE = re.compile(r"://[^/@\s]*@")
+_QUERY_PASS_RE = re.compile(r"([?&](?:password|passwd|pass|pwd)=)([^&#\s]+)", re.IGNORECASE)
+_LIBPQ_STRIP_VARS = (
+    "PGHOST", "PGHOSTADDR", "PGPORT", "PGUSER", "PGPASSWORD", "PGPASSFILE",
+    "PGSERVICE", "PGSERVICEFILE", "PGDATABASE", "PGSSLMODE", "PGSSLROOTCERT",
+    "PGSSLCERT", "PGSSLKEY", "PGCONNECT_TIMEOUT", "PGAPPNAME", "PGOPTIONS",
+    "PGREALM", "PGREQUIREPEER", "PGKRBSRVNAME", "PGGSSLIB",
+)
 _QUERY_TO_LIBPQ = {
     "sslmode": "PGSSLMODE",
     "sslrootcert": "PGSSLROOTCERT",
@@ -216,19 +224,22 @@ class SlotExecError(RuntimeError):
 
 
 def redact_text(text: str) -> str:
-    """Scrub embedded PostgreSQL URL passwords before any diagnostic output."""
-    return _CRED_RE.sub(r"\1***\3", text)
+    """Scrub authority and query-string PostgreSQL credentials before any diagnostic output."""
+    cleaned = _CRED_RE.sub("://<redacted>@", text)
+    return _QUERY_PASS_RE.sub(r"\1<redacted>", cleaned)
 
 
 def _validate_slot_db(prefix: str, slot_idx: int, port: int) -> str:
+    _ = port
     if prefix != OPERATOR_DB and not prefix.startswith(LANE_DB_PREFIX):
         raise SlotExecError(f"pool prefix {prefix!r} must be '{OPERATOR_DB}' or start with '{LANE_DB_PREFIX}'", EXIT_USAGE)
     if not _IDENT_RE.match(prefix):
         raise SlotExecError(f"invalid pool prefix {prefix!r}", EXIT_USAGE)
     name = f"{prefix}{SLOT_SEGMENT}{slot_idx}"
-    if len(name.encode("utf-8")) > IDENT_MAX_BYTES or not _IDENT_RE.match(name):
+    match = _SLOT_DB_RE.match(name)
+    if len(name.encode("utf-8")) > IDENT_MAX_BYTES or not match or int(match.group(1)) >= MAX_SLOTS:
         raise SlotExecError(f"invalid slot database name {name!r}", EXIT_USAGE)
-    if name == OPERATOR_DB or (port == SHARED_LIVE_STORE_PORT and name == SHARED_LIVE_STORE_DB):
+    if name == OPERATOR_DB or name == SHARED_LIVE_STORE_DB:
         raise SlotExecError(f"refusing protected database name {name!r}", EXIT_USAGE)
     return name
 
@@ -245,11 +256,7 @@ def _libpq_env(raw_url: str, db_name: str) -> dict[str, str]:
     if parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname:
         raise SlotExecError("invalid postgres URL", EXIT_USAGE)
     env = dict(os.environ)
-    for k in (
-        "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE",
-        "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
-        "PGCONNECT_TIMEOUT", "PGAPPNAME", "PGOPTIONS", "PGPASSFILE", "PGSERVICE",
-    ):
+    for k in _LIBPQ_STRIP_VARS:
         env.pop(k, None)
     env["PGHOST"] = parsed.hostname
     env["PGPORT"] = str(parsed.port or 5432)
@@ -358,18 +365,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         wa.err(f"pg_pool_slot_exec: error: {redact_text(str(exc))}")
         return exc.exit_code
 
-    proc = subprocess.run(
-        args,
-        env=child_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.stdout:
-        wa.out(proc.stdout, end="")
-    if proc.stderr:
-        wa.err(proc.stderr, end="")
-    return proc.returncode
+    # Hand off execution directly without buffering or re-encoding test stdio so
+    # nextest preserves raw bytes, live output, and direct SIGTERM/SIGINT (#3887 F3).
+    os.execvpe(args[0], args, child_env)
+    return 127
 
 
 if __name__ == "__main__":

@@ -2095,7 +2095,7 @@ jobs:
           fi
           python3 -I scripts/ci/tier_credential.py github-env --url-file "$url_file" --database "$CI_FED_DB"
           echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and pointed AI_MEMORY_TEST_POSTGRES_URL at it"
-          # #10749 Phase 2.3 — bootstrap native PgTestPool: 1 pre-migrated v109
+          # #10749 Phase 2.3 — bootstrap native PgTestPool: 1 extension+AGE
           # template DB (`ai_memory_tpl_<run_id>`) + N pre-cloned slot DBs
           # (`N=10` Linux / `N=6` macOS). Exports ONLY non-secret
           # `AI_MEMORY_PG_POOL_*` vars to $GITHUB_ENV; credentials stay in libpq env.
@@ -2104,7 +2104,7 @@ jobs:
             pg_pool_slots=6
           fi
           pg_pool_run_id="$(python3 -I -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("utf-8", "surrogateescape")[:24])' "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
-          if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --github-env; then
+          if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then
             echo "enterprise-fed leg on $RUNNER_NAME failed to bootstrap PgTestPool ($pg_pool_slots slots)"
             echo "::error::enterprise-fed leg failed to bootstrap PgTestPool"
             exit 1
@@ -2827,15 +2827,23 @@ jobs:
             return "$rc"
           }
           # #10749 Phase 2.3 — prebuild outside the #2657 watchdog window, then
-          # run poolable PG binaries under the nextest pg-pool profile.
+          # run poolable PG binaries under the nextest ci-pg-pool profile.
           run_pg_pool_tests() {
             local profile="$1" rc=0
             shift
             cargo test --locked --no-run "$@" || return "$?"
-            if [ -n "$TIMEOUT_BIN" ]; then
-              "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile "$profile" --no-fail-fast "$@" || rc=$?
+            if [ "$profile" = "ci-pg-pool-macos" ]; then
+              if [ -n "$TIMEOUT_BIN" ]; then
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@" || rc=$?
+              else
+                cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@" || rc=$?
+              fi
             else
-              cargo nextest run --locked --profile "$profile" --no-fail-fast "$@" || rc=$?
+              if [ -n "$TIMEOUT_BIN" ]; then
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@" || rc=$?
+              else
+                cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@" || rc=$?
+              fi
             fi
             return "$rc"
           }
@@ -2904,6 +2912,11 @@ jobs:
               if [ "$name" = "serial" ] && [ -n "${AI_MEMORY_PG_POOL_PREFIX:-}" ] && [ "${CI_PG_POOL_OFF:-}" != "1" ]; then
                 # #10749 Phase 2.3 — split serial-shard PG binaries into poolable (nextest
                 # pg-pool N=6 macOS / N=10 Linux) + cluster-global residual (--test-threads=1).
+                # Fail closed if the residual allowlist is missing or unreadable (#3887 F6).
+                if [ ! -r scripts/ci/pg_isolate_serial_residual.txt ]; then
+                  echo "::error::missing or unreadable scripts/ci/pg_isolate_serial_residual.txt"
+                  return 1
+                fi
                 local -a pool_itargs=() res_itargs=()
                 local idx=0 next_idx=0 pool_count=0 bin_flag bin_name
                 while [ "$idx" -lt "${#itargs[@]}" ]; do
